@@ -25,10 +25,16 @@
 claude_md_field() {
   local claude_md="$1" key="$2" val=""
   [ -n "$key" ] && [ -f "$claude_md" ] || return 1
-  val=$(grep -oP '^`?'"$key"'`?\s*[=:]\s*`?\K[^`]+' "$claude_md" 2>/dev/null |
-    head -1 | sed 's/[[:space:]]*$//' || true)
+  val=$(_claude_md_field_match "$key" "$claude_md")
   [ -n "$val" ] || return 1
   printf '%s\n' "$val"
+}
+
+# _claude_md_field_match <KEY> [FILE] — the one copy of the grammar's regex.
+# Reads FILE, or standard input when there is none. Always rc 0.
+_claude_md_field_match() {
+  grep -oP '^`?'"$1"'`?\s*[=:]\s*`?\K[^`]+' "${@:2}" 2>/dev/null |
+    head -1 | sed 's/[[:space:]]*$//' || true
 }
 
 # ── A secret read from a file, on a host with two Linux users ────────────────
@@ -41,86 +47,117 @@ claude_md_field() {
 #
 # The rule. On a host that has the deployment file
 # /etc/fleet-controller/deployment.json (present at all: a bad file counts,
-# and so does one that says one user) a secret is read from a file only when
-# the file is a regular file that belongs to the reader's own user, or to
-# root with no group or other write bit. So control (fleetd and every script
-# it runs) reads a secret only from its environment, from a file of its own
-# or from one the image holds, and never from a file the worker user wrote; a
-# worker still reads its own. The file is opened once and judged and read
-# through that one descriptor, so the file that was judged is the file that
-# is read. A refused file is one stderr line that names it, never a value.
+# and so does one that says one user) a secret is read only from a regular
+# file, and:
+#   the worker   (the process whose user id is the file's `worker_uid`) reads
+#                a file of its own user, or one of root with no group or
+#                other write bit.
+#   control      (every other process: fleetd and each script it runs) reads
+#                a file of root with no group or other write bit, or a file
+#                of its own user that others cannot write and that its group
+#                cannot write, unless that group is this user's own group.
+#                Control's ordinary files in the workspace are writable by
+#                the workspace group, and the worker can give such a file the
+#                name `.env` or `CLAUDE.md` and write into it; that file is
+#                refused.
+# So control reads a secret only from its environment, from a file only it or
+# root can write, and never from a file the worker user wrote. The file is
+# opened once, without waiting (a named pipe put in its place cannot hold the
+# reader), and judged and read through that one descriptor, so the file that
+# was judged is the file that is read. A refused file is one stderr line that
+# names it, never a value. Needs python3 on such a host; without it nothing
+# is read.
 #
 # With no deployment file nothing is looked at: secret_file_text is `cat` and
 # claude_md_secret_field is claude_md_field.
 #
-# The file's path and the reader's user id are the two shell variables
-# assigned below, never read from the environment; a test sets them after it
-# sources this file.
+# The deployment file's path and the reader's user and group ids are the
+# shell variables assigned below, never read from the environment; a test
+# sets them after it sources this file.
 _SECRET_FILE_DEPLOYMENT="/etc/fleet-controller/deployment.json"
 _SECRET_FILE_UID=""
+_SECRET_FILE_GID=""
+
+# The reader: <file> <deployment file> <uid or ""> <gid or "">. Prints the
+# file's bytes and exits 0, or prints nothing and exits 1.
+# shellcheck disable=SC2016
+_SECRET_FILE_READER='
+import os, re, stat, sys
+path, deployment, uid, gid = sys.argv[1:5]
+me = int(uid) if uid else os.geteuid()
+group = int(gid) if gid else os.getegid()
+limit = 4 * 1024 * 1024
+try:
+    with open(deployment, "rb") as fh:
+        text = fh.read(1024 * 1024)
+except OSError:
+    text = b""
+for char in (b"\n", b"\r", b"\t"):
+    text = text.replace(char, b" ")
+hit = re.search(rb"\"worker_uid\" *: *([0-9]+)", text)
+worker = bool(hit) and hit.group(1).decode("ascii") == str(me)
+try:
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC)
+except OSError:
+    sys.exit(1)
+info = os.fstat(fd)
+mode = info.st_mode
+good = stat.S_ISREG(mode)
+if good and info.st_uid == 0:
+    good = not mode & 0o022
+elif good and info.st_uid == me:
+    good = worker or (not mode & 0o002 and (not mode & 0o020 or info.st_gid == group))
+else:
+    good = False
+if good and info.st_size > limit:
+    good = False
+if not good:
+    sys.stderr.write("secret-file: %s is not a regular file that only this user or root can write; not read (two-user deployment)\n" % path)
+    sys.exit(1)
+data = b""
+while len(data) <= limit:
+    try:
+        part = os.read(fd, 65536)
+    except OSError:
+        sys.exit(1)
+    if not part:
+        break
+    data += part
+sys.stdout.buffer.write(data[:limit])
+'
 
 # rc 0 on a host with a deployment file.
 secret_file_two_user() {
   [ -e "$_SECRET_FILE_DEPLOYMENT" ] || [ -L "$_SECRET_FILE_DEPLOYMENT" ]
 }
 
-# rc 0 when the file open on descriptor $1 may hold a secret for this reader.
-# $2 is the name for the stderr line.
-_secret_file_fd_ok() {
-  local fd="$1" what="$2" got owner mode kind me
-  got=$(stat -L -c '%u %a %F' "/dev/fd/$fd" 2>/dev/null) || got=""
-  owner="${got%% *}"
-  got="${got#* }"
-  mode="${got%% *}"
-  kind="${got#* }"
-  me="$_SECRET_FILE_UID"
-  if [ -z "$me" ]; then me=$(id -u 2>/dev/null) || me=""; fi
-  case "$mode" in "" | *[!0-7]*) mode="" ;; esac
-  if [ -n "$owner" ] && [ -n "$me" ] && [ -n "$mode" ] && [ "$kind" = "regular file" ]; then
-    if [ "$owner" = "$me" ]; then return 0; fi
-    if [ "$owner" = "0" ] && [ $((8#$mode & 8#22)) -eq 0 ]; then return 0; fi
-  fi
-  echo "secret-file: ${what} is not a file of this user, or of root with no group or other write; not read (two-user deployment)" >&2
-  return 1
-}
-
 # secret_file_text <PATH>
 # Prints the file's text and returns 0. Returns 1 and prints nothing when the
 # file is missing, cannot be opened or is refused by the rule above.
 secret_file_text() {
-  local path="${1:-}" fd="" rc=0
-  [ -n "$path" ] && [ -f "$path" ] || return 1
+  local file="${1:-}"
+  [ -n "$file" ] && [ -f "$file" ] || return 1
   if ! secret_file_two_user; then
-    cat "$path" 2>/dev/null
+    cat "$file" 2>/dev/null
     return $?
   fi
-  [ -r "$path" ] || return 1
-  { exec {fd}<"$path"; } 2>/dev/null || return 1
-  if _secret_file_fd_ok "$fd" "$path"; then
-    cat <&"$fd" 2>/dev/null || rc=1
-  else
-    rc=1
-  fi
-  exec {fd}<&-
-  return "$rc"
+  python3 -I -c "$_SECRET_FILE_READER" "$file" "$_SECRET_FILE_DEPLOYMENT" \
+    "$_SECRET_FILE_UID" "$_SECRET_FILE_GID" || return 1
+  return 0
 }
 
 # claude_md_secret_field <CLAUDE_MD_PATH> <KEY>
 # claude_md_field for a field that holds a secret: the same answer, under the
 # rule above.
 claude_md_secret_field() {
-  local path="${1:-}" key="${2:-}" fd="" rc=0
+  local file="${1:-}" key="${2:-}" text="" val=""
   if ! secret_file_two_user; then
-    claude_md_field "$path" "$key"
+    claude_md_field "$file" "$key"
     return $?
   fi
-  [ -n "$key" ] && [ -f "$path" ] && [ -r "$path" ] || return 1
-  { exec {fd}<"$path"; } 2>/dev/null || return 1
-  if _secret_file_fd_ok "$fd" "$path"; then
-    claude_md_field "/dev/fd/$fd" "$key" || rc=1
-  else
-    rc=1
-  fi
-  exec {fd}<&-
-  return "$rc"
+  [ -n "$key" ] || return 1
+  text=$(secret_file_text "$file") || return 1
+  val=$(printf '%s\n' "$text" | _claude_md_field_match "$key")
+  [ -n "$val" ] || return 1
+  printf '%s\n' "$val"
 }

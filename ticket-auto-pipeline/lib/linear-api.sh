@@ -122,9 +122,10 @@ _linear_two_user() {
 }
 
 # The LINEAR_API_KEY line of the `.env` file $1, or nothing. On a host with a
-# deployment file the file is read only when it belongs to this user, or to
-# root with no group or other write (secret_file_text); a refusal is one
-# stderr line, and with no secret_file_text loaded no file is read at all.
+# deployment file the file is read only under the rule of secret_file_text
+# (control: a file only it or root can write; the worker: its own, or root's);
+# a refusal is one stderr line, and with no secret_file_text loaded no file
+# is read at all.
 _linear_dotenv_line() {
   if _linear_two_user; then
     declare -f secret_file_text >/dev/null 2>&1 || return 0

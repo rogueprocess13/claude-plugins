@@ -66,6 +66,13 @@ class _Base(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory(prefix='worker-home-')
         self.addCleanup(self._tmp.cleanup)
         self.tmp = Path(self._tmp.name).resolve()
+        # The scratch deployments name a worker this host does not have:
+        # give that user id a home folder (a missing entry is a refusal).
+        users = mock.patch.object(
+            helper.pwd, 'getpwuid',
+            return_value=mock.Mock(pw_dir='/home/the-worker'))
+        users.start()
+        self.addCleanup(users.stop)
 
 
 class ModeTest(_Base):
@@ -94,8 +101,16 @@ class ModeTest(_Base):
                                return_value=entry) as asked:
             self.assertEqual(helper.worker_home(), '/home/the-worker')
         asked.assert_called_once_with(4321)
+        # A user id with no entry, or an entry with no absolute folder: a
+        # refusal for the caller, never ''.
         with mock.patch.object(helper.pwd, 'getpwuid', side_effect=KeyError):
-            self.assertEqual(helper.worker_home(), '')
+            with self.assertRaises(LookupError):
+                helper.worker_home()
+        for folder in ('', 'relative/home'):
+            with mock.patch.object(helper.pwd, 'getpwuid',
+                                   return_value=mock.Mock(pw_dir=folder)):
+                with self.assertRaises(LookupError):
+                    helper.worker_home()
         helper.reset_for_test()
         self.assertEqual(helper.worker_home(), '')
 
@@ -218,6 +233,27 @@ class ScriptRootTrustTest(_Base):
         self.assertIsNone(script_root.trust_refusal({SETTING: ''}))
         self.assertIsNone(script_root.trust_refusal(
             {SETTING: str(self.tmp / 'no-such-folder')}))
+
+    def test_a_worker_with_no_user_entry_refuses(self):
+        """A user id the user database does not know: the worker's home
+        cannot be ruled out, so the root is refused, also one that every
+        other rule accepts."""
+        helper.use_deployment(two_user())
+        with mock.patch.object(helper.pwd, 'getpwuid', side_effect=KeyError):
+            with self.assertRaises(LookupError):
+                script_root.worker_zones(self.env)
+            refusal = script_root.trust_refusal(self.env)
+            self.assertEqual(refusal[0], 'SCRIPT_ROOT_NOT_TRUSTED')
+            self.assertIn('no home folder in the user database', refusal[2])
+            self.assertEqual(
+                script_root.script_root_trust_problems(self.root),
+                ["the worker's user has no home folder in the user "
+                 'database, so the folder cannot be shown to be outside it'])
+        # One user: the user database is not asked.
+        helper.reset_for_test()
+        with mock.patch.object(helper.pwd, 'getpwuid', side_effect=KeyError):
+            self.assertIn('a worker could change',
+                          script_root.trust_warning(self.env))
 
     def test_a_check_that_cannot_run_refuses(self):
         helper.use_deployment(two_user())
@@ -411,17 +447,21 @@ class EnvCheckRowTest(_Base):
         driver = (
             'import runpy, sys\n'
             'sys.path.insert(0, sys.argv[1])\n'
-            'import assurance\n'
+            'try:\n'
+            '    from fleetd import assurance\n'
+            'except ImportError:\n'
+            '    import assurance\n'
             'assurance.DEPLOYMENT_FILE = sys.argv[2]\n'
             'sys.argv = [sys.argv[1] + "/helper.py", sys.argv[3]]\n'
             'runpy.run_path(sys.argv[0], run_name="__main__")\n')
         env = dict(os.environ)
         env[SETTING] = str(self.root)
 
-        def run(deployment, command):
+        def run(deployment, command, start=None):
             done = subprocess.run(
                 [sys.executable, '-c', driver, str(fleetd), deployment,
-                 command], capture_output=True, text=True, env=env)
+                 command], capture_output=True, text=True, env=env,
+                cwd=start)
             self.assertEqual(done.returncode, 0, done.stderr)
             return done.stdout
 
@@ -431,6 +471,17 @@ class EnvCheckRowTest(_Base):
         row = run(self.bad, 'script-root').rstrip('\n').split('\t')
         self.assertEqual(row[:2], ['SCRIPT_ROOT_NOT_TRUSTED', SETTING])
         self.assertEqual(run(self.bad, 'script-root-trust'), '')
+        # From any start folder: beside the package (`from fleetd import
+        # assurance` then works in the driver and in helper.py alike), in
+        # it, and outside the checkout.
+        for start in (FLEET, fleetd, self.tmp, Path('/')):
+            with self.subTest(start=str(start)):
+                row = run(self.bad, 'script-root',
+                          start=str(start)).rstrip('\n').split('\t')
+                self.assertEqual(row[:2],
+                                 ['SCRIPT_ROOT_NOT_TRUSTED', SETTING])
+                self.assertEqual(
+                    run(self.absent, 'script-root', start=str(start)), '')
 
     def test_the_default_is_the_fixed_path(self):
         seen = []
@@ -472,7 +523,7 @@ class SelfCheckItemTest(_Base):
                         dashboard_auth_off=False, control_token=True,
                         control_dir=True,
                         script_root='SCRIPT_ROOT_NOT_TRUSTED',
-                        helper_env='', spawner='', probe='')
+                        helper_env='', spawner='', probe='', listen='')
         items = {i.id: i for i in a.evaluate(
             two_user(dashboard_auth='required'), facts)}
         self.assertFalse(items['script-root'].ok)

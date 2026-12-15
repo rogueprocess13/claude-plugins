@@ -435,14 +435,20 @@ def two_user():
 
 def worker_home():
     """The home folder of the worker's user in a two-user deployment, from
-    the user database, or '' (one user, a bad file, a user id with no
-    entry)."""
+    the user database. '' with one user and for a bad file that names no
+    worker. Raises `LookupError` when the file names a worker whose user id
+    has no usable entry there: a caller that needs the folder to rule it out
+    must refuse, never go on as if the worker had no home."""
     if _worker_uid is None:
         return ''
     try:
-        return pwd.getpwuid(_worker_uid).pw_dir or ''
+        home = pwd.getpwuid(_worker_uid).pw_dir or ''
     except (KeyError, OverflowError, OSError):
-        return ''
+        home = ''
+    if not os.path.isabs(home):
+        raise LookupError('the worker user has no home folder in the user '
+                          'database')
+    return home
 
 
 def reset_for_test():

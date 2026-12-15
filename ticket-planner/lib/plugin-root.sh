@@ -49,15 +49,29 @@
 #
 # Two Linux users (two-user-split P7). On a host that has the deployment file
 # /etc/fleet-controller/deployment.json (present at all: a bad file counts, and
-# so does one that says one user), steps 2 and 3 read a file only when it and
-# its folder belong to the caller's own user or to root, and answer with a
-# folder only when its plugin.json does. So control never takes a plugin
-# folder from a record or a pointer that the worker user wrote, also when its
-# HOME names the worker's home, and a worker still reads its own. A refused
-# file is one stderr line that names it. With no deployment file nothing is
-# looked at and nothing changes. The file's path and the caller's user id are
-# the two shell variables assigned below, never read from the environment; a
-# test sets them after it sources this file.
+# so does one that says one user), steps 2 and 3 use a file or a folder under
+# one of two rules. Step 1 is not judged. With no deployment file nothing is
+# looked at and nothing changes.
+#   the worker   the process whose user id is the file's `worker_uid`. It
+#                reads a pointer or the record only when the file and its
+#                folder belong to its own user or to root, and answers with a
+#                folder only when its plugin.json does.
+#   control      every other process. A pointer, the record and an answered
+#                folder's plugin.json are used only when nobody but this user
+#                and root can change them or put something else in their
+#                place: the file is a regular file and no link, and every
+#                folder from / down to it ($HOME, $HOME/.claude, skills,
+#                skills/lib, plugins, the plugin folder, .claude-plugin) is a
+#                real folder and no link; each belongs to this user or to
+#                root, has no write bit for others, and none for its group
+#                unless that is this user's own group. So control never takes
+#                a plugin folder through the worker's home, a link in it or a
+#                folder the worker can rename; it then has its own tree
+#                (step 1) or nothing.
+# A refused file is one stderr line that names it. The four shell variables
+# assigned below (the file's path, the caller's user id and group id, the
+# folder the walk starts at) are never read from the environment; a test sets
+# them after it sources this file.
 #
 # Sourceable library — no set -euo pipefail; safe under a caller's set -e and
 # usable when sourced by zsh. Needs jq for step 3 only.
@@ -77,19 +91,103 @@
 _PLUGIN_ROOT_SELF_FILE="${BASH_SOURCE[0]:-$0}"
 _PLUGIN_ROOT_DEPLOYMENT_FILE="/etc/fleet-controller/deployment.json"
 _PLUGIN_ROOT_UID=""
+_PLUGIN_ROOT_GID=""
+_PLUGIN_ROOT_TOP="/"
+_PLUGIN_ROOT_ROLE=""
+_PLUGIN_ROOT_ROLE_KEY=""
 
 # rc 0 on a host with a deployment file (two Linux users).
 _plugin_root_two_user() {
   [ -e "$_PLUGIN_ROOT_DEPLOYMENT_FILE" ] || [ -L "$_PLUGIN_ROOT_DEPLOYMENT_FILE" ]
 }
 
-# rc 0 when the file or folder $1 may be used: there is no deployment file, or
-# $1 (a link followed) belongs to the caller's own user or to root. Otherwise
-# one stderr line that names $1, and rc 1.
+# Sets _PLUGIN_ROOT_ROLE: `none` with no deployment file, `worker` when the
+# file's first "worker_uid" is this user's id, else `control` (also for a file
+# that cannot be read or names no worker: the stricter rule).
+_plugin_root_role() {
+  local key="${_PLUGIN_ROOT_DEPLOYMENT_FILE}|${_PLUGIN_ROOT_UID}" hit="" me
+  if [ -n "$_PLUGIN_ROOT_ROLE" ] && [ "$key" = "$_PLUGIN_ROOT_ROLE_KEY" ]; then return 0; fi
+  _PLUGIN_ROOT_ROLE_KEY="$key"
+  if ! _plugin_root_two_user; then
+    _PLUGIN_ROOT_ROLE=none
+    return 0
+  fi
+  _PLUGIN_ROOT_ROLE=control
+  hit=$({ tr '\n\r\t' '   ' <"$_PLUGIN_ROOT_DEPLOYMENT_FILE" |
+    grep -o '"worker_uid" *: *[0-9][0-9]*' | head -n 1; } 2>/dev/null) || hit=""
+  hit="${hit##*[!0-9]}"
+  me="$_PLUGIN_ROOT_UID"
+  if [ -z "$me" ]; then me=$(id -u 2>/dev/null) || me=""; fi
+  if [ -n "$hit" ] && [ "$hit" = "$me" ]; then _PLUGIN_ROOT_ROLE=worker; fi
+  return 0
+}
+
+# rc 0 when one `stat -c '%u %g %f'` answer (owner $1, group $2, raw mode $3
+# in hex) is of kind $4 (4 a folder, 8 a regular file), belongs to user $5 or
+# to root, and has no write bit for others and none for its group unless the
+# group is $6.
+_plugin_root_mode_ok() {
+  case "$3" in "" | *[!0-9a-fA-F]*) return 1 ;; esac
+  [ -n "$5" ] || return 1
+  [ $((16#$3 >> 12)) -eq "$4" ] || return 1
+  [ "$1" = "$5" ] || [ "$1" = "0" ] || return 1
+  [ $((16#$3 & 2)) -eq 0 ] || return 1
+  [ $((16#$3 & 16)) -eq 0 ] || [ "$2" = "$6" ] || return 1
+  return 0
+}
+
+# rc 0 when the regular file $1 is one that nobody but this user and root can
+# change or replace (the rule for control in the header). Otherwise one
+# stderr line that names $1, and rc 1.
+_plugin_root_fixed() {
+  local f="$1" top="${_PLUGIN_ROOT_TOP%/}" rest part cur out="" o g x me gid n=0 bad=0
+  local -a list
+  me="$_PLUGIN_ROOT_UID"
+  if [ -z "$me" ]; then me=$(id -u 2>/dev/null) || me=""; fi
+  gid="$_PLUGIN_ROOT_GID"
+  if [ -z "$gid" ]; then gid=$(id -g 2>/dev/null) || gid=""; fi
+  case "$f" in /*) ;; *) bad=1 ;; esac
+  case "$f" in "$top"/*) ;; *) top="" ;; esac
+  cur="$top"
+  list=("${top:-/}")
+  rest="${f#"$top"}"
+  while [ -n "$rest" ] && [ "$bad" = 0 ]; do
+    rest="${rest#/}"
+    part="${rest%%/*}"
+    case "$rest" in */*) rest="/${rest#*/}" ;; *) rest="" ;; esac
+    case "$part" in
+    "") continue ;;
+    . | ..) bad=1 ;;
+    esac
+    cur="$cur/$part"
+    list+=("$cur")
+  done
+  if [ "$bad" = 0 ]; then
+    out=$(LC_ALL=C stat -c '%u %g %f' -- "${list[@]}" 2>/dev/null) || bad=1
+  fi
+  if [ "$bad" = 0 ]; then
+    while read -r o g x; do
+      n=$((n + 1))
+      if [ "$n" -eq "${#list[@]}" ]; then
+        _plugin_root_mode_ok "$o" "$g" "$x" 8 "$me" "$gid" || bad=1
+      else
+        _plugin_root_mode_ok "$o" "$g" "$x" 4 "$me" "$gid" || bad=1
+      fi
+    done <<<"$out"
+    [ "$n" -eq "${#list[@]}" ] && [ "$n" -ge 2 ] || bad=1
+  fi
+  [ "$bad" = 0 ] && return 0
+  echo "plugin-root: ${f}: it or a folder above it is a link, or another user could change it; not used (two-user deployment)" >&2
+  return 1
+}
+
+# The worker's rule. rc 0 when the file or folder $1 may be used: there is no
+# deployment file, or $1 (a link followed) belongs to the caller's own user
+# or to root. Otherwise one stderr line that names $1, and rc 1.
 _plugin_root_trusted() {
   local owner me
   _plugin_root_two_user || return 0
-  owner=$(stat -L -c %u "$1" 2>/dev/null || stat -L -f %u "$1" 2>/dev/null) || owner=""
+  owner=$(LC_ALL=C stat -L -c %u "$1" 2>/dev/null || stat -L -f %u "$1" 2>/dev/null) || owner=""
   me="$_PLUGIN_ROOT_UID"
   if [ -z "$me" ]; then me=$(id -u 2>/dev/null) || me=""; fi
   if [ -n "$owner" ] && [ -n "$me" ]; then
@@ -99,8 +197,32 @@ _plugin_root_trusted() {
   return 1
 }
 
+# rc 0 when the pointer or record file $1 may be read (the header's rules).
+_plugin_root_use() {
+  _plugin_root_role
+  case "$_PLUGIN_ROOT_ROLE" in
+  none) return 0 ;;
+  worker)
+    case "$1" in */*) _plugin_root_trusted "${1%/*}" || return 1 ;; esac
+    _plugin_root_trusted "$1" || return 1
+    return 0
+    ;;
+  esac
+  _plugin_root_fixed "$1"
+}
+
 # rc 0 when the plugin folder $1 may be the answer of step 2 or 3.
-_plugin_root_answer() { _plugin_root_trusted "${1%/}/.claude-plugin/plugin.json"; }
+_plugin_root_answer() {
+  _plugin_root_role
+  case "$_PLUGIN_ROOT_ROLE" in
+  none) return 0 ;;
+  worker)
+    _plugin_root_trusted "${1%/}/.claude-plugin/plugin.json" || return 1
+    return 0
+    ;;
+  esac
+  _plugin_root_fixed "${1%/}/.claude-plugin/plugin.json"
+}
 
 # rc 0 inside a fleet worker: override variables are not read there.
 _plugin_root_worker() {
@@ -165,10 +287,7 @@ _plugin_root_self() {
 _plugin_root_marker() {
   local f="$1" line=""
   [ -n "$f" ] && [ -f "$f" ] && [ ! -L "$f" ] || return 1
-  if _plugin_root_two_user; then
-    case "$f" in */*) _plugin_root_trusted "${f%/*}" || return 1 ;; esac
-    _plugin_root_trusted "$f" || return 1
-  fi
+  _plugin_root_use "$f" || return 1
   IFS= read -r line <"$f" 2>/dev/null || true
   line="${line%$'\r'}"
   case "$line" in /*) printf '%s\n' "${line%/}" ;; *) return 1 ;; esac
@@ -184,10 +303,7 @@ _plugin_root_marker() {
 plugin_root_records() {
   local f="${HOME:-}/.claude/plugins/installed_plugins.json" try out="" cwd cwdp
   [ -n "${HOME:-}" ] && [ -f "$f" ] || return 1
-  if _plugin_root_two_user; then
-    _plugin_root_trusted "${f%/*}" || return 1
-    _plugin_root_trusted "$f" || return 1
-  fi
+  _plugin_root_use "$f" || return 1
   command -v jq >/dev/null 2>&1 || return 1
   cwd="${PWD:-}"
   cwdp=$(pwd -P 2>/dev/null) || cwdp="$cwd"

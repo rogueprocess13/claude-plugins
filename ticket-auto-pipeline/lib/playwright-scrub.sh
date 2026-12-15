@@ -89,8 +89,8 @@ _ps_secret="${UAT_TEST_PASSWORD:-}"
 if [ -z "$_ps_secret" ] && [ -f ./CLAUDE.md ] && [ -f "$_ps_lib/claude-md-field.sh" ]; then
   # shellcheck source=/dev/null
   source "$_ps_lib/claude-md-field.sh" 2>/dev/null || true
-  # On a host with two Linux users the field is read only from a file of
-  # this user, or of root (claude_md_secret_field); else as before.
+  # On a host with two Linux users the field is read only from a file the
+  # rule of claude_md_secret_field accepts; else as before.
   if declare -f claude_md_secret_field >/dev/null 2>&1; then
     _ps_secret=$(claude_md_secret_field ./CLAUDE.md UAT_TEST_PASSWORD || true)
   elif [ -e /etc/fleet-controller/deployment.json ] || [ -L /etc/fleet-controller/deployment.json ]; then

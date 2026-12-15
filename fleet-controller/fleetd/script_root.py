@@ -323,7 +323,8 @@ def worker_zones(environ=None):
 
     if _helper.two_user():
         # Two users: `HOME` is control's own home. The worker's is in the
-        # user database, under the user id the deployment file names.
+        # user database, under the user id the deployment file names. A
+        # user id with no entry there raises (`trust_refusal` refuses).
         add("the workers' home folder", _helper.worker_home())
     else:
         add("the workers' home folder", env.get('HOME') or str(Path.home()))
@@ -374,6 +375,11 @@ def script_root_trust_problems(root, environ=None, uid=None, zones=None,
     try:
         return _trust_problems(Path(root), environ, uid, zones,
                                parents_below)
+    except LookupError:
+        # helper.worker_home: two users, and the worker's user id has no
+        # entry in the user database.
+        return ["the worker's user has no home folder in the user database, "
+                'so the folder cannot be shown to be outside it']
     except Exception as exc:  # noqa: BLE001 - warn-only: never stops a start
         return [f'the check could not run ({type(exc).__name__})']
 

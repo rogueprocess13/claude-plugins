@@ -173,17 +173,44 @@ class PluginRootParityTest(unittest.TestCase):
 
 
 _TWO_USER = ('source "$1"; _PLUGIN_ROOT_DEPLOYMENT_FILE="$2"; '
-             '_PLUGIN_ROOT_UID="$3"; plugin_root "$4"')
+             '_PLUGIN_ROOT_UID="$3"; _PLUGIN_ROOT_GID="$4"; '
+             '_PLUGIN_ROOT_TOP="$5"; plugin_root "$6"')
 _TWO_USER_RECORDS = ('source "$1"; _PLUGIN_ROOT_DEPLOYMENT_FILE="$2"; '
-                     '_PLUGIN_ROOT_UID="$3"; plugin_root_records')
+                     '_PLUGIN_ROOT_UID="$3"; _PLUGIN_ROOT_GID="$4"; '
+                     '_PLUGIN_ROOT_TOP="$5"; plugin_root_records')
+_REFUSED_WORKER = 'does not belong to this user or to root'
+_REFUSED_CONTROL = ('it or a folder above it is a link, or another user '
+                    'could change it')
+
+
+class _Mode:
+    """Who asks: the deployment file, the user and group ids, and the
+    folder the walk starts at."""
+
+    def __init__(self, label, deployment, uid=None, gid=None, top='/'):
+        self.label, self.deployment = label, deployment
+        self.uid, self.gid, self.top = uid, gid, top
+
+    def kwargs(self):
+        return dict(deployment_file=self.deployment, uid=self.uid,
+                    gid=self.gid, top=self.top)
+
+    def argv(self):
+        return [self.deployment,
+                '' if self.uid is None else str(self.uid),
+                '' if self.gid is None else str(self.gid), self.top]
 
 
 class TwoUserParityTest(unittest.TestCase):
     """Two Linux users (two-user-split P7): on a host with a deployment
-    file, steps 2 and 3 use a file only when it belongs to the caller's own
-    user or to root. The deployment file's path and the user id are
-    arguments on both sides (shell variables set after sourcing, keyword
-    arguments in Python), so no case needs root or reads /etc."""
+    file, steps 2 and 3 use a file under one of two rules. The worker (the
+    user the file names) reads a file that belongs to its own user or to
+    root. Control (every other process) uses a file only when nobody but
+    itself and root can change it or put something else in its place. The
+    deployment file's path, the user and group ids and the folder the walk
+    starts at are arguments on both sides (shell variables set after
+    sourcing, keyword arguments in Python), so no case needs root or reads
+    /etc."""
 
     # Resolved by step 2 or 3 from files under the case's HOME.
     FROM_HOME = ('one-record', 'two-scopes', 'downgrade', 'dev-root',
@@ -195,38 +222,141 @@ class TwoUserParityTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls._tmp = tempfile.mkdtemp(prefix='fleetd-plugin-root-2u-')
+        tmp = Path(cls._tmp)
         cls.cases = {name: _Case(name, cls._tmp) for name in _cases()}
-        cls.present = str(Path(cls._tmp) / 'deployment.json')
-        Path(cls.present).write_text('')
-        cls.dangling = str(Path(cls._tmp) / 'dangling.json')
-        os.symlink(str(Path(cls._tmp) / 'nowhere'), cls.dangling)
-        cls.absent = str(Path(cls._tmp) / 'no-such-deployment.json')
-        cls.other = os.geteuid() + 4242
+        me = os.geteuid()
+        cls.other = me + 4242
+        cls.other_gid = os.getegid() + 4242
+        cls.absent = str(tmp / 'no-such-deployment.json')
+        control = str(tmp / 'deployment.json')
+        Path(control).write_text(
+            '{"version": 1, "two_user": true,\n "worker_uid"\t: %d}\n'
+            % (me + 1))
+        empty = str(tmp / 'deployment-empty.json')
+        Path(empty).write_text('')
+        worker = str(tmp / 'deployment-worker.json')
+        Path(worker).write_text('{"two_user": true, "worker_uid": %d}' % me)
+        worker_other = str(tmp / 'deployment-worker-other.json')
+        Path(worker_other).write_text(
+            '{"worker_uid":%d,"worker_uid":%d}' % (cls.other, me))
+        dangling = str(tmp / 'dangling.json')
+        os.symlink(str(tmp / 'nowhere'), dangling)
+        top = cls._tmp
+        cls.no_file = _Mode('no file, other user', cls.absent, cls.other,
+                            cls.other_gid)
+        cls.control = _Mode('control, own files', control, top=top)
+        cls.control_empty = _Mode('control (empty file), own files', empty,
+                                  top=top)
+        cls.control_other = _Mode('control, other user', control, cls.other,
+                                  top=top)
+        cls.control_group = _Mode('control, another group', control,
+                                  gid=cls.other_gid, top=top)
+        cls.control_root = _Mode('control, walked from /', control)
+        cls.control_dangling = _Mode('control (dangling file), other user',
+                                     dangling, cls.other, top=top)
+        cls.worker = _Mode('worker, own files', worker, top=top)
+        cls.worker_root = _Mode('worker, walked from /', worker)
+        cls.worker_other = _Mode('worker, other user', worker_other,
+                                 cls.other, top=top)
+        cls.modes = (cls.no_file, cls.control, cls.control_empty,
+                     cls.control_other, cls.control_group, cls.control_root,
+                     cls.control_dangling, cls.worker, cls.worker_root,
+                     cls.worker_other)
+        # What a worker can do to files that stay control's own or root's:
+        # a link in a folder it may write, and a folder it may rename in.
+        cls.changed = {}
+        for name, case, change in (
+                ('link-plugins', 'one-record', cls._link_plugins),
+                ('link-claude', 'one-record', cls._link_claude),
+                ('link-home', 'one-record', cls._link_home),
+                ('link-skills-lib', 'dev-root', cls._link_skills_lib),
+                ('write-home', 'one-record', cls._write('home')),
+                ('write-claude', 'one-record', cls._write('home/.claude')),
+                ('write-plugins', 'one-record',
+                 cls._write('home/.claude/plugins')),
+                ('write-skills-lib', 'dev-root',
+                 cls._write('home/.claude/skills/lib')),
+                ('write-record', 'one-record', cls._write(
+                    'home/.claude/plugins/installed_plugins.json')),
+                ('write-pointer', 'dev-root', cls._write(
+                    'home/.claude/skills/lib/.plugin-root')),
+                ('write-above-answer', 'one-record', cls._write(
+                    'home/.claude/plugins/cache/test-marketplace')),
+                ('write-above-dev', 'dev-root', cls._write('dev')),
+                ('write-above-planner', 'planner-pointer',
+                 cls._write('dev')),
+                ('link-manifest', 'one-record', cls._link_manifest),
+                ('link-answer', 'one-record', cls._link_answer)):
+            folder = tmp / ('changed-' + name)
+            folder.mkdir()
+            built = _Case(case, str(folder))
+            change(built)
+            cls.changed[name] = built
+
+    @staticmethod
+    def _link_plugins(case):
+        plugins = case.dir / 'home' / '.claude' / 'plugins'
+        plugins.rename(case.dir / 'elsewhere')
+        os.symlink(str(case.dir / 'elsewhere'), str(plugins))
+
+    @staticmethod
+    def _link_claude(case):
+        claude = case.dir / 'home' / '.claude'
+        claude.rename(case.dir / 'home' / '.claude-real')
+        os.symlink('.claude-real', str(claude))
+
+    @staticmethod
+    def _link_home(case):
+        (case.dir / 'home').rename(case.dir / 'home-real')
+        os.symlink('home-real', str(case.dir / 'home'))
+
+    @staticmethod
+    def _link_skills_lib(case):
+        lib = case.dir / 'home' / '.claude' / 'skills' / 'lib'
+        lib.rename(lib.parent / 'lib-real')
+        os.symlink('lib-real', str(lib))
+
+    @staticmethod
+    def _write(rel):
+        def change(case):
+            path = case.dir / rel
+            path.chmod(path.stat().st_mode | 0o002)
+        return change
+
+    @staticmethod
+    def _link_manifest(case):
+        manifest = Path(case.fields['EXPECT']) / '.claude-plugin' / 'plugin.json'
+        manifest.rename(manifest.parent / 'real.json')
+        os.symlink('real.json', str(manifest))
+
+    @staticmethod
+    def _link_answer(case):
+        answer = Path(case.fields['EXPECT'])
+        answer.rename(answer.parent / (answer.name + '-real'))
+        os.symlink(answer.name + '-real', str(answer))
 
     @classmethod
     def tearDownClass(cls):
         shutil.rmtree(cls._tmp, ignore_errors=True)
 
-    def _python(self, case, deployment, uid):
+    def _python(self, case, mode, text=False):
         err = io.StringIO()
         got = plugin_root.plugin_root(
             case.fields['PLUGIN'], home=str(case.dir / 'home'),
             cwd=case.fields['CWD'], env=case.env(),
-            sleep=lambda _secs: None, stderr=err,
-            deployment_file=deployment, uid=uid)
+            sleep=lambda _secs: None, stderr=err, **mode.kwargs())
+        if text:
+            return got or '', err.getvalue()
         return (got or '', 0 if got else 1,
                 len(err.getvalue().splitlines()))
 
-    def _bash(self, script, case, deployment, uid):
-        return case.run(['bash', '-c', _TWO_USER, '_', str(script),
-                         deployment, '' if uid is None else str(uid),
-                         case.fields['PLUGIN']])
+    def _bash(self, script, case, mode):
+        return case.run(['bash', '-c', _TWO_USER, '_', str(script)]
+                        + mode.argv() + [case.fields['PLUGIN']])
 
-    def _modes(self):
-        return (('no file, other user', self.absent, self.other),
-                ('file, own user', self.present, None),
-                ('file, other user', self.present, self.other),
-                ('dangling file, other user', self.dangling, self.other))
+    def _want(self, case):
+        return (case.fields['EXPECT'], int(case.fields['RC']),
+                int(case.fields['STDERR']))
 
     def test_the_named_cases_exist(self):
         for name in self.FROM_HOME + self.OWN_TREE:
@@ -234,101 +364,167 @@ class TwoUserParityTest(unittest.TestCase):
             self.assertTrue(self.cases[name].fields['EXPECT'], name)
 
     def test_bash_and_python_agree_in_every_mode(self):
-        for name, case in self.cases.items():
-            for label, deployment, uid in self._modes():
-                want = self._python(case, deployment, uid)
+        every = dict(self.cases)
+        every.update(self.changed)
+        for name, case in every.items():
+            for mode in self.modes:
+                want = self._python(case, mode)
                 for script in BASH_COPIES:
-                    with self.subTest(case=name, mode=label,
+                    with self.subTest(case=name, mode=mode.label,
                                       side=str(script.relative_to(REPO))):
-                        self.assertEqual(
-                            self._bash(script, case, deployment, uid), want)
+                        self.assertEqual(self._bash(script, case, mode), want)
 
     def test_no_file_and_own_files_change_nothing(self):
         for name, case in self.cases.items():
-            want = (case.fields['EXPECT'], int(case.fields['RC']),
-                    int(case.fields['STDERR']))
-            for deployment, uid in ((self.absent, self.other),
-                                    (self.present, None)):
-                with self.subTest(case=name, deployment=deployment):
-                    self.assertEqual(self._python(case, deployment, uid), want)
+            for mode in (self.no_file, self.control, self.control_empty,
+                         self.worker, self.worker_root):
+                with self.subTest(case=name, mode=mode.label):
+                    self.assertEqual(self._python(case, mode),
+                                     self._want(case))
 
     def test_another_users_record_or_pointer_gives_no_folder(self):
         for name in self.FROM_HOME:
             case = self.cases[name]
-            for deployment in (self.present, self.dangling):
-                with self.subTest(case=name, deployment=deployment):
-                    got, code, lines = self._python(case, deployment,
-                                                    self.other)
-                    self.assertEqual((got, code), ('', 1))
-                    self.assertGreaterEqual(lines, 1)
+            for mode, said in ((self.control_other, _REFUSED_CONTROL),
+                               (self.control_dangling, _REFUSED_CONTROL),
+                               (self.worker_other, _REFUSED_WORKER)):
+                with self.subTest(case=name, mode=mode.label):
+                    got, err = self._python(case, mode, text=True)
+                    self.assertEqual(got, '')
+                    self.assertIn(said, err)
+                    self.assertIn('two-user deployment', err)
 
-    def test_the_refusal_names_the_file(self):
-        case = self.cases['one-record']
-        err = io.StringIO()
-        self.assertIsNone(plugin_root.plugin_root(
-            case.fields['PLUGIN'], home=str(case.dir / 'home'),
-            cwd=case.fields['CWD'], env=case.env(), stderr=err,
-            deployment_file=self.present, uid=self.other))
-        self.assertIn('does not belong to this user or to root',
-                      err.getvalue())
-        self.assertIn('two-user deployment', err.getvalue())
+    def test_who_is_the_worker(self):
+        """The first "worker_uid" of the file, against the caller's id."""
+        for mode, role in ((self.no_file, 'none'), (self.control, 'control'),
+                           (self.control_empty, 'control'),
+                           (self.control_dangling, 'control'),
+                           (self.worker, 'worker'),
+                           (self.worker_other, 'worker')):
+            with self.subTest(mode=mode.label):
+                self.assertEqual(plugin_root._Trust(
+                    mode.deployment, mode.uid).role, role)
+                done = subprocess.run(
+                    ['bash', '-c', 'source "$1"; '
+                     '_PLUGIN_ROOT_DEPLOYMENT_FILE="$2"; _PLUGIN_ROOT_UID="$3"; '
+                     '_plugin_root_role; printf %s "$_PLUGIN_ROOT_ROLE"', '_',
+                     str(BASH_COPIES[0])] + mode.argv()[:2],
+                    capture_output=True, text=True)
+                self.assertEqual(done.stdout, role)
+
+    def test_control_takes_nothing_through_a_link_or_a_shared_folder(self):
+        """Every changed case: the files are still the caller's own, so the
+        worker's rule and a host with no deployment file answer as before.
+        Control never answers with the folder the changed path leads to: it
+        gives nothing, or (a refused pointer beside a good record) the
+        record's folder, and one line names what it refused."""
+        for name, case in self.changed.items():
+            with self.subTest(case=name):
+                for mode in (self.no_file, self.worker):
+                    self.assertEqual(self._python(case, mode),
+                                     self._want(case), mode.label)
+                got, err = self._python(case, self.control, text=True)
+                self.assertIn(_REFUSED_CONTROL, err)
+                self.assertNotEqual(got, case.fields['EXPECT'])
+                if got:
+                    self.assertTrue(got.startswith(
+                        str(case.dir / 'home/.claude/plugins/cache/')), got)
+
+    def test_a_group_that_is_not_the_callers_own(self):
+        """A folder its group may write passes only when that group is the
+        caller's own."""
+        case = _Case('one-record', tempfile.mkdtemp(dir=self._tmp))
+        folder = case.dir / 'home' / '.claude'
+        folder.chmod(folder.stat().st_mode | 0o020)
+        self.assertEqual(self._python(case, self.control), self._want(case))
+        self.assertEqual(self._python(case, self.control_group)[:2], ('', 1))
+        for script in BASH_COPIES:
+            self.assertEqual(self._bash(script, case, self.control_group),
+                             self._python(case, self.control_group))
 
     def test_the_callers_own_tree_still_answers(self):
         for name in self.OWN_TREE:
             case = self.cases[name]
-            with self.subTest(case=name):
-                self.assertEqual(
-                    self._python(case, self.present, self.other),
-                    (case.fields['EXPECT'], 0, 0))
+            for mode in (self.control_other, self.worker_other,
+                         self.control_root):
+                with self.subTest(case=name, mode=mode.label):
+                    self.assertEqual(self._python(case, mode),
+                                     (case.fields['EXPECT'], 0, 0))
 
     def test_an_answer_folder_of_another_user_is_refused(self):
         """A record of the caller's own that names another user's folder
         cannot be built without root, so the rule for the answer is shown
         through `_Trust.answer` directly."""
-        case = self.cases['one-record']
+        answer = self.cases['one-record'].fields['EXPECT']
         err = io.StringIO()
-        trust = plugin_root._Trust(self.present, self.other, err)
-        self.assertFalse(trust.answer(case.fields['EXPECT']))
-        self.assertTrue(plugin_root._Trust(self.present, None, err).answer(
-            case.fields['EXPECT']))
-        self.assertTrue(plugin_root._Trust(self.absent, self.other, err).answer(
-            case.fields['EXPECT']))
+
+        def trust(mode):
+            return plugin_root._Trust(mode.deployment, mode.uid, err,
+                                      mode.gid, mode.top)
+
+        for mode in (self.control_other, self.worker_other):
+            self.assertFalse(trust(mode).answer(answer), mode.label)
+        for mode in (self.control, self.worker, self.no_file):
+            self.assertTrue(trust(mode).answer(answer), mode.label)
 
     def test_a_root_owned_file_passes_for_any_user(self):
-        for path in ('/etc/passwd', '/etc/hostname', '/usr'):
+        """The worker's rule on a root-owned path, and control's on a
+        root-owned file below folders only root can change."""
+        for path in ('/etc/passwd', '/etc/hostname', '/usr/bin/env'):
             try:
-                if os.stat(path).st_uid != 0:
-                    continue
+                chain = [os.lstat(p) for p in
+                         (path, os.path.dirname(path), '/usr', '/etc', '/')]
             except OSError:
                 continue
+            if any(st.st_uid != 0 or st.st_mode & 0o022 for st in chain) \
+                    or os.path.islink(path):
+                continue
             err = io.StringIO()
-            self.assertTrue(plugin_root._Trust(self.present, self.other,
-                                               err).ok(path))
-            done = subprocess.run(
-                ['bash', '-c', 'source "$1"; _PLUGIN_ROOT_DEPLOYMENT_FILE="$2"; '
-                 '_PLUGIN_ROOT_UID="$3"; _plugin_root_trusted "$4"', '_',
-                 str(BASH_COPIES[0]), self.present, str(self.other), path],
-                capture_output=True, text=True)
-            self.assertEqual((done.returncode, done.stderr), (0, ''))
+            self.assertTrue(plugin_root._Trust(
+                self.worker_other.deployment, self.other, err).ok(path))
+            self.assertTrue(plugin_root._Trust(
+                self.control.deployment, self.other, err).fixed(path))
+            for function, deployment in (
+                    ('_plugin_root_trusted', self.worker_other.deployment),
+                    ('_plugin_root_fixed', self.control.deployment)):
+                done = subprocess.run(
+                    ['bash', '-c', 'source "$1"; '
+                     '_PLUGIN_ROOT_DEPLOYMENT_FILE="$2"; '
+                     '_PLUGIN_ROOT_UID="$3"; "$4" "$5"', '_',
+                     str(BASH_COPIES[0]), deployment, str(self.other),
+                     function, path],
+                    capture_output=True, text=True)
+                self.assertEqual((done.returncode, done.stderr), (0, ''),
+                                 function)
             return
         self.skipTest('no root-owned path on this host')
+
+    def test_the_words_of_stat_are_not_compared(self):
+        """A locale that translates `stat`'s words changes no answer: the
+        owner, group and raw mode are read as numbers."""
+        text = BASH_COPIES[0].read_text()
+        self.assertIn("LC_ALL=C stat -c '%u %g %f'", text)
+        self.assertNotIn('%F', text)
 
     def test_records_follows_the_rule_on_both_sides(self):
         case = self.cases['two-scopes']
         kwargs = dict(home=str(case.dir / 'home'), cwd=case.fields['CWD'],
                       stderr=io.StringIO())
-        self.assertIsNone(plugin_root.records(
-            deployment_file=self.present, uid=self.other, **kwargs))
-        self.assertEqual(
-            plugin_root.records(deployment_file=self.present, **kwargs),
-            {'ticket-auto-pipeline': ('0.9.4', case.fields['EXPECT'])})
-        self.assertEqual(
-            plugin_root.records(deployment_file=self.absent, uid=self.other,
-                                **kwargs),
-            {'ticket-auto-pipeline': ('0.9.4', case.fields['EXPECT'])})
-        done = case.run(['bash', '-c', _TWO_USER_RECORDS, '_',
-                         str(BASH_COPIES[0]), self.present, str(self.other)])
-        self.assertEqual(done[:2], ('', 1))
+        full = {'ticket-auto-pipeline': ('0.9.4', case.fields['EXPECT'])}
+        for mode in (self.control_other, self.worker_other):
+            self.assertIsNone(plugin_root.records(**mode.kwargs(), **kwargs))
+            done = case.run(['bash', '-c', _TWO_USER_RECORDS, '_',
+                             str(BASH_COPIES[0])] + mode.argv())
+            self.assertEqual(done[:2], ('', 1))
+        for mode in (self.control, self.worker, self.no_file):
+            self.assertEqual(
+                plugin_root.records(**mode.kwargs(), **kwargs), full)
+        linked = self.changed['link-plugins']
+        kwargs['home'] = str(linked.dir / 'home')
+        self.assertIsNone(
+            plugin_root.records(**self.control.kwargs(), **kwargs))
+        self.assertIsNotNone(
+            plugin_root.records(**self.worker.kwargs(), **kwargs))
 
     def test_neither_side_reads_the_path_or_the_user_from_the_environment(self):
         text = BASH_COPIES[0].read_text()
