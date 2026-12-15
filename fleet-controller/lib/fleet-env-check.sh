@@ -497,7 +497,11 @@ fi
 # fleet-env-check safe to run inside `make test`, where CLAUDE_CMD is
 # frequently set to an arbitrary test stub whose argv this probe must not
 # execute unasked.
-if [ "${FLEET_ENV_CHECK_LIVE_PROBE:-false}" = "true" ]; then
+if [ "${FLEET_ENV_CHECK_LIVE_PROBE:-false}" = "true" ] && [ "${FLEET_HELPER_NARROWED:-}" = "1" ]; then
+  # fleetd started this check with the narrowed helper environment, which has
+  # no model login: a worker turn from here says nothing about a real worker.
+  _var "FLEET_WORKER_PERMISSION_PROBE" "info" "" "probe" "skipped: this check runs with the narrowed helper environment (no model login); run fleet-env-check.sh in a terminal for the live probe"
+elif [ "${FLEET_ENV_CHECK_LIVE_PROBE:-false}" = "true" ]; then
   _probe_bin="${CLAUDE_CMD:-${CLAUDE_BIN:-claude}}"
   # shellcheck disable=SC2206
   _probe_words=(${_probe_bin})

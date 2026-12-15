@@ -277,7 +277,7 @@ class ItemEnvTest(_Tmp):
         # Design D2: new runner code builds its environment by name. The
         # copies that exist are debt and may only go down.
         source = Path(orchestration.__file__).read_text()
-        self.assertLessEqual(source.count("{**os.environ}"), 4)
+        self.assertEqual(source.count("{**os.environ}"), 0)
 
 
 class FlowTriggerTest(_Tmp):

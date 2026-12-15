@@ -509,6 +509,7 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_script_root_supervisor.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_helper_env_static.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_helper_env_report.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_helper_env_narrow.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_env.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_env_children.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_ledger_format.py -v

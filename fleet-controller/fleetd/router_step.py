@@ -193,12 +193,11 @@ def _run(argv, timeout, cwd=None, lib_dir=None):
     The child runs through `run_group`: its own process group, killed whole
     on a timeout.
     """
-    env = {
-        **os.environ,
+    env = _helper.environ_with({
         'CLAUDE_SKILLS_LIB': os.environ.get('CLAUDE_SKILLS_LIB',
                                             str(lib_dir_path(lib_dir))),
         'TICKET_RUN_TRIGGER': 'fleetd',
-    }
+    })
     try:
         return run_group(argv, timeout, cwd=cwd, env=env)
     except OSError as exc:

@@ -17,6 +17,21 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## fleet-controller 0.119.0 (2026-12-15) — two-user-split P5: the narrowed helper environment
+
+Structure, not a security boundary, until the split is on and the self-check passes on the built image. **With `FLEET_HELPER_ENV_MODE` unset and no deployment file nothing changes.**
+
+- **`FLEET_HELPER_ENV_MODE`** (new `features.json` entry): `inherit` (default) or `narrow`. In `narrow` a helper (a script or tool fleetd runs and waits for) gets a fixed `PATH`, the setting names, and the credential groups and names of its own row in `fleetd/helpers.tsv`, and nothing else: no model login, no dashboard or fleetd token, no `LD_*`, `PYTHON*`, `BASH_ENV`, `ENV` or `GIT_*`. The narrowing is at the one call point in `fleetd/helper.py`. An unknown value reads as `inherit`, with one line.
+- **Forced in a two-user deployment** (or with a bad deployment file), whatever the setting says: `PATH` is then the file's `control_path` and `HOME` the home of fleetd's own user. New self-check item `helper-env`: it fails, and nothing is dispatched, while a helper would get the whole environment, a table row names an unknown group or the file has no `control_path`.
+- **Visible, never silent.** `narrow` prints one line per helper id with the dropped names and rules, and once the needed tools missing on the fixed `PATH`; `helper-env-report.json` gets `mode: narrow` and `dropped`. Names only. An environment that cannot be built stops the helper; it never runs with the whole one.
+- **The 12 `untraced` rows of `helpers.tsv` are traced**, and other rows were corrected, because they now decide something: the scripts a dispatch-table item or a phase bracket starts keep `LOG_FILE`, `merge-poll` also needs the tracker, `router-step` and `playwright-scrub` need the test password they remove from snapshots, `gitnexus-refresh` the ssh agent. New groups: `slack`, `slack-channel`, `score-export`, `ssh-agent`, `verify-login`, `worker-command`.
+- **One builder.** The last 14 whole-environment copies in 7 modules use `helper.environ_with`; `whole-env-baseline.tsv` has no line left. In `inherit` the report's `would_drop` now follows the table rows, so it also lists a credential whose group the row does not have.
+- **Flag-off proof:** the recorded helper starts (`fixtures/helper-parity/*.json`: argument list, options and whole environment of every call site, recorded before the move) and the frozen cycle trace pass unchanged; the three moved copies no recorded site covers are compared with the old expression in `test_helper_env_narrow.py`.
+- **Tests:** `fleetd/tests/test_helper_env_narrow.py` (T85 in a real child process for every row; no recorded call site loses a name it sets; visibility; no fallback; forced by the deployment file).
+- **Claude version in `narrow`** (ticket-auto-pipeline 0.213.2): fleetd gives `ticket-preamble` the absolute path of `claude` as `FLEET_HELPER_CLAUDE`, and `run-identity.sh` asks that program for its version. The name is set in `narrow` only; `inherit` and a run by hand ask the `claude` on `PATH`, as before. `fleet-env-check.sh` skips its opt-in live probe in `narrow`, which has no model login.
+- **`control_path`**: an entry that holds a `:` is `BAD_VALUE` (`/usr/bin:.` would add the current folder).
+- **Before switching on one user:** have `jq`, `gh`, `git` and `python3` in a system folder and give `CLAUDE_BIN` an absolute path; git identity must be in git's own settings, not in `GIT_*` names. `narrow` has not run in a live deployment.
+
 ## fleet-controller 0.118.0 (2026-12-15) — two-user-split P3: worker zones walked by descriptor
 
 Not a security boundary until the split is on and the self-check passes on the built image. **With no deployment file nothing changes.** (0.117.0 is slice P2.)

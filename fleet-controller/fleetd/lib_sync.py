@@ -76,7 +76,7 @@ def check(root=None, timeout=DEFAULT_TIMEOUT_SECS, home=None, env=None):
 
 def _check(root, timeout, home, env):
     root = Path(root) if root is not None else _OWN_ROOT
-    env = dict(os.environ if env is None else env)
+    env = _helper.environ_with() if env is None else dict(env)
     if home is not None:
         env['HOME'] = str(home)
     if env.get('TICKET_LIB_SYNC_CHECK') == 'off':

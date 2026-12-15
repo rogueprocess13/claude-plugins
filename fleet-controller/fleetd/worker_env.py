@@ -11,11 +11,21 @@ A sidecar (fleetd's own telemetry exporter and observer) gets the `inherit`
 environment in both modes.
 
 A helper (a script or tool fleetd runs and waits for, started through
-`fleetd/helper.py`) is a third kind. In this version it gets fleetd's whole
-environment plus the names its call site sets, in both modes: nothing is
-dropped. What a narrowing by the lists below would drop is written, names
-only, to `helper-env-report.json` under the control directory
-(`FLEET_CONTROL_STATE_DIR`), and nowhere when that is unset.
+`fleetd/helper.py`) is a third kind, with a setting of its own
+(`FLEET_HELPER_ENV_MODE`, read in `helper.py`):
+
+  inherit    (default) fleetd's whole environment plus the names its call
+             site sets, as before: nothing is dropped.
+  narrow     (always, in a two-user deployment) a fixed `PATH`, the control
+             user's `HOME`, the setting names, the credential groups of the
+             helper's row in `helpers.tsv` and no others, and the names of
+             that row. `narrow_helper_env` builds it.
+
+With `FLEET_CONTROL_STATE_DIR` set the names are written to
+`helper-env-report.json` there: in `inherit` what `narrow` would drop, in
+`narrow` what it dropped. `helper.py` also prints one line per helper id
+with the dropped names, so a name a helper needs and does not get is
+visible with that setting unset too.
 
 This is NOT a security boundary. fleetd and its workers are one Linux user:
 a worker can read fleetd's environment from /proc, read the credential files
@@ -52,12 +62,16 @@ REPORT_NAME = 'worker-env-report.json'
 # The third kind of process (the other two are the spawn backend's).
 KIND_HELPER = 'helper'
 HELPER_REPORT_NAME = 'helper-env-report.json'
+# The second mode of the helper kind (`FLEET_HELPER_ENV_MODE`).
+MODE_NARROW = 'narrow'
 
 RULE_UNLISTED = 'unlisted'
 RULE_CONTROL_SECRET = 'never:control-secret'
 RULE_LOADER = 'never:loader'
 RULE_OPERATOR_REFUSED = 'operator-refused'
 RULE_NEVER_INHERITED = 'never-inherited'
+RULE_HELPER_NEVER = 'never:helper'
+RULE_GROUP = 'group-not-granted'
 
 _FLEETD_DIR = Path(__file__).resolve().parent
 _PLUGIN_DIR = _FLEETD_DIR.parent
@@ -183,6 +197,111 @@ def never_rule(name):
     return None
 
 
+# ── The helper kind's lists (`narrow` mode) ─────────────────────────────────
+
+# Plain names control's scripts read that are on no list above, because a
+# worker must not inherit them (`_NEVER_INHERITED`) or gets them with a
+# worker group. No credential.
+HELPER_PLAIN = (
+    'FLEET_WORKER_EXCHANGE_DIR', 'FLEET_SCRIPT_ROOT',
+    'FLEET_CONTROL_FACTS_DIR',
+    # The label a phase bracket's log line carries.
+    'ANTHROPIC_MODEL',
+)
+# Groups only a helper is given, beside `tracker` and `github`. The worker
+# groups (model, telemetry, verify, toolchain) are never given to a helper.
+HELPER_GROUPS = {
+    'slack': ('SLACK_BOT_TOKEN', 'SLACK_CHANNEL'),
+    # The channel's name without the token (the preamble writes it into the
+    # ticket's env file).
+    'slack-channel': ('SLACK_CHANNEL',),
+    # fleetd's own score exporter (its host is a plain setting name).
+    'score-export': ('LANGFUSE_PUBLIC_KEY', 'LANGFUSE_SECRET_KEY'),
+    # git over ssh (fetch, push).
+    'ssh-agent': ('SSH_AUTH_SOCK',),
+    # The password the scrubber removes from browser snapshots: it must know
+    # the text it looks for.
+    'verify-login': ('UAT_TEST_PASSWORD',),
+    # The env check looks whether the worker command can be found.
+    'worker-command': ('CLAUDE_BIN', 'CLAUDE_CMD'),
+}
+NO_GROUP = 'none'
+
+# The helper never-list is the worker's plus these and every `GIT_*`,
+# `LD_*` and `PYTHON*` name. A name here reaches no
+# helper from any list; a never-list name that a row's own group holds
+# (the notifier's token, gh's settings folder) is given to that row only.
+_HELPER_NEVER_NAMES = frozenset({'GH_CONFIG_DIR', 'XDG_CONFIG_HOME'})
+# Set by fleetd for every helper, never inherited.
+HELPER_SET_BY_FLEETD = 'CLAUDE_SKILLS_LIB'
+# What replaces fleetd's own `PATH`, unless the deployment file names one.
+HELPER_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+
+
+def helper_groups():
+    """Every credential group a row of `helpers.tsv` may name."""
+    out = dict(HELPER_GROUPS)
+    out.update(_borrowed_groups())
+    return out
+
+
+def unknown_helper_groups(text):
+    """The words of a row's `groups` column that are no known group."""
+    known = helper_groups()
+    return [word for word in text.split()
+            if word != NO_GROUP and word not in known]
+
+
+def helper_drop_rule(name, extra_names='', row_groups=''):
+    """The rule under which `narrow` keeps `name` from a helper whose table
+    row has these `extra_names` (space separated, `*` allowed) and
+    `groups`, or None when the helper gets it. A loader name loses to
+    nothing; then the row's own groups win; then the never-list; then the
+    fixed lists and the row's names. An unknown group gives nothing."""
+    if name in LOADER_NAMES or name.startswith(('LD_', 'PYTHON')):
+        return RULE_LOADER
+    known = helper_groups()
+    if any(name in known.get(word, ()) for word in row_groups.split()):
+        return None
+    rule = never_rule(name)
+    if rule:
+        return rule
+    if name in _HELPER_NEVER_NAMES or name.startswith('GIT_'):
+        return RULE_HELPER_NEVER
+    if name in BACKEND_INJECTED:
+        return RULE_NEVER_INHERITED
+    if name in BASE or name in NETWORK or name in HELPER_PLAIN:
+        return None
+    if any(name in members for members in known.values()):
+        return RULE_GROUP
+    if name in _HELPER_SETTINGS or any(
+            fnmatch.fnmatchcase(name, pattern)
+            for pattern in extra_names.split() if pattern != '-'):
+        return None
+    return RULE_UNLISTED
+
+
+def narrow_helper_env(env, extra_names='', row_groups='', path=HELPER_PATH,
+                      home=None):
+    """Return (narrowed environment, {dropped name: rule}) for one helper.
+
+    `env` is what the call site would give it: fleetd's own environment,
+    or a subset, plus the names the site sets. `PATH` is always `path`;
+    `HOME` is `home` when given. Values are passed on as they are and are
+    never looked at."""
+    out, dropped = {}, {}
+    for name, value in env.items():
+        rule = helper_drop_rule(name, extra_names, row_groups)
+        if rule is None:
+            out[name] = value
+        else:
+            dropped[name] = rule
+    out['PATH'] = path
+    if home is not None:
+        out['HOME'] = home
+    return out, dropped
+
+
 # ── Setting names ───────────────────────────────────────────────────────────
 
 def _feature_names():
@@ -213,6 +332,7 @@ def _settings_file_names(path=SETTINGS_FILE):
 
 FEATURE_NAMES = _feature_names()
 SCRIPT_SETTING_NAMES = _settings_file_names()
+_HELPER_SETTINGS = frozenset(FEATURE_NAMES) | frozenset(SCRIPT_SETTING_NAMES)
 
 _borrowed_cache = None
 
@@ -355,8 +475,9 @@ def build_env(kind, mode, environ, fleet_values, extra_env):
 
     kind: a sidecar gets the `inherit` start set whatever the mode. A
     helper gets all of `environ` plus `fleet_values` and `extra_env`, values
-    as given, in both modes: no list, no never-list and no fixed drop is
-    applied to it in this version.
+    as given, in both modes: a worker mode does not change a helper, and
+    `helper.py` narrows what this returns when `FLEET_HELPER_ENV_MODE` says
+    so (`narrow_helper_env`).
     """
     if kind == KIND_HELPER:
         env = dict(environ)
@@ -462,53 +583,55 @@ def write_report(state_dir, report, name=REPORT_NAME):
 
 
 def reset_for_test():
-    global _helper_pending
+    global _helper_pending, _helper_mode
     _logged.clear()
     _last_report.clear()
     _helper_seen.clear()
+    _helper_mode = MODE_INHERIT
     _helper_pending = False
 
 
 # ── The helper kind's report ────────────────────────────────────────────────
 
 # helper id -> {'names': set, 'would_drop': {name: rule}}: every name seen
-# in that helper's environment since fleetd started. Names only.
+# in that helper's environment, before a narrowing, since fleetd started.
+# Names only.
 _helper_seen = {}
 _helper_pending = False
+# The helper mode the names were noted under.
+_helper_mode = MODE_INHERIT
 # Never waited for by a helper start: a note that cannot take it at once is
 # skipped, and so is a write while another one runs.
 _helper_lock = threading.Lock()
 _helper_write_lock = threading.Lock()
 
 
-def helper_would_drop(names, extra_names=''):
-    """{name: rule} for the names a narrowing by this module's lists would
-    remove from a helper: a never-list name, and a name that is on no fixed
-    list and is not one the helper's own table row gives it (`extra_names`,
-    space separated, `*` allowed)."""
-    keep = listed_names()
-    own = [pattern for pattern in extra_names.split() if pattern != '-']
+def helper_would_drop(names, extra_names='', row_groups=''):
+    """{name: rule} for the names `narrow` keeps from a helper with this
+    table row (`helper_drop_rule`)."""
     out = {}
     for name in names:
-        rule = never_rule(name)
-        if rule is None and name not in keep and not any(
-                fnmatch.fnmatchcase(name, pattern) for pattern in own):
-            rule = RULE_UNLISTED
+        rule = helper_drop_rule(name, extra_names, row_groups)
         if rule:
             out[name] = rule
     return out
 
 
-def note_helper(helper_id, env, environ, extra_names=''):
+def note_helper(helper_id, env, environ, extra_names='', row_groups='',
+                mode=MODE_INHERIT):
     """Keep the names of one helper start for the report. `env` is what the
-    call site gives the child, `None` when the child inherits `environ`.
-    No value is read. Cheap when every name was seen before; skipped when
-    another thread holds the note."""
-    global _helper_pending
+    call site gives the child, `None` when the child inherits `environ`;
+    in `narrow` mode it is the environment before the narrowing. No value
+    is read. Cheap when every name was seen before; skipped when another
+    thread holds the note."""
+    global _helper_pending, _helper_mode
     names = (environ if env is None else env).keys()
     if not _helper_lock.acquire(blocking=False):
         return
     try:
+        if mode != _helper_mode:
+            _helper_mode = mode
+            _helper_pending = True
         entry = _helper_seen.get(helper_id)
         if entry is not None and entry['names'].issuperset(names):
             return
@@ -518,7 +641,8 @@ def note_helper(helper_id, env, environ, extra_names=''):
         new = {str(name) for name in names} - entry['names']
         if not new:
             return
-        entry['would_drop'].update(helper_would_drop(new, extra_names))
+        entry['would_drop'].update(
+            helper_would_drop(new, extra_names, row_groups))
         entry['names'].update(new)
         _helper_pending = True
     finally:
@@ -531,25 +655,33 @@ def helper_report_pending():
 
 
 def helper_report():
-    """The helper kind's report: names and rules only."""
+    """The helper kind's report: names and rules only. `names` are the
+    names a helper got."""
+    narrow = _helper_mode == MODE_NARROW
     helpers = {}
     for helper_id, entry in _helper_seen.items():
+        drop = entry['would_drop']
         helpers[str(helper_id)] = {
-            'names': sorted(entry['names']),
-            'would_drop': [{'name': name, 'rule': rule}
-                           for name, rule
-                           in sorted(entry['would_drop'].items())],
+            'names': sorted(entry['names'] - set(drop) if narrow
+                            else entry['names']),
+            'dropped' if narrow else 'would_drop': [
+                {'name': name, 'rule': rule}
+                for name, rule in sorted(drop.items())],
         }
+    if narrow:
+        what = ('a helper gets the names listed and not the names under '
+                'dropped; PATH and HOME are set by fleetd')
+    else:
+        what = ('a helper gets every name listed (nothing is dropped in '
+                'this mode); would_drop is what FLEET_HELPER_ENV_MODE='
+                'narrow would remove')
     return {
         'kind': KIND_HELPER,
-        'mode': MODE_INHERIT,
+        'mode': _helper_mode,
         'helpers': helpers,
         'note': ('names and rules only, per helper id, of every start '
-                 'since fleetd started; a helper gets every name listed '
-                 '(nothing is dropped in this version); would_drop is '
-                 'what a narrowing by the worker lists and the row\'s own '
-                 'names would remove; not a security boundary: fleetd, its '
-                 'helpers and its workers are one user'),
+                 f'since fleetd started; {what}; not a security boundary '
+                 'while fleetd, its helpers and its workers are one user'),
     }
 
 

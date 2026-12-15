@@ -22,7 +22,7 @@ key or a value of the wrong type makes the file bad.
     workspace_gid  the group control and the worker share
     spawner_socket absolute path of the spawner's socket
     probe          absolute path of the probe
-    control_path   the control stage's PATH entries, absolute
+    control_path   the control stage's PATH entries, absolute, no ':'
     control_paths  control files and folders the probe tries to change
     secret_paths   secret files the probe tries to read
     control_ports  TCP ports only control may bind
@@ -63,6 +63,8 @@ Items measured by fleetd in this slice (plan 3.3 numbers in brackets):
     spawn-backend    the spawn backend in use can start a worker in a
                      two-user deployment (`LocalBackend` refuses; slice P2
                      adds the spawner backend and replaces this item)
+    helper-env       every helper fleetd starts gets a narrowed environment
+                     (`helper.narrow_problem`; slice P5)
 
 This is structure, not a security boundary, until the split is on and the
 self-check passes on the built image.
@@ -92,6 +94,7 @@ TRUSTED = 'trusted'
 BAD = 'bad'
 
 # Key -> kind. `int` never accepts a bool; `bool` accepts only a bool.
+_PATH_ENTRIES = 'path-entries'
 _INT, _BOOL, _PATH, _INTS, _PATHS, _PORTS = (
     'int', 'bool', 'path', 'ints', 'paths', 'ports')
 KEYS = {
@@ -104,7 +107,7 @@ KEYS = {
     'workspace_gid': _INT,
     'spawner_socket': _PATH,
     'probe': _PATH,
-    'control_path': _PATHS,
+    'control_path': _PATH_ENTRIES,
     'control_paths': _PATHS,
     'secret_paths': _PATHS,
     'control_ports': _PORTS,
@@ -121,7 +124,8 @@ _MAX_PATH = 4096
 
 # Item ids in the order they are checked and shown.
 ITEMS = ('deployment-file', 'worker-user', 'phase-dispatch', 'worker-env',
-         'dashboard-auth', 'control-dir', 'script-root', 'spawn-backend')
+         'dashboard-auth', 'control-dir', 'script-root', 'spawn-backend',
+         'helper-env')
 # The plan's numbers (section 3.3) where an item has one.
 PLAN_NUMBER = {'worker-user': '1', 'phase-dispatch': '6', 'worker-env': '7',
                'dashboard-auth': '8'}
@@ -185,6 +189,11 @@ def _check_value(kind, value):
     if kind == _PATH:
         return (isinstance(value, str) and value.startswith('/')
                 and 0 < len(value) <= _MAX_PATH and '\x00' not in value)
+    if kind == _PATH_ENTRIES:
+        # The entries are joined with ':' into one PATH: an entry that
+        # holds one is two, and the second need not be absolute.
+        return _check_value(_PATHS, value) and \
+            not any(':' in v for v in value)
     if kind in (_INTS, _PATHS, _PORTS):
         if not isinstance(value, list) or len(value) > _MAX_LIST:
             return False
@@ -343,6 +352,7 @@ Facts = namedtuple('Facts', [
     'control_dir',         # FLEET_CONTROL_STATE_DIR set (control_state.split)
     'script_root',         # '' when set, usable and complete, else a code
     'starts_workers',      # the spawn backend can start a worker
+    'helper_env',          # '' when helpers are narrowed, else a code
 ])
 
 
@@ -391,6 +401,7 @@ def evaluate(deployment, facts):
     add('control-dir', facts.control_dir, 'CONTROL_DIR_UNSET')
     add('script-root', not facts.script_root, facts.script_root)
     add('spawn-backend', facts.starts_workers, 'BACKEND_REFUSES_WORKERS')
+    add('helper-env', not facts.helper_env, facts.helper_env)
     return out
 
 

@@ -34,7 +34,8 @@ def passing_facts(**over):
     facts = dict(euid=EUID, phase_dispatch=True,
                  worker_env_mode=('allowlist', True),
                  dashboard_auth_off=False, control_token=True,
-                 control_dir=True, script_root='', starts_workers=True)
+                 control_dir=True, script_root='', starts_workers=True,
+                 helper_env='')
     facts.update(over)
     return a.Facts(**facts)
 
@@ -209,6 +210,16 @@ class LoadTest(_Files):
         self.write(good(spawner_socket='run/spawner.sock'))
         self._bad('BAD_VALUE')
 
+    def test_a_control_path_entry_with_a_colon(self):
+        # '/usr/bin:.' would put the current folder on a helper's PATH.
+        for entry in ('/usr/bin:.', '/usr/bin:/bin', '/usr/bin:'):
+            with self.subTest(entry=entry):
+                self.write(good(control_path=['/bin', entry]))
+                self._bad('BAD_VALUE')
+        # Only a PATH entry is joined; another path may hold one.
+        self.write(good(control_paths=['/var/lib/a:b']))
+        self.assertEqual(self.load().state, a.TRUSTED)
+
     def test_port_out_of_range(self):
         self.write(good(control_ports=[24005, 70000]))
         self._bad('BAD_VALUE')
@@ -334,6 +345,10 @@ class ItemsTest(unittest.TestCase):
     def test_backend_refuses_workers(self):
         self.assertEqual(self.failed(starts_workers=False),
                          {'spawn-backend': 'BACKEND_REFUSES_WORKERS'})
+
+    def test_helper_env_not_narrowed(self):
+        self.assertEqual(self.failed(helper_env='HELPER_ENV_NOT_NARROW'),
+                         {'helper-env': 'HELPER_ENV_NOT_NARROW'})
 
     def test_auth_disabled_words(self):
         for word in ('1', 'true', 'TRUE', 'yes', 'on'):
