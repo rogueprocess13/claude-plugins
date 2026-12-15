@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+"""The spawner of a two-user deployment, for bash. Commands, exit codes and
+the job status: fleetd/spawner_run.py."""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+
+from fleetd.spawner_run import main  # noqa: E402
+
+if __name__ == '__main__':
+    code = main()
+    try:
+        sys.stdout.flush()
+    except OSError:
+        code = 125
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+    sys.exit(code)
