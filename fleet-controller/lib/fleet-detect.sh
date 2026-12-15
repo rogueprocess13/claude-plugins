@@ -1574,7 +1574,10 @@ _fleet_epic_walkthrough_check() {
 
   # 2. An epic already Done gets no message.
   local _ew_stage=""
-  _ew_stage=$(get_epic_manifest_field "$epic_id" stage 2>/dev/null) || _ew_stage=""
+  _ew_stage=$(get_epic_manifest_field "$epic_id" stage 2>/dev/null) || {
+    ! _fleet_manifest_refused $? || return 0
+    _ew_stage=""
+  }
   if [ "$_ew_stage" = "Done" ]; then
     return 0
   fi
@@ -1923,7 +1926,10 @@ _fleet_ecs_locked() {
     fi
     # 9a. An epic at Done gets nothing (read here because it is cheap).
     local _lk_stage=""
-    _lk_stage=$(get_epic_manifest_field "$epic_id" stage 2>/dev/null) || _lk_stage=""
+    _lk_stage=$(get_epic_manifest_field "$epic_id" stage 2>/dev/null) || {
+      ! _fleet_manifest_refused $? || return 0
+      _lk_stage=""
+    }
     if [ "$_lk_stage" = "Done" ]; then
       return 0
     fi
@@ -2134,7 +2140,9 @@ _fleet_scan_epic_branch_ready() {
     # script). An epic already past integration is never rescanned,
     # including its whole repo loop.
     local epic_stage
-    epic_stage=$(get_epic_manifest_field "$epic_id" stage 2>/dev/null)
+    epic_stage=$(get_epic_manifest_field "$epic_id" stage 2>/dev/null) || {
+      ! _fleet_manifest_refused $? || continue
+    }
     case "$epic_stage" in
     Review | UAT | Done) continue ;;
     esac

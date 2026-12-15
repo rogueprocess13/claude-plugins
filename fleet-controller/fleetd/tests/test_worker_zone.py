@@ -43,6 +43,7 @@ from fleetd import observer  # noqa: E402
 from fleetd import openat2  # noqa: E402
 from fleetd import phase_dispatch  # noqa: E402
 from fleetd import pusher  # noqa: E402
+from fleetd import spawn_backend  # noqa: E402
 from fleetd import supervisor as sup  # noqa: E402
 from fleetd import terminal_decision  # noqa: E402
 from fleetd import worker_file as wf  # noqa: E402
@@ -740,6 +741,37 @@ class ControlLog(_Zone):
         os.unlink(self.logs / 'second')
         self.assertTrue(self.append()[0].ok)
 
+    def test_a_refused_append_is_not_said_to_go_on(self):
+        self.start()
+        os.link(self.path, self.logs / 'second')
+        self.assertNotIn('goes on', self.append()[1])
+        # The worker's own file: added to, with the warning.
+        self.start(worker_uid=UID, control_uid=OTHER, trusted={0, UID})
+        got, err = self.append()
+        self.assertTrue(got.ok)
+        self.assertIn('the write goes on', err)
+
+    def test_the_control_directory_under_another_name(self):
+        # The control setting is a link to a folder in the zone: its files
+        # are control's own by their other name too.
+        inside = self.zone / 'kept' / 'below'
+        inside.mkdir(parents=True)
+        link = self.top / 'control-link'
+        os.symlink(self.zone / 'kept', link)
+        for folder in (inside.parent, inside):
+            path = folder / 'a.log'
+            path.write_text('first\n')
+            os.chmod(path, 0o660)
+            wf.zones_open([self.zone], link, OTHER, workspace_gid=self.gid,
+                          use_openat2=self.use_openat2)
+            self.assertTrue(wf._ZONES.configured(path))
+            self.refused(wf.BAD_OWNER, path)
+        self.assertTrue(self.append()[0].ok)
+        # A control directory that is not there yet is nobody's folder.
+        wf.zones_open([self.zone], self.top / 'none', OTHER,
+                      workspace_gid=self.gid, use_openat2=self.use_openat2)
+        self.assertTrue(self.append()[0].ok)
+
     def test_no_link_left(self):
         st = list(os.stat(self.path))
         st[stat.ST_NLINK] = 0
@@ -1031,6 +1063,9 @@ class Sites(_Zone):
     def test_the_supervisor_turns_the_rules_on_and_off(self):
         # A two-user Supervisor also narrows every later helper's environment.
         self.addCleanup(helper.reset_for_test)
+        # It also puts its own backend in the shared place.
+        self.addCleanup(spawn_backend.set_for_test,
+                        spawn_backend.set_for_test(None))
         with self.env(), contextlib.redirect_stderr(io.StringIO()):
             sup.Supervisor(state_dir=str(self.control),
                            deployment_file=self.deployment())

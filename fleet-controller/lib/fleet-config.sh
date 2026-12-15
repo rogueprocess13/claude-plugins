@@ -395,6 +395,15 @@ _fleet_control_dir() {
   _fleet_control_dir_or "$state"
 }
 
+# 0 when <rc>, of a manifest field read, means control was refused the
+# manifest in a two-user deployment (manifest_refused, the pipeline's
+# manifest-read.sh). The field is then unknown, not absent. A pipeline from
+# before that function never refuses.
+# Usage: _fleet_manifest_refused <rc>
+_fleet_manifest_refused() {
+  [ "${1:-0}" -eq 2 ] && declare -f manifest_refused >/dev/null 2>&1 && manifest_refused "$1"
+}
+
 # The directory a ticket's worker and fleetd hand files through: today's
 # state directory, or <exchange root>/<tid> when the layout is split.
 # Usage: _fleet_exchange_dir <tid> [workspace]

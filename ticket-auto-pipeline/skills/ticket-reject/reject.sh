@@ -235,7 +235,12 @@ if declare -f control_facts_control_root >/dev/null 2>&1; then
   fi
 fi
 
-APPROVED=$(get_ticket_manifest_field "$TICKET_ID" approved 2>/dev/null || true)
+APPROVED_RC=0
+APPROVED=$(get_ticket_manifest_field "$TICKET_ID" approved 2>/dev/null) || APPROVED_RC=$?
+if manifest_refused "$APPROVED_RC"; then
+  echo "ticket-reject: the manifest of $TICKET_ID could not be read after clearing; the approval may still stand" >&2
+  exit 5
+fi
 PROVENANCE=$(get_ticket_manifest_field "$TICKET_ID" approval_provenance 2>/dev/null || true)
 STAGE=$(get_ticket_manifest_field "$TICKET_ID" stage 2>/dev/null || true)
 

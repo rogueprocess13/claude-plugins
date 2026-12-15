@@ -46,6 +46,30 @@
 # control_git / control_git_legacy: the two names this file uses for git
 # (lib/control-git.sh, control-trust-audit S8). With that file missing both
 # names fail closed (exit 127): git is never run in its place.
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late) the plain commands stand in; with a deployment file they refuse.
+if ! declare -f _wz_judge >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  else
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 if ! declare -f control_git >/dev/null 2>&1; then
   if [ -f "$(dirname "${BASH_SOURCE[0]}")/control-git.sh" ]; then
     # shellcheck source=control-git.sh
@@ -382,13 +406,13 @@ _cmd_assert_warn() {
   change_dir=$(sed -n 's/^CHANGE_DIR=//p' <<<"$out")
   bash "$_OTC_SCRIPT_DIR/plog.sh" META gate-warn info \
     "OPENSPEC_ARTIFACT_UNTRACKED — plan artifact for $ticket_id is not durably tracked in the tickets repo" || true
-  {
+  wz_append "$td/notes.md" "$(
     printf '\n### %s — plan artifact durability warning\n' "$(date +%Y-%m-%d)"
     printf -- '- ⚠️ openspec change for %s is not durably tracked in the tickets repo (status:\n' "$ticket_id"
     printf '  %s). It is one `git clean` from loss. Fix with:\n' "${status:-unknown}" # git-ok: printed text, not a command
     printf '  `bash ~/.claude/skills/lib/openspec-tracking-check.sh commit "%s" "%s"`\n' "$change_dir" "$ticket_id"
     printf '  from the tickets repo root.\n'
-  } >>"$td/notes.md" || echo "WARN: could not append the durability warning to $td/notes.md" >&2
+  )" || echo "WARN: could not append the durability warning to $td/notes.md" >&2
   return "$rc"
 }
 

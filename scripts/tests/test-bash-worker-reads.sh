@@ -61,6 +61,11 @@
 # A read whose decision moved to a control fact leaves the list: lower or
 # remove its row.
 #
+# A read through `wz_open` (ticket-auto-pipeline/lib/worker-zone.sh) names
+# `$_WZ_PATH`, not the file, and is not counted: in a two-user deployment the
+# file was opened by fleetd's hardened reader (two-user-split P3b). The
+# manifest reads of manifest-read.sh and manifest-write.sh are such reads.
+#
 # The three seams that call `wz_guard` (manifest-read.sh, plog.sh, fleet's
 # pipeline rows) are counted like any other read: the guard checks the last
 # path component only, and bash has no hardened open
