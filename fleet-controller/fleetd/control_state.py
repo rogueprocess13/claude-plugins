@@ -262,6 +262,12 @@ def open_worker_zones(deployment, state_dir, environ=None, cwd=None,
     # First with no folder named, so that the settings are read below as
     # they are written (`resolved_log_dir`), never through a link.
     worker_file.zones_open([], control, worker, **options)
+    if split(environ):
+        try:
+            options.setdefault('exchange_root',
+                               str(exchange_root(state_dir, environ)))
+        except (ControlStateError, OSError, RuntimeError):
+            pass
     worker_file.zones_open(worker_zone_roots(state_dir, environ, cwd),
                            control, worker, **options)
     return True

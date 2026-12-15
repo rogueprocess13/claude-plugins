@@ -89,6 +89,7 @@ self-check	fleetd-self-check.json	control	state	fleetd	-	the self-check's result
 spawn-hold	fleetd-spawn-hold.json	control	state	fleetd	-	tickets whose worker the spawner does not start: the code, the next try and which codes a person was told (two-user-split P2); written only after such a failure; read by the dashboard and the monitor only while its pid is the running fleetd's
 hook-record	*-gen*-hook.json	exchange	state	worker	one-shot:1048576	the stop-capture record; feeds exit diagnostics and notification text
 stop-file	ticket-auto-*-*-stop	exchange	state	fleetd,fleet-script,worker	-	pinger and watchdog stop files; control creates them, the worker creates and removes them
+set-aside	.aside.*	exchange	state	fleetd	-	a folder a worker made at a name control needed, moved here by worker_file.set_aside (two-user deployment only) and removed by sweep_aside at the next prepare; the same name in the scratch directory, removed when fleetd checks that directory at start; never read
 bg-ledger	ticket-auto-*-bgpids.txt	exchange	state	worker	-	the worker's own background-process ledger
 output-capture	*-gen*.json	worker	state	worker	tail:8388608	worker stdout through a descriptor fleetd opened; phase result parsing reads it; with the spawner backend the spawner writes it, in its capture folder
 output-capture	*-gen*.ndjson	worker	state	worker	tail:8388608	stream form when the observer is on
@@ -109,6 +110,7 @@ log-dir-anchor	log-dir	worker	repos	pipeline-script,fleetd	one-shot:4096	names t
 projection-marker	projection-by-fleetd	control-readable	repos	fleetd	-	written by fleetd at start when FLEET_CONTROL_STATE_DIR is set, removed when it is not; an outbox drain run without the setting does nothing while it exists; only its existence is read, it names no path
 scratch	ticket-auto-*-ctx.txt	worker	scratch	fleetd,pipeline-script	-	-
 scratch	ticket-auto-*-spawn-meta.txt	worker	scratch	fleetd,pipeline-script	-	-
+scratch	ticket-auto-*-start-*.ts.used	worker	scratch	worker	-	token-tracker.sh's mark beside a start file it could not remove (fleetd's, two-user deployment); not read by control
 scratch	ticket-auto-*-env.sh	worker	scratch	pipeline-script	-	gate-check.sh sources it
 workspace	notes.md	worker	workspace	worker	-	class, open questions; with the plan and the logs/ returns
 postmortem-state	signatures.json	outside	home	pipeline-script	-	under the postmortem state directory in the user's home; run by the router's exit trap and by fleet-intervene.sh on a kill

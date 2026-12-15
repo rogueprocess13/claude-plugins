@@ -29,6 +29,23 @@ With it set (the split layout) each ticket has its own directory,
   `open_child`): a ticket directory that was replaced by a link is refused,
   and nothing is read, written or removed through it.
 
+Two-user deployment (a deployment file that says so; two-user-split, slice
+P4). The folders have one owner, one group and one mode each, and every
+open checks all three:
+
+- the exchange root belongs to control, has the workspace group of the
+  deployment file and mode 0711: a worker can enter it and can neither list
+  it nor make a name in it. fleetd does not make it and does not change it;
+- a ticket's folder belongs to control, has the workspace group and mode
+  3770: the worker writes its own files there and cannot remove or rename
+  control's (the sticky bit). fleetd makes it before the worker starts.
+  A folder that control owns with another group or mode gets them again at
+  that point; a folder of another owner is refused and never changed;
+- a deployment file with no `workspace_gid` names no group, so nothing is
+  opened (`no-workspace-gid`) and the self-check item `worker-dirs` fails;
+- before a worker starts fleetd also removes the stop files of the ticket:
+  the worker cannot remove control's files itself.
+
 **Limits.** Workers are one Linux user, so one worker can write another
 ticket's exchange files; and a worker can write its own record as often as
 it likes before it exits. The record's text is untrusted: it feeds the exit
@@ -40,12 +57,26 @@ Stdlib only.
 
 import json
 import os
+import stat
 from pathlib import Path
 
 from fleetd import control_state
 from fleetd import worker_file
 
 STOP_TYPES = ('pinger', 'watchdog')
+#: Modes of a two-user deployment (design K3 of the change two-user-split).
+ROOT_MODE = worker_file.EXCHANGE_ROOT_MODE
+TICKET_MODE = worker_file.TICKET_DIR_MODE
+NO_GROUP = worker_file.NO_GROUP
+
+
+def shapes():
+    """(root shape, ticket folder shape) in a two-user deployment, None
+    with no deployment file, or the reason (a str) when the deployment
+    file names no workspace group."""
+    return worker_file.ticket_folder_shapes()
+
+
 MESSAGE_LIMIT = 4000
 _FIELD = 'last_assistant_message'
 
@@ -64,13 +95,9 @@ def _ticket_dir(state_dir, tid, create, environ=None):
         root_path = control_state.exchange_root(state_dir, environ)
     except control_state.ControlStateError:
         return worker_file.Result(False, None, 'setting')
-    root = worker_file.open_root(root_path)
-    if not root.ok:
-        return root
-    try:
-        return worker_file.open_child(root.data, tid, create=create)
-    finally:
-        _close(root.data)
+    # The one function that makes or opens a ticket's folder; a control-run
+    # script's `wz_mkdir` reaches the same one (`make_shared_dir_path`).
+    return worker_file.open_ticket_folder(root_path, tid, create)
 
 
 def _clean(record):
@@ -81,35 +108,72 @@ def _clean(record):
     return {_FIELD: message[:MESSAGE_LIMIT]}
 
 
-def prepare(state_dir, tid, generation, environ=None):
+class NotReady(OSError):
+    """A two-user deployment's exchange folder is not ready for a worker:
+    `name` is the folder or the file in it that control could not take."""
+
+    def __init__(self, name, reason, folder=False):
+        super().__init__(f'exchange folder not ready: {name} ({reason})')
+        self.name = name
+        self.reason = reason
+        self.folder = folder    # the folder itself, not a name in it
+
+
+def prepare(state_dir, tid, generation, environ=None, strict=False):
     """Before a worker of `generation` starts: make the ticket's exchange
     directory and remove a hook record already there for that generation.
 
     Split layout only; today's layout needs nothing and gets nothing.
     Returns True when the directory is ready (or the layout is not split).
     Never raises: a directory that cannot be made or opened is one stderr
-    line, and the worker starts without it.
+    line, and the worker starts without it. With `strict`, and only in a
+    two-user deployment, it raises `NotReady` instead: there the worker has
+    no other place for its hook record and ledger, and a name control could
+    not take must hold the ticket, not pass for done.
     """
     try:
-        return _prepare(state_dir, tid, generation, environ)
+        return _prepare(state_dir, tid, generation, environ, strict)
+    except NotReady:
+        raise
     except Exception as exc:  # noqa: BLE001 - never into spawn_worker
         worker_file.report('exchange directory', repr(tid),
                            type(exc).__name__)
         return False
 
 
-def _prepare(state_dir, tid, generation, environ):
+def _prepare(state_dir, tid, generation, environ, strict=False):
     if not control_state.split(environ):
         return True
+    strict = strict and worker_file.zones_active()
     opened = _ticket_dir(state_dir, tid, True, environ)
     if not opened.ok:
         worker_file.report('exchange directory', repr(tid), opened.reason)
+        if strict:
+            raise NotReady(opened.reason, opened.reason, folder=True)
         return False
+    refused = None
     try:
         name = control_state.path(
             'hook-record', state_dir, environ, tid=tid,
             generation=generation).name
-        worker_file.remove(opened.data, name)
+        names = [name]
+        if worker_file.zones_active():
+            # Two-user deployment: a stop file is control's, and the sticky
+            # bit keeps the worker from removing it as it does today when
+            # it starts its helpers. A stop is for the worker before this
+            # one.
+            names += [f'{stop_type}-stop' for stop_type in STOP_TYPES]
+            # What an earlier pass moved out of the way of these names.
+            worker_file.sweep_aside(opened.data)
+        for each in names:
+            # A folder a worker made at one of these names is moved aside
+            # by `remove` in a two-user deployment. A name that is still
+            # taken is never counted as removed.
+            gone = worker_file.remove(opened.data, each)
+            if not gone.ok and worker_file.zones_active():
+                worker_file.report('exchange file', f'{tid}/{each}',
+                                   gone.reason)
+                refused = refused or (each, gone.reason)
         # fleetd's copy from an earlier worker of the same generation number
         # (a state directory that lost its generation count) is not this
         # worker's either.
@@ -119,13 +183,26 @@ def _prepare(state_dir, tid, generation, environ):
         pass
     finally:
         _close(opened.data)
+    if refused and strict:
+        raise NotReady(*refused)
     return True
+
+
+def _controls_file(dirfd, name):
+    """Whether `name` is a regular file of this process's user."""
+    try:
+        st = os.lstat(name, dir_fd=dirfd)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_uid == os.geteuid()
 
 
 def write_stop_files(state_dir, tid, environ=None):
     """Create the cooperative-stop files the worker's pinger and watchdog
     watch. Idempotent. Through the hardened writer in both layouts: a link
-    at a stop file's name is never followed. Never raises."""
+    at a stop file's name is never followed. Never raises. In the split
+    layout it makes the ticket's folder when that is absent, and in a
+    two-user deployment gives control's own folder its shape again."""
     if not control_state.split(environ):
         for stop_type in STOP_TYPES:
             worker_file.append_line_path(control_state.path(
@@ -140,11 +217,18 @@ def write_stop_files(state_dir, tid, environ=None):
         for stop_type in STOP_TYPES:
             if worker_file.zones_active():
                 # Two-user deployment: a file control makes, never one it
-                # opens. One that is there already is the stop.
-                made = worker_file.create_new(
-                    opened.data, f'{stop_type}-stop', '', 0o640)
+                # opens. Control's own file there already is the stop;
+                # anything else at the name (a worker's file or folder) is
+                # replaced, a folder by moving it aside first.
+                name = f'{stop_type}-stop'
+                made = worker_file.create_new(opened.data, name, '', 0o640)
+                if not made.ok and made.reason == 'exists' \
+                        and not _controls_file(opened.data, name):
+                    made = worker_file.write_atomic(
+                        opened.data, name, '', 0o640,
+                        where=f'{tid}/{name}')
                 if not made.ok and made.reason != 'exists':
-                    worker_file.report('stop file', f'{tid}/{stop_type}-stop',
+                    worker_file.report('stop file', f'{tid}/{name}',
                                        made.reason)
                 continue
             worker_file.append_line(opened.data, f'{stop_type}-stop', '',

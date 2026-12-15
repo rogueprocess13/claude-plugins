@@ -81,6 +81,14 @@ SETTINGS_FILE = _FLEETD_DIR / 'worker_env_settings.txt'
 # them from the worker's own command line; an inherited value never passes.
 _NEVER_INHERITED = ('FLEET_PLAYWRIGHT_MCP_CONFIG',
                     'FLEET_WORKER_SETTING_SOURCES',
+                    # two-user-split P4: the Stop hooks' identity. fleetd
+                    # sets both for the worker it starts; the first one
+                    # only in a two-user deployment, where its presence
+                    # switches the hooks to the spawn environment. A copy
+                    # left in fleetd's own environment would silence the
+                    # hooks of every worker of a one-user deployment.
+                    'FLEET_WORKER_SESSION_ID',
+                    'FLEET_TICKET_ID',
                     # control-state-split: fleetd sets it for a worker only
                     # when the control directory is set and usable. A copy
                     # from fleetd's own environment without that would make

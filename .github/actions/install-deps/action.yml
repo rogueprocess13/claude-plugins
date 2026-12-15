@@ -18,7 +18,9 @@ runs:
         # Find and drop any matching source file before updating, rather
         # than depending on Google's mirror being consistent for an
         # unrelated repo, or on one specific filename.
-        sudo grep -rl "dl\.google\.com" /etc/apt/sources.list.d/ /etc/apt/sources.list 2>/dev/null | xargs -r sudo rm -f
+        # packages.microsoft.com is the same case: it answered 403 and failed
+        # a run, and nothing here comes from it.
+        sudo grep -rlE "dl\.google\.com|packages\.microsoft\.com" /etc/apt/sources.list.d/ /etc/apt/sources.list 2>/dev/null | xargs -r sudo rm -f
         sudo apt-get update -qq
         # ffmpeg (with ffprobe): the render cases of test-record-stitch.sh.
         # zsh: an agent's shell can be zsh; the libraries are sourced from it in

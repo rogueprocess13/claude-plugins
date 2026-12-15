@@ -707,6 +707,81 @@ test_missing_flock_binary() {
 _run "acquire fails cleanly when 'flock' is not on PATH" test_missing_flock_binary
 
 echo ""
+echo "=== Two users: the lock in the named scratch folder (two-user-split P4) ==="
+echo ""
+
+# fleetd names the scratch folder's owner and group for a worker of a
+# two-user deployment; the folder is control's, mode 3770, group-writable.
+# The default lock place is that folder, so the worker must be able to take
+# the lock there, and nowhere else that is group-writable. One user runs
+# this test, so the named owner is the caller; the rule reads the folder.
+_named_lock() { # folder-mode -> rc of acquire with the default lock place
+  local d rc=0
+  d=$(mktemp -d)
+  chmod "$1" "$d"
+  (
+    umask 002
+    unset VERIFY_LOCK_FILE
+    export TICKET_TMP_DIR="$d" TICKET_TMP_OWNER_UID="$(id -u)" TICKET_TMP_GROUP_GID="$(id -g)"
+    export VERIFY_LOCK_TIMEOUT_SECS=3 VERIFY_LOCK_MAX_HOLD_SECS=8
+    verify_lock_acquire "CRE-1" || exit 1
+    [ "$(stat -c %a "$d/ticket-verify.lock")" = "600" ] || exit 3
+    [ "$(stat -c %a "$d/ticket-verify.lock.info")" = "600" ] || exit 3
+    verify_lock_held_by "CRE-1" || exit 4
+    verify_lock_release
+    [ ! -f "$d/ticket-verify.lock.holder" ] || exit 5
+  ) || rc=$?
+  chmod 700 "$d"
+  rm -rf "$d"
+  return "$rc"
+}
+test_named_folder_takes_the_lock() { _named_lock 3770; }
+_run "the named 3770 scratch folder holds the lock, files 0600 under umask 002" test_named_folder_takes_the_lock
+
+test_named_folder_other_modes_refused() {
+  local m
+  for m in 2770 1770 770 3775 777; do
+    _named_lock "$m" && return 1
+  done
+  return 0
+}
+_run "a folder with another mode is refused with the names set" test_named_folder_other_modes_refused
+
+# An override that is not the named scratch folder keeps the old rule: a
+# group-writable folder is refused, with the names set too.
+test_named_rule_does_not_loosen_an_override() {
+  local d s rc=0
+  d=$(mktemp -d)
+  s=$(mktemp -d)
+  chmod 3770 "$d" "$s"
+  (
+    export VERIFY_LOCK_FILE="$d/ticket-verify.lock" VERIFY_LOCK_TIMEOUT_SECS=2 VERIFY_LOCK_MAX_HOLD_SECS=8
+    export TICKET_TMP_DIR="$s" TICKET_TMP_OWNER_UID="$(id -u)" TICKET_TMP_GROUP_GID="$(id -g)"
+    verify_lock_acquire "CRE-1"
+  ) && rc=1
+  chmod 700 "$d" "$s"
+  rm -rf "$d" "$s"
+  return "$rc"
+}
+_run "an override outside the named folder keeps the old rule" test_named_rule_does_not_loosen_an_override
+
+# Without the names a 3770 folder is refused, as before.
+test_3770_without_the_names_refused() {
+  local d rc=0
+  d=$(mktemp -d)
+  chmod 3770 "$d"
+  (
+    unset TICKET_TMP_OWNER_UID TICKET_TMP_GROUP_GID
+    export VERIFY_LOCK_FILE="$d/ticket-verify.lock" VERIFY_LOCK_TIMEOUT_SECS=2 VERIFY_LOCK_MAX_HOLD_SECS=8
+    verify_lock_acquire "CRE-1"
+  ) && rc=1
+  chmod 700 "$d"
+  rm -rf "$d"
+  return "$rc"
+}
+_run "a 3770 folder without the names is refused, as before" test_3770_without_the_names_refused
+
+echo ""
 echo "=== Results: $((PASS + FAIL)) tests, $PASS passed, $FAIL failed ==="
 
 if [ "$FAIL" -gt 0 ]; then

@@ -161,11 +161,23 @@ print(f"{input_t}/{output_t}/{cache_read + cache_create}/{cache_read}/{cache_cre
     CACHE_READ=$(echo "$TOKEN_LINE" | cut -d/ -f4)
     CACHE_CREATE=$(echo "$TOKEN_LINE" | cut -d/ -f5)
     ELAPSED=""
-    if [ -f "$START_FILE" ]; then
-      START_NS=$(cat "$START_FILE")
+    # A start file is used once. Two users (two-user-split P4): fleetd wrote
+    # it, in a sticky folder, so this hook cannot remove it. It then leaves
+    # its own mark beside it, and a start file with a mark that is not older
+    # gives no second elapsed time. Neither step may end the hook: the token
+    # lines below are the measurement.
+    if [ -f "$START_FILE" ] && [ ! "$START_FILE.used" -ot "$START_FILE" ] && [ -e "$START_FILE.used" ]; then
+      :
+    elif [ -f "$START_FILE" ]; then
+      START_NS=$(cat "$START_FILE" 2>/dev/null || true)
       NOW_NS=$(date +%s%N)
-      ELAPSED="|elapsed_ms=$(((NOW_NS - START_NS) / 1000000))"
-      rm -f "$START_FILE"
+      case "$START_NS" in
+      '' | *[!0-9]*) ;;
+      *) ELAPSED="|elapsed_ms=$(((NOW_NS - START_NS) / 1000000))" ;;
+      esac
+      if ! rm -f "$START_FILE" 2>/dev/null; then
+        (umask 077 && : >"$START_FILE.used") 2>/dev/null || true
+      fi
     fi
     echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|tokens|info|${PHASE}:${TOKENS}${ELAPSED}" >>"$LOG_FILE"
     echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|cache-tokens|info|${PHASE}:${CACHE_READ}/${CACHE_CREATE}" >>"$LOG_FILE"
@@ -180,6 +192,7 @@ fi
 # placement never ran. Bounded to this ticket+phase; the SessionStart sweep
 # (hooks/tmp-sweep.sh) is the host-wide backstop for everything else.
 find "$SCRATCH" -maxdepth 1 -name "ticket-auto-${TICKET_ID}-start-${PHASE}-*.ts" -mmin +5 -delete 2>/dev/null || true
+find "$SCRATCH" -maxdepth 1 -name "ticket-auto-${TICKET_ID}-start-${PHASE}-*.ts.used" -mmin +5 -delete 2>/dev/null || true
 
 # Best-effort telemetry — never block the agent that triggered this hook.
 exit 0

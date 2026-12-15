@@ -26,7 +26,7 @@ fleet-controller/fleetd/ledger.py	8	control: the ledger, its head and its lock, 
 fleet-controller/fleetd/listen.py	9	control: fleetd's HTTP socket: a private temporary folder, the socket's mode, its rename and its removal, by directory descriptor
 fleet-controller/fleetd/log_dir.py	1	worker zone: makes `.ticket-auto` for the log-dir anchor; skipped in a two-user deployment
 fleet-controller/fleetd/observer.py	2	worker zone: the observer's findings and events beside the pipeline log; the hardened writer in a two-user deployment
-fleet-controller/fleetd/phase_dispatch.py	6	worker zone: the spawn-meta file (2) and the phase start stamp in the scratch folder, the hardened writer in a two-user deployment; the scratch folder itself (slice P4); control: the phase contract, a temporary return file
+fleet-controller/fleetd/phase_dispatch.py	6	worker zone: the spawn-meta file (2) and the phase start stamp in the scratch folder, the hardened writer in a two-user deployment; the scratch folder itself (the private one; a two-user deployment's is made in worker_file by worker_dirs.ensure_scratch); control: the phase contract, a temporary return file
 fleet-controller/fleetd/post_dispatch.py	4	control: the pending post-dispatch record
 fleet-controller/fleetd/pusher.py	2	control in the split layout: the board cursor lock and its folder; beside the outbox without it
 fleet-controller/fleetd/router_step.py	1	control: a temporary return file
@@ -56,7 +56,7 @@ ticket-auto-pipeline/lib/record.sh	5	worker zone: a ticket's recordings (run in 
 ticket-auto-pipeline/lib/router-step.sh	3	worker zone: the inspector instructions by rename, with no deployment file only (2); a number in awk text (1)
 ticket-auto-pipeline/lib/run-summary.sh	4	the lock of runs.jsonl through the checked descriptor (1); numbers in awk text (3)
 ticket-auto-pipeline/lib/session-single-flight.sh	3	worker zone: the session claim (manual router only)
-ticket-auto-pipeline/lib/spawn-helper.sh	7	worker zone: the exchange folder (slice P4); the env file, with no deployment file only; the spawn-meta file of the manual router (5, slice P3c)
+ticket-auto-pipeline/lib/spawn-helper.sh	8	worker zone: the exchange folder (slice P4); the env file, with no deployment file only, and the mode of its temporary file; the spawn-meta file of the manual router (5, slice P3c)
 ticket-auto-pipeline/lib/ticket-tmp.sh	1	worker zone: makes the scratch folder (slice P4)
 ticket-auto-pipeline/lib/verify-lock.sh	1	the verify lock's folder (run in a worker)
 ticket-auto-pipeline/lib/verify-readiness.sh	5	worker zone: the readiness block in notes.md; refused in control's process
