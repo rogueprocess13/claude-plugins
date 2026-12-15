@@ -17,6 +17,12 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.213.1 (2026-12-15) — wiki bootstrap rows and empty `verified_against`
+
+- **Fix: registry rows in the table's own shape.** `lib/wiki-bootstrap.sh` added a two-column File Registry row for `app/navigation.md` and `app/knowledge.md` whatever the table looked like. The row now has one cell per header column (`Lines`, `Read when`, `Skip when`, `Description` and `Topics` are filled, any other column gets a dash) and a linked path when the table's last row has one. A File Registry section with no table gets a header first.
+- **Fix: duplicate rows and false orphans for linked paths.** A row written as `[app/navigation.md](app/navigation.md)` was not recognised, so the next bootstrap run added a second row for the file, and `lib/wiki-verify.sh` reported each linked row as `ORPHANED_REGISTRY_ROW` and its file as `UNREGISTERED_FILE`. Both scripts now read the column through one parser, `_wb_registry_paths`.
+- **Fix: scaffolded files no longer fail `wiki-check`.** `glossary.md`, `app/navigation.md` and `app/knowledge.md` describe no single repo and are scaffolded with `verified_against: {repo: "", sha: ""}`, which `lib/wiki-check.sh` reported as incomplete and decayed for good. For these three files that exact value now counts as complete, and `verified_at` against `stale_after` alone decides `fresh` or `decayed`. Any other file still needs a repo and sha. Existing wikis need no edit.
+
 ## 0.213.0 (2026-12-14) — app knowledge in the wiki (fleet-controller 0.115.6)
 
 A project's navigation hints and app knowledge move from the tickets folder into the wiki, and the plugin no longer names any project's screens.

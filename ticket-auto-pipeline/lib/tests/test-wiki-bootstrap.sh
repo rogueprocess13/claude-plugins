@@ -314,6 +314,75 @@ test_app_files_added_to_existing_wiki() {
   [ "$ok" = "1" ]
 }
 
+# ── test: rows take the shape of the wiki's own registry table ──────────────
+# _existing_index <header> <separator> <row>: an older wiki with that table.
+_existing_index() {
+  mkdir -p "$_wiki"
+  printf '# Wiki\n\n## File Registry\n\n%s\n%s\n%s\n\n## Lookup by Topic\n\n| Topic | File |\n|---|---|\n' \
+    "$1" "$2" "$3" >"$_wiki/index.md"
+}
+test_app_rows_match_table_shape() {
+  _setup
+  local ok=1 n
+  # Five columns, linked paths.
+  _existing_index '| File | Lines | Services | Read when… | Skip when… |' '|---|---:|---|---|---|' \
+    '| [services.md](services.md) | 9 | all | always | never |'
+  _bootstrap
+  n=$(wc -l <"$_wiki/app/navigation.md" | tr -d ' ')
+  grep -qxF "| [app/navigation.md](app/navigation.md) | $n | — | you need the click path to a page in the app (verify, reproduce) | the ticket has no UI step |" "$_wiki/index.md" || ok=0
+  grep -qE '^\| \[app/knowledge\.md\]\(app/knowledge\.md\) \| [0-9]+ \| — \| you need a role.* \| the ticket has no role or UI behaviour \|$' "$_wiki/index.md" || ok=0
+  # Three columns, plain paths.
+  rm -rf "$_wiki"
+  _existing_index '| File | Services | Topics |' '|---|---|---|' '| a.md | all | things |'
+  _bootstrap
+  grep -qxF "| app/navigation.md | — | Navigation hints: click paths to the app's pages, by feature area |" "$_wiki/index.md" || ok=0
+  # No known column: the description goes in the last one.
+  rm -rf "$_wiki"
+  _existing_index '| File | Owner | Notes |' '|---|---|---|' '| a.md | me | things |'
+  _bootstrap
+  grep -qxF "| app/knowledge.md | — | App knowledge: business, role and UI rules, by feature area |" "$_wiki/index.md" || ok=0
+  # A section with no table yet gets one with a header.
+  rm -rf "$_wiki"
+  mkdir -p "$_wiki"
+  printf '# Wiki\n\n## File Registry\n\n## Lookup by Topic\n' >"$_wiki/index.md"
+  _bootstrap
+  [ "$(grep '^|' "$_wiki/index.md" | cut -d'|' -f2 | tr -d ' ' | paste -sd, -)" = "File,---,app/navigation.md,app/knowledge.md" ] || ok=0
+  _teardown
+  [ "$ok" = "1" ]
+}
+
+# ── test: a linked or backticked row counts as the file's row ───────────────
+test_app_rows_not_duplicated_when_linked() {
+  _setup
+  local ok=1 idx_sha
+  _existing_index '| File | Services | Topics |' '|:---|---|---|' \
+    '| [Navigation](./app/navigation.md) | ui | hints |
+| `app/knowledge.md` | ui | rules |'
+  idx_sha=$(_sha "$_wiki/index.md")
+  _bootstrap
+  [ "$(_sha "$_wiki/index.md")" = "$idx_sha" ] || ok=0
+  # Rows bootstrap itself wrote as links are found again too.
+  _existing_index '| File | Services | Topics |' '|---|---|---|' '| [a.md](a.md) | all | x |'
+  _bootstrap
+  idx_sha=$(_sha "$_wiki/index.md")
+  _bootstrap
+  [ "$(_sha "$_wiki/index.md")" = "$idx_sha" ] || ok=0
+  [ "$(grep -c 'app/navigation.md' "$_wiki/index.md")" = 1 ] || ok=0
+  _teardown
+  [ "$ok" = "1" ]
+}
+
+# ── test: a fresh scaffold is clean for wiki-check ──────────────────────────
+test_scaffold_clean_for_wiki_check() {
+  _setup
+  _bootstrap
+  local ok=1 out
+  out=$(bash "$LIB_DIR/wiki-check.sh" --wiki-root "$_wiki") || ok=0
+  grep -q '^WIKI_CHECK_SUMMARY|files=3|decayed=0|stale=0|fresh=3|incomplete_frontmatter=0|' <<<"$out" || ok=0
+  _teardown
+  [ "$ok" = "1" ]
+}
+
 # ── test: an index.md without a File Registry is not edited ─────────────────
 test_foreign_index_not_edited() {
   _setup
@@ -415,6 +484,8 @@ for t in test_full_scaffold test_index_schema test_glossary_frontmatter \
   test_term_drift_clean test_term_drift_violation \
   test_term_drift_ignores_glossary_itself test_app_files_scaffolded \
   test_app_files_left_alone test_app_files_added_to_existing_wiki \
+  test_app_rows_match_table_shape test_app_rows_not_duplicated_when_linked \
+  test_scaffold_clean_for_wiki_check \
   test_foreign_index_not_edited test_manifest_for_wiki_with_headings \
   test_manifest_not_for_foreign_folder test_manifest_existing_left_alone \
   test_manifest_person_marks_older_wiki \

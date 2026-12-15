@@ -56,32 +56,7 @@ _wv_finding() {
 # Checks index.md's File Registry table against the filesystem in both
 # directions. Excludes index.md, glossary.md, and decisions/** — those carry
 # their own indices/checks (decisions-index consistency, below) rather than
-# a File Registry row.
-
-_wv_registry_rows() {
-  local index_path="$1" in_table=false line path
-  [ -f "$index_path" ] || return 0
-  while IFS= read -r line; do
-    case "$line" in
-    "## File Registry"*)
-      in_table=true
-      continue
-      ;;
-    "## "*)
-      in_table=false
-      continue
-      ;;
-    esac
-    [ "$in_table" = "true" ] || continue
-    grep -qE '^\|.*\|.*\|' <<<"$line" || continue
-    grep -qE '^\|[- ]+\|' <<<"$line" && continue
-    path=$(echo "$line" | cut -d'|' -f2 | sed -E 's/^[[:space:]]+|[[:space:]]+$//g; s/^`//; s/`$//')
-    [ -z "$path" ] && continue
-    [ "$path" = "File" ] && continue
-    [ "$path" = "(no entries yet)" ] && continue
-    echo "$path"
-  done <"$index_path"
-}
+# a File Registry row. Rows are read by wiki-bootstrap.sh's _wb_registry_paths.
 
 _wv_check_registry() {
   local wiki_root="$1"
@@ -91,7 +66,7 @@ _wv_check_registry() {
   while IFS= read -r f; do
     [ -z "$f" ] && continue
     registered+=("$f")
-  done < <(_wv_registry_rows "$index_path")
+  done < <(_wb_registry_paths "$index_path")
 
   local reg_joined=","
   for f in "${registered[@]}"; do reg_joined="${reg_joined}${f},"; done
