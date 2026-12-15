@@ -22,7 +22,7 @@ key or a value of the wrong type makes the file bad.
     workspace_gid  the group control and the worker share
     spawner_socket absolute path of the spawner's socket
     probe          absolute path of the probe
-    control_path   the control stage's PATH entries, absolute
+    control_path   the control stage's PATH entries, absolute, no ':'
     control_paths  control files and folders the probe tries to change
     secret_paths   secret files the probe tries to read
     control_ports  TCP ports only control may bind
@@ -94,6 +94,7 @@ TRUSTED = 'trusted'
 BAD = 'bad'
 
 # Key -> kind. `int` never accepts a bool; `bool` accepts only a bool.
+_PATH_ENTRIES = 'path-entries'
 _INT, _BOOL, _PATH, _INTS, _PATHS, _PORTS = (
     'int', 'bool', 'path', 'ints', 'paths', 'ports')
 KEYS = {
@@ -106,7 +107,7 @@ KEYS = {
     'workspace_gid': _INT,
     'spawner_socket': _PATH,
     'probe': _PATH,
-    'control_path': _PATHS,
+    'control_path': _PATH_ENTRIES,
     'control_paths': _PATHS,
     'secret_paths': _PATHS,
     'control_ports': _PORTS,
@@ -188,6 +189,11 @@ def _check_value(kind, value):
     if kind == _PATH:
         return (isinstance(value, str) and value.startswith('/')
                 and 0 < len(value) <= _MAX_PATH and '\x00' not in value)
+    if kind == _PATH_ENTRIES:
+        # The entries are joined with ':' into one PATH: an entry that
+        # holds one is two, and the second need not be absolute.
+        return _check_value(_PATHS, value) and \
+            not any(':' in v for v in value)
     if kind in (_INTS, _PATHS, _PORTS):
         if not isinstance(value, list) or len(value) > _MAX_LIST:
             return False

@@ -268,6 +268,29 @@ test_version_fields_null_without_their_sources() {
   return $ok
 }
 
+# The narrowed helper environment (fleet-controller 0.119.0): fleetd names the
+# program. Without the name the script asks the claude on PATH, as before.
+test_claude_version_from_path_or_the_path_fleetd_names() {
+  _sandbox_new
+  local log="$_SANDBOX/logs/T.log" ok=0 got
+  mkdir -p "$_SANDBOX/on path" "$_SANDBOX/home bin"
+  printf '#!/bin/sh\necho from-path\n' >"$_SANDBOX/on path/claude"
+  printf '#!/bin/sh\necho from-fleetd\n' >"$_SANDBOX/home bin/claude"
+  chmod +x "$_SANDBOX/on path/claude" "$_SANDBOX/home bin/claude"
+  _cc() {
+    : >"$log"
+    env -u CLAUDE_CODE_VERSION -u FLEET_HELPER_CLAUDE "$@" \
+      bash -c "source '$_SANDBOX/lib/run-identity.sh'; run_identity_stamp T-11 '$log'" >/dev/null
+    grep '|META|version|info|' "$log" | cut -d'|' -f5- | jq -r '.cc // .claude_code // empty'
+  }
+  got=$(_cc PATH="$_SANDBOX/on path:$PATH" CLAUDE_BIN=/not/asked)
+  [ "$got" = "from-path" ] || ok=1
+  got=$(_cc PATH="$PATH" FLEET_HELPER_CLAUDE="$_SANDBOX/home bin/claude")
+  [ "$got" = "from-fleetd" ] || ok=1
+  _sandbox_rm
+  return $ok
+}
+
 test_version_carries_ticket_auto_plugin_version() {
   # Run against the real lib dir (not the sandbox): plugin-root resolution is
   # relative to run-identity.sh's own location, and the sandbox has no

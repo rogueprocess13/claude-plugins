@@ -82,6 +82,13 @@ class _Case(unittest.TestCase):
                 contextlib.redirect_stderr(self.err):
             yield
 
+    def tool(self, name):
+        path = self.tmp / 'own bin' / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text('#!/bin/sh\n')
+        path.chmod(0o755)
+        return path
+
     def given(self, helper_id, env=None, **names):
         """The `env` one start hands to `subprocess.run`."""
         with self.env(**names), \
@@ -313,6 +320,92 @@ class DropsAreVisible(_Case):
         self.assertEqual(
             self.err.getvalue().count('not found on the fixed PATH'), 1)
         self.assertIn('jq', self.err.getvalue())
+        self.assertIn('gitnexus', self.err.getvalue())
+
+    def test_gitnexus_is_looked_for_under_its_setting(self):
+        tool = self.tool('gn')
+        with self.env(GITNEXUS_BIN=str(tool)), \
+                mock.patch('subprocess.run', return_value=DONE), \
+                mock.patch.object(worker_env, 'HELPER_PATH', '/nonexistent'):
+            helper.run_helper('autonomy', ['x'])
+        self.assertIn('jq', self.err.getvalue())
+        self.assertNotIn('gitnexus', self.err.getvalue())
+
+    def test_the_no_row_lines_fit_the_mode(self):
+        for mode, words in (('narrow', 'no credential'),
+                            ('inherit', 'call site')):
+            for table in (None, OSError('x')):
+                with self.subTest(mode=mode, table=table):
+                    helper.reset_for_test()
+                    self.err.seek(0)
+                    self.err.truncate()
+                    with self.env(mode, FLEETD_HELPER_STRICT='0'), \
+                            mock.patch.object(helper, '_rows_cache', None), \
+                            mock.patch.object(helper, '_warned', set()), \
+                            mock.patch('subprocess.run', return_value=DONE), \
+                            mock.patch.object(
+                                helper, 'read_table', side_effect=table,
+                                return_value={}):
+                        helper.run_helper('no-such-row', ['x'])
+                    lines = [ln for ln in self.err.getvalue().splitlines()
+                             if 'helpers.tsv' in ln]
+                    self.assertEqual(len(lines), 1 if table is None else 2)
+                    for line in lines:
+                        self.assertIn(words, line)
+
+
+class NamesForOneRow(_Case):
+    """`FLEET_HELPER_CLAUDE` and `FLEET_HELPER_NARROWED`."""
+    CLAUDE, MARK = 'FLEET_HELPER_CLAUDE', 'FLEET_HELPER_NARROWED'
+
+    def test_the_preamble_gets_the_claude_fleetds_own_path_finds(self):
+        tool = self.tool('claude')
+        env = self.given('ticket-preamble', PATH=f'{tool.parent}:/bin',
+                         CLAUDE_BIN='/somewhere/else/claude')
+        self.assertEqual(env[self.CLAUDE], str(tool))
+        self.assertNotIn(str(tool.parent), env['PATH'])
+
+    def test_claude_bin_is_used_only_as_an_absolute_program(self):
+        tool = self.tool('claude')
+        for named, want in ((str(tool), str(tool)), ('claude', None),
+                            (f'{tool} --flag', None), ('', None),
+                            (str(tool) + '-gone', None)):
+            with self.subTest(named=named):
+                env = self.given('ticket-preamble', PATH='/nonexistent',
+                                 CLAUDE_BIN=named)
+                self.assertEqual(env.get(self.CLAUDE), want)
+
+    def test_two_users_do_not_look_at_fleetds_own_path(self):
+        tool = self.tool('claude')
+        helper.use_deployment(_deployment(paths=('/nonexistent',)))
+        with mock.patch.object(helper, '_control_home', lambda: '/h'):
+            env = self.given('ticket-preamble', mode=None,
+                             PATH=str(tool.parent))
+            self.assertNotIn(self.CLAUDE, env)
+            env = self.given('ticket-preamble', mode=None,
+                             PATH='/bin', CLAUDE_BIN=str(tool))
+            self.assertEqual(env[self.CLAUDE], str(tool))
+
+    def test_no_other_row_gets_them_and_an_inherited_one_is_dropped(self):
+        tool = self.tool('claude')
+        for helper_id in helper.read_table():
+            env = self.given(helper_id, PATH=str(tool.parent),
+                             **{self.CLAUDE: '/planted', self.MARK: 'x'})
+            with self.subTest(id=helper_id):
+                self.assertEqual(
+                    env.get(self.CLAUDE),
+                    str(tool) if helper_id == 'ticket-preamble' else None)
+                self.assertEqual(
+                    env.get(self.MARK),
+                    '1' if helper_id == 'fleet-env-check' else None)
+
+    def test_inherit_sets_neither(self):
+        tool = self.tool('claude')
+        for helper_id in ('ticket-preamble', 'fleet-env-check'):
+            given = {'PATH': str(tool.parent)}
+            env = self.given(helper_id, env=given, mode='inherit')
+            self.assertIs(env, given)
+            self.assertEqual(list(env), ['PATH'])
 
 
 class NarrowNeverFallsBack(_Case):

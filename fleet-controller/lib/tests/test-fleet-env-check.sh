@@ -378,6 +378,29 @@ test_permission_probe_skipped_by_default() {
   [[ "$(_row "$out" "FLEET_WORKER_PERMISSION_PROBE")" == *"|info|"* ]]
 }
 
+test_permission_probe_skipped_in_a_narrowed_environment() {
+  # fleetd's narrowed helper environment has no model login, so a live turn
+  # would report a warning about a worker that is fine. Without the mark the
+  # probe runs, as before.
+  local tmpdir out ok=0
+  tmpdir=$(mktemp -d)
+  _mk_project_dir "$tmpdir"
+  printf '#!/bin/sh\n: >"%s/asked"\n' "$tmpdir" >"$tmpdir/worker"
+  chmod +x "$tmpdir/worker"
+  out=$(LINEAR_API_KEY=x CLAUDE_CMD="$tmpdir/worker" FLEET_ENV_CHECK_LIVE_PROBE=true \
+    FLEET_HELPER_NARROWED=1 bash "$LIB_DIR/fleet-env-check.sh" "$tmpdir" 2>/dev/null) || true
+  [[ "$(_row "$out" "FLEET_WORKER_PERMISSION_PROBE")" == *"|info|"*"skipped: "*"narrowed"* ]] || ok=1
+  [ ! -e "$tmpdir/asked" ] || ok=1
+  (
+    unset FLEET_HELPER_NARROWED
+    LINEAR_API_KEY=x CLAUDE_CMD="$tmpdir/worker" FLEET_ENV_CHECK_LIVE_PROBE=true \
+      bash "$LIB_DIR/fleet-env-check.sh" "$tmpdir" >/dev/null 2>&1
+  ) || true
+  [ -e "$tmpdir/asked" ] || ok=1
+  rm -rf "$tmpdir"
+  return $ok
+}
+
 # ── Worker autonomy (FLEET_WORKER_AUTONOMY, review finding PO-9) ────────────
 
 _autonomy_env_check() {
@@ -856,6 +879,7 @@ for fn in \
   test_claude_code_simple_missing_when_bare_active \
   test_restricted_missing_when_active \
   test_permission_probe_skipped_by_default \
+  test_permission_probe_skipped_in_a_narrowed_environment \
   test_worker_autonomy_default_is_auto_and_not_an_issue \
   test_worker_autonomy_valid_values_ok \
   test_worker_autonomy_invalid_value_refuses \

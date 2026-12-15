@@ -28,6 +28,8 @@ Structure, not a security boundary, until the split is on and the self-check pas
 - **One builder.** The last 14 whole-environment copies in 7 modules use `helper.environ_with`; `whole-env-baseline.tsv` has no line left. In `inherit` the report's `would_drop` now follows the table rows, so it also lists a credential whose group the row does not have.
 - **Flag-off proof:** the recorded helper starts (`fixtures/helper-parity/*.json`: argument list, options and whole environment of every call site, recorded before the move) and the frozen cycle trace pass unchanged; the three moved copies no recorded site covers are compared with the old expression in `test_helper_env_narrow.py`.
 - **Tests:** `fleetd/tests/test_helper_env_narrow.py` (T85 in a real child process for every row; no recorded call site loses a name it sets; visibility; no fallback; forced by the deployment file).
+- **Claude version in `narrow`** (ticket-auto-pipeline 0.213.2): fleetd gives `ticket-preamble` the absolute path of `claude` as `FLEET_HELPER_CLAUDE`, and `run-identity.sh` asks that program for its version. The name is set in `narrow` only; `inherit` and a run by hand ask the `claude` on `PATH`, as before. `fleet-env-check.sh` skips its opt-in live probe in `narrow`, which has no model login.
+- **`control_path`**: an entry that holds a `:` is `BAD_VALUE` (`/usr/bin:.` would add the current folder).
 - **Before switching on one user:** have `jq`, `gh`, `git` and `python3` in a system folder and give `CLAUDE_BIN` an absolute path; git identity must be in git's own settings, not in `GIT_*` names. `narrow` has not run in a live deployment.
 
 ## fleet-controller 0.118.0 (2026-12-15) — two-user-split P3: worker zones walked by descriptor

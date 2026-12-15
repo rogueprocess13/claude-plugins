@@ -22,8 +22,8 @@ preamble, `gh`); a worker is not a helper (`spawn_backend.py` starts those).
         A value as one argument of a fixed `bash -c` text.
 
 `helpers.tsv` has one row per helper id. A call with an id that has no row
-still runs, exactly as the call site asks, and prints one warning line per
-id. With `FLEETD_HELPER_STRICT=1` (tests only) it raises `UnknownHelper`.
+still runs (in `narrow` mode with no credential) and prints one warning line
+per id. With `FLEETD_HELPER_STRICT=1` (tests only) it raises `UnknownHelper`.
 
 `FLEET_SCRIPT_ROOT` (default unset: nothing here changes anything). Set to a
 folder laid out like the synced skills folder (`lib/`, `ticket-flow/`,
@@ -106,7 +106,9 @@ note, no file.
             groups of the helper's own table row, and nothing else
             (`worker_env.narrow_helper_env`). `CLAUDE_SKILLS_LIB` is set by
             fleetd. An id with no row gets no credential and no name of its
-            own.
+            own. Two rows get one name more: `fleet-env-check` is told that
+            it runs narrowed, and `ticket-preamble` which `claude` to ask
+            for its version.
 
 A deployment file that says two users, or that is bad, forces `narrow`
 whatever the setting says (`use_deployment`): `PATH` is then the file's
@@ -183,6 +185,15 @@ def _say(text):
         pass
 
 
+def _without_row(one=False):
+    """What happens to a helper whose row is not known, in words."""
+    if helper_env_mode()[0] == MODE_NARROW:
+        return ('gets' if one else 'get') + ' no credential and no name ' \
+            'of ' + ('its' if one else 'their') + ' own (narrow mode)'
+    return 'runs as its call site asks' if one \
+        else 'run as their call sites ask'
+
+
 def _rows():
     global _rows_cache
     if _rows_cache is None:
@@ -193,7 +204,7 @@ def _rows():
             # printed, so the read and the line happen once.
             _rows_cache = {}
             _say(f'fleetd: helpers.tsv not usable ({type(exc).__name__}); '
-                 f'helpers run as their call sites ask')
+                 f'helpers {_without_row()}')
         else:
             _rows_cache = rows
     return _rows_cache
@@ -211,7 +222,7 @@ def row(helper_id):
     if helper_id not in _warned:
         _warned.add(helper_id)
         _say(f'fleetd: helper {helper_id!r} has no row in helpers.tsv; '
-             f'it runs as its call site asks')
+             f'it {_without_row(one=True)}')
     return None
 
 
@@ -377,8 +388,13 @@ def environ_with(names=None):
 MODE_INHERIT = 'inherit'
 MODE_NARROW = 'narrow'
 HELPER_MODE_SETTING = 'FLEET_HELPER_ENV_MODE'
-# The tools control's scripts need on the fixed PATH.
-_TOOLS = ('bash', 'git', 'jq', 'python3', 'gh', 'curl')  # git-ok: names looked up on PATH, runs nothing
+# Names `narrow` gives one row each. `inherit` never sets them, so a script
+# that reads one does there what it always did.
+NARROWED_NAME = 'FLEET_HELPER_NARROWED'
+CLAUDE_PATH_NAME = 'FLEET_HELPER_CLAUDE'
+# The tools control's scripts need on the fixed PATH. `gitnexus` is looked
+# for under GITNEXUS_BIN when that is set, as gitnexus-refresh.sh does.
+_TOOLS = ('bash', 'git', 'jq', 'python3', 'gh', 'curl', 'gitnexus')  # git-ok: names looked up on PATH, runs nothing
 _NAME_SHAPE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]{0,127}$')
 
 # What the deployment file said: None, or (the PATH it names or '',).
@@ -437,7 +453,9 @@ def _announce_mode(mode, valid, path):
              f'{MODE_NARROW})')
     if mode == MODE_NARROW:
         import shutil
-        missing = [t for t in _TOOLS if shutil.which(t, path=path) is None]
+        missing = [t for t in _TOOLS if shutil.which(
+            (t == 'gitnexus' and os.environ.get('GITNEXUS_BIN')) or t,
+            path=path) is None]
         if missing:
             _say(f'fleetd: helper environment narrow: not found on the '
                  f'fixed PATH: {" ".join(missing)}; a helper that needs one '
@@ -459,6 +477,23 @@ def _say_dropped(helper_id, dropped):
          + (f' and {other} odd names' if other else ''))
 
 
+def _claude_path(path):
+    """The absolute path of the `claude` a helper may ask for its version,
+    or ''. With one user it is the one fleetd's own PATH finds, so the
+    answer is the one `inherit` gives; with two users only `path` is
+    looked at. Then `CLAUDE_BIN`, when that is the absolute path of a
+    program and not a name or a command line."""
+    import shutil
+    found = shutil.which('claude', path=path if _forced
+                         else os.environ.get('PATH', os.defpath))
+    if found and os.path.isabs(found):
+        return found
+    named = os.environ.get('CLAUDE_BIN', '')
+    if os.path.isabs(named) and shutil.which(named):
+        return named
+    return ''
+
+
 def _narrowed(helper_id, env, valid, set_lib=True):
     """The narrowed environment of one helper start. Raises
     `HelperEnvError` and nothing else."""
@@ -476,6 +511,14 @@ def _narrowed(helper_id, env, valid, set_lib=True):
         if set_lib:
             out[SKILLS_LIB_NAME] = str(source.get(SKILLS_LIB_NAME)
                                        or script_lib_dir())
+        out.pop(NARROWED_NAME, None)
+        out.pop(CLAUDE_PATH_NAME, None)
+        if helper_id == 'fleet-env-check':
+            out[NARROWED_NAME] = '1'
+        elif helper_id == 'ticket-preamble':
+            claude = _claude_path(path)
+            if claude:
+                out[CLAUDE_PATH_NAME] = claude
     except Exception as exc:  # noqa: BLE001 - never the whole environment
         raise HelperEnvError(f'helper environment not built: '
                              f'{type(exc).__name__}') from None
