@@ -149,7 +149,7 @@ _linear_driver_team_json() {
     if [ -n "$mtime" ] && [ $((now - mtime)) -lt "$ttl" ]; then
       local cached
       cached=$(cat "$cache_file" 2>/dev/null)
-      if echo "$cached" | jq -e . >/dev/null 2>&1; then
+      if echo "$cached" | jq -es '.[]' >/dev/null 2>&1; then
         echo "$cached"
         return 0
       fi

@@ -119,7 +119,7 @@ _manifest_read_field() {
   # read whether or not log-dir.sh is beside this file.
   _manifest_guard "$manifest_path" || return 1
 
-  if ! jq -e . "$manifest_path" >/dev/null 2>&1; then
+  if ! jq -es '.[]' "$manifest_path" >/dev/null 2>&1; then
     echo "manifest-read: malformed JSON in $manifest_path" >&2
     return 2
   fi
@@ -264,7 +264,7 @@ resolve_ticket_epic() {
     epic="${epic%%/*}"
     case "$epic" in _*) continue ;; esac
     [[ "$epic" =~ $_MANIFEST_ID_RE ]] || continue
-    if jq -e --arg t "$tid" '(.children // []) | index($t) != null' "$m" >/dev/null 2>&1; then
+    if jq -es --arg t "$tid" '.[] | (.children // []) | index($t) != null' "$m" >/dev/null 2>&1; then
       echo "$epic"
       return 0
     fi

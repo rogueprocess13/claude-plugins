@@ -386,7 +386,7 @@ grill_answers_fold() {
     return
   }
 
-  if ! jq -e 'type == "object" and (.answers | type == "array") and (.round | type == "number")
+  if ! jq -es '.[] | type == "object" and (.answers | type == "array") and (.round | type == "number")
               and has("schema_version")' "$file" >/dev/null 2>&1; then
     _grill_reject 2 INVALID_FILE "not an answers file (needs schema_version, round, answers[])"
     return

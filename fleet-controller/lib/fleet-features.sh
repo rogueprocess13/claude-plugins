@@ -112,7 +112,7 @@ fi
   echo "fleet-features: catalog features.json not found (pass --catalog)" >&2
   exit 1
 }
-jq -e '.flags | type == "array"' "$CATALOG" >/dev/null 2>&1 || {
+jq -es '.[] | .flags | type == "array"' "$CATALOG" >/dev/null 2>&1 || {
   echo "fleet-features: $CATALOG is not a valid catalog" >&2
   exit 1
 }
@@ -120,7 +120,7 @@ jq -e '.flags | type == "array"' "$CATALOG" >/dev/null 2>&1 || {
 START_SH="$WORKSPACE/fleet-start.sh"
 SETTINGS="$WORKSPACE/.claude/settings.local.json"
 SETTINGS_OK=false
-if [ -f "$SETTINGS" ] && jq -e . "$SETTINGS" >/dev/null 2>&1; then
+if [ -f "$SETTINGS" ] && jq -es '.[]' "$SETTINGS" >/dev/null 2>&1; then
   SETTINGS_OK=true
 fi
 

@@ -451,7 +451,7 @@ _ecs_read_candidate() {
     source "$api" >/dev/null 2>&1 || exit 1
     get_issue "$tid" 2>/dev/null
   ) 2>/dev/null || return 2
-  description=$(jq -er 'if type == "object" then (.description // "" | strings) else error("no issue") end' \
+  description=$(jq -ers '.[] | if type == "object" then (.description // "" | strings) else error("no issue") end' \
     <<<"$issue" 2>/dev/null) || return 2
   description=$(LC_ALL=C tr -d '\r' <<<"$description")
   if ! grep -qxF -- "$(_ecs_marker)" <<<"$description"; then

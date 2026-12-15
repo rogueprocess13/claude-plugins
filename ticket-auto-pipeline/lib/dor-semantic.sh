@@ -953,7 +953,7 @@ _dor_semantic_request_write() {
 # records a non-empty changed_sections list (F85).
 dor_semantic_request_scoped() {
   [ -n "${1:-}" ] && [ -f "$1" ] || return 1
-  jq -e 'type == "object" and .kind == "scan" and ((.changed_sections // []) | length) > 0' "$1" >/dev/null 2>&1
+  jq -es '.[] | type == "object" and .kind == "scan" and ((.changed_sections // []) | length) > 0' "$1" >/dev/null 2>&1
 }
 
 # _dor_semantic_req_field <request-file> <field> — a string field of a JSON
@@ -1223,7 +1223,7 @@ dor_semantic_import() {
   [ -n "$token_map" ] || token_map='{}'
   # A TSV map (`<draft token><TAB><real token>` per line, what ticket-planner's
   # planner_draft_readiness_token_map writes) is converted to the object form.
-  if ! echo "$token_map" | jq -e 'type == "object"' >/dev/null 2>&1; then
+  if ! echo "$token_map" | jq -es '.[] | type == "object"' >/dev/null 2>&1; then
     token_map=$(printf '%s\n' "$token_map" | tr -d '\r' | jq -Rn '
       [inputs | select(length > 0) | split("\t") | select(length >= 2 and .[0] != "")
        | {(.[0]): .[1]}] | add // {}') || token_map=""
@@ -1234,15 +1234,15 @@ dor_semantic_import() {
     echo "dor-semantic: body file not found: $body_file" >&2
     return 1
   }
-  echo "$semantic_json" | jq -e 'type == "object"' >/dev/null 2>&1 || {
+  echo "$semantic_json" | jq -es '.[] | type == "object"' >/dev/null 2>&1 || {
     echo "dor-semantic: import: semantic JSON must be an object" >&2
     return 1
   }
-  echo "$lineage_json" | jq -e 'type == "object" or type == "null"' >/dev/null 2>&1 || {
+  echo "$lineage_json" | jq -es '.[] | type == "object" or type == "null"' >/dev/null 2>&1 || {
     echo "dor-semantic: import: lineage JSON must be an object or null" >&2
     return 1
   }
-  echo "$token_map" | jq -e 'type == "object" and ([.[] | type == "string"] | all)' >/dev/null 2>&1 || {
+  echo "$token_map" | jq -es '.[] | type == "object" and ([.[] | type == "string"] | all)' >/dev/null 2>&1 || {
     echo "dor-semantic: import: token map must be an object of strings" >&2
     return 1
   }
@@ -1259,7 +1259,7 @@ dor_semantic_import() {
   }
   local ready
   ready=$(jq -c '.ready // null' "$manifest_path" 2>/dev/null) || return 1
-  if echo "$ready" | jq -e '(.semantic // null) != null' >/dev/null 2>&1; then
+  if echo "$ready" | jq -es '.[] | (.semantic // null) != null' >/dev/null 2>&1; then
     echo "dor-semantic: import refused: $tid already has a semantic verdict" >&2
     return 2
   fi

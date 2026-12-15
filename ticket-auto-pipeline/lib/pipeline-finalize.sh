@@ -119,7 +119,7 @@ _pf_post_outcome() {
     awk -F'|' '{s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print s}' | jq -r '.run_id // empty' 2>/dev/null) || true
 
   if [ -n "$run_id" ] && [ -f "$runs_file" ] &&
-    jq -e --arg rid "$run_id" 'select(.kind == "run" and .run_id == $rid)' "$runs_file" >/dev/null 2>&1; then
+    jq -es --arg rid "$run_id" '.[] | select(.kind == "run" and .run_id == $rid)' "$runs_file" >/dev/null 2>&1; then
     return 0
   fi
 
@@ -190,8 +190,8 @@ _pf_post_outcome() {
       history_json=$(timeout 20 bash -c 'source "$1"; get_issue_history "$2"' bash "$_PF_LIB_DIR/linear-api.sh" "$tid" 2>/dev/null) || history_json=""
       comments_json=$(timeout 20 bash -c 'source "$1"; get_comments "$2"' bash "$_PF_LIB_DIR/linear-api.sh" "$tid" 2>/dev/null) || comments_json=""
       me_json=$(timeout 20 bash -c 'source "$1"; get_me' bash "$_PF_LIB_DIR/linear-api.sh" 2>/dev/null) || me_json=""
-      echo "$history_json" | jq -e 'type == "array"' >/dev/null 2>&1 || history_json="null"
-      echo "$comments_json" | jq -e 'type == "array"' >/dev/null 2>&1 || comments_json="null"
+      echo "$history_json" | jq -es '.[] | type == "array"' >/dev/null 2>&1 || history_json="null"
+      echo "$comments_json" | jq -es '.[] | type == "array"' >/dev/null 2>&1 || comments_json="null"
       my_id=$(echo "$me_json" | jq -r '.id // empty' 2>/dev/null) || true
     fi
 

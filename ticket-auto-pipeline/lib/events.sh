@@ -223,7 +223,7 @@ emit_event() {
     return 2
   fi
 
-  if ! printf '%s' "$data" | jq -e . >/dev/null 2>&1; then
+  if ! printf '%s' "$data" | jq -es '.[]' >/dev/null 2>&1; then
     echo "emit_event: DATA is not valid JSON: $data" >&2
     return 2
   fi

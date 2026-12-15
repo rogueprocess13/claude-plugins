@@ -286,7 +286,7 @@ resolve_branch_context() {
     }
 
     # Type guard
-    if ! echo "$issue_json" | jq -e '.id and .title' >/dev/null 2>&1; then
+    if ! echo "$issue_json" | jq -es '.[] | .id and .title' >/dev/null 2>&1; then
       echo "branch-resolve: unexpected response shape for $ticket_id" >&2
       return 1
     fi

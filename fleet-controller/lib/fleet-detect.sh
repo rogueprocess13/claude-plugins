@@ -1260,7 +1260,7 @@ detect_planner_feedback() {
   if [ -n "$repos_root" ] && [ -d "$repos_root/.ticket-auto/initiatives" ]; then
     for fb_file in "$repos_root/.ticket-auto/initiatives"/*/feedback/*.json; do
       [ -f "$fb_file" ] || continue
-      if jq -e --arg t "$tid" 'any(.tickets[]?; .source_tid == $t)' \
+      if jq -es --arg t "$tid" '.[] | any(.tickets[]?; .source_tid == $t)' \
         "$fb_file" >/dev/null 2>&1; then
         fb_found=1
         break
