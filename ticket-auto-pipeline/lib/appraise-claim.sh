@@ -82,15 +82,17 @@ _ac_main() {
     fi
   fi
 
-  local rev=""
+  local rev="" rev_rc=0
   if declare -f get_ticket_manifest_field >/dev/null 2>&1; then
-    rev=$(get_ticket_manifest_field "$tid" rev 2>/dev/null) || rev=""
+    rev=$(get_ticket_manifest_field "$tid" rev 2>/dev/null) || rev_rc=$?
   fi
   [[ "$rev" =~ ^[0-9]+$ ]] || rev=0
 
   local scored="failed"
   declare -f emit_event >/dev/null 2>&1 || source "$_AC_DIR/events.sh" 2>/dev/null || true
-  if declare -f emit_event >/dev/null 2>&1 &&
+  # Refused: the key would name revision 0, and the event could come twice.
+  if ! { [ "$rev_rc" -eq 2 ] && manifest_refused "$rev_rc"; } &&
+    declare -f emit_event >/dev/null 2>&1 &&
     emit_event --idem "${tid}:complexity-scored:${rev}:${complexity}" "$tid" complexity-scored \
       "$(jq -nc --arg c "$complexity" '{complexity: $c}')" >/dev/null; then
     scored="emitted"

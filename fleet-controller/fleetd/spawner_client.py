@@ -50,6 +50,7 @@ BAD_REPLY = 'SPAWNER_BAD_REPLY'
 NOT_ROOT = 'SPAWNER_NOT_ROOT'
 REQUEST_TOO_LONG = 'REQUEST_TOO_LONG'
 EARLIER_START_OPEN = 'EARLIER_START_OPEN'  # its worker may still run
+PROGRAM_NOT_FOUND = 'WORKER_PROGRAM_NOT_FOUND'  # nothing was sent
 
 #: Codes of a failed start that go away without a person. Every other code
 #: says that the request, the spawner's lists or the image is wrong.
@@ -70,8 +71,16 @@ def no_worker(exc):
         exc.code == 'BAD_FIELD' and exc.detail != 'ref')
 
 
+def may_have_run(exc):
+    """Whether the process may have been started although its request
+    failed: no whole reply came, the reply was no use, or the spawner failed
+    inside (`INTERNAL`), which it may do after the fork."""
+    return exc.unknown or exc.code in ('INTERNAL', BAD_REPLY)
+
+
 _ERRNO = {
     UNREACHABLE: errno.ECONNREFUSED, BAD_REPLY: errno.EPROTO,
+    PROGRAM_NOT_FOUND: errno.ENOENT,
     NOT_ROOT: errno.EPERM, REQUEST_TOO_LONG: errno.E2BIG,
     'PEER_REFUSED': errno.EPERM, 'EXECUTABLE_REFUSED': errno.EPERM,
     'ENV_REFUSED': errno.EPERM, 'CWD_REFUSED': errno.EPERM,

@@ -55,7 +55,10 @@ from pathlib import Path
 
 try:
     from fleetd.log_dir import resolve_log_dir as _resolve_log_dir
-except ImportError:  # run as a plain script: its own dir is sys.path[0]
+except ImportError:  # run as a plain script
+    _own = os.path.dirname(os.path.realpath(__file__))
+    if _own not in sys.path:  # `PYTHONSAFEPATH` leaves a script's folder out
+        sys.path.insert(0, _own)
     from log_dir import resolve_log_dir as _resolve_log_dir
 
 try:

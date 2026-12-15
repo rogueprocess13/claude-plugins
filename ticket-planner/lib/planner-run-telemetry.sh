@@ -459,7 +459,7 @@ planner_telemetry_finish() {
   reason=$(bash "${_PRT_DIR}/planner-stop-describe.sh" "$init" --json 2>/dev/null | jq -r '.reason // empty' 2>/dev/null)
   local unev
   unev=$( (planner_run_unevaluated_json "$init") 2>/dev/null) || unev=""
-  jq -e 'type == "object"' <<<"$unev" >/dev/null 2>&1 || unev='{"drafts":"unknown","tickets":"unknown","ticket_ids":[],"harness_lines":"unknown","clean":false}'
+  jq -es '.[] | type == "object"' <<<"$unev" >/dev/null 2>&1 || unev='{"drafts":"unknown","tickets":"unknown","ticket_ids":[],"harness_lines":"unknown","clean":false}'
   position=$(planner_position_derive "$init" 2>/dev/null)
   orch=null
   if [ -n "$sid" ]; then

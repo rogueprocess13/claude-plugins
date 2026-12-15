@@ -7385,6 +7385,7 @@ class Supervisor:
         # Tickets whose worker the spawner does not start, and the spawn
         # each of them is to repeat. With the local backend both stay empty.
         self._spawn_retry = {}
+        self._unread_told = set()  # handle ids a person was told about
         remote = _spawn_backend.get().remote_workers
         self._spawn_holds = _spawn_hold.SpawnHolds(
             _control_state.path('spawn-hold', str(self._state_dir))
@@ -7440,7 +7441,9 @@ class Supervisor:
             data = self._deployment.data
             _spawn_backend.set_backend(_spawner_backend.SpawnerBackend(
                 data.get('spawner_socket'), data.get('capture_dir'),
-                local=backend, server_uid=SPAWNER_UID))
+                local=backend, server_uid=SPAWNER_UID,
+                program_path=os.pathsep.join(
+                    data.get('control_path') or ())))
             return
         if wanted == 'spawner' and default:
             _spawn_backend.set_backend(_spawner_backend.SpawnerBackend(
@@ -7651,6 +7654,10 @@ class Supervisor:
                              table=item['table'], **kwargs)
         except (OSError, SpawnError, _phase_mod.PhaseSpawnError,
                 _phase_mod.DispatchTableError) as exc:
+            # `spawn_phase` stored the spawn anew. Its age counts from the
+            # first try, or SPAWN_RETRY_SECS would never be reached.
+            if tid in self._spawn_retry:
+                self._spawn_retry[tid]['at'] = item['at']
             return self._phase_spawn_failed_locked(
                 tid, step_id, exc,
                 sequence_index=kwargs.get('sequence_index') or 0,
@@ -7685,6 +7692,34 @@ class Supervisor:
                 holds.save()
         except Exception as exc:  # noqa: BLE001 - never into the cycle
             print(f"fleetd[{os.getpid()}]: spawn hold pass failed: "
+                  f"{type(exc).__name__}", file=sys.stderr)
+
+    def _unread_exit_pass(self):
+        """Once per cycle: a worker whose requests the spawner answers with
+        an error counts as running, so its ticket stands still. Told to a
+        person once per worker; `problem()` does not see it, because the
+        spawner answers. Local backend: nothing. Never raises."""
+        try:
+            unread = getattr(_spawn_backend.get(), 'unread', dict)()
+            due = [(key, *row) for key, row in unread.items()
+                   if key not in self._unread_told]
+            for key, handle, ticket, code in due[
+                    :_spawn_hold.NOTICES_PER_CYCLE]:
+                with self._state_lock:
+                    tid = ticket or next(
+                        (w['tid'] for w in self._children.list_workers()
+                         if w['pid'] == handle.pid), 'fleetd-spawner')
+                if self._notify_control(tid, (
+                        f':warning: {tid}: the spawner answers {code} when '
+                        f'fleetd asks about its worker (pid {handle.pid}). '
+                        f'The worker counts as running and a ticket that '
+                        f'waits for its exit stands still. fleetd asks again '
+                        f'every cycle. Check the spawner '
+                        f'(fleet-controller docs/spawner-protocol.md).'
+                )) is not False:
+                    self._unread_told.add(key)
+        except Exception as exc:  # noqa: BLE001 - never into the cycle
+            print(f"fleetd[{os.getpid()}]: unread exit pass failed: "
                   f"{type(exc).__name__}", file=sys.stderr)
 
     def self_check_cycle(self, force=False):
@@ -13434,6 +13469,7 @@ class Supervisor:
                 self.self_check_cycle()
                 self._consume_queue(cmd_override=cmd_override)
                 self._spawn_hold_pass()
+                self._unread_exit_pass()
                 # 4-1. Post-dispatch work a dispatch parked (a record resumed
                 # after a restart): run it with the lock released.
                 self._drain_offlock()

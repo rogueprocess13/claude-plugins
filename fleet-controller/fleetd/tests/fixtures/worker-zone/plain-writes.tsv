@@ -5,7 +5,10 @@
 # In a two-user deployment control writes into a worker's folder through
 # fleetd/worker_file.py only. fleetd/*.py: every plain write is counted,
 # control's own files too. Bash: the lines that name a file in a worker's
-# folder; these scripts have no hardened writer yet.
+# folder. Those scripts write through lib/worker-zone.sh (slice P3b); what is
+# left here is its plain form where a caller keeps it ("with no deployment
+# file only"), a script only a worker or a person runs, and what slice P3c
+# has to convert.
 #
 # Columns (tab-separated): path, count, what is written.
 # The counts only go down: a higher count fails, a lower one fails until the
@@ -33,39 +36,30 @@ fleet-controller/fleetd/supervisor.py	24	control: the queue, run, exit, fence, g
 fleet-controller/fleetd/terminal_decision.py	1	the terminal /dev/tty, not a file
 fleet-controller/fleetd/version_drift.py	5	control: the version files
 fleet-controller/fleetd/worker_env.py	4	control: the names-only reports; the settings list in the checkout (maintainer command)
-fleet-controller/lib/fleet-feedback.sh	2	worker zone: the planner's feedback file under .ticket-auto
+fleet-controller/lib/fleet-feedback.sh	1	worker zone: the planner's feedback file under .ticket-auto; with no deployment file only
+fleet-controller/lib/fleet-intervene.sh	3	worker zone: the stop file and its folder; with no deployment file only
 fleet-controller/lib/fleet-monitor.sh	1	control: the monitor's own log
-ticket-auto-pipeline/lib/auto-merge.sh	1	worker zone: pipeline log lines
 ticket-auto-pipeline/lib/board-cursor.sh	13	control in the split layout: the board cursors
-ticket-auto-pipeline/lib/complexity-score.sh	2	worker zone: the complexity block in notes.md (run in a worker)
-ticket-auto-pipeline/lib/corrections-parse.sh	7	worker zone: CORRECTIONS blocks in notes.md
-ticket-auto-pipeline/lib/events.sh	3	worker zone: the outbox
-ticket-auto-pipeline/lib/exit-path.sh	1	worker zone: pipeline log lines
-ticket-auto-pipeline/lib/flow-run.sh	1	worker zone: pipeline log lines
-ticket-auto-pipeline/lib/gitnexus-refresh.sh	2	worker zone: pipeline log lines; its own log folder
-ticket-auto-pipeline/lib/heartbeat.sh	4	worker zone: the heartbeat and transcript logs, pipeline log lines
-ticket-auto-pipeline/lib/log-dir.sh	8	worker zone: the log-dir anchor; pipeline log lines
-ticket-auto-pipeline/lib/log-route.sh	1	worker zone: pipeline log lines
+ticket-auto-pipeline/lib/capture-transcript.sh	1	worker zone: a phase's return text, with no deployment file only
+ticket-auto-pipeline/lib/complexity-score.sh	2	two temporary files of its own; the rewrite of notes.md is refused in control's process
+ticket-auto-pipeline/lib/corrections-parse.sh	6	worker zone: CORRECTIONS blocks in notes.md, by rename; with no deployment file only
+ticket-auto-pipeline/lib/events.sh	1	the outbox lock, through the checked descriptor
+ticket-auto-pipeline/lib/gitnexus-refresh.sh	1	control: its own log folder in control's home
+ticket-auto-pipeline/lib/heartbeat.sh	2	worker zone: the schema line of a new log, with no deployment file only
+ticket-auto-pipeline/lib/log-dir.sh	3	worker zone: the log-dir anchor; with no deployment file only
 ticket-auto-pipeline/lib/manifest-read.sh	7	the script's own self-test, in a temporary folder
-ticket-auto-pipeline/lib/manifest-write.sh	15	worker zone: the ticket and epic manifests, every write line of the file
-ticket-auto-pipeline/lib/openspec-tracking-check.sh	1	worker zone: a warning in notes.md
-ticket-auto-pipeline/lib/phase-inspector.sh	2	worker zone: pipeline log lines
-ticket-auto-pipeline/lib/phase-result-parse.sh	1	worker zone: pipeline log lines
-ticket-auto-pipeline/lib/pipeline-finalize.sh	1	worker zone: pipeline log lines
-ticket-auto-pipeline/lib/pipeline-postmortem.sh	6	worker zone: pipeline log lines; a temporary copy of the log
-ticket-auto-pipeline/lib/plan-review.sh	3	worker zone: the Review Notes of notes.md
-ticket-auto-pipeline/lib/planned-feedback-write.sh	1	worker zone: pipeline log lines
-ticket-auto-pipeline/lib/prescan-run.sh	2	worker zone: the prescan lock under .ticket-auto
+ticket-auto-pipeline/lib/manifest-write.sh	14	worker zone: the ticket and epic manifests, with no deployment file only (5); the lock through the checked descriptor (1); numbers in jq text and the self-test (8)
+ticket-auto-pipeline/lib/pipeline-postmortem.sh	2	control: a private temporary copy of the log
+ticket-auto-pipeline/lib/plan-review.sh	1	worker zone: the Review Notes of notes.md, by rename; with no deployment file only
+ticket-auto-pipeline/lib/pr-evidence.sh	1	a number in awk text
 ticket-auto-pipeline/lib/record-stitch.sh	1	worker zone: a ticket's recordings (run by a person or a worker)
 ticket-auto-pipeline/lib/record.sh	5	worker zone: a ticket's recordings (run in a worker)
-ticket-auto-pipeline/lib/router-step.sh	1	worker zone: pipeline log lines
-ticket-auto-pipeline/lib/run-summary.sh	3	worker zone: runs.jsonl and its lock
+ticket-auto-pipeline/lib/router-step.sh	3	worker zone: the inspector instructions by rename, with no deployment file only (2); a number in awk text (1)
+ticket-auto-pipeline/lib/run-summary.sh	4	the lock of runs.jsonl through the checked descriptor (1); numbers in awk text (3)
 ticket-auto-pipeline/lib/session-single-flight.sh	3	worker zone: the session claim (manual router only)
-ticket-auto-pipeline/lib/spawn-helper.sh	13	worker zone: the scratch files of a spawn, pipeline log lines
-ticket-auto-pipeline/lib/ticket-preamble.sh	1	worker zone: creates the pipeline log
+ticket-auto-pipeline/lib/spawn-helper.sh	7	worker zone: the exchange folder (slice P4); the env file, with no deployment file only; the spawn-meta file of the manual router (5, slice P3c)
 ticket-auto-pipeline/lib/ticket-tmp.sh	1	worker zone: makes the scratch folder (slice P4)
-ticket-auto-pipeline/lib/verdict-recompute.sh	1	worker zone: pipeline log lines
-ticket-auto-pipeline/lib/verifier-result.sh	1	worker zone: pipeline log lines
-ticket-auto-pipeline/lib/verify-lock.sh	2	worker zone: pipeline log lines, the lock beside them
-ticket-auto-pipeline/lib/verify-readiness.sh	5	worker zone: the readiness block in notes.md
-ticket-auto-pipeline/lib/worktree.sh	1	worker zone: removes a ticket worktree folder
+ticket-auto-pipeline/lib/verify-lock.sh	1	the verify lock's folder (run in a worker)
+ticket-auto-pipeline/lib/verify-readiness.sh	5	worker zone: the readiness block in notes.md; refused in control's process
+ticket-auto-pipeline/lib/worker-zone.sh	11	worker zone: the plain form of each function, with no deployment file only
+ticket-auto-pipeline/lib/worktree.sh	1	worker zone: removes a ticket worktree folder (slice P3c)

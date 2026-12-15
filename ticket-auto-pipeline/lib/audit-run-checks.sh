@@ -46,7 +46,7 @@ while [ $# -gt 0 ]; do
   shift 2
 done
 [ -n "$_json" ] || _arc_usage
-jq -e 'type == "object"' "$_json" >/dev/null 2>&1 || {
+jq -es '.[] | type == "object"' "$_json" >/dev/null 2>&1 || {
   echo "audit-run-checks: $_json is not a ticket JSON object" >&2
   exit 2
 }

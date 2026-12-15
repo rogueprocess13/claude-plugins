@@ -41,7 +41,7 @@ planner_context_generate() {
   local context_json="$1"
 
   # Validate JSON parseable
-  if ! echo "$context_json" | jq -e . >/dev/null 2>&1; then
+  if ! echo "$context_json" | jq -es '.[]' >/dev/null 2>&1; then
     echo "planner-context-gen: invalid JSON input" >&2
     return 1
   fi

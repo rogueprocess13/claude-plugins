@@ -57,7 +57,7 @@ _VP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _vp_has_server() {
   local file="$1" path="$2"
   [ -f "$file" ] || return 1
-  jq -e --arg d "${3:-}" "${path} | objects | has(\"playwright\")" "$file" >/dev/null 2>&1 || return 1
+  jq -es --arg d "${3:-}" ".[] | ${path} | objects | has(\"playwright\")" "$file" >/dev/null 2>&1 || return 1
   _VP_HIT=("$file" "$path" "${3:-}")
 }
 
@@ -113,11 +113,11 @@ _vp_plugin_file_has_server() {
   local file="$1" kind="${2:-mcp}" root ref
   [ -f "$file" ] || return 1
   if [ "$kind" = mcp ]; then
-    jq -e '(.mcpServers // .) | objects | has("playwright")' "$file" >/dev/null 2>&1 || return 1
+    jq -es '.[] | (.mcpServers // .) | objects | has("playwright")' "$file" >/dev/null 2>&1 || return 1
     echo "$file"
     return 0
   fi
-  if jq -e '.mcpServers | objects | (.mcpServers // .) | has("playwright")' "$file" >/dev/null 2>&1; then
+  if jq -es '.[] | .mcpServers | objects | (.mcpServers // .) | has("playwright")' "$file" >/dev/null 2>&1; then
     echo "$file"
     return 0
   fi
@@ -185,7 +185,7 @@ _vp_fix_hint() {
 #     release expects a newer browser build than the one installed
 verify_preflight_static_warnings() {
   local s="$1" out="" remote named pkg p found=""
-  jq -e 'objects' <<<"$s" >/dev/null 2>&1 || return 0
+  jq -es '.[] | objects' <<<"$s" >/dev/null 2>&1 || return 0
   remote=$(jq -r 'if (.url // "") != "" or ((.type // "stdio") | test("^(http|sse)$"))
       or ((.args // []) | map(strings) | any(test("^--(cdp-endpoint|extension)(=|$)")))
     then "yes" else "no" end' <<<"$s" 2>/dev/null)

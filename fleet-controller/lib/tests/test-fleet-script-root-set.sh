@@ -220,8 +220,8 @@ lib/fleet-detect.sh 10 12
 lib/fleet-dispatch.sh 5 5
 lib/fleet-env-check.sh 0 3
 lib/fleet-features.sh 0 0
-lib/fleet-feedback.sh 2 2
-lib/fleet-intervene.sh 4 6
+lib/fleet-feedback.sh 2 3
+lib/fleet-intervene.sh 4 7
 lib/fleet-log-dir.sh 2 1
 lib/fleet-monitor.sh 2 2
 lib/fleet-notify.sh 3 8
@@ -233,6 +233,7 @@ lib/fleetd-http.sh 0 0
 lib/lib-sync-check.sh 0 2
 lib/plugin-root.sh 0 7
 lib/run-score-export.sh 1 1
+lib/worker-zone.sh 0 1
 bin/fleetd-start.sh 0 1
 bin/fleet-script-root-build.sh 0 2
 bin/fleet-directive-confirm.sh 0 0"

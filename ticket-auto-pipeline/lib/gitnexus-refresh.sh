@@ -65,6 +65,31 @@
 # control_git / control_git_legacy: the two names this file uses for git
 # (lib/control-git.sh, control-trust-audit S8). With that file missing both
 # names fail closed (exit 127): git is never run in its place.
+
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late) the plain commands stand in; with a deployment file they refuse.
+if ! declare -f _wz_judge >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  else
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 if ! declare -f control_git >/dev/null 2>&1; then
   if [ -f "$(dirname "${BASH_SOURCE[0]}")/control-git.sh" ]; then
     # shellcheck source=control-git.sh
@@ -94,7 +119,7 @@ _gr_iso() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
 _gr_log() {
   [ -n "$_GR_LOG" ] || return 0
-  echo "$(_gr_iso)|META|$1|$2|$3" >>"$_GR_LOG" 2>/dev/null || true
+  wz_append "$_GR_LOG" "$(_gr_iso)|META|$1|$2|$3" 2>/dev/null || true
 }
 
 # _gr_slug <url> — owner/name of a git remote URL, lower-cased.

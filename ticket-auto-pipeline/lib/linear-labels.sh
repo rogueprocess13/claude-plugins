@@ -86,7 +86,7 @@ linear_labels_resolve_team() {
     return 0
   fi
   teams=$( (linear_graphql '{"query":"query { teams(first: 250) { nodes { id key name } } }"}') 2>/dev/null) || return 4
-  echo "$teams" | jq -e '.data.teams.nodes | type == "array"' >/dev/null 2>&1 || return 4
+  echo "$teams" | jq -es '.[] | .data.teams.nodes | type == "array"' >/dev/null 2>&1 || return 4
   if [ -z "$want" ]; then
     count=$(echo "$teams" | jq '.data.teams.nodes | length')
     if [ "$count" -ne 1 ]; then
@@ -108,7 +108,7 @@ linear_labels_resolve_team() {
 linear_labels_status() {
   local team_id="$1" team_json name lid
   team_json=$( (get_team "$team_id") 2>/dev/null) || return 4
-  echo "$team_json" | jq -e '.labels | type == "array"' >/dev/null 2>&1 || return 4
+  echo "$team_json" | jq -es '.[] | .labels | type == "array"' >/dev/null 2>&1 || return 4
   while IFS= read -r name; do
     [ -z "$name" ] && continue
     lid=$(echo "$team_json" | jq -r --arg n "$name" \

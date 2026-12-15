@@ -68,7 +68,7 @@ _planner_is_rate_limited() {
   local http_code="$1" body="$2"
   [ "$http_code" = "429" ] && return 0
   [ -n "$body" ] || return 1
-  if echo "$body" | jq -e '[.errors[]?.extensions.code? // empty] | any(. == "RATELIMITED")' >/dev/null 2>&1; then
+  if echo "$body" | jq -es '.[] | [.errors[]?.extensions.code? // empty] | any(. == "RATELIMITED")' >/dev/null 2>&1; then
     return 0
   fi
   if echo "$body" | jq -e '.errors' >/dev/null 2>&1; then

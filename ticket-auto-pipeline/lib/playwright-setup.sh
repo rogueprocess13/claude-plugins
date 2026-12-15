@@ -61,7 +61,7 @@ playwright_setup_config() {
 playwright_setup_server() {
   local f="${1:-}"
   [ -n "$f" ] || f=$(playwright_setup_config) || return 1
-  jq -ce '.mcpServers.playwright | objects' "$f" 2>/dev/null
+  jq -ces '.[] | .mcpServers.playwright | objects' "$f" 2>/dev/null
 }
 
 # playwright_setup_package [server_json] — the `@playwright/mcp@X` argument.

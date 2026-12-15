@@ -280,7 +280,7 @@ _planner_qa_snapshot() {
   }
   rm -rf "$work"
   if ! planner_stop_describe_json "$init" >"${snap}/_qa/pending.json" 2>/dev/null ||
-    ! jq -e 'type == "object"' "${snap}/_qa/pending.json" >/dev/null 2>&1; then
+    ! jq -es '.[] | type == "object"' "${snap}/_qa/pending.json" >/dev/null 2>&1; then
     printf '%s\n' '{"reason":"UNKNOWN"}' >"${snap}/_qa/pending.json" || return 5
   fi
   chmod -R a-w "$snap" || return 5
