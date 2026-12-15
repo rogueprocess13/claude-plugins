@@ -382,9 +382,54 @@ class NamesForOneRow(_Case):
             env = self.given('ticket-preamble', mode=None,
                              PATH=str(tool.parent))
             self.assertNotIn(self.CLAUDE, env)
+            # CLAUDE_BIN is the worker's program: control never runs it.
             env = self.given('ticket-preamble', mode=None,
                              PATH='/bin', CLAUDE_BIN=str(tool))
+            self.assertNotIn(self.CLAUDE, env)
+            helper.use_deployment(_deployment(paths=(str(tool.parent),)))
+            env = self.given('ticket-preamble', mode=None, PATH='/bin')
             self.assertEqual(env[self.CLAUDE], str(tool))
+
+    def test_two_users_never_run_the_workers_claude(self):
+        """Real children: the version line's script and the start check."""
+        ran = self.tmp / 'ran'
+        tool = self.tool('claude')
+        tool.write_text(f'#!/bin/sh\n: >"{ran}"\necho 9.9.9\n')
+        plugin = Path(helper.__file__).resolve().parents[1]
+        identity = (plugin.parent / 'ticket-auto-pipeline' / 'lib'
+                    / 'run-identity.sh')
+        (self.tmp / 'CLAUDE.md').write_text(f'REPOS_ROOT: {self.tmp}\n')
+        given = {'CLAUDE_BIN': str(tool), 'FLEET_WORKER_ENV_MODE': 'allowlist',
+                 'FLEET_ENV_CHECK_LIVE_PROBE': 'true', 'LINEAR_API_KEY': 'x',
+                 'PATH': f'{tool.parent}:/usr/bin:/bin'}
+
+        def start(mode):
+            with self.env(mode, **given):
+                helper.run_helper(
+                    'ticket-preamble',
+                    ['bash', '-c', '. "$1"; _run_identity_cc_version', '_',
+                     str(identity)], capture_output=True, timeout=60)
+                first = ran.exists()
+                done = helper.run_helper(
+                    'fleet-env-check',
+                    ['bash', str(plugin / 'lib' / 'fleet-env-check.sh'),
+                     str(self.tmp)], capture_output=True, text=True,
+                    timeout=120)
+            return first, done.stdout
+
+        for mode in (None, 'narrow'):
+            helper.reset_for_test()
+            helper.use_deployment(_deployment(paths=('/usr/bin', '/bin')))
+            with self.subTest(users=2, mode=mode):
+                _, out = start(mode)
+                self.assertFalse(ran.exists())
+                self.assertIn('WORKER_ENV_PREFLIGHT', out)
+                self.assertIn('not run with two users', out)
+        helper.reset_for_test()
+        first, out = start('narrow')   # one user: as before
+        self.assertTrue(first)
+        self.assertIn('claude --version', out)
+        self.assertNotIn('not run with two users', out)
 
     def test_no_other_row_gets_them_and_an_inherited_one_is_dropped(self):
         tool = self.tool('claude')

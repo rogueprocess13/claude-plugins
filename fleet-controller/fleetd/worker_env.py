@@ -771,6 +771,11 @@ def render_settings_file(repo_root):
 
 # ── Command line (used by lib/fleet-env-check.sh) ───────────────────────────
 
+# The value of FLEET_HELPER_NARROWED in a two-user deployment ('1' with one
+# user). `helper.py` sets it for `fleet-env-check.sh` only.
+HELPER_TWO_USER = 'two-user'
+
+
 def preflight_commands(environ):
     """The three commands every worker needs, as argv lists."""
     claude_cmd = (environ.get('CLAUDE_CMD') or '').strip()
@@ -787,18 +792,28 @@ def preflight_commands(environ):
 
 def preflight(environ, timeout=30):
     """Run each command with exactly the environment an `allowlist` worker
-    would get from `environ`. Returns [(label, 'ok'|'failed'|'not-found')].
+    would get from `environ`. Returns
+    [(label, 'ok'|'failed'|'not-found'|'not-run')].
+
+    `not-run`: in a two-user deployment fleetd's own start check gets here as
+    control, and the last command is the worker's program, perhaps a file
+    the worker can replace. Control looks for it and never runs it.
 
     The environment goes to the child as its environment, never on a command
     line. A helper process, not a worker: no session, no group, short.
     """
     env = build_env('worker', MODE_ALLOWLIST, environ, {}, None)
     results = []
-    for argv in preflight_commands(environ):
+    two_user = environ.get('FLEET_HELPER_NARROWED') == HELPER_TWO_USER
+    commands = preflight_commands(environ)
+    for argv in commands:
         label = ' '.join([os.path.basename(argv[0])] + argv[1:])
         binary = shutil.which(argv[0], path=env.get('PATH'))
         if not binary:
             results.append((label, 'not-found'))
+            continue
+        if two_user and argv is commands[-1]:
+            results.append((label, 'not-run'))
             continue
         try:
             done = subprocess.run(
@@ -831,7 +846,7 @@ def _main(argv):
                 print(f'KEEP|{name}')
         return 0
     if argv[1:2] == ['preflight']:
-        # One PREFLIGHT|<command>|<ok|failed|not-found> line per command.
+        # One PREFLIGHT|<command>|<ok|failed|not-found|not-run> line per command.
         for label, result in preflight(os.environ):
             print(f'PREFLIGHT|{label}|{result}')
         return 0

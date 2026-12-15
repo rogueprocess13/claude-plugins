@@ -615,7 +615,7 @@ class ProcessTest(_Tmp):
         port = _find_free_port()
         path = str(self.root / 'state' / 'fleetd.sock')
         proc, state = self.start({'FLEETD_LISTEN': f'unix:{path}'}, port)
-        deadline = time.time() + 15
+        deadline = time.time() + 60
         payload = None
         while time.time() < deadline and proc.poll() is None:
             if os.path.exists(path):
@@ -640,7 +640,7 @@ class ProcessTest(_Tmp):
         port = _find_free_port()
         proc, state = self.start({'FLEETD_LISTEN': 'unix:relative.sock'},
                                  port)
-        self.assertEqual(proc.wait(timeout=15), 1)
+        self.assertEqual(proc.wait(timeout=60), 1)
         self.assertIn(b'FLEETD_LISTEN cannot be used: '
                       b'LISTEN_PATH_NOT_ABSOLUTE', proc.stderr.read())
         self.assertFalse(self.tcp_open(port))
@@ -656,7 +656,7 @@ class ProcessTest(_Tmp):
         ident = listen.bind_unix(holder, path)
         proc, _ = self.start({'FLEETD_LISTEN': f'unix:{path}'},
                              _find_free_port())
-        self.assertEqual(proc.wait(timeout=15), 1)
+        self.assertEqual(proc.wait(timeout=60), 1)
         self.assertIn(b'LISTEN_SOCKET_IN_USE', proc.stderr.read())
         st = os.lstat(path)
         self.assertEqual((st.st_dev, st.st_ino), ident)

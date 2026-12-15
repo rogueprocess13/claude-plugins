@@ -266,6 +266,13 @@ fleet_monitor_cycle() {
       fl_write "WARN" "monitor" "Log unreadable: ${unreadable_line}"
     fi
   fi
+  if declare -f fleet_spawn_hold_line >/dev/null 2>&1; then
+    local spawn_line
+    spawn_line=$(fleet_spawn_hold_line "$workspace" 2>/dev/null) || spawn_line=""
+    if [ -n "$spawn_line" ]; then
+      fl_write "WARN" "monitor" "Worker start refused: ${spawn_line}"
+    fi
+  fi
   if declare -f fleet_control_hold_line >/dev/null 2>&1; then
     local hold_line
     hold_line=$(fleet_control_hold_line "$workspace" 2>/dev/null) || hold_line=""
