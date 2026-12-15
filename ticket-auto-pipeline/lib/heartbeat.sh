@@ -417,7 +417,13 @@ hb_init() {
 
   if [ ! -f "$HB_LOG_FILE" ] || [ ! -s "$HB_LOG_FILE" ]; then
     _ensure_dir_for "$HB_LOG_FILE"
-    wz_append "$HB_LOG_FILE" "$(_iso_now)|META|schema|info|$_HB_SCHEMA_VERSION|{}"
+    if wz_on; then
+      # Added, never truncated: the file may have a worker's line by now. Two
+      # starts at once can leave two schema lines; each is a whole record.
+      wz_append "$HB_LOG_FILE" "$(_iso_now)|META|schema|info|$_HB_SCHEMA_VERSION|{}"
+    else
+      echo "$(_iso_now)|META|schema|info|$_HB_SCHEMA_VERSION|{}" >"$HB_LOG_FILE"
+    fi
   fi
 }
 
@@ -445,6 +451,10 @@ cl_init() {
   [ -z "${CLAUDE_LOG_FILE:-}" ] && return 0
   _ensure_dir_for "$CLAUDE_LOG_FILE"
   if [ ! -f "$CLAUDE_LOG_FILE" ] || [ ! -s "$CLAUDE_LOG_FILE" ]; then
-    wz_append "$CLAUDE_LOG_FILE" "$(_iso_now)|META|schema|info|1"
+    if wz_on; then
+      wz_append "$CLAUDE_LOG_FILE" "$(_iso_now)|META|schema|info|1"
+    else
+      echo "$(_iso_now)|META|schema|info|1" >"$CLAUDE_LOG_FILE"
+    fi
   fi
 }

@@ -1752,12 +1752,14 @@ def _sharing(path, dirfd):
 
 def _make_shared(dirfd, name, zones):
     """Create the shared file `name`. (fd, None) or (None, Result); a name
-    that is taken, by a link too, is `exists`. It is made with 0600 and
-    opened up only once its owner is checked and its group set."""
+    that is taken, by a link too, is `exists`. It is made with its final
+    mode (zone_io.py sets a umask that lets it), so a process that stops
+    here leaves no file the other user cannot open; the mode is set again
+    for a caller with another umask."""
     flags = (os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_EXCL
              | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
-        fd = os.open(name, flags, 0o600, dir_fd=dirfd)
+        fd = os.open(name, flags, SHARED_FILE_MODE, dir_fd=dirfd)
     except FileExistsError:
         return None, _no('exists')
     except OSError as exc:
@@ -1769,7 +1771,7 @@ def _make_shared(dirfd, name, zones):
         os.fchmod(fd, SHARED_FILE_MODE)
         return fd, None
     except OSError:
-        # A file left at 0600 would refuse every later append.
+        # A file left with the wrong group would refuse every later append.
         _unlink_quiet(dirfd, name)
         os.close(fd)
         return None, _no(ERROR)
@@ -1777,7 +1779,8 @@ def _make_shared(dirfd, name, zones):
 
 def _settled(dirfd, name, zones):
     """Wait a moment for a shared file another control process is making
-    right now (control's, empty, still 0600)."""
+    right now (control's, empty, its mode or group not yet the shared
+    one)."""
     for _ in range(20):
         try:
             st = os.stat(name, dir_fd=dirfd, follow_symlinks=False)
@@ -1785,7 +1788,8 @@ def _settled(dirfd, name, zones):
             return
         if not (stat.S_ISREG(st.st_mode) and st.st_uid == zones.control_uid
                 and st.st_size == 0
-                and stat.S_IMODE(st.st_mode) == 0o600):
+                and (stat.S_IMODE(st.st_mode) != SHARED_FILE_MODE
+                     or st.st_gid != zones.workspace_gid)):
             return
         time.sleep(0.01)
 

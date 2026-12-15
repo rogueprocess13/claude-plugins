@@ -22,7 +22,8 @@ worker that puts a link in its own folder chooses what control's script
 reads or writes. `lib/worker-zone.sh` calls this program in a two-user
 deployment and never without one. The rules are `worker_file.py`'s: every
 folder walked by descriptor with no link followed, a regular file only, its
-owner, group, mode and link count checked.
+owner, group, mode and link count checked. What is written, made or removed
+must be below a configured worker zone.
 
 `hold` is for a script that must have the file open itself (`flock`, or
 several reads by other programs). It prints one line, `/proc/<pid>/fd/<n>`,
@@ -81,6 +82,14 @@ def _inside_control(path):
         os.close(fd)
 
 
+def _outside(path):
+    """Whether `path` is below no configured worker zone. Control writes its
+    own files elsewhere and never through this program, so such a path came
+    from a mistake or from a worker."""
+    zones = worker_file._ZONES
+    return zones is not None and not zones.configured(path)
+
+
 def _code(result, action, path):
     if result.ok:
         return DONE
@@ -131,6 +140,19 @@ def run(args, stdin=None, stdout=1):
         if _inside_control(path):
             worker_file.report(op, path, 'control-directory')
             return REFUSED
+    try:
+        mode = _mode(rest) if op in ('put', 'new') else 0
+    except ValueError:
+        return USAGE
+    # `append`, `ensure` and `mkdir` ask this in worker_file before they make
+    # anything; `append-own` adds to a file of control's that is there.
+    written = (rest if op == 'remove' else rest[:1]
+               if op in ('put', 'new') else rest[1:]
+               if op == 'copy' else [])
+    for path in written:
+        if _outside(path):
+            worker_file.report(op, path, 'not-in-a-worker-zone')
+            return REFUSED
     if op == 'hold':
         return _hold(rest[0], rest[1], stdout)
     path = rest[0]
@@ -152,10 +174,6 @@ def run(args, stdin=None, stdout=1):
             return _code(data, 'copy', path)
         return _code(worker_file.write_atomic_path(rest[1], data.data),
                      'write', rest[1])
-    try:
-        mode = _mode(rest)
-    except ValueError:
-        return USAGE
     data = (sys.stdin.buffer if stdin is None else stdin).read()
     if op == 'append':
         return _code(worker_file.append_shared_path(path, data),
@@ -193,6 +211,8 @@ def main(argv=None, deployment=None, **options):
     args = list(sys.argv[1:] if argv is None else argv)
     if deployment is None:
         deployment = assurance.load()
+    # A shared file is made with its final mode (worker_file._make_shared).
+    os.umask(0o007)
     try:
         problem = start(deployment, **options)
         if problem:

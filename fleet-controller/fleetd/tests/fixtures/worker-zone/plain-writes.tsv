@@ -45,6 +45,8 @@ ticket-auto-pipeline/lib/complexity-score.sh	2	two temporary files of its own; t
 ticket-auto-pipeline/lib/corrections-parse.sh	6	worker zone: CORRECTIONS blocks in notes.md, by rename; with no deployment file only
 ticket-auto-pipeline/lib/events.sh	1	the outbox lock, through the checked descriptor
 ticket-auto-pipeline/lib/gitnexus-refresh.sh	1	control: its own log folder in control's home
+# allow-growth: every write line of this file counts since slice P3b
+ticket-auto-pipeline/lib/heartbeat.sh	2	worker zone: the schema line of a new log, with no deployment file only
 ticket-auto-pipeline/lib/log-dir.sh	3	worker zone: the log-dir anchor; with no deployment file only
 ticket-auto-pipeline/lib/manifest-read.sh	7	the script's own self-test, in a temporary folder
 ticket-auto-pipeline/lib/manifest-write.sh	14	worker zone: the ticket and epic manifests, with no deployment file only (5); the lock through the checked descriptor (1); numbers in jq text and the self-test (8)

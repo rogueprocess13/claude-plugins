@@ -124,6 +124,53 @@ class Operations(_Base):
             self.call('mkdir', outside / 'b' / 'c')[0], zone_io.GONE)
         self.assertEqual(os.listdir(outside), [])
 
+    def test_each_write_needs_a_worker_zone(self):
+        home = self.top / 'home'      # control's, and in no zone
+        home.mkdir(mode=0o755)
+        kept = home / 'kept'
+        kept.write_text('first\n')
+        source = self.logs / 'source'
+        source.write_text('x')
+        for args in (('put', kept), ('new', home / 'n'), ('remove', kept),
+                     ('remove', source, kept), ('copy', source, kept),
+                     ('ensure', home / 'n'),
+                     ('mkdir', home / 'd')):
+            with self.subTest(args=args):
+                code, err = self.call(*args, data=b'x')
+                self.assertNotEqual(code, zone_io.DONE)
+                if args[0] not in ('ensure', 'mkdir'):
+                    self.assertEqual(code, zone_io.REFUSED)
+                    self.assertEqual(err.count('\n'), 1)
+                    wf._reported.clear()
+        self.assertEqual(kept.read_text(), 'first\n')
+        self.assertEqual(os.listdir(home), ['kept'])
+        self.assertTrue(source.exists())
+        # No zone at all is known without the control directory setting.
+        env = self.env()
+        del env['FLEET_CONTROL_STATE_DIR']
+        self.assertEqual(self.call('put', self.logs / 'p', data=b'x',
+                                   env=env)[0], zone_io.REFUSED)
+
+    def test_a_shared_file_has_its_final_mode_from_the_start(self):
+        seen = []
+
+        def look(fd, *_args):
+            seen.append(stat.S_IMODE(os.fstat(fd).st_mode))
+        old = os.umask(0o077)
+        self.addCleanup(os.umask, old)
+        tool = os.umask
+
+        def umask(value):    # what main() sets for the tool
+            seen.append(value)
+            return tool(value)
+        with mock.patch.object(os, 'umask', umask), \
+                mock.patch.object(os, 'fchown', look), \
+                contextlib.redirect_stderr(io.StringIO()):
+            code = zone_io.main(
+                ['ensure', str(self.logs / 'a')], self.deployment(),
+                environ=self.env(), cwd=str(self.top / 'zone'))
+        self.assertEqual((code, seen), (zone_io.DONE, [0o007, 0o660]))
+
     def test_a_group_that_cannot_be_set_leaves_no_file(self):
         path = self.logs / 'a'
         with mock.patch.object(os, 'fchown', side_effect=PermissionError):
