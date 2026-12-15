@@ -430,6 +430,15 @@ fleet_reconcile_orphans() {
   local reason="orphan-reconciliation"
   [ -n "$reconcile_epic" ] && reason="campaign-resume from ${reconcile_epic}"
 
+  # Two users, and no person behind the call (no epic scope): only a ticket
+  # fleetd started before is queued (fleet_started_before). One question to
+  # the store for the whole scan.
+  local need_record=0 record_rc _FLEET_STARTED=""
+  if [ -z "$reconcile_epic" ] && fleet_two_user; then
+    need_record=1
+    _FLEET_STARTED=$(fleet_started_snapshot)
+  fi
+
   local log_file tid state
   declare -f fleet_view_scan >/dev/null 2>&1 && fleet_view_scan "$state_dir"
   for log_file in "$state_dir"/*-pipeline.log; do
@@ -552,6 +561,25 @@ fleet_reconcile_orphans() {
       continue
       ;;
     esac
+
+    # Before the restart cap: a ticket fleetd never started is neither
+    # queued nor dead-lettered on the word of its log. fleetd reads the
+    # "no answer" line and asks again (_reconcile_again_pass).
+    if [ "$need_record" = 1 ]; then
+      record_rc=0
+      fleet_started_before "$tid" || record_rc=$?
+      case "$record_rc" in
+      0) ;;
+      1)
+        echo "fleet_reconcile: ${tid} — never started by fleetd, left alone; a person dispatches its epic"
+        continue
+        ;;
+      *)
+        echo "fleet_reconcile: ${tid} — no answer from fleetd's own record, left alone this time"
+        continue
+        ;;
+      esac
+    fi
 
     # Cap via the existing restart mechanism — no second counting scheme.
     # The reason string is captured and surfaced: a silent skip is how a

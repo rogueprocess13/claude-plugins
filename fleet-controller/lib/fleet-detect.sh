@@ -1448,16 +1448,23 @@ detect_initiative_dispatch() {
   echo "0"
 }
 
+_FLEET_AUTO_DISPATCH_REFUSED="FLEET_AUTO_DISPATCH is refused with two users: a person dispatches the epic (/fleet-controller dispatch or POST /dispatch)"
+
 # _fleet_initiative_dispatch_auto_dispatch <workspace> <initiative_ids>
 # Shared actuation for _fleet_scan_initiative_dispatch's manifest and
 # fallback paths: when FLEET_AUTO_DISPATCH=true, call fleet_dispatch_initiative
 # for each initiative_ids entry ("INIT-42(3)" — strip the count suffix). The
 # human approval gate still stops every ticket — this automates dispatch,
-# not approval.
+# not approval. Refused with two users: `dispatch=true` and `children[]` are
+# in manifests a worker can write, so a person dispatches.
 _fleet_initiative_dispatch_auto_dispatch() {
   local workspace="$1" initiative_ids="$2"
 
   [ "${FLEET_AUTO_DISPATCH}" = "true" ] || return 0
+  if fleet_two_user; then
+    echo "[FLEET_AUTO_DISPATCH] ${_FLEET_AUTO_DISPATCH_REFUSED}; nothing was dispatched" >&2
+    return 0
+  fi
 
   if ! declare -f fleet_dispatch_initiative >/dev/null 2>&1; then
     local _dispatch_lib="${_CONFIG_DIR}/fleet-dispatch.sh"
@@ -1571,6 +1578,10 @@ _fleet_scan_initiative_dispatch() {
   if [ "$undispatched" -gt 0 ]; then
     local msg="${undispatched} undispatched: ${findings}"
     [ "$not_ready_total" -gt 0 ] && msg="${msg} | ${not_ready_total} not-ready: ${not_ready_findings}"
+    # fleetd drops the scan's stderr, so the finding says it too.
+    if [ "${FLEET_AUTO_DISPATCH:-}" = "true" ] && fleet_two_user; then
+      msg="${msg} | ${_FLEET_AUTO_DISPATCH_REFUSED}"
+    fi
     echo "{\"severity\":1,\"findings\":\"${msg}\"}"
     _fleet_initiative_dispatch_auto_dispatch "$workspace" "$initiative_ids"
   elif [ "$not_ready_total" -gt 0 ]; then
@@ -2428,6 +2439,20 @@ _fleet_sa_process_child() {
   # codebase writes (there is no "resume" dispatch_type anywhere in this
   # codebase — resume vs. fresh dispatch is distinguished by the `reason`
   # string only, never by dispatch_type).
+  #
+  # With two users the manifest above is a worker's word, so only a ticket
+  # fleetd started before is resumed; the finding names the others.
+  if [ "$auto_resume" = "true" ] && fleet_two_user; then
+    local _sa_record=0
+    fleet_started_before "$child_id" || _sa_record=$?
+    if [ "$_sa_record" -eq 1 ]; then
+      never_started_ids="${never_started_ids} ${child_id}"
+      return 0
+    elif [ "$_sa_record" -ne 0 ]; then
+      no_record_ids="${no_record_ids} ${child_id}"
+      return 0
+    fi
+  fi
   if [ "$auto_resume" = "true" ] && declare -f _reconcile_entry >/dev/null 2>&1 && declare -f _fleet_queue_append >/dev/null 2>&1; then
     local _sa_entry
     _sa_entry=$(_reconcile_entry "$child_id" "stalled-approved-resume from ${epic_id}" "$(_fleet_state_dir "$workspace")")
@@ -2563,6 +2588,10 @@ _fleet_scan_stalled_approved_children() {
   local stalled_count=0
   local stalled_ids=""
   local resumed_ids=""
+  local never_started_ids="" no_record_ids="" _FLEET_STARTED=""
+  if [ "$auto_resume" = "true" ] && fleet_two_user; then
+    _FLEET_STARTED=$(fleet_started_snapshot)
+  fi
   local ready_stale_ids=""
   local ready_blocking_ids=""
   local queue_file
@@ -2612,6 +2641,12 @@ _fleet_scan_stalled_approved_children() {
       stalled_text="${stalled_count} stalled approved child(ren): ${findings} — auto-resumed: ${resumed_findings}"
     else
       stalled_text="${stalled_count} stalled approved child(ren): ${findings}"
+    fi
+    if [ -n "$never_started_ids" ]; then
+      stalled_text="${stalled_text} — not resumed, never started by fleetd (a person dispatches the epic):${never_started_ids}"
+    fi
+    if [ -n "$no_record_ids" ]; then
+      stalled_text="${stalled_text} — not resumed this scan, no answer from fleetd's own record:${no_record_ids}"
     fi
   fi
 

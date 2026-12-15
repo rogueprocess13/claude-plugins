@@ -1708,6 +1708,12 @@ class HealthServer:
 # this file (fleetd/supervisor.py → fleet-controller/lib/).
 _DEFAULT_FLEET_LIB = str(Path(__file__).resolve().parent.parent / 'lib')
 
+# fleet-reconcile.sh's line for a ticket it left alone because fleetd's own
+# record gave no answer (two users only; lib/tests hold the text).
+_RECONCILE_NO_ANSWER_RE = re.compile(
+    r"^fleet_reconcile: ([A-Z][A-Z0-9]*-[0-9]+) — no answer from "
+    r"fleetd's own record", re.MULTILINE)
+
 # Substrings that mark a dispatch run as gate-stopped rather than merely
 # empty. fleet_dispatch_initiative returns 0 for these (the epic is declined,
 # not failed), so rc alone cannot distinguish them from a clean no-op.
@@ -5150,6 +5156,10 @@ class Supervisor:
         # always scans for a fresh record rather than waiting a full
         # interval after a restart.
         self._human_hold_intake_last_run = None
+        # Two users only: see _reconcile_note_unanswered.
+        self._reconcile_unanswered = set()
+        self._reconcile_again_at = 0.0
+        self._reconcile_again_wait = 0
         # Gate hold intake's own cadence (tracker-inbound-approval, Track B
         # Phase B4) — tracked separately from both timers above, same
         # `None`-means-never-run-yet convention.
@@ -5572,6 +5582,42 @@ class Supervisor:
 
         for line in (proc.stdout or '').strip().splitlines():
             print(f"fleetd[{os.getpid()}]: {line}")
+        if _helper.two_user():
+            self._reconcile_note_unanswered(proc.stdout or '', scope_tids)
+
+    # Two users: the first wait, and the longest, before a ticket is
+    # reconciled again whose own record gave no answer.
+    RECONCILE_AGAIN_FIRST_S = 60
+    RECONCILE_AGAIN_MAX_S = 900
+
+    def _reconcile_note_unanswered(self, stdout, scope_tids):
+        """Keep the tickets `fleet_reconcile_orphans` left alone because
+        fleetd's own record gave no answer (store locked or damaged), so a
+        start-up scan, which runs once, does not lose them. After a restart
+        the start-up scan finds them again."""
+        left = set(_RECONCILE_NO_ANSWER_RE.findall(stdout))
+        kept = set() if scope_tids is None else (
+            self._reconcile_unanswered - set(scope_tids))
+        self._reconcile_unanswered = kept | left
+        if not left:
+            self._reconcile_again_wait = 0
+            return
+        self._reconcile_again_wait = min(
+            max(self._reconcile_again_wait * 2, self.RECONCILE_AGAIN_FIRST_S),
+            self.RECONCILE_AGAIN_MAX_S)
+        self._reconcile_again_at = (
+            time.monotonic() + self._reconcile_again_wait)
+
+    def _reconcile_again_pass(self):
+        """Once per cycle: reconcile those tickets again when it is time.
+        Nothing with one user."""
+        if (self._reconcile_unanswered
+                and time.monotonic() >= self._reconcile_again_at):
+            # Set first: a reconcile that fails keeps the tickets.
+            self._reconcile_again_at = (
+                time.monotonic() + self.RECONCILE_AGAIN_MAX_S)
+            self.reconcile_orphaned_tickets(
+                scope_tids=sorted(self._reconcile_unanswered))
 
     def poll_adopted_workers(self):
         """Detect exits of adopted workers by liveness polling.
@@ -13627,6 +13673,7 @@ class Supervisor:
                 # deployment only; else both do nothing).
                 _spawn_backend.get().begin_pass()
                 self._finish_adoption()
+                self._reconcile_again_pass()
                 # 1. Reap any exited children (always, even in observe mode).
                 self._reap_children()
 
