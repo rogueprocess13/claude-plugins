@@ -203,6 +203,69 @@ class Start(_Base):
             self.backend.start(self.spec())
         self.assertEqual(no.exception.code, 'EXECUTABLE_REFUSED')
 
+    def answering(self, code, left):
+        """The server carries out the next `left` starts and answers
+        `code`."""
+        real = client.call
+
+        def call(path, request, **kw):
+            reply = real(path, request, **kw)
+            if request['request'] == 'start' and left[0]:
+                left[0] -= 1
+                raise client.SpawnerError(code)
+            return reply
+        return mock.patch.object(client, 'call', call)
+
+    def test_internal_on_the_first_start_is_not_a_refusal(self):
+        """The spawner may have forked before it failed."""
+        for code in ('INTERNAL', client.BAD_REPLY):
+            with self.subTest(code=code):
+                # Settled at once: the same ref gets the same worker.
+                with self.answering(code, [1]):
+                    handle = self.backend.start(self.spec())
+                self.assertEqual([i['pid'] for i in self.sp.handles.values()],
+                                 [handle.pid])
+                self.backend.signal(handle, signal.SIGKILL)
+                until(lambda: (self.exits(), not self.sp.handles)[1])
+                # Not settled at once: no second worker before it is.
+                with self.answering(code, [2]), \
+                        self.assertRaises(client.SpawnerError):
+                    self.backend.start(self.spec())
+                self.assertEqual(len(self.sp.handles), 1)
+                with self.assertRaises(client.SpawnerError) as no:
+                    self.backend.start(self.spec(gen=2))
+                self.assertEqual(no.exception.code, 'EARLIER_START_OPEN')
+                self.assertEqual(len(self.sp.handles), 1)
+                until(lambda: (self.assertEqual(self.exits(), []),
+                               not self.sp.handles)[1])
+
+    def test_a_missing_program_has_its_own_code(self):
+        folder = self.root / 'bin'
+        folder.mkdir()
+        backend = spb.SpawnerBackend(
+            self.sp.socket_path, self.sp.capture_dir, server_uid=os.getuid(),
+            program_path=f'/nowhere:{folder}')
+        # `sh` is on fleetd's own PATH, and that does not count.
+        for name in ('sh', 'bin/sh'):
+            with self.assertRaises(OSError) as no:
+                backend.start(self.spec([name]))
+            self.assertEqual((no.exception.code, no.exception.detail),
+                             ('WORKER_PROGRAM_NOT_FOUND', name))
+        with self.assertRaises(client.SpawnerError) as no:
+            self.backend.start(self.spec(['no-such-program']))
+        self.assertEqual(no.exception.code, 'WORKER_PROGRAM_NOT_FOUND')
+        no_path = spb.SpawnerBackend(
+            self.sp.socket_path, self.sp.capture_dir, program_path='')
+        with self.assertRaises(client.SpawnerError) as no:
+            no_path.start(self.spec(['sh']))
+        self.assertEqual(no.exception.code, 'WORKER_PROGRAM_NOT_FOUND')
+        self.assertEqual(self.sp.log, [])
+        self.assertEqual(no_path._doubtful, {})
+        (folder / 'sh').write_text('#!/bin/sh\nexit 0\n')
+        (folder / 'sh').chmod(0o755)
+        backend.start(self.spec(['sh']))
+        self.assertEqual(self.sp.log[0]['argv'], [str(folder / 'sh')])
+
     def test_without_socket_or_folder_no_worker_starts(self):
         for backend in (spb.SpawnerBackend('', '/x'),
                         spb.SpawnerBackend('/x', None)):
@@ -357,6 +420,73 @@ class SidecarsAndCaptures(_Base):
         got = self.backend.job(['/bin/echo', 'x'], {'PATH': '/x'},
                                self.root / 'tickets', 5)
         self.assertEqual((got['exit_code'], got['stdout']), (0, 'eAo='))
+
+
+class OneBadHandle(_Base):
+    """The spawner answers, but for one handle with an error."""
+
+    def failing(self, handle, code='INTERNAL'):
+        real = client.call
+
+        def call(path, request, **kw):
+            if request.get('handle') == handle.handle_id:
+                raise client.SpawnerError(code)
+            return real(path, request, **kw)
+        return mock.patch.object(client, 'call', call)
+
+    def test_the_other_exits_are_read(self):
+        bad = self.backend.start(self.spec())
+        good = self.backend.start(self.spec(['/bin/sh', '-c', 'exit 3'],
+                                            gen=2))
+        with self.failing(bad):
+            got = until(self.exits)
+            self.assertEqual([e.pid for e in got], [good.pid])
+            self.assertEqual(self.backend.problem(True, False), '')
+            self.assertEqual(self.backend.unread(),
+                             {bad.handle_id: (bad, '', 'INTERNAL')})
+            # The exit of the other one is released, the bad one stays.
+            self.assertEqual(self.exits(), [])
+            self.assertEqual(list(self.sp.handles), [bad.handle_id])
+            self.assertTrue(self.backend.alive(bad))
+            self.assertEqual(self.err.getvalue().count('INTERNAL'), 1)
+        self.assertEqual(self.exits(), [])
+        self.assertEqual(self.backend.unread(), {})
+
+    def test_a_release_and_an_end_that_fail(self):
+        bad = self.backend.start(self.spec(['/bin/true']))
+        until(self.exits)
+        ended = self.backend.start(self.spec(gen=2))
+        late = self.backend.start(self.spec(['/bin/sh', '-c', 'exit 4'],
+                                            gen=3))
+        with self.failing(bad):
+            self.assertEqual([e.pid for e in until(self.exits)], [late.pid])
+            self.backend.end(ended, 'T-9')
+            until(lambda: (self.exits(),
+                           ended.handle_id not in self.sp.handles)[1])
+            self.assertEqual(list(self.backend.unread()), [bad.handle_id])
+        self.exits()
+        self.assertEqual(self.sp.handles, {})
+        stuck = self.backend.start(self.spec(gen=4))
+        self.backend.end(stuck, 'T-9')
+        with self.failing(stuck):
+            self.exits()
+            self.assertEqual(self.backend.unread(),
+                             {stuck.handle_id: (stuck, 'T-9', 'INTERNAL')})
+
+    def test_no_answer_still_ends_the_pass(self):
+        first = self.backend.start(self.spec())
+        self.backend.start(self.spec(gen=2))
+        asked = []
+
+        def call(path, request, **kw):
+            asked.append(request['request'])
+            raise client.SpawnerError(client.UNREACHABLE)
+        with self.failing(first):
+            self.exits()
+        with mock.patch.object(client, 'call', call):
+            self.exits()
+        self.assertEqual(asked, ['wait'])
+        self.assertEqual(list(self.backend.unread()), [first.handle_id])
 
 
 class SelfCheckAnswers(_Base):

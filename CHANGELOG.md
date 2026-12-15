@@ -30,6 +30,18 @@ Structure, not a security boundary, until the split is on and the self-check pas
 - **Ratchets**: the bash rows of `plain-writes.tsv` hold the plain forms and what is left for slice P3c; the manifest rows of `bash-worker-reads-baseline.tsv` are gone. A new plain write or read fails. The other reads of worker files in bash are still by path (slice P3c).
 - **Fixes in `worker_file.py`**: the control directory is also recognised by device and inode, not by name alone, when a shared log is accepted; a refused append no longer prints "the write goes on" first.
 
+## fleet-controller 0.124.0 (2026-12-15) — two-user-split P2b: bash signals and liveness through the spawner
+
+Structure, not a security boundary, until the split is on and the self-check passes on the built image. **With no deployment file nothing changes**: the scripts test for the file and go on by pid as before.
+
+- **`bin/spawner-run`** (`fleetd/spawner_run.py`), the spawner protocol for bash: `mode`, `workers`, `alive`, `signal` and `job`. `mode` runs the deployment file's trust check and is how bash learns that there are two users. A worker is gone only on exit 3; every other failure means "not known". `job` passes the program's exit code and output through and reports on a descriptor of its own whether it ran, did not run, or may have run.
+- **`fleet_kill_pipeline`, `fleet_stop_initiative`, `_registry_pid_alive` and `_active_pipeline_count`** ask the spawner when there are two users. Until now `kill -0` failed for a live worker of another user and the kill was reported as done. A kill that cannot be checked is `kill-unverified`, with no outcome line and no fence.
+- **One worker the spawner answers with an error for** no longer keeps back the exits of the others. It counts as running, and a person is told once.
+- **A refused start goes the whole way to its step again after 6 hours**, as documented; every repeat had started the 6 hours anew.
+- **A missing worker program** is `WORKER_PROGRAM_NOT_FOUND` with its name, not `BAD_FIELD (argv)`. With two users it is looked for on the deployment file's `control_path`.
+- **`INTERNAL` on the first `start`** counts as "may have started" and is settled with the same id, so a ticket never gets a second worker.
+- **Tests:** `test_spawner_run.py` (the command, and the scripts with two users, with one, and with no file), new cases in `test_spawner_backend.py` and `test_spawner_supervisor.py`. The protocol page and its shared cases are unchanged.
+
 ## fleet-controller 0.120.0 (2026-12-15) — two-user-split P2: the spawner protocol and its client
 
 Structure, not a security boundary, until the split is on and the self-check passes on the built image. **With no deployment file and `FLEET_SPAWN_BACKEND` unset nothing changes.**

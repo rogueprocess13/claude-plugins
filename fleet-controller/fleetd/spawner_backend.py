@@ -56,10 +56,15 @@ class SpawnerBackend(_sb.SpawnBackend):
 
     remote_workers = True
 
-    def __init__(self, socket_path, capture_dir, local=None, server_uid=0):
+    def __init__(self, socket_path, capture_dir, local=None, server_uid=0,
+                 program_path=None):
+        """`program_path`: where a worker program given by name is looked
+        for, as a PATH text. None is fleetd's own PATH (no deployment
+        file)."""
         self.socket_path = str(socket_path or '')
         self.capture_dir = str(capture_dir or '') or None
         self._server_uid = server_uid
+        self._program_path = program_path
         self._local = local if local is not None else _sb.LocalBackend()
         self._local.refuse_workers()
         #: True when the last call got no answer. The supervisor then runs
@@ -72,6 +77,8 @@ class SpawnerBackend(_sb.SpawnBackend):
         self._doubtful = {}    # ref of a start with no answer -> its
         #                        request, the repeats made, when the next is
         self._ending = {}      # pid -> (Handle, ticket): nobody's worker
+        self._unread = {}      # handle id -> (Handle, ticket or '', code):
+        #                        workers the last `poll` got no use from
 
     # ── the wire ──────────────────────────────────────────────────────────
 
@@ -120,7 +127,11 @@ class SpawnerBackend(_sb.SpawnBackend):
         argv = list(spec.argv)
         if not os.path.isabs(argv[0]):
             # The spawner takes an absolute path only, and its list decides.
-            argv[0] = shutil.which(argv[0]) or argv[0]
+            found = shutil.which(argv[0], path=self._program_path)
+            if not found or not os.path.isabs(found):
+                raise _client.SpawnerError(_client.PROGRAM_NOT_FOUND,
+                                           argv[0][:200])
+            argv[0] = found
         ident = spec.identity
         fields = {
             'ref': uuid.uuid4().hex, 'kind': 'worker', 'argv': argv,
@@ -134,7 +145,7 @@ class SpawnerBackend(_sb.SpawnBackend):
         try:
             reply = self._start_once(fields)
         except _client.SpawnerError as exc:
-            if not exc.unknown:
+            if not _client.may_have_run(exc):
                 raise
             # The worker may run. The same `ref` again never starts a
             # second one. After a timeout it is not asked again here: that
@@ -300,7 +311,13 @@ class SpawnerBackend(_sb.SpawnBackend):
 
     def poll(self):
         """Ask the spawner for exits, release the recorded ones and end the
-        workers nobody supervises. Call it with no lock held."""
+        workers nobody supervises. Call it with no lock held.
+
+        An error for one handle skips that handle, which counts as running
+        and is asked for again in the next pass (`unread`). Only a spawner
+        that gives no answer ends the pass."""
+        with self._lock:
+            before, self._unread = self._unread, {}
         try:
             self._release_reported()
             self._end_unowned()
@@ -308,7 +325,11 @@ class SpawnerBackend(_sb.SpawnBackend):
                 todo = [h for pid, h in self._held.items()
                         if pid not in self._reported]
             for handle in todo:
-                info = self._exit_of(handle)
+                try:
+                    info = self._exit_of(handle)
+                except _client.SpawnerError as exc:
+                    self._skip(handle, exc)
+                    continue
                 if info is None:
                     continue
                 with self._lock:
@@ -321,6 +342,27 @@ class SpawnerBackend(_sb.SpawnBackend):
         except _client.SpawnerError as exc:
             # No answer is not an exit: every worker left counts as running.
             _say(f'exits not read: {exc.strerror}')
+            with self._lock:  # what was not asked again stays as it was
+                self._unread = {**before, **self._unread}
+        for key, (handle, _ticket, code) in self.unread().items():
+            if key not in before:
+                _say(f'pid {handle.pid}: skipped, the spawner answers '
+                     f'{code}; asked again every pass')
+
+    def _skip(self, handle, exc, ticket=''):
+        """The request for one handle failed: note it and let the pass go
+        on. No answer at all is raised again and ends the pass."""
+        if exc.code == _client.UNREACHABLE:
+            raise exc
+        with self._lock:
+            self._unread[handle.handle_id] = (handle, ticket, exc.code)
+
+    def unread(self):
+        """{handle id: (Handle, ticket or '', error code)} of the workers
+        whose request failed in the last `poll` while the spawner answered.
+        `ticket` is known only for a worker nobody supervises."""
+        with self._lock:
+            return dict(self._unread)
 
     def collect(self):
         """The exits the last `poll` found, and those of the sidecars. Asks
@@ -342,7 +384,8 @@ class SpawnerBackend(_sb.SpawnBackend):
                     continue
             except _client.SpawnerError as exc:
                 if exc.code != 'NO_SUCH_HANDLE':
-                    raise
+                    self._skip(handle, exc)
+                    continue
             self._drop(handle)
 
     def _settle_doubtful(self):
@@ -409,7 +452,7 @@ class SpawnerBackend(_sb.SpawnBackend):
     def _end_unowned(self):
         with self._lock:
             todo = list(self._ending.values())
-        for handle, _ticket in todo:
+        for handle, ticket in todo:
             try:
                 if self._exit_of(handle) is None:
                     self._call('signal', handle=handle.handle_id,
@@ -418,7 +461,8 @@ class SpawnerBackend(_sb.SpawnBackend):
                 self._call('wait', handle=handle.handle_id, release=True)
             except _client.SpawnerError as exc:
                 if exc.code != 'NO_SUCH_HANDLE':
-                    raise
+                    self._skip(handle, exc, ticket)
+                    continue
             with self._lock:
                 self._ending.pop(handle.pid, None)
 

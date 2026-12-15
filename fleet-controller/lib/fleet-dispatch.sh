@@ -144,8 +144,15 @@ _queue_has_ticket() {
 # started_at — a reused PID fails the comparison and reads as dead, which
 # keeps a dead pipeline from consuming a capacity slot forever. Fall back
 # to kill -0 when /proc or the timestamp is unavailable.
+#
+# With two users the spawner answers instead (no answer: alive); no run file
+# is read, because a phase worker's has another name.
 _registry_pid_alive() {
   local tid="$1" workspace="$2"
+  if fleet_two_user; then
+    fleet_worker_alive "$tid"
+    return
+  fi
   local run_file run_pid run_started run_epoch stat_start btime clk proc_epoch delta
   run_file=$(_fleet_run_file "$tid" "$workspace")
   [ -f "$run_file" ] || return 1
@@ -170,6 +177,16 @@ _registry_pid_alive() {
   kill -0 "$run_pid" 2>/dev/null
 }
 
+# _fleet_stop_worker_alive <tid> <pid> — whether the worker that a run file
+# names still runs, for fleet_stop_initiative.
+_fleet_stop_worker_alive() {
+  if fleet_two_user; then
+    fleet_worker_alive "$1"
+    return
+  fi
+  [ -n "$2" ] && [ "$2" != "0" ] && kill -0 "$2" 2>/dev/null
+}
+
 # Count LIVE pipelines only: a pipeline log without an outcome line whose
 # worker is pgrep-live or run-registry-alive. A dead log with no live worker
 # must not consume a FLEET_MAX_CONCURRENT slot — counting every no-outcome
@@ -181,7 +198,9 @@ _active_pipeline_count() {
   local workspace="${1:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
   local count=0
   if [ -d "$workspace" ]; then
-    local log_file tid
+    local log_file tid _FLEET_WORKERS=""
+    # One question to the spawner for all the logs.
+    if fleet_two_user; then _FLEET_WORKERS=$(fleet_workers_snapshot); fi
     for log_file in "$workspace"/*-pipeline.log; do
       # A log this side does not read (a link, a FIFO, a directory, a file
       # it cannot open or one over the read limit) is never read here. It
@@ -1141,7 +1160,7 @@ _fleet_stop_initiative_locked() {
     if grep -qE "(planned-dispatch|campaign-resume) from ${epic_id}( |$)" <<<"$run_reason"; then
       # Dead worker: nothing to kill, but pin it anyway — a FIRST stop must
       # record it, or restart reconciliation resurrects the ticket.
-      if [ -z "$run_pid" ] || [ "$run_pid" = "0" ] || ! kill -0 "$run_pid" 2>/dev/null; then
+      if ! _fleet_stop_worker_alive "$run_tid" "$run_pid"; then
         pinned_list="${pinned_list}${run_tid}"$'\n'
         echo "  ${run_tid} — worker pid gone, pinned (no kill needed)"
         continue
@@ -1152,7 +1171,7 @@ _fleet_stop_initiative_locked() {
           # guard declined to signal). Verify liveness so `killed` only ever
           # reports workers actually terminated; unverified survivors are
           # pinned so reconciliation cannot resurrect them.
-          if kill -0 "$run_pid" 2>/dev/null; then
+          if _fleet_stop_worker_alive "$run_tid" "$run_pid"; then
             pinned_list="${pinned_list}${run_tid}"$'\n'
             echo "  ${run_tid} survived escalation (kill-unverified) — pinned"
           else
