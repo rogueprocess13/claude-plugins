@@ -63,13 +63,18 @@
 #                folder from / down to it ($HOME, $HOME/.claude, skills,
 #                skills/lib, plugins, the plugin folder, .claude-plugin) is a
 #                real folder and no link; each belongs to this user or to
-#                root, has no write bit for others, and none for its group
-#                unless that is this user's own group. So control never takes
+#                root and has no write bit for its group or for others (with
+#                an access control list the group bit is the list's mask, so
+#                the user's own group is refused too). So control never takes
 #                a plugin folder through the worker's home, a link in it or a
 #                folder the worker can rename; it then has its own tree
 #                (step 1) or nothing.
-# A refused file is one stderr line that names it. The four shell variables
-# assigned below (the file's path, the caller's user id and group id, the
+# A refused file is one stderr line that names it. Who the worker is: the
+# deployment file must hold the name "worker_uid" exactly once, with a plain
+# whole number as its value, and no NUL byte; anything else gives control's
+# rule. /etc/fleet-controller must be searchable by both users (0755): a user
+# who cannot see the file there acts as on a host with one user. The three
+# shell variables assigned below (the file's path, the caller's user id, the
 # folder the walk starts at) are never read from the environment; a test sets
 # them after it sources this file.
 #
@@ -91,7 +96,6 @@
 _PLUGIN_ROOT_SELF_FILE="${BASH_SOURCE[0]:-$0}"
 _PLUGIN_ROOT_DEPLOYMENT_FILE="/etc/fleet-controller/deployment.json"
 _PLUGIN_ROOT_UID=""
-_PLUGIN_ROOT_GID=""
 _PLUGIN_ROOT_TOP="/"
 _PLUGIN_ROOT_ROLE=""
 _PLUGIN_ROOT_ROLE_KEY=""
@@ -102,10 +106,12 @@ _plugin_root_two_user() {
 }
 
 # Sets _PLUGIN_ROOT_ROLE: `none` with no deployment file, `worker` when the
-# file's first "worker_uid" is this user's id, else `control` (also for a file
-# that cannot be read or names no worker: the stricter rule).
+# file names this user's id as "worker_uid", else `control`. The stricter
+# rule, control's, also holds for a file that cannot be read, holds a NUL
+# byte, has the name "worker_uid" not exactly once, or gives it a value that
+# is not a plain whole number (digits, no leading zero, then `,` or `}`).
 _plugin_root_role() {
-  local key="${_PLUGIN_ROOT_DEPLOYMENT_FILE}|${_PLUGIN_ROOT_UID}" hit="" me
+  local key="${_PLUGIN_ROOT_DEPLOYMENT_FILE}|${_PLUGIN_ROOT_UID}" hit="" me all="" clean="" names=""
   if [ -n "$_PLUGIN_ROOT_ROLE" ] && [ "$key" = "$_PLUGIN_ROOT_ROLE_KEY" ]; then return 0; fi
   _PLUGIN_ROOT_ROLE_KEY="$key"
   if ! _plugin_root_two_user; then
@@ -113,26 +119,35 @@ _plugin_root_role() {
     return 0
   fi
   _PLUGIN_ROOT_ROLE=control
-  hit=$({ tr '\n\r\t' '   ' <"$_PLUGIN_ROOT_DEPLOYMENT_FILE" |
-    grep -o '"worker_uid" *: *[0-9][0-9]*' | head -n 1; } 2>/dev/null) || hit=""
-  hit="${hit##*[!0-9]}"
+  all=$({ LC_ALL=C wc -c <"$_PLUGIN_ROOT_DEPLOYMENT_FILE"; } 2>/dev/null) || all=""
+  clean=$({ LC_ALL=C tr -d '\000' <"$_PLUGIN_ROOT_DEPLOYMENT_FILE" | LC_ALL=C wc -c; } 2>/dev/null) || clean=""
+  all="${all//[!0-9]/}"
+  clean="${clean//[!0-9]/}"
+  if [ -z "$all" ] || [ "$all" != "$clean" ]; then return 0; fi
+  names=$({ LC_ALL=C tr '\n\r\t' '   ' <"$_PLUGIN_ROOT_DEPLOYMENT_FILE" |
+    LC_ALL=C grep -a -o '"worker_uid"' | LC_ALL=C wc -l; } 2>/dev/null) || names=""
+  names="${names//[!0-9]/}"
+  if [ "$names" != 1 ]; then return 0; fi
+  hit=$({ LC_ALL=C tr '\n\r\t' '   ' <"$_PLUGIN_ROOT_DEPLOYMENT_FILE" |
+    LC_ALL=C grep -a -o '"worker_uid" *: *[0-9][0-9]* *[,}]'; } 2>/dev/null) || hit=""
+  hit="${hit#*:}"
+  hit="${hit//[!0-9]/}"
+  case "$hit" in "" | 0?*) return 0 ;; esac
   me="$_PLUGIN_ROOT_UID"
   if [ -z "$me" ]; then me=$(id -u 2>/dev/null) || me=""; fi
-  if [ -n "$hit" ] && [ "$hit" = "$me" ]; then _PLUGIN_ROOT_ROLE=worker; fi
+  if [ "$hit" = "$me" ]; then _PLUGIN_ROOT_ROLE=worker; fi
   return 0
 }
 
-# rc 0 when one `stat -c '%u %g %f'` answer (owner $1, group $2, raw mode $3
-# in hex) is of kind $4 (4 a folder, 8 a regular file), belongs to user $5 or
-# to root, and has no write bit for others and none for its group unless the
-# group is $6.
+# rc 0 when one `stat -c '%u %f'` answer (owner $1, raw mode $2 in hex) is
+# of kind $3 (4 a folder, 8 a regular file), belongs to user $4 or to root,
+# and has no write bit for its group or for others.
 _plugin_root_mode_ok() {
-  case "$3" in "" | *[!0-9a-fA-F]*) return 1 ;; esac
-  [ -n "$5" ] || return 1
-  [ $((16#$3 >> 12)) -eq "$4" ] || return 1
-  [ "$1" = "$5" ] || [ "$1" = "0" ] || return 1
-  [ $((16#$3 & 2)) -eq 0 ] || return 1
-  [ $((16#$3 & 16)) -eq 0 ] || [ "$2" = "$6" ] || return 1
+  case "$2" in "" | *[!0-9a-fA-F]*) return 1 ;; esac
+  [ -n "$4" ] || return 1
+  [ $((16#$2 >> 12)) -eq "$3" ] || return 1
+  [ "$1" = "$4" ] || [ "$1" = "0" ] || return 1
+  [ $((16#$2 & 18)) -eq 0 ] || return 1
   return 0
 }
 
@@ -140,12 +155,10 @@ _plugin_root_mode_ok() {
 # change or replace (the rule for control in the header). Otherwise one
 # stderr line that names $1, and rc 1.
 _plugin_root_fixed() {
-  local f="$1" top="${_PLUGIN_ROOT_TOP%/}" rest part cur out="" o g x me gid n=0 bad=0
+  local f="$1" top="${_PLUGIN_ROOT_TOP%/}" rest part cur out="" o x me n=0 bad=0
   local -a list
   me="$_PLUGIN_ROOT_UID"
   if [ -z "$me" ]; then me=$(id -u 2>/dev/null) || me=""; fi
-  gid="$_PLUGIN_ROOT_GID"
-  if [ -z "$gid" ]; then gid=$(id -g 2>/dev/null) || gid=""; fi
   case "$f" in /*) ;; *) bad=1 ;; esac
   case "$f" in "$top"/*) ;; *) top="" ;; esac
   cur="$top"
@@ -163,21 +176,21 @@ _plugin_root_fixed() {
     list+=("$cur")
   done
   if [ "$bad" = 0 ]; then
-    out=$(LC_ALL=C stat -c '%u %g %f' -- "${list[@]}" 2>/dev/null) || bad=1
+    out=$(LC_ALL=C stat -c '%u %f' -- "${list[@]}" 2>/dev/null) || bad=1
   fi
   if [ "$bad" = 0 ]; then
-    while read -r o g x; do
+    while read -r o x; do
       n=$((n + 1))
       if [ "$n" -eq "${#list[@]}" ]; then
-        _plugin_root_mode_ok "$o" "$g" "$x" 8 "$me" "$gid" || bad=1
+        _plugin_root_mode_ok "$o" "$x" 8 "$me" || bad=1
       else
-        _plugin_root_mode_ok "$o" "$g" "$x" 4 "$me" "$gid" || bad=1
+        _plugin_root_mode_ok "$o" "$x" 4 "$me" || bad=1
       fi
     done <<<"$out"
     [ "$n" -eq "${#list[@]}" ] && [ "$n" -ge 2 ] || bad=1
   fi
   [ "$bad" = 0 ] && return 0
-  echo "plugin-root: ${f}: it or a folder above it is a link, or another user could change it; not used (two-user deployment)" >&2
+  echo "plugin-root: ${f}: it or a folder above it is a link, belongs to another user, or has a write bit for its group or for others (chmod g-w,o-w); not used (two-user deployment)" >&2
   return 1
 }
 
@@ -350,7 +363,7 @@ plugin_root_records() {
 # The optional second argument is the recorded-root file to read in step 2
 # (default ~/.claude/skills/lib/.plugin-root).
 plugin_root() {
-  local plugin="${1:-}" marker="${2:-}" self dev recs p v path cache found
+  local plugin="${1:-}" marker="${2:-}" self dev recs p v folder cache found
   case "$plugin" in "" | *[!a-z0-9-]*) return 1 ;; esac
   cache="${HOME:-}/.claude/plugins/cache"
 
@@ -393,16 +406,16 @@ plugin_root() {
 
   # 3. the install record
   recs=$(plugin_root_records) || return 1
-  path=""
-  while IFS=$'\037' read -r p v path; do
+  folder=""
+  while IFS=$'\037' read -r p v folder; do
     if [ "$p" = "$plugin" ]; then break; fi
-    path=""
+    folder=""
   done <<<"$recs"
-  [ -n "$path" ] || return 1
-  [ -d "$path" ] && [ -f "$path/.claude-plugin/plugin.json" ] || return 1
-  _plugin_root_under "$path" "$HOME/.claude/plugins" || return 1
-  _plugin_root_answer "$path" || return 1
-  printf '%s\n' "$path"
+  [ -n "$folder" ] || return 1
+  [ -d "$folder" ] && [ -f "$folder/.claude-plugin/plugin.json" ] || return 1
+  _plugin_root_under "$folder" "$HOME/.claude/plugins" || return 1
+  _plugin_root_answer "$folder" || return 1
+  printf '%s\n' "$folder"
   return 0
 }
 
@@ -518,7 +531,7 @@ plugin_requires_warnings() {
 }
 
 _plugin_root_main() {
-  local cmd="${1:-}" p v path recs
+  local cmd="${1:-}" p v folder recs
   case "$cmd" in
   "" | -h | --help)
     echo "usage: plugin-root.sh <plugin> | root <plugin> | file <plugin> <relpath> | records | requires [plugin...] | warnings [plugin...]" >&2
@@ -548,8 +561,8 @@ _plugin_root_main() {
     ;;
   records)
     recs=$(plugin_root_records) || return 1
-    while IFS=$'\037' read -r p v path; do
-      if [ -n "$p" ]; then printf '%s\t%s\t%s\n' "$p" "$v" "$path"; fi
+    while IFS=$'\037' read -r p v folder; do
+      if [ -n "$p" ]; then printf '%s\t%s\t%s\n' "$p" "$v" "$folder"; fi
     done <<<"$recs"
     return 0
     ;;

@@ -4,8 +4,8 @@
 # claude_md_secret_field, and their two callers, linear-api.sh's `.env`
 # lookup and playwright-scrub.sh's CLAUDE.md lookup.
 #
-# The deployment file's path and the reader's user and group ids are shell
-# variables of claude-md-field.sh. A case sets them after sourcing, or runs a
+# The deployment file's path and the reader's user id are shell variables of
+# claude-md-field.sh. A case sets them after sourcing, or runs a
 # copy of the lib folder whose assignments name a scratch file, so no case
 # needs root and none reads /etc. Fake credentials only.
 #
@@ -42,23 +42,20 @@ DEPLOY="$WORK/deployment.json"
 NOFILE="$WORK/no-such-deployment.json"
 DEPLOY_W="$WORK/deployment-worker.json"
 OTHER_UID=$(($(id -u) + 4242))
-OTHER_GID=$(($(id -g) + 4242))
 _deploy() {
   printf '{"version": 1, "two_user": true, "worker_uid": %s}\n' "$(($(id -u) + 1))" >"$DEPLOY"
   printf '{"version": 1, "two_user": true, "worker_uid": %s}\n' "$(id -u)" >"$DEPLOY_W"
 }
 _deploy
 
-# A lib folder whose claude-md-field.sh names deployment file $2, user $3
-# and group $4.
+# A lib folder whose claude-md-field.sh names deployment file $2 and user $3.
 _lib_copy() {
-  local dest="$1" deploy="$2" uid="$3" gid="${4:-}"
+  local dest="$1" deploy="$2" uid="$3"
   mkdir -p "$dest"
   cp "$LIB_DIR"/*.sh "$dest"/
   sed -i \
     -e "s|^_SECRET_FILE_DEPLOYMENT=.*|_SECRET_FILE_DEPLOYMENT=\"$deploy\"|" \
     -e "s|^_SECRET_FILE_UID=.*|_SECRET_FILE_UID=\"$uid\"|" \
-    -e "s|^_SECRET_FILE_GID=.*|_SECRET_FILE_GID=\"$gid\"|" \
     "$dest/claude-md-field.sh"
   grep -q "^_SECRET_FILE_DEPLOYMENT=\"$deploy\"\$" "$dest/claude-md-field.sh"
 }
@@ -68,6 +65,8 @@ _project() {
   mkdir -p "$d/.playwright-mcp"
   printf 'UAT_TEST_PASSWORD: `%s`\n' "$FAKE_PW" >"$d/CLAUDE.md"
   printf 'LINEAR_API_KEY="%s"\n' "$FAKE_KEY" >"$d/.env"
+  # Control reads its own file only with no group or other write bit.
+  chmod 640 "$d/CLAUDE.md" "$d/.env"
   printf -- '- paragraph [ref=e11]: Your secret was %s\n' "$FAKE_PW" >"$d/.playwright-mcp/page-1.yml"
 }
 
@@ -75,12 +74,11 @@ _project() {
 #    cannot name another deployment file or another user.
 t_no_environment_seam() {
   grep -qx '_SECRET_FILE_DEPLOYMENT="/etc/fleet-controller/deployment.json"' "$LIB_DIR/claude-md-field.sh" &&
-    grep -qx '_SECRET_FILE_UID=""' "$LIB_DIR/claude-md-field.sh" &&
-    grep -qx '_SECRET_FILE_GID=""' "$LIB_DIR/claude-md-field.sh" || return 1
+    grep -qx '_SECRET_FILE_UID=""' "$LIB_DIR/claude-md-field.sh" || return 1
   local out
-  out=$(_SECRET_FILE_DEPLOYMENT="$WORK/x" _SECRET_FILE_UID=7 _SECRET_FILE_GID=7 bash -c '
-    source "$1"; printf "%s|%s|%s" "$_SECRET_FILE_DEPLOYMENT" "$_SECRET_FILE_UID" "$_SECRET_FILE_GID"' _ "$LIB_DIR/claude-md-field.sh")
-  [ "$out" = "/etc/fleet-controller/deployment.json||" ]
+  out=$(_SECRET_FILE_DEPLOYMENT="$WORK/x" _SECRET_FILE_UID=7 bash -c '
+    source "$1"; printf "%s|%s" "$_SECRET_FILE_DEPLOYMENT" "$_SECRET_FILE_UID"' _ "$LIB_DIR/claude-md-field.sh")
+  [ "$out" = "/etc/fleet-controller/deployment.json|" ]
 }
 
 # 2. No deployment file: both functions answer as plain cat and
@@ -263,72 +261,70 @@ t_playwright_scrub() {
   [ "$out" = "PLAYWRIGHT_SCRUB files=1 redacted=1" ]
 }
 
-# 11. Control's own file that another user could write is refused (found in
-#     review): control's ordinary workspace files are writable by the
-#     workspace group, and the worker can give one the name `.env` or
-#     `CLAUDE.md`, by a rename or a hard link, and write into it. The worker
+# 11. Control's own file with a write bit for its group or for others is
+#     refused, its own group included (found in review, twice). Control's
+#     ordinary workspace files are group-writable, and the worker can give
+#     one the name `.env` or `CLAUDE.md`, by a rename or a hard link, and
+#     write into it. On a file with an access control list the group bit is
+#     the list's mask, so the owner's own group says nothing. The worker
 #     itself still reads its own file, whatever its mode.
-_read_both() { # <deployment> <gid> <dir> — prints "<.env text>|<password>"
+_read_both() { # <deployment> <dir> — prints "<.env text>|<password>"
   bash -c '
-    source "$1"; _SECRET_FILE_DEPLOYMENT="$2"; _SECRET_FILE_GID="$3"; cd "$4"
+    source "$1"; _SECRET_FILE_DEPLOYMENT="$2"; cd "$3"
     printf "%s|%s" "$(secret_file_text .env)" "$(claude_md_secret_field ./CLAUDE.md UAT_TEST_PASSWORD)"
-  ' _ "$LIB_DIR/claude-md-field.sh" "$1" "$2" "$3"
+  ' _ "$LIB_DIR/claude-md-field.sh" "$1" "$2"
 }
 t_control_refuses_a_shared_file() {
-  local d="$WORK/t11" out want
+  local d="$WORK/t11" out want m
   _project "$d"
   _deploy
   want="LINEAR_API_KEY=\"$FAKE_KEY\"|$FAKE_PW"
   # A hard link to an ordinary file of the reader, written through the link.
   : >"$d/ctl.txt"
   : >"$d/ctl2.txt"
-  chmod 660 "$d/ctl.txt" "$d/ctl2.txt"
   rm "$d/.env" "$d/CLAUDE.md"
   ln "$d/ctl.txt" "$d/.env"
   ln "$d/ctl2.txt" "$d/CLAUDE.md"
   printf 'LINEAR_API_KEY="%s"\n' "$FAKE_KEY" >"$d/.env"
   printf 'UAT_TEST_PASSWORD: `%s`\n' "$FAKE_PW" >"$d/CLAUDE.md"
-  # Group write, and the group is not the reader's own: refused.
-  out=$(_read_both "$DEPLOY" "$OTHER_GID" "$d" 2>"$WORK/t11.err") || return 1
-  [ "$out" = "|" ] || return 1
-  [ "$(grep -c '^secret-file: .* is not a regular file that only this user or root can write; not read (two-user deployment)$' "$WORK/t11.err")" = 2 ] || return 1
-  if grep -qF -e "$FAKE_PW" -e "$FAKE_KEY" "$WORK/t11.err"; then return 1; fi
-  # Group write by the reader's own group: read.
-  out=$(_read_both "$DEPLOY" "" "$d" 2>"$WORK/t11.err") || return 1
-  [ "$out" = "$want" ] && [ ! -s "$WORK/t11.err" ] || return 1
-  # The worker reads its own file with the same mode and a foreign group.
-  out=$(_read_both "$DEPLOY_W" "$OTHER_GID" "$d" 2>"$WORK/t11.err") || return 1
-  [ "$out" = "$want" ] && [ ! -s "$WORK/t11.err" ] || return 1
-  # Write for others: refused for control, whatever the group.
-  chmod 606 "$d/ctl.txt" "$d/ctl2.txt"
-  out=$(_read_both "$DEPLOY" "" "$d" 2>/dev/null) || return 1
-  [ "$out" = "|" ] || return 1
-  # No group or other write: read, also with a foreign group.
-  chmod 640 "$d/ctl.txt" "$d/ctl2.txt"
-  out=$(_read_both "$DEPLOY" "$OTHER_GID" "$d" 2>"$WORK/t11.err") || return 1
-  [ "$out" = "$want" ] && [ ! -s "$WORK/t11.err" ] || return 1
-  # No deployment file: nothing is judged.
-  chmod 666 "$d/ctl.txt" "$d/ctl2.txt"
-  out=$(_read_both "$NOFILE" "$OTHER_GID" "$d" 2>"$WORK/t11.err") || return 1
-  [ "$out" = "$want" ] && [ ! -s "$WORK/t11.err" ]
+  # A write bit for the group (the reader's own group here) or for others.
+  for m in 660 620 664 606 666; do
+    chmod "$m" "$d/ctl.txt" "$d/ctl2.txt"
+    out=$(_read_both "$DEPLOY" "$d" 2>"$WORK/t11.err") || return 1
+    [ "$out" = "|" ] || return 1
+    [ "$(grep -c '^secret-file: .* with no write bit for its group or for others (chmod g-w,o-w a file of your own); not read (two-user deployment)$' "$WORK/t11.err")" = 2 ] || return 1
+    if grep -qF -e "$FAKE_PW" -e "$FAKE_KEY" "$WORK/t11.err"; then return 1; fi
+    # The worker reads its own file with the same mode.
+    out=$(_read_both "$DEPLOY_W" "$d" 2>"$WORK/t11.err") || return 1
+    [ "$out" = "$want" ] && [ ! -s "$WORK/t11.err" ] || return 1
+    # No deployment file: nothing is judged.
+    out=$(_read_both "$NOFILE" "$d" 2>"$WORK/t11.err") || return 1
+    [ "$out" = "$want" ] && [ ! -s "$WORK/t11.err" ] || return 1
+  done
+  # No group or other write: read.
+  for m in 640 600 644 400; do
+    chmod "$m" "$d/ctl.txt" "$d/ctl2.txt"
+    out=$(_read_both "$DEPLOY" "$d" 2>"$WORK/t11.err") || return 1
+    [ "$out" = "$want" ] && [ ! -s "$WORK/t11.err" ] || return 1
+  done
 }
 
-# 12. The same through linear-api.sh: the key in a shared file is not taken.
+# 12. The same through linear-api.sh: the key in a 0660 file is not taken by
+#     control; 0640 is; the worker takes its own 0660 file.
 t_linear_api_shared_file() {
   local d="$WORK/t12/proj" out rc=0
   _project "$d"
   _deploy
-  chmod 660 "$d/.env"
-  _lib_copy "$WORK/t12/lib-own-group" "$DEPLOY" "" "" || return 1
-  _lib_copy "$WORK/t12/lib-other-group" "$DEPLOY" "" "$OTHER_GID" || return 1
-  _lib_copy "$WORK/t12/lib-worker" "$DEPLOY_W" "" "$OTHER_GID" || return 1
-  out=$(_linear_key "$WORK/t12/lib-own-group" "$d") || return 1
+  _lib_copy "$WORK/t12/lib-control" "$DEPLOY" "" || return 1
+  _lib_copy "$WORK/t12/lib-worker" "$DEPLOY_W" "" || return 1
+  out=$(_linear_key "$WORK/t12/lib-control" "$d") || return 1
   [ "$out" = "$FAKE_KEY" ] || return 1
+  chmod 660 "$d/.env"
   out=$(_linear_key "$WORK/t12/lib-worker" "$d") || return 1
   [ "$out" = "$FAKE_KEY" ] || return 1
-  out=$(_linear_key "$WORK/t12/lib-other-group" "$d" 2>"$WORK/t12.err") || rc=$?
+  out=$(_linear_key "$WORK/t12/lib-control" "$d" 2>"$WORK/t12.err") || rc=$?
   [ "$rc" = 4 ] && [ -z "$out" ] || return 1
-  grep -q '^secret-file: ' "$WORK/t12.err" || return 1
+  grep -q '^secret-file: .*chmod g-w' "$WORK/t12.err" || return 1
   if grep -qF "$FAKE_KEY" "$WORK/t12.err"; then return 1; fi
   return 0
 }
@@ -343,7 +339,7 @@ t_a_pipe_does_not_hold_the_reader() {
   _deploy
   # The reader itself, as if the swap had just happened.
   reader=$(bash -c 'source "$1"; printf "%s" "$_SECRET_FILE_READER"' _ "$LIB_DIR/claude-md-field.sh")
-  timeout 20 python3 -I -c "$reader" "$d/.env" "$DEPLOY" "" "" >"$WORK/t13.out" 2>"$WORK/t13.err" || rc=$?
+  timeout 20 python3 -I -c "$reader" "$d/.env" "$DEPLOY" "" >"$WORK/t13.out" 2>"$WORK/t13.err" || rc=$?
   [ "$rc" = 1 ] && [ ! -s "$WORK/t13.out" ] || return 1
   grep -q '^secret-file: .* is not a regular file' "$WORK/t13.err" || return 1
   # And through both functions.
@@ -394,6 +390,50 @@ EOF
   [ "$out" = "rc=1" ]
 }
 
+# 16. A large accepted file whose reader stops early (grep -m1 closes the
+#     pipe): the value is right and nothing is printed on stderr.
+t_a_closed_pipe_is_quiet() {
+  local d="$WORK/t16/a/b" out
+  mkdir -p "$d"
+  _deploy
+  {
+    printf 'LINEAR_API_KEY="%s"\n' "$FAKE_KEY"
+    head -c 3000000 /dev/zero | tr '\0' 'x' | fold -w 100
+  } >"$WORK/t16/.env"
+  chmod 600 "$WORK/t16/.env"
+  out=$(bash -c 'source "$1"; _SECRET_FILE_DEPLOYMENT="$2"
+    secret_file_text "$3" | grep -m1 "^LINEAR_API_KEY="' _ \
+    "$LIB_DIR/claude-md-field.sh" "$DEPLOY" "$WORK/t16/.env" 2>"$WORK/t16.err") || return 1
+  [ "$out" = "LINEAR_API_KEY=\"$FAKE_KEY\"" ] && [ ! -s "$WORK/t16.err" ] || return 1
+  _lib_copy "$WORK/t16/lib" "$DEPLOY" "" || return 1
+  out=$(_linear_key "$WORK/t16/lib" "$d" 2>"$WORK/t16.err") || return 1
+  [ "$out" = "$FAKE_KEY" ] && [ ! -s "$WORK/t16.err" ]
+}
+
+# 17. Who the worker is: a deployment file the worker's id cannot be read
+#     from with certainty gives control's rule (a 0660 file is refused).
+t_worker_uid_reading() {
+  local d="$WORK/t17" me text
+  me=$(id -u)
+  mkdir -p "$d"
+  printf 'K=v\n' >"$d/.env"
+  chmod 660 "$d/.env"
+  _reads() { # <deployment text as a printf format>
+    # shellcheck disable=SC2059
+    printf "$1" "$me" >"$d/deployment.json"
+    bash -c 'source "$1"; _SECRET_FILE_DEPLOYMENT="$2"; secret_file_text "$3"' _ \
+      "$LIB_DIR/claude-md-field.sh" "$d/deployment.json" "$d/.env" 2>/dev/null
+  }
+  for text in '{"worker_uid": %s}' '{\n"worker_uid"\t: %s ,"a":1}'; do
+    [ "$(_reads "$text")" = "K=v" ] || return 1
+  done
+  for text in '{"worker_uid": %s, "worker_uid": 7}' '{"note": "worker_uid", "worker_uid": %s}' \
+    '{"worker_uid": "%s"}' '{"worker_uid": %s.5}' '{"worker_uid": 0%s}' '{"worker_uid": %s' \
+    '{"worker_uid": %s, "x": "\000"}' ''; do
+    [ -z "$(_reads "$text")" ] || return 1
+  done
+}
+
 _run "the deployment file and user id are not read from the environment" t_no_environment_seam
 _run "no deployment file: plain cat and claude_md_field, no stderr" t_no_file_unchanged
 _run "two users: the reader's own file is read" t_two_user_own_file
@@ -405,11 +445,13 @@ _run "linear-api.sh .env key: no file, own file, another user's file" t_linear_a
 _run "linear-api.sh reads no file when the reader is not loaded" t_linear_api_no_reader
 _run "playwright-scrub.sh CLAUDE.md password: no file, own, another user's" t_playwright_scrub
 
-_run "control refuses its own file that another user could write" t_control_refuses_a_shared_file
-_run "linear-api.sh takes no key from a shared file" t_linear_api_shared_file
+_run "control refuses its own file with a group or other write bit; 0640 and 0600 are read" t_control_refuses_a_shared_file
+_run "linear-api.sh takes no key from a 0660 file as control" t_linear_api_shared_file
 _run "a named pipe in the file's place does not hold the reader" t_a_pipe_does_not_hold_the_reader
 _run "a file over 4 MiB is refused" t_a_huge_file_is_refused
 _run "the secret reader and claude_md_field share one grammar" t_one_grammar
+_run "a reader that stops early gets its value and no error text" t_a_closed_pipe_is_quiet
+_run "a deployment file with no certain worker gives control's rule" t_worker_uid_reading
 
 echo "test-secret-file: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

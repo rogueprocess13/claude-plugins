@@ -19,6 +19,7 @@
 #      used; with no file, and for the caller's own files, nothing changes.
 #   7. Control (every process but the worker) takes nothing through a link
 #      or a folder another user can change; the worker's lookup is as in 6.
+#   8. zsh: no variable named `path`; the same answers when zsh is there.
 #
 # Every case runs with a temp HOME. Run:
 #   bash ticket-auto-pipeline/lib/tests/test-plugin-root.sh
@@ -186,12 +187,13 @@ got=$(HOME="$d/home" env -u PLUGIN_ROOT_SELF -u PLUGIN_ROOT_FILE -u FLEET_GENERA
 expect "5: the synced copy resolves the recorded install" "$(case_field "$d" EXPECT)" "$got"
 
 echo "--- 6: two Linux users (two-user-split P7) ---"
-# The deployment file's path, the caller's user and group id and the folder
-# the walk starts at are shell variables of plugin-root.sh, set here after
-# sourcing: no case needs root or reads /etc.
+# The deployment file's path, the caller's user id and the folder the walk
+# starts at are shell variables of plugin-root.sh, set here after sourcing:
+# no case needs root or reads /etc. Control's rule refuses a write bit for
+# the group, so the cases are built as with umask 022, whatever the caller's.
+chmod -R go-w "$TMP"
 ME=$(id -u)
 OTHER_UID=$((ME + 4242))
-OTHER_GID=$(($(id -g) + 4242))
 # Control: a deployment file that names another user as the worker (and an
 # empty one, which names none). Worker: one that names the caller.
 DEPLOY="$TMP/deployment.json"
@@ -201,38 +203,39 @@ DEPLOY_EMPTY="$TMP/deployment-empty.json"
 DEPLOY_W="$TMP/deployment-worker.json"
 printf '{"version": 1, "two_user": true, "worker_uid": %s, "control_uid": %s}\n' "$ME" "$((ME + 1))" >"$DEPLOY_W"
 DEPLOY_WO="$TMP/deployment-worker-other.json"
-printf '{"worker_uid":%s,"worker_uid":%s}\n' "$OTHER_UID" "$ME" >"$DEPLOY_WO"
-# two_user <dir> <deployment file> <uid> [<gid> [<top> [<function>]]] — the
+printf '{"worker_uid":%s}\n' "$OTHER_UID" >"$DEPLOY_WO"
+# two_user <dir> <deployment file> <uid> [<unused> [<top> [<function>]]] — the
 # function (default plugin_root <plugin>) in the case's environment; stdout
 # to <dir>/out, stderr to <dir>/err; prints the exit code.
 two_user() {
-  local dir="$1" dep="$2" uid="$3" gid="${4:-}" top="${5:-$TMP}" fn="${6:-plugin_root}"
+  local dir="$1" dep="$2" uid="$3" top="${5:-$TMP}" fn="${6:-plugin_root}"
   # shellcheck disable=SC2016
   run_case "$dir" bash -c 'source "$1"; _PLUGIN_ROOT_DEPLOYMENT_FILE="$2"; _PLUGIN_ROOT_UID="$3"
-    _PLUGIN_ROOT_GID="$4"; _PLUGIN_ROOT_TOP="$5"; if [ "$6" = plugin_root ]; then plugin_root "$7"; else "$6"; fi' \
-    _ "$PR" "$dep" "$uid" "$gid" "$top" "$fn" "$(case_field "$dir" PLUGIN)"
+    _PLUGIN_ROOT_TOP="$4"; if [ "$5" = plugin_root ]; then plugin_root "$6"; else "$5"; fi' \
+    _ "$PR" "$dep" "$uid" "$top" "$fn" "$(case_field "$dir" PLUGIN)"
 }
 # fresh <case> <name> — a new copy of a shared case; prints its folder.
 fresh() {
   local d="$TMP/two-$2"
   mkdir -p "$d"
   bash "$FIXTURE" build "$1" "$d"
+  chmod -R go-w "$d"
   printf '%s\n' "$d"
 }
 answer() { printf '%s|%s|%s' "$(cat "$1/out")" "$2" "$(grep -c . "$1/err" || true)"; }
 refused_control() {
   local n
-  n=$(grep -c '^plugin-root: .*: it or a folder above it is a link, or another user could change it; not used (two-user deployment)$' "$1/err") || true
+  n=$(grep -c '^plugin-root: .*: it or a folder above it is a link, belongs to another user, or has a write bit for its group or for others (chmod g-w,o-w); not used (two-user deployment)$' "$1/err") || true
   [ "$n" -ge 1 ]
 }
 
-for v in 'DEPLOYMENT_FILE="/etc/fleet-controller/deployment.json"' 'UID=""' 'GID=""' 'TOP="/"' 'ROLE=""' 'ROLE_KEY=""'; do
+for v in 'DEPLOYMENT_FILE="/etc/fleet-controller/deployment.json"' 'UID=""' 'TOP="/"' 'ROLE=""' 'ROLE_KEY=""'; do
   expect "6: _PLUGIN_ROOT_${v%%=*} is a literal assignment" "1" "$(grep -cx "_PLUGIN_ROOT_$v" "$PR")"
 done
 # shellcheck disable=SC2016
-got=$(_PLUGIN_ROOT_DEPLOYMENT_FILE="$DEPLOY" _PLUGIN_ROOT_UID=7 _PLUGIN_ROOT_GID=7 _PLUGIN_ROOT_TOP="$TMP" _PLUGIN_ROOT_ROLE=worker \
-  bash -c 'source "$1"; printf "%s|%s|%s|%s|%s" "$_PLUGIN_ROOT_DEPLOYMENT_FILE" "$_PLUGIN_ROOT_UID" "$_PLUGIN_ROOT_GID" "$_PLUGIN_ROOT_TOP" "$_PLUGIN_ROOT_ROLE"' _ "$PR")
-expect "6: none is taken from the environment" "/etc/fleet-controller/deployment.json|||/|" "$got"
+got=$(_PLUGIN_ROOT_DEPLOYMENT_FILE="$DEPLOY" _PLUGIN_ROOT_UID=7 _PLUGIN_ROOT_TOP="$TMP" _PLUGIN_ROOT_ROLE=worker \
+  bash -c 'source "$1"; printf "%s|%s|%s|%s" "$_PLUGIN_ROOT_DEPLOYMENT_FILE" "$_PLUGIN_ROOT_UID" "$_PLUGIN_ROOT_TOP" "$_PLUGIN_ROOT_ROLE"' _ "$PR")
+expect "6: none is taken from the environment" "/etc/fleet-controller/deployment.json||/|" "$got"
 
 # Who asks: the worker is the user the deployment file names first.
 role() {
@@ -243,7 +246,24 @@ expect "6: no deployment file: no role" "none" "$(role "$TMP/no-such-deployment.
 expect "6: the file names another worker: control" "control" "$(role "$DEPLOY" "")"
 expect "6: an empty file: control" "control" "$(role "$DEPLOY_EMPTY" "")"
 expect "6: the file names this user: the worker" "worker" "$(role "$DEPLOY_W" "")"
-expect "6: the first worker_uid counts" "worker|control" "$(role "$DEPLOY_WO" "$OTHER_UID")|$(role "$DEPLOY_WO" "")"
+expect "6: the file names the asked user: the worker" "worker|control" "$(role "$DEPLOY_WO" "$OTHER_UID")|$(role "$DEPLOY_WO" "")"
+# A file the worker's id cannot be read from with certainty: control's rule.
+odd() {
+  # shellcheck disable=SC2059
+  printf "$1" "$ME" >"$TMP/deployment-odd.json"
+  role "$TMP/deployment-odd.json" ""
+}
+expect "6: the name twice: control" "control" "$(odd '{"worker_uid": %s, "worker_uid": 7}')"
+expect "6: the name twice, once in a text: control" "control" "$(odd '{"note": "worker_uid", "worker_uid": %s}')"
+expect "6: a number in quotes: control" "control" "$(odd '{"worker_uid": "%s"}')"
+expect "6: a fraction: control" "control" "$(odd '{"worker_uid": %s.5}')"
+expect "6: an exponent: control" "control" "$(odd '{"worker_uid": %se0}')"
+expect "6: a leading zero: control" "control" "$(odd '{"worker_uid": 0%s}')"
+expect "6: a negative number: control" "control" "$(odd '{"worker_uid": -%s}')"
+expect "6: no end of the value: control" "control" "$(odd '{"worker_uid": %s')"
+expect "6: a NUL byte in the file: control" "control" "$(odd '{"worker_uid": %s, "x": "\000"}')"
+expect "6: line breaks and tabs around the value: the worker" "worker" "$(odd '{\n"worker_uid"\t:\r\n %s\n}')"
+expect "6: a plain file with one name: the worker" "worker" "$(odd '{"worker_uid":%s,"control_uid":1}')"
 ln -s "$TMP/nowhere" "$TMP/dangling.json"
 expect "6: a dangling link as the file: control" "control" "$(role "$TMP/dangling.json" "")"
 mkdir "$TMP/deployment-dir.json"
@@ -252,7 +272,7 @@ expect "6: a folder as the file: control" "control" "$(role "$TMP/deployment-dir
 for c in one-record two-scopes dev-root dev-root-sibling planner-pointer override-file; do
   d="$TMP/case-$c"
   want="$(case_field "$d" EXPECT)|$(case_field "$d" RC)|0"
-  rc=$(two_user "$d" "$TMP/no-such-deployment.json" "$OTHER_UID" "$OTHER_GID" /)
+  rc=$(two_user "$d" "$TMP/no-such-deployment.json" "$OTHER_UID" "" /)
   expect "6: $c, no deployment file: unchanged, whoever owns the files" "$want" "$(answer "$d" "$rc")"
   rc=$(two_user "$d" "$DEPLOY_W" "")
   expect "6: $c, the worker, its own files: unchanged" "$want" "$(answer "$d" "$rc")"
@@ -271,7 +291,7 @@ done
 for c in own-tree own-tree-sibling; do
   d="$TMP/case-$c"
   for dep in "$DEPLOY" "$DEPLOY_WO"; do
-    rc=$(two_user "$d" "$dep" "$OTHER_UID" "$OTHER_GID" /)
+    rc=$(two_user "$d" "$dep" "$OTHER_UID" "" /)
     expect "6: $c, another user's HOME (${dep##*/}): the caller's own tree still answers" \
       "$(case_field "$d" EXPECT)|0|0" "$(answer "$d" "$rc")"
   done
@@ -359,17 +379,14 @@ expect "7: HOME is a link: the worker's own lookup is unchanged" "$want|0|0" "$(
 rc=$(two_user "$d" "$DEPLOY" "")
 expect "7: HOME is a link: control gets no folder" "|1" "$(cat "$d/out")|$rc"
 
-# A folder that others, or a group that is not the caller's own, may write.
+# A folder that others, or its group (the caller's own too), may write.
 for sub in "" ".claude" ".claude/plugins"; do
   d=$(fresh one-record "other-write-$(printf '%s' "${sub:-home}" | tr '/.' '--')")
   chmod o+w "$d/home/$sub"
   both_roles "others may write HOME/${sub}" "$d"
   chmod o-w "$d/home/$sub"
   chmod g+w "$d/home/$sub"
-  rc=$(two_user "$d" "$DEPLOY" "" "$OTHER_GID")
-  expect "7: a group that is not the caller's own may write HOME/${sub}: no folder" "|1" "$(cat "$d/out")|$rc"
-  rc=$(two_user "$d" "$DEPLOY" "")
-  expect "7: the caller's own group may write HOME/${sub}: unchanged" "$(case_field "$d" EXPECT)|0|0" "$(answer "$d" "$rc")"
+  both_roles "the caller's own group may write HOME/${sub}" "$d"
 done
 for sub in ".claude/skills" ".claude/skills/lib"; do
   d=$(fresh dev-root "other-write-$(printf '%s' "$sub" | tr '/.' '--')")
@@ -381,9 +398,15 @@ done
 d=$(fresh one-record record-mode)
 chmod o+w "$d/home/.claude/plugins/installed_plugins.json"
 both_roles "others may write the record" "$d"
-chmod o-w,g+w "$d/home/.claude/plugins/installed_plugins.json"
-rc=$(two_user "$d" "$DEPLOY" "" "$OTHER_GID")
-expect "7: a group that is not the caller's own may write the record: no folder" "|1" "$(cat "$d/out")|$rc"
+# The record by mode: 0660 is refused, also for the caller's own group (with
+# an access control list that bit is the list's mask); 0640 and 0600 pass.
+chmod 660 "$d/home/.claude/plugins/installed_plugins.json"
+both_roles "the record is 0660" "$d"
+for m in 640 600 644; do
+  chmod "$m" "$d/home/.claude/plugins/installed_plugins.json"
+  rc=$(two_user "$d" "$DEPLOY" "")
+  expect "7: the record is 0$m: control reads it" "$(case_field "$d" EXPECT)|0|0" "$(answer "$d" "$rc")"
+done
 d=$(fresh dev-root marker-mode)
 chmod o+w "$d/home/.claude/skills/lib/.plugin-root"
 falls_back "others may write the pointer" "$d"
@@ -397,8 +420,8 @@ chmod o+w "$d/dev"
 falls_back "others may write the folder that holds the development root" "$d"
 d=$(fresh dev-root-sibling answer-sibling-parent)
 chmod g+w "$d/dev"
-rc=$(two_user "$d" "$DEPLOY" "" "$OTHER_GID")
-expect "7: another group may write the folder that holds the sibling plugin: no folder" "|1" "$(cat "$d/out")|$rc"
+rc=$(two_user "$d" "$DEPLOY" "")
+expect "7: its group may write the folder that holds the sibling plugin: no folder" "|1" "$(cat "$d/out")|$rc"
 d=$(fresh planner-pointer answer-planner-parent)
 chmod o+w "$d/dev"
 falls_back "others may write the folder the planner's pointer names" "$d"
@@ -433,6 +456,36 @@ chmod o+w "$TMP"
 rc=$(two_user "$d" "$DEPLOY" "" "" "$TMP/top-elsewhere-start")
 chmod o-w "$TMP"
 expect "7: a file outside the start folder is walked from /: a folder others may write refuses it" "|1" "$(cat "$d/out")|$rc"
+
+echo "--- 8: zsh ---"
+# An agent's shell may be zsh, where `path` is tied to PATH: a function that
+# names a local variable `path` loses every program. No function here does.
+n=$(grep -cE '^[[:space:]]*(local|read)[[:space:]].*[[:space:]]path([[:space:]=;]|$)' "$PR") || true
+expect "8: no function has a local or read variable named path" "0" "$n"
+if command -v zsh >/dev/null 2>&1; then
+  d=$(fresh one-record zsh)
+  want="$(case_field "$d" EXPECT)"
+  zsh_case() { # <deployment file> <uid> <code>
+    # shellcheck disable=SC2016
+    run_case "$d" zsh -f -c 'source "$1"; _PLUGIN_ROOT_DEPLOYMENT_FILE="$2"; _PLUGIN_ROOT_UID="$3"; _PLUGIN_ROOT_TOP="$4"; eval "$5"' \
+      _ "$PR" "$1" "$2" "$TMP" "$3" # trust-ok: the code is this test's own text
+  }
+  rc=$(zsh_case "$TMP/no-such-deployment.json" "" 'plugin_root ticket-auto-pipeline')
+  expect "8: zsh, no deployment file" "$want|0|0" "$(answer "$d" "$rc")"
+  rc=$(zsh_case "$DEPLOY" "" 'plugin_root ticket-auto-pipeline')
+  expect "8: zsh, control, files only it can change" "$want|0|0" "$(answer "$d" "$rc")"
+  rc=$(zsh_case "$DEPLOY_W" "" 'plugin_root ticket-auto-pipeline')
+  expect "8: zsh, the worker" "$want|0|0" "$(answer "$d" "$rc")"
+  rc=$(zsh_case "$DEPLOY" "" '_plugin_root_role; print -r -- "$_PLUGIN_ROOT_ROLE"; plugin_root_records | wc -l | tr -d " "')
+  expect "8: zsh, the role and the records" "control"$'\n'"1|0" "$(cat "$d/out")|$rc"
+  rc=$(zsh_case "$DEPLOY" "$OTHER_UID" 'plugin_root ticket-auto-pipeline')
+  expect "8: zsh, control, another user's files: no folder" "|1" "$(cat "$d/out")|$rc"
+  chmod g+w "$d/home/.claude"
+  rc=$(zsh_case "$DEPLOY" "" 'plugin_root ticket-auto-pipeline')
+  expect "8: zsh, control, a folder its group may write: no folder" "|1" "$(cat "$d/out")|$rc"
+else
+  echo "  note: zsh not installed; its cases are not run"
+fi
 
 echo
 echo "=== ${PASS} passed, ${FAIL} failed ==="

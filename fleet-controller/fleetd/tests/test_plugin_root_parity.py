@@ -173,32 +173,32 @@ class PluginRootParityTest(unittest.TestCase):
 
 
 _TWO_USER = ('source "$1"; _PLUGIN_ROOT_DEPLOYMENT_FILE="$2"; '
-             '_PLUGIN_ROOT_UID="$3"; _PLUGIN_ROOT_GID="$4"; '
-             '_PLUGIN_ROOT_TOP="$5"; plugin_root "$6"')
+             '_PLUGIN_ROOT_UID="$3"; _PLUGIN_ROOT_TOP="$4"; '
+             'plugin_root "$5"')
 _TWO_USER_RECORDS = ('source "$1"; _PLUGIN_ROOT_DEPLOYMENT_FILE="$2"; '
-                     '_PLUGIN_ROOT_UID="$3"; _PLUGIN_ROOT_GID="$4"; '
-                     '_PLUGIN_ROOT_TOP="$5"; plugin_root_records')
+                     '_PLUGIN_ROOT_UID="$3"; _PLUGIN_ROOT_TOP="$4"; '
+                     'plugin_root_records')
 _REFUSED_WORKER = 'does not belong to this user or to root'
-_REFUSED_CONTROL = ('it or a folder above it is a link, or another user '
-                    'could change it')
+_REFUSED_CONTROL = ('it or a folder above it is a link, belongs to another '
+                    'user, or has a write bit for its group or for others '
+                    '(chmod g-w,o-w)')
 
 
 class _Mode:
-    """Who asks: the deployment file, the user and group ids, and the
-    folder the walk starts at."""
+    """Who asks: the deployment file, the user id, and the folder the walk
+    starts at."""
 
-    def __init__(self, label, deployment, uid=None, gid=None, top='/'):
+    def __init__(self, label, deployment, uid=None, top='/'):
         self.label, self.deployment = label, deployment
-        self.uid, self.gid, self.top = uid, gid, top
+        self.uid, self.top = uid, top
 
     def kwargs(self):
         return dict(deployment_file=self.deployment, uid=self.uid,
-                    gid=self.gid, top=self.top)
+                    top=self.top)
 
     def argv(self):
         return [self.deployment,
-                '' if self.uid is None else str(self.uid),
-                '' if self.gid is None else str(self.gid), self.top]
+                '' if self.uid is None else str(self.uid), self.top]
 
 
 class TwoUserParityTest(unittest.TestCase):
@@ -207,8 +207,8 @@ class TwoUserParityTest(unittest.TestCase):
     user the file names) reads a file that belongs to its own user or to
     root. Control (every other process) uses a file only when nobody but
     itself and root can change it or put something else in its place. The
-    deployment file's path, the user and group ids and the folder the walk
-    starts at are arguments on both sides (shell variables set after
+    deployment file's path, the user id and the folder the walk starts at
+    are arguments on both sides (shell variables set after
     sourcing, keyword arguments in Python), so no case needs root or reads
     /etc."""
 
@@ -223,10 +223,13 @@ class TwoUserParityTest(unittest.TestCase):
     def setUpClass(cls):
         cls._tmp = tempfile.mkdtemp(prefix='fleetd-plugin-root-2u-')
         tmp = Path(cls._tmp)
+        # Control's rule refuses a write bit for the group: the cases are
+        # built with umask 022, whatever the caller's.
+        before = os.umask(0o022)
+        cls.addClassCleanup(os.umask, before)
         cls.cases = {name: _Case(name, cls._tmp) for name in _cases()}
         me = os.geteuid()
         cls.other = me + 4242
-        cls.other_gid = os.getegid() + 4242
         cls.absent = str(tmp / 'no-such-deployment.json')
         control = str(tmp / 'deployment.json')
         Path(control).write_text(
@@ -238,19 +241,16 @@ class TwoUserParityTest(unittest.TestCase):
         Path(worker).write_text('{"two_user": true, "worker_uid": %d}' % me)
         worker_other = str(tmp / 'deployment-worker-other.json')
         Path(worker_other).write_text(
-            '{"worker_uid":%d,"worker_uid":%d}' % (cls.other, me))
+            '{"worker_uid":%d}' % cls.other)
         dangling = str(tmp / 'dangling.json')
         os.symlink(str(tmp / 'nowhere'), dangling)
         top = cls._tmp
-        cls.no_file = _Mode('no file, other user', cls.absent, cls.other,
-                            cls.other_gid)
+        cls.no_file = _Mode('no file, other user', cls.absent, cls.other)
         cls.control = _Mode('control, own files', control, top=top)
         cls.control_empty = _Mode('control (empty file), own files', empty,
                                   top=top)
         cls.control_other = _Mode('control, other user', control, cls.other,
                                   top=top)
-        cls.control_group = _Mode('control, another group', control,
-                                  gid=cls.other_gid, top=top)
         cls.control_root = _Mode('control, walked from /', control)
         cls.control_dangling = _Mode('control (dangling file), other user',
                                      dangling, cls.other, top=top)
@@ -259,7 +259,7 @@ class TwoUserParityTest(unittest.TestCase):
         cls.worker_other = _Mode('worker, other user', worker_other,
                                  cls.other, top=top)
         cls.modes = (cls.no_file, cls.control, cls.control_empty,
-                     cls.control_other, cls.control_group, cls.control_root,
+                     cls.control_other, cls.control_root,
                      cls.control_dangling, cls.worker, cls.worker_root,
                      cls.worker_other)
         # What a worker can do to files that stay control's own or root's:
@@ -270,6 +270,12 @@ class TwoUserParityTest(unittest.TestCase):
                 ('link-claude', 'one-record', cls._link_claude),
                 ('link-home', 'one-record', cls._link_home),
                 ('link-skills-lib', 'dev-root', cls._link_skills_lib),
+                ('group-claude', 'one-record',
+                 cls._write('home/.claude', 0o020)),
+                ('group-record', 'one-record', cls._write(
+                    'home/.claude/plugins/installed_plugins.json', 0o020)),
+                ('group-above-answer', 'one-record', cls._write(
+                    'home/.claude/plugins/cache/test-marketplace', 0o020)),
                 ('write-home', 'one-record', cls._write('home')),
                 ('write-claude', 'one-record', cls._write('home/.claude')),
                 ('write-plugins', 'one-record',
@@ -317,10 +323,10 @@ class TwoUserParityTest(unittest.TestCase):
         os.symlink('lib-real', str(lib))
 
     @staticmethod
-    def _write(rel):
+    def _write(rel, bit=0o002):
         def change(case):
             path = case.dir / rel
-            path.chmod(path.stat().st_mode | 0o002)
+            path.chmod(path.stat().st_mode | bit)
         return change
 
     @staticmethod
@@ -394,8 +400,18 @@ class TwoUserParityTest(unittest.TestCase):
                     self.assertIn(said, err)
                     self.assertIn('two-user deployment', err)
 
+    def _role_bash(self, deployment, uid):
+        done = subprocess.run(
+            ['bash', '-c', 'source "$1"; '
+             '_PLUGIN_ROOT_DEPLOYMENT_FILE="$2"; _PLUGIN_ROOT_UID="$3"; '
+             '_plugin_root_role; printf %s "$_PLUGIN_ROOT_ROLE"', '_',
+             str(BASH_COPIES[0]), deployment,
+             '' if uid is None else str(uid)],
+            capture_output=True, text=True)
+        return done.stdout
+
     def test_who_is_the_worker(self):
-        """The first "worker_uid" of the file, against the caller's id."""
+        """The file's one "worker_uid", against the caller's id."""
         for mode, role in ((self.no_file, 'none'), (self.control, 'control'),
                            (self.control_empty, 'control'),
                            (self.control_dangling, 'control'),
@@ -404,13 +420,39 @@ class TwoUserParityTest(unittest.TestCase):
             with self.subTest(mode=mode.label):
                 self.assertEqual(plugin_root._Trust(
                     mode.deployment, mode.uid).role, role)
-                done = subprocess.run(
-                    ['bash', '-c', 'source "$1"; '
-                     '_PLUGIN_ROOT_DEPLOYMENT_FILE="$2"; _PLUGIN_ROOT_UID="$3"; '
-                     '_plugin_root_role; printf %s "$_PLUGIN_ROOT_ROLE"', '_',
-                     str(BASH_COPIES[0])] + mode.argv()[:2],
-                    capture_output=True, text=True)
-                self.assertEqual(done.stdout, role)
+                self.assertEqual(
+                    self._role_bash(mode.deployment, mode.uid), role)
+
+    def test_a_file_the_worker_cannot_be_read_from_gives_controls_rule(self):
+        """The name not exactly once, a value that is no plain whole number,
+        a NUL byte: both sides answer `control`, for the very user the file
+        seems to name."""
+        me = str(os.geteuid()).encode()
+        odd = Path(self._tmp) / 'deployment-odd.json'
+        cases = (
+            (b'{"worker_uid": %s, "worker_uid": 7}', 'control'),
+            (b'{"worker_uid": 7, "worker_uid": %s}', 'control'),
+            (b'{"note": "worker_uid", "worker_uid": %s}', 'control'),
+            (b'{"worker_uid": "%s"}', 'control'),
+            (b'{"worker_uid": %s.5}', 'control'),
+            (b'{"worker_uid": %se0}', 'control'),
+            (b'{"worker_uid": 0%s}', 'control'),
+            (b'{"worker_uid": -%s}', 'control'),
+            (b'{"worker_uid": %s', 'control'),
+            (b'{"worker_uid": %s, "x": "\0"}', 'control'),
+            (b'\0{"worker_uid": %s}', 'control'),
+            (b'{"worker_uid" %s}', 'control'),
+            (b'{"WORKER_UID": %s}', 'control'),
+            (b'', 'control'),
+            (b'{\n"worker_uid"\t:\r\n %s\n}', 'worker'),
+            (b'{"worker_uid":%s,"control_uid":1}', 'worker'),
+            (b'{"control_uid":1,"worker_uid": %s }', 'worker'),
+        )
+        for text, role in cases:
+            with self.subTest(text=text):
+                odd.write_bytes(text.replace(b'%s', me))
+                self.assertEqual(plugin_root._Trust(str(odd)).role, role)
+                self.assertEqual(self._role_bash(str(odd), None), role)
 
     def test_control_takes_nothing_through_a_link_or_a_shared_folder(self):
         """Every changed case: the files are still the caller's own, so the
@@ -430,17 +472,23 @@ class TwoUserParityTest(unittest.TestCase):
                     self.assertTrue(got.startswith(
                         str(case.dir / 'home/.claude/plugins/cache/')), got)
 
-    def test_a_group_that_is_not_the_callers_own(self):
-        """A folder its group may write passes only when that group is the
-        caller's own."""
+    def test_the_record_by_mode(self):
+        """0660 is refused for control, also when the group is its own (with
+        an access control list that bit is the list's mask); 0640, 0600 and
+        0644 are read. The worker reads its own record with any mode."""
         case = _Case('one-record', tempfile.mkdtemp(dir=self._tmp))
-        folder = case.dir / 'home' / '.claude'
-        folder.chmod(folder.stat().st_mode | 0o020)
-        self.assertEqual(self._python(case, self.control), self._want(case))
-        self.assertEqual(self._python(case, self.control_group)[:2], ('', 1))
-        for script in BASH_COPIES:
-            self.assertEqual(self._bash(script, case, self.control_group),
-                             self._python(case, self.control_group))
+        record = case.dir / 'home/.claude/plugins/installed_plugins.json'
+        for mode, read in ((0o660, False), (0o620, False), (0o606, False),
+                           (0o640, True), (0o600, True), (0o644, True)):
+            with self.subTest(mode=oct(mode)):
+                record.chmod(mode)
+                want = self._want(case) if read else ('', 1, 1)
+                self.assertEqual(self._python(case, self.control), want)
+                for script in BASH_COPIES:
+                    self.assertEqual(
+                        self._bash(script, case, self.control), want)
+                self.assertEqual(self._python(case, self.worker),
+                                 self._want(case))
 
     def test_the_callers_own_tree_still_answers(self):
         for name in self.OWN_TREE:
@@ -460,7 +508,7 @@ class TwoUserParityTest(unittest.TestCase):
 
         def trust(mode):
             return plugin_root._Trust(mode.deployment, mode.uid, err,
-                                      mode.gid, mode.top)
+                                      mode.top)
 
         for mode in (self.control_other, self.worker_other):
             self.assertFalse(trust(mode).answer(answer), mode.label)
@@ -503,7 +551,7 @@ class TwoUserParityTest(unittest.TestCase):
         """A locale that translates `stat`'s words changes no answer: the
         owner, group and raw mode are read as numbers."""
         text = BASH_COPIES[0].read_text()
-        self.assertIn("LC_ALL=C stat -c '%u %g %f'", text)
+        self.assertIn("LC_ALL=C stat -c '%u %f'", text)
         self.assertNotIn('%F', text)
 
     def test_records_follows_the_rule_on_both_sides(self):

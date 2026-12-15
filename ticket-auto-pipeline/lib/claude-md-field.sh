@@ -53,13 +53,14 @@ _claude_md_field_match() {
 #                a file of its own user, or one of root with no group or
 #                other write bit.
 #   control      (every other process: fleetd and each script it runs) reads
-#                a file of root with no group or other write bit, or a file
-#                of its own user that others cannot write and that its group
-#                cannot write, unless that group is this user's own group.
-#                Control's ordinary files in the workspace are writable by
-#                the workspace group, and the worker can give such a file the
-#                name `.env` or `CLAUDE.md` and write into it; that file is
-#                refused.
+#                a file of root or of its own user with no write bit for its
+#                group or for others. Its own group is no exception: on a
+#                file with an access control list the group bit is the
+#                list's mask, and a worker can make control create such a
+#                file (a folder with a default list), then give it the name
+#                `.env` or `CLAUDE.md` and write into it. So a `.env` that
+#                control made itself with umask 007 (mode 0660) is refused
+#                until it is 0640 or 0600 (`chmod g-w`).
 # So control reads a secret only from its environment, from a file only it or
 # root can write, and never from a file the worker user wrote. The file is
 # opened once, without waiting (a named pipe put in its place cannot hold the
@@ -71,48 +72,52 @@ _claude_md_field_match() {
 # With no deployment file nothing is looked at: secret_file_text is `cat` and
 # claude_md_secret_field is claude_md_field.
 #
-# The deployment file's path and the reader's user and group ids are the
-# shell variables assigned below, never read from the environment; a test
-# sets them after it sources this file.
+# Who the worker is: the deployment file must hold the name "worker_uid"
+# exactly once, with a plain whole number as its value, and no NUL byte;
+# anything else gives control's rule (the reading of lib/plugin-root.sh).
+#
+# The deployment file's path and the reader's user id are the shell variables
+# assigned below, never read from the environment; a test sets them after it
+# sources this file.
 _SECRET_FILE_DEPLOYMENT="/etc/fleet-controller/deployment.json"
 _SECRET_FILE_UID=""
-_SECRET_FILE_GID=""
 
-# The reader: <file> <deployment file> <uid or ""> <gid or "">. Prints the
+# The reader: <file> <deployment file> <uid or "">. Prints the
 # file's bytes and exits 0, or prints nothing and exits 1.
 # shellcheck disable=SC2016
 _SECRET_FILE_READER='
 import os, re, stat, sys
-path, deployment, uid, gid = sys.argv[1:5]
+path, deployment, uid = sys.argv[1:4]
 me = int(uid) if uid else os.geteuid()
-group = int(gid) if gid else os.getegid()
 limit = 4 * 1024 * 1024
 try:
     with open(deployment, "rb") as fh:
-        text = fh.read(1024 * 1024)
+        text = fh.read()
 except OSError:
-    text = b""
-for char in (b"\n", b"\r", b"\t"):
-    text = text.replace(char, b" ")
-hit = re.search(rb"\"worker_uid\" *: *([0-9]+)", text)
-worker = bool(hit) and hit.group(1).decode("ascii") == str(me)
+    text = b"\0"
+worker = False
+if b"\0" not in text:
+    for char in (b"\n", b"\r", b"\t"):
+        text = text.replace(char, b" ")
+    hit = re.search(rb"\"worker_uid\" *: *([0-9]+) *[,}]", text)
+    if hit and text.count(b"\"worker_uid\"") == 1:
+        number = hit.group(1).decode("ascii")
+        worker = number == str(me) and not (len(number) > 1 and number.startswith("0"))
 try:
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC)
 except OSError:
     sys.exit(1)
 info = os.fstat(fd)
 mode = info.st_mode
-good = stat.S_ISREG(mode)
-if good and info.st_uid == 0:
+good = stat.S_ISREG(mode) and info.st_size <= limit
+if good and info.st_uid == me and worker:
+    good = True
+elif good and info.st_uid in (0, me):
     good = not mode & 0o022
-elif good and info.st_uid == me:
-    good = worker or (not mode & 0o002 and (not mode & 0o020 or info.st_gid == group))
 else:
     good = False
-if good and info.st_size > limit:
-    good = False
 if not good:
-    sys.stderr.write("secret-file: %s is not a regular file that only this user or root can write; not read (two-user deployment)\n" % path)
+    sys.stderr.write("secret-file: %s is not a regular file of this user or of root with no write bit for its group or for others (chmod g-w,o-w a file of your own); not read (two-user deployment)\n" % path)
     sys.exit(1)
 data = b""
 while len(data) <= limit:
@@ -123,7 +128,13 @@ while len(data) <= limit:
     if not part:
         break
     data += part
-sys.stdout.buffer.write(data[:limit])
+data = data[:limit]
+# A reader that has what it wants closes the pipe: end quietly.
+try:
+    while data:
+        data = data[os.write(1, data):]
+except OSError:
+    pass
 '
 
 # rc 0 on a host with a deployment file.
@@ -142,7 +153,7 @@ secret_file_text() {
     return $?
   fi
   python3 -I -c "$_SECRET_FILE_READER" "$file" "$_SECRET_FILE_DEPLOYMENT" \
-    "$_SECRET_FILE_UID" "$_SECRET_FILE_GID" || return 1
+    "$_SECRET_FILE_UID" || return 1
   return 0
 }
 

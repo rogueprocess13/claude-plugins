@@ -44,13 +44,17 @@ step 1 is not judged, and with no deployment file nothing is looked at.
               this user and root can change them or put something else in
               their place. The file is a regular file and no link, and every
               folder from / down to it is a real folder and no link; each
-              belongs to this user or to root, has no write bit for others,
-              and none for its group unless that is this user's own group.
+              belongs to this user or to root and has no write bit for its
+              group or for others (with an access control list the group bit
+              is the list's mask, so the user's own group is refused too).
               So fleetd never takes a plugin folder through the worker's
               home, a link in it or a folder the worker can rename.
-A refused file is one stderr line that names it. The file's path, the user
-and group ids and the folder the walk starts at are arguments
-(`deployment_file`, `uid`, `gid`, `top`), never read from the environment.
+A refused file is one stderr line that names it. Who the worker is: the
+deployment file must hold the name "worker_uid" exactly once, with a plain
+whole number as its value, and no NUL byte; anything else gives control's
+rule (`worker_uid_of`, the same reading as the bash side). The file's path,
+the user id and the folder the walk starts at are arguments
+(`deployment_file`, `uid`, `top`), never read from the environment.
 
 Stdlib only. CLI: `python3 plugin_root.py <plugin>`; exit 0 found, 1 not
 found, 2 usage.
@@ -70,33 +74,49 @@ _READ_PAUSE_SECS = 0.15
 DEPLOYMENT_FILE = '/etc/fleet-controller/deployment.json'
 
 
-_WORKER_UID_RE = re.compile(rb'"worker_uid" *: *([0-9]+)')
+_WORKER_UID_RE = re.compile(rb'"worker_uid" *: *([0-9]+) *[,}]')
+
+
+def worker_uid_of(deployment_file):
+    """The worker's user id as text, or None: the file cannot be read, holds
+    a NUL byte, has the name "worker_uid" not exactly once, or gives it a
+    value that is not a plain whole number (digits, no leading zero, then
+    `,` or `}`). `lib/plugin-root.sh` reads it the same way."""
+    try:
+        with open(deployment_file, 'rb') as fh:
+            text = fh.read()
+    except OSError:
+        return None
+    if b'\0' in text:
+        return None
+    for char in (b'\n', b'\r', b'\t'):
+        text = text.replace(char, b' ')
+    if text.count(b'"worker_uid"') != 1:
+        return None
+    hit = _WORKER_UID_RE.search(text)
+    if not hit:
+        return None
+    number = hit.group(1).decode('ascii')
+    if len(number) > 1 and number.startswith('0'):
+        return None
+    return number
 
 
 class _Trust:
     """The rule of one lookup: `none` with no deployment file, `worker` when
-    the file's first "worker_uid" is this user's id, else `control` (also for
-    a file that cannot be read or names no worker: the stricter rule)."""
+    the file names this user's id as "worker_uid", else `control` (also for
+    a file `worker_uid_of` cannot read a worker from: the stricter rule)."""
 
     def __init__(self, deployment_file=DEPLOYMENT_FILE, uid=None,
-                 stderr=None, gid=None, top='/'):
+                 stderr=None, top='/'):
         self.on = bool(deployment_file) and os.path.lexists(deployment_file)
         self.uid = uid
-        self.gid = gid
         self.top = top
         self.stderr = stderr
         self.role = 'none'
         if self.on:
             self.role = 'control'
-            try:
-                with open(deployment_file, 'rb') as fh:
-                    text = fh.read()
-            except OSError:
-                text = b''
-            for char in (b'\n', b'\r', b'\t'):
-                text = text.replace(char, b' ')
-            hit = _WORKER_UID_RE.search(text)
-            if hit and hit.group(1).decode('ascii') == str(self._me()):
+            if worker_uid_of(deployment_file) == str(self._me()):
                 self.role = 'worker'
 
     def _me(self):
@@ -127,17 +147,14 @@ class _Trust:
             return False
         if info.st_uid not in (self._me(), 0):
             return False
-        if info.st_mode & 0o002:
-            return False
-        gid = os.getegid() if self.gid is None else self.gid
-        return not info.st_mode & 0o020 or info.st_gid == gid
+        return not info.st_mode & 0o022
 
     def fixed(self, path):
         """Control's rule. True when the regular file `path` is one that
         nobody but this user and root can change or replace: no link, and
         every folder from `top` down to it a real folder, each owned by this
-        user or root, with no write bit for others and none for its group
-        unless that is this user's own. Else one stderr line."""
+        user or root with no write bit for its group or for others. Else
+        one stderr line."""
         path = str(path)
         top = self.top.rstrip('/')
         good = path.startswith('/')
@@ -160,7 +177,8 @@ class _Trust:
         if good:
             return True
         self._say(f'plugin-root: {path}: it or a folder above it is a link, '
-                  'or another user could change it; not used (two-user '
+                  'belongs to another user, or has a write bit for its group '
+                  'or for others (chmod g-w,o-w); not used (two-user '
                   'deployment)')
         return False
 
@@ -277,7 +295,7 @@ def _in_project(project, cwd, cwd_real):
 
 
 def records(home=None, cwd=None, sleep=time.sleep, stderr=None,
-            deployment_file=DEPLOYMENT_FILE, uid=None, gid=None, top='/'):
+            deployment_file=DEPLOYMENT_FILE, uid=None, top='/'):
     """{plugin: (version, installPath)} for every plugin with a record: the
     entry with the newest `lastUpdated`, the folder not checked. None when
     there is no readable record (no file, not parseable after three reads, or
@@ -290,7 +308,7 @@ def records(home=None, cwd=None, sleep=time.sleep, stderr=None,
     path = os.path.join(home, '.claude', 'plugins', 'installed_plugins.json')
     if not os.path.isfile(path):
         return None
-    if not _Trust(deployment_file, uid, stderr, gid, top).use(path):
+    if not _Trust(deployment_file, uid, stderr, top).use(path):
         return None
     if cwd is None:
         cwd = os.environ.get('PWD') or os.getcwd()
@@ -364,16 +382,16 @@ def records(home=None, cwd=None, sleep=time.sleep, stderr=None,
 
 def plugin_root(plugin, marker=None, home=None, cwd=None, env=None,
                 sleep=time.sleep, stderr=None,
-                deployment_file=DEPLOYMENT_FILE, uid=None, gid=None, top='/'):
+                deployment_file=DEPLOYMENT_FILE, uid=None, top='/'):
     """The folder of `plugin` as a string, or None.
 
     `marker` is the recorded-root file read in step 2 (default
-    <home>/.claude/skills/lib/.plugin-root). `deployment_file`, `uid`, `gid`
-    and `top` (default: the fixed path, the caller's own user and group, the
-    root folder) are for the tests.
+    <home>/.claude/skills/lib/.plugin-root). `deployment_file`, `uid` and
+    `top` (default: the fixed path, the caller's own user, the root folder)
+    are for the tests.
     """
     env = os.environ if env is None else env
-    trust = _Trust(deployment_file, uid, stderr, gid, top)
+    trust = _Trust(deployment_file, uid, stderr, top)
     home = home if home is not None else env.get('HOME', '')
     if not isinstance(plugin, str) or not _PLUGIN_NAME_RE.match(plugin):
         return None
@@ -414,7 +432,7 @@ def plugin_root(plugin, marker=None, home=None, cwd=None, env=None,
 
     # 3. the install record
     recs = records(home=home, cwd=cwd, sleep=sleep, stderr=stderr,
-                   deployment_file=deployment_file, uid=uid, gid=gid, top=top)
+                   deployment_file=deployment_file, uid=uid, top=top)
     if not recs or plugin not in recs:
         return None
     path = recs[plugin][1]
