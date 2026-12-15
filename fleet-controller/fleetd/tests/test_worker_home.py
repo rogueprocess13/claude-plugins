@@ -472,7 +472,7 @@ class SelfCheckItemTest(_Base):
                         dashboard_auth_off=False, control_token=True,
                         control_dir=True,
                         script_root='SCRIPT_ROOT_NOT_TRUSTED',
-                        starts_workers=True, helper_env='')
+                        helper_env='', spawner='', probe='')
         items = {i.id: i for i in a.evaluate(
             two_user(dashboard_auth='required'), facts)}
         self.assertFalse(items['script-root'].ok)

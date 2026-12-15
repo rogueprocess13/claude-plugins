@@ -1,0 +1,140 @@
+{
+ "workspace": "workspace",
+ "folders": [
+  "workspace/tickets",
+  "workspace/tickets/sub",
+  "outside"
+ ],
+ "files": {
+  "workspace/file": "x\n"
+ },
+ "links": {
+  "workspace/tickets/link-out": "@ROOT@/outside",
+  "workspace/tickets/link-in": "@WORKSPACE@/tickets/sub"
+ },
+ "executables": {
+  "hello": "#!/bin/sh\necho out\necho err >&2\n",
+  "exit7": "#!/bin/sh\nexit 7\n",
+  "sleeper": "#!/bin/sh\nexec sleep 300\n",
+  "stubborn": "#!/bin/sh\ntrap '' TERM INT\necho ready\nwhile :; do sleep 1; done\n",
+  "leaver": "#!/bin/sh\nsleep 300 &\necho left\n",
+  "identity": "#!/bin/sh\nread -r s < /proc/$$/stat\ns=${s##*) }\nset -- $s\n[ \"$FLEET_WORKER_PID\" = \"$$\" ] && echo pid-ok\nshift 19\n[ \"$FLEET_WORKER_START_TICKS\" = \"$1\" ] && echo ticks-ok\n[ \"$FLEET_GENERATION\" = 3 ] && echo env-ok\npwd\n",
+  "stdin": "#!/bin/sh\nread -r x || echo no-input\n",
+  "notlisted": "#!/bin/sh\necho no\n",
+  "broken": "#!/nonexistent/interpreter\n",
+  "detacher": "#!/bin/sh\nsetsid sh -c 'echo detached; exec sleep 300' &\nsleep 1\necho left\n",
+  "late": "#!/bin/sh\nsleep 1\necho end > job-end\n",
+  "look": "#!/bin/sh\ncat job-end 2>/dev/null && rm job-end\nexit 0\n",
+  "keeper": "#!/bin/sh\np=$(setsid sleep 300 >/dev/null 2>&1 & echo $!)\necho ready\nwhile kill -0 \"$p\" 2>/dev/null; do sleep 0.1; done\necho ended\n",
+  "counter": "#!/bin/sh\nsh -c 'setsid sleep 300 >/dev/null 2>&1 & trap \"echo child >&2\" TERM; p=$!; until read -r s < /proc/$p/stat && set -- ${s##*) } && [ \"$4\" = \"$p\" ]; do sleep 0.1; done; echo up >&2; while :; do wait $p; done' &\np=$!\ntrap 'echo got' TERM\necho ready\nwhile :; do wait \"$p\"; done\n"
+ },
+ "allow": [
+  [
+   "worker",
+   "@BIN@/hello",
+   []
+  ],
+  [
+   "worker",
+   "@BIN@/exit7",
+   []
+  ],
+  [
+   "worker",
+   "@BIN@/sleeper",
+   []
+  ],
+  [
+   "worker",
+   "@BIN@/stubborn",
+   []
+  ],
+  [
+   "worker",
+   "@BIN@/leaver",
+   []
+  ],
+  [
+   "worker",
+   "@BIN@/identity",
+   []
+  ],
+  [
+   "worker",
+   "@BIN@/stdin",
+   []
+  ],
+  [
+   "worker",
+   "@BIN@/broken",
+   []
+  ],
+  [
+   "worker",
+   "@BIN@/hello",
+   [
+    "--phase",
+    "x"
+   ]
+  ],
+  [
+   "service",
+   "@BIN@/sleeper",
+   []
+  ],
+  [
+   "job",
+   "@BIN@/hello",
+   []
+  ],
+  [
+   "job",
+   "@BIN@/late",
+   []
+  ],
+  [
+   "job",
+   "@BIN@/look",
+   []
+  ],
+  [
+   "job",
+   "@BIN@/exit7",
+   []
+  ],
+  [
+   "job",
+   "@BIN@/sleeper",
+   []
+  ],
+  [
+   "worker",
+   "@BIN@/detacher",
+   []
+  ],
+  [
+   "worker",
+   "@BIN@/keeper",
+   []
+  ],
+  [
+   "worker",
+   "@BIN@/counter",
+   []
+  ],
+  [
+   "job",
+   "@BIN@/detacher",
+   []
+  ]
+ ],
+ "env_allow": [
+  "FLEET_GENERATION",
+  "TICKET_RUN_ID",
+  "LINEAR_API_KEY",
+  "PATH",
+  "PYTHONPATH",
+  "LD_PRELOAD",
+  "BASH_ENV"
+ ]
+}

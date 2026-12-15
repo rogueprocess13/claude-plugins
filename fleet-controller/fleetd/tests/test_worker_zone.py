@@ -25,6 +25,7 @@ import stat
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -582,19 +583,29 @@ class Replace(_Zone):
         stop = threading.Event()
 
         def flip():
+            flips = 0
             while not stop.is_set():
                 os.rename(self.logs, moved)
                 os.rename(link, self.logs)
                 os.rename(self.logs, link)
                 os.rename(moved, self.logs)
+                flips += 1
+                if flips % 8 == 0:
+                    # The real folder stays a moment, so that a write can
+                    # land; every other flip is as fast as it can be.
+                    time.sleep(0.002)
 
         worker = threading.Thread(target=flip)
         worker.start()
+        done, end = 0, time.monotonic() + 60
         try:
             with contextlib.redirect_stderr(io.StringIO()):
                 done = sum(wf.write_atomic_path(
                     self.logs / 'secret.log', 'mine').ok
                     for _ in range(1500))
+                while not done and time.monotonic() < end:
+                    done += wf.write_atomic_path(
+                        self.logs / 'secret.log', 'mine').ok
         finally:
             stop.set()
             worker.join()

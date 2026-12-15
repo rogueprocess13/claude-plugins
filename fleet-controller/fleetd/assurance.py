@@ -1,4 +1,4 @@
-"""The deployment file and the self-check (two-user-split, slice P1).
+"""The deployment file and the self-check (two-user-split, slices P1 and P2).
 
 A deployment in which control (fleetd) and the workers are two Linux users
 says so in one root-owned file, `/etc/fleet-controller/deployment.json`.
@@ -29,9 +29,11 @@ key or a value of the wrong type makes the file bad.
     sockets        Unix socket paths the probe tries to reach
     dashboard_auth "required" when the image's dashboard requires
                    authentication; item 8 fails without it
+    capture_dir    absolute path of the folder the spawner writes worker
+                   output to; the `spawner` item fails without it
 
-Later slices read the keys they need and fail their own item when one is
-missing; this slice requires only the five above.
+The other keys are read by the item that needs them, which fails when its
+key is missing.
 
 Trust. The file is used only when it is a regular file, not a link, owned
 by root and not group- or other-writable, and every folder above it up to
@@ -44,7 +46,7 @@ The path and the owner are arguments, so a test passes a scratch file and
 its own uid and a stray file on a developer's host cannot change a test.
 Nothing here reads the environment for either.
 
-Items measured by fleetd in this slice (plan 3.3 numbers in brackets):
+Items (plan 3.3 numbers in brackets):
 
     deployment-file  the file is trusted and valid
     worker-user      [1] the worker runs under another user id than control,
@@ -60,11 +62,12 @@ Items measured by fleetd in this slice (plan 3.3 numbers in brackets):
     control-dir      `FLEET_CONTROL_STATE_DIR` is set (the control and
                      exchange directories)
     script-root      `FLEET_SCRIPT_ROOT` is set, usable and complete
-    spawn-backend    the spawn backend in use can start a worker in a
-                     two-user deployment (`LocalBackend` refuses; slice P2
-                     adds the spawner backend and replaces this item)
     helper-env       every helper fleetd starts gets a narrowed environment
                      (`helper.narrow_problem`; slice P5)
+    spawner          the spawner backend is in use, the spawner answers, and
+                     it reads the deployment file as fleetd does (`mode`)
+    probe            [2 to 5, 7, 9 to 13] the probe, run by the spawner as
+                     the worker, passed every one of its items
 
 This is structure, not a security boundary, until the split is on and the
 self-check passes on the built image.
@@ -113,6 +116,7 @@ KEYS = {
     'control_ports': _PORTS,
     'sockets': _PATHS,
     'dashboard_auth': 'dashboard_auth',
+    'capture_dir': _PATH,
 }
 # The one value `dashboard_auth` may hold. The image build writes it when
 # the dashboard it ships requires authentication (plan item 8).
@@ -124,11 +128,11 @@ _MAX_PATH = 4096
 
 # Item ids in the order they are checked and shown.
 ITEMS = ('deployment-file', 'worker-user', 'phase-dispatch', 'worker-env',
-         'dashboard-auth', 'control-dir', 'script-root', 'spawn-backend',
-         'helper-env')
+         'dashboard-auth', 'control-dir', 'script-root', 'helper-env',
+         'spawner', 'probe')
 # The plan's numbers (section 3.3) where an item has one.
 PLAN_NUMBER = {'worker-user': '1', 'phase-dispatch': '6', 'worker-env': '7',
-               'dashboard-auth': '8'}
+               'dashboard-auth': '8', 'probe': '2-5, 7, 9-13'}
 
 _CODE = re.compile(r'^[A-Z][A-Z0-9_]{0,63}$')
 _TRUE_WORDS = ('1', 'true', 'yes', 'on')
@@ -351,8 +355,9 @@ Facts = namedtuple('Facts', [
     'control_token',       # fleetd's control token file is in place
     'control_dir',         # FLEET_CONTROL_STATE_DIR set (control_state.split)
     'script_root',         # '' when set, usable and complete, else a code
-    'starts_workers',      # the spawn backend can start a worker
     'helper_env',          # '' when helpers are narrowed, else a code
+    'spawner',             # '' when the spawner is in use and answers, else a code
+    'probe',               # '' when the probe passed, else a code
 ])
 
 
@@ -400,8 +405,9 @@ def evaluate(deployment, facts):
         add('dashboard-auth', facts.control_token, 'NO_CONTROL_TOKEN')
     add('control-dir', facts.control_dir, 'CONTROL_DIR_UNSET')
     add('script-root', not facts.script_root, facts.script_root)
-    add('spawn-backend', facts.starts_workers, 'BACKEND_REFUSES_WORKERS')
     add('helper-env', not facts.helper_env, facts.helper_env)
+    add('spawner', not facts.spawner, facts.spawner)
+    add('probe', not facts.probe, facts.probe)
     return out
 
 

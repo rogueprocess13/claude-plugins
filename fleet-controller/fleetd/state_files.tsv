@@ -39,7 +39,7 @@ epic-stop	stop-*.json	control	state	fleet-script,person	-	stop pin for one epic
 controller-stop	fleet-*-controller-stop	control	state	person	-	-
 fence	*-fence	control-readable	state	fleetd,fleet-script	-	written by fleetd and by fence_write (fleet-registry.sh); read by flow.sh and emit_event inside a worker
 last-generation	*-last-generation	control	state	fleetd	-	-
-run-record	*-run.json	control-readable	state	fleetd	-	the run registry; adoption reads it; the stop hooks read it as a fallback
+run-record	*-run.json	control-readable	state	fleetd	-	the run registry; adoption reads it; the stop hooks read it as a fallback; with the spawner backend it also holds the spawner's handle and the step
 exit-record	*-gen*-exit.json	control	state	fleetd	-	the observer reads it from the directory it is given
 post-dispatch	*-post-dispatch.json	control	state	fleetd	-	pending record for restart recovery
 phase-contract	*-*-contract.json	control-readable	state	fleetd	-	read by the observer
@@ -85,10 +85,11 @@ merge-observations	merge-observations.jsonl.lock	control	state	fleet-script	-	th
 facts-status	control-facts-status.json	control	state	fleetd	-	fleetd's control-facts health (ledger state, pending records, gap); read by the dashboard only while its pid is fleetd's (written from slice 2 of control-recorded-facts, flag on only)
 facts-switch	control-facts.on	control-readable	state	fleetd	-	the person-side switch (control-recorded-facts slice 3): the pid and start time of a running fleetd with FLEET_CONTROL_FACTS=true, written at start and removed at exit; approve.sh acts on control facts only while it names a live fleetd/__main__.py (flag on only)
 self-check	fleetd-self-check.json	control	state	fleetd	-	the self-check's result and its once-per-item notice marks (two-user-split P1); written only when a deployment file is present; read by the dashboard and the monitor only while its pid is fleetd's
+spawn-hold	fleetd-spawn-hold.json	control	state	fleetd	-	tickets whose worker the spawner does not start: the code, the next try and which codes a person was told (two-user-split P2); written only after such a failure; read by the dashboard and the monitor only while its pid is the running fleetd's
 hook-record	*-gen*-hook.json	exchange	state	worker	one-shot:1048576	the stop-capture record; feeds exit diagnostics and notification text
 stop-file	ticket-auto-*-*-stop	exchange	state	fleetd,fleet-script,worker	-	pinger and watchdog stop files; control creates them, the worker creates and removes them
 bg-ledger	ticket-auto-*-bgpids.txt	exchange	state	worker	-	the worker's own background-process ledger
-output-capture	*-gen*.json	worker	state	worker	tail:8388608	worker stdout through a descriptor fleetd opened; phase result parsing reads it
+output-capture	*-gen*.json	worker	state	worker	tail:8388608	worker stdout through a descriptor fleetd opened; phase result parsing reads it; with the spawner backend the spawner writes it, in its capture folder
 output-capture	*-gen*.ndjson	worker	state	worker	tail:8388608	stream form when the observer is on
 output-capture	*-gen*.stderr	worker	state	worker	tail:65536	-
 pipeline-log	*-pipeline.log	worker	log	worker,pipeline-script,fleetd,fleet-script	tail:4194304	fleetd and fleet scripts write lines into it too; a copy in the state directory is a stray file when the two directories differ

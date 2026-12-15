@@ -30,7 +30,8 @@ BACKEND_INJECTED = ('FLEET_WORKER_PID', 'FLEET_WORKER_START_TICKS')
 
 class LaunchSpec(namedtuple(
         'LaunchSpec',
-        'kind argv env stdout_fd stderr_fd cwd new_session')):
+        'kind argv env stdout_fd stderr_fd cwd new_session capture '
+        'identity')):
     """What to start.
 
     kind:        'worker' or 'sidecar'.
@@ -41,29 +42,41 @@ class LaunchSpec(namedtuple(
                  nothing by path.
     cwd:         working directory, or None to keep the caller's.
     new_session: make the process a session leader (no controlling terminal).
+    capture:     the names of the two output files, (stdout, stderr), for a
+                 backend with `remote_workers`, which opens them itself.
+    identity:    what that backend records about the worker: ticket,
+                 generation, phase and session_id.
+
+    `LocalBackend` reads neither of the last two.
     """
     __slots__ = ()
 
     def __new__(cls, kind, argv, env, stdout_fd=None, stderr_fd=None,
-                cwd=None, new_session=False):
+                cwd=None, new_session=False, capture=None, identity=None):
         if kind not in KINDS:
             raise ValueError(f'unknown launch kind: {kind!r}')
         return super().__new__(cls, kind, list(argv), dict(env), stdout_fd,
-                               stderr_fd, cwd, bool(new_session))
+                               stderr_fd, cwd, bool(new_session), capture,
+                               identity)
 
 
-class Handle(namedtuple('Handle', 'pid start_ticks kind child')):
+class Handle(namedtuple('Handle', 'pid start_ticks kind child handle_id')):
     """A process a backend knows.
 
     start_ticks: the process start time (field 22 of /proc/<pid>/stat) as the
                  parent read it, or None when it could not be read.
     child:       True when this backend started the process in this fleetd
-                 life; False for a process adopted from a record.
+                 life; False for a process adopted from a record. In other
+                 words: whether the backend can take its exit, so a worker
+                 the spawner holds is always True.
+    handle_id:   the spawner's id of the process, '' for every other.
     """
     __slots__ = ()
 
-    def __new__(cls, pid, start_ticks=None, kind=KIND_WORKER, child=True):
-        return super().__new__(cls, int(pid), start_ticks, kind, bool(child))
+    def __new__(cls, pid, start_ticks=None, kind=KIND_WORKER, child=True,
+                handle_id=''):
+        return super().__new__(cls, int(pid), start_ticks, kind, bool(child),
+                               handle_id)
 
 
 class ExitInfo(namedtuple('ExitInfo', 'pid known exit_type exit_code')):
@@ -77,7 +90,16 @@ class ExitInfo(namedtuple('ExitInfo', 'pid known exit_type exit_code')):
 
 
 class SpawnBackend:
-    """The interface. A backend implements all five calls."""
+    """The interface. A backend implements every call that raises
+    NotImplementedError here, but `held`."""
+
+    #: True when workers run outside fleetd (the spawner): the backend opens
+    #: the worker's output files and needs a `cwd`, and it answers `held`.
+    remote_workers = False
+
+    #: The folder of the workers' output files when the backend writes them,
+    #: else None (the state directory, which fleetd writes).
+    capture_dir = None
 
     def start(self, spec):
         """Start `spec`. Returns a Handle. Raises OSError when it cannot."""
@@ -90,6 +112,12 @@ class SpawnBackend:
     def alive(self, handle):
         """True while the handle's process exists and is the same process."""
         raise NotImplementedError
+
+    def begin_pass(self):
+        """A new supervisor cycle begins."""
+
+    def poll(self):
+        """Slow work before `collect()`; called with no lock held."""
 
     def collect(self):
         """Exits of processes this backend started. A list of ExitInfo."""
@@ -110,10 +138,16 @@ class SpawnBackend:
     def held(self):
         """Processes the backend still holds from an earlier fleetd life.
 
-        No backend implements this yet. Adoption after a restart goes through
-        the run registry, as before.
+        Only a backend with `remote_workers` has an answer
+        (`spawner_backend.SpawnerBackend`). With the local backend adoption
+        after a restart goes through the run registry.
         """
         raise NotImplementedError
+
+    def group_alive(self, pgid):
+        """Whether a process of the group `pgid` lives. An unknown answer is
+        True, the stricter one. Here: the module's own probe."""
+        return group_alive(pgid)
 
 
 _backend = None
@@ -125,6 +159,13 @@ def get():
     if _backend is None:
         _backend = _default_backend()
     return _backend
+
+
+def set_backend(backend):
+    """Use `backend` from now on (fleetd's start, before any worker is
+    looked at)."""
+    global _backend
+    _backend = backend
 
 
 def set_for_test(backend):
@@ -221,6 +262,29 @@ def group_alive(pgid):
     except OSError:
         return True
     return True
+
+
+def alive_or_unknown(handle):
+    """Whether the handle's process lives, for a process of another user.
+
+    "Not permitted" means it is there: control may not signal a worker's
+    process. Only "no such process", a zombie and a start time that differs
+    from the handle's say it is gone.
+    """
+    if handle.pid <= 1:
+        return False
+    try:
+        os.kill(handle.pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        pass
+    if not handle.child and _is_zombie(handle.pid):
+        return False
+    if handle.start_ticks is None:
+        return True
+    now = read_start_ticks(handle.pid)
+    return now is None or now == handle.start_ticks
 
 
 def _exit_info(pid, status):

@@ -325,6 +325,9 @@ _KINDS = {
     # only when a deployment file is present.
     'self-check': ('control', 'fleetd-self-check.json',
                    'fleetd-self-check.json'),
+    # two-user-split P2: tickets whose worker the spawner does not start.
+    'spawn-hold': ('control', 'fleetd-spawn-hold.json',
+                   'fleetd-spawn-hold.json'),
 }
 
 # Where each of these kinds is today, when it is not the state directory.
@@ -375,8 +378,8 @@ def path(kind, state_dir=None, environ=None, **parts):
       pidfile        scratch (the private per-user scratch directory;
                      needed in today's layout only)
       ledger, ledger-blobs, ledger-pending, facts, control-hold,
-      merge-observations, facts-status, facts-switch, self-check
-                     none
+      merge-observations, facts-status, facts-switch, self-check,
+      spawn-hold     none
 
     Today's layout: the state directory as given (`log_dir` for the cursor,
     `scratch` for the pidfile) and today's name. Split layout: the kind's
