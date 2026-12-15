@@ -65,23 +65,16 @@ from fleetd import worker_file
 
 STOP_TYPES = ('pinger', 'watchdog')
 #: Modes of a two-user deployment (design K3 of the change two-user-split).
-ROOT_MODE = 0o711
-TICKET_MODE = 0o3770
-NO_GROUP = 'no-workspace-gid'
+ROOT_MODE = worker_file.EXCHANGE_ROOT_MODE
+TICKET_MODE = worker_file.TICKET_DIR_MODE
+NO_GROUP = worker_file.NO_GROUP
 
 
 def shapes():
     """(root shape, ticket folder shape) in a two-user deployment, None
     with no deployment file, or the reason (a str) when the deployment
     file names no workspace group."""
-    ids = worker_file.zone_ids()
-    if ids is None:
-        return None
-    if ids.workspace_gid is None:
-        return NO_GROUP
-    return (worker_file.Shape(ids.control_uid, ids.workspace_gid, ROOT_MODE),
-            worker_file.Shape(ids.control_uid, ids.workspace_gid,
-                              TICKET_MODE))
+    return worker_file.ticket_folder_shapes()
 
 
 MESSAGE_LIMIT = 4000
@@ -102,18 +95,9 @@ def _ticket_dir(state_dir, tid, create, environ=None):
         root_path = control_state.exchange_root(state_dir, environ)
     except control_state.ControlStateError:
         return worker_file.Result(False, None, 'setting')
-    named = shapes()
-    if isinstance(named, str):
-        return worker_file.Result(False, None, named)
-    root_shape, ticket_shape = named or (None, None)
-    root = worker_file.open_root(root_path, shape=root_shape)
-    if not root.ok:
-        return root
-    try:
-        return worker_file.open_child(root.data, tid, create=create,
-                                      shape=ticket_shape)
-    finally:
-        _close(root.data)
+    # The one function that makes or opens a ticket's folder; a control-run
+    # script's `wz_mkdir` reaches the same one (`make_shared_dir_path`).
+    return worker_file.open_ticket_folder(root_path, tid, create)
 
 
 def _clean(record):

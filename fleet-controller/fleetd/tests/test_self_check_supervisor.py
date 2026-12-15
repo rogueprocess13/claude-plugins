@@ -125,6 +125,10 @@ class _Base(unittest.TestCase):
         self.stack.enter_context(mock.patch.object(
             sup_mod.Supervisor, '_self_check_script_root',
             staticmethod(lambda: '')))
+        # No health server runs in these tests; the listener item has its
+        # own tests (test_listen.py).
+        self.stack.enter_context(mock.patch.object(
+            sup_mod.Supervisor, '_self_check_listen', lambda self: ''))
         # The shared folders have their own tests (test_worker_dirs.py).
         self.stack.enter_context(mock.patch.object(
             sup_mod.Supervisor, '_self_check_worker_dirs',

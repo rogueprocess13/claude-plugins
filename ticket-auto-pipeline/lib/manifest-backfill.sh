@@ -242,6 +242,12 @@ if [ -n "$epics_json" ] && echo "$epics_json" | jq -e . >/dev/null 2>&1 &&
       continue
     fi
 
+    if manifest_refused "$existing_dispatch_rc"; then
+      echo "$epic_id: FAIL (the manifest was refused)"
+      epic_failed=$((epic_failed + 1))
+      continue
+    fi
+
     epic_description=$(echo "$epics_json" | jq -r ".[$i].description // \"\"" 2>/dev/null)
     children_json=$(echo "$epics_json" | jq -c "[.[$i].children.nodes[]?.identifier // empty] | map(select(length > 0))" 2>/dev/null)
     [ -z "$children_json" ] && children_json='[]'
@@ -352,6 +358,12 @@ for tid in "${_backfill_readiness_tids[@]}"; do
   if [ "$existing_ready_rc" -eq 0 ] && [ -n "$existing_ready" ]; then
     echo "$tid: SKIP (already carries ready)"
     ready_skipped=$((ready_skipped + 1))
+    continue
+  fi
+
+  if manifest_refused "$existing_ready_rc"; then
+    echo "$tid: FAIL (the manifest was refused)"
+    ready_failed=$((ready_failed + 1))
     continue
   fi
 

@@ -262,7 +262,7 @@ merge_poll_one() {
 
   local resp
   resp=$(GH_PROMPT_DISABLED=1 GH_PAGER=cat timeout 20 gh pr view "$pr_num" --repo "$repo" --json state,mergedAt,mergeCommit,baseRefName,mergedBy 2>/dev/null) || return 1
-  echo "$resp" | jq -e . >/dev/null 2>&1 || return 1
+  echo "$resp" | jq -es '.[]' >/dev/null 2>&1 || return 1
 
   local gh_state norm_state merged_at merge_sha
   gh_state=$(echo "$resp" | jq -r '.state // empty' 2>/dev/null) || true
@@ -379,7 +379,7 @@ merge_poll_close_merged() {
     stage=$(get_ticket_manifest_field "$tid" stage 2>/dev/null) || continue
     [ "$stage" = "Review" ] || continue
     flags=$(get_ticket_manifest_field "$tid" flags 2>/dev/null) || continue
-    jq -e 'type == "array" and index("reviewed") != null' <<<"$flags" >/dev/null 2>&1 || continue
+    jq -es '.[] | type == "array" and index("reviewed") != null' <<<"$flags" >/dev/null 2>&1 || continue
     [ "$(ticket_pipeline_merge_state "$tid" "$workspace" 2>/dev/null)" = "merged" ] || continue
     # FLEET_PIPELINE_LOG_DIR: every outbox writer for a ticket must resolve
     # the directory RUNS_FILE lives in (same reason as the pr-merged emit).

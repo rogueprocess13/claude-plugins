@@ -135,7 +135,7 @@ _rdy_playwright() {
     "config only: whether the server is connected in the agent session cannot be seen from a shell"
 
   server=$(verify_preflight_playwright_server "$dir" 2>/dev/null) || server=""
-  if ! jq -e 'objects' <<<"$server" >/dev/null 2>&1; then
+  if ! jq -es '.[] | objects' <<<"$server" >/dev/null 2>&1; then
     _rdy_row PLAYWRIGHT_BROWSER info "" "$src" "not checked: the playwright server entry is not an object"
     return 0
   fi
@@ -254,7 +254,7 @@ _rdy_playwright() {
 _rdy_project_pw_server() {
   local d="$1"
   while [ -n "$d" ]; do
-    if [ -f "$d/.mcp.json" ] && jq -e '.mcpServers.playwright | objects' "$d/.mcp.json" >/dev/null 2>&1; then
+    if [ -f "$d/.mcp.json" ] && jq -es '.[] | .mcpServers.playwright | objects' "$d/.mcp.json" >/dev/null 2>&1; then
       jq -c '.mcpServers.playwright' "$d/.mcp.json"
       return 0
     fi
@@ -341,7 +341,7 @@ _rdy_gitnexus() {
     _rdy_row GITNEXUS_INDEX info "" "$registry" "jq not installed — not checked"
     return 0
   fi
-  if ! jq -e 'arrays' "$registry" >/dev/null 2>&1; then
+  if ! jq -es '.[] | arrays' "$registry" >/dev/null 2>&1; then
     _rdy_row GITNEXUS_INDEX warn "0 of ${#repos[@]} indexed" "$registry" \
       "no readable GitNexus registry: $fallback. Run: gitnexus analyze <repo path> for each repo (/ticket-prescan does it too)"
     return 0

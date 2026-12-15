@@ -210,7 +210,7 @@ regression_risk_state() {
   fi
   path=$(get_ticket_manifest_path "$tid" 2>/dev/null) || return 2
   [ -f "$path" ] && [ -r "$path" ] || return 2
-  jq -e 'type == "object"
+  jq -es '.[] | type == "object"
     and ((.regression_risks // []) | type == "array" and all(.[]; type == "object" and (.risk | type == "string")))
     and ((.regression_acks // []) | type == "array" and all(.[]; type == "object" and (.risk | type == "string")))' \
     "$path" >/dev/null 2>&1 || return 2

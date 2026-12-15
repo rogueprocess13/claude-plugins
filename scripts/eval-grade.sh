@@ -128,7 +128,7 @@ if [ "$EXPECTED" -eq 1 ]; then
 else
   [ -n "$RESULT" ] || die "give --result <result.json> or --expected"
   [ -f "$RESULT" ] || die "result file not found: $RESULT"
-  jq -e '.cases | type == "array"' "$RESULT" >/dev/null 2>&1 || die "not a plugin eval result: $RESULT"
+  jq -es '.[] | .cases | type == "array"' "$RESULT" >/dev/null 2>&1 || die "not a plugin eval result: $RESULT"
   MIN_RUNS="${MIN_RUNS:-3}"
 fi
 [[ "$MIN_RUNS" =~ ^[1-9][0-9]*$ ]] || die "--min-runs must be a positive number"
@@ -226,7 +226,7 @@ grade_file() {
   local name="$1" file="$2" cdir key parsed base why
   cdir="${CASE_DIR[$name]}"
   key="$(basename "$cdir")"
-  if ! parsed=$(bash "$GDIR/parse.sh" "$cdir" "$file" 2>"$TMP/parse.err") || ! jq -e '.findings | type == "array"' <<<"$parsed" >/dev/null 2>&1; then
+  if ! parsed=$(bash "$GDIR/parse.sh" "$cdir" "$file" 2>"$TMP/parse.err") || ! jq -es '.[] | .findings | type == "array"' <<<"$parsed" >/dev/null 2>&1; then
     G_PASS=X
     G_REASON="parse.sh could not run: $(head -2 "$TMP/parse.err" | tr '\n' ' ')"
     return 0

@@ -152,7 +152,7 @@ planner_specify_result_slugs() {
     echo "missing: ${file}" >&2
     return 1
   fi
-  if ! jq -e --argjson v "$PLANNER_PHASE_RESULTS_VERSION" '
+  if ! jq -es --argjson v "$PLANNER_PHASE_RESULTS_VERSION" '.[] |
       .version == $v and .phase == "Specify" and (.specs | type == "array")
       and all(.specs[]; type == "string" and test("^[A-Za-z0-9][A-Za-z0-9_.-]*$"))
       and .count == (.specs | length)' "$file" >/dev/null 2>&1; then
@@ -275,7 +275,7 @@ planner_consensus_result_counts() {
     echo "missing: ${file}" >&2
     return 1
   fi
-  if ! jq -e --argjson v "$PLANNER_PHASE_RESULTS_VERSION" '
+  if ! jq -es --argjson v "$PLANNER_PHASE_RESULTS_VERSION" '.[] |
       .version == $v and .phase == "Consensus" and (.findings | type == "array")
       and all(.findings[]; .disposition == "accepted" or .disposition == "rejected" or .disposition == "deferred")
       and .total == (.findings | length)

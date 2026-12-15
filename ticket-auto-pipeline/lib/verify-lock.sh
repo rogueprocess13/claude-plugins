@@ -80,6 +80,30 @@
 # META|verify-lock-self-wait line when TAP_LOG is set). A live holder for
 # any other ticket is never signalled — that caller waits as before.
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late) the plain commands stand in; with a deployment file they refuse.
+if ! declare -f _wz_judge >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  else
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 # shellcheck source=ticket-tmp.sh
 source "$(dirname "${BASH_SOURCE[0]:-.}")/ticket-tmp.sh" 2>/dev/null ||
   source "${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/ticket-tmp.sh" 2>/dev/null || true
@@ -374,7 +398,7 @@ _verify_lock_stop_same_ticket() {
     echo "verify-lock: ${msg}." >&2
     local plog="${TAP_LOG:-${LOG_FILE:-}}"
     [ -n "$plog" ] && [ -f "$plog" ] &&
-      printf '%s|META|verify-lock-self-wait|warn|%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$msg" >>"$plog"
+      wz_append "$plog" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|verify-lock-self-wait|warn|$msg"
     return 0
   fi
   [ "$(cat "$token_file" 2>/dev/null || true)" = "$old" ] || return 0

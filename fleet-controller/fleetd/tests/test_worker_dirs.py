@@ -552,6 +552,61 @@ class Planted(_Base):
         self.assertEqual((outside / 'keep').read_text(), 'k')
 
 
+# ── One function makes a ticket's folder ────────────────────────────────────
+
+class OneMaker(_Base):
+    """`wz_mkdir` of a control-run script (`make_shared_dir_path`) and
+    fleetd's own `exchange.prepare` make the same folder."""
+
+    def setUp(self):
+        super().setUp()
+        self.zones(exchange_root=str(self.xroot))
+
+    def test_a_script_makes_the_ticket_folder_with_its_shape(self):
+        for mask in (0o007, 0o022, 0o077):
+            with self.subTest(umask=oct(mask)):
+                old = os.umask(mask)
+                try:
+                    got = wf.make_shared_dir_path(self.xroot / f'T-{mask}')
+                finally:
+                    os.umask(old)
+                self.assertTrue(got.ok, got.reason)
+                self.assertEqual(mode_of(self.xroot / f'T-{mask}'), 0o3770)
+        # fleetd's prepare then finds the folder it would have made.
+        ready, err = self.quiet(lambda: exchange.prepare(
+            str(self.control), 'T-7', 2, strict=True))
+        self.assertTrue(ready)
+        self.assertEqual(err, '')
+
+    def test_exchange_and_the_script_call_the_same_function(self):
+        with mock.patch.object(wf, 'open_ticket_folder',
+                               wraps=wf.open_ticket_folder) as one:
+            wf.make_shared_dir_path(self.xroot / 'T-1')
+            self.quiet(lambda: exchange.prepare(str(self.control), 'T-2', 1))
+        self.assertEqual([c.args[1] for c in one.call_args_list],
+                         ['T-1', 'T-2'])
+
+    def test_a_root_without_its_shape_makes_nothing(self):
+        os.chmod(self.xroot, 0o755)
+        got, err = self.quiet(
+            lambda: wf.make_shared_dir_path(self.xroot / 'T-1'))
+        self.assertEqual((got.ok, got.reason), (False, wf.BAD_MODE))
+        self.assertFalse((self.xroot / 'T-1').exists())
+        self.assertIn('mkdir refused (bad-mode)', err)
+
+    def test_the_root_itself_is_never_made(self):
+        self.assertTrue(wf.make_shared_dir_path(self.xroot).ok)
+        self.assertEqual(mode_of(self.xroot), 0o711)
+
+    def test_without_the_root_named_nothing_changes(self):
+        self.zones()
+        self.assertIsNone(wf._ZONES.exchange)
+
+    def test_open_worker_zones_names_the_exchange_root(self):
+        control_state.open_worker_zones(deployment(), str(self.control))
+        self.assertEqual(wf._ZONES.exchange, wf._parts(self.xroot))
+
+
 # ── worker_dirs: the environment and the scratch directory ─────────────────
 
 class Environment(_Base):
@@ -737,17 +792,17 @@ class Item(_Base):
                 self.assertRegex(worker_dirs._code(prefix, reason),
                                  assurance._CODE)
 
-    def test_evaluate_reports_the_item_last(self):
+    def test_evaluate_reports_the_item(self):
         facts = assurance.Facts(
             euid=UID, phase_dispatch=True,
             worker_env_mode=('allowlist', True), dashboard_auth_off=False,
             control_token=True, control_dir=True, script_root='',
-            spawner='', probe='', helper_env='',
+            spawner='', probe='', helper_env='', listen='',
             worker_dirs='EXCHANGE_ROOT_BAD_MODE')
         items = assurance.evaluate(deployment(dashboard_auth='required'),
                                    facts)
         self.assertEqual([i.id for i in items], list(assurance.ITEMS))
-        self.assertEqual(items[-1], assurance.Item(
+        self.assertEqual(items[-2], assurance.Item(
             'worker-dirs', False, 'EXCHANGE_ROOT_BAD_MODE'))
         self.assertEqual([i.id for i in items if not i.ok], ['worker-dirs'])
 

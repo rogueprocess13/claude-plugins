@@ -88,7 +88,10 @@ from pathlib import Path
 
 try:
     from fleetd import log_dir as _log_dir_mod
-except ImportError:  # run as a plain script: its own dir is sys.path[0]
+except ImportError:  # run as a plain script
+    _own = os.path.dirname(os.path.realpath(__file__))
+    if _own not in sys.path:  # `PYTHONSAFEPATH` leaves a script's folder out
+        sys.path.insert(0, _own)
     import log_dir as _log_dir_mod
 
 CONTROL_SETTING = 'FLEET_CONTROL_STATE_DIR'
@@ -259,6 +262,12 @@ def open_worker_zones(deployment, state_dir, environ=None, cwd=None,
     # First with no folder named, so that the settings are read below as
     # they are written (`resolved_log_dir`), never through a link.
     worker_file.zones_open([], control, worker, **options)
+    if split(environ):
+        try:
+            options.setdefault('exchange_root',
+                               str(exchange_root(state_dir, environ)))
+        except (ControlStateError, OSError, RuntimeError):
+            pass
     worker_file.zones_open(worker_zone_roots(state_dir, environ, cwd),
                            control, worker, **options)
     return True

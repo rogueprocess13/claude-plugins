@@ -68,6 +68,10 @@ Items (plan 3.3 numbers in brackets):
                      it reads the deployment file as fleetd does (`mode`)
     probe            [2 to 5, 7, 9 to 13] the probe, run by the spawner as
                      the worker, passed every one of its items
+    fleetd-socket    fleetd's HTTP API listens on a Unix socket in the
+                     control directory, owned by fleetd's user, with no
+                     group or other permission, and on no TCP port
+                     (`listen.socket_problem`; slice P8)
     worker-dirs      the exchange root and the scratch directory have the
                      owner, group and mode of a two-user deployment, and
                      the file gives `workspace_gid`
@@ -133,7 +137,7 @@ _MAX_PATH = 4096
 # Item ids in the order they are checked and shown.
 ITEMS = ('deployment-file', 'worker-user', 'phase-dispatch', 'worker-env',
          'dashboard-auth', 'control-dir', 'script-root', 'helper-env',
-         'spawner', 'probe', 'worker-dirs')
+         'spawner', 'probe', 'worker-dirs', 'fleetd-socket')
 # The plan's numbers (section 3.3) where an item has one.
 PLAN_NUMBER = {'worker-user': '1', 'phase-dispatch': '6', 'worker-env': '7',
                'dashboard-auth': '8', 'probe': '2-5, 7, 9-13'}
@@ -362,6 +366,7 @@ Facts = namedtuple('Facts', [
     'helper_env',          # '' when helpers are narrowed, else a code
     'spawner',             # '' when the spawner is in use and answers, else a code
     'probe',               # '' when the probe passed, else a code
+    'listen',              # '' when fleetd is on its Unix socket, else a code
     'worker_dirs',         # '' when the exchange root and the scratch
                            # directory have their shape, else a code
 ])
@@ -415,6 +420,7 @@ def evaluate(deployment, facts):
     add('spawner', not facts.spawner, facts.spawner)
     add('probe', not facts.probe, facts.probe)
     add('worker-dirs', not facts.worker_dirs, facts.worker_dirs)
+    add('fleetd-socket', not facts.listen, facts.listen)
     return out
 
 

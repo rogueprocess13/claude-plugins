@@ -106,6 +106,13 @@ def notice_text(tid, row):
                 f'{LONG_SECS // 60} minutes: {code}. fleetd tries again '
                 f'every cycle. Check the spawner '
                 f'(fleet-controller docs/spawner-protocol.md).')
+    if row['code'] == spawner_client.PROGRAM_NOT_FOUND:
+        return (f':warning: {tid} is held: the worker program was not found: '
+                f'{code}. With two users it is looked for in the folders of '
+                f'`control_path` in the deployment file, else on fleetd\'s '
+                f'PATH. The step keeps its place and fleetd tries again '
+                f'after 1, 5, then every 15 minutes. The hold clears by '
+                f'itself when a worker starts.')
     return (f':warning: {tid} is held: the spawner refuses to start its '
             f'worker: {code}. The step keeps its place and fleetd tries '
             f'again after 1, 5, then every 15 minutes, but the refusal '

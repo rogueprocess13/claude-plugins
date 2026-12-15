@@ -568,7 +568,7 @@ _pdrv_assumption_check() {
   local id bad
   while IFS= read -r id; do
     [ -n "$id" ] || continue
-    if [ -z "$ff" ] || ! jq -e --arg i "$id" 'any(.[]; (.id // .code) == $i)' "$ff" >/dev/null 2>&1; then
+    if [ -z "$ff" ] || ! jq -es --arg i "$id" '.[] | any(.[]; (.id // .code) == $i)' "$ff" >/dev/null 2>&1; then
       echo "ASSUMPTION_INVALID ASSUMED ${id} is not a finding of this round"
       return 0
     fi
@@ -841,7 +841,7 @@ planner_draft_revise_prepare() {
   }
   [ -f "$d/revise.r${n}.status" ] && return 2
   [ -f "$findings" ] && findings=$(cat "$findings")
-  echo "$findings" | jq -e 'type == "array"' >/dev/null 2>&1 || {
+  echo "$findings" | jq -es '.[] | type == "array"' >/dev/null 2>&1 || {
     echo "planner-draft-revise: findings must be a JSON array" >&2
     return 1
   }

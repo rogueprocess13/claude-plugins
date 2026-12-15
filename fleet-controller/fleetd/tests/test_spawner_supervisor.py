@@ -776,6 +776,67 @@ class SpawnerGoesAway(_Base):
             self.passes(sup, clock, 2)
             self.assertEqual(sup._notify_version_drift.call_count, 3)
 
+    def test_a_repeat_goes_the_whole_way_after_six_hours(self):
+        """Counted from the first try: a repeat does not start it anew."""
+        sup = self.sup()
+        self.sp.allow = []
+        real, ahead = time.monotonic, [0]
+        hours = sup_mod.SPAWN_RETRY_SECS / 4
+        with mock.patch.object(sup, '_self_check_blocks', return_value=''):
+            self.assertFalse(self.dispatch(sup))
+            with mock.patch.object(sup_mod.time, 'monotonic',
+                                   lambda: real() + ahead[0]):
+                for _ in range(3):
+                    ahead[0] += hours
+                    self.assertIs(sup._spawn_retry_locked('T-1'), False)
+                ahead[0] += hours + 1
+                self.assertIsNone(sup._spawn_retry_locked('T-1'))
+        self.assertEqual(self.starts(), 4)
+
+    def test_a_missing_worker_program_is_named(self):
+        """Looked for on the file's control_path, never on fleetd's PATH."""
+        tools = self.root / 'tools'
+        tools.mkdir()
+        (tools / 'claude').write_text('#!/bin/sh\n')
+        (tools / 'claude').chmod(0o755)
+        sup = self.sup(self.deployment(control_path=[str(self.root)]))
+        with mock.patch.object(sup, '_self_check_blocks', return_value=''), \
+                mock.patch.object(sup, '_claude_bin', 'claude'), \
+                mock.patch.dict(os.environ, {
+                    'PATH': f"{tools}:{os.environ['PATH']}"}):
+            self.assertFalse(self.dispatch(sup))
+            sup._spawn_hold_pass()
+        self.assertEqual(self.starts(), 0)
+        [row] = sup._health_state['spawn_held']
+        self.assertEqual((row['code'], row['detail']),
+                         ('WORKER_PROGRAM_NOT_FOUND', 'claude'))
+        [call] = sup._notify_version_drift.call_args_list
+        self.assertIn('WORKER_PROGRAM_NOT_FOUND (claude)', call[0][0])
+        self.assertIn('control_path', call[0][0])
+
+    def test_a_worker_whose_exit_cannot_be_read_is_told_once(self):
+        sup = self.sup()
+        with mock.patch.object(sup, '_self_check_blocks', return_value=''), \
+                mock.patch.object(sup, '_claude_cmd',
+                                  "/bin/sh -c 'exec sleep 300'"):
+            self.assertTrue(self.dispatch(sup))
+        real = client.call
+
+        def call(path, request, **kw):
+            if request['request'] == 'wait':
+                raise client.SpawnerError('INTERNAL')
+            return real(path, request, **kw)
+        told = sup._notify_version_drift
+        with mock.patch.object(client, 'call', call):
+            for sent in (False, True, True):  # not sent: due again
+                told.return_value = sent
+                self.reap(sup)
+                sup._unread_exit_pass()
+        self.assertEqual(told.call_count, 2)
+        self.assertIn('INTERNAL', told.call_args[0][0])
+        self.assertEqual(told.call_args[1], {'thread': 'T-1'})
+        self.assertIsNotNone(sup._children.get('T-1'))
+
     def test_a_repeat_only_at_the_same_position(self):
         sup = self.sup()
         self.sp.allow = []

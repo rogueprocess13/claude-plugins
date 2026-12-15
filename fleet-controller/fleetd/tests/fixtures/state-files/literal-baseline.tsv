@@ -35,5 +35,5 @@ supervisor.py	37
 version_drift.py	2
 # The helper kind's names-only report (helper-env-report.json): a control file with no resolver kind, as the worker report beside it. Written only under the control directory.
 worker_env.py	2
-# worker_file.py: 1 since two-user-split P4 (0.121.0): the prefix of the generated name a planted folder is moved to (`.aside.`, kind set-aside). It is a name inside the folder the caller opened, built by the writer itself; no resolver kind.
+# worker_file.py: 1 since two-user-split P4 (0.128.0): the prefix of the generated name a planted folder is moved to (`.aside.`, kind set-aside). It is a name inside the folder the caller opened, built by the writer itself; no resolver kind.
 worker_file.py	1

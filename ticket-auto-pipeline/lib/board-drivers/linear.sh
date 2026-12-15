@@ -149,7 +149,7 @@ _linear_driver_team_json() {
     if [ -n "$mtime" ] && [ $((now - mtime)) -lt "$ttl" ]; then
       local cached
       cached=$(cat "$cache_file" 2>/dev/null)
-      if echo "$cached" | jq -e . >/dev/null 2>&1; then
+      if echo "$cached" | jq -es '.[]' >/dev/null 2>&1; then
         echo "$cached"
         return 0
       fi
@@ -162,7 +162,12 @@ _linear_driver_team_json() {
 
   local dir tmp
   dir=$(dirname "$cache_file")
-  mkdir -p "$dir" 2>/dev/null || true
+  wz_mkdir "$dir" 2>/dev/null || true
+  if wz_on; then
+    wz_put "$cache_file" "$fresh" 2>/dev/null
+    echo "$fresh"
+    return
+  fi
   tmp="${cache_file}.tmp.$$"
   printf '%s' "$fresh" >"$tmp" 2>/dev/null && mv -f "$tmp" "$cache_file" 2>/dev/null
   echo "$fresh"

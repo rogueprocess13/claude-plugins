@@ -11,6 +11,35 @@
 # ZSH_VERSION references that trigger false-positive "unbound variable"
 # errors in this bash version when nounset is active.
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late) the plain commands stand in; with a deployment file they refuse.
+if ! declare -f _wz_judge >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  else
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
+    wz_put() { _wz_absent "$1" && printf '%s\n' "$2" >"$1.tmp.$$" && mv -f "$1.tmp.$$" "$1"; }
+    wz_stop() { _wz_absent "$1" && touch "$1"; }
+    wz_mkdir() { _wz_absent "$1" && mkdir -p "$1"; }
+    wz_rm() { _wz_absent "$1" && rm -f "$@"; }
+    wz_on() { ! _wz_absent 2>/dev/null; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 # Valid category enum values
 _HB_CATEGORIES="decision fallback heartbeat api gate retry source"
 # Valid status enum values
@@ -23,7 +52,7 @@ _HB_SCHEMA_VERSION="2"
 _iso_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
 # Ensure the parent directory of a file exists.
-_ensure_dir_for() { mkdir -p "$(dirname "$1")" 2>/dev/null || true; }
+_ensure_dir_for() { wz_mkdir "$(dirname "$1")" 2>/dev/null || true; }
 
 # Source a file only if a function is not already defined.
 # Usage: _source_if_missing <func_name> <path>
@@ -56,7 +85,7 @@ _plog() {
   f4=${f4//[|$'\r'$'\n']/_}
 
   _ensure_dir_for "$file"
-  echo "$(_iso_now)|${f2}|${f3}|${f4}|${msg}" >>"$file"
+  wz_append "$file" "$(_iso_now)|${f2}|${f3}|${f4}|${msg}"
 }
 
 # Write a heartbeat log entry.
@@ -138,7 +167,7 @@ hb_write() {
 
   _ensure_dir_for "$HB_LOG_FILE"
 
-  echo "$(_iso_now)|$category|$event|$status|$msg|$detail" >>"$HB_LOG_FILE"
+  wz_append "$HB_LOG_FILE" "$(_iso_now)|$category|$event|$status|$msg|$detail"
 }
 
 # Semantic helpers — each delegates to hb_write with a fixed category
@@ -228,7 +257,7 @@ hb_pinger_start() {
   local worker_pid="${FLEET_WORKER_PID:-}"
   local worker_start_ticks="${FLEET_WORKER_START_TICKS:-}"
 
-  rm -f "$stop_file"
+  wz_rm "$stop_file"
 
   (
     set +e
@@ -266,7 +295,7 @@ hb_pinger_start() {
 # Args: stop_file
 hb_pinger_stop() {
   [ -z "${HB_LOG_FILE:-}" ] && return 0
-  touch "$1"
+  wz_stop "$1"
 }
 
 # Validate a single heartbeat log line. Returns 0 if valid, non-zero otherwise.
@@ -384,11 +413,17 @@ hb_init() {
 
   local dir
   dir=$(dirname "$HB_LOG_FILE")
-  mkdir -p "$dir"
+  wz_mkdir "$dir"
 
   if [ ! -f "$HB_LOG_FILE" ] || [ ! -s "$HB_LOG_FILE" ]; then
     _ensure_dir_for "$HB_LOG_FILE"
-    echo "$(_iso_now)|META|schema|info|$_HB_SCHEMA_VERSION|{}" >"$HB_LOG_FILE"
+    if wz_on; then
+      # Added, never truncated: the file may have a worker's line by now. Two
+      # starts at once can leave two schema lines; each is a whole record.
+      wz_append "$HB_LOG_FILE" "$(_iso_now)|META|schema|info|$_HB_SCHEMA_VERSION|{}"
+    else
+      echo "$(_iso_now)|META|schema|info|$_HB_SCHEMA_VERSION|{}" >"$HB_LOG_FILE"
+    fi
   fi
 }
 
@@ -416,6 +451,10 @@ cl_init() {
   [ -z "${CLAUDE_LOG_FILE:-}" ] && return 0
   _ensure_dir_for "$CLAUDE_LOG_FILE"
   if [ ! -f "$CLAUDE_LOG_FILE" ] || [ ! -s "$CLAUDE_LOG_FILE" ]; then
-    echo "$(_iso_now)|META|schema|info|1" >"$CLAUDE_LOG_FILE"
+    if wz_on; then
+      wz_append "$CLAUDE_LOG_FILE" "$(_iso_now)|META|schema|info|1"
+    else
+      echo "$(_iso_now)|META|schema|info|1" >"$CLAUDE_LOG_FILE"
+    fi
   fi
 }

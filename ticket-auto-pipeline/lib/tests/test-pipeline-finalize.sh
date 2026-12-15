@@ -333,7 +333,7 @@ get_me() { echo '{"id":"bot-1","name":"pipeline-bot"}'; }
 EOF
   local workdir="$_ws/work"
   mkdir -p "$workdir/logs"
-  cp "$LIB_DIR/pipeline-finalize.sh" "$LIB_DIR/run-summary.sh" "$LIB_DIR/merge-poll.sh" "$workdir/"
+  cp "$LIB_DIR/pipeline-finalize.sh" "$LIB_DIR/run-summary.sh" "$LIB_DIR/merge-poll.sh" "$LIB_DIR/worker-zone.sh" "$workdir/"
   cp "$_ws/linear-api.sh" "$workdir/linear-api.sh"
 
   local log="$workdir/logs/CRE-7-pipeline.log"
@@ -382,7 +382,7 @@ get_me() { echo '{"id":"bot-1","name":"pipeline-bot"}'; }
 EOF
   local workdir="$_ws/work"
   mkdir -p "$workdir/logs"
-  cp "$LIB_DIR/pipeline-finalize.sh" "$LIB_DIR/run-summary.sh" "$LIB_DIR/merge-poll.sh" \
+  cp "$LIB_DIR/pipeline-finalize.sh" "$LIB_DIR/run-summary.sh" "$LIB_DIR/merge-poll.sh" "$LIB_DIR/worker-zone.sh" \
     "$LIB_DIR/manifest-write.sh" "$LIB_DIR/manifest-read.sh" "$workdir/"
   cp "$_ws/linear-api.sh" "$workdir/linear-api.sh"
 
@@ -418,7 +418,7 @@ _hc_ticket() {
   _hc_work="$_ws/work"
   mkdir -p "$_hc_work/logs" "$_ws/repos/.ticket-auto/initiatives/_index" \
     "$_ws/repos/.ticket-auto/initiatives/INIT-1/tickets/$tid/planner"
-  cp "$LIB_DIR/pipeline-finalize.sh" "$LIB_DIR/run-summary.sh" "$LIB_DIR/merge-poll.sh" \
+  cp "$LIB_DIR/pipeline-finalize.sh" "$LIB_DIR/run-summary.sh" "$LIB_DIR/merge-poll.sh" "$LIB_DIR/worker-zone.sh" \
     "$LIB_DIR/manifest-write.sh" "$LIB_DIR/manifest-read.sh" "$_hc_work/"
   echo "INIT-1" >"$_ws/repos/.ticket-auto/initiatives/_index/$tid.initiative"
   _hc_manifest="$_ws/repos/.ticket-auto/initiatives/INIT-1/tickets/$tid/planner/manifest.json"

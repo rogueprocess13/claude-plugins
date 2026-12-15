@@ -105,6 +105,33 @@
 # errors in this bash version when nounset is active.
 set -eo pipefail
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late) the plain commands stand in; with a deployment file they refuse.
+if ! declare -f _wz_judge >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  else
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
+    wz_put() { _wz_absent "$1" && printf '%s\n' "$2" >"$1.tmp.$$" && mv -f "$1.tmp.$$" "$1"; }
+    wz_mkdir() { _wz_absent "$1" && mkdir -p "$1"; }
+    wz_on() { ! _wz_absent 2>/dev/null; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 _RS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Heartbeat fallback events that are designed paths, not degradations (#907):
@@ -346,8 +373,15 @@ _rs_inspector() {
   ) || true
   if grep -q '^INSPECTOR_INSTRUCTIONS=' <<<"$_pi_out"; then
     local _out="${_rs_out:-./logs/${_rs_tid}-${_rs_phase_lower}-inspector-instructions.txt}"
-    mkdir -p "$(dirname "$_out")" 2>/dev/null || true
-    if printf '%s\n' "$_pi_out" |
+    wz_mkdir "$(dirname "$_out")" 2>/dev/null || true
+    if wz_on; then
+      _pi_out=$(awk '/^INSPECTOR_INSTRUCTIONS=/{sub(/^INSPECTOR_INSTRUCTIONS=/,""); found=1; print; next} found{print}' <<<"$_pi_out")
+      if wz_put "$_out" "$_pi_out"; then
+        echo "PHASE_INSPECTOR_READY=$_rs_phase"
+        echo "INSPECTOR_INSTRUCTIONS_FILE=$_out"
+        return 0
+      fi
+    elif printf '%s\n' "$_pi_out" |
       awk '/^INSPECTOR_INSTRUCTIONS=/{sub(/^INSPECTOR_INSTRUCTIONS=/,""); found=1; print; next} found{print}' \
         >"$_out.tmp.$$" 2>/dev/null && mv -f "$_out.tmp.$$" "$_out" 2>/dev/null; then
       echo "PHASE_INSPECTOR_READY=$_rs_phase"
@@ -381,21 +415,21 @@ _rs_inspector_validate() {
     source "$_RS_DIR/phase-inspector.sh" 2>/dev/null || exit 0
     compute_inspector_verdict "$_rs_phase" "$log" "$(_rs_extra_phases)"
   ) || det=""
-  jq -e 'type == "object" and has("verdict") and has("signals")' <<<"$det" >/dev/null 2>&1 || return 0
+  jq -es '.[] | type == "object" and has("verdict") and has("signals")' <<<"$det" >/dev/null 2>&1 || return 0
   # Last line for this phase, whatever its claimed source. A line with no
   # parseable .phase cannot be attributed elsewhere, so it counts as a claim
   # for this phase (at worst bash re-asserts its own verdict).
   local claim="" j="" ph=""
   while IFS= read -r j; do
-    if ph=$(jq -er '.phase' <<<"$j" 2>/dev/null); then
+    if ph=$(jq -ers '.[] | .phase' <<<"$j" 2>/dev/null); then
       [ "$ph" = "$_rs_phase" ] && claim="$j"
     else
       claim="$j"
     fi
   done < <(grep '^[^|]*|META|phase-inspector|' "$log" 2>/dev/null |
     awk -F'|' '{s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print s}')
-  if [ -n "$claim" ] && jq -e --argjson d "$det" \
-    'type == "object" and .verdict == $d.verdict and .signals == $d.signals' \
+  if [ -n "$claim" ] && jq -es --argjson d "$det" \
+    '.[] | type == "object" and .verdict == $d.verdict and .signals == $d.signals' \
     <<<"$claim" >/dev/null 2>&1; then
     return 0
   fi
@@ -407,15 +441,15 @@ _rs_inspector_validate() {
     source "$_RS_DIR/inspect-verifiers.sh" 2>/dev/null || exit 0
     validate_phase_inspector "$claim" "$det" "$_rs_phase" 2>/dev/null
   ) || out=""
-  if ! jq -e --argjson d "$det" --arg p "$_rs_phase" \
-    'type == "object" and .agent_overridden == true and .phase == $p
+  if ! jq -es --argjson d "$det" --arg p "$_rs_phase" \
+    '.[] | type == "object" and .agent_overridden == true and .phase == $p
      and .verdict == $d.verdict and .signals == $d.signals' <<<"$out" >/dev/null 2>&1; then
     out=$(jq -c --arg p "$_rs_phase" \
       '. + {phase: $p, bash_validated: true, agent_overridden: true, agent_claim: null}' \
       <<<"$det" 2>/dev/null) || return 0
   fi
   out=$(jq -c . <<<"$out" 2>/dev/null) || return 0
-  printf '%s|META|phase-inspector|info|%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$out" >>"$log" 2>/dev/null || true
+  wz_append "$log" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|phase-inspector|info|$out" 2>/dev/null || true
   echo "router-step: $_rs_phase inspector verdict re-asserted by bash (last line missing or disagreed)" >&2
   return 0
 }

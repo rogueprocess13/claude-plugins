@@ -451,7 +451,7 @@ _ecs_read_candidate() {
     source "$api" >/dev/null 2>&1 || exit 1
     get_issue "$tid" 2>/dev/null
   ) 2>/dev/null || return 2
-  description=$(jq -er 'if type == "object" then (.description // "" | strings) else error("no issue") end' \
+  description=$(jq -ers '.[] | if type == "object" then (.description // "" | strings) else error("no issue") end' \
     <<<"$issue" 2>/dev/null) || return 2
   description=$(LC_ALL=C tr -d '\r' <<<"$description")
   if ! grep -qxF -- "$(_ecs_marker)" <<<"$description"; then
@@ -676,7 +676,16 @@ creating)
 esac
 
 # No state file. A wiped state dir must not lead to a second ticket.
-_ecs_named=$(get_epic_manifest_field "$EPIC" cleanup_ticket 2>/dev/null) || _ecs_named=""
+# Nor may a manifest that control was refused (manifest_refused).
+_ecs_stop_if_refused() {
+  manifest_refused "$1" || return 0
+  _ecs_err "the manifest of $2 was refused; nothing was done"
+  exit 1
+}
+_ecs_named=$(get_epic_manifest_field "$EPIC" cleanup_ticket 2>/dev/null) || {
+  _ecs_stop_if_refused $? "$EPIC"
+  _ecs_named=""
+}
 if [ "$_ecs_named" = "null" ]; then
   _ecs_named=""
 fi
@@ -689,12 +698,18 @@ if [ -n "$_ecs_named" ]; then
   _ecs_mark_attach "$_ecs_named"
 fi
 
-_ecs_children=$(get_epic_manifest_field "$EPIC" children 2>/dev/null) || _ecs_children=""
+_ecs_children=$(get_epic_manifest_field "$EPIC" children 2>/dev/null) || {
+  _ecs_stop_if_refused $? "$EPIC"
+  _ecs_children=""
+}
 while IFS= read -r _ecs_child; do
   if [ -z "$_ecs_child" ] || ! [[ "$_ecs_child" =~ $_MANIFEST_ID_RE ]]; then
     continue
   fi
-  _ecs_mark=$(get_ticket_manifest_field "$_ecs_child" cleanup 2>/dev/null) || _ecs_mark=""
+  _ecs_mark=$(get_ticket_manifest_field "$_ecs_child" cleanup 2>/dev/null) || {
+    _ecs_stop_if_refused $? "$_ecs_child"
+    _ecs_mark=""
+  }
   if [ "$_ecs_mark" = "true" ]; then
     # A mark alone names no cleanup ticket on the epic, and this script does
     # not add one: only the state is written.
