@@ -485,6 +485,31 @@ test_va_empty_block_is_incomplete() {
   [[ "$out" == *"frontmatter=incomplete:verified_against"* ]]
 }
 
+# The scaffold's empty pair: complete and judged by age in the three files
+# wiki-bootstrap.sh writes, incomplete anywhere else and when the key is gone.
+test_va_empty_pair_only_for_scaffolded_files() {
+  _setup
+  local out f ok=1 pair='verified_against: {repo: "", sha: ""}'
+  for f in glossary.md app/navigation.md app/knowledge.md; do
+    _write_wiki_file "$f" "$(_fm_va "$pair")"
+    out=$(bash "$CHECK" --wiki-root "$_ws/wiki" --repos-root "$_ws/repos" --file "$f" 2>/dev/null) || ok=0
+    [[ "$out" == *"frontmatter=complete"*"freshness=fresh"* ]] || ok=0
+    _write_wiki_file "$f" "$(_fm_va "$pair" | sed 's/^verified_at: .*/verified_at: "2020-01-01"/')"
+    out=$(bash "$CHECK" --wiki-root "$_ws/wiki" --file "$f" 2>/dev/null) && ok=0
+    [[ "$out" == *"frontmatter=complete"*"freshness=decayed"* ]] || ok=0
+    _write_wiki_file "$f" "$(_fm_va "$pair" | sed 's/^verified_at: .*/verified_at: "soon"/')"
+    out=$(bash "$CHECK" --wiki-root "$_ws/wiki" --file "$f" 2>/dev/null) && ok=0
+    [[ "$out" == *"freshness=decayed"* ]] || ok=0
+    _write_wiki_file "$f" "$(_fm_va "related2: []")"
+    out=$(bash "$CHECK" --wiki-root "$_ws/wiki" --file "$f" 2>/dev/null) && ok=0
+    [[ "$out" == *"frontmatter=incomplete:verified_against"* ]] || ok=0
+  done
+  out=$(_va_run "$pair")
+  [[ "$out" == *"frontmatter=incomplete:verified_against"* && "$out" == *"freshness=decayed"* ]] || ok=0
+  _teardown
+  [ "$ok" = "1" ]
+}
+
 # ── Navigation hints (app-knowledge-in-wiki 4.4) ──────────────────────────────
 
 _days_ago() { date -u -d "-$1 days" +%Y-%m-%d 2>/dev/null || date -u -v-"$1"d +%Y-%m-%d; }
@@ -621,6 +646,7 @@ for t in test_complete_frontmatter_fresh test_stale_after_one_commit \
   test_va_map_unresolvable_repo_is_stale \
   test_va_map_bad_sha_is_incomplete \
   test_va_empty_block_is_incomplete \
+  test_va_empty_pair_only_for_scaffolded_files \
   test_hints_decayed_and_undated_reported \
   test_hints_threshold_follows_stale_after \
   test_hints_threshold_env_override \
