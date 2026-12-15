@@ -36,6 +36,32 @@
 #
 # Sourceable: defines functions only, sets no shell options.
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1"; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 autonomy_rank() {
   case "${1:-}" in
   auto) echo 0 ;;
@@ -50,8 +76,8 @@ autonomy_stricter() {
 
 autonomy_recorded() {
   local log="${1:-}"
-  [ -n "$log" ] && [ -f "$log" ] && [ -r "$log" ] || return 1
-  grep -q '^[^|]*|META|autonomy|info|' "$log" 2>/dev/null
+  [ -n "$log" ] && wz_view "$log" && [ -f "$log" ] && [ -r "$log" ] || return 1
+  grep -q '^[^|]*|META|autonomy|info|' "$_WZ_PATH" 2>/dev/null
 }
 
 # _autonomy_control_mode <log-file> — sets _AUTONOMY_CONTROL_MODE to
@@ -96,7 +122,7 @@ _autonomy_control_mode() {
 
 autonomy_effective() {
   local log="${1:-}" mode="" control=""
-  if [ -n "$log" ] && [ -f "$log" ] && [ -r "$log" ]; then
+  if [ -n "$log" ] && wz_view "$log" && [ -f "$log" ] && [ -r "$log" ]; then
     mode=$(awk -F'|' '
       $2 == "META" && $3 == "autonomy" && $4 == "info" {
         seen = 1
@@ -114,7 +140,7 @@ autonomy_effective() {
         else if (worst == 1) print "semi-auto"
         else print "auto"
       }
-    ' "$log" 2>/dev/null) || mode=""
+    ' "$_WZ_PATH" 2>/dev/null) || mode=""
   fi
   case "$mode" in
   auto | semi-auto | manual) ;;

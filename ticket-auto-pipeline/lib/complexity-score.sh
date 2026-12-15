@@ -63,6 +63,7 @@ if ! declare -f _wz_take >/dev/null 2>&1; then
       echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
       return 1
     }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1"; }
     wz_on() { ! _wz_absent 2>/dev/null; }
   fi
   unset _wz_dir
@@ -106,6 +107,8 @@ shift 2
 notes="$td/notes.md"
 block="$notes.block.$$"
 trap 'rm -f "$block"' EXIT
+wz_view "$notes" || _cs_die 12 "notes.md cannot be read: $notes"
+notes_view="$_WZ_PATH"
 
 case "$cmd" in
 write)
@@ -179,7 +182,7 @@ blast)
   fi
   printf 'BLAST_OVERRIDE=%s\nBLAST_REASON=%q\nBLAST_ADDITIVE_SKIP=%q\nBLAST_VALUE_ONLY_SKIP=%q\n' \
     "$BLAST_OVERRIDE" "$BLAST_REASON" "$BLAST_ADDITIVE_SKIP" "$BLAST_VALUE_ONLY_SKIP"
-  section=$(awk '/^## Complexity[ \t\r]*$/ && !s { s = 1; next } s && /^## / { exit } s' "$notes")
+  section=$(awk '/^## Complexity[ \t\r]*$/ && !s { s = 1; next } s && /^## / { exit } s' "$notes_view")
   score=$(_cs_field "$section" Score)
   weighted=$(_cs_field "$section" 'Weighted score')
   axes=$(_cs_field "$section" 'Axes fired')
@@ -219,7 +222,7 @@ summary)
   [ $# -le 1 ] || _cs_usage
   case "$stage" in sweep | final) ;; *) _cs_usage ;; esac
   [ -f "$notes" ] || _cs_die 12 "notes.md not found: $notes"
-  section=$(awk '/^## Complexity[ \t\r]*$/ && !s { s = 1; next } s && /^## / { exit } s' "$notes")
+  section=$(awk '/^## Complexity[ \t\r]*$/ && !s { s = 1; next } s && /^## / { exit } s' "$notes_view")
   score=$(_cs_field "$section" Score)
   score="${score%% *}"
   case "$score" in simple | complex) ;; *) _cs_die 3 "no complexity score in $notes" ;; esac

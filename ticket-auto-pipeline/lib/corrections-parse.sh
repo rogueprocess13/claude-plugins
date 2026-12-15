@@ -29,6 +29,7 @@ if ! declare -f _wz_take >/dev/null 2>&1; then
     wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
     wz_open() { _WZ_PATH="$2" && _wz_absent "$2"; }
     wz_close() { _WZ_PATH=""; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1"; }
     wz_on() { ! _wz_absent 2>/dev/null; }
   fi
   unset _wz_dir
@@ -84,7 +85,8 @@ append_correction() {
   fi
 
   if [ -f "$notes" ]; then
-    cat "$notes" >"$notes_tmp" 2>/dev/null || {
+    wz_view "$notes" || true # one user from here on: the path itself
+    cat "$_WZ_PATH" >"$notes_tmp" 2>/dev/null || {
       echo "append_correction: failed to read $notes" >&2
       rm -f "$notes_tmp"
       return 1
@@ -136,7 +138,7 @@ get_corrections() {
     return 1
   fi
 
-  if [ ! -r "$notes" ]; then
+  if [ ! -r "$notes" ] || ! wz_view "$notes"; then
     echo "get_corrections: file unreadable: $notes" >&2
     printf 'CORRECTION_COUNT=%d\n' 0
     return 1
@@ -157,6 +159,7 @@ _corrections_load() {
   local notes="$1" filter="${2:-}"
   local in_marker=0 block_text="" line fact source corrected i found
   _CORR_FACT=() _CORR_SOURCE=() _CORR_CORRECTED=()
+  wz_view "$notes" || return 0 # both callers asked before
 
   while IFS= read -r line; do
     case "$line" in
@@ -198,7 +201,7 @@ _corrections_load() {
       fi
       ;;
     esac
-  done <"$notes"
+  done <"$_WZ_PATH"
 
   # Torn block at EOF (in_marker=1, no close): silently ignored
 

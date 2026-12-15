@@ -14,6 +14,32 @@
 # Usage:
 #   source lib/branch-resolve.sh
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1"; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 # Source dependencies (main path — previously only self-test mode did this,
 # leaving check_branch_directive_description undefined during real resolution).
 _BR_LIB_DIR="$(dirname "${BASH_SOURCE[0]}")"
@@ -731,7 +757,7 @@ _merge_cf_pr_reason() {
   _merge_cf_load "$tid" "$log"
   [ "$_MERGE_CF" != "off" ] || return 0
   if _merge_log_readable "$log"; then
-    number=$(grep '^[^|]*|PR-REVIEW|checkout-pr|done|' "$log" 2>/dev/null | tail -1 |
+    number=$(grep '^[^|]*|PR-REVIEW|checkout-pr|done|' "$_WZ_PATH" 2>/dev/null | tail -1 |
       awk -F'|' '{print $5}' | sed -E 's/^[[:space:]]*#?//; s/[[:space:]]+$//') || number=""
     if [[ "$number" =~ ^[0-9]+$ ]]; then
       if ! declare -f ticket_pipeline_pr_repo >/dev/null 2>&1; then
@@ -768,9 +794,10 @@ merge_reason_pr_unverified() {
   [ -n "${1:-}" ] && [ "$1" = "$MERGE_PR_UNVERIFIED_REASON" ]
 }
 
-# _merge_log_readable <LOG> — rc 0 when LOG names a readable regular file.
+# _merge_log_readable <LOG> — rc 0 when LOG names a readable regular file,
+# and then _WZ_PATH is the name to read it by.
 _merge_log_readable() {
-  [ -n "${1:-}" ] && [ -f "$1" ] && [ -r "$1" ]
+  [ -n "${1:-}" ] && wz_view "$1" && [ -f "$1" ] && [ -r "$1" ]
 }
 
 # merge_autonomy_mode <AUTONOMY> <LOG> [TID]
@@ -792,6 +819,9 @@ merge_autonomy_mode() {
       mode="$eff"
     fi
   fi
+  # A log this side refuses (two-user deployment) may say anything: the
+  # strictest mode.
+  if [ -n "$log" ] && ! wz_view "$log"; then mode=manual; fi
   # FLEET_CONTROL_FACTS on (slice 5, D9): fleetd's recorded mode, when
   # stricter, on both branches (AUTONOMY set or empty).
   _merge_cf_load "${3:-}" "$log"
@@ -821,7 +851,7 @@ _merge_mode_rank() {
 # IMPLEMENT terminal line.
 merge_outcome_label() {
   _merge_log_readable "${1:-}" || return 0
-  grep '^[^|]*|META|outcome-label|info|' "$1" 2>/dev/null | tail -1 |
+  grep '^[^|]*|META|outcome-label|info|' "$_WZ_PATH" 2>/dev/null | tail -1 |
     awk -F'|' '{s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print s}' || true
 }
 
@@ -862,6 +892,7 @@ merge_complex_allowed() {
 # trailing `Smooth` after a real Rough or Hard must not allow the merge.
 merge_outcome_all_smooth() {
   _merge_log_readable "${1:-}" || return 1
+  local log_view="$_WZ_PATH"
   # FLEET_CONTROL_FACTS on (slice 5): every label fleetd recorded counts
   # too, so a label deleted from the log still blocks.
   _merge_cf_load "${2:-}" "$1"
@@ -873,7 +904,7 @@ merge_outcome_all_smooth() {
       if (s != "Smooth") bad = 1
     }
     END { exit (n > 0 && !bad) ? 0 : 1 }
-  ' "$1" 2>/dev/null || return 1
+  ' "$log_view" 2>/dev/null || return 1
   return 0
 }
 
@@ -896,8 +927,11 @@ _merge_ticket_complexity() {
       break
     done
   fi
-  if [ -n "$dir" ] && [ -f "$dir/notes.md" ]; then
-    notes_val=$(grep -A3 '^## Complexity' "$dir/notes.md" 2>/dev/null | grep '^\*\*Score:' |
+  if [ -n "$dir" ] && ! wz_view "$dir/notes.md"; then
+    # Refused (two-user deployment): its class is unknown, so the strict one.
+    notes_val=complex
+  elif [ -n "$dir" ] && [ -f "$dir/notes.md" ]; then
+    notes_val=$(grep -A3 '^## Complexity' "$_WZ_PATH" 2>/dev/null | grep '^\*\*Score:' |
       head -1 | awk '{print tolower($2)}' | tr -d '\r') || notes_val=""
   fi
   env_val=$(printf '%s' "${COMPLEXITY:-}" | tr '[:upper:]' '[:lower:]')

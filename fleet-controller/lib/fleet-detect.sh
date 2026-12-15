@@ -999,7 +999,8 @@ detect_outbox_staleness() {
     fi
 
     local log_file="${workspace}/${tid}-pipeline.log"
-    if wz_view "$log_file" && [ -f "$log_file" ] && grep -q '|META|board-dead-letter|warn|' "$_WZ_PATH" 2>/dev/null; then
+    if wz_view "$log_file" && [ -f "$log_file" ] &&
+      grep -q '|META|board-dead-letter|warn|' "$_WZ_PATH" 2>/dev/null; then
       max_sev=1
       echo "detect_outbox_staleness: ${tid}/${board_id} has a dead-lettered entry — a board mutation was lost, not merely delayed" >&2
       continue
@@ -2813,8 +2814,8 @@ fleet_detect_all() {
       echo "fleet_detect_all: log unreadable (${unr_reason}), no detector run: ${unr_tid}-pipeline.log" >&2
       [ "$unr_first" = "false" ] && unreadable="$unreadable,"
       unr_first=false
-      unreadable="${unreadable}$(jq -nc --arg tid "$unr_tid" --arg reason "$unr_reason" --arg file "${unr_tid}-pipeline.log" \
-        '{tid: $tid, reason: $reason, file: $file}')"
+      unreadable="${unreadable}$(jq -nc --arg tid "$unr_tid" --arg reason "$unr_reason" \
+        '{tid: $tid, reason: $reason, file: ($tid + "-pipeline.log")}')"
       continue
     fi
     [ -f "$log_file" ] || continue

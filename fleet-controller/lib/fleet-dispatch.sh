@@ -19,6 +19,33 @@
 # by design) and `get_parent_with_children` (the stop path's children query,
 # a fail-closed pin guarantee independent of dispatch's own enumeration).
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1"; }
+    wz_view_scan() { :; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 _DISPATCH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Source config for state-directory resolver (used for queue path construction)
@@ -201,6 +228,9 @@ _active_pipeline_count() {
     local log_file tid _FLEET_WORKERS=""
     # One question to the spawner for all the logs.
     if fleet_two_user; then _FLEET_WORKERS=$(fleet_workers_snapshot); fi
+    # One process for all the logs too. Callers read this through `$( )`:
+    # the files are closed with that shell.
+    wz_view_scan "$workspace"/*-pipeline.log
     for log_file in "$workspace"/*-pipeline.log; do
       # A log this side does not read (a link, a FIFO, a directory, a file
       # it cannot open or one over the read limit) is never read here. It
@@ -221,7 +251,8 @@ _active_pipeline_count() {
       # actually gone. A kill outcome written before the kill was verified
       # (FLEET_KILL_VERIFY=false) can precede a surviving worker; counting
       # it active prevents over-dispatch past the true concurrency.
-      if command grep -q '|META|outcome|' "$log_file" 2>/dev/null &&
+      if wz_view "$log_file" &&
+        command grep -q '|META|outcome|' "$_WZ_PATH" 2>/dev/null &&
         ! _fleet_tid_live "$tid" &&
         ! _registry_pid_alive "$tid" "$workspace"; then
         continue
@@ -546,6 +577,7 @@ fleet_dispatch_initiative() {
       echo "ERROR: dispatch lock busy for ${initiative_id} after ${FLEET_DISPATCH_LOCK_TIMEOUT:-5}s" >&2
       exit 1
     fi
+    declare -f fleet_view_scan >/dev/null 2>&1 && fleet_view_scan "$workspace"
     _fleet_dispatch_initiative_locked "$initiative_id" "$workspace" "$resume"
   ) 9>"$lock_file"
 }
@@ -1034,6 +1066,7 @@ fleet_stop_initiative() {
       echo "ERROR: dispatch lock busy for ${epic_id} after ${FLEET_DISPATCH_LOCK_TIMEOUT:-5}s" >&2
       exit 1
     fi
+    declare -f fleet_view_scan >/dev/null 2>&1 && fleet_view_scan "$workspace"
     _fleet_stop_initiative_locked "$epic_id" "$reason" "$workspace"
   ) 9>"$lock_file"
 }
@@ -1218,7 +1251,9 @@ _fleet_stop_initiative_locked() {
     [ -e "$child_log" ] || [ -L "$child_log" ] || continue
     if declare -f fleet_ticket_terminal_state >/dev/null 2>&1; then
       child_state=$(fleet_ticket_terminal_state "$child_tid" "$child_log")
-    elif command grep -q '|META|outcome|' "$child_log" 2>/dev/null; then
+    elif ! wz_view "$child_log"; then
+      child_state="unreadable"
+    elif command grep -q '|META|outcome|' "$_WZ_PATH" 2>/dev/null; then
       # Classifier unavailable: the conservative fallback is only to pin
       # logs without ANY outcome line — a completed pipeline stays unpinned
       # (it could not resume anyway).

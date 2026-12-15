@@ -13,6 +13,32 @@
 # by fleetd's supervisor loop, which must not have its own shell flags
 # mutated by a library it shells out to.
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1"; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 _SCORE_EXPORT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 if [ -f "$_SCORE_EXPORT_DIR/fleet-config.sh" ]; then
@@ -243,20 +269,21 @@ _score_export_resolve_merge_decision() {
 
 _score_export_run_window() {
   local log_file="$1" run_id="$2"
-  [ -f "$log_file" ] || return 1
+  wz_view "$log_file" && [ -f "$log_file" ] || return 1
+  local log_view="$_WZ_PATH"
   local run_id_lines start_line end_line total
-  run_id_lines=$(grep -n '|META|run-id|info|' "$log_file" 2>/dev/null)
+  run_id_lines=$(grep -n '|META|run-id|info|' "$log_view" 2>/dev/null)
   [ -n "$run_id_lines" ] || return 1
   start_line=$(echo "$run_id_lines" | grep -F "\"run_id\":\"${run_id}\"" | head -1 | cut -d: -f1)
   [ -n "$start_line" ] || return 1
-  total=$(wc -l <"$log_file")
+  total=$(wc -l <"$log_view")
   end_line=$(echo "$run_id_lines" | awk -F: -v s="$start_line" '$1 > s { print $1; exit }')
   if [ -n "$end_line" ]; then
     end_line=$((end_line - 1))
   else
     end_line="$total"
   fi
-  sed -n "${start_line},${end_line}p" "$log_file"
+  sed -n "${start_line},${end_line}p" "$log_view"
 }
 
 _score_export_classify() {
@@ -468,9 +495,12 @@ _score_export_ship_ticket_rollup() {
 # with a warning, an unreachable backend costs a warning and nothing more,
 # and the function always returns 0.
 run_score_export_sweep() {
-  local runs_file="$1"
+  local runs_file="$1" runs_view
   [ -f "$runs_file" ] || return 0
   _score_export_enabled || return 0
+  # Opened once: what is sent to the backend is the checked file's text.
+  wz_view "$runs_file" || return 0
+  runs_view="$_WZ_PATH"
 
   local log_dir cursor_file
   log_dir="$(dirname "$runs_file")"
@@ -492,17 +522,17 @@ run_score_export_sweep() {
     [ -n "$run_id" ] || continue
 
     if [ "$(_score_export_cursor_get "$cursor_file" "$run_id" "run")" != "true" ]; then
-      _score_export_ship_run "$line" "$runs_file" "$log_dir"
+      _score_export_ship_run "$line" "$runs_view" "$log_dir"
       _score_export_cursor_set "$cursor_file" "$run_id" "run"
     fi
 
-    merge_decision=$(_score_export_resolve_merge_decision "$line" "$runs_file")
+    merge_decision=$(_score_export_resolve_merge_decision "$line" "$runs_view")
     if [ -n "$merge_decision" ] && [ "$merge_decision" != "null" ] &&
       [ "$(_score_export_cursor_get "$cursor_file" "$run_id" "rollup")" != "true" ]; then
-      _score_export_ship_ticket_rollup "$line" "$runs_file"
+      _score_export_ship_ticket_rollup "$line" "$runs_view"
       _score_export_cursor_set "$cursor_file" "$run_id" "rollup"
     fi
-  done <"$runs_file"
+  done <"$runs_view"
 
   return 0
 }

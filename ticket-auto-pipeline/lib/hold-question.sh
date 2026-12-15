@@ -58,6 +58,32 @@
 # Exit codes: 0 (also when there is nothing to say), 2 usage or a ticket id
 # that is not one.
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1"; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 _HQ_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # The complexity sweep's axes: the names lib/complexity-score.sh `write`
@@ -91,9 +117,9 @@ hold_question_reason() {
 
 hold_question_axes() {
   local log="${1:-}" json out
-  [ -n "$log" ] && [ -f "$log" ] && [ -r "$log" ] || return 0
+  [ -n "$log" ] && wz_view "$log" && [ -f "$log" ] && [ -r "$log" ] || return 0
   command -v jq >/dev/null 2>&1 || return 0
-  json=$(grep -a -m1 '^[^|]*|META|complexity-axes|info|' "$log" 2>/dev/null | cut -d'|' -f5-) || json=""
+  json=$(grep -a -m1 '^[^|]*|META|complexity-axes|info|' "$_WZ_PATH" 2>/dev/null | cut -d'|' -f5-) || json=""
   [ -n "$json" ] || return 0
   out=$(jq -r --arg allow "$HOLD_QUESTION_AXES" '
     ($allow | split(" ")) as $names
@@ -146,7 +172,7 @@ hold_question_risk() {
   declare -f get_ticket_manifest_path >/dev/null 2>&1 ||
     source "$_HQ_LIB_DIR/manifest-read.sh" 2>/dev/null || return 0
   path=$(get_ticket_manifest_path "$tid" 2>/dev/null) || return 0
-  [ -n "$path" ] && [ -f "$path" ] && [ -r "$path" ] || return 0
+  [ -n "$path" ] && wz_view "$path" && [ -f "$path" ] && [ -r "$path" ] || return 0
   # regression_risk_outstanding's rule, for recorded versions only. A version
   # stored as not plain is one approve.sh will not acknowledge, so nothing
   # is promised then.
@@ -159,7 +185,7 @@ hold_question_risk() {
         | select(($a | any(type == "object" and .risk == $id and .provenance == "human")) | not)] as $open
     | if ($r | length) != ([$r[] | select(type == "object" and (.risk | type) == "string")] | length) then 0
       elif any($open[]; .plain != true) then 0
-      else ($open | length) end' "$path" 2>/dev/null) || n=""
+      else ($open | length) end' "$_WZ_PATH" 2>/dev/null) || n=""
   [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt 0 ] || return 0
   echo "Approving also acknowledges the recorded Regression Risk."
   return 0
@@ -167,8 +193,8 @@ hold_question_risk() {
 
 hold_question_log_reason() {
   local log="${1:-}" line step msg
-  [ -n "$log" ] && [ -f "$log" ] && [ -r "$log" ] || return 0
-  line=$(grep -a -E '^[^|]*\|GATE\|(gate|reapprove)\|fail\|held: ' "$log" 2>/dev/null | tail -1) || line=""
+  [ -n "$log" ] && wz_view "$log" && [ -f "$log" ] && [ -r "$log" ] || return 0
+  line=$(grep -a -E '^[^|]*\|GATE\|(gate|reapprove)\|fail\|held: ' "$_WZ_PATH" 2>/dev/null | tail -1) || line=""
   [ -n "$line" ] || return 0
   step=$(cut -d'|' -f3 <<<"$line")
   msg=$(cut -d'|' -f5- <<<"$line")

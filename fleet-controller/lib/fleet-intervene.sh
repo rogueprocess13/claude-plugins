@@ -29,6 +29,7 @@ if ! declare -f _wz_take >/dev/null 2>&1; then
     wz_stop() { _wz_absent "$1" && touch "$1"; }
     wz_open() { _WZ_PATH="$2" && _wz_absent "$2"; }
     wz_close() { _WZ_PATH=""; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1"; }
     wz_on() { ! _wz_absent 2>/dev/null; }
   fi
   unset _wz_dir
@@ -245,10 +246,12 @@ _flow_mutex_held() {
 # double-line failure mode cannot recur here.
 _count_restarts() {
   local file="$1"
-  if [ ! -f "$file" ]; then
+  # fleet_can_restart refuses a log that cannot be read before it counts.
+  if ! wz_view "$file" || [ ! -f "$file" ]; then
     echo "0"
     return
   fi
+  local file_view="$_WZ_PATH"
   local grace="${FLEET_ORPHAN_RESTART_GRACE_SECS:-60}"
 
   # One awk pass emits one tab-separated row per fleet-restart marker, in
@@ -281,7 +284,7 @@ _count_restarts() {
     END {
       if (in_window) printf "%s\t%d\t%d\n", restart_ts, has_orphan, has_terminal
     }
-  ' "$file" 2>/dev/null)
+  ' "$file_view" 2>/dev/null)
 
   [ -z "$rows" ] && {
     echo "0"
@@ -732,7 +735,11 @@ fleet_can_restart() {
 
   # Check restart count against cap
   local restarts max_restarts
-  restarts=$(_count_restarts "$log_file")
+  if ! wz_view "$log_file"; then
+    echo "fleet_can_restart: log unreadable for ${tid}, so its restarts cannot be counted"
+    return 1
+  fi
+  restarts=$(_count_restarts "$_WZ_PATH")
   max_restarts="${FLEET_MAX_RESTARTS:-2}"
 
   if [ "$restarts" -ge "$max_restarts" ]; then

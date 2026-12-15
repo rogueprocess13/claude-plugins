@@ -62,6 +62,7 @@ if ! declare -f _wz_take >/dev/null 2>&1; then
     wz_mkdir() { _wz_absent "$1" && mkdir -p "$1"; }
     wz_open() { _WZ_PATH="$2" && _wz_absent "$2"; }
     wz_close() { _WZ_PATH=""; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1"; }
     wz_on() { ! _wz_absent 2>/dev/null; }
   fi
   unset _wz_dir
@@ -192,7 +193,8 @@ _events_write_origin() {
   if [ -f "$file" ]; then
     [ "$last_seq" -eq 0 ] || return 0
     local cur
-    cur=$(jq -r '.origin_seq // 0' "$file" 2>/dev/null) || cur=""
+    wz_view "$file" 2>/dev/null || true
+    cur=$(jq -r '.origin_seq // 0' "$_WZ_PATH" 2>/dev/null) || cur=""
     [ "$cur" = "0" ] && return 0
   fi
   local kind=new
@@ -346,14 +348,23 @@ emit_event() {
   # below every board cursor, so both drains skipped those events for good.
   # A file that does not end in a newline gets one first, so the new record
   # is never glued onto the torn fragment.
-  if [ -s "$_outbox_file" ] && [ -n "$(tail -c 1 "$_outbox_file" 2>/dev/null)" ]; then
+  # An outbox this side refuses (a link, a FIFO) is never read as empty.
+  local outbox_view
+  if ! wz_view "$_outbox_file"; then
+    echo "emit_event: the outbox of ${tid} cannot be read" >&2
+    exec 7>&-
+    return 1
+  fi
+  outbox_view="$_WZ_PATH"
+  if [ -s "$_outbox_file" ] &&
+    [ -n "$(tail -c 1 "$outbox_view" 2>/dev/null)" ]; then
     wz_append "$_outbox_file" "" 2>/dev/null || true
   fi
 
   # ── Idempotency dedup (must run under the same lock as the append) ─────
   if [ -n "$_idem" ] && [ -f "$_outbox_file" ] &&
     jq -Rne --arg idem "$_idem" \
-      'any(inputs | fromjson? | objects; .idem == $idem)' "$_outbox_file" \
+      'any(inputs | fromjson? | objects; .idem == $idem)' "$outbox_view" \
       >/dev/null 2>&1; then
     exec 7>&-
     return 0
@@ -363,7 +374,7 @@ emit_event() {
   local _last_seq=0 _next_seq
   if [ -f "$_outbox_file" ]; then
     _last_seq=$(jq -Rn '[inputs | fromjson? | objects | .seq | numbers] | max // 0' \
-      "$_outbox_file" 2>/dev/null) || _last_seq=0
+      "$outbox_view" 2>/dev/null) || _last_seq=0
   fi
   [[ "$_last_seq" =~ ^[0-9]+$ ]] || _last_seq=0
   _next_seq=$((_last_seq + 1))

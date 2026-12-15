@@ -260,7 +260,9 @@ wz_close() {
 #         name nothing can open. This is "cannot read", never "empty"
 #
 # Before a held file is used again, the path must still lead to it (a shell
-# test, no process). When it does not, the path is opened anew.
+# test, no process). When it does not, the path is opened anew. A name this
+# function gave can be given to it again: a function that takes a file calls
+# it whether its caller did or not.
 wz_view() {
   local held=""
   if ! wz_on; then
@@ -278,23 +280,27 @@ wz_view() {
   _wz_take read "$1" || return 1
   held="/proc/self/fd/$_WZ_GOT"
   _WZ_VIEWS[$1]="$held"
+  _WZ_VIEWS[$held]="$held"
   _WZ_PATH="$held"
 }
 
 # wz_view_scan FILE... — for a scan that reads the files of many tickets: one
-# process opens all of them and stays until `wz_view_end` (or the end of the
-# script). A refused file is told once and stays refused for the scan. Does
-# nothing without a deployment file.
+# process opens all of them and stays until `wz_view_end` (or the end of this
+# shell). A refused file is told once and stays refused for the scan. Does
+# nothing without a deployment file, and nothing inside another scan.
 wz_view_scan() {
   local file="" line=""
-  wz_on || return 0
-  wz_view_end
-  [ "$#" -gt 0 ] && _wz_tool || return 0
+  wz_on && [ -z "$_WZ_SCAN_FD" ] && [ "$#" -gt 0 ] || return 0
+  _wz_tool || return 0
   exec {_WZ_SCAN_FD}< <(printf '%s\0' "$@" | python3 -I "$_WZ_TOOL" hold-all)
   for file in "$@"; do
     IFS= read -r line <&"$_WZ_SCAN_FD" || break
     case "$line" in
-    /proc/[0-9]*/fd/[0-9]* | refused) _WZ_VIEWS[$file]="$line" ;;
+    /proc/[0-9]*/fd/[0-9]*)
+      _WZ_VIEWS[$file]="$line"
+      _WZ_VIEWS[$line]="$line"
+      ;;
+    refused) _WZ_VIEWS[$file]=refused ;;
     esac
   done
 }

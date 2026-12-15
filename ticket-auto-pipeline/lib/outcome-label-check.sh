@@ -17,6 +17,32 @@
 # errors in this bash version when nounset is active.
 set -eo pipefail
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1"; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_DIR="${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}"
 source "$LIB_DIR/heartbeat.sh"
@@ -45,8 +71,10 @@ OUTCOME_LABELS="Smooth Rough Hard"
 # like "2 files changed" that share the same phase/step prefix but are not
 # the outcome declaration.
 _get_outcome_from_log() {
-  local outcome
-  outcome=$(grep '^[^|]*|IMPLEMENT|implement-outcome|info|' "$LOG_FILE" 2>/dev/null | tail -1 | cut -d'|' -f5- || true)
+  local outcome log_view
+  wz_view "$LOG_FILE" || return 0
+  log_view="$_WZ_PATH"
+  outcome=$(grep '^[^|]*|IMPLEMENT|implement-outcome|info|' "$log_view" 2>/dev/null | tail -1 | cut -d'|' -f5- || true)
   # Some write paths copy the `--data outcome=Hard` flag syntax into the
   # log line (issue #393). Accept an optional `outcome=` prefix.
   outcome="${outcome#outcome=}"
@@ -62,7 +90,7 @@ _get_outcome_from_log() {
   # skips an unrecorded outcome.
   if [ -z "$outcome" ]; then
     local tokens
-    tokens=$(grep '^[^|]*|IMPLEMENT|implement|done|' "$LOG_FILE" 2>/dev/null |
+    tokens=$(grep '^[^|]*|IMPLEMENT|implement|done|' "$log_view" 2>/dev/null |
       cut -d'|' -f5- | grep -oE '\b(Smooth|Rough|Hard)\b' || true)
     if grep -qx 'Hard' <<<"$tokens"; then
       outcome="Hard"
@@ -93,7 +121,7 @@ _get_outcome_from_log() {
 # `META|outcome|info|completed:` line; with no completed run it is the whole
 # log (also the pre-run-identity case).
 _outcome_attempt_window() {
-  [ -f "$LOG_FILE" ] || return 0
+  wz_view "$LOG_FILE" && [ -f "$LOG_FILE" ] || return 0
   awk '
     { line[NR] = $0 }
     index($0, "|META|outcome|info|completed:") { done_at = NR }
@@ -106,7 +134,7 @@ _outcome_attempt_window() {
       }
       for (i = start; i <= NR; i++) print line[i]
     }
-  ' "$LOG_FILE" 2>/dev/null || true
+  ' "$_WZ_PATH" 2>/dev/null || true
 }
 
 # _review_iterate_rounds
