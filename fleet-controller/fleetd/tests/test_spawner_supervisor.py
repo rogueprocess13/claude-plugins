@@ -25,6 +25,7 @@ from fleetd import observer  # noqa: E402
 from fleetd import spawn_backend as sb  # noqa: E402
 from fleetd import spawner_backend as spb  # noqa: E402
 from fleetd import spawner_client as client  # noqa: E402
+from fleetd import spawn_hold  # noqa: E402
 from fleetd import supervisor as sup_mod  # noqa: E402
 from fleetd import worker_file  # noqa: E402
 from fleetd.tests import _hermetic  # noqa: E402
@@ -446,6 +447,38 @@ class Restart(_Base):
         second.reconcile_orphaned_tickets.assert_called_once_with()
         self.assertEqual(list(self.state.glob('*-exit.json')), [])
 
+    def test_a_worker_that_shows_up_after_the_adoption(self):
+        """A start in progress at a fleetd restart is on `held` only later.
+        It is adopted, or ended when its ticket has a worker."""
+        first = self.sup()
+        self.spawn_step(first, 'exec sleep 300')
+        second = self.sup()
+        second.scan_workers()
+        for tid, gen in (('T-1', 2), ('T-2', 1)):
+            client.call(self.sp.socket_path, {
+                'request': 'start', 'ref': f'late-{tid}', 'kind': 'worker',
+                'argv': ['/bin/sh', '-c', 'exec sleep 300'], 'env': {},
+                'cwd': str(self.tickets), 'ticket': tid, 'generation': gen,
+                'capture': {'stdout': f'{tid}-gen{gen}.json',
+                            'stderr': f'{tid}-gen{gen}.stderr'}})
+        self.reap(second)
+        self.assertEqual(len(second._children), 1)  # not due yet
+        second._held_read_at -= sup_mod.HELD_READ_SECS
+        self.reap(second)
+        self.assertEqual(
+            {c['tid']: c['generation'] for c in second._children},
+            {'T-1': 1, 'T-2': 1})
+        self.assertEqual(second._children.get('T-1')['step_id'], 'STEP_1')
+        self.assertEqual(self.record()['generation'], 1)
+        until(lambda: (self.reap(second), len(self.sp.handles) == 2)[1])
+        self.assertEqual({h['ref'] for h in self.sp.handles.values()}
+                         & {'late-T-1'}, set())
+        # Nothing new: nothing is done again.
+        second._held_read_at -= sup_mod.HELD_READ_SECS
+        with mock.patch.object(second, '_adopt_held_workers') as adopt:
+            self.reap(second)
+        adopt.assert_not_called()
+
     def test_a_second_worker_of_one_ticket_is_ended(self):
         self.sup()
         self.worker('exec sleep 300', generation=1)
@@ -511,6 +544,32 @@ class SelfCheck(_Base):
         sup.self_check_cycle()
         self.assertNotIn('spawner', sup._self_check_blocks())
 
+    def test_an_adoption_that_waits_fails_the_spawner_item(self):
+        """`mode` answers and `held` does not: a person is told."""
+        real = client.call
+
+        def call(path, request, **kw):
+            if request['request'] == 'held':
+                raise client.SpawnerError(client.BAD_REPLY, 'handles')
+            return real(path, request, **kw)
+        with mock.patch.object(client, 'call', call):
+            sup = self.sup()
+            sup.scan_workers()
+            self.assertEqual(self.items(sup)['spawner'], 'HELD_NOT_READ')
+            self.assertNotIn('pass', json.loads(
+                (self.state / 'fleetd-self-check.json').read_text()
+            )['result'])
+            told = [c[0][0] for c in sup._notify_version_drift.call_args_list]
+            self.assertEqual(sum('HELD_NOT_READ' in t for t in told), 1)
+            self.reap(sup)
+            sup.self_check_cycle()
+            self.assertIn('HELD_NOT_READ',
+                          [i.code for i in sup._self_check.items])
+        self.reap(sup)
+        sup.self_check_cycle()  # not due, and looked at all the same
+        self.assertNotIn('spawner',
+                         [i.id for i in sup._self_check.items if not i.ok])
+
     def test_the_probe_does_not_hold_the_cycle(self):
         """C-6: a slow probe is no failure yet, and its result is taken in
         the first cycle after it ends."""
@@ -566,7 +625,7 @@ class SpawnerGoesAway(_Base):
         """C-2: no restart is counted, and the step starts later."""
         sup = self.sup()
         with mock.patch.object(sup, '_self_check_blocks', return_value=''), \
-                mock.patch.object(spb, '_DOUBTFUL_SECS', 0):
+                mock.patch.object(spb, '_REPEAT_AFTER', (0,)):
             self.sp.down = True
             self.assertFalse(self.dispatch(sup))
             [entry] = sup_mod._read_queue_entries(self.state)
@@ -586,6 +645,151 @@ class SpawnerGoesAway(_Base):
             with mock.patch.object(sup, '_claude_cmd', '/bin/true'):
                 until(lambda: (self.reap(sup), self.dispatch(sup))[1])
         self.assertEqual(sup._children.get('T-1')['step_id'], 'STEP_4')
+
+    def passes(self, sup, clock, n=1):
+        """Queue passes 30 seconds apart. The preamble has no place in
+        them: a repeat goes straight to the spawn."""
+        for _ in range(n):
+            clock[0] += 30
+            self.reap(sup)
+            sup._consume_queue()
+            sup._spawn_hold_pass()
+
+    def starts(self):
+        return sum(r['request'] == 'start' for r in self.sp.log)
+
+    def status_rows(self):
+        path = self.state / 'fleetd-spawn-hold.json'
+        return json.loads(path.read_text())['held']
+
+    def test_a_refused_start_is_told_once_and_backs_off(self):
+        clock = [time.time() - 9000]  # a restart reads the file now
+        sup = self.sup()
+        sup._spawn_holds._now = lambda: clock[0]
+        self.sp.allow = []
+        blocks = mock.patch.object(sup, '_self_check_blocks',
+                                   return_value='')
+        whole_way = mock.patch.object(sup, '_dispatch_phase_locked')
+        with blocks, whole_way as preamble:
+            # STEP_4_6 opens a bracket in the pipeline log before the spawn.
+            self.assertFalse(self.dispatch(sup, 'STEP_4_6'))
+            log = self.log.read_text()
+            self.assertIn('|waiting|', log)
+            self.assertEqual(self.starts(), 1)
+            sup._spawn_hold_pass()
+            self.passes(sup, clock, 1)
+            self.assertEqual(self.starts(), 1)
+            [row] = sup._health_state['spawn_held']
+            self.assertEqual((row['tid'], row['code']),
+                             ('T-1', 'EXECUTABLE_REFUSED'))
+            self.passes(sup, clock, 1)                 # 1 minute
+            self.assertEqual(self.starts(), 2)
+            self.passes(sup, clock, 9)
+            self.assertEqual(self.starts(), 2)
+            self.passes(sup, clock, 1)                 # 5 minutes
+            self.assertEqual(self.starts(), 3)
+            self.passes(sup, clock, 60)                # 15, and 15 again
+            self.assertEqual(self.starts(), 5)
+            preamble.assert_not_called()
+            self.assertEqual(self.log.read_text(), log)
+            notices = sup._notify_version_drift
+            notices.assert_called_once()
+            self.assertIn('EXECUTABLE_REFUSED', notices.call_args[0][0])
+            self.assertEqual(notices.call_args[1], {'thread': 'T-1'})
+            # Another code is told too, once.
+            self.sp.allow = None
+            self.sp.env_allow = []
+            self.passes(sup, clock, 60)
+            self.assertEqual(notices.call_count, 2)
+            self.assertIn('ENV_REFUSED (', notices.call_args[0][0])
+
+        # A restart keeps the marks and the time of the next try.
+        again = self.status_rows()[0]['again']
+        self.assertGreater(again, clock[0])
+        second = self.sup()
+        second._spawn_holds._now = lambda: clock[0]
+        blocks = mock.patch.object(second, '_self_check_blocks',
+                                   return_value='')
+        with blocks, mock.patch.object(
+                second, '_dispatch_phase_locked',
+                lambda tid, reason: self.dispatch(second, 'STEP_4_6')), \
+                mock.patch.object(second, '_claude_cmd', '/bin/true'):
+            begin = self.starts()
+            while clock[0] + 30 < again:
+                self.passes(second, clock)
+            self.assertEqual(self.starts(), begin)
+            self.assertEqual(len(second._health_state['spawn_held']), 1)
+            self.passes(second, clock)
+            self.assertEqual(self.starts(), begin + 1)
+            second._notify_version_drift.assert_not_called()
+            # It clears by itself.
+            self.sp.env_allow = None
+            self.passes(second, clock, 31)
+        self.assertEqual(second._health_state['spawn_held'], [])
+        self.assertEqual(self.status_rows(), [])
+        self.assertEqual(list(sup_mod._read_queue_entries(self.state)), [])
+
+    def test_a_long_wait_on_a_temporary_code_is_told_once(self):
+        clock = [time.time()]
+        sup = self.sup()
+        sup._spawn_holds._now = lambda: clock[0]
+        self.sp.limit = 0
+        with mock.patch.object(sup, '_self_check_blocks', return_value=''), \
+                mock.patch.object(sup, '_dispatch_phase_locked') as preamble:
+            self.assertFalse(self.dispatch(sup))
+            self.passes(sup, clock, 59)
+            self.assertEqual(self.starts(), 60)  # every cycle, as before
+            self.assertNotIn('spawn_held', sup._health_state)
+            sup._notify_version_drift.assert_not_called()
+            self.passes(sup, clock, 40)
+            sup._notify_version_drift.assert_called_once()
+            self.assertIn('LIMIT_REACHED',
+                          sup._notify_version_drift.call_args[0][0])
+            self.assertEqual(sup._health_state['spawn_held'][0]['code'],
+                             'LIMIT_REACHED')
+            preamble.assert_not_called()
+            # A notice that did not go out stays due.
+            sup._spawn_holds._rows['T-1']['told'] = []
+            sup._notify_version_drift.return_value = False
+            self.passes(sup, clock, 2)
+            self.assertEqual(sup._notify_version_drift.call_count, 3)
+
+    def test_a_repeat_only_at_the_same_position(self):
+        sup = self.sup()
+        self.sp.allow = []
+        with mock.patch.object(sup, '_self_check_blocks', return_value=''):
+            self.assertFalse(self.dispatch(sup))
+            sup_mod._store_record_position(str(self.state), 'T-1', 'STEP_6')
+            self.assertIsNone(sup._spawn_retry_locked('T-1'))
+        self.assertEqual(self.starts(), 1)
+
+    def test_a_ticket_that_left_the_queue_is_not_held(self):
+        sup = self.sup()
+        self.sp.allow = []
+        with mock.patch.object(sup, '_self_check_blocks', return_value=''):
+            self.assertFalse(self.dispatch(sup))
+        sup._spawn_hold_pass()
+        self.assertEqual(len(self.status_rows()), 1)
+        sup_mod._remove_consumed_entries(self.state, {'T-1'})
+        sup._spawn_hold_pass()
+        self.assertEqual(self.status_rows(), [])
+        self.assertEqual(sup._spawn_retry, {})
+
+    def test_the_status_file_is_input(self):
+        path = self.state / 'fleetd-spawn-hold.json'
+        good = {'tid': 'T-1', 'code': 'ENV_REFUSED', 'detail': 'X',
+                'tries': 1, 'since': 5, 'again': 10 ** 12,
+                'told': ['ENV_REFUSED']}
+        path.write_text(json.dumps({'held': [
+            good, dict(good, tid='../x'), dict(good, tid='T-2', told='x'),
+            dict(good, tid='T-3', code='bad'),
+            dict(good, tid='T-4', since=10 ** 12), 7]}))
+        holds = self.sup()._spawn_holds
+        self.assertEqual(list(holds._rows), ['T-1'])
+        self.assertLessEqual(holds._rows['T-1']['again'],
+                             time.time() + 901)
+        # Where a worker could write it, it is not read.
+        self.assertFalse(spawn_hold.SpawnHolds(path, trusted=False).any())
 
     def test_another_failure_is_not_parked(self):
         sup = self.sup(None)

@@ -221,6 +221,7 @@ test-lib:
 	bash fleet-controller/lib/tests/test-fleet-dashboard-log-unreadable.sh
 	bash fleet-controller/lib/tests/test-fleet-dashboard-control-facts.sh
 	bash fleet-controller/lib/tests/test-fleet-dashboard-self-check.sh
+	bash fleet-controller/lib/tests/test-fleet-dashboard-spawn-hold.sh
 	bash fleet-controller/lib/tests/test-fleet-dispatch.sh
 	bash fleet-controller/lib/tests/test-fleet-reconcile.sh
 	bash fleet-controller/lib/tests/test-fleet-feedback.sh

@@ -51,6 +51,7 @@ from fleetd import exchange as _exchange  # noqa: E402
 from fleetd import spawn_backend as _spawn_backend  # noqa: E402
 from fleetd import spawner_backend as _spawner_backend  # noqa: E402
 from fleetd import spawner_client as _spawner_client  # noqa: E402
+from fleetd import spawn_hold as _spawn_hold  # noqa: E402
 
 # The environment of a process fleetd starts: mode, lists, never-list and the
 # names-only report. Pure stdlib; a missing file is a broken install.
@@ -3804,6 +3805,13 @@ SPAWNER_UID = 0
 # code while it still runs.
 PROBE_WAIT_SECS = 2.0
 PROBE_RUNNING = 'PROBE_RUNNING'
+# The spawner item's code while the adoption waits for an answer to `held`.
+HELD_NOT_READ = 'HELD_NOT_READ'
+# Seconds between two looks at what the spawner holds.
+HELD_READ_SECS = 60
+# A refused phase spawn older than this goes the whole way to its step again:
+# its scratch files may be gone.
+SPAWN_RETRY_SECS = 6 * 3600
 
 
 class SpawnError(Exception):
@@ -5195,6 +5203,7 @@ class Supervisor:
         again from it, and the start reconciliation that waited for it runs.
         Until then nothing is dispatched and no step goes on."""
         if not self._adoption_pending:
+            self._recheck_held()
             return
         backend = _spawn_backend.get()
         held = self._held_workers(backend)  # with no lock held
@@ -5208,12 +5217,37 @@ class Supervisor:
                     self._children.remove(entry['tid'])
             count, _ = self._adopt_held_workers(backend, held)
             self._adoption_pending = False
+            self._held_read_at = time.monotonic()
             self._sync_health()
         print(f"fleetd[{os.getpid()}]: the spawner answers; adopted {count} "
               f"surviving worker(s)", file=sys.stderr)
         self.reconcile_orphaned_tickets()
 
-    def _adopt_held_workers(self, backend, held):
+    def _recheck_held(self):
+        """Every HELD_READ_SECS: take over or end a worker the spawner holds
+        and this fleetd knows nothing of. A start that got no answer before
+        a restart can show up on `held` after the adoption."""
+        backend = _spawn_backend.get()
+        if (not backend.remote_workers
+                or time.monotonic() - self._held_read_at < HELD_READ_SECS):
+            return
+        self._held_read_at = time.monotonic()
+        try:
+            rows = backend.held()  # with no lock held
+        except OSError as exc:
+            print(f"fleetd[{os.getpid()}]: held workers not read again "
+                  f"({exc.strerror})", file=sys.stderr)
+            return
+        with self._state_lock:  # no start is in progress now
+            new = {h.handle_id: h for h in backend.unowned(rows)}
+            if not new:
+                return
+            count, _ = self._adopt_held_workers(backend, new, partial=True)
+            self._sync_health()
+        print(f"fleetd[{os.getpid()}]: {len(new)} held worker(s) were not "
+              f"known; adopted {count}", file=sys.stderr)
+
+    def _adopt_held_workers(self, backend, held, partial=False):
         """Take over the workers the spawner holds from an earlier fleetd
         (two-user-split P2). `held`: `_held_workers`'s answer. Returns how
         many, and whether the adoption must be done again.
@@ -5223,7 +5257,8 @@ class Supervisor:
         too, and the first reap takes its exit code, so its exit record and
         cost event are written as for any other. When the spawner gave no
         answer every record counts as a live worker for now, and
-        `_finish_adoption` does this again.
+        `_finish_adoption` does this again. `partial`: `held` is a part of
+        the list, so a record that is not on it says nothing.
         """
         state = Path(self._state_dir)
         sidecars = {otel_service_id(), observer_service_id()}
@@ -5258,6 +5293,8 @@ class Supervisor:
                     continue
         stale += [value for handle_id, value in records.items()
                   if handle_id not in held]
+        if partial:
+            stale = []
         for run_file, record in stale:
             _write_last_generation(self._state_dir, record['tid'],
                                    record.get('generation', 0))
@@ -7302,7 +7339,16 @@ class Supervisor:
         self._probe_run = None
         self._probe_code = None
         self._adoption_pending = False
+        self._held_read_at = time.monotonic()
         self._choose_backend()
+        # Tickets whose worker the spawner does not start, and the spawn
+        # each of them is to repeat. With the local backend both stay empty.
+        self._spawn_retry = {}
+        remote = _spawn_backend.get().remote_workers
+        self._spawn_holds = _spawn_hold.SpawnHolds(
+            _control_state.path('spawn-hold', str(self._state_dir))
+            if remote else None,
+            trusted=remote and _control_state.split())
         if not self._deployment.present:
             return
         self._self_check = _assurance.SelfCheck(self._deployment)
@@ -7375,6 +7421,10 @@ class Supervisor:
                                       self._deployment.managed)
             if not problem and not _tickets_root(self._state_dir):
                 problem = 'NO_TICKETS_ROOT'
+            if not problem and self._adoption_pending:
+                # `mode` works and `held` does not: dispatch waits, and
+                # this is what tells a person.
+                problem = HELD_NOT_READ
             if problem:
                 self._probe_code = None
                 return problem, 'NO_SPAWNER'
@@ -7503,9 +7553,73 @@ class Supervisor:
         print(f"fleetd[{os.getpid()}]: failed to phase-spawn "
               f"{tid}/{step_id}{label}: {exc}", file=sys.stderr)
         if isinstance(exc, _spawner_client.SpawnerError):
+            self._spawn_holds.refused(tid, exc.code, exc.detail)
             self._park_step_locked(tid, step_id, sequence_index,
                                    'spawner-resume', 'no worker started')
         return False
+
+    def _spawn_retry_locked(self, tid):
+        """The queue pass reached a ticket whose last phase spawn the spawner
+        refused: the same spawn once more, with nothing of the way to it. The
+        preamble, a plan review's preparation and the review bracket have
+        written their log lines already. Returns True when a worker started,
+        False when it did not, None when there is no such spawn (a fleetd
+        restart, or the ticket's position has moved since)."""
+        item = self._spawn_retry.pop(tid, None)
+        if item is None:
+            return None
+        recorded = _store_get_position(str(self._state_dir), tid)
+        if (not isinstance(recorded, dict)
+                or recorded.get('position') != item['position']
+                or time.monotonic() - item['at'] > SPAWN_RETRY_SECS):
+            return None
+        step_id, kwargs = item['step_id'], item['kwargs']
+        if not self._transition_allowed_locked(tid, '', step_id):
+            return False
+        self._facts_release(tid)
+        if self._control_held_locked(tid):
+            self._spawn_retry[tid] = item
+            return False
+        try:
+            self.spawn_phase(tid, step_id, item['log_file'],
+                             table=item['table'], **kwargs)
+        except (OSError, SpawnError, _phase_mod.PhaseSpawnError,
+                _phase_mod.DispatchTableError) as exc:
+            return self._phase_spawn_failed_locked(
+                tid, step_id, exc,
+                sequence_index=kwargs.get('sequence_index') or 0,
+                label=' again')
+        print(f"fleetd[{os.getpid()}]: phase-dispatched {tid} at {step_id} "
+              f"(source=spawner-resume)")
+        return True
+
+    def _spawn_hold_pass(self):
+        """Once per cycle, after the queue pass: the tickets the spawner
+        starts no worker for, on `GET /health`, in the status file, and once
+        per ticket and code to a person. Never raises."""
+        holds = self._spawn_holds
+        try:
+            with self._state_lock:
+                waiting = set()
+                if holds.any() or self._spawn_retry:
+                    waiting = {e['tid'] for e in _read_queue_entries(
+                        self._state_dir)
+                        if self._children.get(e['tid']) is None}
+                holds.keep_only(waiting)
+                for tid in set(self._spawn_retry) - waiting:
+                    del self._spawn_retry[tid]
+                rows, due = holds.health(), holds.due_notices()
+                if rows or 'spawn_held' in self._health_state:
+                    self._health_state['spawn_held'] = rows
+            for tid, code, text in due:  # the network, with no lock held
+                if self._notify_control(tid, text) is not False:
+                    with self._state_lock:
+                        holds.told(tid, code)
+            with self._state_lock:
+                holds.save()
+        except Exception as exc:  # noqa: BLE001 - never into the cycle
+            print(f"fleetd[{os.getpid()}]: spawn hold pass failed: "
+                  f"{type(exc).__name__}", file=sys.stderr)
 
     def self_check_cycle(self, force=False):
         """Run the self-check when it is due (`FLEET_SELF_CHECK_SECONDS`)
@@ -7525,7 +7639,7 @@ class Supervisor:
             again = (
                 (check.passed and getattr(_spawn_backend.get(), 'lost',
                                           False))
-                or any(i.code == _spawner_client.UNREACHABLE
+                or any(i.code in (_spawner_client.UNREACHABLE, HELD_NOT_READ)
                        for i in check.items)
                 or (run is not None and not run['thread'].is_alive()))
             if not force and not again and not check.due(now):
@@ -8994,6 +9108,11 @@ class Supervisor:
                 )
                 continue
 
+            # The spawner refused this ticket's worker: the next try waits
+            # for its time (spawn_hold.py).
+            if self._spawn_holds.waits(tid):
+                continue
+
             # Dual-invocation interlock (design.md task 4.19): someone else
             # — typically a human running `/ticket-auto <ID>` by hand — may
             # already be mid-phase on this ticket. Leave the queue entry in
@@ -9031,7 +9150,10 @@ class Supervisor:
             # transition is decided from a reaped child's exit
             # (_reap_children_locked, task 10.1.9), never from the queue.
             if FLEET_PHASE_DISPATCH_ENABLE:
-                if self._dispatch_phase_locked(tid, reason):
+                started = self._spawn_retry_locked(tid)
+                if started is None:
+                    started = self._dispatch_phase_locked(tid, reason)
+                if started:
                     consumed.add(tid)
                 continue
 
@@ -9055,7 +9177,11 @@ class Supervisor:
                     f"fleetd[{os.getpid()}]: failed to spawn {tid}: {exc}",
                     file=sys.stderr,
                 )
+                if isinstance(exc, _spawner_client.SpawnerError):
+                    self._spawn_holds.refused(tid, exc.code, exc.detail)
                 continue
+
+            self._spawn_holds.started(tid)
 
             self._children.add(
                 tid=tid,
@@ -11987,13 +12113,18 @@ class Supervisor:
         blocked = self._self_check_blocks()
         if blocked:
             raise SpawnError(f'{tid}: self-check {blocked}; no worker starts')
+        retry = {'step_id': step_id, 'log_file': log_file, 'table': table,
+                 'kwargs': dict(kwargs), 'at': time.monotonic()}
         generation = self._resolve_generation(tid)
         reason = kwargs.pop('reason', 'phase-dispatch')
+        # A repeat of a refused spawn: its bracket is open already.
+        bracket_open = kwargs.pop('review_bracket_open', False)
         hb_log_file = kwargs.get('hb_log_file', '')
         env_file = kwargs.get('env_file', '')
         review_bracket = False
         if (_phase_mod is not None
-                and step_id in _phase_mod.REVIEW_BRACKET_STEPS):
+                and step_id in _phase_mod.REVIEW_BRACKET_STEPS
+                and not bracket_open):
             # The bracket first, then the fork, as the manual router's
             # spawn_agent_pre does (#1012). Before the line count below, so
             # the `|waiting|` line is not one of the worker's own lines.
@@ -12028,6 +12159,14 @@ class Supervisor:
             # No worker started: the bracket the preparation opened closes
             # again (round 2 of the slice 4b review). Flag off: nothing.
             self._facts_spawn_failed(tid)
+            if isinstance(exc, _spawner_client.SpawnerError):
+                if review_bracket or bracket_open:
+                    retry['kwargs']['review_bracket_open'] = True
+                retry['position'] = (
+                    _phase_mod.sequence_position(
+                        step_id, kwargs['sequence_index'])
+                    if kwargs.get('sequence_index') else step_id)
+                self._spawn_retry[tid] = retry
             if review_bracket:
                 # The open `|waiting|` line has no worker behind it; say so.
                 # The next spawn opens a new bracket (#1012 review N1).
@@ -12035,6 +12174,7 @@ class Supervisor:
                     log_file, f'{step_id} worker not started: '
                               f'{type(exc).__name__}')
             raise
+        self._spawn_holds.started(tid)
         self._children.add(
             tid=tid, pid=pid, generation=generation, reason=reason,
             adopted=False, phase=spawn.phase, session_id=session_id,
@@ -13220,6 +13360,7 @@ class Supervisor:
                 # present only; no file: returns at once).
                 self.self_check_cycle()
                 self._consume_queue(cmd_override=cmd_override)
+                self._spawn_hold_pass()
                 # 4-1. Post-dispatch work a dispatch parked (a record resumed
                 # after a restart): run it with the lock released.
                 self._drain_offlock()

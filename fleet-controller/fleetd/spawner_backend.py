@@ -35,10 +35,9 @@ from collections import namedtuple
 from fleetd import spawn_backend as _sb
 from fleetd import spawner_client as _client
 
-# How long a start that got no answer is looked for in `held()` before it
-# counts as never made. The spawner may still be starting it meanwhile. Until
-# then its ticket gets no other worker.
-_DOUBTFUL_SECS = 30
+# Seconds between two repeats of a start that got no answer, the last one for
+# good. It is repeated until the spawner gives a definite reply.
+_REPEAT_AFTER = (0, 30, 60, 120, 300)
 
 _SIGNALS = {2: 'INT', 15: 'TERM', 9: 'KILL'}
 
@@ -70,8 +69,8 @@ class SpawnerBackend(_sb.SpawnBackend):
         self._held = {}        # pid -> Handle, every worker not yet released
         self._reported = {}    # pid -> Handle whose exit the caller has
         self._ready = []       # exits `poll` found, for `collect`
-        self._doubtful = {}    # ref of a start with no answer -> (ticket,
-        #                        when the first look after it may give up)
+        self._doubtful = {}    # ref of a start with no answer -> its
+        #                        request, the repeats made, when the next is
         self._ending = {}      # pid -> (Handle, ticket): nobody's worker
 
     # ── the wire ──────────────────────────────────────────────────────────
@@ -115,10 +114,9 @@ class SpawnerBackend(_sb.SpawnBackend):
         ticket = str(spec.identity['ticket'])
         with self._lock:
             if (ticket in {t for _h, t in self._ending.values()}
-                    or ticket in {t for t, _ in self._doubtful.values()}):
-                raise _client.SpawnerError(
-                    _client.UNREACHABLE,
-                    'an earlier worker of this ticket may still run')
+                    or ticket in {d['fields']['ticket']
+                                  for d in self._doubtful.values()}):
+                raise _client.SpawnerError(_client.EARLIER_START_OPEN)
         argv = list(spec.argv)
         if not os.path.isabs(argv[0]):
             # The spawner takes an absolute path only, and its list decides.
@@ -146,10 +144,11 @@ class SpawnerBackend(_sb.SpawnBackend):
                     raise
                 reply = self._start_once(fields, again=True)
             except _client.SpawnerError as last:
-                if last.unknown or last.code == _client.UNREACHABLE:
+                if not _client.no_worker(last):
                     with self._lock:
-                        self._doubtful[fields['ref']] = (
-                            ticket, time.monotonic() + _DOUBTFUL_SECS)
+                        self._doubtful[fields['ref']] = {
+                            'fields': fields, 'repeats': 0,
+                            'next': time.monotonic() + _REPEAT_AFTER[0]}
                 raise
         with self._lock:
             self._held[reply.pid] = reply
@@ -159,6 +158,10 @@ class SpawnerBackend(_sb.SpawnBackend):
     def _start_once(self, fields, again=False):
         reply = self._call('start', timeout=_client.START_TIMEOUT,
                            again=again, **fields)
+        return self._handle_of(reply)
+
+    @staticmethod
+    def _handle_of(reply):
         return _sb.Handle(_client.field(reply, 'pid', int, 2),
                           _client.field(reply, 'start_ticks', int, 1),
                           _sb.KIND_WORKER, True,
@@ -300,7 +303,6 @@ class SpawnerBackend(_sb.SpawnBackend):
         workers nobody supervises. Call it with no lock held."""
         try:
             self._release_reported()
-            self._find_doubtful()
             self._end_unowned()
             with self._lock:
                 todo = [h for pid, h in self._held.items()
@@ -314,6 +316,8 @@ class SpawnerBackend(_sb.SpawnBackend):
                         continue  # a kill took it meanwhile
                     self._reported[handle.pid] = handle
                     self._ready.append((handle, info))
+            # Last: a start that is still slow must not keep an exit back.
+            self._settle_doubtful()
         except _client.SpawnerError as exc:
             # No answer is not an exit: every worker left counts as running.
             _say(f'exits not read: {exc.strerror}')
@@ -341,25 +345,66 @@ class SpawnerBackend(_sb.SpawnBackend):
                     raise
             self._drop(handle)
 
-    def _find_doubtful(self):
-        """Look for the workers of starts that were reported as failed
-        because no answer came."""
+    def _settle_doubtful(self):
+        """Find out about the starts that were reported as failed because no
+        answer came. Each is on `held`, or its request is sent again with
+        the same `ref`, which never makes a second worker, until the reply
+        is definite. A worker found is ended: its step waits in the queue.
+        """
         with self._lock:
-            refs = dict(self._doubtful)
-        if not refs:
+            doubtful = dict(self._doubtful)
+        if not doubtful:
             return
-        found = {h.ref: h for h in self.held() if h.ref in refs}
-        for ref, (ticket, until) in refs.items():
+        try:
+            found = {h.ref: h for h in self.held()}
+        except _client.SpawnerError:
+            if self.lost:
+                raise
+            found = {}
+        for ref, item in doubtful.items():
+            fields = item['fields']
             held = found.get(ref)
             if held is not None:
-                _say(f'pid {held.pid}: its start was reported as failed; '
-                     f'ended')
-                self.end(_sb.Handle(held.pid, held.start_ticks,
-                                    _sb.KIND_WORKER, True, held.handle_id),
-                         ticket)
-            if held is not None or time.monotonic() >= until:
-                with self._lock:
-                    self._doubtful.pop(ref, None)
+                handle = _sb.Handle(held.pid, held.start_ticks,
+                                    _sb.KIND_WORKER, True, held.handle_id)
+            elif time.monotonic() < item['next']:
+                continue
+            else:
+                item['repeats'] += 1
+                item['next'] = time.monotonic() + _REPEAT_AFTER[
+                    min(item['repeats'], len(_REPEAT_AFTER) - 1)]
+                try:
+                    # Not through `_call`: the spawner answered `held` just
+                    # now, so no answer here means that this one start is
+                    # slow. The rest of the pass goes on.
+                    handle = self._handle_of(_client.call(
+                        self.socket_path, dict(fields, request='start'),
+                        timeout=_client.TIMEOUT,
+                        server_uid=self._server_uid))
+                except _client.SpawnerError as exc:
+                    if _client.no_worker(exc):
+                        with self._lock:
+                            self._doubtful.pop(ref, None)
+                    elif exc.code == _client.UNREACHABLE:
+                        return  # one wait a pass
+                    continue
+            _say(f'pid {handle.pid}: its start was reported as failed; '
+                 f'ended')
+            self.end(handle, fields['ticket'])
+            with self._lock:
+                self._doubtful.pop(ref, None)
+            self._end_unowned()
+
+    def unowned(self, rows):
+        """The workers among `rows` (`held()`'s answer) that this backend
+        knows nothing of. Call it after `held()` returned, with no start in
+        progress."""
+        with self._lock:
+            known = {h.handle_id for table in (self._held, self._reported)
+                     for h in table.values()}
+            known |= {h.handle_id for h, _ticket in self._ending.values()}
+            return [row for row in rows if row.handle_id not in known
+                    and row.ref not in self._doubtful]
 
     def _end_unowned(self):
         with self._lock:

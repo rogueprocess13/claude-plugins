@@ -1,0 +1,168 @@
+"""Tickets whose worker the spawner does not start (two-user-split P2).
+
+With the spawner backend a start can be refused. Some refusals go away by
+themselves (`spawner_client.TEMPORARY`). The others say that the request,
+the spawner's lists or the image is wrong, and trying again changes nothing
+until a person has put it right. This module keeps, per ticket:
+
+- the code, since when, and how often it came;
+- when the next try is (`RETRY_SECS`, permanent codes only);
+- which codes a person was told about: once per ticket and code, also
+  across a restart, and for a temporary code only after `LONG_SECS`.
+
+A row goes away when a start succeeds or the ticket no longer waits in the
+queue. fleetd writes the rows to `<control root>/fleetd-spawn-hold.json`
+(kind `spawn-hold`), which the dashboard and the monitor read. The file is
+read back at start only when it is in the control directory: anywhere else a
+worker could write it to keep a notice quiet.
+
+Stdlib, `worker_file` and `spawner_client` only. Not thread-safe: the
+supervisor calls it under its lock.
+"""
+
+import json
+import os
+import re
+import time
+
+from fleetd import spawner_client, worker_file
+
+#: Seconds before the second, the third and every later try.
+RETRY_SECS = (60, 300, 900)
+#: A ticket that waits this long on temporary codes is told to a person.
+LONG_SECS = 1800
+#: A cap on the notices of one cycle; the others go out in the next ones.
+NOTICES_PER_CYCLE = 3
+
+_FILE_LIMIT = 262144
+_TID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z')
+_CODE = re.compile(r'[A-Z][A-Z0-9_]{0,63}\Z')
+_DETAIL = re.compile(r'[A-Za-z0-9_.-]{1,64}\Z')
+
+
+def _iso(when):
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(when))
+
+
+def _check(row, now):
+    """`row` from the file as a row, or None."""
+    if not isinstance(row, dict) or not _TID.match(str(row.get('tid'))):
+        return None
+    tries, since, again = (row.get(k) for k in ('tries', 'since', 'again'))
+    told = row.get('told')
+    if (not _CODE.match(str(row.get('code'))) or not isinstance(told, list)
+            or not all(isinstance(c, str) and _CODE.match(c) for c in told)
+            or any(isinstance(v, bool) or not isinstance(v, int)
+                   for v in (tries, since, again))
+            or not 0 <= since <= now + 60 or tries < 0):
+        return None
+    detail = row.get('detail')
+    return {'code': row['code'], 'tries': tries, 'since': since,
+            'detail': detail if _DETAIL.match(str(detail)) else '',
+            'again': min(again, now + RETRY_SECS[-1]), 'told': list(told)}
+
+
+def notice_text(tid, row):
+    """Fixed sentences, the ticket, the code and a checked detail."""
+    code = row['code'] + (f" ({row['detail']})" if row['detail'] else '')
+    if row['code'] in spawner_client.TEMPORARY:
+        return (f':warning: {tid}: no worker started for '
+                f'{LONG_SECS // 60} minutes: {code}. fleetd tries again '
+                f'every cycle. Check the spawner '
+                f'(fleet-controller docs/spawner-protocol.md).')
+    return (f':warning: {tid} is held: the spawner refuses to start its '
+            f'worker: {code}. The step keeps its place and fleetd tries '
+            f'again after 1, 5, then every 15 minutes, but the refusal '
+            f'stays until its cause is put right: the spawner\'s lists, the '
+            f'image or fleetd\'s request (fleet-controller '
+            f'docs/spawner-protocol.md, "Error codes"). The hold clears by '
+            f'itself when a worker starts.')
+
+
+class SpawnHolds:
+    def __init__(self, path, trusted, now=None):
+        self._path = path
+        self._now = now or time.time
+        self._rows = {}
+        self._saved = None
+        if not trusted:
+            return
+        try:
+            got = worker_file.read_json_path(str(path), _FILE_LIMIT)
+            if got.ok and isinstance(got.data, dict):
+                now = int(self._now())
+                for raw in got.data.get('held') or []:
+                    row = _check(raw, now)
+                    if row is not None:
+                        self._rows[raw['tid']] = row
+        except Exception:  # noqa: BLE001 - no marks: a notice may repeat
+            self._rows = {}
+
+    def refused(self, tid, code, detail=''):
+        """A start for `tid` failed with this code."""
+        now = int(self._now())
+        code = code if _CODE.match(str(code)) else 'SPAWNER_BAD_REPLY'
+        row = self._rows.setdefault(
+            tid, {'code': code, 'tries': 0, 'since': now, 'told': []})
+        row['tries'] = row['tries'] + 1 if row['code'] == code else 1
+        row['code'] = code
+        row['detail'] = detail if _DETAIL.match(str(detail)) else ''
+        row['again'] = now if code in spawner_client.TEMPORARY else (
+            now + RETRY_SECS[min(row['tries'], len(RETRY_SECS)) - 1])
+
+    def waits(self, tid):
+        """Whether the ticket's next try is not due yet."""
+        row = self._rows.get(tid)
+        return row is not None and self._now() < row['again']
+
+    def any(self):
+        return bool(self._rows)
+
+    def started(self, tid):
+        self._rows.pop(tid, None)
+
+    def keep_only(self, tids):
+        """Drop the rows of tickets that no longer wait for a worker."""
+        for tid in set(self._rows) - set(tids):
+            del self._rows[tid]
+
+    def _shown(self, row):
+        return (row['code'] not in spawner_client.TEMPORARY
+                or self._now() - row['since'] >= LONG_SECS)
+
+    def health(self):
+        """[{tid, code, detail, since, next_try}] of the held tickets: all
+        but those that wait on a temporary code for a short time."""
+        return [{'tid': tid, 'code': row['code'], 'detail': row['detail'],
+                 'since': _iso(row['since']), 'next_try': _iso(row['again'])}
+                for tid, row in sorted(self._rows.items())
+                if self._shown(row)]
+
+    def due_notices(self):
+        """[(tid, code, text)] not told yet, at most NOTICES_PER_CYCLE."""
+        return [(tid, row['code'], notice_text(tid, row))
+                for tid, row in sorted(self._rows.items())
+                if self._shown(row) and row['code'] not in row['told']
+                ][:NOTICES_PER_CYCLE]
+
+    def told(self, tid, code):
+        row = self._rows.get(tid)
+        if row is not None and code not in row['told']:
+            row['told'].append(code)
+
+    def save(self):
+        """Write the file when its text changed. No row ever: no file."""
+        if self._path is None:
+            return
+        text = json.dumps({
+            'pid': os.getpid(),
+            'held': [dict(row, tid=tid, shown=self._shown(row))
+                     for tid, row in sorted(self._rows.items())]},
+            sort_keys=True) + '\n'
+        if text == self._saved or (
+                self._saved is None and not self._rows
+                and not os.path.exists(self._path)):
+            return
+        if worker_file.write_atomic_path(str(self._path), text,
+                                         mode=0o644).ok:
+            self._saved = text

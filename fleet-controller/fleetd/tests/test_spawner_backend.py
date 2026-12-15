@@ -133,18 +133,75 @@ class Start(_Base):
         self.assertIn('reported as failed', self.err.getvalue())
         self.assertTrue(self.backend.start(self.spec(gen=2)).handle_id)
 
-    def test_a_start_that_was_never_made(self):
-        self.sp.down = True
-        with mock.patch.object(spb, '_DOUBTFUL_SECS', 0.3):
+    def open_starts(self):
+        return len(self.backend._doubtful)
+
+    def test_a_slow_start_is_asked_for_until_it_is_settled(self):
+        """A start in progress is not on `held`. However long it takes, its
+        ticket gets no other worker, and the late worker is found and
+        ended. No other call of the pass suffers."""
+        other = self.backend.start(self.spec(['/bin/sh', '-c', 'exit 3'],
+                                             gen=9))
+        self.sp.start_delay = 2
+        with mock.patch.object(client, 'START_TIMEOUT', 0.2), \
+                mock.patch.object(client, 'TIMEOUT', 0.3), \
+                mock.patch.object(spb, '_REPEAT_AFTER', (0, 0.1)):
             with self.assertRaises(OSError):
                 self.backend.start(self.spec())
-        self.sp.down = False
-        self.exits()
+            begin = time.monotonic()
+            got = []
+            while time.monotonic() - begin < 1.5:
+                got += self.exits()
+                self.assertFalse(self.backend.lost)
+                with self.assertRaises(client.SpawnerError) as no:
+                    self.backend.start(self.spec(gen=2))
+                self.assertEqual(no.exception.code, 'EARLIER_START_OPEN')
+            self.assertEqual([e.pid for e in got], [other.pid])
+            until(lambda: (self.assertEqual(self.exits(), []),
+                           not self.open_starts()
+                           and not self.sp.handles)[1])
+        starts = [r for r in self.sp.log if r['request'] == 'start'
+                  and r['generation'] == 1]
+        self.assertGreater(len(starts), 2)
+        self.assertEqual(len({r['ref'] for r in starts}), 1)
+        self.sp.start_delay = 0
+        self.assertTrue(self.backend.start(self.spec(gen=2)).handle_id)
+
+    def test_repeats_back_off_and_end_with_a_definite_refusal(self):
+        self.sp.down = True
         with self.assertRaises(OSError):
             self.backend.start(self.spec())
-        time.sleep(0.3)
+        self.sp.down = False
+        for code in ('STOPPING', 'PEER_REFUSED', 'INTERNAL',
+                     client.BAD_REPLY, client.UNREACHABLE):
+            self.assertFalse(client.no_worker(client.SpawnerError(code)))
+        self.assertFalse(client.no_worker(
+            client.SpawnerError('BAD_FIELD', 'ref')))
+        item, = self.backend._doubtful.values()
+        real = client.call
+        clock = [time.monotonic()]
+        asked = []
+
+        def call(path, request, **kw):
+            if request['request'] != 'start':
+                return real(path, request, **kw)
+            asked.append(round(clock[0] - begin))
+            raise client.SpawnerError('STOPPING')
+        begin = clock[0]
+        item['next'] = begin
+        with mock.patch.object(client, 'call', call), \
+                mock.patch.object(spb.time, 'monotonic', lambda: clock[0]):
+            for _ in range(40):
+                self.exits()
+                clock[0] += 30
+        self.assertEqual(asked, [0, 30, 90, 210, 510, 810, 1110])
+        self.sp.allow = []
+        item['next'] = 0
         self.exits()
-        self.assertTrue(self.backend.start(self.spec()).handle_id)
+        self.assertEqual(self.open_starts(), 0)
+        with self.assertRaises(client.SpawnerError) as no:
+            self.backend.start(self.spec())
+        self.assertEqual(no.exception.code, 'EXECUTABLE_REFUSED')
 
     def test_without_socket_or_folder_no_worker_starts(self):
         for backend in (spb.SpawnerBackend('', '/x'),

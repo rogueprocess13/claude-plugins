@@ -49,6 +49,26 @@ UNREACHABLE = 'SPAWNER_UNREACHABLE'
 BAD_REPLY = 'SPAWNER_BAD_REPLY'
 NOT_ROOT = 'SPAWNER_NOT_ROOT'
 REQUEST_TOO_LONG = 'REQUEST_TOO_LONG'
+EARLIER_START_OPEN = 'EARLIER_START_OPEN'  # its worker may still run
+
+#: Codes of a failed start that go away without a person. Every other code
+#: says that the request, the spawner's lists or the image is wrong.
+TEMPORARY = frozenset({'STOPPING', 'LIMIT_REACHED', UNREACHABLE,
+                       EARLIER_START_OPEN})
+
+#: Codes by which the spawner says that a `ref` has no worker: it looked the
+#: `ref` up, did not find it, and refused the start.
+_NO_WORKER = frozenset({
+    'START_FAILED', 'LIMIT_REACHED', 'EXECUTABLE_REFUSED', 'ENV_REFUSED',
+    'CWD_REFUSED', 'CAPTURE_NAME_REFUSED', 'UNKNOWN_FIELD', 'MISSING_FIELD',
+})
+
+
+def no_worker(exc):
+    """Whether this failure of a repeated `start` is a definite one."""
+    return exc.code in _NO_WORKER or (
+        exc.code == 'BAD_FIELD' and exc.detail != 'ref')
+
 
 _ERRNO = {
     UNREACHABLE: errno.ECONNREFUSED, BAD_REPLY: errno.EPROTO,

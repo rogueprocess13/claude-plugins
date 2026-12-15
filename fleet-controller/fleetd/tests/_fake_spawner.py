@@ -133,7 +133,8 @@ def _ticks_and_session(pid):
     than one thread is a process that still runs."""
     stat = Path(f'/proc/{pid}/stat').read_text()
     rest = stat[stat.rfind(')') + 2:].split()
-    return int(rest[19]), int(rest[3]), rest[0] == 'Z' and rest[17] == '1'
+    return int(rest[19]), int(rest[3]), (rest[0] == 'Z'
+                                                and int(rest[17]) <= 1)
 
 
 class FakeSpawner:

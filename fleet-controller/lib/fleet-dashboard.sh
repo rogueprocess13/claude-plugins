@@ -245,6 +245,11 @@ fleet_render_dashboard_from_data() {
   if [ -n "$self_check_line" ]; then
     echo "Self-check: ${self_check_line}"
   fi
+  local spawn_line
+  spawn_line=$(fleet_spawn_hold_line "$workspace" 2>/dev/null) || spawn_line=""
+  if [ -n "$spawn_line" ]; then
+    echo "Worker start refused: ${spawn_line}"
+  fi
   local unreadable_line
   unreadable_line=$(fleet_log_unreadable_line "$workspace" "$data" 2>/dev/null) || unreadable_line=""
   if [ -n "$unreadable_line" ]; then
@@ -427,6 +432,46 @@ fleet_self_check_line() {
   done <<<"$ids"
   [ -n "$shown" ] || shown="unknown"
   echo "FAIL (${shown}): fleetd dispatches nothing until every item passes (fleet-controller docs/control-trust-debt.md section 13a)"
+  return 0
+}
+
+# fleet_spawn_hold_line <workspace> — one line when a live fleetd holds
+# tickets whose worker the spawner does not start (two-user-split P2,
+# fleetd/spawn_hold.py). Read from fleetd-spawn-hold.json in fleetd's control
+# root by the rules of fleet_self_check_line. Only ticket ids and codes of a
+# fixed shape are printed, at most five tickets. Always returns 0.
+fleet_spawn_hold_line() {
+  local workspace="${1:-.}" dir file="" fsize pid rows="" tid code n=0 shown=""
+  command -v jq >/dev/null 2>&1 || return 0
+  for dir in "${FLEET_CONTROL_STATE_DIR:-}" "${FLEET_STATE_DIR:-}" "$workspace"; do
+    if [ -n "$dir" ] && [ -f "$dir/fleetd-spawn-hold.json" ] && [ ! -L "$dir/fleetd-spawn-hold.json" ]; then
+      file="$dir/fleetd-spawn-hold.json"
+      break
+    fi
+  done
+  [ -n "$file" ] || return 0
+  fsize=$(wc -c <"$file" 2>/dev/null | tr -d ' ') || fsize=""
+  case "$fsize" in '' | *[!0-9]*) return 0 ;; esac
+  [ "${#fsize}" -le 6 ] && [ "$fsize" -le 262144 ] || return 0
+  pid=$(jq -r '.pid // "" | tostring' "$file" 2>/dev/null) || pid=""
+  case "$pid" in '' | *[!0-9]*) return 0 ;; esac
+  [ "$pid" = "$(_fleet_fleetd_pidfile_pid)" ] || return 0
+  rows=$(jq -r '(.held // [])[] | select(.shown == true) | [(.tid // "" | tostring), (.code // "" | tostring)] | join("\u001f")' "$file" 2>/dev/null) || rows=""
+  while IFS=$'\x1f' read -r tid code; do
+    case "$tid" in '' | *[!A-Za-z0-9_-]*) continue ;; esac
+    [ "${#tid}" -le 64 ] || continue
+    case "$code" in '' | *[!A-Z0-9_]*) continue ;; esac
+    [ "${#code}" -le 64 ] || continue
+    n=$((n + 1))
+    if [ "$n" -le 5 ]; then
+      shown="${shown}${shown:+, }${tid} (${code})"
+    fi
+  done <<<"$rows"
+  [ "$n" -gt 0 ] || return 0
+  if [ "$n" -gt 5 ]; then
+    shown="${shown} and $((n - 5)) more"
+  fi
+  echo "${n} ticket(s) held, the spawner starts no worker for them: ${shown}. Each keeps its step; fleetd tries again by itself, and the hold clears when a worker starts (fleet-controller docs/spawner-protocol.md, \"Error codes\")"
   return 0
 }
 
@@ -693,6 +738,11 @@ fleet_write_report_from_data() {
     self_check_line=$(fleet_self_check_line "$workspace" 2>/dev/null) || self_check_line=""
     if [ -n "$self_check_line" ]; then
       echo "**Self-check:** ${self_check_line}"
+    fi
+    local spawn_line
+    spawn_line=$(fleet_spawn_hold_line "$workspace" 2>/dev/null) || spawn_line=""
+    if [ -n "$spawn_line" ]; then
+      echo "**Worker start refused:** ${spawn_line}"
     fi
     local unreadable_line
     unreadable_line=$(fleet_log_unreadable_line "$workspace" "$data" 2>/dev/null) || unreadable_line=""
