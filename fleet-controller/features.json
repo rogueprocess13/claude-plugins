@@ -60,6 +60,19 @@
       "docs": "fleet-controller/CLAUDE.md#configuration"
     },
     {
+      "name": "FLEET_SELF_CHECK_SECONDS",
+      "plugin": "fleet-controller",
+      "default": "300",
+      "on_value": "300",
+      "values": ["300", "60", "900"],
+      "category": "safety",
+      "summary": "Seconds between two runs of fleetd's self-check (any whole number from 10 up; the listed values are examples). The self-check runs only when the deployment file /etc/fleet-controller/deployment.json is present (a two-user image); with no file this setting is not read and nothing changes.",
+      "requires": [],
+      "recommend": "situational",
+      "why": "With a deployment file fleetd runs the self-check at start and then every FLEET_SELF_CHECK_SECONDS seconds (default 300, minimum 10; a value that is not a whole number reads as 300). While any item fails, fleetd dispatches nothing: one Slack notice per failed item (pseudo-tid fleetd-self-check), one stderr line per run, self_check in GET /health, and a line on the dashboard and the monitor. A bad deployment file counts as two-user and failed. Items in this version: the file itself, workers under another user id, phase dispatch on, worker environment allowlist, dashboard authentication, the control directory, the script root, and a spawn backend that can start a worker (the local backend refuses workers in a two-user deployment, so nothing is dispatched until the spawner backend exists). Structure, not a security boundary, until the split is on and the self-check passes on the built image.",
+      "docs": "fleet-controller/CLAUDE.md#configuration"
+    },
+    {
       "name": "FLEET_AUTO_DISPATCH",
       "plugin": "fleet-controller",
       "default": "false",

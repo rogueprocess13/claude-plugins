@@ -240,6 +240,11 @@ fleet_render_dashboard_from_data() {
   if [ -n "$version_line" ]; then
     echo "Version: ${version_line}"
   fi
+  local self_check_line
+  self_check_line=$(fleet_self_check_line "$workspace" 2>/dev/null) || self_check_line=""
+  if [ -n "$self_check_line" ]; then
+    echo "Self-check: ${self_check_line}"
+  fi
   local unreadable_line
   unreadable_line=$(fleet_log_unreadable_line "$workspace" "$data" 2>/dev/null) || unreadable_line=""
   if [ -n "$unreadable_line" ]; then
@@ -386,6 +391,42 @@ _fleet_fleetd_pidfile_pid() {
       return 0
     fi
   done
+  return 0
+}
+
+# fleet_self_check_line <workspace> — one line when a live fleetd runs with
+# a deployment file (two-user-split P1, fleetd/assurance.py) and its
+# self-check has not passed, else nothing. fleetd writes
+# fleetd-self-check.json in its control root only when a deployment file is
+# present. The file is read only as a regular file of at most 64 KiB whose
+# pid is the pid in fleetd's own pidfile; only item ids of a fixed shape are
+# printed. Always returns 0.
+fleet_self_check_line() {
+  local workspace="${1:-.}" dir file="" fsize pid result ids id shown=""
+  command -v jq >/dev/null 2>&1 || return 0
+  for dir in "${FLEET_CONTROL_STATE_DIR:-}" "${FLEET_STATE_DIR:-}" "$workspace"; do
+    if [ -n "$dir" ] && [ -f "$dir/fleetd-self-check.json" ] && [ ! -L "$dir/fleetd-self-check.json" ]; then
+      file="$dir/fleetd-self-check.json"
+      break
+    fi
+  done
+  [ -n "$file" ] || return 0
+  fsize=$(wc -c <"$file" 2>/dev/null | tr -d ' ') || fsize=""
+  case "$fsize" in '' | *[!0-9]*) return 0 ;; esac
+  [ "${#fsize}" -le 6 ] && [ "$fsize" -le 65536 ] || return 0
+  pid=$(jq -r '.pid // "" | tostring' "$file" 2>/dev/null) || pid=""
+  case "$pid" in '' | *[!0-9]*) return 0 ;; esac
+  [ "$pid" = "$(_fleet_fleetd_pidfile_pid)" ] || return 0
+  result=$(jq -r '.result // "" | tostring' "$file" 2>/dev/null) || result=""
+  [ "$result" = "pass" ] && return 0
+  ids=$(jq -r '(.failed // [])[] | tostring' "$file" 2>/dev/null) || ids=""
+  while IFS= read -r id; do
+    case "$id" in '' | *[!a-z0-9-]*) continue ;; esac
+    [ "${#id}" -le 40 ] || continue
+    shown="${shown:+$shown, }$id"
+  done <<<"$ids"
+  [ -n "$shown" ] || shown="unknown"
+  echo "FAIL (${shown}): fleetd dispatches nothing until every item passes (fleet-controller docs/control-trust-debt.md section 13a)"
   return 0
 }
 
@@ -647,6 +688,11 @@ fleet_write_report_from_data() {
     version_line=$(fleet_version_drift_line "$workspace" 2>/dev/null) || version_line=""
     if [ -n "$version_line" ]; then
       echo "**Version:** ${version_line}"
+    fi
+    local self_check_line
+    self_check_line=$(fleet_self_check_line "$workspace" 2>/dev/null) || self_check_line=""
+    if [ -n "$self_check_line" ]; then
+      echo "**Self-check:** ${self_check_line}"
     fi
     local unreadable_line
     unreadable_line=$(fleet_log_unreadable_line "$workspace" "$data" 2>/dev/null) || unreadable_line=""
