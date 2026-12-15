@@ -35,36 +35,29 @@ fleet-controller/fleetd/terminal_decision.py	1	the terminal /dev/tty, not a file
 fleet-controller/fleetd/version_drift.py	5	control: the version files
 fleet-controller/fleetd/worker_env.py	4	control: the names-only reports; the settings list in the checkout (maintainer command)
 fleet-controller/lib/fleet-feedback.sh	1	worker zone: the planner's feedback file under .ticket-auto; with no deployment file only
-# allow-growth: every write line of this file counts since slice P3b
 fleet-controller/lib/fleet-intervene.sh	3	worker zone: the stop file and its folder; with no deployment file only
 fleet-controller/lib/fleet-monitor.sh	1	control: the monitor's own log
 ticket-auto-pipeline/lib/board-cursor.sh	13	control in the split layout: the board cursors
-# allow-growth: every write line of this file counts since slice P3b
 ticket-auto-pipeline/lib/capture-transcript.sh	1	worker zone: a phase's return text, with no deployment file only
 ticket-auto-pipeline/lib/complexity-score.sh	2	two temporary files of its own; the rewrite of notes.md is refused in control's process
 ticket-auto-pipeline/lib/corrections-parse.sh	6	worker zone: CORRECTIONS blocks in notes.md, by rename; with no deployment file only
 ticket-auto-pipeline/lib/events.sh	1	the outbox lock, through the checked descriptor
 ticket-auto-pipeline/lib/gitnexus-refresh.sh	1	control: its own log folder in control's home
-# allow-growth: every write line of this file counts since slice P3b
 ticket-auto-pipeline/lib/heartbeat.sh	2	worker zone: the schema line of a new log, with no deployment file only
 ticket-auto-pipeline/lib/log-dir.sh	3	worker zone: the log-dir anchor; with no deployment file only
 ticket-auto-pipeline/lib/manifest-read.sh	7	the script's own self-test, in a temporary folder
 ticket-auto-pipeline/lib/manifest-write.sh	14	worker zone: the ticket and epic manifests, with no deployment file only (5); the lock through the checked descriptor (1); numbers in jq text and the self-test (8)
 ticket-auto-pipeline/lib/pipeline-postmortem.sh	2	control: a private temporary copy of the log
 ticket-auto-pipeline/lib/plan-review.sh	1	worker zone: the Review Notes of notes.md, by rename; with no deployment file only
-# allow-growth: every write line of this file counts since slice P3b
 ticket-auto-pipeline/lib/pr-evidence.sh	1	a number in awk text
 ticket-auto-pipeline/lib/record-stitch.sh	1	worker zone: a ticket's recordings (run by a person or a worker)
 ticket-auto-pipeline/lib/record.sh	5	worker zone: a ticket's recordings (run in a worker)
-# allow-growth: every write line of this file counts since slice P3b
 ticket-auto-pipeline/lib/router-step.sh	3	worker zone: the inspector instructions by rename, with no deployment file only (2); a number in awk text (1)
-# allow-growth: every write line of this file counts since slice P3b, its one write is a checked descriptor
 ticket-auto-pipeline/lib/run-summary.sh	4	the lock of runs.jsonl through the checked descriptor (1); numbers in awk text (3)
 ticket-auto-pipeline/lib/session-single-flight.sh	3	worker zone: the session claim (manual router only)
 ticket-auto-pipeline/lib/spawn-helper.sh	7	worker zone: the exchange folder (slice P4); the env file, with no deployment file only; the spawn-meta file of the manual router (5, slice P3c)
 ticket-auto-pipeline/lib/ticket-tmp.sh	1	worker zone: makes the scratch folder (slice P4)
 ticket-auto-pipeline/lib/verify-lock.sh	1	the verify lock's folder (run in a worker)
 ticket-auto-pipeline/lib/verify-readiness.sh	5	worker zone: the readiness block in notes.md; refused in control's process
-# allow-growth: the new library the scripts' plain writes moved to (slice P3b)
 ticket-auto-pipeline/lib/worker-zone.sh	11	worker zone: the plain form of each function, with no deployment file only
 ticket-auto-pipeline/lib/worktree.sh	1	worker zone: removes a ticket worktree folder (slice P3c)

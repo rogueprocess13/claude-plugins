@@ -23,6 +23,12 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 - The checks now read with `-s`: `jq -es '.[] | <filter>'`, which fails on empty input on both versions. On jq 1.7 nothing changes.
 - Tests: `jq16-shim.sh` makes the installed jq behave like 1.6 for this case, so the new tests fail on any jq version when a check loses its `-s`.
 
+## fleet-controller 0.125.1 (2026-12-15) — a helper never imports Python from a worker's folder
+
+- **Security, two-user split only** (found by the split image's level 4 check): the narrowed helper environment dropped every `PYTHON*` name, `PYTHONSAFEPATH` too. `fleet-notify.sh` runs `python3 -c "import json"` in the project folder, so a `json.py` planted there by a worker ran as control. The narrowed environment now always sets `PYTHONSAFEPATH=1`, and so do the notifier's two cleared environments.
+- Five fleetd scripts (`control_facts_flag`, `control_state`, `observer`, `otel`, `script_root`) add their own folder to the import path themselves, because that setting leaves it out.
+- With `FLEET_HELPER_ENV_MODE=inherit` (the default) no helper's environment changes.
+
 ## 0.216.0, fleet-controller 0.125.0 (2026-12-15) — two-user-split P3b: control's bash writes into a worker's folder safely
 
 Structure, not a security boundary, until the split is on and the self-check passes on the built image. **With no deployment file nothing changes**: same bytes, same exit codes, no process added.
