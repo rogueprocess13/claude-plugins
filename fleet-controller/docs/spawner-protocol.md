@@ -290,7 +290,7 @@ How `fleetd/spawner_backend.py` uses the protocol:
 - **Lost reply.** When a `start` got no whole reply, the client sends the same `ref` once more. If that fails too, the start counts as failed, and as soon as the spawner answers again the client looks for the `ref` in `held` and ends that worker.
 - **Unknown is alive.** When the spawner cannot be asked, every handle and every session counts as alive.
 - **Exits are taken twice.** The client reads an exit with `wait`, records it, and releases it on its next pass. A fleetd that stops in between finds the exit again in `held`; the exit record tells it what was recorded already.
-- **Environment.** The client removes the names the server never accepts before it sends. A refusal then means the two lists differ, which is a fault to see, not to hide.
+- **Environment.** The client removes the names the server never accepts before it sends, and every name that is no identifier (bash exports a function as `BASH_FUNC_<name>%%`), so a worker gets no exported shell function. A refusal then means the two lists differ, which is a fault to see, not to hide.
 
 ## Fixtures
 

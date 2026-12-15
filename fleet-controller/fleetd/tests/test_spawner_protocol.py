@@ -133,7 +133,8 @@ class ClientWire(unittest.TestCase):
             'PATH', 'HOME', 'TMPDIR', 'LD_PRELOAD', 'PYTHONUNBUFFERED',
             'BASH_ENV', 'ENV', 'LINEAR_API_KEY', 'GH_TOKEN', 'SLACK_CHANNEL',
             'DASHBOARD_AUTH_TOKEN', 'FLEETD_CONTROL_TOKEN', 'SMTP_PASSWORD',
-            'FLEET_WORKER_PID', 'FLEET_WORKER_START_TICKS'), 'x')
+            'FLEET_WORKER_PID', 'FLEET_WORKER_START_TICKS',
+            'BASH_FUNC_which%%', 'a.b', '1A', ''), 'x')
         self.assertEqual(client.request_env({**kept, **dropped}), kept)
 
 

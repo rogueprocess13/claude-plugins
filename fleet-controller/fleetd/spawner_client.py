@@ -75,8 +75,15 @@ class SpawnerError(OSError):
         self.unknown = unknown
 
 
+_ENV_NAME = re.compile('[A-Za-z_][A-Za-z0-9_]*')
+
+
 def never_sent(name):
-    """Whether the spawner refuses (or itself sets) `name`."""
+    """Whether the spawner refuses (or itself sets) `name`. A name that is
+    no identifier is among them: bash exports a function as
+    `BASH_FUNC_<name>%%`, and runs its text in the shell that imports it."""
+    if not _ENV_NAME.fullmatch(name):
+        return True
     if (name in _SET_BY_SPAWNER or name in _INJECTED
             or name in _STARTUP_NAMES or name in _CREDENTIAL_NAMES
             or name.startswith(_STARTUP_PREFIXES)):
