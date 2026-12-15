@@ -58,6 +58,32 @@
 # errors in this bash version when nounset is active.
 set -eo pipefail
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late) the plain commands stand in; with a deployment file they refuse.
+if ! declare -f _wz_judge >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  else
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_mkdir() { _wz_absent "$1" && mkdir -p "$1"; }
+    wz_open() { _WZ_PATH="$2" && _wz_absent "$2"; }
+    wz_close() { _WZ_PATH=""; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 _PR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 _pr_usage() {
@@ -192,13 +218,16 @@ _pr_gate() {
     esac
 
     lock_file="$_pr_repos_root/.ticket-auto/$slug/.lock"
-    mkdir -p "$(dirname "$lock_file")" 2>/dev/null || true
-    if exec {_pr_lock_fd}>"$lock_file" 2>/dev/null && flock -n "$_pr_lock_fd"; then
+    wz_mkdir "$(dirname "$lock_file")" 2>/dev/null || true
+    if wz_open lock "$lock_file" && exec {_pr_lock_fd}>"$_WZ_PATH" 2>/dev/null &&
+      flock -n "$_pr_lock_fd"; then
+      wz_close
       _pr_plog MAINTENANCE prescan waiting "$slug prescan triggered ($PRESCAN_STATUS)"
       _pr_release
       _pr_emit "$repo" "$slug" "$PRESCAN_STATUS"
       return 0
     fi
+    wz_close
     _pr_release
     _pr_plog MAINTENANCE prescan skip "$slug locked by another process"
   done

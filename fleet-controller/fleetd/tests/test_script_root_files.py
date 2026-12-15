@@ -298,6 +298,17 @@ class Completeness(_Root):
                 finally:
                     self._blank(path)
 
+    def test_a_root_from_before_worker_zone_is_whole(self):
+        """lib/worker-zone.sh came with a later pipeline than requires.tsv
+        asks for, and the libraries load it from beside themselves: a root
+        built before it must not stop a fleet-only upgrade."""
+        self.assertFalse((self.root / 'lib/worker-zone.sh').exists())
+        self.assertNotIn('lib/worker-zone.sh', script_root.listed_files())
+        (self.root / 'lib' / 'board-drivers').mkdir()
+        (self.root / 'lib' / 'board-drivers' / 'linear.sh').write_text('')
+        self.assertEqual(script_root.script_root_missing(self.root, {}), [])
+        self.assertIsNone(script_root.incomplete_refusal(self._env()))
+
     def test_a_link_or_a_folder_is_not_the_file(self):
         (self.root / 'lib' / 'board-drivers').mkdir()
         (self.root / 'lib' / 'board-drivers' / 'linear.sh').write_text('')

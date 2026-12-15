@@ -1,0 +1,214 @@
+#!/usr/bin/env bash
+# worker-zone.sh — how a script that control runs writes, locks and opens a
+# file in a worker's folder (two-user-split, slice P3b).
+#
+# bash opens a file by its path and follows a link at every component. In a
+# two-user deployment a worker owns the folder, so a link it plants there
+# would choose which of control's files a script changes. These functions
+# then go through fleetd's hardened reader and writer
+# (fleet-controller/fleetd/zone_io.py, one process per call).
+#
+# With no deployment file each function is the plain command it replaces:
+# same bytes, same exit code, no process added.
+#
+#   wz_on                  0 in a two-user deployment, for control's process
+#   wz_append FILE TEXT    TEXT and a newline to the end of FILE
+#   wz_append_own FILE TEXT  the same, for a file only control writes
+#   wz_put FILE TEXT       TEXT and a newline replace FILE, by rename
+#   wz_new FILE TEXT       TEXT and a newline to FILE when nothing is there
+#   wz_stop FILE           `touch FILE`, for a stop file
+#   wz_ensure FILE         `touch FILE`
+#   wz_mkdir DIR           `mkdir -p DIR`
+#   wz_rm FILE...          `rm -f FILE...`
+#   wz_copy SOURCE FILE    `cp -f SOURCE FILE`
+#   wz_open read|lock FILE set _WZ_PATH to a name that opens FILE itself:
+#                          FILE, or the checked file. `wz_close` after use
+#
+# Who asks. The deployment file says which user the worker is. The worker's
+# own process (its user id is `worker_uid`) uses the plain commands: the
+# files are its own. Every other process in a two-user deployment is
+# control's. It is refused, never served plainly, when the tool cannot be
+# found or the file cannot be read.
+#
+# fleetd names the tool to its helpers (FLEET_ZONE_TOOL). A script a person
+# starts finds it beside this file or through the install record.
+#
+# Edit the pipeline's copy, then copy it to fleet-controller/lib
+# (scripts/tests/test-shared-copies.sh). Sourceable; sets no shell option.
+
+# Set here and nowhere else, on every load: never taken from the environment.
+_WZ_DEPLOYMENT=/etc/fleet-controller/deployment.json
+_WZ_MODE=""
+_WZ_TOOL=""
+_WZ_PATH=""
+_WZ_FD=""
+_WZ_LIB="${BASH_SOURCE[0]:-.}"
+case "$_WZ_LIB" in */*) _WZ_LIB="${_WZ_LIB%/*}" ;; *) _WZ_LIB=. ;; esac
+
+# _wz_judge — set _WZ_MODE to `plain` or `zone`. Runs with a file present.
+_wz_judge() {
+  local text="" uid=""
+  _WZ_MODE=zone
+  # Not `$(<file)`: with errexit that ends the shell for an unreadable file.
+  { IFS= read -r -d '' text <"$_WZ_DEPLOYMENT"; } 2>/dev/null || :
+  if [[ "$text" =~ \"worker_uid\"[[:space:]]*:[[:space:]]*([0-9]+) ]]; then
+    uid="${BASH_REMATCH[1]}"
+  fi
+  if [ -n "$uid" ] && [ "$uid" = "$EUID" ]; then
+    _WZ_MODE=plain
+  elif [[ "$text" =~ \"two_user\"[[:space:]]*:[[:space:]]*false ]] &&
+    [[ "$(stat -c '%u %A' -- "$_WZ_DEPLOYMENT" 2>/dev/null)" =~ ^0\ -....-..-.$ ]]; then
+    # One user, said by a file only root can write.
+    _WZ_MODE=plain
+  fi
+  return 0
+}
+
+wz_on() {
+  if [ -z "$_WZ_MODE" ]; then
+    if [ -e "$_WZ_DEPLOYMENT" ] || [ -L "$_WZ_DEPLOYMENT" ]; then
+      _wz_judge
+    else
+      _WZ_MODE=plain
+    fi
+  fi
+  [ "$_WZ_MODE" = zone ]
+}
+
+# _wz_tool — set _WZ_TOOL; rc 1 and one line when there is none.
+_wz_tool() {
+  local try root
+  [ -z "$_WZ_TOOL" ] || return 0
+  for try in "${FLEET_ZONE_TOOL:-}" "$_WZ_LIB/../fleetd/zone_io.py" \
+    "$_WZ_LIB/../../fleet-controller/fleetd/zone_io.py"; do
+    if [ -n "$try" ] && [ -f "$try" ]; then
+      _WZ_TOOL="$try"
+      return 0
+    fi
+  done
+  if [ -f "$_WZ_LIB/plugin-root.sh" ]; then
+    # shellcheck source=plugin-root.sh
+    root=$(source "$_WZ_LIB/plugin-root.sh" && plugin_root fleet-controller) 2>/dev/null || root=""
+    if [ -n "$root" ] && [ -f "$root/fleetd/zone_io.py" ]; then
+      _WZ_TOOL="$root/fleetd/zone_io.py"
+      return 0
+    fi
+  fi
+  echo "worker-zone: two-user deployment and fleetd/zone_io.py not found; nothing is written" >&2
+  return 1
+}
+
+_wz_run() {
+  _wz_tool || return 1
+  python3 -I "$_WZ_TOOL" "$@"
+}
+
+wz_append() {
+  if wz_on; then
+    printf '%s\n' "$2" | _wz_run append "$1"
+  else
+    printf '%s\n' "$2" >>"$1"
+  fi
+}
+
+wz_append_own() {
+  if wz_on; then
+    printf '%s\n' "$2" | _wz_run append-own "$1"
+  else
+    printf '%s\n' "$2" >>"$1"
+  fi
+}
+
+wz_put() {
+  local tmp rc=0
+  if wz_on; then
+    printf '%s\n' "$2" | _wz_run put "$1"
+    return
+  fi
+  tmp="$1.tmp.$$"
+  { printf '%s\n' "$2" >"$tmp" && mv -f "$tmp" "$1"; } || rc=$?
+  [ "$rc" -eq 0 ] || rm -f "$tmp"
+  return "$rc"
+}
+
+wz_new() {
+  if wz_on; then
+    printf '%s\n' "$2" | _wz_run new "$1"
+  else
+    (set -o noclobber && printf '%s\n' "$2" >"$1")
+  fi
+}
+
+# zone form only: the callers keep their own plain form.
+wz_put_stdin() { _wz_run put "$@"; }
+
+# A stop file says one thing by being there. In a two-user deployment it is
+# only created, never in a folder that is not there (no worker has started).
+wz_stop() {
+  if wz_on; then
+    if [ -d "${1%/*}" ]; then
+      wz_new "$1" "" || true
+    fi
+  else
+    touch "$1"
+  fi
+}
+
+wz_ensure() {
+  if wz_on; then _wz_run ensure "$1"; else touch "$1"; fi
+}
+
+wz_mkdir() {
+  if wz_on; then
+    # What is there is checked by the write that follows.
+    [ -d "$1" ] || _wz_run mkdir "$1"
+  else
+    mkdir -p "$1"
+  fi
+}
+
+wz_rm() {
+  if wz_on; then _wz_run remove "$@" </dev/null; else rm -f "$@"; fi
+}
+
+wz_copy() {
+  if wz_on; then _wz_run copy "$1" "$2"; else cp -f "$1" "$2"; fi
+}
+
+# wz_open read|lock FILE — _WZ_PATH is then a name to open, for this shell
+# and the programs it starts, until `wz_close`. In a two-user deployment
+# this shell holds the checked file on a descriptor of its own and the name
+# is that descriptor, so a later swap of the path changes nothing. rc 1 and
+# _WZ_PATH a name nothing can open when the file is refused or absent.
+wz_open() {
+  local line="" pipe=""
+  wz_close
+  if ! wz_on; then
+    _WZ_PATH="$2"
+    return 0
+  fi
+  _WZ_PATH=/dev/null/refused
+  _wz_tool || return 1
+  exec {pipe}< <(exec python3 -I "$_WZ_TOOL" hold "$1" "$2")
+  IFS= read -r line <&"$pipe" || line=""
+  case "$line" in
+  /proc/[0-9]*/fd/[0-9]*)
+    if [ "$1" = lock ]; then
+      { exec {_WZ_FD}>>"$line"; } 2>/dev/null || _WZ_FD=""
+    else
+      { exec {_WZ_FD}<"$line"; } 2>/dev/null || _WZ_FD=""
+    fi
+    ;;
+  esac
+  exec {pipe}<&-
+  [ -n "$_WZ_FD" ] || return 1
+  _WZ_PATH="/proc/self/fd/$_WZ_FD"
+}
+
+wz_close() {
+  if [ -n "$_WZ_FD" ]; then
+    exec {_WZ_FD}>&-
+    _WZ_FD=""
+  fi
+  _WZ_PATH=""
+}

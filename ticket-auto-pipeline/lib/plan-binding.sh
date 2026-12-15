@@ -72,6 +72,30 @@
 # ZSH_VERSION references that trigger false-positive "unbound variable"
 # errors in this bash version when nounset is active. Repo convention.
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late) the plain commands stand in; with a deployment file they refuse.
+if ! declare -f _wz_judge >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  else
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 _PB_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Already-loaded functions win: a caller (or a test) may have its own.
@@ -315,7 +339,7 @@ _pb_log() {
   [ -n "$log" ] || return 0
   msg=$(printf '%s' "$msg" | tr '|\n\r' '/  ')
   grep -qF -- "|META|plan-binding|info|$msg" "$log" 2>/dev/null && return 0
-  printf '%s|META|plan-binding|info|%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$msg" >>"$log" 2>/dev/null || true
+  wz_append "$log" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|plan-binding|info|$msg" 2>/dev/null || true
 }
 
 # plan_binding_check <TID> [--log-file F]

@@ -6,6 +6,33 @@
 # references that trigger false-positive "unbound variable" errors.
 set -eo pipefail
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late) the plain commands stand in; with a deployment file they refuse.
+if ! declare -f _wz_judge >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  else
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
+    wz_open() { _WZ_PATH="$2" && _wz_absent "$2"; }
+    wz_close() { _WZ_PATH=""; }
+    wz_on() { ! _wz_absent 2>/dev/null; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 # ── append_correction ──────────────────────────────────────────────────────────
 # Atomically appends a single CORRECTIONS block to notes.md.
 # Usage: append_correction <notes-path> <fact> <source> <corrected>
@@ -33,11 +60,26 @@ append_correction() {
   # Critical section: flock prevents concurrent append_correction calls
   # from reading the same notes.md state and silently overwriting each
   # other's writes. Mirrors flow.sh's existing flock pattern.
-  exec 9>"$lockfile"
+  wz_open lock "$lockfile" || true
+  exec 9>"$_WZ_PATH"
+  wz_close
   flock 9 || {
     echo "append_correction: failed to acquire lock on $notes" >&2
     return 1
   }
+
+  # Control never replaces a worker's notes.md: it adds the block to it.
+  if wz_on; then
+    wz_append "$notes" "<!-- CORRECTIONS -->
+- fact: $fact
+- source: $source
+- corrected: $corrected
+<!-- /CORRECTIONS -->" || {
+      echo "append_correction: could not add to $notes" >&2
+      return 1
+    }
+    return 0
+  fi
 
   if [ -f "$notes" ]; then
     cat "$notes" >"$notes_tmp" 2>/dev/null || {

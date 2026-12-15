@@ -17,11 +17,24 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
-## 0.213.3 / fleet-controller 0.124.1 / ticket-planner 0.93.1 (2026-12-15) — JSON checks on jq 1.6
+## 0.216.1 / fleet-controller 0.125.2 / ticket-planner 0.93.1 (2026-12-15) — JSON checks on jq 1.6
 
 - **Fix: an empty value passed the JSON checks on jq 1.6** (Debian 12). `jq -e <filter>` on empty input exits 0 on jq 1.6 and 4 on jq 1.7. A check such as `echo "$X" | jq -e 'type == "array"'` therefore let an empty `X` through. Worst case: nothing that creates a manifest writes `flags`, so the first `flow.sh` transition of a ticket or an epic exited 2 ("invalid JSON text passed to --argjson") and so did each later try. Other cases: an empty manifest file read as a valid one, `merge-poll.sh` took a Review ticket with no `flags` as reviewed, and the merge gate took empty `gh pr checks` output as a list of checks.
 - The checks now read with `-s`: `jq -es '.[] | <filter>'`, which fails on empty input on both versions. On jq 1.7 nothing changes.
 - Tests: `jq16-shim.sh` makes the installed jq behave like 1.6 for this case, so the new tests fail on any jq version when a check loses its `-s`.
+
+## 0.216.0, fleet-controller 0.125.0 (2026-12-15) — two-user-split P3b: control's bash writes into a worker's folder safely
+
+Structure, not a security boundary, until the split is on and the self-check passes on the built image. **With no deployment file nothing changes**: same bytes, same exit codes, no process added.
+
+- **`lib/worker-zone.sh`** (the same file in ticket-auto-pipeline and fleet-controller): `wz_append`, `wz_append_own`, `wz_put`, `wz_new`, `wz_stop`, `wz_ensure`, `wz_mkdir`, `wz_rm`, `wz_copy`, `wz_open`/`wz_close`. With no deployment file each is the plain command it replaced. In a two-user deployment control's process runs **`fleetd/zone_io.py`** for it, one process per call, which uses the rules of `fleetd/worker_file.py`: no link followed at any component, regular files only, owner, group, mode and link count checked. The worker's own process stays on the plain commands. When the tool or the deployment file cannot be used, nothing is written.
+- **Converted**: the writes, appends and locks of the control-run scripts in a worker's folder (pipeline log, heartbeat, outbox and its lock, manifests and their lock, `runs.jsonl`, corrections, plan review, spawn env file, stop files, planner feedback and others), and the reads of the ticket and epic manifests in `manifest-read.sh` and `manifest-write.sh`. A manifest that is refused stops a read-change-write; it is never taken for an empty one.
+- **Not done in control's process** with two users, because the file is the worker's and would be replaced: the readiness block and the complexity block in `notes.md`, and the browser snapshot scrub. A corrections block is appended instead of put in by a rewrite.
+- **`FLEET_ZONE_TOOL`**: the tool's path, set by fleetd for its helpers in a two-user deployment only, never given to a worker.
+- **Loading**: every script that calls these functions carries one loader block, rendered and checked by `fleetd/tests/worker_zone_loader.py`. It also works where `BASH_SOURCE` is empty (an agent's zsh), and while a sync has not copied the file yet: then the plain commands stand in, or refuse when there is a deployment file.
+- **Refused reads stop**: with two users, `flow.sh` ends with exit 13 when the manifest is refused, so a cancelled ticket is never moved on from an "empty" stage. The entry gate, the branch and merge policy, dispatch, epic readiness, the cleanup sweep and the readiness check stop or take the strictest value too (`manifest_refused`).
+- **Ratchets**: the bash rows of `plain-writes.tsv` hold the plain forms and what is left for slice P3c; the manifest rows of `bash-worker-reads-baseline.tsv` are gone. A new plain write or read fails. The other reads of worker files in bash are still by path (slice P3c).
+- **Fixes in `worker_file.py`**: the control directory is also recognised by device and inode, not by name alone, when a shared log is accepted; a refused append no longer prints "the write goes on" first.
 
 ## fleet-controller 0.124.0 (2026-12-15) — two-user-split P2b: bash signals and liveness through the spawner
 

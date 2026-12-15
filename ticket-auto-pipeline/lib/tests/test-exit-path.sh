@@ -616,8 +616,15 @@ test_classification_is_repeatable() {
 }
 
 test_no_model_is_invoked() {
-  # No `claude` binary call anywhere in the classifier's implementation.
-  ! grep -qE '\bclaude\b' "$LIB_DIR/exit-path.sh"
+  # No `claude` binary call anywhere in the classifier's implementation. The
+  # folder name `.claude/` (the worker-zone loader's fallback path) is not a
+  # call; the word anywhere else is, a program below that folder too.
+  _names_a_model_call() { sed 's|\.claude/||g' | grep -E '\bclaude\b' >/dev/null; }
+  local call
+  for call in 'claude -p x' 'x=$(claude -p x)' '"$HOME/.claude/local/claude" -p x' '/usr/bin/claude'; do
+    _names_a_model_call <<<"$call" || return 1
+  done
+  ! _names_a_model_call <"$LIB_DIR/exit-path.sh"
 }
 
 # ── derive_failure_phase ─────────────────────────────────────────────────────────

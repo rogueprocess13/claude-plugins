@@ -29,8 +29,38 @@
 #   2 — manifest file exists but failed to parse as JSON (malformed)
 #   3 — REPOS_ROOT unset, or an invalid ticket/epic/initiative ID shape
 #
+# Exit 2 also covers a manifest that control may not read in a two-user
+# deployment (two-user-split P3b). A caller that would act on "empty" as if
+# the field were absent asks `manifest_refused <rc>` first and stops.
+#
 # Callers that need to distinguish "no manifest" from "field absent" must
 # check the exit code — never assume empty output means "not planned".
+
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late) the plain commands stand in; with a deployment file they refuse.
+if ! declare -f _wz_judge >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  else
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_open() { _WZ_PATH="$2" && _wz_absent "$2"; }
+    wz_close() { _WZ_PATH=""; }
+    wz_on() { ! _wz_absent 2>/dev/null; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
 
 # log-dir.sh — the per-ticket state dir resolver (state-root-anchor).
 declare -f ticket_log_dir_or >/dev/null 2>&1 ||
@@ -81,6 +111,12 @@ _manifest_initiative_for_ticket() {
   echo "$init"
 }
 
+# manifest_refused <rc> — 0 when <rc>, of a field read above, means control
+# was refused the manifest in a two-user deployment. Never true without a
+# deployment file: there exit 2 is a malformed file, and each caller does
+# with it what it always did.
+manifest_refused() { [ "${1:-0}" -eq 2 ] && wz_on; }
+
 # _manifest_guard <path> — 1, with one stderr line, when the manifest path is
 # a symbolic link or exists and is not a regular file; 0 otherwise. It asks
 # wz_guard (log-dir.sh) when that is loaded and makes the same check itself
@@ -106,6 +142,16 @@ _manifest_guard() {
   return 0
 }
 
+# _manifest_absent <path> — the exit code for a path that is no regular file:
+# 1, "no manifest"; 2 for a name that is there in a two-user deployment.
+_manifest_absent() {
+  if { [ -L "$1" ] || [ -e "$1" ]; } && wz_on; then
+    echo "manifest-read: refused (not a regular file): $1" >&2
+    return 2
+  fi
+  return 1
+}
+
 # _manifest_read_field <manifest_path> <field>
 # Shared jq read: distinguishes absent field (exit 0, empty output) from
 # malformed JSON (exit 2). `has($f)` is used rather than `//` so an explicit
@@ -116,15 +162,27 @@ _manifest_read_field() {
 
   # A manifest that is a symbolic link or not a regular file is not read
   # (_manifest_guard): it is "no manifest", exit 1. A regular manifest is
-  # read whether or not log-dir.sh is beside this file.
-  _manifest_guard "$manifest_path" || return 1
+  # read whether or not log-dir.sh is beside this file. In a two-user
+  # deployment a link there is a worker's doing: refused, not absent.
+  _manifest_guard "$manifest_path" || {
+    ! wz_on || return 2
+    return 1
+  }
 
-  if ! jq -es '.[]' "$manifest_path" >/dev/null 2>&1; then
+  # Two-user deployment: opened once by the hardened reader, and refused is
+  # "cannot read", never "no manifest".
+  if ! wz_open read "$manifest_path"; then
+    echo "manifest-read: refused: $manifest_path" >&2
+    return 2
+  fi
+  if ! jq -es '.[]' "$_WZ_PATH" >/dev/null 2>&1; then
+    wz_close
     echo "manifest-read: malformed JSON in $manifest_path" >&2
     return 2
   fi
 
-  jq -r --arg f "$field" 'if has($f) then (.[$f] | tostring) else empty end' "$manifest_path"
+  jq -r --arg f "$field" 'if has($f) then (.[$f] | tostring) else empty end' "$_WZ_PATH"
+  wz_close
   return 0
 }
 
@@ -149,7 +207,7 @@ get_ticket_manifest_field() {
   fi
 
   local manifest_path="$repos_root/.ticket-auto/initiatives/$init/tickets/$tid/planner/manifest.json"
-  [ -f "$manifest_path" ] || return 1
+  [ -f "$manifest_path" ] || _manifest_absent "$manifest_path" || return $?
 
   _manifest_read_field "$manifest_path" "$field"
 }
@@ -166,7 +224,7 @@ get_epic_manifest_field() {
   fi
 
   local manifest_path="$repos_root/.ticket-auto/initiatives/$epic/epic/manifest.json"
-  [ -f "$manifest_path" ] || return 1
+  [ -f "$manifest_path" ] || _manifest_absent "$manifest_path" || return $?
 
   _manifest_read_field "$manifest_path" "$field"
 }
@@ -229,7 +287,8 @@ _manifest_canonical_epic() {
 #      TicketGen's add_epic_manifest_child records. Real directories are
 #      scanned (find does not follow symlinks), so operator workaround
 #      symlinks never shadow the real epic id.
-# Exit 0 → id printed; 1 → no epic found; 3 → REPOS_ROOT unset / bad TID.
+# Exit 0 → id printed; 1 → no epic found; 2 → the ticket manifest was refused
+# (manifest_refused), so the epic is unknown; 3 → REPOS_ROOT unset / bad TID.
 resolve_ticket_epic() {
   local tid="$1"
   shift
@@ -246,8 +305,10 @@ resolve_ticket_epic() {
     fi
   done
 
-  local init
-  init=$(get_ticket_manifest_field "$tid" initiative 2>/dev/null) || init=""
+  local init init_rc=0
+  init=$(get_ticket_manifest_field "$tid" initiative 2>/dev/null) || init_rc=$?
+  ! manifest_refused "$init_rc" || return 2
+  [ "$init_rc" -eq 0 ] || init=""
   case "$init" in "" | null | _adhoc) ;; *)
     if epic_manifest_exists "$init" 2>/dev/null; then
       _manifest_canonical_epic "$repos_root" "$init"
@@ -458,8 +519,14 @@ ticket_pipeline_merge_state() {
   local log_file="$workspace/${tid}-pipeline.log"
 
   # Cancelled (GitHub #770) — the manifest decides, whatever the log says.
-  if ticket_is_cancelled "$tid"; then
+  local _ms_cancelled=0
+  ticket_is_cancelled "$tid" || _ms_cancelled=$?
+  if [ "$_ms_cancelled" -eq 0 ]; then
     echo "cancelled"
+    return 1
+  elif [ "$_ms_cancelled" -eq 2 ]; then
+    # Refused: it may be cancelled, so it releases nothing.
+    echo "unknown"
     return 1
   fi
 
@@ -554,10 +621,14 @@ ticket_pipeline_terminal_done() {
 # Exit 0 when the ticket's manifest stage is Canceled — retired through the
 # `cancel` trigger (GitHub #770). Exit 1 otherwise, including no manifest, an
 # unset REPOS_ROOT or an unreadable manifest: absence of evidence is never
-# "cancelled". Manifest only, no tracker read.
+# "cancelled". Exit 2 instead of 1 when the manifest was refused
+# (manifest_refused): the answer is then not known. Manifest only, no
+# tracker read.
 ticket_is_cancelled() {
-  local stage=""
-  stage=$(get_ticket_manifest_field "$1" stage 2>/dev/null) || stage=""
+  local stage="" rc=0
+  stage=$(get_ticket_manifest_field "$1" stage 2>/dev/null) || rc=$?
+  ! manifest_refused "$rc" || return 2
+  [ "$rc" -eq 0 ] || stage=""
   [ "$stage" = "Canceled" ]
 }
 

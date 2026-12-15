@@ -105,6 +105,33 @@
 # errors in this bash version when nounset is active.
 set -eo pipefail
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late) the plain commands stand in; with a deployment file they refuse.
+if ! declare -f _wz_judge >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  else
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
+    wz_put() { _wz_absent "$1" && printf '%s\n' "$2" >"$1.tmp.$$" && mv -f "$1.tmp.$$" "$1"; }
+    wz_mkdir() { _wz_absent "$1" && mkdir -p "$1"; }
+    wz_on() { ! _wz_absent 2>/dev/null; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 _RS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Heartbeat fallback events that are designed paths, not degradations (#907):
@@ -346,8 +373,15 @@ _rs_inspector() {
   ) || true
   if grep -q '^INSPECTOR_INSTRUCTIONS=' <<<"$_pi_out"; then
     local _out="${_rs_out:-./logs/${_rs_tid}-${_rs_phase_lower}-inspector-instructions.txt}"
-    mkdir -p "$(dirname "$_out")" 2>/dev/null || true
-    if printf '%s\n' "$_pi_out" |
+    wz_mkdir "$(dirname "$_out")" 2>/dev/null || true
+    if wz_on; then
+      _pi_out=$(awk '/^INSPECTOR_INSTRUCTIONS=/{sub(/^INSPECTOR_INSTRUCTIONS=/,""); found=1; print; next} found{print}' <<<"$_pi_out")
+      if wz_put "$_out" "$_pi_out"; then
+        echo "PHASE_INSPECTOR_READY=$_rs_phase"
+        echo "INSPECTOR_INSTRUCTIONS_FILE=$_out"
+        return 0
+      fi
+    elif printf '%s\n' "$_pi_out" |
       awk '/^INSPECTOR_INSTRUCTIONS=/{sub(/^INSPECTOR_INSTRUCTIONS=/,""); found=1; print; next} found{print}' \
         >"$_out.tmp.$$" 2>/dev/null && mv -f "$_out.tmp.$$" "$_out" 2>/dev/null; then
       echo "PHASE_INSPECTOR_READY=$_rs_phase"
@@ -415,7 +449,7 @@ _rs_inspector_validate() {
       <<<"$det" 2>/dev/null) || return 0
   fi
   out=$(jq -c . <<<"$out" 2>/dev/null) || return 0
-  printf '%s|META|phase-inspector|info|%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$out" >>"$log" 2>/dev/null || true
+  wz_append "$log" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|phase-inspector|info|$out" 2>/dev/null || true
   echo "router-step: $_rs_phase inspector verdict re-asserted by bash (last line missing or disagreed)" >&2
   return 0
 }

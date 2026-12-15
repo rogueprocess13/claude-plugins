@@ -103,7 +103,11 @@ _NEVER_INHERITED = ('FLEET_PLAYWRIGHT_MCP_CONFIG',
                     # against a stale control set.
                     'MERGE_POLL_CONTROL_FILE',
                     'MERGE_POLL_CONTROL_PRS',
-                    'MERGE_POLL_CONTROL_GIVEN_UP')
+                    'MERGE_POLL_CONTROL_GIVEN_UP',
+                    # two-user-split P3b: the program control's scripts open
+                    # a worker's file with. fleetd sets it for its helpers;
+                    # a worker uses its own files plainly.
+                    'FLEET_ZONE_TOOL')
 
 # ── The lists (allowlist mode) ──────────────────────────────────────────────
 
