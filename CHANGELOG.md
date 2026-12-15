@@ -30,6 +30,12 @@ Structure, not a security boundary, until the split is on and the self-check pas
 - **Tests:** `fleetd/tests/test_helper_env_narrow.py` (T85 in a real child process for every row; no recorded call site loses a name it sets; visibility; no fallback; forced by the deployment file).
 - **Before switching on one user:** have `jq`, `gh`, `git` and `python3` in a system folder and give `CLAUDE_BIN` an absolute path; git identity must be in git's own settings, not in `GIT_*` names. `narrow` has not run in a live deployment.
 
+## 0.213.1 (2026-12-15) — wiki bootstrap rows and empty `verified_against`
+
+- **Fix: registry rows in the table's own shape.** `lib/wiki-bootstrap.sh` added a two-column File Registry row for `app/navigation.md` and `app/knowledge.md` whatever the table looked like. The row now has one cell per header column (`Lines`, `Read when`, `Skip when`, `Description` and `Topics` are filled, any other column gets a dash) and a linked path when the table's last row has one. A File Registry section with no table gets a header first.
+- **Fix: duplicate rows and false orphans for linked paths.** A row written as `[app/navigation.md](app/navigation.md)` was not recognised, so the next bootstrap run added a second row for the file, and `lib/wiki-verify.sh` reported each linked row as `ORPHANED_REGISTRY_ROW` and its file as `UNREGISTERED_FILE`. Both scripts now read the column through one parser, `_wb_registry_paths`.
+- **Fix: scaffolded files no longer fail `wiki-check`.** `glossary.md`, `app/navigation.md` and `app/knowledge.md` describe no single repo and are scaffolded with `verified_against: {repo: "", sha: ""}`, which `lib/wiki-check.sh` reported as incomplete and decayed for good. For these three files that exact value now counts as complete, and `verified_at` against `stale_after` alone decides `fresh` or `decayed`. Any other file still needs a repo and sha. Existing wikis need no edit.
+
 ## fleet-controller 0.116.0 (2026-12-14) — two-user-split P1: the deployment file and the first self-check items
 
 Structure, not a security boundary, until the split is on and the self-check passes on the built image. **With no deployment file nothing changes.**

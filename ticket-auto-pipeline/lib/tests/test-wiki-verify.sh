@@ -420,10 +420,27 @@ test_manifest_newer() {
   [ "$ok" = "1" ]
 }
 
+# Rows may name their file as a markdown link: a linked row for a file that
+# exists is no finding, one for a missing file is reported by its path.
+test_linked_registry_rows() {
+  _setup
+  sed -i 's#^| app/navigation.md |#| [app/navigation.md](app/navigation.md) |#; s#^| app/knowledge.md |#| [Rules](./app/knowledge.md\#roles) |#' "$_wiki/index.md"
+  _verify
+  local ok=1
+  [ "$_RC" -eq 0 ] || ok=0
+  grep -q '^| \[Rules\]' "$_wiki/index.md" || ok=0
+  rm -f "$_wiki/app/knowledge.md"
+  _verify
+  grep -q "^WIKI_VERIFY|ORPHANED_REGISTRY_ROW|.*index.md|registry names 'app/knowledge.md'" <<<"$_OUT" || ok=0
+  _teardown
+  [ "$ok" = "1" ]
+}
+
 # ── run ──────────────────────────────────────────────────────────────────────
 
 FILTER="${1:-}"
 for t in test_clean_wiki_verifies test_unregistered_file test_orphaned_registry_row \
+  test_linked_registry_rows \
   test_broken_related_link test_adr_schema_violation_forwarded \
   test_adr_duplicate_source_forwarded test_unindexed_adr test_index_orphan_row \
   test_glossary_term_drift test_glossary_entry_rot \

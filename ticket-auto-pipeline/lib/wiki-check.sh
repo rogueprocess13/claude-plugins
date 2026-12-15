@@ -12,6 +12,11 @@
 #   - one repo:  `{repo: x, sha: y}`, or `repo: x` + `sha: y` block lines;
 #   - a map, one `<repo>: <sha>` entry per repo, for flows that span repos.
 # With several entries, freshness is the worst result across them.
+# The files wiki-bootstrap.sh scaffolds (glossary.md, app/navigation.md,
+# app/knowledge.md) describe no single repo: for them the scaffold's explicit
+# `{repo: "", sha: ""}` means "no source repo", counts as complete, and age
+# against stale_after alone decides fresh or decayed. Anywhere else, and when
+# the key is missing, it is incomplete.
 #
 # The wiki-side contract this implements was written from the issue's own
 # prose spec — the external reference commit
@@ -347,6 +352,15 @@ _check_file() {
   if [ -n "$va_entries" ] && ! grep -qP '\t$' <<<"$va_entries"; then
     va_valid="true"
   fi
+  local no_source="false"
+  case "$rel" in
+  glossary.md | app/navigation.md | app/knowledge.md)
+    if [[ "$verified_against" =~ ^\{\ *repo:\ *\"\"\ *,\ *sha:\ *\"\"\ *\}\ *$ ]]; then
+      va_valid="true"
+      no_source="true"
+    fi
+    ;;
+  esac
 
   # ── Frontmatter completeness ──
   local missing=()
@@ -449,6 +463,7 @@ _check_file() {
     fi
     local va_repo va_sha repo_path n max_commits=0 unresolved="false"
     while IFS=$'\t' read -r va_repo va_sha; do
+      [ "$no_source" = "true" ] && break
       n=""
       repo_path=$(_resolve_repo_path "$repos_root" "$va_repo")
       if [ -n "$repo_path" ] && [ -d "$repo_path/.git" ]; then
@@ -460,6 +475,8 @@ _check_file() {
         unresolved="true"
       fi
     done <<<"$va_entries"
+    # No source repo and no readable date: nothing to judge by, stays decayed.
+    [ "$no_source" = "true" ] && [ -z "$age_days" ] && unresolved="true"
     if [ "$max_commits" -ge "$DECAY_COMMIT_LIMIT" ] || [ "$unresolved" = "false" ]; then
       commits_since="$max_commits"
     fi

@@ -139,51 +139,104 @@ ${body}
 EOF
 }
 
-# Registry rows bootstrap adds to index.md for the app files.
-_wb_app_row() {
-  case "$1" in
-  app/navigation.md) echo '| app/navigation.md | Navigation hints: click paths to the app'"'"'s pages, by feature area |' ;;
-  app/knowledge.md) echo '| app/knowledge.md | App knowledge: business, role and UI rules, by feature area |' ;;
+# _wb_registry_paths <index>: the wiki-relative path of every File Registry
+# row, one per line. The one parser of that column: bootstrap uses it to tell
+# whether a file has a row, lib/wiki-verify.sh to compare rows with files. The
+# first cell may be a plain path, a backticked one or a markdown link
+# (`[services.md](services.md)`), of which the target counts. Header,
+# separator and `(no entries yet)` rows are skipped.
+_wb_registry_paths() {
+  [ -f "$1" ] || return 0
+  awk '
+    /^## / { on = ($0 ~ /^## File Registry/); next }
+    !on || !/^\|.*\|.*\|/ { next }
+    /^\|[-: \t]+\|/ { next }
+    {
+      split($0, c, "|"); v = c[2]
+      gsub(/^[ \t`]+|[ \t`\r]+$/, "", v)
+      if (match(v, /\]\([^)]*\)$/)) {
+        v = substr(v, RSTART + 2, RLENGTH - 3)
+        sub(/#.*$/, "", v)
+      }
+      sub(/^\.\//, "", v)
+      if (v != "" && v != "File" && v != "(no entries yet)") print v
+    }' "$1"
+}
+
+# _wb_app_text <relpath> <what|read|skip>: the registry wording for an app file.
+_wb_app_text() {
+  case "$1:$2" in
+  app/navigation.md:what) echo "Navigation hints: click paths to the app's pages, by feature area" ;;
+  app/navigation.md:read) echo "you need the click path to a page in the app (verify, reproduce)" ;;
+  app/navigation.md:skip) echo "the ticket has no UI step" ;;
+  app/knowledge.md:what) echo "App knowledge: business, role and UI rules, by feature area" ;;
+  app/knowledge.md:read) echo "you need a role, access or UI rule of the app, by feature area" ;;
+  app/knowledge.md:skip) echo "the ticket has no role or UI behaviour" ;;
   esac
 }
 
 # _wb_link_app_file <index> <relpath>: adds the File Registry row for relpath
 # when index.md has a `## File Registry` section and no row for it yet. The
-# row goes after the section's last table row; the `(no entries yet)`
-# placeholder row of that section is dropped. Any other index.md is left
-# alone. rc 0 always.
+# row goes after the section's last table row and has that table's shape: one
+# cell per header column, and a link in the first cell when the last row has
+# one. `Lines` gets the line count, `Read when` / `Skip when` their own
+# wording, `Description` or `Topics` (else the last column) the description,
+# any other column a dash. The `(no entries yet)` placeholder row of that
+# section is dropped. Any other index.md is left alone. rc 0 always.
 _wb_link_app_file() {
-  local index="$1" rel="$2" row
+  local index="$1" rel="$2" what lines
   [ -f "$index" ] || return 0
   grep -qE '^## File Registry[[:space:]]*$' "$index" || return 0
-  if awk -v p="$rel" '
-    /^## File Registry[[:space:]]*$/ { on = 1; next }
-    on && /^## / { on = 0 }
-    on && /^\|/ {
-      split($0, c, "|"); v = c[2]
-      gsub(/^[ \t`]+|[ \t`]+$/, "", v)
-      if (v == p) { found = 1 }
-    }
-    END { exit found ? 0 : 1 }' "$index"; then
+  if _wb_registry_paths "$index" | grep -xF -- "$rel" >/dev/null; then
     return 0
   fi
-  row=$(_wb_app_row "$rel")
-  [ -n "$row" ] || return 0
-  awk -v row="$row" '
+  what=$(_wb_app_text "$rel" what)
+  [ -n "$what" ] || return 0
+  lines=$(wc -l 2>/dev/null <"${index%/*}/$rel" | tr -d ' ') || lines=""
+  awk -v rel="$rel" -v what="$what" -v lines="${lines:-—}" \
+    -v readw="$(_wb_app_text "$rel" read)" -v skipw="$(_wb_app_text "$rel" skip)" '
+    function trim(v) { gsub(/^[ \t]+|[ \t\r]+$/, "", v); return v }
+    # The new row, shaped by header line h; linked: first cell is a link.
+    function build(h, linked,   c, n, i, name, cell, described, r) {
+      h = trim(h); sub(/^\|/, "", h); sub(/\|$/, "", h)
+      n = split(h, c, "|")
+      for (i = 2; i <= n; i++) {
+        name = tolower(trim(c[i]))
+        if (name == "lines") cell[i] = lines
+        else if (name ~ /^read when/) { cell[i] = readw; described = 1 }
+        else if (name ~ /^skip when/) cell[i] = skipw
+        else if (name == "description" || name == "topics") { cell[i] = what; described = 1 }
+        else cell[i] = "—"
+      }
+      if (!described && n > 1 && cell[n] == "—") cell[n] = what
+      r = "| " (linked ? "[" rel "](" rel ")" : rel) " |"
+      for (i = 2; i <= n; i++) r = r " " cell[i] " |"
+      return r
+    }
     { line[NR] = $0 }
-    /^## File Registry[[:space:]]*$/ { start = NR; next }
+    /^## File Registry[ \t\r]*$/ { start = NR; next }
     start && !stop && /^## / { stop = NR }
     END {
       if (!stop) stop = NR + 1
       last = 0
       for (i = start + 1; i < stop; i++) if (line[i] ~ /^\|/) last = i
+      if (last) {
+        head = last
+        while (head - 1 > start && line[head - 1] ~ /^\|/) head--
+        row = build(line[head], line[last] ~ /^\|[ \t]*\[[^]]*\]\(/)
+      }
       for (i = 1; i <= NR; i++) {
         if (i > start && i < stop && line[i] ~ /^\|[ \t]*\(no entries yet\)[ \t]*\|/) {
           if (i == last) print row
           continue
         }
-        if (last == 0 && i == start) { print line[i]; print ""; print row; continue }
         print line[i]
+        if (last == 0 && i == start) {
+          print ""
+          print "| File | Description |"
+          print "|---|---|"
+          print build("| File | Description |", 0)
+        }
         if (i == last) print row
       }
     }' "$index" >"$index.tmp.$$" && mv "$index.tmp.$$" "$index"
