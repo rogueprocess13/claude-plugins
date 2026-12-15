@@ -465,6 +465,7 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_file.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_file_sites.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_zone.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_worker_zone_loader.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_zone_writes.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_zone_io.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_log_reads.py -v

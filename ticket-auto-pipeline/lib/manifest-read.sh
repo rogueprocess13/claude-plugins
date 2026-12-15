@@ -32,22 +32,30 @@
 # Callers that need to distinguish "no manifest" from "field absent" must
 # check the exit code — never assume empty output means "not planned".
 
-# The manifest is in a worker's folder (two-user-split P3b). This file also
-# works when it is copied alone: the read is then the plain one, and is
-# refused when there is a deployment file.
-if ! declare -f wz_open >/dev/null 2>&1; then
-  if [ -f "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh" ]; then
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late) the plain commands stand in; with a deployment file they refuse.
+if ! declare -f _wz_judge >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
     # shellcheck source=worker-zone.sh
-    source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+    source "${_wz_dir}worker-zone.sh"
   else
-    wz_open() {
-      _WZ_PATH="$2"
-      [ ! -e /etc/fleet-controller/deployment.json ] &&
-        [ ! -L /etc/fleet-controller/deployment.json ]
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      return 1
     }
+    wz_open() { _WZ_PATH="$2" && _wz_absent "$2"; }
     wz_close() { _WZ_PATH=""; }
   fi
+  unset _wz_dir
 fi
+# <<< worker-zone loader
 
 # log-dir.sh — the per-ticket state dir resolver (state-root-anchor).
 declare -f ticket_log_dir_or >/dev/null 2>&1 ||

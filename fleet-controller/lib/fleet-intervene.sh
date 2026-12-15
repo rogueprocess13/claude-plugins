@@ -6,9 +6,32 @@
 # NOTE: Does NOT set -euo pipefail — this is a sourceable library.
 # Callers are responsible for shell flags.
 
-# Writes into a worker's folder (two-user-split P3b).
-# shellcheck source=worker-zone.sh
-declare -f wz_append >/dev/null 2>&1 || source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late) the plain commands stand in; with a deployment file they refuse.
+if ! declare -f _wz_judge >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  else
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_stop() { _wz_absent "$1" && touch "$1"; }
+    wz_open() { _WZ_PATH="$2" && _wz_absent "$2"; }
+    wz_close() { _WZ_PATH=""; }
+    wz_on() { ! _wz_absent 2>/dev/null; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
 
 # Source config for threshold defaults
 _INTERVENE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -325,7 +348,8 @@ fleet_stop_background() {
     if wz_on; then
       # Two-user deployment: no link is followed, and the ticket's folder is
       # fleetd's to make. Without it no worker has started: nothing to stop.
-      wz_stop "$stop_file" 2>/dev/null || true
+      # A refusal leaves one line.
+      wz_stop "$stop_file" || true
       continue
     fi
     if _fleet_control_state_live && [ "$control_dir" != "${control_dir#/}" ]; then

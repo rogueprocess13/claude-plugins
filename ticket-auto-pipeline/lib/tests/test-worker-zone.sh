@@ -338,6 +338,83 @@ test_the_section_writers_refuse_in_control() {
   ok "notes.md is as it was" '# Notes' "$(cat "$TOP/zone/notes.md")"
 }
 
+# How an agent's zsh sees a library: BASH_SOURCE is empty. bash has the same
+# when the text is evaluated and not sourced.
+unsourced() {                                                                                                                        # <library> <code>
+  (cd "$TOP/zone" && timeout 60 bash -c 'set -eo pipefail; [ -z "${BASH_SOURCE[0]:-}" ]; eval "$(cat "$1")"; eval "$2"' _ "$1" "$2") # trust-ok: the code is this test's own text
+}
+zsh_run() {                                                                     # <library> <code>
+  (cd "$TOP/zone" && timeout 60 zsh -f -c 'source "$1"; eval "$2"' _ "$1" "$2") # trust-ok: the code is this test's own text
+}
+
+test_a_library_loads_with_bash_source_empty() {
+  local how log="$TOP/zone/logs/T-1-pipeline.log" lib
+  local hows=(unsourced)
+  rm -f "$TOP/etc/deployment.json"
+  if command -v zsh >/dev/null 2>&1; then hows+=(zsh_run); else echo "  note: zsh not installed; its form is not run"; fi
+  for how in "${hows[@]}"; do
+    fresh
+    ok "$how: a verdict is recorded" 0 "$(CLAUDE_SKILLS_LIB="$LIB" LOG_FILE="$log" rc "$how" "$LIB/verifier-result.sh" 'verify_record_verdict browser FAIL 2 3 1')"
+    ok "$how: the verdict line" 1 "$(grep -c 'verifier-result.*FAIL' "$log")"
+    CLAUDE_SKILLS_LIB="$LIB" "$how" "$LIB/pr-evidence.sh" "record_pr_created '$log' T-1 https://github.com/o/r/pull/7" >/dev/null 2>&1 || true
+    ok "$how: the pull request line" 1 "$(grep -c '|META|pr-created|' "$log")"
+    # No setting: the synced folder under HOME.
+    mkdir -p "$HOME/.claude/skills"
+    ln -sfn "$LIB" "$HOME/.claude/skills/lib"
+    ok "$how: the synced folder" real "$("$how" "$LIB/verifier-result.sh" 'declare -f _wz_judge >/dev/null && echo real' 2>/dev/null)"
+    rm -f "$HOME/.claude/skills/lib"
+    for lib in heartbeat capture-transcript phase-inspector plan-binding verify-checkpoint corrections-parse; do
+      ok "$how: $lib.sh" real "$(CLAUDE_SKILLS_LIB="$LIB" "$how" "$LIB/$lib.sh" 'declare -f _wz_judge >/dev/null && echo real' 2>/dev/null)"
+    done
+  done
+}
+
+test_a_library_by_a_name_with_no_folder() {
+  ok "beside the file, not from PATH" real "$(cd "$LIB" && bash -c 'shopt -u sourcepath; source verifier-result.sh; declare -f _wz_judge >/dev/null && echo real')"
+}
+
+# The sync copies worker-zone.sh late: for a moment it is not there.
+test_worker_zone_is_not_there_yet() {
+  local alone="$TOP/alone" f d
+  fresh
+  rm -rf "$alone"
+  cp -R "$LIB" "$alone"
+  rm "$alone/worker-zone.sh"
+  f="$TOP/zone/logs/f"
+  # Every stand-in there is, in one script.
+  (cd "$FLEET/fleetd/tests" && python3 -c 'import worker_zone_loader as w; print(w.render(set(w.STAND_INS)), end="")') >"$alone/all.sh"
+  sed -i "s|/etc/fleet-controller/deployment.json|$TOP/etc/deployment.json|g" "$alone"/*.sh
+  rm -f "$TOP/etc/deployment.json"
+  alone() { (cd "$TOP/zone/logs" && bash -c 'set -eo pipefail; source "$1"; eval "$2"' _ "$alone/all.sh" "$1"); } # trust-ok: the code is this test's own text
+  alone 'wz_append f "a|b %s"; wz_append_own f c; wz_put p x; wz_put p y; wz_new n 1; wz_stop s; wz_ensure e
+    wz_mkdir d/e; wz_copy p c; wz_open read p; cat "$_WZ_PATH" >o; wz_close; wz_rm n none; if wz_on; then touch on; fi'
+  ok "no deployment file: the plain commands" 'a|b %s
+c' "$(cat "$f")"
+  ok "every file" "c d e f o p s y y y" "$(cd "$TOP/zone/logs" && { ls && cat p c o; } | xargs)"
+  ok "a library alone" 0 "$(LOG_FILE="$f" rc bash -c 'source "$1/verifier-result.sh"; verify_record_verdict browser FAIL 2 3 1' _ "$alone")"
+  ok "records its line" 1 "$(grep -c 'verifier-result.*FAIL' "$f")"
+  deployment 4242
+  fresh
+  echo keep >"$f"
+  for d in 'wz_append f x' 'wz_append_own f x' 'wz_put f x' 'wz_put_stdin f' 'wz_new g x' 'wz_stop g' 'wz_ensure g' \
+    'wz_mkdir g' 'wz_copy f g' 'wz_rm f' 'wz_open read f' 'wz_open lock g'; do
+    ok "refused: $d" 1 "$(rc alone "$d")"
+  done
+  ok "one line" 1 "$(alone 'wz_append f x' 2>&1 | wc -l)"
+  ok "on" 0 "$(rc alone wz_on)"
+  ok "nothing changed" "f keep" "$(cd "$TOP/zone/logs" && { ls && cat f; } | xargs)"
+  ok "a manifest is refused, not absent" 2 "$(
+    mkdir -p "$REPOS_ROOT/.ticket-auto/initiatives/E-1/epic"
+    echo '{"stage": "Done"}' >"$REPOS_ROOT/.ticket-auto/initiatives/E-1/epic/manifest.json"
+    rc bash -c 'source "$1/manifest-read.sh"; get_epic_manifest_field E-1 stage' _ "$alone"
+  )"
+  # The file arrives: the next library loads it over the stand-ins.
+  cp "$ZLIB/worker-zone.sh" "$alone/"
+  ok "the real one replaces the stand-ins" real "$(bash -c '
+    mv "$1/worker-zone.sh" "$1/w"; source "$1/heartbeat.sh"; mv "$1/w" "$1/worker-zone.sh"
+    source "$1/log-route.sh"; declare -f _wz_judge >/dev/null && echo real' _ "$alone")"
+}
+
 echo "worker zone ($LIB)"
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do
   [ -z "${1:-}" ] || [[ "$t" == *"$1"* ]] || continue
