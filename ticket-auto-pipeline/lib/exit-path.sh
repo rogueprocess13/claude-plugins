@@ -35,6 +35,10 @@
 # firing on real evidence is now visible in the log it fired against,
 # instead of only in this function's return value.
 
+# Writes into a worker's folder (two-user-split P3b).
+# shellcheck source=worker-zone.sh
+declare -f wz_append >/dev/null 2>&1 || source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+
 # ── Current-run window (#821) ──────────────────────────────────────────────────
 
 # _exitpath_run_window LOG_FILE
@@ -324,11 +328,11 @@ _derive_failure_class_evidence() {
 # error.
 _log_failure_class_override() {
   local log_file="$1" suppressed_class="$2" outcome="$3"
-  {
+  wz_append "$log_file" "$(
     printf '%s|META|failure-class-override|info|' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     jq -nc --arg class "$suppressed_class" --arg outcome "$outcome" \
       '{suppressed_class: $class, outcome: $outcome, reason: "completed outcome overrides evidence-based failure_class"}' 2>/dev/null
-  } >>"$log_file" 2>/dev/null || true
+  )" 2>/dev/null || true
 }
 
 # derive_failure_class LOG_FILE

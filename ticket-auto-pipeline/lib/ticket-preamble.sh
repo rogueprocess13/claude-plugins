@@ -84,6 +84,10 @@ if ! declare -f _plog >/dev/null 2>&1; then
   [ -f "$_TP_LIB_DIR/heartbeat.sh" ] && source "$_TP_LIB_DIR/heartbeat.sh"
 fi
 
+# Writes into a worker's folder (two-user-split P3b).
+# shellcheck source=worker-zone.sh
+declare -f wz_append >/dev/null 2>&1 || source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+
 # claude_md_field — the one CLAUDE.md field grammar (see _tp_context_field).
 source "$_TP_LIB_DIR/claude-md-field.sh"
 
@@ -571,7 +575,7 @@ ticket_preamble_run() {
   # ./logs/{TID}-* files and the resolver's answer are the same directory.
   LOGS_DIR="${LOGS_DIR:-$PROJECT_DIR/logs}"
   _tp_log_dir_anchor "$PROJECT_DIR" "$LOGS_DIR" || return $TP_USAGE
-  mkdir -p "$LOGS_DIR"
+  wz_mkdir "$LOGS_DIR"
   local LOG_FILE="$LOGS_DIR/${TICKET_ID}-pipeline.log"
   local HB_LOG_FILE="$LOGS_DIR/${TICKET_ID}-heartbeat.log"
   local CLAUDE_LOG_FILE="$LOGS_DIR/${TICKET_ID}-claude.log"
@@ -610,7 +614,7 @@ ticket_preamble_run() {
   # written *into* it. SKILL.md orders these the other way round and gets away
   # with it only because `>>` creates the file; a log whose first line is a
   # gate-stop reads to detect-resume.sh as a v0 log needing grace.
-  touch "$LOG_FILE"
+  wz_ensure "$LOG_FILE"
   if ! grep -q '^[^|]*|META|schema|info|' "$LOG_FILE" 2>/dev/null; then
     _plog "$LOG_FILE" "META" "schema" "info" "1"
   fi

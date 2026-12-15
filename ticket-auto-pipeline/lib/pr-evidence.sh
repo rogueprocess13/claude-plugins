@@ -36,6 +36,10 @@
 # Sourceable library. -u and -e intentionally omitted (repo convention: shell
 # snapshots inject ZSH_VERSION; sourcing must not change the caller's flags).
 
+# Writes into a worker's folder (two-user-split P3b).
+# shellcheck source=worker-zone.sh
+declare -f wz_append >/dev/null 2>&1 || source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+
 # control_git / control_git_legacy: the two names this file uses for git
 # (lib/control-git.sh, control-trust-audit S8). With that file missing both
 # names fail closed (exit 127): git is never run in its place.
@@ -94,7 +98,7 @@ _pe_recorded() {
 
 _pe_append() {
   local log="$1" json="$2"
-  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|pr-created|info|${json}" >>"$log"
+  wz_append "$log" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|pr-created|info|${json}"
 }
 
 record_pr_created() {
@@ -151,7 +155,7 @@ _pe_origin_slug() {
 }
 
 _pe_warn() {
-  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|pr-evidence|warn|$2" >>"$1"
+  wz_append "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|pr-evidence|warn|$2"
 }
 
 # _pe_verify <branch> <target...> → prints the PR url when gh confirms the

@@ -6,6 +6,10 @@
 # references that trigger false-positive "unbound variable" errors.
 set -eo pipefail
 
+# Writes into a worker's folder (two-user-split P3b).
+# shellcheck source=worker-zone.sh
+declare -f wz_append >/dev/null 2>&1 || source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+
 # ── append_correction ──────────────────────────────────────────────────────────
 # Atomically appends a single CORRECTIONS block to notes.md.
 # Usage: append_correction <notes-path> <fact> <source> <corrected>
@@ -33,11 +37,26 @@ append_correction() {
   # Critical section: flock prevents concurrent append_correction calls
   # from reading the same notes.md state and silently overwriting each
   # other's writes. Mirrors flow.sh's existing flock pattern.
-  exec 9>"$lockfile"
+  wz_open lock "$lockfile" || true
+  exec 9>"$_WZ_PATH"
+  wz_close
   flock 9 || {
     echo "append_correction: failed to acquire lock on $notes" >&2
     return 1
   }
+
+  # Control never replaces a worker's notes.md: it adds the block to it.
+  if wz_on; then
+    wz_append "$notes" "<!-- CORRECTIONS -->
+- fact: $fact
+- source: $source
+- corrected: $corrected
+<!-- /CORRECTIONS -->" || {
+      echo "append_correction: could not add to $notes" >&2
+      return 1
+    }
+    return 0
+  fi
 
   if [ -f "$notes" ]; then
     cat "$notes" >"$notes_tmp" 2>/dev/null || {

@@ -6,6 +6,10 @@
 # errors in this bash version when nounset is active.
 set -eo pipefail
 
+# Writes into a worker's folder (two-user-split P3b).
+# shellcheck source=worker-zone.sh
+declare -f wz_append >/dev/null 2>&1 || source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+
 # Persist raw agent output to disk for deep-dive debugging.
 #
 # Args:
@@ -33,13 +37,15 @@ capture_agent_result() {
     return 1
   fi
 
-  mkdir -p "./logs"
+  wz_mkdir "./logs"
 
   local log_path="./logs/${ticket_id}-${phase}-agent.log"
 
   if [ -n "$attempt" ]; then
-    printf -- "--- Attempt %s ---\n" "$attempt" >>"$log_path"
-    printf "%s\n" "$result" >>"$log_path"
+    wz_append "$log_path" "--- Attempt ${attempt} ---
+${result}"
+  elif wz_on; then
+    wz_rm "$log_path" && wz_append "$log_path" "$result"
   else
     printf "%s\n" "$result" >"$log_path"
   fi

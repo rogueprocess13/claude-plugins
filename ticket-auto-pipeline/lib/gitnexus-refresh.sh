@@ -65,6 +65,11 @@
 # control_git / control_git_legacy: the two names this file uses for git
 # (lib/control-git.sh, control-trust-audit S8). With that file missing both
 # names fail closed (exit 127): git is never run in its place.
+
+# Writes into a worker's folder (two-user-split P3b).
+# shellcheck source=worker-zone.sh
+declare -f wz_append >/dev/null 2>&1 || source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+
 if ! declare -f control_git >/dev/null 2>&1; then
   if [ -f "$(dirname "${BASH_SOURCE[0]}")/control-git.sh" ]; then
     # shellcheck source=control-git.sh
@@ -94,7 +99,7 @@ _gr_iso() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
 _gr_log() {
   [ -n "$_GR_LOG" ] || return 0
-  echo "$(_gr_iso)|META|$1|$2|$3" >>"$_GR_LOG" 2>/dev/null || true
+  wz_append "$_GR_LOG" "$(_gr_iso)|META|$1|$2|$3" 2>/dev/null || true
 }
 
 # _gr_slug <url> — owner/name of a git remote URL, lower-cased.

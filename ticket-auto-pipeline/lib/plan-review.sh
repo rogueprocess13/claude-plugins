@@ -87,6 +87,10 @@
 # ZSH_VERSION references that trigger false-positive "unbound variable"
 # errors in this bash version when nounset is active.
 
+# Writes into a worker's folder (two-user-split P3b).
+# shellcheck source=worker-zone.sh
+declare -f wz_append >/dev/null 2>&1 || source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+
 _PRV_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # plan_review_mode <LOG> — router | inline.
@@ -265,6 +269,16 @@ _prv_ticket_dir() {
   )
 }
 
+# _prv_abs <dir> — the absolute path. In a two-user deployment a link in it
+# is kept, so the hardened reader and writer see and refuse it.
+_prv_abs() {
+  if wz_on; then
+    realpath -ms -- "$1" 2>/dev/null || printf '%s' "$1"
+  else
+    realpath "$1" 2>/dev/null || printf '%s' "$1"
+  fi
+}
+
 # _prv_plan_paths <ticket dir> — the plan artifact, one absolute path per line
 # (simple-fix.md, or the openspec change dir).
 _prv_plan_paths() {
@@ -302,7 +316,7 @@ _prv_prepare() {
   local dir complexity="" plan=""
   dir=$(_prv_ticket_dir)
   if [ -n "$dir" ] && [ -d "$dir" ]; then
-    dir=$(realpath "$dir" 2>/dev/null || printf '%s' "$dir")
+    dir=$(_prv_abs "$dir")
     complexity=$(
       # shellcheck source=notes-parse.sh
       source "$_PRV_DIR/notes-parse.sh" 2>/dev/null || exit 0
@@ -324,14 +338,14 @@ _prv_prepare() {
     ! grep -q '|META|gate-warn|warn|PLAN_REVIEW_SELF_REVIEW_IGNORED' "$_prv_log" 2>/dev/null; then
     _prv_plog META gate-warn warn "PLAN_REVIEW_SELF_REVIEW_IGNORED — EXEC self-reviewed in router mode; the independent review runs anyway"
   fi
-  local round result out repos
+  local round result out repos text
   round=$(plan_review_round "$_prv_log")
   result="$dir/plan-review.md"
-  rm -f "$result" 2>/dev/null || true
+  wz_rm "$result" 2>/dev/null || true
   out="${_prv_out:-./logs/${_prv_tid}-plan-review-instructions.txt}"
   repos="${_prv_repos_root:-${REPOS_ROOT:-}}"
-  mkdir -p "$(dirname "$out")" 2>/dev/null || true
-  {
+  wz_mkdir "$(dirname "$out")" 2>/dev/null || true
+  text=$(
     printf 'You have no Bash tool: skip the "Before starting, run" line above.\n'
     printf 'Ticket: %s. Review round: %s.\n' "$_prv_tid" "$round"
     printf 'Ticket workspace (read context.md and notes.md there): %s\n' "$dir"
@@ -340,8 +354,8 @@ _prv_prepare() {
       printf 'Repositories root (every Grep and Glob call must pass a path inside it or inside the ticket workspace): %s\n' "$repos"
     fi
     printf 'Result file (the only file you write): %s\n' "$result"
-  } >"$out.tmp.$$" 2>/dev/null && mv -f "$out.tmp.$$" "$out" 2>/dev/null || {
-    rm -f "$out.tmp.$$" 2>/dev/null || true
+  )
+  wz_put "$out" "$text" 2>/dev/null || {
     echo "plan-review: could not write instructions to $out" >&2
     echo "PLAN_REVIEW_READY=skip"
     return 0
@@ -357,6 +371,18 @@ _prv_prepare() {
 _prv_notes_append() {
   local notes="$1" result="$2" verdict="$3" round="$4" tmp
   [ -f "$notes" ] || return 0
+  if wz_on; then
+    # Control adds to a worker's notes.md and never replaces it, and the
+    # findings come from the file the hardened reader opened.
+    wz_open read "$result" || return 0
+    tmp=$(
+      printf '\n## Adversarial Review\n\n**Verdict:** %s (independent plan review, round %s, router STEP_2_2)\n\n' "$verdict" "$round"
+      awk '/^## Findings[[:space:]]*$/ { on = 1 } on' "$_WZ_PATH"
+    )
+    wz_close
+    wz_append "$notes" "$tmp" || true
+    return 0
+  fi
   tmp="$notes.plan-review.$$"
   {
     cat "$notes"
@@ -387,7 +413,7 @@ _prv_done() {
   [ -n "$_prv_log" ] || _prv_usage
   local dir result round cap verdict decision vr blocked
   dir=$(_prv_ticket_dir)
-  [ -z "$dir" ] || dir=$(realpath "$dir" 2>/dev/null || printf '%s' "$dir")
+  [ -z "$dir" ] || dir=$(_prv_abs "$dir")
   result="${dir:-.}/plan-review.md"
   round=$(plan_review_round "$_prv_log")
   cap=$(plan_review_cap)
@@ -423,7 +449,7 @@ _prv_done() {
     verdict=PASS vr=PASS
   fi
 
-  cp -f "$result" "${result%.md}-r${round}.md" 2>/dev/null || true
+  wz_copy "$result" "${result%.md}-r${round}.md" 2>/dev/null || true
   _prv_notes_append "$dir/notes.md" "$result" "$verdict" "$round"
 
   _prv_plog EXEC adversarial-review done "$verdict — independent review round $round: findings=$PRV_FINDINGS blockers=$PRV_BLOCKERS"
@@ -462,23 +488,23 @@ _prv_done() {
 
 _prv_revise() {
   [ -n "$_prv_log" ] || _prv_usage
-  local dir out round plan
+  local dir out round plan text
   dir=$(_prv_ticket_dir)
-  [ -z "$dir" ] || dir=$(realpath "$dir" 2>/dev/null || printf '%s' "$dir")
+  [ -z "$dir" ] || dir=$(_prv_abs "$dir")
   # The round whose findings are being answered is the last one run.
   round=$(($(plan_review_round "$_prv_log") - 1))
   [ "$round" -ge 1 ] || round=1
   plan=$(_prv_plan_paths "$dir")
   out="${_prv_out:-./logs/${_prv_tid}-plan-revise-instructions.txt}"
-  mkdir -p "$(dirname "$out")" 2>/dev/null || true
-  {
+  wz_mkdir "$(dirname "$out")" 2>/dev/null || true
+  text=$(
     printf 'An independent plan review (round %s) BLOCKED this plan. ' "$round"
     printf 'Before anything else: read %s/plan-review.md and revise the plan artifact (%s) so every `blocker` finding is resolved; address the other findings where the fix is small. ' "$dir" "${plan:-see notes.md}"
     printf 'Append a `## Plan Review Response (round %s)` section to notes.md with one line per finding id saying what changed, or why nothing did. ' "$round"
     printf 'Do not edit plan-review.md or any `## Adversarial Review` section, and do not write an adversarial-review log line. '
     printf 'Then run Step 3.4 (appraise-exec-coherence.sh) again and continue the skill from Step 3.5. Follow the skill exactly for the rest.\n'
-  } >"$out.tmp.$$" 2>/dev/null && mv -f "$out.tmp.$$" "$out" 2>/dev/null || {
-    rm -f "$out.tmp.$$" 2>/dev/null || true
+  )
+  wz_put "$out" "$text" 2>/dev/null || {
     echo "plan-review: could not write revise instructions to $out" >&2
     return 0
   }

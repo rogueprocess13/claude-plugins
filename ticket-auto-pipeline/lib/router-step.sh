@@ -105,6 +105,10 @@
 # errors in this bash version when nounset is active.
 set -eo pipefail
 
+# Writes into a worker's folder (two-user-split P3b).
+# shellcheck source=worker-zone.sh
+declare -f wz_append >/dev/null 2>&1 || source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+
 _RS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Heartbeat fallback events that are designed paths, not degradations (#907):
@@ -346,8 +350,15 @@ _rs_inspector() {
   ) || true
   if grep -q '^INSPECTOR_INSTRUCTIONS=' <<<"$_pi_out"; then
     local _out="${_rs_out:-./logs/${_rs_tid}-${_rs_phase_lower}-inspector-instructions.txt}"
-    mkdir -p "$(dirname "$_out")" 2>/dev/null || true
-    if printf '%s\n' "$_pi_out" |
+    wz_mkdir "$(dirname "$_out")" 2>/dev/null || true
+    if wz_on; then
+      _pi_out=$(awk '/^INSPECTOR_INSTRUCTIONS=/{sub(/^INSPECTOR_INSTRUCTIONS=/,""); found=1; print; next} found{print}' <<<"$_pi_out")
+      if wz_put "$_out" "$_pi_out"; then
+        echo "PHASE_INSPECTOR_READY=$_rs_phase"
+        echo "INSPECTOR_INSTRUCTIONS_FILE=$_out"
+        return 0
+      fi
+    elif printf '%s\n' "$_pi_out" |
       awk '/^INSPECTOR_INSTRUCTIONS=/{sub(/^INSPECTOR_INSTRUCTIONS=/,""); found=1; print; next} found{print}' \
         >"$_out.tmp.$$" 2>/dev/null && mv -f "$_out.tmp.$$" "$_out" 2>/dev/null; then
       echo "PHASE_INSPECTOR_READY=$_rs_phase"
@@ -415,7 +426,7 @@ _rs_inspector_validate() {
       <<<"$det" 2>/dev/null) || return 0
   fi
   out=$(jq -c . <<<"$out" 2>/dev/null) || return 0
-  printf '%s|META|phase-inspector|info|%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$out" >>"$log" 2>/dev/null || true
+  wz_append "$log" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|phase-inspector|info|$out" 2>/dev/null || true
   echo "router-step: $_rs_phase inspector verdict re-asserted by bash (last line missing or disagreed)" >&2
   return 0
 }

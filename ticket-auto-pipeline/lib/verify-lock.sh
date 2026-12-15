@@ -75,6 +75,10 @@
 # META|verify-lock-self-wait line when TAP_LOG is set). A live holder for
 # any other ticket is never signalled — that caller waits as before.
 
+# Writes into a worker's folder (two-user-split P3b).
+# shellcheck source=worker-zone.sh
+declare -f wz_append >/dev/null 2>&1 || source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+
 # shellcheck source=ticket-tmp.sh
 source "$(dirname "${BASH_SOURCE[0]:-.}")/ticket-tmp.sh" 2>/dev/null ||
   source "${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/ticket-tmp.sh" 2>/dev/null || true
@@ -359,7 +363,7 @@ _verify_lock_stop_same_ticket() {
     echo "verify-lock: ${msg}." >&2
     local plog="${TAP_LOG:-${LOG_FILE:-}}"
     [ -n "$plog" ] && [ -f "$plog" ] &&
-      printf '%s|META|verify-lock-self-wait|warn|%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$msg" >>"$plog"
+      wz_append "$plog" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|verify-lock-self-wait|warn|$msg"
     return 0
   fi
   [ "$(cat "$token_file" 2>/dev/null || true)" = "$old" ] || return 0

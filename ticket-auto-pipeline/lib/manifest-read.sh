@@ -32,6 +32,23 @@
 # Callers that need to distinguish "no manifest" from "field absent" must
 # check the exit code — never assume empty output means "not planned".
 
+# The manifest is in a worker's folder (two-user-split P3b). This file also
+# works when it is copied alone: the read is then the plain one, and is
+# refused when there is a deployment file.
+if ! declare -f wz_open >/dev/null 2>&1; then
+  if [ -f "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+  else
+    wz_open() {
+      _WZ_PATH="$2"
+      [ ! -e /etc/fleet-controller/deployment.json ] &&
+        [ ! -L /etc/fleet-controller/deployment.json ]
+    }
+    wz_close() { _WZ_PATH=""; }
+  fi
+fi
+
 # log-dir.sh — the per-ticket state dir resolver (state-root-anchor).
 declare -f ticket_log_dir_or >/dev/null 2>&1 ||
   source "$(dirname "${BASH_SOURCE[0]}")/log-dir.sh" 2>/dev/null || true
@@ -119,12 +136,20 @@ _manifest_read_field() {
   # read whether or not log-dir.sh is beside this file.
   _manifest_guard "$manifest_path" || return 1
 
-  if ! jq -e . "$manifest_path" >/dev/null 2>&1; then
+  # Two-user deployment: opened once by the hardened reader, and refused is
+  # "cannot read", never "no manifest".
+  if ! wz_open read "$manifest_path"; then
+    echo "manifest-read: refused: $manifest_path" >&2
+    return 2
+  fi
+  if ! jq -e . "$_WZ_PATH" >/dev/null 2>&1; then
+    wz_close
     echo "manifest-read: malformed JSON in $manifest_path" >&2
     return 2
   fi
 
-  jq -r --arg f "$field" 'if has($f) then (.[$f] | tostring) else empty end' "$manifest_path"
+  jq -r --arg f "$field" 'if has($f) then (.[$f] | tostring) else empty end' "$_WZ_PATH"
+  wz_close
   return 0
 }
 

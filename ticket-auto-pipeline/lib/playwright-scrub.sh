@@ -26,6 +26,10 @@
 
 set -u
 
+# Writes into a worker's folder (two-user-split P3b).
+# shellcheck source=worker-zone.sh
+declare -f wz_append >/dev/null 2>&1 || source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+
 _ps_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 case "${1:-}" in
@@ -38,6 +42,14 @@ case "${1:-}" in
   exit 2
   ;;
 esac
+
+# Two-user deployment: the snapshots are the worker's files, and control
+# neither rewrites another user's file nor follows a path in its folder.
+if wz_on; then
+  echo "playwright-scrub: not run by control in a two-user deployment; the worker scrubs its own snapshots" >&2
+  echo "PLAYWRIGHT_SCRUB files=0 redacted=0"
+  exit 0
+fi
 
 _ps_dirs=()
 if [ $# -gt 0 ]; then

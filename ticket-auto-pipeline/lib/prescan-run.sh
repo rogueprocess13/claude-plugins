@@ -58,6 +58,10 @@
 # errors in this bash version when nounset is active.
 set -eo pipefail
 
+# Writes into a worker's folder (two-user-split P3b).
+# shellcheck source=worker-zone.sh
+declare -f wz_append >/dev/null 2>&1 || source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+
 _PR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 _pr_usage() {
@@ -192,13 +196,16 @@ _pr_gate() {
     esac
 
     lock_file="$_pr_repos_root/.ticket-auto/$slug/.lock"
-    mkdir -p "$(dirname "$lock_file")" 2>/dev/null || true
-    if exec {_pr_lock_fd}>"$lock_file" 2>/dev/null && flock -n "$_pr_lock_fd"; then
+    wz_mkdir "$(dirname "$lock_file")" 2>/dev/null || true
+    if wz_open lock "$lock_file" && exec {_pr_lock_fd}>"$_WZ_PATH" 2>/dev/null &&
+      flock -n "$_pr_lock_fd"; then
+      wz_close
       _pr_plog MAINTENANCE prescan waiting "$slug prescan triggered ($PRESCAN_STATUS)"
       _pr_release
       _pr_emit "$repo" "$slug" "$PRESCAN_STATUS"
       return 0
     fi
+    wz_close
     _pr_release
     _pr_plog MAINTENANCE prescan skip "$slug locked by another process"
   done

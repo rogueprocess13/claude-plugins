@@ -23,8 +23,10 @@ ones that are left, per file, against
   among its options whose target names something in a worker's folder
   (a log, the outbox, a manifest, notes, the run records, the scratch files,
   the ticket workspace), directly or through a variable set from such a name
-  in the same file. These scripts have no hardened writer; they run as
-  control and are the larger part of what is left.
+  in the same file. In a two-user deployment these scripts write through
+  `lib/worker-zone.sh` (slice P3b), which starts `fleetd/zone_io.py`; the
+  lines counted are the plain form a script or that library keeps for a
+  deployment with no deployment file, and the sites left for slice P3c.
 
 Rules, the same as the other baselines of this repository:
 
@@ -62,9 +64,11 @@ REL = 'fleet-controller/fleetd/tests/fixtures/worker-zone/plain-writes.tsv'
 BASELINE = REPO / REL
 CONTROL_LIST = REPO / 'scripts' / 'no-eval-source-control.txt'
 WRITER = 'worker_file.py'
-# Its one write function takes the path as an argument, so every write line
+# Their write functions take the path as an argument, so every write line
 # counts.
-BASH_WRITERS = ('ticket-auto-pipeline/lib/manifest-write.sh',)
+BASH_WRITERS = tuple(f'ticket-auto-pipeline/lib/{name}.sh' for name in (
+    'capture-transcript', 'events', 'heartbeat', 'log-route',
+    'manifest-write', 'run-summary', 'worker-zone'))
 
 # ── Python ──────────────────────────────────────────────────────────────────
 
@@ -368,7 +372,7 @@ class Repository(unittest.TestCase):
         found = sites()
         self.assertGreater(
             len(found['fleet-controller/fleetd/supervisor.py']), 10)
-        self.assertIn('ticket-auto-pipeline/lib/events.sh', found)
+        self.assertIn('ticket-auto-pipeline/lib/log-dir.sh', found)
         self.assertNotIn(f'fleet-controller/fleetd/{WRITER}', found)
 
 

@@ -477,7 +477,7 @@ test_missing_autonomy_lib_keeps_the_risk_sentence() {
   t=$(_mk "$(_risk_manifest '[]' true)")
   _mode_line "$t" auto
   lib=$(mktemp -d -p "$WORK")
-  cp "$LIB_DIR/hold-question.sh" "$LIB_DIR/manifest-read.sh" "$LIB_DIR/log-dir.sh" "$lib/"
+  cp "$LIB_DIR/hold-question.sh" "$LIB_DIR/manifest-read.sh" "$LIB_DIR/log-dir.sh" "$LIB_DIR/worker-zone.sh" "$lib/"
   out=$(cd "$t" && env -u CLAUDE_SKILLS_LIB REPOS_ROOT="$t/repos" bash "$lib/hold-question.sh" text "$TID" manual-mode "$(_log "$t")")
   [ "$out" = "$RISK_SENTENCE" ] || {
     echo "got: $out" >&2
@@ -611,7 +611,7 @@ test_router_skill_line_prints_the_question() {
   _held_line "$t" gate "complex ticket"
   home=$(mktemp -d -p "$WORK")
   mkdir -p "$home/.claude/skills/lib"
-  cp "$LIB_DIR/hold-question.sh" "$LIB_DIR/manifest-read.sh" "$LIB_DIR/log-dir.sh" "$home/.claude/skills/lib/"
+  cp "$LIB_DIR/hold-question.sh" "$LIB_DIR/manifest-read.sh" "$LIB_DIR/log-dir.sh" "$LIB_DIR/worker-zone.sh" "$home/.claude/skills/lib/"
   line=$(_router_line "$(_log "$t")") || return 1
   out=$(cd "$t" && HOME="$home" REPOS_ROOT="$t/repos" bash -c "$line" 2>/dev/null)
   [ "$out" = "Gate held for $TID. $COMPLEX_SENTENCE Complex because of: multi-service (2), blast-radius (3). $RISK_SENTENCE Answer the Open Questions in Linear first (approving first re-holds it), then run in your own terminal, from the tickets root: $CMD" ] || {

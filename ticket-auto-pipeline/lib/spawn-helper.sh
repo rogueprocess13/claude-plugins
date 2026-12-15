@@ -7,6 +7,10 @@
 # errors in this bash version when nounset is active.
 set -eo pipefail
 
+# Writes into a worker's folder (two-user-split P3b).
+# shellcheck source=worker-zone.sh
+declare -f wz_append >/dev/null 2>&1 || source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+
 # Private per-user scratch directory for env/spawn-meta/ctx/progress files
 # (GitHub #619) — ticket_tmp_dir / ticket_tmp_path.
 if ! declare -f ticket_tmp_path >/dev/null 2>&1; then
@@ -209,8 +213,8 @@ _worker_bg_record() {
   ticks=$(_proc_start_ticks "$pid")
   local ledger
   ledger=$(_worker_bg_ledger "$tid")
-  mkdir -p "$(dirname "$ledger")" 2>/dev/null || true
-  echo "${pid}:${ticks}:${type}" >>"$ledger" 2>/dev/null || true
+  wz_mkdir "$(dirname "$ledger")" 2>/dev/null || true
+  wz_append "$ledger" "${pid}:${ticks}:${type}" 2>/dev/null || true
 }
 
 # ── spawn_sweep_orphans ──────────────────────────────────────────────────────────
@@ -278,6 +282,10 @@ spawn_sweep_orphans() {
     fi
   done <"$ledger"
 
+  if wz_on; then
+    wz_rm "$ledger" 2>/dev/null || true
+    return 0
+  fi
   : >"$ledger" 2>/dev/null || true
   return 0
 }
@@ -344,6 +352,11 @@ _spawn_stop_own_helpers() {
     fi
   done
   [ -n "$stopped" ] || return 0
+  if wz_on; then
+    # The helpers stopped above are the ones this bracket recorded.
+    wz_rm "$ledger" 2>/dev/null || true
+    return 0
+  fi
   local tmp="${ledger}.tmp.$$"
   if awk -F: -v drop="$stopped" '
     BEGIN { n = split(drop, d, " "); for (i = 1; i <= n; i++) skip[d[i]] = 1 }
@@ -544,7 +557,10 @@ spawn_write_env() {
   # LINEAR_API_KEY, #578) and renamed over the target, so it is never
   # world-readable and a pre-planted path is replaced, not written through.
   local _tmp_env
-  _tmp_env=$(mktemp "${_tmp_dir}/.ticket-auto-${TICKET_ID}-env.XXXXXX") || {
+  _tmp_env=$(
+    # Two-user deployment: built in control's own temporary folder.
+    if wz_on; then mktemp; else mktemp "${_tmp_dir}/.ticket-auto-${TICKET_ID}-env.XXXXXX"; fi
+  ) || {
     echo "spawn_write_env: cannot create temp file" >&2
     return 1
   }
@@ -610,7 +626,14 @@ spawn_write_env() {
     return 1
   }
 
-  if ! mv -f "$_tmp_env" "$env_file"; then
+  if wz_on; then
+    if ! wz_put_stdin "$env_file" 640 <"$_tmp_env"; then
+      rm -f "$_tmp_env"
+      echo "spawn_write_env: failed to install $env_file" >&2
+      return 1
+    fi
+    rm -f "$_tmp_env"
+  elif ! mv -f "$_tmp_env" "$env_file"; then
     rm -f "$_tmp_env"
     echo "spawn_write_env: failed to install $env_file" >&2
     return 1
@@ -1051,7 +1074,7 @@ phase_bracket_open() {
     safe_model=$(printf '%s' "$model" | jq -Rs 'rtrimstr("\n")' 2>/dev/null || echo '"unknown"')
     model_json=$(printf '{"phase":"%s","model":%s}' "$phase_upper" "$safe_model")
   fi
-  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|model|info|${model_json}" >>"$LOG_FILE" || true
+  wz_append "$LOG_FILE" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|model|info|${model_json}" || true
 
   printf '%s' "$model"
   return 0
@@ -1506,7 +1529,12 @@ spawn_agent_post() {
     # Truncate agent progress file — agent has returned
     local _prog_file_post
     _prog_file_post="$(_worker_progress_file)" || _prog_file_post=""
-    [ -z "$_prog_file_post" ] || : >"$_prog_file_post"
+    if [ -n "$_prog_file_post" ] && wz_on; then
+      # The agent's file: control removes it and never writes in it.
+      wz_rm "$_prog_file_post" || true
+    else
+      [ -z "$_prog_file_post" ] || : >"$_prog_file_post"
+    fi
   fi
 
   # Stop this bracket's own pinger and watchdog now (GitHub #910). The stop
@@ -1559,7 +1587,7 @@ spawn_agent_post() {
   if [ -f "$meta_file" ] && [ -n "$_meta_open" ] &&
     { [ -z "$_phase_explicit" ] ||
       [ "$(echo "$_meta_phase" | tr '[:lower:]' '[:upper:]')" = "$(echo "$PHASE" | tr '[:lower:]' '[:upper:]')" ]; }; then
-    echo "CLOSED=1" >>"$meta_file" 2>/dev/null || true
+    wz_append_own "$meta_file" "CLOSED=1" 2>/dev/null || true
   fi
 
   return 0
@@ -1686,7 +1714,7 @@ spawn_watchdog_start() {
   local worker_start_ticks="${FLEET_WORKER_START_TICKS:-}"
   local max_iterations="${FLEET_WATCHDOG_MAX_ITERATIONS:-720}"
 
-  rm -f "$stop_file"
+  wz_rm "$stop_file"
 
   (
     set +e
@@ -1737,5 +1765,5 @@ spawn_watchdog_start() {
 # Args: stop_file
 spawn_watchdog_stop() {
   [ -z "${HB_LOG_FILE:-}" ] && return 0
-  touch "$1"
+  wz_stop "$1"
 }

@@ -18,6 +18,10 @@
 #
 # Function definitions only — safe to source.
 
+# Writes into a worker's folder (two-user-split P3b).
+# shellcheck source=worker-zone.sh
+declare -f wz_append >/dev/null 2>&1 || source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+
 log_route_for_ticket() {
   local tid="${1:-}" file="${2:-}" base dir own
   if [ -z "$file" ] || ! [[ "$tid" =~ ^[A-Za-z0-9_-]+$ ]]; then
@@ -36,8 +40,7 @@ log_route_for_ticket() {
     return 0
   fi
   echo "log-route: a line for ${tid} was addressed to ${base}; writing it to ${tid}-pipeline.log" >&2
-  printf '%s|META|log-misroute|warn|line for %s addressed to %s; written here instead\n' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$tid" "$base" >>"$own" 2>/dev/null || true
+  wz_append "$own" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|log-misroute|warn|line for ${tid} addressed to ${base}; written here instead" 2>/dev/null || true
   printf '%s\n' "$own"
   return 0
 }

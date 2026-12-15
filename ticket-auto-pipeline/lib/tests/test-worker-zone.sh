@@ -1,0 +1,348 @@
+#!/usr/bin/env bash
+# test-worker-zone.sh — lib/worker-zone.sh and the scripts that write through
+# it (two-user-split, slice P3b).
+#
+# With no deployment file every function is the plain command. With one, a
+# copy of lib/ whose deployment path points into the sandbox runs against
+# fleetd's real tool (fleet-controller/fleetd/zone_io.py), and links, FIFOs
+# and hard links are planted where a worker could plant them.
+#
+# One Linux user runs this: "the worker" of the deployment file is a user id
+# this user is not, so the files both sides write are the shared ones. The
+# worker's own files are covered in fleetd/tests/test_zone_io.py.
+#
+# Run: bash ticket-auto-pipeline/lib/tests/test-worker-zone.sh [filter]
+set -eo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+LIB="$(cd "$HERE/.." && pwd -P)"
+FLEET="$(cd "$HERE/../../../fleet-controller" 2>/dev/null && pwd -P)" || FLEET=""
+if [ -z "$FLEET" ] || ! command -v python3 >/dev/null 2>&1; then
+  echo "skip: fleet-controller or python3 not found"
+  exit 0
+fi
+PASS=0
+FAIL=0
+ok() {
+  if [ "$2" = "$3" ]; then
+    PASS=$((PASS + 1))
+  else
+    echo "  FAIL $1: expected '$2', got '$3'"
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+TOP=$(cd "$(mktemp -d)" && pwd -P)
+trap 'rm -rf "$TOP"' EXIT
+ID=$(id -u)
+
+# The tool as production runs it, but for the file's place and owner.
+mkdir -p "$TOP/etc"
+cat >"$TOP/tool.py" <<PY
+import sys
+sys.path.insert(0, '$FLEET')
+from fleetd import assurance, zone_io
+open('$TOP/calls', 'a').write(sys.argv[1] + '\n')
+sys.exit(zone_io.main(deployment=assurance.load(
+    '$TOP/etc/deployment.json', owner_uid=$ID, top='$TOP/etc')))
+PY
+deployment() { # <worker uid>
+  printf '{"version": 1, "two_user": true, "managed": true, "worker_uid": %s, "control_uid": %s, "workspace_gid": %s}\n' \
+    "$1" "$ID" "$(id -g)" >"$TOP/etc/deployment.json"
+  chmod 644 "$TOP/etc/deployment.json"
+}
+chmod 755 "$TOP/etc"
+
+# A copy of the pipeline whose library looks for that file.
+mkdir -p "$TOP/plugin/skills"
+cp -R "$LIB" "$TOP/plugin/lib"
+cp -R "$LIB/../skills/ticket-flow" "$TOP/plugin/skills/ticket-flow"
+sed -i "s|^_WZ_DEPLOYMENT=.*|_WZ_DEPLOYMENT=$TOP/etc/deployment.json|" "$TOP/plugin/lib/worker-zone.sh"
+ZLIB="$TOP/plugin/lib"
+
+SECRET='control only'
+fresh() { # a new worker folder and control folder
+  rm -rf "$TOP/zone" "$TOP/control" "$TOP/calls"
+  mkdir -p "$TOP/zone/logs" "$TOP/zone/repos/.ticket-auto" "$TOP/control"
+  chmod 755 "$TOP/zone" "$TOP/zone/logs" "$TOP/zone/repos" "$TOP/zone/repos/.ticket-auto"
+  chmod 700 "$TOP/control"
+  printf '%s\n' "$SECRET" >"$TOP/control/secret"
+  : >"$TOP/calls"
+}
+export FLEET_CONTROL_STATE_DIR="$TOP/control" FLEET_WORKER_EXCHANGE_DIR="$TOP/zone/exchange"
+export FLEET_PIPELINE_LOG_DIR="$TOP/zone/logs" REPOS_ROOT="$TOP/zone/repos"
+export FLEET_ZONE_TOOL="$TOP/tool.py" HOME="$TOP/home"
+unset CLAUDE_SKILLS_LIB FLEET_GENERATION FLEET_WORKER_PID FLEET_SCRIPT_ROOT
+mkdir -p "$HOME"
+
+# in_lib <lib folder> <code> — run code with worker-zone.sh loaded.
+in_lib() {
+  (cd "$TOP/zone" && timeout 60 bash -c 'set -eo pipefail; L="$1"; source "$L/worker-zone.sh"; eval "$2"' _ "$1" "$2") # trust-ok: the code is this test's own text
+}
+z() { in_lib "$ZLIB" "$1"; }
+rc() {
+  local r=0
+  "$@" >/dev/null 2>&1 || r=$?
+  echo "$r"
+}
+secret_kept() { ok "$1: control's file is unchanged" "$SECRET" "$(cat "$TOP/control/secret")"; }
+
+test_plain_is_the_command_it_replaces() {
+  fresh
+  local f="$TOP/zone/f" d="$TOP/zone"
+  in_lib "$LIB" 'wz_append f "a|b \n %s"; wz_append f ""; wz_put p "x"; wz_put p "y"; wz_ensure e; wz_mkdir m/n; wz_copy p c; wz_new n one; wz_append_own f z; wz_stop s'
+  ok "append writes the text as it is" 'a|b \n %s
+-
+z' "$(sed 's/^$/-/' "$f")"
+  ok "put replaces" y "$(cat "$d/p")"
+  ok "put leaves no temporary file" 0 "$(find "$d" -name '*.tmp.*' | wc -l)"
+  ok "ensure, mkdir, stop" 0 "$(rc test -f "$d/e" -a -d "$d/m/n" -a -f "$d/s")"
+  ok "copy" y "$(cat "$d/c")"
+  ok "new refuses a taken name" 1 "$(rc in_lib "$LIB" 'wz_new n two')"
+  ok "and keeps it" one "$(cat "$d/n")"
+  in_lib "$LIB" 'wz_rm n p absent'
+  ok "rm" 1 "$(rc test -e "$d/n")"
+  ok "append to a missing folder fails as before" 1 "$(rc in_lib "$LIB" 'wz_append no/f x')"
+  # A link is followed, as the plain command does.
+  ln -s f "$d/link"
+  in_lib "$LIB" 'wz_append link more'
+  ok "a link is followed" more "$(tail -1 "$f")"
+  ok "open gives the path itself" "plain/path" "$(in_lib "$LIB" 'wz_open lock plain/path; echo "$_WZ_PATH"')"
+  ok "the tool was never started" "" "$(cat "$TOP/calls")"
+  ok "a judged path is never taken from the environment" plain \
+    "$(_WZ_DEPLOYMENT="$TOP/etc/deployment.json" _WZ_MODE=zone in_lib "$LIB" 'wz_on && echo zone || echo plain')"
+}
+
+test_plain_starts_no_process() {
+  fresh
+  : >"$TOP/zone/f"
+  # With an empty PATH only builtins can run.
+  ok "append, open and the judgement are builtins" "0 t" "$(
+    in_lib "$LIB" 'PATH=/nonexistent; wz_append f t; wz_append_own f t; wz_open read f; read -r x <"$_WZ_PATH"; wz_close; wz_on || echo "0 $x"'
+  )"
+}
+
+test_who_asks() {
+  fresh
+  deployment 4242
+  ok "control" zone "$(z 'wz_on && echo zone || echo plain')"
+  deployment "$ID"
+  ok "the worker's own process" plain "$(z 'wz_on && echo zone || echo plain')"
+  echo 'not json' >"$TOP/etc/deployment.json"
+  ok "a file that says nothing" zone "$(z 'wz_on && echo zone || echo plain')"
+  ok "adds to nothing" 4 "$(rc z 'wz_append logs/T-1-pipeline.log x')"
+  printf '{"version": 1, "two_user": false, "managed": false}\n' >"$TOP/etc/deployment.json"
+  ok "one user, but not root's word" zone "$(z 'wz_on && echo zone || echo plain')"
+  rm -f "$TOP/etc/deployment.json"
+  ln -s nowhere "$TOP/etc/deployment.json"
+  ok "a dangling link is a file" zone "$(z 'wz_on && echo zone || echo plain')"
+  rm -f "$TOP/etc/deployment.json"
+  ok "no file" plain "$(z 'wz_on && echo zone || echo plain')"
+  deployment 4242
+  mv "$ZLIB/plugin-root.sh" "$TOP/pr"
+  ok "no tool: nothing is written" 1 "$(FLEET_ZONE_TOOL=/nonexistent rc z 'wz_append logs/x y')"
+  ok "no tool: nothing is opened" 1 "$(FLEET_ZONE_TOOL=/nonexistent rc z 'wz_open read logs/x')"
+  mv "$TOP/pr" "$ZLIB/plugin-root.sh"
+  ok "nothing there" 1 "$(rc test -e "$TOP/zone/logs/x")"
+}
+
+test_zone_operations() {
+  fresh
+  deployment 4242
+  z 'wz_append logs/a one; wz_append logs/a "two|  x"; wz_put logs/p text; wz_put logs/p text2
+     wz_ensure logs/e; wz_ensure logs/e; wz_mkdir logs/d/e; wz_copy logs/p logs/c; wz_new logs/n 1
+     wz_put logs/own a; wz_append_own logs/own b; wz_stop logs/s; wz_stop no-folder/s'
+  ok "append" "one
+two|  x" "$(cat "$TOP/zone/logs/a")"
+  ok "a file both write" "660 660" "$(stat -c %a "$TOP/zone/logs/a" "$TOP/zone/logs/e" | xargs)"
+  ok "put" "text2 644" "$(cat "$TOP/zone/logs/p") $(stat -c %a "$TOP/zone/logs/p")"
+  ok "mkdir" "2775 2775" "$(stat -c %a "$TOP/zone/logs/d" "$TOP/zone/logs/d/e" | xargs)"
+  ok "copy, new, own" "text2 1 a b" "$(cat "$TOP/zone/logs/c" "$TOP/zone/logs/n" "$TOP/zone/logs/own" | xargs)"
+  ok "a stop file, and no folder made for one" "0 1" \
+    "$(rc test -f "$TOP/zone/logs/s") $(rc test -e "$TOP/zone/no-folder")"
+  ok "new: taken" 3 "$(rc z 'wz_new logs/n 2')"
+  z 'wz_rm logs/n logs/s logs/none'
+  ok "rm" "1 1" "$(rc test -e "$TOP/zone/logs/n") $(rc test -e "$TOP/zone/logs/s")"
+  ok "open read" "one" "$(z 'wz_open read logs/a; head -1 "$_WZ_PATH"; wz_close')"
+  ok "the same file after the name is swapped" "one" "$(z 'wz_open read logs/a; mv logs/a logs/a2; ln -s '"$TOP"'/control/secret logs/a; head -1 "$_WZ_PATH"')"
+  ok "open survives a redirected call, twice" "text2 a" \
+    "$(z 'wz_open read logs/p 2>/dev/null; cat "$_WZ_PATH"; wz_open read logs/own 2>/dev/null; head -1 "$_WZ_PATH"; wz_close' | xargs)"
+  ok "open of an absent file" 1 "$(rc z 'wz_open read logs/zzz')"
+  ok "leaves no tool process" "" "$(pgrep -f "$TOP/tool.py" || true)"
+}
+
+test_zone_lock_excludes() {
+  fresh
+  deployment 4242
+  ok "two processes, one lock" "busy free" "$(z '
+    wz_open lock logs/l; exec 7>"$_WZ_PATH"; wz_close; flock -n 7
+    if (exec 7>&-; wz_open lock logs/l; exec 8>"$_WZ_PATH"; flock -n 8); then echo free; else echo busy; fi
+    exec 7>&-
+    if (wz_open lock logs/l; exec 8>"$_WZ_PATH"; flock -n 8); then echo free; else echo busy; fi' | xargs)"
+}
+
+test_planted_names() {
+  fresh
+  deployment 4242
+  local s="$TOP/control/secret" l="$TOP/zone/logs" op
+  for op in 'wz_append logs/x e' 'wz_append_own logs/x e' 'wz_ensure logs/x' \
+    'wz_open read logs/x' 'wz_open lock logs/x' 'wz_copy logs/x logs/y'; do
+    rm -f "$l"/x "$l"/y
+    ln -s "$s" "$l/x"
+    ok "link: $op" 1 "$(rc z "$op")"
+    secret_kept "link: $op"
+    rm -f "$l/x"
+    mkfifo "$l/x"
+    ok "fifo: $op" 1 "$(rc z "$op")"
+  done
+  rm -f "$l/x"
+  ln -s "$s" "$l/x"
+  ok "nothing was copied" 1 "$(rc test -e "$l/y")"
+  z 'wz_put logs/x mine'
+  ok "put replaces the link" "mine 1" "$(cat "$l/x") $(rc test -L "$l/x")"
+  secret_kept put
+  rm -f "$l/x"
+  ln -s "$s" "$l/x"
+  z 'wz_rm logs/x'
+  secret_kept rm
+  # The log has a second name.
+  z 'wz_append logs/h 1'
+  ln "$l/h" "$l/h2"
+  ok "hard link: append" 1 "$(rc z 'wz_append logs/h 2')"
+  ok "hard link: no line added" 1 "$(wc -l <"$l/h" | xargs)"
+}
+
+test_planted_folder() {
+  fresh
+  deployment 4242
+  local op
+  mv "$TOP/zone/logs" "$TOP/zone/logs.moved"
+  ln -s "$TOP/control" "$TOP/zone/logs"
+  for op in 'wz_append logs/secret e' 'wz_append logs/new e' 'wz_put logs/secret e' \
+    'wz_new logs/new e' 'wz_ensure logs/new' 'wz_mkdir logs/new' 'wz_open read logs/secret' \
+    'wz_open lock logs/new' 'wz_rm logs/secret' 'wz_stop logs/new; false'; do
+    ok "folder link: $op" 1 "$(rc z "$op")"
+  done
+  ok "nothing new in control's folder" secret "$(ls "$TOP/control")"
+  secret_kept "folder link"
+  # A path a script worked out from a link, so it names control's folder.
+  ok "control's folder by its own name" 1 "$(rc z "wz_append $TOP/control/secret e")"
+  ok "read" 1 "$(rc z "wz_open read $TOP/control/secret")"
+  ok "remove" 1 "$(rc z "wz_rm $TOP/control/secret")"
+  secret_kept "own name"
+}
+
+# The scripts themselves: the same run in both modes.
+run_sites() { # <lib>
+  (
+    cd "$TOP/zone"
+    L="$1"
+    export LOG_FILE="$TOP/zone/logs/T-1-pipeline.log" HB_LOG_FILE="$TOP/zone/logs/T-1-heartbeat.log"
+    export CLAUDE_LOG_FILE="$TOP/zone/logs/T-1-claude.log"
+    # shellcheck source=/dev/null
+    source "$L/heartbeat.sh"
+    hb_init
+    cl_init
+    _plog "$LOG_FILE" META schema info 1
+    hb_heartbeat agent-progress hello
+    # shellcheck source=/dev/null
+    source "$L/manifest-write.sh"
+    write_initiative_index T-1 INIT-1
+    mkdir -p "$REPOS_ROOT/.ticket-auto/initiatives/INIT-1/tickets/T-1/planner"
+    set_ticket_stage T-1 Review || true
+    write_adhoc_ticket_manifest T-1 2>/dev/null || true
+    # shellcheck source=/dev/null
+    source "$L/events.sh"
+    emit_event --idem k T-1 human-approved '{"provenance":"human"}' || echo "emit $?"
+    emit_event --idem k T-1 human-approved '{"provenance":"human"}' || echo "emit $?"
+    emit_event T-1 human-approved '{}' || echo "emit $?"
+    # shellcheck source=/dev/null
+    source "$L/run-summary.sh"
+    runs_append "$TOP/zone/logs/runs.jsonl" '{"a":1}'
+    # shellcheck source=/dev/null
+    source "$L/capture-transcript.sh"
+    capture_agent_result T-1 appraise once
+    capture_agent_result T-1 appraise twice
+    capture_agent_result T-1 verify first 1
+    capture_agent_result T-1 verify second 2
+    # shellcheck source=/dev/null
+    source "$L/corrections-parse.sh"
+    echo '# Notes' >logs/notes.md
+    chmod 660 logs/notes.md
+    append_correction logs/notes.md fact exec right
+    # shellcheck source=/dev/null
+    source "$L/log-dir.sh"
+    ticket_log_dir_anchor_write "$TOP/zone/logs" >/dev/null
+  ) 2>&1
+}
+snapshot() { # every file's name and text, times removed
+  (cd "$TOP/zone" && find . -type f ! -name '*.lock' -print | LC_ALL=C sort | while IFS= read -r f; do
+    echo "== $f"
+    sed -E 's/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+Z/TIME/g' "$f"
+  done)
+}
+
+test_the_same_files_in_both_modes() {
+  local plain zone out
+  fresh
+  rm -f "$TOP/etc/deployment.json"
+  out=$(run_sites "$ZLIB")
+  ok "plain: nothing said" "" "$out"
+  plain=$(snapshot)
+  ok "plain: the tool was never started" "" "$(cat "$TOP/calls")"
+  ok "plain: the run wrote its files" 0 "$(grep -q 'human-approved' <<<"$plain" && grep -q 'CORRECTIONS' <<<"$plain" && echo 0)"
+  fresh
+  deployment 4242
+  out=$(run_sites "$ZLIB")
+  ok "zone: nothing said" "" "$out"
+  zone=$(snapshot)
+  ok "the same files" "$plain" "$zone"
+}
+
+test_the_scripts_and_a_planted_link() {
+  fresh
+  deployment 4242
+  local s="$TOP/control/secret" l="$TOP/zone/logs" f
+  for f in T-1-pipeline.log T-1-heartbeat.log T-1-claude.log T-1-outbox.jsonl T-1-outbox.jsonl.lock \
+    runs.jsonl runs.jsonl.lock T-1-verify-agent.log .T-1-outbox-origin.json; do
+    ln -s "$s" "$l/$f"
+  done
+  run_sites "$ZLIB" >/dev/null 2>&1 || true
+  secret_kept "every log a link"
+  fresh
+  mv "$TOP/zone/repos/.ticket-auto" "$TOP/zone/repos/.ta"
+  ln -s "$TOP/control" "$TOP/zone/repos/.ticket-auto"
+  run_sites "$ZLIB" >/dev/null 2>&1 || true
+  ok "the manifest folder a link: nothing made there" secret "$(find "$TOP/control" -type f -printf '%f\n')"
+  secret_kept "the manifest folder a link"
+}
+
+test_a_manifest_that_is_refused_is_not_written_over() {
+  fresh
+  deployment 4242
+  local dir="$REPOS_ROOT/.ticket-auto/initiatives/INIT-1/tickets/T-1/planner"
+  mkdir -p "$dir"
+  printf '{"tid": "T-1", "secret": "x"}\n' >"$TOP/control/secret"
+  ln -s "$TOP/control/secret" "$dir/manifest.json"
+  ok "read-modify-write stops" 9 "$(cd "$TOP/zone" && rc bash -c 'source "$1/manifest-write.sh"; _manifest_jq -c . "$2"' _ "$ZLIB" "$dir/manifest.json")"
+  ok "the update fails" 1 "$(cd "$TOP/zone" && rc bash -c 'source "$1/manifest-write.sh"; _manifest_update "$2" ".stage = \"Done\""' _ "$ZLIB" "$dir/manifest.json")"
+  ok "control's text did not reach the worker's folder" 1 "$(rc grep -rq secret "$TOP/zone")"
+}
+
+test_the_section_writers_refuse_in_control() {
+  fresh
+  deployment 4242
+  echo '# Notes' >"$TOP/zone/notes.md"
+  ok "verify-readiness" 1 "$(cd "$TOP/zone" && rc bash -c 'source "$1/verify-readiness.sh"; _vr_write_notes notes.md' _ "$ZLIB")"
+  ok "playwright-scrub" "PLAYWRIGHT_SCRUB files=0 redacted=0" "$(cd "$TOP/zone" && bash "$ZLIB/playwright-scrub.sh" . 2>/dev/null)"
+  ok "notes.md is as it was" '# Notes' "$(cat "$TOP/zone/notes.md")"
+}
+
+echo "worker zone ($LIB)"
+for t in $(declare -F | awk '{print $3}' | grep '^test_'); do
+  [ -z "${1:-}" ] || [[ "$t" == *"$1"* ]] || continue
+  echo "$t"
+  "$t"
+done
+echo "passed=$PASS failed=$FAIL"
+[ "$FAIL" -eq 0 ]

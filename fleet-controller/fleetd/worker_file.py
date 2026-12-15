@@ -28,6 +28,8 @@ Writer:
     write_atomic(dirfd, name, data, mode)     temporary name, then rename
     create_new(dirfd, name, data, mode)       write-once, never replaces
     open_lock(dirfd, name)                    a lock file's descriptor
+    append_shared_path, open_shared_path,     a file or folder control's
+    make_shared_dir_path                      scripts and a worker both write
 
   The name is opened with `O_NOFOLLOW`; the target must be a regular file,
   so a symbolic link at the name never sends fleetd's bytes into another
@@ -433,6 +435,41 @@ class _Zones:
         if control is None or parts[:len(control)] == control:
             return False
         return any(parts[:len(zone)] == zone for zone in self.named)
+
+    def in_control(self, dirfd):
+        """Whether the open folder is the control directory or is below it,
+        by device and inode. `configured` compares names only: a control
+        setting that is a link names the same folder by another path. True
+        when it cannot be told."""
+        if self.control is None:
+            return True
+        try:
+            st = os.stat('/' + '/'.join(self.control))
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+        control = (st.st_dev, st.st_ino)
+        here = None
+        try:
+            here = os.open('.', _PATH_FLAGS, dir_fd=dirfd)
+            last = None
+            while True:
+                st = os.fstat(here)
+                now = (st.st_dev, st.st_ino)
+                if now == control:
+                    return True
+                if now == last:    # `..` of the top folder is itself
+                    return False
+                last = now
+                above = os.open('..', _PATH_FLAGS, dir_fd=here)
+                os.close(here)
+                here = above
+        except OSError:
+            return True
+        finally:
+            if here is not None:
+                os.close(here)
 
     def open_dir(self, path, write=False):
         """A descriptor of the folder `path`. Raises OSError."""
@@ -1349,9 +1386,10 @@ def _write_all(fd, data):
         view = view[written:]
 
 
-def _open_for_write(dirfd, name, flags, mode, where=None):
+def _open_for_write(dirfd, name, flags, mode, where=None, warn=True):
     """Open a regular file for writing. (fd, None) or (None, Result). A
-    second hard link is one warning line, not a refusal."""
+    second hard link is one warning line, not a refusal. `warn=False`: the
+    caller has more checks to make and warns itself when it goes on."""
     if not _name_ok(name):
         return None, _no(BAD_NAME)
     try:
@@ -1366,7 +1404,7 @@ def _open_for_write(dirfd, name, flags, mode, where=None):
     if not stat.S_ISREG(st.st_mode):
         os.close(fd)
         return None, _no(NOT_REGULAR)
-    if st.st_nlink > 1:
+    if warn and st.st_nlink > 1:
         warn_hard_link('the write', where or name)
     return fd, None
 
@@ -1407,7 +1445,7 @@ def _open_worker_file(dirfd, name, flags, where, control_log=False):
     (`_control_log_reason`). (fd, None) or (None, Result); every refusal is
     reported."""
     fd, refused = _open_for_write(
-        dirfd, name, flags & ~(os.O_CREAT | os.O_EXCL), 0, where)
+        dirfd, name, flags & ~(os.O_CREAT | os.O_EXCL), 0, where, warn=False)
     if fd is not None:
         zones = _ZONES
         reason = BAD_OWNER
@@ -1417,11 +1455,14 @@ def _open_worker_file(dirfd, name, flags, where, control_log=False):
                 if (zones.worker_uid is not None
                         and st.st_uid == zones.worker_uid):
                     reason = ''
-                elif control_log and st.st_uid == zones.control_uid:
+                elif (control_log and st.st_uid == zones.control_uid
+                      and not zones.in_control(dirfd)):
                     reason = _control_log_reason(st, zones)
         except OSError:
             reason = ERROR
         if not reason:
+            if st.st_nlink > 1:
+                warn_hard_link('the write', where or name)
             return fd, None
         os.close(fd)
         refused = _no(reason)
@@ -1429,6 +1470,15 @@ def _open_worker_file(dirfd, name, flags, where, control_log=False):
             _append_refused[str(where or name)] = reason
     report('append', where or name, refused.reason)
     return None, refused
+
+
+def _warn_links(fd, where):
+    """The hard-link line for an open file that passed every check."""
+    try:
+        if os.fstat(fd).st_nlink > 1:
+            warn_hard_link('the write', where)
+    except OSError:
+        pass
 
 
 def append_control_file(dirfd, name, text, mode=0o640, where=None):
@@ -1439,7 +1489,7 @@ def append_control_file(dirfd, name, text, mode=0o640, where=None):
     file a worker put at the name is never added to."""
     flags = (os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
              | os.O_CLOEXEC)
-    fd, refused = _open_for_write(dirfd, name, flags, 0, where)
+    fd, refused = _open_for_write(dirfd, name, flags, 0, where, warn=False)
     if fd is None and refused.reason == ABSENT:
         fd, refused = _open_for_write(
             dirfd, name, flags | os.O_CREAT | os.O_EXCL, 0o600, where)
@@ -1455,6 +1505,7 @@ def append_control_file(dirfd, name, text, mode=0o640, where=None):
     if fd is None:
         report('append', where or name, refused.reason)
         return refused
+    _warn_links(fd, where or name)
     return _append_all(fd, text)
 
 
@@ -1466,8 +1517,8 @@ def append_line(dirfd, name, text, mode=0o666, where=None, zone=None,
     owns: never created, refused for any other owner (`_open_worker_file`).
     The one addition is the log control created for the ticket, in the
     workspace group (`_control_log_reason`); only the `_path` form, which
-    knows the path, asks for it (`control_log`). `zone=False` (the `_path` form, for a path in the control directory)
-    keeps the rule below.
+    knows the path, asks for it (`control_log`). `zone=False` (the `_path`
+    form, for a path in the control directory) keeps the rule below.
 
     The file is created when absent, with `mode` under the process umask,
     as a plain `open(path, 'a')` creates it. `text` is written as given: the
@@ -1672,3 +1723,173 @@ def create_new_path(path, data, mode=0o666):
 def remove_path(path):
     return _with_parent(path, remove)
 
+
+# ── What control's scripts share with a worker (two-user-split, slice P3b) ──
+#
+# A script that control runs makes the pipeline log, the outbox, a lock or
+# `.ticket-auto/locks` when it is the first to need it, and the worker then
+# writes there too. Such a file is control's, in the workspace group and
+# writable by it (`_control_log_reason`); such a folder is too, with the
+# setgid bit, so what is made in it has the group. Only below a configured
+# zone root, never in the control directory, and only with a group from the
+# deployment file. Used by `zone_io.py`; nothing here runs with no
+# deployment file.
+
+SHARED_FILE_MODE = 0o660
+SHARED_DIR_MODE = 0o2775
+
+
+def _sharing(path, dirfd):
+    """The zones when control may make something shared at `path`, whose
+    folder is open as `dirfd`; else None."""
+    zones = _ZONES
+    if (zones is None or zones.workspace_gid is None
+            or zones.control_uid != os.geteuid()
+            or not zones.configured(path) or zones.in_control(dirfd)):
+        return None
+    return zones
+
+
+def _make_shared(dirfd, name, zones):
+    """Create the shared file `name`. (fd, None) or (None, Result); a name
+    that is taken, by a link too, is `exists`. It is made with 0600 and
+    opened up only once its owner is checked and its group set."""
+    flags = (os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_EXCL
+             | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        fd = os.open(name, flags, 0o600, dir_fd=dirfd)
+    except FileExistsError:
+        return None, _no('exists')
+    except OSError as exc:
+        return None, _no(_reason(exc))
+    try:
+        if os.fstat(fd).st_uid != zones.control_uid:
+            raise OSError(errno.EPERM, 'owner')
+        os.fchown(fd, -1, zones.workspace_gid)
+        os.fchmod(fd, SHARED_FILE_MODE)
+        return fd, None
+    except OSError:
+        # A file left at 0600 would refuse every later append.
+        _unlink_quiet(dirfd, name)
+        os.close(fd)
+        return None, _no(ERROR)
+
+
+def _settled(dirfd, name, zones):
+    """Wait a moment for a shared file another control process is making
+    right now (control's, empty, still 0600)."""
+    for _ in range(20):
+        try:
+            st = os.stat(name, dir_fd=dirfd, follow_symlinks=False)
+        except OSError:
+            return
+        if not (stat.S_ISREG(st.st_mode) and st.st_uid == zones.control_uid
+                and st.st_size == 0
+                and stat.S_IMODE(st.st_mode) == 0o600):
+            return
+        time.sleep(0.01)
+
+
+def _open_shared(dirfd, name, path):
+    """A descriptor to append to or lock a file both users write: the
+    worker's own, the shared one, or a new shared one."""
+    zones = _sharing(path, dirfd)
+    if zones is not None:
+        fd, refused = _make_shared(dirfd, name, zones)
+        if fd is not None:
+            return fd, None
+        if refused.reason != 'exists':
+            report('write', path, refused.reason)
+            return None, refused
+        _settled(dirfd, name, zones)
+    return _open_worker_file(dirfd, name, _APPEND_FLAGS, path,
+                             control_log=zones is not None)
+
+
+def open_shared_path(path):
+    """`data`: a descriptor (write, append) of a file control and the worker
+    both write, made when it is absent. The caller closes it. Outside a
+    worker zone it is `open_lock`'s plain rule."""
+    if _zones_for(path) is None:
+        return open_lock_path(path)
+
+    def call(dirfd, name):
+        if not _name_ok(name):
+            return _no(BAD_NAME)
+        fd, refused = _open_shared(dirfd, name, path)
+        return refused if fd is None else _ok(fd)
+    return _with_parent(path, call)
+
+
+def append_shared_path(path, text):
+    """`append_line_path`, but the file is made, shared, when it is absent."""
+    if _zones_for(path) is None:
+        return append_line_path(path, text)
+    opened = open_shared_path(path)
+    return _append_all(opened.data, text) if opened.ok else opened
+
+
+def open_read_path(path):
+    """`data`: a descriptor for reading the regular file at `path`, with the
+    reader's refusals. The caller closes it."""
+    def call(dirfd, name):
+        fd, refused = _open_regular(dirfd, name)
+        return refused if fd is None else _ok(fd)
+    return _with_parent_read(path, call)
+
+
+def make_shared_dir_path(path):
+    """The folder `path` and the missing ones above it, below a configured
+    zone root, each shared. One that is there is left as it is, but it must
+    be a folder that a write may land in."""
+    zones = _ZONES
+    if zones is None or _zones_for(path) is None:
+        try:
+            os.makedirs(_judged(os.fspath(path)), exist_ok=True)
+            return _ok()
+        except OSError as exc:
+            return _no(_reason(exc))
+    parts = _parts(path)
+    missing = []
+    fd = None
+    try:
+        while True:
+            try:
+                fd = zones.open_dir('/' + '/'.join(parts), write=True)
+                break
+            except OSError as exc:
+                if (exc.errno != errno.ENOENT or not parts
+                        or not zones.configured('/' + '/'.join(parts))):
+                    raise
+            missing.insert(0, parts[-1])
+            parts = parts[:-1]
+        for name in missing:
+            parts = parts + (name,)
+            here = '/' + '/'.join(parts)
+            if _sharing(here, fd) is None:
+                raise _Refused(BAD_OWNER)
+            made = True
+            try:
+                os.mkdir(name, 0o700, dir_fd=fd)
+            except FileExistsError:
+                made = False
+            below = _open_component(fd, name, _DIR_FLAGS | os.O_NOFOLLOW)
+            os.close(fd)
+            fd = below
+            if made:
+                # The folder just opened, not its name: a worker may have
+                # moved another one there in between.
+                st = os.fstat(fd)
+                if (st.st_uid != zones.control_uid or st.st_mode & 0o077
+                        or os.listdir(fd)):
+                    raise _Refused(BAD_OWNER)
+                os.fchown(fd, -1, zones.workspace_gid)
+                os.fchmod(fd, SHARED_DIR_MODE)
+        return _ok()
+    except OSError as exc:
+        reason = _reason(exc)
+        report('mkdir', path, reason)
+        return _no(reason)
+    finally:
+        if fd is not None:
+            os.close(fd)

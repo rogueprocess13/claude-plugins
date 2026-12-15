@@ -16,6 +16,10 @@
 # -u intentionally omitted: Claude Code shell snapshots inject ZSH_VERSION.
 set -eo pipefail
 
+# Writes into a worker's folder (two-user-split P3b).
+# shellcheck source=worker-zone.sh
+declare -f wz_append >/dev/null 2>&1 || source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+
 _PF_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 TICKET_ID="${1:-}"
@@ -315,7 +319,7 @@ if ! grep -q '|META|outcome|info|' <<<"$_last_line"; then
       source "$_PF_LIB_DIR/pr-evidence.sh" && pr_evidence_backfill "$LOG_FILE" "$TICKET_ID"
     ) >/dev/null 2>&1 || true
   fi
-  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|outcome|info|${_outcome_summary}" >>"$LOG_FILE"
+  wz_append "$LOG_FILE" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|outcome|info|${_outcome_summary}"
 fi
 
 _pf_post_outcome "$TICKET_ID" "$EXIT_CODE" "$LOG_FILE" || true

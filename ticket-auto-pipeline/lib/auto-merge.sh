@@ -62,6 +62,10 @@
 # errors in this bash version when nounset is active.
 set -eo pipefail
 
+# Writes into a worker's folder (two-user-split P3b).
+# shellcheck source=worker-zone.sh
+declare -f wz_append >/dev/null 2>&1 || source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+
 _AM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # The names this script, the libraries it sources (branch-resolve.sh and what
@@ -83,7 +87,7 @@ _am_usage() {
 
 _am_log() {
   [ -n "$_AM_LOG" ] || return 0
-  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|pr-auto-merge|$1|$2" >>"$_AM_LOG" 2>/dev/null || true
+  wz_append "$_AM_LOG" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|pr-auto-merge|$1|$2" 2>/dev/null || true
 }
 
 _am_out() {

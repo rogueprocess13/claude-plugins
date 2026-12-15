@@ -46,6 +46,10 @@
 # control_git / control_git_legacy: the two names this file uses for git
 # (lib/control-git.sh, control-trust-audit S8). With that file missing both
 # names fail closed (exit 127): git is never run in its place.
+# Writes into a worker's folder (two-user-split P3b).
+# shellcheck source=worker-zone.sh
+declare -f wz_append >/dev/null 2>&1 || source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+
 if ! declare -f control_git >/dev/null 2>&1; then
   if [ -f "$(dirname "${BASH_SOURCE[0]}")/control-git.sh" ]; then
     # shellcheck source=control-git.sh
@@ -382,13 +386,13 @@ _cmd_assert_warn() {
   change_dir=$(sed -n 's/^CHANGE_DIR=//p' <<<"$out")
   bash "$_OTC_SCRIPT_DIR/plog.sh" META gate-warn info \
     "OPENSPEC_ARTIFACT_UNTRACKED — plan artifact for $ticket_id is not durably tracked in the tickets repo" || true
-  {
+  wz_append "$td/notes.md" "$(
     printf '\n### %s — plan artifact durability warning\n' "$(date +%Y-%m-%d)"
     printf -- '- ⚠️ openspec change for %s is not durably tracked in the tickets repo (status:\n' "$ticket_id"
     printf '  %s). It is one `git clean` from loss. Fix with:\n' "${status:-unknown}" # git-ok: printed text, not a command
     printf '  `bash ~/.claude/skills/lib/openspec-tracking-check.sh commit "%s" "%s"`\n' "$change_dir" "$ticket_id"
     printf '  from the tickets repo root.\n'
-  } >>"$td/notes.md" || echo "WARN: could not append the durability warning to $td/notes.md" >&2
+  )" || echo "WARN: could not append the durability warning to $td/notes.md" >&2
   return "$rc"
 }
 

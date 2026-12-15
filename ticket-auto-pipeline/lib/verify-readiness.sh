@@ -50,6 +50,10 @@
 #
 # -u (nounset) intentionally omitted (repo convention, see verifier-result.sh).
 
+# Writes into a worker's folder (two-user-split P3b).
+# shellcheck source=worker-zone.sh
+declare -f wz_append >/dev/null 2>&1 || source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+
 _VERIFY_READINESS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 if ! declare -f verify_mode_gate_profile >/dev/null 2>&1 || ! declare -f _vm_file_without_decisions >/dev/null 2>&1; then
@@ -268,6 +272,10 @@ _vr_notes_section() {
 _vr_write_notes() {
   local notes="$1" tmp
   [ -f "$notes" ] || return 0
+  if wz_on; then
+    echo "verify-readiness: notes.md is the worker's file; it is not rewritten by control" >&2
+    return 1
+  fi
   tmp=$(mktemp "$notes.XXXXXX") || return 1
   awk '
     /^## Verification Readiness[[:space:]]*$/ { skip = 1; next }

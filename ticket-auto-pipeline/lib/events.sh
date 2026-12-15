@@ -36,6 +36,11 @@
 # here while leaking into every caller's shell flags. Same convention
 # fleet-dispatch.sh documents (and works around) for linear-api.sh — this
 # library gets it right instead of needing a snapshot/restore workaround.
+
+# Writes into a worker's folder (two-user-split P3b).
+# shellcheck source=worker-zone.sh
+declare -f wz_append >/dev/null 2>&1 || source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+
 if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
   set -eo pipefail
 fi
@@ -165,18 +170,18 @@ _events_write_origin() {
   fi
   local kind=new
   [ "$last_seq" -gt 0 ] && kind=legacy
-  find "$dir" -maxdepth 1 -name ".${tid}-outbox-origin.json.tmp.*" -mmin +60 \
+  # The hardened writer uses other temporary names.
+  wz_on || find "$dir" -maxdepth 1 -name ".${tid}-outbox-origin.json.tmp.*" -mmin +60 \
     -delete 2>/dev/null || true
-  local tmp="${file}.tmp.$$"
-  # A directory at the sidecar path would swallow the mv (tmp moves inside
-  # it and mv reports success), so treat it as a write failure.
-  if [ ! -d "$file" ] && jq -nc --arg tid "$tid" --argjson origin "$last_seq" --arg kind "$kind" \
+  # A directory at the sidecar path would swallow the rename (the new file
+  # moves inside it and mv reports success), so treat it as a write failure.
+  local json
+  if [ ! -d "$file" ] && json=$(jq -nc --arg tid "$tid" --argjson origin "$last_seq" --arg kind "$kind" \
     --arg created_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     '{tid: $tid, origin_seq: $origin, created_at: $created_at, kind: $kind}' \
-    >"$tmp" 2>/dev/null && mv "$tmp" "$file" 2>/dev/null; then
+    2>/dev/null) && wz_put "$file" "$json" 2>/dev/null; then
     return 0
   fi
-  rm -f "$tmp" 2>/dev/null || true
   echo "emit_event: failed to write origin sidecar ${file}" >&2
   return 0
 }
@@ -282,14 +287,16 @@ emit_event() {
   _EV_OUTBOX_DIR="$_EV_RESOLVED_DIR"
   local _outbox_dir _outbox_file _lock_file
   _outbox_dir="$_EV_OUTBOX_DIR"
-  mkdir -p "$_outbox_dir" 2>/dev/null || true
+  wz_mkdir "$_outbox_dir" 2>/dev/null || true
   _outbox_file=$(_events_outbox_file "$tid")
   _lock_file=$(_events_lock_file "$tid")
 
-  exec 7>"$_lock_file" || {
+  if ! wz_open lock "$_lock_file" || ! exec 7>"$_WZ_PATH"; then
+    wz_close
     echo "emit_event: failed to open lock file ${_lock_file}" >&2
     return 1
-  }
+  fi
+  wz_close
   if ! flock -w "${EVENTS_LOCK_TIMEOUT_SECS:-30}" 7; then
     echo "emit_event: lock timeout acquiring outbox lock for ${tid}" >&2
     exec 7>&-
@@ -313,7 +320,7 @@ emit_event() {
   # A file that does not end in a newline gets one first, so the new record
   # is never glued onto the torn fragment.
   if [ -s "$_outbox_file" ] && [ -n "$(tail -c 1 "$_outbox_file" 2>/dev/null)" ]; then
-    printf '\n' >>"$_outbox_file" 2>/dev/null || true
+    wz_append "$_outbox_file" "" 2>/dev/null || true
   fi
 
   # ── Idempotency dedup (must run under the same lock as the append) ─────
@@ -359,7 +366,7 @@ emit_event() {
     return 1
   }
 
-  if ! printf '%s\n' "$_record" >>"$_outbox_file"; then
+  if ! wz_append "$_outbox_file" "$_record"; then
     echo "emit_event: write failed for ${_outbox_file}" >&2
     exec 7>&-
     return 1

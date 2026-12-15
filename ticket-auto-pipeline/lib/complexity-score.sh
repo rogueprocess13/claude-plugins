@@ -43,6 +43,10 @@
 # Exit codes: 0 ok, 2 usage / refused axes, 3 no score, 12 notes.md missing.
 set -eo pipefail
 
+# Writes into a worker's folder (two-user-split P3b).
+# shellcheck source=worker-zone.sh
+declare -f wz_append >/dev/null 2>&1 || source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+
 _CS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _cs_usage() {
   sed -n '6,8p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
@@ -56,6 +60,10 @@ _cs_die() {
 # _cs_replace <notes> <block-file>: replace the first `## Complexity` section
 # (up to the next `## ` heading) with the block, or append it. tmp + mv.
 _cs_replace() {
+  if wz_on; then
+    echo "complexity-score: notes.md is the worker's file; it is not rewritten by control" >&2
+    return 1
+  fi
   local tmp="$1.cs.$$"
   awk -v bf="$2" '
     function emit(  l) { while ((getline l < bf) > 0) print l; close(bf); done = 1 }

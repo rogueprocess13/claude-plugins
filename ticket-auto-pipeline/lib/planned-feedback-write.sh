@@ -11,6 +11,10 @@
 #
 # Sourceable library — no set -euo pipefail.
 
+# Writes into a worker's folder (two-user-split P3b).
+# shellcheck source=worker-zone.sh
+declare -f wz_append >/dev/null 2>&1 || source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+
 # control_git / control_git_legacy: the two names this file uses for git
 # (lib/control-git.sh, control-trust-audit S8). With that file missing both
 # names fail closed (exit 127): git is never run in its place.
@@ -258,7 +262,7 @@ planned_feedback_write() {
   fi
 
   iso=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-  echo "${iso}|META|planner-feedback|info|${payload}" >>"$log_file"
+  wz_append "$log_file" "${iso}|META|planner-feedback|info|${payload}"
 
   return 0
 }

@@ -72,6 +72,10 @@
 # ZSH_VERSION references that trigger false-positive "unbound variable"
 # errors in this bash version when nounset is active. Repo convention.
 
+# Writes into a worker's folder (two-user-split P3b).
+# shellcheck source=worker-zone.sh
+declare -f wz_append >/dev/null 2>&1 || source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+
 _PB_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Already-loaded functions win: a caller (or a test) may have its own.
@@ -315,7 +319,7 @@ _pb_log() {
   [ -n "$log" ] || return 0
   msg=$(printf '%s' "$msg" | tr '|\n\r' '/  ')
   grep -qF -- "|META|plan-binding|info|$msg" "$log" 2>/dev/null && return 0
-  printf '%s|META|plan-binding|info|%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$msg" >>"$log" 2>/dev/null || true
+  wz_append "$log" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|plan-binding|info|$msg" 2>/dev/null || true
 }
 
 # plan_binding_check <TID> [--log-file F]

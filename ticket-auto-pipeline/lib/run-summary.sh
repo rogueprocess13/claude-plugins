@@ -11,6 +11,10 @@
 # shell snapshots inject ZSH_VERSION references that trip it.
 set -eo pipefail
 
+# Writes into a worker's folder (two-user-split P3b).
+# shellcheck source=worker-zone.sh
+declare -f wz_append >/dev/null 2>&1 || source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+
 _RS_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 if ! declare -f _plog >/dev/null 2>&1; then
@@ -377,19 +381,24 @@ runs_append() {
   local runs_file="$1" json="$2"
   [ -n "$runs_file" ] && [ -n "$json" ] || return 0
 
-  mkdir -p "$(dirname "$runs_file")" 2>/dev/null || true
+  wz_mkdir "$(dirname "$runs_file")" 2>/dev/null || true
 
   local lockfile="${runs_file}.lock"
   # The group scopes 2>/dev/null to the open. A bare `exec 8>lock 2>/dev/null`
   # would send the caller's own stderr to /dev/null for the rest of its life.
-  { exec 8>"$lockfile"; } 2>/dev/null || return 0
+  wz_open lock "$lockfile" 2>/dev/null || return 0
+  if ! { exec 8>"$_WZ_PATH"; } 2>/dev/null; then
+    wz_close
+    return 0
+  fi
+  wz_close
   if ! flock -w 5 8 2>/dev/null; then
     echo "runs_append: lock timeout (5s) for $runs_file" >&2
     exec 8>&-
     return 0
   fi
 
-  printf '%s\n' "$json" >>"$runs_file" 2>/dev/null || echo "runs_append: write failed for $runs_file" >&2
+  wz_append "$runs_file" "$json" 2>/dev/null || echo "runs_append: write failed for $runs_file" >&2
 
   exec 8>&-
   return 0

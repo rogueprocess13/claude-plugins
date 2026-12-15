@@ -31,6 +31,10 @@
 # errors in this bash version when nounset is active. Repo convention.
 set -eo pipefail
 
+# Writes into a worker's folder (two-user-split P3b).
+# shellcheck source=worker-zone.sh
+declare -f wz_append >/dev/null 2>&1 || source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+
 _VR_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _VR_LIB_DIR="${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}"
 
@@ -260,7 +264,7 @@ verdict_recompute() {
   if [ -n "$log_file" ]; then
     local iso
     iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-    echo "${iso}|META|claim-delta|info|${json}" >>"$log_file" || {
+    wz_append "$log_file" "${iso}|META|claim-delta|info|${json}" || {
       echo "[verdict-recompute] WARN: log write failed (LOG_FILE=${log_file})" >&2
     }
   fi

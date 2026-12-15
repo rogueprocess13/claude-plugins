@@ -48,6 +48,10 @@
 #
 # Sourceable library: no shell flags set here (see events.sh's note).
 
+# Writes into a worker's folder (two-user-split P3b).
+# shellcheck source=worker-zone.sh
+declare -f wz_append >/dev/null 2>&1 || source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+
 TICKET_LOG_DIR_STRICT_MSG="log dir unresolvable: set FLEET_PIPELINE_LOG_DIR (absolute) or run /ticket-env-check"
 
 _tld_debug() {
@@ -118,19 +122,23 @@ ticket_log_dir_anchor_write() {
     return 0
   fi
   dir=$(dirname "$anchor")
-  if ! mkdir -p "$dir" 2>/dev/null; then
+  if ! wz_mkdir "$dir" 2>/dev/null; then
     echo "ticket_log_dir_anchor_write: cannot create ${dir}" >&2
     return 1
   fi
-  tmp="${anchor}.tmp.$$.${RANDOM}"
-  if ! (set -o noclobber && printf '%s\n' "$path" >"$tmp") 2>/dev/null; then
-    echo "ticket_log_dir_anchor_write: cannot write ${tmp}" >&2
-    return 1
-  fi
   # A present but unusable anchor (relative or empty line) is not replaced
-  # here: link and mv -n both refuse, and the read below reports it.
-  ln "$tmp" "$anchor" 2>/dev/null || mv -n "$tmp" "$anchor" 2>/dev/null || true
-  rm -f "$tmp" 2>/dev/null || true
+  # here: the create refuses, and the read below reports it.
+  if wz_on; then
+    wz_new "$anchor" "$path" || true
+  else
+    tmp="${anchor}.tmp.$$.${RANDOM}"
+    if ! (set -o noclobber && printf '%s\n' "$path" >"$tmp") 2>/dev/null; then
+      echo "ticket_log_dir_anchor_write: cannot write ${tmp}" >&2
+      return 1
+    fi
+    ln "$tmp" "$anchor" 2>/dev/null || mv -n "$tmp" "$anchor" 2>/dev/null || true
+    rm -f "$tmp" 2>/dev/null || true
+  fi
   if value=$(_tld_anchor_read "$anchor"); then
     printf '%s\n' "$value"
     return 0
@@ -208,17 +216,17 @@ ticket_log_dir_note_stray() {
   if [ -f "$marker" ] && grep -Fxq -- "$stray" "$marker" 2>/dev/null; then
     return 0
   fi
-  mkdir -p "$dir" 2>/dev/null || return 0
+  wz_mkdir "$dir" 2>/dev/null || return 0
   log="${dir}/${tid}-pipeline.log"
   ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   if [ ! -s "$log" ]; then
-    printf '%s|META|schema|info|1\n' "$ts" >>"$log" 2>/dev/null || return 0
+    wz_append "$log" "$ts|META|schema|info|1" 2>/dev/null || return 0
   fi
   local msg="path=${stray}"
   msg=${msg//|/ }
   msg=${msg//$'\n'/ }
-  printf '%s|META|state-root-stray|warn|%s\n' "$ts" "$msg" >>"$log" 2>/dev/null || return 0
-  printf '%s\n' "$stray" >>"$marker" 2>/dev/null || true
+  wz_append "$log" "$ts|META|state-root-stray|warn|$msg" 2>/dev/null || return 0
+  wz_append "$marker" "$stray" 2>/dev/null || true
   return 0
 }
 

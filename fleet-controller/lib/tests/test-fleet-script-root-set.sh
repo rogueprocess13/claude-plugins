@@ -232,6 +232,7 @@ lib/fleet-store.sh 0 0
 lib/lib-sync-check.sh 0 2
 lib/plugin-root.sh 0 7
 lib/run-score-export.sh 1 1
+lib/worker-zone.sh 0 1
 bin/fleetd-start.sh 0 1
 bin/fleet-script-root-build.sh 0 2
 bin/fleet-directive-confirm.sh 0 0"

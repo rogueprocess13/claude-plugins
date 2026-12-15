@@ -26,6 +26,10 @@
 # errors in this bash version when nounset is active. Repo convention.
 set -eo pipefail
 
+# Writes into a worker's folder (two-user-split P3b).
+# shellcheck source=worker-zone.sh
+declare -f wz_append >/dev/null 2>&1 || source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+
 PHASE_RESULT_SCHEMA_VERSION=1
 
 # Closed enums. Reused, not re-invented: VERDICT is the Phase 0 enum, VERIFIER is
@@ -153,7 +157,7 @@ _pr_emit() {
   if [ -n "$log_file" ]; then
     local iso
     iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-    echo "${iso}|META|phase-result|info|${json}" >>"$log_file" || {
+    wz_append "$log_file" "${iso}|META|phase-result|info|${json}" || {
       echo "[phase-result] WARN: log write failed (LOG_FILE=${log_file})" >&2
     }
   fi

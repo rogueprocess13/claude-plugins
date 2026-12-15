@@ -24,6 +24,10 @@
 # references that trigger false-positive "unbound variable" errors.
 set -eo pipefail
 
+# Writes into a worker's folder (two-user-split P3b).
+# shellcheck source=worker-zone.sh
+declare -f wz_append >/dev/null 2>&1 || source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+
 # ── Configuration ────────────────────────────────────────────────────────────────
 
 POSTMORTEM_ENABLED="${POSTMORTEM_ENABLED:-true}"
@@ -140,7 +144,7 @@ fi
 
 # Write the "started" marker BEFORE any analysis — this is the idempotency anchor.
 _iso="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-echo "${_iso}|META|postmortem|info|{\"run_id\":\"${_run_id}\",\"status\":\"started\",\"exit_code\":${EXIT_CODE}}" >>"$LOG_FILE"
+wz_append "$LOG_FILE" "${_iso}|META|postmortem|info|{\"run_id\":\"${_run_id}\",\"status\":\"started\",\"exit_code\":${EXIT_CODE}}"
 
 # ── Source GitHub libraries ──────────────────────────────────────────────────────
 
@@ -160,7 +164,7 @@ _pm_log() {
   local level="$1" msg="$2"
   local _iso
   _iso="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  echo "${_iso}|META|postmortem|${level}|${msg}" >>"$LOG_FILE"
+  wz_append "$LOG_FILE" "${_iso}|META|postmortem|${level}|${msg}"
 }
 
 # ── Capability detection ──────────────────────────────────────────────────────
@@ -709,7 +713,7 @@ _mislabeled=$(_detect_mislabel "$_pm_tmp")
 
 if [ "$_signals_count" -eq 0 ] && [ "$_exit_path" = "completed" ]; then
   _iso="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  echo "${_iso}|META|postmortem|info|{\"run_id\":\"${_run_id}\",\"status\":\"clean\",\"exit_path\":\"${_exit_path}\",\"signals\":0}" >>"$LOG_FILE"
+  wz_append "$LOG_FILE" "${_iso}|META|postmortem|info|{\"run_id\":\"${_run_id}\",\"status\":\"clean\",\"exit_path\":\"${_exit_path}\",\"signals\":0}"
   exit 0
 fi
 
@@ -918,7 +922,7 @@ _summary_json=$(jq -nc \
   }')
 
 _iso="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-echo "${_iso}|META|postmortem|info|${_summary_json}" >>"$LOG_FILE"
+wz_append "$LOG_FILE" "${_iso}|META|postmortem|info|${_summary_json}"
 
 # ── Guidance store update ────────────────────────────────────────────────────────
 # Confirm/deprecate per run outcome. Skips confirmation for mislabeled runs.

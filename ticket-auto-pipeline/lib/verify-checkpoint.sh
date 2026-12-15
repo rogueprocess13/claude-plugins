@@ -73,6 +73,10 @@
 # CLI: verify-checkpoint.sh <LOG> — prints the criterion (or an empty line).
 #      verify-checkpoint.sh attempts <LOG> | latest <LOG> | env-block <LOG>
 
+# Writes into a worker's folder (two-user-split P3b).
+# shellcheck source=worker-zone.sh
+declare -f wz_append >/dev/null 2>&1 || source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+
 # Message prefixes of the synthetic `VERIFY|verify|fail|` lines detect-resume.sh
 # writes when it closes an abandoned bracket. Kept in one place: the zombie
 # writer and both readers below use these exact strings.
@@ -181,7 +185,7 @@ verify_ctl_record_synthetic() {
   local log="$1" line="$2"
   case "$line" in '' | *[!0-9]*) return 0 ;; esac
   [ -n "$log" ] || return 0
-  printf 'synthetic|%s\n' "$line" >>"$log.verify-ctl" 2>/dev/null || true
+  wz_append "$log.verify-ctl" "synthetic|$line" 2>/dev/null || true
   return 0
 }
 

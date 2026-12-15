@@ -6,6 +6,10 @@
 # NOTE: Does NOT set -euo pipefail — this is a sourceable library.
 # Callers are responsible for shell flags.
 
+# Writes into a worker's folder (two-user-split P3b).
+# shellcheck source=worker-zone.sh
+declare -f wz_append >/dev/null 2>&1 || source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+
 _FEEDBACK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Per-ticket log-dir resolver (state-root-anchor): fleet_log_dir_or.
@@ -369,7 +373,7 @@ fleet_aggregate_feedback() {
       continue
     fi
 
-    mkdir -p "$output_dir"
+    wz_mkdir "$output_dir"
 
     local output_json
     output_json=$(jq -nc \
@@ -404,7 +408,12 @@ fleet_aggregate_feedback() {
         }
       }')
 
-    echo "$output_json" | jq . >"$output_file"
+    if wz_on; then
+      output_json=$(echo "$output_json" | jq .) || continue
+      wz_put "$output_file" "$output_json" || continue
+    else
+      echo "$output_json" | jq . >"$output_file"
+    fi
     echo "  wrote ${init_id} feedback → ${output_file} (${ticket_count} tickets, drift: ${drift_count})"
     written=$((written + 1))
   done

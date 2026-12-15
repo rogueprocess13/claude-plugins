@@ -19,6 +19,10 @@
 # across 10+ lib files omits -u for this reason (F3).
 set -eo pipefail
 
+# Writes into a worker's folder (two-user-split P3b).
+# shellcheck source=worker-zone.sh
+declare -f wz_append >/dev/null 2>&1 || source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+
 # ── Score helpers ────────────────────────────────────────────────────────────────
 
 # F9: _compute_actual_confidence extracted to lib/confidence.sh to prevent drift
@@ -148,7 +152,7 @@ write_verifier_result() {
 
   # F4: guard the final log append — disk full or unwritable LOG_FILE must not
   # abort the caller (all 6 pre-write validation paths return 0 gracefully)
-  echo "${iso}|META|verifier-result|info|${json}" >>"$_vr_log" || {
+  wz_append "$_vr_log" "${iso}|META|verifier-result|info|${json}" || {
     echo "[verifier-result] WARN: log write failed (LOG_FILE=${_vr_log})" >&2
     return 0
   }

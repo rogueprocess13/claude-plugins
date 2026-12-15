@@ -93,6 +93,10 @@
 #   FLOW_RC=<rc>
 #   FLOW_GATE_BLOCKED=true|false
 
+# Writes into a worker's folder (two-user-split P3b).
+# shellcheck source=worker-zone.sh
+declare -f wz_append >/dev/null 2>&1 || source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+
 FLOW_RUN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 _fr_usage() {
@@ -147,7 +151,7 @@ _fr_ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
 _fr_log() {
   [ -n "$_fr_log_file" ] || return 0
-  printf '%s|%s\n' "$(_fr_ts)" "$1" >>"$_fr_log_file" 2>/dev/null || true
+  wz_append "$_fr_log_file" "$(_fr_ts)|$1" 2>/dev/null || true
 }
 
 _fr_hb() {

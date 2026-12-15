@@ -425,8 +425,13 @@ if ! declare -f flow_lock_path >/dev/null 2>&1 ||
   echo "flow.sh: cannot resolve the flow lock for ${TICKET_ID} (lib/flow-lock.sh missing or TICKET_FLOW_LOCK_DIR/REPOS_ROOT unusable)" >&2
   exit 1
 fi
-mkdir -p "$(dirname "$FLOW_LOCK_FILE")"
-exec 9>"$FLOW_LOCK_FILE"
+wz_mkdir "$(dirname "$FLOW_LOCK_FILE")"
+wz_open lock "$FLOW_LOCK_FILE" || {
+  echo "flow.sh: the flow lock for ${TICKET_ID} is refused" >&2
+  exit 1
+}
+exec 9>"$_WZ_PATH"
+wz_close
 if ! flock -n -E 42 9; then
   echo "ticket already in flight: $TICKET_ID" >&2
   exit 42

@@ -6,6 +6,10 @@
 # NOTE: Does NOT set -euo pipefail — this is a sourceable library.
 # Callers are responsible for shell flags.
 
+# Writes into a worker's folder (two-user-split P3b).
+# shellcheck source=worker-zone.sh
+declare -f wz_append >/dev/null 2>&1 || source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}worker-zone.sh"
+
 # Source config for threshold defaults
 _INTERVENE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [ -f "$_INTERVENE_DIR/fleet-config.sh" ]; then
@@ -114,8 +118,17 @@ _flow_mutex_held() {
   # (exit 42 = EWOULDBLOCK), flow.sh is mid-mutation.
   for lf in "$lockfile" "$HOME/.claude/skills/ticket-flow/locks/.ticket-flow-${tid}.lock"; do
     [ -n "$lf" ] && [ -f "$lf" ] || continue
+    if wz_on; then
+      # A lock file that is refused (a planted link) holds nothing.
+      wz_open lock "$lf" 2>/dev/null || continue
+      lf="$_WZ_PATH"
+    fi
     flock -n -E 42 "$lf" -c 'true' 2>/dev/null
-    [ $? -eq 42 ] && return 0 # mutex held
+    [ $? -eq 42 ] && {
+      wz_close
+      return 0 # mutex held
+    }
+    wz_close
   done
   return 1 # mutex not held
 }
@@ -309,6 +322,12 @@ fleet_stop_background() {
     # that is a link is refused, and nothing is written through a link at
     # the file's name. (Same user today: a check, not a protection.)
     stop_dir=$(dirname "$stop_file")
+    if wz_on; then
+      # Two-user deployment: no link is followed, and the ticket's folder is
+      # fleetd's to make. Without it no worker has started: nothing to stop.
+      wz_stop "$stop_file" 2>/dev/null || true
+      continue
+    fi
     if _fleet_control_state_live && [ "$control_dir" != "${control_dir#/}" ]; then
       if [ -L "$stop_dir" ]; then
         echo "fleet-intervene: no ${stop_type} stop file for ${tid}: the ticket's exchange directory is a link" >&2
