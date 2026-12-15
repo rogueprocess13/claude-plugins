@@ -671,6 +671,7 @@ class Scratch(_Base):
     def test_an_env_file_of_another_owner_is_not_read(self):
         path = self.xroot / f'ticket-auto-{TID}-env.sh'
         path.write_text('export REPOS_ROOT="/evil"\n')
+        os.chmod(path, 0o640)
         read = lambda: phase_dispatch._parse_env_file(str(path))  # noqa: E731
         # No deployment file: any readable file, as before.
         self.assertEqual(read(), {'REPOS_ROOT': '/evil'})
@@ -689,6 +690,26 @@ class Scratch(_Base):
         self.zones()
         self.assertEqual(read(), {'REPOS_ROOT': '/evil'})
         self.assertNotIn(str(path), wf.unreadable())
+
+    def test_an_env_file_others_may_write_is_not_read(self):
+        path = self.xroot / f'ticket-auto-{TID}-env.sh'
+        path.write_text('export REPOS_ROOT="/repos"\n')
+        want = {'REPOS_ROOT': '/repos'}
+        for mode in (0o660, 0o620, 0o602, 0o666):
+            with self.subTest(mode=oct(mode)):
+                os.chmod(path, mode)
+                wf.zones_close()
+                self.assertEqual(
+                    phase_dispatch._parse_env_file(str(path)), want)
+                self.zones()
+                got, err = self.quiet(
+                    lambda: phase_dispatch._parse_env_file(str(path)))
+                self.assertEqual(got, {})
+                self.assertEqual(wf.unreadable().get(str(path)), wf.BAD_MODE)
+                wf._reported.clear()
+        for mode in (0o640, 0o600):
+            os.chmod(path, mode)
+            self.assertEqual(phase_dispatch._parse_env_file(str(path)), want)
 
     def test_both_languages_take_the_folder_fleetd_made(self):
         dep = deployment()

@@ -5595,7 +5595,14 @@ class Supervisor:
         source checkout. Bounded by `lib_sync.DEFAULT_TIMEOUT_SECS`. Never
         raises: a failure is logged once per distinct failure and the cycle
         goes on.
+
+        Two-user deployment (two-user-split P7): nothing is started,
+        compared or written. That folder is in the worker's home, which
+        control neither runs from nor writes into; the image and the
+        worker's own sessions keep it.
         """
+        if _helper.two_user():
+            return 'two-user'
         self._control_facts_home_lib_check()
         try:
             if _lib_sync_mod is None:
@@ -7563,7 +7570,8 @@ class Supervisor:
 
     @staticmethod
     def _self_check_script_root():
-        """'' when `FLEET_SCRIPT_ROOT` is set, usable and complete, else a
+        """'' when `FLEET_SCRIPT_ROOT` is set, usable and complete and, in
+        a two-user deployment, a folder the worker cannot change; else a
         fixed code."""
         try:
             if _helper.configured_root() is None:
@@ -7573,6 +7581,8 @@ class Supervisor:
             from fleetd import script_root as _script_root_mod
             if _script_root_mod.incomplete_refusal() is not None:
                 return 'SCRIPT_ROOT_INCOMPLETE'
+            if _script_root_mod.trust_refusal() is not None:
+                return _script_root_mod.NOT_TRUSTED_CODE
         except Exception:  # noqa: BLE001 - an unchecked root fails
             return 'SCRIPT_ROOT_UNCHECKED'
         return ''

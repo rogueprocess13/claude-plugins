@@ -1224,7 +1224,9 @@ class LogLines:
     or counts must check `reason` after the loop and drop its partial
     result. Nothing here raises. `newline` is the `open()` argument: None
     turns CR LF and CR into LF, '' keeps them. `owner`: a user id; a file
-    of any other owner is refused (`bad-owner`), judged on the open file.
+    of any other owner is refused (`bad-owner`), and so is one its group or
+    others may write (`bad-mode`; on a file with an access control list the
+    group's write bit is the list's mask), judged on the open file.
     """
 
     def __init__(self, path, limit=None, newline=None, what='log read',
@@ -1252,6 +1254,9 @@ class LogLines:
         if self._owner is not None and st.st_uid != self._owner:
             os.close(fd)
             return _no(BAD_OWNER)
+        if self._owner is not None and st.st_mode & 0o022:
+            os.close(fd)
+            return _no(BAD_MODE)
         if st.st_nlink > 1:
             warn_hard_link('the read', self.path)
         if st.st_size > limit:

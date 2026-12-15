@@ -56,7 +56,6 @@ ticket-auto-pipeline/lib/record.sh	5	worker zone: a ticket's recordings (run in 
 ticket-auto-pipeline/lib/router-step.sh	3	worker zone: the inspector instructions by rename, with no deployment file only (2); a number in awk text (1)
 ticket-auto-pipeline/lib/run-summary.sh	4	the lock of runs.jsonl through the checked descriptor (1); numbers in awk text (3)
 ticket-auto-pipeline/lib/session-single-flight.sh	3	worker zone: the session claim (manual router only)
-# allow-growth: the mode of the env file's own temporary file (0640 under the named rule, so the other user of the pair reads the file a worker's own process wrote; 0600 otherwise), two-user-split P4
 ticket-auto-pipeline/lib/spawn-helper.sh	8	worker zone: the exchange folder (slice P4); the env file, with no deployment file only, and the mode of its temporary file; the spawn-meta file of the manual router (5, slice P3c)
 ticket-auto-pipeline/lib/ticket-tmp.sh	1	worker zone: makes the scratch folder (slice P4)
 ticket-auto-pipeline/lib/verify-lock.sh	1	the verify lock's folder (run in a worker)

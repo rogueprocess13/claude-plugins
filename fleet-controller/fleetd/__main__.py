@@ -194,12 +194,21 @@ def script_root_gate(environ=None):
 
     Set, usable and complete: the start goes on. When a worker could change
     the folder (`script_root.trust_warning`: owner, mode, a link, a place
-    workers write by design) one warning line is printed; it never stops
-    the start in this version and has no setting.
+    workers write by design) one warning line is printed; with one Linux
+    user it never stops the start and has no setting.
+
+    Two-user deployment (`helper.two_user`, set from the deployment file
+    before this gate; two-user-split P7): such a folder is a refusal
+    (`script_root.trust_refusal`, `SCRIPT_ROOT_NOT_TRUSTED`), one stderr
+    line, then exit 1. No warning is printed there.
     """
     refusal = _helper.script_root_refusal(environ)
     if refusal is None and _helper.configured_root(environ) is not None:
         refusal = _script_root.incomplete_refusal(environ)
+    if refusal is None and _helper.two_user():
+        refusal = _script_root.trust_refusal(environ)
+        if refusal is None:
+            return
     if refusal is None:
         if _helper.configured_root(environ) is not None:
             warning = _script_root.trust_warning(environ)

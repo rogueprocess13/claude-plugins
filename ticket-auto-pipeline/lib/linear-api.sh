@@ -111,6 +111,31 @@ _tracker_read_log_fail() {
   hb_source "tracker-read-fail" "fail" "class=${class} site=${site}" "{\"class\":\"${class}\"}"
 }
 
+# rc 0 on a host with the deployment file of a two-user image
+# (claude-md-field.sh, "A secret read from a file").
+_linear_two_user() {
+  if declare -f secret_file_two_user >/dev/null 2>&1; then
+    secret_file_two_user
+    return $?
+  fi
+  [ -e /etc/fleet-controller/deployment.json ] || [ -L /etc/fleet-controller/deployment.json ]
+}
+
+# The LINEAR_API_KEY line of the `.env` file $1, or nothing. On a host with a
+# deployment file the file is read only under the rule of secret_file_text
+# (control: a file only it or root can write; the worker: its own, or root's);
+# a refusal is one stderr line, and with no secret_file_text loaded no file
+# is read at all.
+_linear_dotenv_line() {
+  if _linear_two_user; then
+    declare -f secret_file_text >/dev/null 2>&1 || return 0
+    secret_file_text "$1" | grep -m1 '^LINEAR_API_KEY=' 2>/dev/null || true
+    return 0
+  fi
+  grep -m1 '^LINEAR_API_KEY=' "$1" 2>/dev/null || true
+  return 0
+}
+
 # Check LINEAR_API_KEY is set
 check_api_key() {
   if [ -z "${LINEAR_API_KEY:-}" ]; then
@@ -121,8 +146,10 @@ check_api_key() {
     local _found=false
     local _key_value
     for _ in 1 2 3; do
-      if [ -f "$_dir/.env" ] && grep -q '^LINEAR_API_KEY=' "$_dir/.env" 2>/dev/null; then
-        _key_value=$(grep -m1 '^LINEAR_API_KEY=' "$_dir/.env" 2>/dev/null | sed 's/^LINEAR_API_KEY=//')
+      _key_value=""
+      if [ -f "$_dir/.env" ]; then _key_value=$(_linear_dotenv_line "$_dir/.env"); fi
+      if [ -n "$_key_value" ]; then
+        _key_value="${_key_value#LINEAR_API_KEY=}"
         # Strip optional surrounding quotes
         _key_value="${_key_value#\"}"
         _key_value="${_key_value%\"}"
