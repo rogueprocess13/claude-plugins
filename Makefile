@@ -224,6 +224,7 @@ test-lib:
 	bash fleet-controller/lib/tests/test-fleet-dashboard-control-facts.sh
 	bash fleet-controller/lib/tests/test-fleet-dashboard-self-check.sh
 	bash fleet-controller/lib/tests/test-fleet-dashboard-spawn-hold.sh
+	bash fleet-controller/lib/tests/test-fleetd-http.sh
 	bash fleet-controller/lib/tests/test-fleet-dispatch.sh
 	bash fleet-controller/lib/tests/test-fleet-reconcile.sh
 	bash fleet-controller/lib/tests/test-fleet-feedback.sh
@@ -504,6 +505,7 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_spawner_backend.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_spawner_supervisor.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_spawner_run.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_listen.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_spawn_bypass.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_helpers_table.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_helper_parity.py -v

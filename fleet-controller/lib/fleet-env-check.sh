@@ -294,6 +294,27 @@ else
   fi
 fi
 
+# ── fleetd's listener (FLEETD_LISTEN, two-user-split P8) ────────────────────
+# Unset: no row, fleetd listens on TCP as before. Set: the value is judged by
+# the same helper every caller uses (fleetd-http.sh `fleetd_http_target`); a
+# value fleetd would refuse to start on is a `fail` row and an issue.
+if [ -n "${FLEETD_LISTEN:-}" ]; then
+  if [ -n "$_FEC_SELF_DIR" ] && [ -f "$_FEC_SELF_DIR/fleetd-http.sh" ]; then
+    source "$_FEC_SELF_DIR/fleetd-http.sh"
+  fi
+  if ! declare -F fleetd_http_target >/dev/null 2>&1; then
+    _var "FLEETD_LISTEN" "warn" "set" "env" "the check did not run (fleetd-http.sh not found); fleetd checks the setting itself at start"
+  elif _fl_target=$(fleetd_http_target 2>/dev/null); then
+    case "$_fl_target" in
+    unix*) _var "FLEETD_LISTEN" "ok" "unix" "env" "fleetd's HTTP API is on a Unix socket and answers only its own user; callers use fleetd-http.sh" ;;
+    *) _var "FLEETD_LISTEN" "ok" "tcp" "env" "fleetd's HTTP API is on TCP (FLEETD_BIND, FLEETD_PORT)" ;;
+    esac
+  else
+    _var "FLEETD_LISTEN" "fail" "invalid" "env" "FAIL fleetd-listen: the value must be 'tcp' or 'unix:<absolute path of at most 107 bytes>' — fleetd refuses to start"
+    issues=$((issues + 1))
+  fi
+fi
+
 # ── Control-recorded facts (FLEET_CONTROL_FACTS, control-recorded-facts) ────
 # Off (the default): one `info` row, nothing read. On: every reason fleetd
 # would refuse to start on (fleetd/control_facts_flag.py `refusals`: phase

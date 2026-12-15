@@ -190,7 +190,9 @@ Notes on the cron fallback:
 3. Confirm the supervisor restarts it (systemd: `systemctl status fleetd`
    shows a restart; cron: wait up to a minute).
 4. Confirm the health endpoint responds again:
-   `curl -s http://127.0.0.1:21001/health`.
+   `bash ~/.claude/skills/lib/fleetd-http.sh GET /health` (on TCP this is
+   `curl -s http://127.0.0.1:21001/health`; with `FLEETD_LISTEN=unix:<path>`
+   the helper uses the socket).
 5. Confirm exactly one instance holds the lock (the health payload shows
    one supervisor; a second concurrent instance is impossible by design).
 
