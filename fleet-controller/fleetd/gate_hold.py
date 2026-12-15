@@ -937,8 +937,8 @@ def post_human_hold_comment(tid, hold_id, blocks, questions, lib_dir=None,
                 'tracker-comment',
                 ['bash', '-c',
                  "source \"$LINEAR_API\"; save_comment \"$TID\" \"$BODY\""],
-                env={**os.environ, 'LINEAR_API': str(linear_api),
-                    'TID': tid, 'BODY': body},
+                env=_helper.environ_with({'LINEAR_API': str(linear_api),
+                                          'TID': tid, 'BODY': body}),
                 capture_output=True, text=True, timeout=timeout,
             )
             comment_posted = proc.returncode == 0
@@ -953,7 +953,7 @@ def post_human_hold_comment(tid, hold_id, blocks, questions, lib_dir=None,
                 'flow-needs-info',
                 ['bash', str(flow), tid, 'needs-info'],
                 capture_output=True, text=True, timeout=timeout,
-                env={**os.environ},
+                env=_helper.environ_with(),
             )
             label_applied = proc.returncode == 0
         except (subprocess.TimeoutExpired, OSError):
@@ -1107,8 +1107,8 @@ def post_gate_hold_comment(tid, hold_id, reason, lib_dir=None, timeout=30,
             'tracker-comment',
             ['bash', '-c',
              "source \"$LINEAR_API\"; save_comment \"$TID\" \"$BODY\""],
-            env={**os.environ, 'LINEAR_API': str(linear_api),
-                 'TID': tid, 'BODY': body},
+            env=_helper.environ_with({'LINEAR_API': str(linear_api),
+                                      'TID': tid, 'BODY': body}),
             capture_output=True, text=True, timeout=timeout,
         )
     except (subprocess.TimeoutExpired, OSError):
@@ -1147,7 +1147,7 @@ def clear_needs_info_on_release(tid, lib_dir=None, timeout=30, env=None):
         proc = _helper.run_helper(
             'needs-info-clear',
             ['bash', '-c', script],
-            env={**(env if env is not None else os.environ),
+            env={**(env if env is not None else _helper.environ_with()),
                  'MANIFEST_READ': str(manifest_read), 'FLOW': str(flow),
                  'TID': tid},
             capture_output=True, text=True, timeout=timeout,

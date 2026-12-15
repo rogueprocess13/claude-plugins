@@ -2,46 +2,46 @@
 # Columns, tab-separated:
 #   id           the name the call site gives run_helper (for the group runner: the script's name without .sh)
 #   script       what runs
-#   zone         control | worker-step. A marking only: nothing is routed or narrowed by it yet.
-#   groups       credential groups the helper needs: none | tracker | github | untraced (not yet traced; it gets fleetd's whole environment today)
-#   extra_names  names the call site adds to the environment (- for none)
+#   zone         control | worker-step. A marking only: nothing is routed by it yet.
+#   groups       credential groups the helper needs: none | tracker | github | slack | slack-channel | score-export | ssh-agent | verify-login | worker-command (fleetd/worker_env.py, HELPER_GROUPS). Every row was traced (two-user-split P5): what the script, and everything it loads or runs, reads. FLEET_HELPER_ENV_MODE=narrow gives a helper these groups and no others.
+#   extra_names  names the helper needs that are on no settings list: what the call site adds, and a setting without a default in the scripts (- for none; * allowed). In narrow mode a name missing here is dropped and reported.
 #   cwd          inherit | project (the folder that holds the ticket's logs) | item (the table item's)
 #   timeout      today's bound in seconds, for the reader; it changes nothing (none: the call has no bound)
 #   reads        worker-zone files the helper reads
 #   writes       worker-zone files the helper writes
 # An id with no row still runs as its call site asks and prints one warning line.
 # id	script	zone	groups	extra_names	cwd	timeout	reads	writes
-ticket-preamble	ticket-preamble.sh	control	untraced	TICKET_RUN_TRIGGER TICKET_PLAN_REVIEW_DISPATCH	inherit	180	ticket workspace	env file; pipeline log
+ticket-preamble	ticket-preamble.sh	control	tracker slack-channel	TICKET_RUN_TRIGGER TICKET_PLAN_REVIEW_DISPATCH ISSUE_PREFIX BE_SERVICES BE_TEST_CMD FE_TEST_CMD	inherit	180	ticket workspace	env file; pipeline log
 autonomy	autonomy.sh effective	control	none	-	inherit	15	pipeline log	-
 lib-script	(a read-only lib script; callers name their own id)	control	none	-	inherit	30	-	-
 phase-route	phase-route.sh	control	none	-	inherit	30	pipeline log	-
 pr-repo	manifest-read.sh ticket_pipeline_pr_repo	control	none	MR_LIB MR_LOG MR_PR	inherit	30	pipeline log; manifest	-
-gh	gh	control	github	-	inherit	120	-	-
+gh	gh	control	github	GH_PROMPT_DISABLED GH_PAGER	inherit	120	-	-
 pr-verify	gh pr view <n> --repo=<r> --json headRefName,baseRefName,state,isCrossRepository (facts.read_pr_gh; FLEET_CONTROL_FACTS only)	control	github	GH_PROMPT_DISABLED GH_PAGER	inherit	30	-	-
 directive-fetch	directive-fetch.sh <TID> (facts.read_directive; FLEET_CONTROL_FACTS only)	control	tracker	-	inherit	30	-	-
 worktree	worktree.sh release_worktree	worker-step	none	WT_HELPER WT_TID	inherit	120	working repository	working repository
-pipeline-finalize	pipeline-finalize.sh	control	untraced	-	inherit	120	pipeline log	pipeline log
+pipeline-finalize	pipeline-finalize.sh	control	tracker github	-	inherit	120	pipeline log	pipeline log
 phase-terminal-write	spawn-helper.sh phase_terminal_write	control	none	PTW_*	inherit	30	pipeline log	pipeline log; heartbeat log
 phase-bracket-open	spawn-helper.sh phase_bracket_open	control	none	PBO_*	inherit	30	pipeline log	pipeline log
 spawn-capture	spawn-helper.sh spawn_capture	control	none	CPR_* CLAUDE_SKILLS_LIB	inherit	30	return text	agent log
-detect-resume	detect-resume.sh	control	untraced	CLAUDE_SKILLS_LIB	project	60	pipeline log; manifest	-
+detect-resume	detect-resume.sh	control	tracker github	CLAUDE_SKILLS_LIB	project	60	pipeline log; manifest	-
 ticket-type	manifest-read.sh get_ticket_manifest_field	control	none	-	inherit	30	manifest	-
 ticket-complexity	ticket-dir.sh; notes-parse.sh get_complexity	control	none	-	inherit	30	notes.md	-
-gate-check	gate-check.sh	control	untraced	-	inherit	60-120	pipeline log; manifest; notes.md; plan	pipeline log; manifest; outbox
-fleet-env-check	fleet-env-check.sh	control	untraced	FLEET_ENV_CHECK_LOG_DIR	inherit	none	anchor; CLAUDE.md	-
+gate-check	gate-check.sh	control	tracker	-	inherit	60-120	pipeline log; manifest; notes.md; plan	pipeline log; manifest; outbox
+fleet-env-check	fleet-env-check.sh	control	tracker github slack worker-command	FLEET_ENV_CHECK_LOG_DIR FLEET_WORKER_ENV_ALLOW	inherit	none	anchor; CLAUDE.md	-
 lib-sync-check	lib-sync-check.sh entry	control	none	-	inherit	10	install record	synced script folder
-router-step	router-step.sh	control	github	CLAUDE_SKILLS_LIB TICKET_RUN_TRIGGER	project	30-90	pipeline log; return text	pipeline log; agent log
-prescan-run	prescan-run.sh	control	untraced	CLAUDE_SKILLS_LIB TICKET_RUN_TRIGGER	project	30-180	repositories	pipeline log
+router-step	router-step.sh	control	github verify-login	CLAUDE_SKILLS_LIB TICKET_RUN_TRIGGER	project	30-90	pipeline log; return text	pipeline log; agent log
+prescan-run	prescan-run.sh	control	github ssh-agent	CLAUDE_SKILLS_LIB TICKET_RUN_TRIGGER	project	30-180	repositories	pipeline log
 plan-review	plan-review.sh	control	none	CLAUDE_SKILLS_LIB TICKET_RUN_TRIGGER	project	60	pipeline log; plan; notes.md	pipeline log; instructions file
-gitnexus-refresh	gitnexus-refresh.sh	worker-step	github	CLAUDE_SKILLS_LIB	project	60	pipeline log	working repository index
-playwright-scrub	playwright-scrub.sh	control	none	CLAUDE_SKILLS_LIB	project	30	browser snapshots	browser snapshots; pipeline log
+gitnexus-refresh	gitnexus-refresh.sh	worker-step	github ssh-agent	CLAUDE_SKILLS_LIB	project	60	pipeline log	working repository index
+playwright-scrub	playwright-scrub.sh	control	verify-login	CLAUDE_SKILLS_LIB	project	30	browser snapshots	browser snapshots; pipeline log
 plog	plog.sh	control	none	CLAUDE_SKILLS_LIB TICKET_RUN_TRIGGER	project	30	-	pipeline log
-flow-run	flow-run.sh	control	tracker	FLEET_STATE_DIR FLEET_PIPELINE_LOG_DIR	item	60	manifest; workflow.json	manifest; outbox; pipeline log
-outcome-label-check	outcome-label-check.sh	control	none	-	item	30	pipeline log	pipeline log
-plan-commit	plan-commit.sh	control	none	-	item	30	plan; manifest	manifest
-planned-feedback-write	planned-feedback-write.sh	control	none	-	item	30	pipeline log; notes.md	pipeline log
-return-completeness-check	return-completeness-check.sh	control	none	-	item	30	pipeline log; notes.md; tasks	pipeline log
-phase-result-parse	phase-result-parse.sh	control	none	-	item	30	pipeline log; return text	pipeline log
+flow-run	flow-run.sh	control	tracker	FLEET_STATE_DIR FLEET_PIPELINE_LOG_DIR LOG_FILE	item	60	manifest; workflow.json	manifest; outbox; pipeline log
+outcome-label-check	outcome-label-check.sh	control	none	LOG_FILE	item	30	pipeline log	pipeline log
+plan-commit	plan-commit.sh	control	none	LOG_FILE	item	30	plan; manifest	manifest
+planned-feedback-write	planned-feedback-write.sh	control	none	LOG_FILE	item	30	pipeline log; notes.md	pipeline log
+return-completeness-check	return-completeness-check.sh	control	none	LOG_FILE	item	30	pipeline log; notes.md; tasks	pipeline log
+phase-result-parse	phase-result-parse.sh	control	none	LOG_FILE	item	30	pipeline log; return text	pipeline log
 manifest-path	manifest-read.sh get_ticket_manifest_path	control	none	MANIFEST_READ TID	inherit	10	manifest	-
 tracker-read	linear-api.sh get_me; get_comments	control	tracker	-	inherit	30	-	-
 tracker-comment	linear-api.sh save_comment	control	tracker	LINEAR_API TID BODY	inherit	30	-	-
@@ -51,11 +51,11 @@ needs-info-clear	manifest-read.sh ticket_dispatch_blocked_by_flags; flow.sh need
 hold-question	hold-question.sh text	control	none	-	inherit	5	pipeline log	-
 board-cursor	board-cursor.sh	control	none	FLEET_PIPELINE_LOG_DIR	inherit	30	outbox; board cursor	board cursor
 board-driver	board-drivers/<name>.sh apply	control	tracker	FLEET_PIPELINE_LOG_DIR	inherit	60	-	-
-fleet-notify	fleet-notify.sh fleet_slack_post; fleet_notify_worker_event; fleet_notify_gate_stop; fleet_notify_hold; fleet_notify_gate_held (fleet-controller's own lib, not the script root)	control	untraced	-	inherit	15-30	pipeline log; outbox; hold record	notify state
-confidence-predicted	fleet-feedback.sh _fleet_confidence_predicted (fleet-controller's own lib, not the script root)	control	untraced	FLEET_FEEDBACK_SCRIPT FLEET_TID	inherit	30	manifest	-
-fleet-detect	fleet-detect.sh fleet_detect_all (fleet-controller's own lib, not the script root)	control	untraced	FLEET_PIPELINE_LOG_DIR FLEETD_SCAN	inherit	120	pipeline logs; manifests; run records; working repositories	state directory; spawn queue
-fleet-reconcile	fleet-reconcile.sh fleet_reconcile_orphans (fleet-controller's own lib, not the script root)	control	untraced	FLEET_PIPELINE_LOG_DIR FLEET_RECONCILE_*	inherit	120	pipeline logs; run records; stop files	spawn queue; notify state
-fleet-dispatch	fleet-dispatch.sh fleet_dispatch_initiative; fleet_stop_initiative (fleet-controller's own lib, not the script root)	control	untraced	FLEET_PIPELINE_LOG_DIR FLEET_STATE_DIR FLEET_DISPATCH_* FLEET_STOP_*	inherit	300	manifests; pipeline logs; working repositories	spawn queue; stop files; working repositories
+fleet-notify	fleet-notify.sh fleet_slack_post; fleet_notify_worker_event; fleet_notify_gate_stop; fleet_notify_hold; fleet_notify_gate_held (fleet-controller's own lib, not the script root)	control	slack tracker	-	inherit	15-30	pipeline log; outbox; hold record	notify state
+confidence-predicted	fleet-feedback.sh _fleet_confidence_predicted (fleet-controller's own lib, not the script root)	control	none	FLEET_FEEDBACK_SCRIPT FLEET_TID	inherit	30	manifest	-
+fleet-detect	fleet-detect.sh fleet_detect_all (fleet-controller's own lib, not the script root)	control	tracker github slack	FLEET_PIPELINE_LOG_DIR FLEETD_SCAN	inherit	120	pipeline logs; manifests; run records; working repositories	state directory; spawn queue
+fleet-reconcile	fleet-reconcile.sh fleet_reconcile_orphans (fleet-controller's own lib, not the script root)	control	tracker slack	FLEET_PIPELINE_LOG_DIR FLEET_RECONCILE_*	inherit	120	pipeline logs; run records; stop files	spawn queue; notify state
+fleet-dispatch	fleet-dispatch.sh fleet_dispatch_initiative; fleet_stop_initiative (fleet-controller's own lib, not the script root)	control	tracker github slack ssh-agent	FLEET_PIPELINE_LOG_DIR FLEET_STATE_DIR FLEET_DISPATCH_* FLEET_STOP_*	inherit	300	manifests; pipeline logs; working repositories	spawn queue; stop files; working repositories
 verify-retry-emit	events.sh emit_event verify-failed-retrying	control	none	-	inherit	15	outbox	outbox; pipeline log
-merge-poll	merge-poll.sh merge_poll_sweep	control	github	MERGE_POLL_SCRIPT RUNS_FILE	inherit	60	runs.jsonl; pipeline log; manifest	manifest; outbox; pipeline log
-run-score-export	run-score-export.sh run_score_export_sweep (fleet-controller's own lib, not the script root)	control	untraced	SCORE_EXPORT_SCRIPT RUNS_FILE	inherit	60	runs.jsonl	-
+merge-poll	merge-poll.sh merge_poll_sweep	control	tracker github	MERGE_POLL_SCRIPT RUNS_FILE MERGE_POLL_CONTROL_*	inherit	60	runs.jsonl; pipeline log; manifest	manifest; outbox; pipeline log
+run-score-export	run-score-export.sh run_score_export_sweep (fleet-controller's own lib, not the script root)	control	score-export	SCORE_EXPORT_SCRIPT RUNS_FILE	inherit	60	runs.jsonl	-

@@ -507,10 +507,10 @@ class RunLoopTest(_Base):
                     mock.patch.object(main_mod, '_run_phase_dispatch_gate'), \
                     mock.patch.object(sys, 'argv', ['fleetd']):
                 if expect is None:
-                    main_mod.main()
+                    main_mod.main(deployment_file='/nonexistent/d.json')
                 else:
                     with self.assertRaises(SystemExit) as caught:
-                        main_mod.main()
+                        main_mod.main(deployment_file='/nonexistent/d.json')
                     self.assertEqual(caught.exception.code, expect)
         self.assertEqual(order, ['loop done', 'loop done'])
 

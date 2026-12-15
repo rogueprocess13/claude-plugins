@@ -34,7 +34,8 @@ def passing_facts(**over):
     facts = dict(euid=EUID, phase_dispatch=True,
                  worker_env_mode=('allowlist', True),
                  dashboard_auth_off=False, control_token=True,
-                 control_dir=True, script_root='', starts_workers=True)
+                 control_dir=True, script_root='', starts_workers=True,
+                 helper_env='')
     facts.update(over)
     return a.Facts(**facts)
 
@@ -334,6 +335,10 @@ class ItemsTest(unittest.TestCase):
     def test_backend_refuses_workers(self):
         self.assertEqual(self.failed(starts_workers=False),
                          {'spawn-backend': 'BACKEND_REFUSES_WORKERS'})
+
+    def test_helper_env_not_narrowed(self):
+        self.assertEqual(self.failed(helper_env='HELPER_ENV_NOT_NARROW'),
+                         {'helper-env': 'HELPER_ENV_NOT_NARROW'})
 
     def test_auth_disabled_words(self):
         for word in ('1', 'true', 'TRUE', 'yes', 'on'):

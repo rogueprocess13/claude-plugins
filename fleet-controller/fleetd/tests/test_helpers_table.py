@@ -17,7 +17,7 @@ _PLUGIN_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(_PLUGIN_ROOT) not in sys.path:
     sys.path.insert(0, str(_PLUGIN_ROOT))
 
-from fleetd import helper  # noqa: E402
+from fleetd import helper, worker_env  # noqa: E402
 
 FLEETD = _PLUGIN_ROOT / 'fleetd'
 DISPATCH_TABLE = (_PLUGIN_ROOT.parent / 'ticket-auto-pipeline' / 'skills'
@@ -28,7 +28,9 @@ MOVED = ('orchestration.py', 'phase_dispatch.py', 'preamble.py',
 # dispatch table.
 GROUP_SCRIPTS = ('router-step', 'prescan-run', 'plan-review',
                  'gitnexus-refresh', 'playwright-scrub', 'plog', 'flow-run')
-GROUPS = {'none', 'tracker', 'github', 'untraced'}
+# `untraced` is gone: every row was traced, and a row that names no known
+# group could not be narrowed (two-user-split P5).
+GROUPS = {worker_env.NO_GROUP} | set(worker_env.helper_groups())
 CWD_RULES = {'inherit', 'project', 'item'}
 
 

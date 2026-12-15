@@ -98,10 +98,29 @@ before the start, the file is written after the helper has ended and only
 when a name is new, and no failure of either reaches the caller. Unset: no
 note, no file.
 
+`FLEET_HELPER_ENV_MODE` (two-user-split P5) decides what a helper gets:
+
+  inherit   (default; an unknown value too, with one line) what its call site
+            gives it, as before: the same object, nothing copied or dropped.
+  narrow    a fixed `PATH`, the setting names, the names and the credential
+            groups of the helper's own table row, and nothing else
+            (`worker_env.narrow_helper_env`). `CLAUDE_SKILLS_LIB` is set by
+            fleetd. An id with no row gets no credential and no name of its
+            own.
+
+A deployment file that says two users, or that is bad, forces `narrow`
+whatever the setting says (`use_deployment`): `PATH` is then the file's
+`control_path` and `HOME` the home of fleetd's own user. In `narrow` one
+stderr line per helper id names what was dropped (names only), and an
+environment that cannot be built stops that helper with an `OSError`, as
+for a helper that cannot start: it never runs with the whole environment.
+
 Stdlib only.
 """
 
 import os
+import pwd
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -345,12 +364,156 @@ def environ_with(names=None):
     """fleetd's own environment plus `names`, as a new dict: the `env` of a
     helper whose call site sets names of its own. A later value wins, and a
     value is kept as given (`None` included), as `{**os.environ, ...}` did.
-    Built by `worker_env.build_env` for the helper kind, which drops
-    nothing in this version."""
+    Built by `worker_env.build_env` for the helper kind. Nothing is dropped
+    here: in `narrow` mode the call point narrows it at the start."""
     from fleetd import worker_env
     return worker_env.build_env(worker_env.KIND_HELPER,
                                 worker_env.MODE_INHERIT, os.environ,
                                 names, None)
+
+
+# ── The narrowed environment (two-user-split P5) ──────────────────────────
+
+MODE_INHERIT = 'inherit'
+MODE_NARROW = 'narrow'
+HELPER_MODE_SETTING = 'FLEET_HELPER_ENV_MODE'
+# The tools control's scripts need on the fixed PATH.
+_TOOLS = ('bash', 'git', 'jq', 'python3', 'gh', 'curl')
+_NAME_SHAPE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]{0,127}$')
+
+# What the deployment file said: None, or (the PATH it names or '',).
+_forced = None
+# helper id -> the dropped names already printed.
+_said_dropped = {}
+_mode_said = False
+
+
+class HelperEnvError(OSError):
+    """A narrowed environment could not be built: the helper is not
+    started. An `OSError`, so a call site treats it as any other helper
+    that cannot start."""
+
+
+def use_deployment(deployment):
+    """Take the deployment file's answer (`assurance.Deployment`). Two
+    users, or a bad file (which counts as two): `narrow` from now on."""
+    global _forced
+    if deployment.two_user:
+        _forced = (os.pathsep.join(deployment.data.get('control_path') or ()),)
+
+
+def reset_for_test():
+    global _forced, _mode_said
+    _forced = None
+    _mode_said = False
+    _said_dropped.clear()
+
+
+def helper_env_mode():
+    """`(mode, valid)` in effect. The default is written out in this one
+    call so that the settings catalog's drift test can read it."""
+    raw = os.environ.get('FLEET_HELPER_ENV_MODE', 'inherit').strip()
+    valid = raw in ('', MODE_INHERIT, MODE_NARROW)
+    if _forced is not None or raw == MODE_NARROW:
+        return MODE_NARROW, valid
+    return MODE_INHERIT, valid
+
+
+def _control_home():
+    """The home of fleetd's own user, from the user database."""
+    return pwd.getpwuid(os.geteuid()).pw_dir
+
+
+def _announce_mode(mode, valid, path):
+    """Once per fleetd life: an unknown value, and in `narrow` the needed
+    tools the fixed PATH does not hold."""
+    global _mode_said
+    if _mode_said or (valid and mode == MODE_INHERIT):
+        return
+    _mode_said = True
+    if not valid:
+        _say(f'fleetd: {HELPER_MODE_SETTING} has an unknown value; helpers '
+             f'get the {mode} environment (allowed: {MODE_INHERIT}, '
+             f'{MODE_NARROW})')
+    if mode == MODE_NARROW:
+        import shutil
+        missing = [t for t in _TOOLS if shutil.which(t, path=path) is None]
+        if missing:
+            _say(f'fleetd: helper environment narrow: not found on the '
+                 f'fixed PATH: {" ".join(missing)}; a helper that needs one '
+                 f'fails')
+
+
+def _say_dropped(helper_id, dropped):
+    """One line per helper id, and one more when a new name is dropped.
+    Names only; a name that is not shaped like one is counted."""
+    key = str(helper_id)
+    new = set(dropped) - _said_dropped.setdefault(key, set())
+    if not new:
+        return
+    _said_dropped[key].update(new)
+    plain = sorted(n for n in new if _NAME_SHAPE.match(str(n)))
+    other = len(new) - len(plain)
+    _say(f'fleetd: helper environment narrow: {key} does not get: '
+         + ' '.join(f'{n}({dropped[n]})' for n in plain)
+         + (f' and {other} odd names' if other else ''))
+
+
+def _narrowed(helper_id, env, valid, set_lib=True):
+    """The narrowed environment of one helper start. Raises
+    `HelperEnvError` and nothing else."""
+    try:
+        from fleetd import worker_env
+        found = (_rows().get(helper_id) or {}) if helper_id else {}
+        path = (_forced[0] if _forced else '') or worker_env.HELPER_PATH
+        source = os.environ if env is None else env
+        out, dropped = worker_env.narrow_helper_env(
+            source, found.get('extra_names', ''), found.get('groups', ''),
+            path=path, home=_control_home() if _forced else None)
+        # Set by fleetd: the folder it runs the pipeline's scripts from.
+        # The shared-scripts check is not told one.
+        out.pop(SKILLS_LIB_NAME, None)
+        if set_lib:
+            out[SKILLS_LIB_NAME] = str(source.get(SKILLS_LIB_NAME)
+                                       or script_lib_dir())
+    except Exception as exc:  # noqa: BLE001 - never the whole environment
+        raise HelperEnvError(f'helper environment not built: '
+                             f'{type(exc).__name__}') from None
+    try:
+        _announce_mode(MODE_NARROW, valid, path)
+        _say_dropped(helper_id, dropped)
+    except Exception:  # noqa: BLE001 - a line never stops a helper
+        pass
+    return out
+
+
+def _child_env(helper_id, env, set_lib=True):
+    """What one helper is started with, in the mode in effect; the names
+    are noted for the report."""
+    mode, valid = helper_env_mode()
+    _report_note(helper_id, env, mode)
+    if mode == MODE_NARROW:
+        return _narrowed(helper_id, env, valid, set_lib)
+    _announce_mode(mode, valid, '')
+    return env
+
+
+def narrow_problem():
+    """'' when every helper gets a narrowed environment with the PATH the
+    deployment file names, else a fixed code (the self-check's item
+    `helper-env`)."""
+    from fleetd import worker_env
+    if helper_env_mode()[0] != MODE_NARROW:
+        return 'HELPER_ENV_NOT_NARROW'
+    rows = _rows()
+    if not rows:
+        return 'HELPER_TABLE_UNUSABLE'
+    if any(worker_env.unknown_helper_groups(r['groups'])
+           for r in rows.values()):
+        return 'HELPER_ROW_NOT_TRACED'
+    if not (_forced and _forced[0]):
+        return 'CONTROL_PATH_NOT_DECLARED'
+    return ''
 
 
 def text_arg(value):
@@ -368,7 +531,7 @@ def text_arg(value):
 
 # ── The names-only report ─────────────────────────────────────────────────
 
-def _report_note(helper_id, env):
+def _report_note(helper_id, env, mode=MODE_INHERIT):
     """Note the names of one helper's environment for the names-only
     report. Nothing with `FLEET_CONTROL_STATE_DIR` unset. Never raises and
     never waits."""
@@ -378,7 +541,8 @@ def _report_note(helper_id, env):
         from fleetd import worker_env
         found = _rows().get(helper_id) or {}
         worker_env.note_helper(helper_id, env, os.environ,
-                               found.get('extra_names', ''))
+                               found.get('extra_names', ''),
+                               found.get('groups', ''), mode)
     except Exception:  # noqa: BLE001 - the report never stops a helper
         pass
 
@@ -405,12 +569,15 @@ def run_helper(helper_id, argv, **options):
     """Start one helper and wait for it: `subprocess.run(argv, **options)`.
 
     Raises what `subprocess.run` raises (`subprocess.TimeoutExpired`,
-    `OSError`); the call sites catch them as before.
+    `OSError`); the call sites catch them as before. The environment is the
+    one `FLEET_HELPER_ENV_MODE` asks for: in `inherit` the caller's own.
     """
     _note(helper_id)
     if configured_root() is not None:
         options['env'] = helper_env(options.get('env'))
-    _report_note(helper_id, options.get('env'))
+    env = _child_env(helper_id, options.get('env'))
+    if env is not options.get('env'):
+        options['env'] = env
     try:
         return subprocess.run(argv, **options)
     finally:
@@ -426,7 +593,7 @@ def run_helper_group(helper_id, start, env=None, apply_root=True):
     if helper_id is not None:
         _note(helper_id)
     env = helper_env(env) if apply_root else env
-    _report_note(helper_id, env)
+    env = _child_env(helper_id, env, set_lib=apply_root)
     try:
         return start(env)
     finally:

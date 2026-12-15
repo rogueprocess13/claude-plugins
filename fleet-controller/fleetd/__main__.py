@@ -113,8 +113,8 @@ def _run_startup_env_check(state_dir=None):
         'fleet-env-check', ['bash', str(_ENV_CHECK_SCRIPT)],
         capture_output=True,
         text=True,
-        env={**os.environ,
-             'FLEET_ENV_CHECK_LOG_DIR': fleetd_own_log_dir(state_dir)},
+        env=_helper.environ_with(
+            {'FLEET_ENV_CHECK_LOG_DIR': fleetd_own_log_dir(state_dir)}),
     )
     if result.returncode != 0:
         print('fleetd: startup env check failed — refusing to start.', file=sys.stderr)
@@ -256,8 +256,8 @@ def control_state_gate(state_dir=None, environ=None, requires=None):
         # thing refused, and a mark that cannot be written would repeat the
         # notice at every restart of a service manager. So the notifier
         # runs without the control setting.
-        notify_env = {k: v for k, v in os.environ.items()
-                      if k != _control_state.CONTROL_SETTING}
+        notify_env = _helper.environ_with()
+        notify_env.pop(_control_state.CONTROL_SETTING, None)
         _notify_gate_stop(
             _DEFAULT_FLEET_LIB, before, _STARTUP_PSEUDO_TID,
             'FLEETD_CONTROL_STATE_REFUSED',
@@ -336,6 +336,10 @@ def main(deployment_file=None):
             bind = args[i] if i < len(args) else bind
         i += 1
 
+    # Before the first helper: a two-user deployment narrows every helper's
+    # environment, whatever FLEET_HELPER_ENV_MODE says (two-user-split P5).
+    _helper.use_deployment(
+        _assurance.load(deployment_file or _assurance.DEPLOYMENT_FILE))
     script_root_gate()
     control_facts_gate()
     state_dir = control_state_gate(state_dir)

@@ -544,7 +544,7 @@ def phase_terminal_write(phase, step, outcome, log_file, hb_log_file='',
     # `env` is the caller's explicit environment (phase-dispatch-complete);
     # without one the helper runs in fleetd's own, as before.
     env = {
-        **(env if env is not None else os.environ),
+        **(env if env is not None else _helper.environ_with()),
         'PTW_HELPER': str(helper),
         'PTW_PHASE': str(phase or ''),
         'PTW_STEP': str(step or ''),
@@ -761,7 +761,7 @@ def phase_bracket_open(phase, step, tid, log_file, description='', model='',
     # `env` is the caller's explicit environment; without one the helper
     # runs in fleetd's own, as before.
     env = {
-        **(env if env is not None else os.environ),
+        **(env if env is not None else _helper.environ_with()),
         'PBO_HELPER': str(helper),
         'PBO_PHASE': str(phase or ''),
         'PBO_STEP': str(step or ''),
@@ -999,15 +999,14 @@ def capture_phase_return(tid, phase, text, attempt=None, lib_dir=None,
     )
     if attempt is not None:
         bash_cmd += ' ATTEMPT="$CPR_ATTEMPT"'
-    env = {
-        **os.environ,
+    env = _helper.environ_with({
         'CLAUDE_SKILLS_LIB': os.environ.get('CLAUDE_SKILLS_LIB', str(lib)),
         'CPR_HELPER': str(helper),
         'CPR_TID': str(tid or ''),
         'CPR_PHASE': str(phase or ''),
         'CPR_FILE': return_file,
         'CPR_ATTEMPT': str(attempt if attempt is not None else ''),
-    }
+    })
     try:
         proc = _helper.run_helper(
             'spawn-capture', ['bash', '-c', bash_cmd], capture_output=True,
@@ -1870,7 +1869,7 @@ def adopt_position_via_detect_resume(tid, project_dir=None, script=None,
     # `setdefault` respects a caller's own override (a test's fixture lib
     # dir) and otherwise supplies the same resolution `ticket_auto_lib_dir`
     # already gives every other shell-out in this module.
-    env = dict(os.environ)
+    env = _helper.environ_with()
     env.setdefault('CLAUDE_SKILLS_LIB', str(ticket_auto_lib_dir()))
 
     try:
