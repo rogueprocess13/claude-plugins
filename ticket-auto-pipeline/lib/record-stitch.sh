@@ -356,7 +356,7 @@ _rs_overlay_fill() {
        | map({key: .[0].tid, value: (
            . as $r
            | ([$r[] | select((.f[1] == "META" and .f[2] == "schema") | not)][0].t) as $start
-           | ([$r[].t] | max) as $end
+           | ([$r[].t] | max) as $until
            | {start: $start,
               tokens: [ $r[] | select(.f[1] == "META" and .f[2] == "tokens")
                         | (msg | capture("^[^:|/]+:(?<i>[0-9]+)/(?<o>[0-9]+)/(?<c>[0-9]+)(\\|elapsed_ms=[0-9]+)?$")) as $m
@@ -371,7 +371,7 @@ _rs_overlay_fill() {
                        elif ($x.f[3] == "done" or $x.f[3] == "fail") and .open[$k] != null then
                          .iv += [[.open[$k], $x.t]] | .open |= del(.[$k])
                        else . end)
-                   | .iv + [.open[] | [., $end]])}
+                   | .iv + [.open[] | [., $until]])}
            | select(.start != null))})
        | from_entries) as $T
     | ([$T[].iv[]]) as $ivs
