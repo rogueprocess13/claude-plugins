@@ -335,8 +335,9 @@ _pfw_planner_block() {
 
   if [ -z "$block" ] && [ -n "${REPOS_ROOT:-}" ]; then
     for f in "$REPOS_ROOT"/.ticket-auto/initiatives/*/tickets/"$tid"/planner/body.md; do
-      [ -f "$f" ] || continue
-      block=$(planner_context_extract "$f")
+      # Refused: no prediction is recorded, as for a body without a block.
+      wz_view "$f" && [ -f "$f" ] || continue
+      block=$(planner_context_extract <"$_WZ_PATH")
       [ -z "$block" ] || break
     done
   fi
@@ -344,8 +345,8 @@ _pfw_planner_block() {
   if [ -z "$block" ]; then
     for root in "$PWD" "$(dirname "$log_file")/.."; do
       for f in "$root"/"$tid"--*/context.md; do
-        [ -f "$f" ] || continue
-        block=$(planner_context_extract "$f")
+        wz_view "$f" && [ -f "$f" ] || continue
+        block=$(planner_context_extract <"$_WZ_PATH")
         [ -z "$block" ] || break 2
       done
     done

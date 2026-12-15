@@ -119,9 +119,10 @@ _get_outcome_from_log() {
 # and the pr-iterate round sat in the held run, the re-implement in the next.
 # So the window starts at the first `META|run-id` after the last
 # `META|outcome|info|completed:` line; with no completed run it is the whole
-# log (also the pre-run-identity case).
+# log (also the pre-run-identity case). rc 1: the log was refused.
 _outcome_attempt_window() {
-  wz_view "$LOG_FILE" && [ -f "$LOG_FILE" ] || return 0
+  wz_view "$LOG_FILE" || return 1
+  [ -f "$LOG_FILE" ] || return 0
   awk '
     { line[NR] = $0 }
     index($0, "|META|outcome|info|completed:") { done_at = NR }
@@ -163,6 +164,13 @@ _review_iterate_rounds() {
 # make it Hard. The floor only raises an outcome, never lowers one.
 _apply_review_floor() {
   local outcome="$1" rounds floor=""
+  # Refused (two-user deployment): how many fix rounds there were is not
+  # known. The strictest outcome, so that nothing is merged on a guess.
+  if ! wz_view "$LOG_FILE"; then
+    echo "outcome-label-check: the pipeline log was refused; recorded as Hard" >&2
+    echo "Hard"
+    return 0
+  fi
   rounds=$(_review_iterate_rounds)
   [[ "$rounds" =~ ^[0-9]+$ ]] || rounds=0
   if [ "$rounds" -ge 2 ]; then

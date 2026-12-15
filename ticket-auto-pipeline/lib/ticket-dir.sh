@@ -36,6 +36,7 @@ if ! declare -f _wz_take >/dev/null 2>&1; then
       return 1
     }
     wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
+    wz_on() { ! _wz_absent 2>/dev/null; }
   fi
   unset _wz_dir
 fi
@@ -67,7 +68,11 @@ resolve_ticket_dir() {
   local ticket_id="$1"
   local root="${2:-.}"
   local matches
-  matches=$(find "$root" -maxdepth 2 -type d \
+  local kind=(-type d)
+  # Two-user deployment: a link with the folder's name is named too. Each file
+  # below it is then refused, where "not found" would read as "has none".
+  if wz_on; then kind=(\( -type d -o -type l \)); fi
+  matches=$(find "$root" -maxdepth 2 "${kind[@]}" \
     -iregex ".*/${ticket_id}--[a-z0-9-]+$" 2>/dev/null || true)
   local count
   count=$(echo "$matches" | grep -c . 2>/dev/null || true)

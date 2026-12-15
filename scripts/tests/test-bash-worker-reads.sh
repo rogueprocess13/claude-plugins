@@ -26,6 +26,14 @@
 #   manifest   a ticket or epic manifest: `epic/manifest.json`,
 #              `planner/manifest.json`, `tickets/.../manifest.json`, or
 #              `$manifest_path`, `$manifest_file`, `$epic_manifest`, ...
+#   context    `context.md`, or `$ctx`, `$ctx_file`, `$context_file`, ...
+#              (not the scratch ctx file below, which has another name)
+#   body       the planner's `body.md`, or `$local_body_path`, `$body_path`,
+#              `$planner_body`
+#   plan       the plan artifact: `simple-fix.md`, `tasks.md`, `proposal.md`,
+#              `design.md`, or `$artifact_path`, `$artifact`, `$art`,
+#              `$plan_path`, `$plan_file`, `$mode_plan`, ... (a bare `$plan`
+#              is text in record-stitch.sh and is not matched)
 # Worker-zone files left out, on purpose: `*-trajectory.jsonl` (not read for
 # a decision), planner feedback `initiatives/*/feedback/*.json` (a fleet
 # script writes it), the scratch files `ticket-auto-*-ctx.txt`,
@@ -174,7 +182,7 @@ _scan() {
         return s
       }
       BEGIN {
-        NK = split("log notes outbox heartbeat activity runs output manifest", K, " ")
+        NK = split("log notes outbox heartbeat activity runs output manifest context body plan", K, " ")
         E = "([^A-Za-z0-9_]|$)"
         RE["log"] = "(pipeline[.]log([\"\047 \t;)]|$)|[$][{]?_?[A-Za-z0-9_]*(LOG_FILE|log_file)" E "|[$][{]?(log|plog|_?[a-z]+_log)" E ")"
         RE["notes"] = "(notes[.]md|[$][{]?_?[A-Za-z0-9_]*(notes|NOTES)(_file|_FILE|_path|_PATH|_md|_MD)?" E ")"
@@ -184,6 +192,9 @@ _scan() {
         RE["runs"] = "(runs[.]jsonl|[$][{]?_?[A-Za-z0-9_]*(runs|RUNS)(_file|_FILE|_path|_PATH|_jsonl|_JSONL)" E ")"
         RE["output"] = "(-gen[^ \t\"\047/]*[.](json|ndjson|stderr)|[$][{]?_?[A-Za-z0-9_]*(capture|CAPTURE|stdout_file|STDOUT_FILE|stderr_file|STDERR_FILE)" E ")"
         RE["manifest"] = "((epic|planner|tickets/[^ \t\"\047]*)/manifest[.]json|[$][{]?_?[A-Za-z0-9_]*(manifest_path|manifest_file|MANIFEST_PATH|MANIFEST_FILE|epic_manifest|ticket_manifest|EPIC_MANIFEST|TICKET_MANIFEST)" E ")"
+        RE["context"] = "(context[.]md|[$][{]?_?(ctx|CTX|context|CONTEXT)(_file|_FILE|_path|_PATH|_md|_MD)?" E ")"
+        RE["body"] = "(body[.]md|[$][{]?_?[A-Za-z0-9_]*(local_body_path|body_path|BODY_PATH|planner_body)" E ")"
+        RE["plan"] = "(simple-fix[.]md|tasks[.]md|proposal[.]md|design[.]md|[$][{]?_?[A-Za-z0-9_]*(artifact_path|ARTIFACT_PATH|plan_path|PLAN_PATH|plan_file|PLAN_FILE|mode_plan)" E "|[$][{]?(artifact|art|ARTIFACT)" E ")"
         # Names another kind owns, removed before the log kind is matched (a
         # `$HB_LOG_FILE` or `$act_log` is not the pipeline log).
         OWNED = "[$][{]?_?[A-Za-z0-9_]*(HB_LOG_FILE|hb_log_file|hb_log|act_log|activity_log|ACTIVITY_LOG)" E
@@ -286,7 +297,7 @@ test_rows_are_well_formed() {
     {
       w = sprintf("    line %d (%s %s): ", NR, $1, $2)
       if (NF != 6) { print w "needs 6 tab-separated columns: path, kind, count, class, owner, reason"; next }
-      if ($2 !~ /^(log|notes|outbox|heartbeat|activity|runs|output|manifest)$/) print w "kind must be log, notes, outbox, heartbeat, activity, runs, output or manifest"
+      if ($2 !~ /^(log|notes|outbox|heartbeat|activity|runs|output|manifest|context|body|plan)$/) print w "kind must be log, notes, outbox, heartbeat, activity, runs, output, manifest, context, body or plan"
       if ($3 !~ /^[1-9][0-9]*$/) print w "count must be a whole number above 0 (remove a row at 0)"
       if ($4 == "decides") { if ($5 !~ /^phase-[0-9]+$/) print w "a decides row names its owner phase (phase-N)" }
       else if ($4 == "display") { if ($5 != "-") print w "a display row has owner -" }
@@ -567,6 +578,13 @@ grep -c 'a # b' "$notes"
 echo "a <<EOF here"
 n=$(( 1 << shift ))
 jq -r '.seq' "$outbox_file"
+grep -c x "$td/context.md"
+sed -n 1p "$ctx"
+t=$(cat "$pdir/body.md")
+cat "$local_body_path"
+cat "$td/simple-fix.md"
+grep -c '^- ' <"$change/tasks.md"
+grep x "$artifact_path"
 EOF
   cat >"$_T/s/scripts/b.sh" <<'EOF'
 # grep '|META|' "$LOG_FILE" in a comment
@@ -581,10 +599,12 @@ MSG
 x=1 #grep -q x "$LOG_FILE"
 ls "$d"; #cat "$notes"
 f=$(ls "$sd/${tid}"-gen*-exit.json | tail -1)
+printf '%s' "$plan" | sed 1d
+jq . "$ctx_count"
 EOF
   local got want
   got=$(ROOT="$_T/s" _scan count scripts/a.sh scripts/b.sh)
-  want=$(printf 'scripts/a.sh\t%s\n' 'log\t3' 'notes\t3' 'outbox\t2' 'heartbeat\t2' 'activity\t1' 'runs\t1' 'output\t1' 'manifest\t1')
+  want=$(printf 'scripts/a.sh\t%s\n' 'log\t3' 'notes\t3' 'outbox\t2' 'heartbeat\t2' 'activity\t1' 'runs\t1' 'output\t1' 'manifest\t1' 'context\t2' 'body\t2' 'plan\t3')
   want=$(printf '%b' "$want")
   [ "$got" = "$want" ] || {
     printf '    got:\n%s\n    want:\n%s\n' "$got" "$want"

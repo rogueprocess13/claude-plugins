@@ -113,10 +113,10 @@ EOF
 # absent or carries no such line. A retried VERIFY re-opens its bracket, so the
 # LAST such line is the current attempt's phase-start, not the first ever.
 _vr_phase_start_iso() {
-  local log_file="$1"
-  [ -n "$log_file" ] && wz_view "$log_file" && [ -f "$log_file" ] || return 1
+  local log_view="$1"
+  [ -n "$log_view" ] && [ -f "$log_view" ] || return 1
   local line
-  line=$(command grep -F "$_VR_BRACKET_PATTERN" "$_WZ_PATH" 2>/dev/null | tail -1) || true
+  line=$(command grep -F "$_VR_BRACKET_PATTERN" "$log_view" 2>/dev/null | tail -1) || true
   [ -z "$line" ] && return 1
   printf '%s' "${line%%|*}"
 }
@@ -182,6 +182,7 @@ verdict_recompute() {
     echo "[verdict-recompute] ERROR: log refused: $log_file" >&2
     return 2
   fi
+  local log_view="$_WZ_PATH"
 
   # ── claim ──────────────────────────────────────────────────────────────────
   # No --log-file passed: this is a second, log-free parse of the same return
@@ -207,7 +208,7 @@ verdict_recompute() {
   local evidence_state verified_met=0 verified_total=0
 
   local phase_start_iso phase_start_epoch=""
-  phase_start_iso=$(_vr_phase_start_iso "$log_file") || true
+  phase_start_iso=$(_vr_phase_start_iso "$log_view") || true
   if [ -n "$phase_start_iso" ]; then
     phase_start_epoch=$(date -u -d "$phase_start_iso" +%s 2>/dev/null || echo "")
   fi

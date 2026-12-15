@@ -55,6 +55,11 @@ _WZ_SCAN_FD=""
 unset _WZ_VIEWS
 declare -gA _WZ_VIEWS
 _WZ_VIEWS=()
+# What an open scan put into _WZ_VIEWS, and the descriptors it opened.
+_WZ_SCAN_KEYS=()
+_WZ_SCAN_OWN=()
+_WZ_SCAN_REST=()
+_WZ_ROOM=""
 # zsh has no BASH_SOURCE; there `$0` is the file being sourced.
 _WZ_LIB="${BASH_SOURCE[0]:-$0}"
 case "$_WZ_LIB" in */*) _WZ_LIB="${_WZ_LIB%/*}" ;; *) _WZ_LIB=. ;; esac
@@ -202,7 +207,8 @@ wz_copy() {
 }
 
 # _wz_take read|lock FILE — _WZ_GOT is a new descriptor of this shell that
-# has the checked file; rc 1 and "" when it is refused or absent.
+# has the checked file; "" and rc 1 when it is refused, 2 when the tool says
+# that a FILE to read is not there.
 _wz_take() {
   local line="" pipe="" fd=""
   _WZ_GOT=""
@@ -220,7 +226,39 @@ _wz_take() {
   esac
   exec {pipe}<&-
   _WZ_GOT="$fd"
-  [ -n "$fd" ]
+  [ "$line" != absent ] || return 2
+  if [ -z "$fd" ]; then
+    case "$line" in
+    /proc/*) echo "worker-zone: no descriptor left for a checked file (ulimit -n $(ulimit -n)): $2" >&2 ;;
+    esac
+    return 1
+  fi
+  # The files of `wz_view` stay open, and a name is never given to a second
+  # file. A shell that keeps many raises its own limit once, to the hard one.
+  if [ -z "$_WZ_ROOM" ] && [ "$fd" -ge 64 ]; then
+    _WZ_ROOM=raised
+    ulimit -Sn "$(ulimit -Hn)" 2>/dev/null || :
+  fi
+}
+
+# _wz_gone FILE — 0 when this shell can prove, with no process, that nothing
+# is at FILE: every folder above it that is there is a real one this user may
+# read and search. `-e` alone proves nothing: it is also false below a folder
+# without permission, a dangling folder link and a loop of links.
+_wz_gone() {
+  local dir="$1" found=""
+  if [ -e "$dir" ] || [ -L "$dir" ]; then return 1; fi
+  case "/$dir/" in */../*) return 1 ;; esac
+  case "$dir" in /*) ;; *) dir="./$dir" ;; esac
+  while :; do
+    case "$dir" in */*) dir="${dir%/*}" ;; *) break ;; esac
+    [ -n "$dir" ] || return 0
+    [ ! -L "$dir" ] || return 1
+    if [ -z "$found" ] && [ ! -e "$dir" ]; then continue; fi
+    found=1
+    [ -d "$dir" ] && [ -r "$dir" ] && [ -x "$dir" ] || return 1
+  done
+  [ -n "$found" ]
 }
 
 # wz_open read|lock FILE — _WZ_PATH is then a name to open, for this shell
@@ -251,35 +289,51 @@ wz_close() {
 # wz_view FILE — _WZ_PATH is then a name to read FILE by. Copy it: the next
 # call sets it again. The name stays good for the life of this shell and its
 # subshells, so one call at the start serves every read of a script; the
-# process is started once per shell and file.
+# process is started once per shell and file. The exception is a name taken
+# while a `wz_view_scan` is open: it is dead after `wz_view_end`. Ask for the
+# file again then.
 #
 #   rc 0  read it. Also for a FILE that is not there: the read fails then,
 #         as it does with the plain name
 #   rc 1  refused, two-user deployment only: a link at the name or above it,
-#         a FIFO, a folder, a file this process may not read. _WZ_PATH is a
-#         name nothing can open. This is "cannot read", never "empty"
+#         a FIFO, a folder, a file this process may not read, a folder above
+#         it that it may not search. _WZ_PATH is a name nothing can open.
+#         This is "cannot read", never "empty" and never "not there"
 #
 # Before a held file is used again, the path must still lead to it (a shell
 # test, no process). When it does not, the path is opened anew. A name this
 # function gave can be given to it again: a function that takes a file calls
 # it whether its caller did or not.
 wz_view() {
-  local held=""
+  local held="" rc=0
   if ! wz_on; then
     _WZ_PATH="$1"
     return 0
   fi
-  _WZ_PATH=/dev/null/refused
-  [ -n "$1" ] || return 0
+  # Two names nothing can open: given here again, each keeps its answer.
+  _WZ_PATH=/dev/null/absent
+  case "$1" in '' | /dev/null/absent) return 0 ;; esac
   held="${_WZ_VIEWS[$1]:-}"
-  [ "$held" != refused ] || return 1
+  if [ "$held" = refused ] || [ "$1" = /dev/null/refused ]; then
+    _WZ_PATH=/dev/null/refused
+    return 1
+  fi
   if [ -n "$held" ] && [ "$1" -ef "$held" ]; then
     _WZ_PATH="$held"
     return 0
   fi
-  [ -e "$1" ] || [ -L "$1" ] || return 0
-  _wz_take read "$1" || return 1
+  ! _wz_gone "$1" || return 0
+  _wz_take read "$1" || rc=$?
+  [ "$rc" -ne 2 ] || return 0
+  if [ "$rc" -ne 0 ]; then
+    _WZ_PATH=/dev/null/refused
+    return 1
+  fi
   held="/proc/self/fd/$_WZ_GOT"
+  if [ -n "$_WZ_SCAN_FD" ]; then
+    _WZ_SCAN_KEYS+=("$1" "$held")
+    _WZ_SCAN_OWN+=("$_WZ_GOT")
+  fi
   _WZ_VIEWS[$1]="$held"
   _WZ_VIEWS[$held]="$held"
   _WZ_PATH="$held"
@@ -289,27 +343,53 @@ wz_view() {
 # process opens all of them and stays until `wz_view_end` (or the end of this
 # shell). A refused file is told once and stays refused for the scan. Does
 # nothing without a deployment file, and nothing inside another scan.
+# `wz_view_end` closes what the scan opened, also a file `wz_view` opened
+# meanwhile: no name taken during the scan may be used after it.
+#
+# One process holds what the limit of open files lets it hold. The names it
+# gave back go to one more process each time, so this shell keeps one
+# descriptor per process, not one per file.
 wz_view_scan() {
-  local file="" line=""
-  wz_on && [ -z "$_WZ_SCAN_FD" ] && [ "$#" -gt 0 ] || return 0
+  local left="$#"
+  wz_on && [ -z "$_WZ_SCAN_FD" ] && [ "$left" -gt 0 ] || return 0
   _wz_tool || return 0
+  _wz_scan_open "$@"
+  while [ "${#_WZ_SCAN_REST[@]}" -gt 0 ] && [ "${#_WZ_SCAN_REST[@]}" -lt "$left" ]; do
+    left="${#_WZ_SCAN_REST[@]}"
+    _WZ_SCAN_OWN+=("$_WZ_SCAN_FD")
+    _wz_scan_open "${_WZ_SCAN_REST[@]}"
+  done
+}
+
+_wz_scan_open() {
+  local file="" line=""
+  _WZ_SCAN_REST=()
   exec {_WZ_SCAN_FD}< <(printf '%s\0' "$@" | python3 -I "$_WZ_TOOL" hold-all)
   for file in "$@"; do
     IFS= read -r line <&"$_WZ_SCAN_FD" || break
     case "$line" in
+    later) _WZ_SCAN_REST+=("$file") ;;
     /proc/[0-9]*/fd/[0-9]*)
       _WZ_VIEWS[$file]="$line"
       _WZ_VIEWS[$line]="$line"
+      _WZ_SCAN_KEYS+=("$file" "$line")
       ;;
-    refused) _WZ_VIEWS[$file]=refused ;;
+    refused)
+      _WZ_VIEWS[$file]=refused
+      _WZ_SCAN_KEYS+=("$file")
+      ;;
     esac
   done
 }
 
 wz_view_end() {
-  _WZ_VIEWS=()
-  if [ -n "$_WZ_SCAN_FD" ]; then
-    exec {_WZ_SCAN_FD}<&-
-    _WZ_SCAN_FD=""
-  fi
+  local item=""
+  [ -n "$_WZ_SCAN_FD" ] || return 0
+  # Not `unset`: the two shells read a subscript there differently.
+  for item in "${_WZ_SCAN_KEYS[@]}"; do _WZ_VIEWS[$item]=""; done
+  for item in "${_WZ_SCAN_OWN[@]}"; do exec {item}<&-; done
+  _WZ_SCAN_KEYS=()
+  _WZ_SCAN_OWN=()
+  exec {_WZ_SCAN_FD}<&-
+  _WZ_SCAN_FD=""
 }

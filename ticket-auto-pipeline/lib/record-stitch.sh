@@ -170,8 +170,8 @@ _rs_ticket_dir() {
 # (`# <ID>: <title>`, ticket-setup's layout), on one line, at most 80 chars.
 _rs_title() {
   local f="$1/context.md"
-  [ -f "$f" ] || return 0
-  sed -n '1s/^# [^:]*: *//p' "$f" 2>/dev/null |
+  wz_view "$f" && [ -f "$f" ] || return 0
+  sed -n '1s/^# [^:]*: *//p' "$_WZ_PATH" 2>/dev/null |
     tr -d '\000-\037\177' | cut -c1-80
 }
 

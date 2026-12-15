@@ -244,7 +244,9 @@ _last_effective_line() {
     echo ""
     return
   fi
-  tac "$file_view" | awk -F'|' -v allow="$_HARMLESS_TRAILING_META_STEPS" '$3 !~ allow {print; exit}'
+  # awk stops at the first line it wants, so with pipefail a large log ends
+  # `tac` with SIGPIPE (141). That is an answer, not a refusal: rc 0.
+  tac "$file_view" | awk -F'|' -v allow="$_HARMLESS_TRAILING_META_STEPS" '$3 !~ allow {print; exit}' || true
 }
 
 # ── Outcome classification ──────────────────────────────────────────────────
@@ -513,9 +515,14 @@ _detect_activity_stall() {
 
   # No activity log at all — the hook never resolved this ticket (an older
   # pipeline run, or a phase that made no tool calls yet). Contribute nothing
-  # rather than guessing; the heartbeat dimension still applies. The same for
-  # one that control was refused: no severity rests on it.
-  if ! wz_view "$act_log" || [ ! -f "$act_log" ] || [ ! -s "$act_log" ]; then
+  # rather than guessing; the heartbeat dimension still applies.
+  # Refused (two-user deployment): a WARN, so that a person looks. Never the 0
+  # of a quiet ticket, and never a kill.
+  if ! wz_view "$act_log"; then
+    echo "1"
+    return
+  fi
+  if [ ! -f "$act_log" ] || [ ! -s "$act_log" ]; then
     echo "0"
     return
   fi
@@ -573,11 +580,17 @@ detect_runaway_calls() {
   fi
   local act_log="${workspace}/${tid}-activity.log" act_view
 
-  if ! wz_view "$act_log" || [ ! -f "$act_log" ] || [ ! -s "$act_log" ]; then
-    echo "0"
+  # Refused (two-user deployment): a WARN, so that a person looks. Never the 0
+  # of a quiet ticket, and never a kill.
+  if ! wz_view "$act_log"; then
+    echo "1"
     return
   fi
   act_view="$_WZ_PATH"
+  if [ ! -f "$act_log" ] || [ ! -s "$act_log" ]; then
+    echo "0"
+    return
+  fi
 
   local info
   info=$(_spawn_bracket_info "$tid" "$workspace") || {
@@ -627,11 +640,17 @@ detect_stalls() {
   local act_sev
   act_sev=$(_detect_activity_stall "$tid" "$workspace")
 
-  if ! wz_view "$hb_file" || [ ! -f "$hb_file" ]; then
+  # Refused (two-user deployment): at least a WARN.
+  if ! wz_view "$hb_file"; then
+    [ "$act_sev" -ge 1 ] 2>/dev/null || act_sev=1
     echo "$act_sev"
     return
   fi
   local hb_view="$_WZ_PATH"
+  if [ ! -f "$hb_file" ]; then
+    echo "$act_sev"
+    return
+  fi
 
   # Find last orchestrator-waiting or watchdog|alive entry
   local last_hb
@@ -759,11 +778,17 @@ detect_loops() {
   fi
   local hb_file="${workspace}/${tid}-heartbeat.log"
 
-  if ! wz_view "$hb_file" || [ ! -f "$hb_file" ]; then
-    echo "0"
+  # Refused (two-user deployment): a WARN, so that a person looks. Never the 0
+  # of a quiet ticket, and never a kill.
+  if ! wz_view "$hb_file"; then
+    echo "1"
     return
   fi
   local hb_view="$_WZ_PATH"
+  if [ ! -f "$hb_file" ]; then
+    echo "0"
+    return
+  fi
 
   local severity=0
 
@@ -1162,7 +1187,7 @@ detect_auto_mode_blocks() {
     return
   fi
 
-  local block_count=0
+  local block_count=0 refused=0
 
   # Source 1: check-approval|fail entries in pipeline log
   local pipeline_blocks
@@ -1172,7 +1197,11 @@ detect_auto_mode_blocks() {
 
   # Source 2: agent output logs for auto-mode denial patterns
   for agent_log in "${workspace}/${tid}"-*-agent.log; do
-    wz_view "$agent_log" && [ -f "$agent_log" ] || continue
+    if ! wz_view "$agent_log"; then
+      refused=1
+      continue
+    fi
+    [ -f "$agent_log" ] || continue
     local agent_blocks
     agent_blocks=$(command grep -c "Permission for this action was denied" "$_WZ_PATH" 2>/dev/null || true)
     agent_blocks=$((agent_blocks + 0))
@@ -1181,7 +1210,7 @@ detect_auto_mode_blocks() {
 
   if [ "$block_count" -ge 2 ]; then
     echo "2"
-  elif [ "$block_count" -ge 1 ]; then
+  elif [ "$block_count" -ge 1 ] || [ "$refused" -eq 1 ]; then
     echo "1"
   else
     echo "0"
@@ -1213,11 +1242,17 @@ detect_tool_errors() {
   fi
   local err_file="${workspace}/${tid}-tool-errors.log"
 
-  if ! wz_view "$err_file" || [ ! -f "$err_file" ] || [ ! -s "$err_file" ]; then
-    echo "0"
+  # Refused (two-user deployment): a WARN, so that a person looks. Never the 0
+  # of a quiet ticket, and never a kill.
+  if ! wz_view "$err_file"; then
+    echo "1"
     return
   fi
   local err_view="$_WZ_PATH"
+  if [ ! -f "$err_file" ] || [ ! -s "$err_file" ]; then
+    echo "0"
+    return
+  fi
 
   local run_file=""
   if declare -f _fleet_run_file >/dev/null 2>&1; then

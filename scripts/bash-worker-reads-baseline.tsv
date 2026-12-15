@@ -1,11 +1,12 @@
 # bash-worker-reads-baseline.tsv — reads of worker-written files (the
 # pipeline and other per-ticket logs, notes.md, the outbox, the heartbeat log,
 # the activity log, runs.jsonl, the worker output capture, ticket and epic
-# manifests) by control-run bash scripts (scripts/no-eval-source-control.txt),
-# counted by scripts/tests/test-bash-worker-reads.sh (control-recorded-facts,
+# manifests, context.md, the planner's body.md, the plan artifact) by
+# control-run bash scripts (scripts/no-eval-source-control.txt), counted by
+# scripts/tests/test-bash-worker-reads.sh (control-recorded-facts,
 # task 8.1). Kinds: log, notes, outbox, heartbeat, activity, runs, output,
-# manifest. Not counted, on purpose (see the test's header): trajectory files,
-# planner feedback, the scratch ctx, spawn-meta and env files, the log-dir
+# manifest, context, body, plan. Not counted, on purpose (see the test's
+# header): trajectory files, planner feedback, the scratch ctx, spawn-meta and env files, the log-dir
 # anchor. A read through a helper counts once, in the helper: a floor.
 # Columns (tab-separated): path, kind, count, class, owner, reason.
 # Classes:
@@ -21,3 +22,7 @@
 # Print the current counts: bash scripts/tests/test-bash-worker-reads.sh --counts
 # Print every read:         bash scripts/tests/test-bash-worker-reads.sh --lines
 ticket-auto-pipeline/lib/plan-review.sh	notes	1	display	-	the findings added to notes.md, one Linux user only: with two the function has returned before this line
+# allow-growth: a new kind; the file is on the control list for design_ref_root and design_ref_parse, which read no context.md
+ticket-auto-pipeline/lib/design-ref.sh	context	1	display	-	the design-ref.sh command line only, which agents run (ticket-verify, ticket-pr-review)
+# allow-growth: a new kind; the gate uses the manifest part of this file only
+ticket-auto-pipeline/lib/ticket-type.sh	context	1	display	-	the labels line, asked for by scripts agents run (critique-fetch, persona-select, qa-persona-wanted, pre-fix-fails) and by the command line

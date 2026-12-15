@@ -259,12 +259,15 @@ verify_mode_classify() {
 }
 
 verify_mode_text() {
-  local plan="${1:-}" td="${2:-}" desc_file="${3:-}" description=""
-  [ -n "$desc_file" ] && description=$(_vm_file_without_decisions "$desc_file")
-  printf '%s\n%s' "$(
-    _vm_file_without_decisions "$plan"
+  local plan="${1:-}" td="${2:-}" desc_file="${3:-}" description="" text
+  if [ -n "$desc_file" ]; then
+    description=$(_vm_file_without_decisions "$desc_file") || return 1
+  fi
+  text=$(
+    _vm_file_without_decisions "$plan" || exit 1
     _vm_file_without_decisions "$td/context.md"
-  )" "$description"
+  ) || return 1
+  printf '%s\n%s' "$text" "$description"
 }
 
 # ── `## Decisions` sections (planner-decisions-report D7) ─────────────────
@@ -289,10 +292,13 @@ _vm_load_section_strip() {
 }
 
 # _vm_file_without_decisions <file> — the file (cat), or, when it has a
-# `## Decisions` heading line, its text without that section.
+# `## Decisions` heading line, its text without that section. rc 1, nothing
+# printed: the file was refused (two-user deployment). What it says is then
+# not known, and no caller may classify without it: an empty text reads as
+# the loosest mode.
 _vm_file_without_decisions() {
   local t file_view
-  wz_view "$1" || return 0
+  wz_view "$1" || return 1
   file_view="$_WZ_PATH"
   if grep -q '^## Decisions' "$file_view" 2>/dev/null && _vm_load_section_strip; then
     t=$(cat "$file_view" 2>/dev/null) || t=""
@@ -341,16 +347,17 @@ verify_mode_gate_profile() {
 }
 
 verify_mode_unit_override() {
-  local td="${1:-}" env="${2:-}" mode="${3:-}" list total unit
+  local td="${1:-}" env="${2:-}" mode="${3:-}" list total unit ctx_view
   [ "${VERIFY_AC_TAGS:-false}" = "true" ] || return 1
   [ "$env" = "local" ] || return 1
   case "$mode" in browser | live-backend) ;; *) return 1 ;; esac
-  [ -f "$td/context.md" ] && [ -r "$td/context.md" ] || return 1
+  wz_view "$td/context.md" && [ -f "$td/context.md" ] && [ -r "$td/context.md" ] || return 1
+  ctx_view="$_WZ_PATH"
   if ! declare -f vat_list >/dev/null 2>&1; then
     # shellcheck source=verify-ac-tags.sh
     source "$_VERIFY_MODE_DIR/verify-ac-tags.sh" || return 1
   fi
-  list=$(vat_list "$(cat "$td/context.md")")
+  list=$(vat_list "$(cat "$ctx_view")")
   total=$(grep -c . <<<"$list" || true)
   unit=$(awk -F'\t' '$2 == "unit"' <<<"$list" | grep -c . || true)
   [ "${total:-0}" -gt 0 ] && [ "${unit:-0}" = "$total" ] || return 1
@@ -423,7 +430,10 @@ _verify_mode_main() {
   local _plan_file _text mode shape n_unit how
   _plan_file=$(bash "$_VERIFY_MODE_DIR/ticket-dir.sh" plan "$tid" --root "$root" --type simple-fix 2>/dev/null | sed -n 's/^PLAN_PATH=//p')
   [ -z "$_plan_file" ] && _plan_file="$td/notes.md"
-  _text=$(verify_mode_text "$_plan_file" "$td" "$desc_file")
+  _text=$(verify_mode_text "$_plan_file" "$td" "$desc_file") || {
+    echo "verify-mode: the plan, context.md or the description could not be read" >&2
+    return 2
+  }
   shape=$(verify_mode_shape "$_text")
   mode=$(_verify_mode_of_shape "$shape")
   # GitHub #773: every criterion is proved by a test run verify starts

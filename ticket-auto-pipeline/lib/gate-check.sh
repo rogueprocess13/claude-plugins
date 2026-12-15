@@ -27,6 +27,7 @@ if ! declare -f _wz_take >/dev/null 2>&1; then
       return 1
     }
     wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
+    wz_on() { ! _wz_absent 2>/dev/null; }
   fi
   unset _wz_dir
 fi
@@ -723,6 +724,75 @@ _gate_fetch_issue_fail() {
   return 1
 }
 
+# ── Check 0: files the gate is refused (two-user deployment) ─────────────────
+#
+# _gate_refused_file — 0 with a fixed name on stdout when a file the gate
+# judges by is there and cannot be read: a link at it or above it, a folder
+# without permission, not a regular file. 1 when there is none, and always
+# with one Linux user. Run first in every mode: below, each reader has its
+# own answer for a file it cannot read, and "nothing there" is the looser one
+# for an open question, a screen to verify or a planned ticket. The name is
+# fixed text, never a path or a file name a worker chose.
+_gate_refused_file() {
+  wz_on || return 1
+  local td="" art="" pdir="" f="" list="" rc=0
+  if declare -f get_ticket_manifest_field >/dev/null 2>&1; then
+    get_ticket_manifest_field "$TICKET_ID" stage >/dev/null 2>&1 || rc=$?
+    if manifest_refused "$rc"; then
+      echo "the ticket's manifest"
+      return 0
+    fi
+  fi
+  if command -v resolve_ticket_dir &>/dev/null; then
+    td=$(resolve_ticket_dir "$TICKET_ID" "." 2>/dev/null || true)
+  fi
+  for f in notes.md context.md; do
+    wz_view "${td:-.}/$f" && continue
+    echo "$f"
+    return 0
+  done
+  if declare -f resolve_planner_dir >/dev/null 2>&1; then
+    pdir=$(resolve_planner_dir "$TICKET_ID" 2>/dev/null) || true
+    if [ -n "$pdir" ] && ! wz_view "$pdir/body.md"; then
+      echo "the planner's body.md"
+      return 0
+    fi
+  fi
+  art=$(_get_artifact_path)
+  [ -n "$art" ] || return 1
+  if [ -d "$art" ] && [ ! -L "$art" ]; then
+    # An openspec change: every text in it. A link to a folder is listed too,
+    # since what is behind it would be left out.
+    list=$(find "$art" \( -type l -o ! -type d -name '*.md' \) 2>/dev/null) || {
+      echo "the plan"
+      return 0
+    }
+    [ -n "$list" ] || return 1
+    while IFS= read -r f; do
+      wz_view "$f" && continue
+      echo "the plan"
+      return 0
+    done <<<"$list"
+    return 1
+  fi
+  wz_view "$art" && return 1
+  echo "the plan"
+}
+
+# _gate_refused_text <name> — the stop's message.
+_gate_refused_text() {
+  printf '%s' "TICKET_FILE_UNREADABLE — $1 is there and could not be read (a link, a folder without permission, or not a regular file); nothing is decided without it"
+}
+
+# _gate_refused_stop <heartbeat name> — 2 after logging the stop, else 0.
+_gate_refused_stop() {
+  local file
+  file=$(_gate_refused_file) || return 0
+  _plog "$LOG_FILE" "META" "gate-stop" "fail" "$(_gate_refused_text "$file")"
+  hb_gate "$1" "fail" "TICKET_FILE_UNREADABLE" "$(jq -nc --arg f "$file" '{file: $f}')"
+  return 2
+}
+
 # ── Check 2.7: planned-ticket structural checks ──────────────────────────────
 #
 # _gate_planned_checks <issue_json> [complexity]
@@ -870,6 +940,7 @@ _gate_planned_checks() {
 # ticket costs no Linear call at all. Exit 0 pass / not planned / deferred,
 # 2 gate-stop (META|gate-stop line already written).
 _gate_planned() {
+  _gate_refused_stop "entry-gate" || return $?
   if ! declare -f ticket_is_planned >/dev/null 2>&1 || ! ticket_is_planned "$TICKET_ID" 2>/dev/null; then
     return 0
   fi
@@ -893,6 +964,7 @@ _gate_planned() {
 _gate_entry() {
   # Write gate start event
   _plog "$LOG_FILE" "GATE" "gate" "start" ""
+  _gate_refused_stop "entry-gate" || return $?
 
   local artifact_path complexity autonomy artifact_type log_view
   # Populated by Check 2.6's vplan source resolution when it needs to fetch
@@ -1165,8 +1237,9 @@ _gate_entry() {
     # description tier is hoisted here from Check 2.7 rather than duplicated
     # — a fetch failure surfaces via the same _gate_fetch_issue_fail path.
     local vplan_section="" vplan_source="none" vplan_rows=0 vplan_verifiable=0 vplan_cols="0 0 0 0"
+    local vplan_refused=0 _mode_text=""
     if declare -f verify_readiness_vplan >/dev/null 2>&1; then
-      verify_readiness_vplan "$TICKET_ID" "$gate_td"
+      verify_readiness_vplan "$TICKET_ID" "$gate_td" || vplan_refused=1
       vplan_section="$VR_VPLAN_FOUND"
       vplan_source="$VR_VPLAN_SOURCE"
       vplan_rows="$VR_VPLAN_ROWS"
@@ -1203,8 +1276,15 @@ _gate_entry() {
     local _ticket_mode="browser" _required_count=4 has_build_command=0 has_build_outcome=0
     local _mode_plan="$artifact_path"
     [ -d "$artifact_path" ] && _mode_plan="$gate_td/notes.md"
+    # A text that was refused (two-user deployment) gives the same answer, and
+    # the hold below is then enforced: what it says is not known.
     if declare -f verify_readiness_score >/dev/null 2>&1; then
-      verify_readiness_score "$artifact_path" "$(verify_mode_text "$_mode_plan" "$gate_td")" "$vplan_section" "$vplan_verifiable" "$vplan_cols"
+      if [ "$vplan_refused" = 0 ] && _mode_text=$(verify_mode_text "$_mode_plan" "$gate_td"); then
+        verify_readiness_score "$artifact_path" "$_mode_text" "$vplan_section" "$vplan_verifiable" "$vplan_cols" || vplan_section=1
+      else
+        verify_readiness_unavailable
+        vplan_section=1
+      fi
       _ticket_mode="$VR_MODE"
       _required_count="$VR_REQUIRED"
       missing_count="$VR_MISSING"
@@ -1633,6 +1713,7 @@ _gate_reapprove() {
   # no fetch left to fail. APPROVAL_REVOKED (D6) keeps its name and
   # gate-stop semantics, now meaning "the manifest records no approval at
   # reapprove time" — reachable only via re-claim or reject.sh.
+  _gate_refused_stop "reapprove-gate" || return $?
   local _reapprove_verdict
   _reapprove_verdict=$(_gate_manifest_approved "$TICKET_ID" "Ready")
   if [ "$_reapprove_verdict" = "hold-missing-manifest" ]; then
@@ -1764,7 +1845,12 @@ _gate_reapprove() {
 # REASON= line (exit 1). LOG-FILE `-`: TAP_LOG from the
 # environment, else the ticket's env file; no log reads as manual mode.
 _gate_implement() {
-  local complexity autonomy open_human=0 td="" need verdict
+  local complexity autonomy open_human=0 td="" need verdict refused_file
+  if refused_file=$(_gate_refused_file); then
+    echo "IMPLEMENT_AUTH=none"
+    echo "REASON=$(_gate_refused_text "$refused_file")"
+    return 1
+  fi
   complexity=$(_get_complexity)
   autonomy=$(_get_autonomy)
   if command -v resolve_ticket_dir &>/dev/null; then

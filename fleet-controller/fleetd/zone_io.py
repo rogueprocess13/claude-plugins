@@ -127,7 +127,14 @@ def _hold(how, path, stdout):
     opened = (worker_file.open_read_path(path) if how == 'read'
               else worker_file.open_shared_path(path))
     if not opened.ok:
-        return _code(opened, how, path)
+        code = _code(opened, how, path)
+        if code == GONE:
+            # Said in words: the script cannot see this exit code.
+            try:
+                os.write(stdout, b'absent\n')
+            except OSError:
+                pass
+        return code
     try:
         os.write(stdout, f'/proc/{os.getpid()}/fd/{opened.data}\n'.encode())
         poll = select.poll()

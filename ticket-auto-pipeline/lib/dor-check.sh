@@ -84,6 +84,32 @@
 # `dor_quality_score` and `semantic_coverage_gaps` are diagnostic only — they
 # NEVER affect DOR_STATUS. See docs/dor-readiness.md.
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 _DOR_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Declare-guard sourcing (planned-ticket-body-check.sh's convention, task
@@ -825,7 +851,9 @@ _dor_resolve_type() {
 # _dor_resolve_body <TID> <body-file> <no-fetch> — echoes resolved body text
 # (empty if none found). Source order matches design.md Decision 5's gate
 # order: an explicit --body file, then the planner's body.md, then (unless
-# --no-fetch) the live ticket description.
+# --no-fetch) the live ticket description. rc 1, nothing printed: the
+# planner's body.md was refused (two-user deployment); the tracker's text
+# never stands in for it.
 _dor_resolve_body() {
   local tid="$1" body_file="$2" no_fetch="$3" body=""
 
@@ -836,8 +864,9 @@ _dor_resolve_body() {
   if [ -z "$body" ] && declare -f resolve_planner_dir >/dev/null 2>&1; then
     local pdir
     pdir=$(resolve_planner_dir "$tid" 2>/dev/null) || true
+    [ -z "$pdir" ] || wz_view "$pdir/body.md" || return 1
     if [ -n "$pdir" ] && [ -f "$pdir/body.md" ]; then
-      body=$(cat "$pdir/body.md" 2>/dev/null || true)
+      body=$(cat "$_WZ_PATH" 2>/dev/null || true)
     fi
   fi
 
@@ -1252,7 +1281,7 @@ check_ticket_ready() {
 
   local type body
   type=$(_dor_resolve_type "$tid" "$type_override")
-  body=$(_dor_resolve_body "$tid" "$body_file" "$no_fetch")
+  body=$(_dor_resolve_body "$tid" "$body_file" "$no_fetch") || body=""
 
   if [ -z "$body" ]; then
     DOR_STATUS="unavailable"
@@ -1827,15 +1856,19 @@ ensure_ticket_readiness() {
     # Local-only body resolution (Decision 7) — --body file, then planner
     # body.md; NEVER a live tracker fetch on a cache hit (that would add a
     # Linear read to every fleet dispatch tick).
-    local local_body="" local_body_path="" pdir=""
+    local local_body="" local_body_path="" pdir="" body_view
     if [ -n "$body_file" ] && [ -f "$body_file" ]; then
       local_body=$(cat "$body_file" 2>/dev/null || true)
       local_body_path="$body_file"
     elif declare -f resolve_planner_dir >/dev/null 2>&1; then
       pdir=$(resolve_planner_dir "$tid" 2>/dev/null) || true
+      # Refused (two-user deployment): the cached verdict may be for another
+      # text than the one there now. Unavailable, never the cached "ready".
+      [ -z "$pdir" ] || wz_view "$pdir/body.md" || return 2
       if [ -n "$pdir" ] && [ -f "$pdir/body.md" ]; then
-        local_body=$(cat "$pdir/body.md" 2>/dev/null || true)
-        local_body_path="$pdir/body.md"
+        body_view="$_WZ_PATH"
+        local_body=$(cat "$body_view" 2>/dev/null || true)
+        local_body_path="$body_view"
       fi
     fi
 

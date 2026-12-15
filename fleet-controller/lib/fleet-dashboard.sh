@@ -25,6 +25,7 @@ if ! declare -f _wz_take >/dev/null 2>&1; then
       return 1
     }
     wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
+    wz_on() { ! _wz_absent 2>/dev/null; }
   fi
   unset _wz_dir
 fi
@@ -125,16 +126,21 @@ _fleet_dashboard_dispatch_status() {
 
 # _fleet_dashboard_hold_reason <tid> <workspace> — renders an already-emitted
 # pipeline-log fact (META|human-hold, or gate-check.sh's held: message),
-# never a new read. "-" when the ticket carries no hold.
+# never a new read. "-" when the ticket carries no hold. "log refused"
+# in a two-user deployment when the log is not read: a hold may be in it.
 _fleet_dashboard_hold_reason() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or ./logs)}"
   local log_file="${workspace}/${tid}-pipeline.log"
   if declare -f fleet_log_refused >/dev/null 2>&1 && fleet_log_refused "$log_file"; then
-    echo "-"
+    wz_on && echo "log refused" || echo "-"
     return
   fi
-  wz_view "$log_file" && [ -f "$log_file" ] || {
+  if ! wz_view "$log_file"; then
+    echo "log refused"
+    return
+  fi
+  [ -f "$log_file" ] || {
     echo "-"
     return
   }
@@ -194,18 +200,22 @@ _postmortem_issue_count() {
 _observer_findings_summary() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or ./logs)}"
-  local high=0 warn=0 f h w
+  local high=0 warn=0 f h w refused=""
   for f in "${workspace}/${tid}"-*-findings.jsonl; do
-    [ -f "$f" ] && wz_view "$f" || continue
+    if ! wz_view "$f"; then
+      refused=1
+      continue
+    fi
+    [ -f "$f" ] || continue
     h=$(jq -s '[.[] | select(.severity=="HIGH")] | length' "$_WZ_PATH" 2>/dev/null || echo 0)
     w=$(jq -s '[.[] | select(.severity=="WARN")] | length' "$_WZ_PATH" 2>/dev/null || echo 0)
     high=$((high + ${h:-0}))
     warn=$((warn + ${w:-0}))
   done
   if [ "$high" -eq 0 ] && [ "$warn" -eq 0 ]; then
-    echo "-"
+    [ -n "$refused" ] && echo "refused" || echo "-"
   else
-    echo "${high}H/${warn}W"
+    echo "${high}H/${warn}W${refused:+ (more refused)}"
   fi
 }
 

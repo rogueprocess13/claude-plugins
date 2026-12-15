@@ -149,13 +149,22 @@ _manifest_guard() {
 }
 
 # _manifest_absent <path> — the exit code for a path that is no regular file:
-# 1, "no manifest"; 2 for a name that is there in a two-user deployment.
+# 1, "no manifest". In a two-user deployment 1 is only for a path wz_view says
+# nothing is at; 2 when something is there, or when a folder above it (no
+# permission, a dangling link, a loop) hides whether there is.
 _manifest_absent() {
-  if { [ -L "$1" ] || [ -e "$1" ]; } && wz_on; then
-    echo "manifest-read: refused (not a regular file): $1" >&2
-    return 2
-  fi
-  return 1
+  wz_on || return 1
+  if [ ! -L "$1" ] && [ ! -e "$1" ] && wz_view "$1"; then return 1; fi
+  echo "manifest-read: refused (not a regular file, or not reachable): $1" >&2
+  return 2
+}
+
+# _manifest_there <path> — 0 when the manifest is there; 1 and 2 as
+# _manifest_absent. In a two-user deployment 0 is only for one that the field
+# read after it will be given too.
+_manifest_there() {
+  [ -f "$1" ] || _manifest_absent "$1" || return $?
+  ! wz_on || wz_view "$1" || return 2
 }
 
 # _manifest_read_field <manifest_path> <field>
@@ -253,7 +262,7 @@ ticket_manifest_exists() {
     ! wz_on || return 2
     return 1
   }
-  [ -f "$_tme_path" ]
+  _manifest_there "$_tme_path"
 }
 
 # epic_manifest_exists <EPIC> — exit 0 if an epic manifest file exists; 1 and
@@ -265,7 +274,7 @@ epic_manifest_exists() {
   [[ "$epic" =~ $_MANIFEST_ID_RE ]] || return 3
 
   local _eme_path="$repos_root/.ticket-auto/initiatives/$epic/epic/manifest.json"
-  [ -f "$_eme_path" ] || _manifest_absent "$_eme_path"
+  _manifest_there "$_eme_path"
 }
 
 # _manifest_canonical_epic <repos_root> <EPIC>
@@ -281,6 +290,18 @@ _manifest_canonical_epic() {
     echo "${real##*/}"
   else
     echo "$epic"
+  fi
+}
+
+# _manifest_epic_files <initiatives dir> — the epic manifests below it, one a
+# line. Two-user deployment: the name each initiative's manifest would have,
+# so that one hidden by a link or by a folder without permission is asked for
+# and refused, not left out.
+_manifest_epic_files() {
+  if wz_on; then
+    find "$1" -mindepth 1 -maxdepth 1 -printf '%p/epic/manifest.json\n' 2>/dev/null
+  else
+    find "$1" -mindepth 3 -maxdepth 3 -type f -path '*/epic/manifest.json' 2>/dev/null
   fi
 }
 
@@ -335,17 +356,18 @@ resolve_ticket_epic() {
   esac
 
   local base="$repos_root/.ticket-auto/initiatives" m epic none=1
-  [ -d "$base" ] || return 1
-  # Two-user deployment: a link or a FIFO at the name is listed too, so it is
-  # refused below and not taken for "no such epic".
-  local -a files=(-type f)
-  ! wz_on || files=()
+  [ -d "$base" ] || _manifest_absent "$base" || return $?
   while IFS= read -r m; do
     [ -n "$m" ] || continue
     epic="${m#"$base"/}"
     epic="${epic%%/*}"
     case "$epic" in _*) continue ;; esac
     [[ "$epic" =~ $_MANIFEST_ID_RE ]] || continue
+    # A link to another initiative here is listed by that one's own name.
+    if { [ -L "$base/$epic" ] || [ -L "$base/$epic/epic" ]; } &&
+      [ "$(_manifest_canonical_epic "$repos_root" "$epic")" != "$epic" ]; then
+      continue
+    fi
     # Refused: the ticket may be this epic's, so "none" is not known.
     wz_view "$m" || {
       none=2
@@ -355,7 +377,8 @@ resolve_ticket_epic() {
       echo "$epic"
       return 0
     fi
-  done < <(find "$base" -mindepth 3 -maxdepth 3 "${files[@]}" -path '*/epic/manifest.json' 2>/dev/null | sort)
+  done < <(_manifest_epic_files "$base" | sort)
+  if wz_on && ! { [ -r "$base" ] && [ -x "$base" ]; }; then none=2; fi
   return "$none"
 }
 

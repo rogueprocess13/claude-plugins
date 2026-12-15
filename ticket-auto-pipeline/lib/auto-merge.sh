@@ -310,7 +310,11 @@ main() {
   # PR's head must equal it — no recorded branch means nothing to compare
   # against, so no merge.
   local ticket_branch
-  wz_view "$_AM_LOG" || true
+  # Refused: a recorded branch may be there. Never the environment's instead.
+  if ! wz_view "$_AM_LOG"; then
+    _am_out skipped "pipeline log not readable"
+    return 3
+  fi
   ticket_branch=$(grep '^[^|]*|META|branch-context|info|' "$_WZ_PATH" 2>/dev/null | tail -1 |
     awk -F'|' '{s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print s}' |
     tr ';' '\n' | sed -n 's/^ticket=//p' | head -1) || ticket_branch=""

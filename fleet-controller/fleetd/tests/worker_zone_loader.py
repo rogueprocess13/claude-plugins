@@ -58,6 +58,8 @@ THROUGH = {
         'ticket-auto-pipeline/lib/heartbeat.sh',
     'ticket-auto-pipeline/skills/ticket-flow/outbox-drain.sh':
         'ticket-auto-pipeline/lib/heartbeat.sh',
+    'ticket-auto-pipeline/skills/ticket-approve/approve.sh':
+        'ticket-auto-pipeline/lib/manifest-write.sh',
     'ticket-auto-pipeline/skills/ticket-cancel/cancel.sh':
         'ticket-auto-pipeline/lib/manifest-write.sh',
 }

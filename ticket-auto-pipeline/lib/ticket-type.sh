@@ -48,8 +48,9 @@ ticket_type_from_labels() {
 }
 
 ticket_type_context_labels() {
-  [ -f "${1:-}" ] || return 0
-  grep -m1 '^\*\*Labels:\*\*' "$1" 2>/dev/null | sed 's/^\*\*Labels:\*\*//'
+  local ctx="${1:-}"
+  [ -f "$ctx" ] || return 0
+  grep -m1 '^\*\*Labels:\*\*' "$ctx" 2>/dev/null | sed 's/^\*\*Labels:\*\*//'
   return 0
 }
 

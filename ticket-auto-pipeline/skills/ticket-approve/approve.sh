@@ -426,7 +426,12 @@ _reading=()
 _reading_lines() {
   local dir rows row n shown a b c d
   dir=$(resolve_ticket_dir "$TICKET_ID" . 2>/dev/null) || dir=""
-  [ -n "$dir" ] && [ -f "$dir/notes.md" ] && [ -r "$dir/notes.md" ] || return 0
+  [ -n "$dir" ] || return 0
+  if ! wz_view "$dir/notes.md"; then
+    _reading+=("notes.md could not be read: its Blast Radius targets and Verification Plan rows are not shown")
+    return 0
+  fi
+  [ -f "$dir/notes.md" ] && [ -r "$dir/notes.md" ] || return 0
   rows=$(_reading_rows notes-parse "$dir") || rows=""
   if [ -n "$rows" ]; then
     n=$(grep -c '' <<<"$rows") || n=0

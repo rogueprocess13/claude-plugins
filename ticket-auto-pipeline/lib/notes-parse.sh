@@ -271,8 +271,10 @@ get_open_needs_human_count() {
 # Exit codes: 0 = found (may be 0), 1 = file unreadable
 get_ac_count() {
   local ticket_dir="$1"
-  local ctx="$ticket_dir/context.md"
+  local ctx="$ticket_dir/context.md" ctx_view
 
+  wz_view "$ctx" || return 12
+  ctx_view="$_WZ_PATH"
   if [ ! -f "$ctx" ]; then
     error_return 12 "notes-parse: file not found"
   fi
@@ -290,7 +292,7 @@ get_ac_count() {
     low ~ /^#+[ \t]*acceptance criteria[ \t]*$/ { flag=1; next }
     /^#+[ \t]/ { if (flag) exit }
     flag { print }
-  ' "$ctx" 2>/dev/null || true)
+  ' "$ctx_view" 2>/dev/null || true)
   if [ -n "$ac_section" ]; then
     count=$(echo "$ac_section" | grep -cP '^\s*(\d+\.\s|\- \[[ xX]\]\s)' 2>/dev/null || true)
     echo "${count//[^0-9]/}"
@@ -310,10 +312,10 @@ get_ac_count() {
   # behavior parity...") satisfied it purely by vocabulary and truncated the
   # scan before the real AC section (WIL-77 retro, 2026-09-10; ac_count
   # reported 0, actual 6).
-  prefix=$(sed -E '/^(#+ *|)(Steps to Repro|Reproduct|How to Repro|Reproduction Steps|To Reproduce|Background|Context|Environment|Notes|Setup|Prerequisites)/Iq' "$ctx" 2>/dev/null || true)
+  prefix=$(sed -E '/^(#+ *|)(Steps to Repro|Reproduct|How to Repro|Reproduction Steps|To Reproduce|Background|Context|Environment|Notes|Setup|Prerequisites)/Iq' "$ctx_view" 2>/dev/null || true)
   if [ -z "$prefix" ]; then
     # sed failed or file is entirely repro steps — count from whole file as fallback
-    prefix=$(cat "$ctx" 2>/dev/null || true)
+    prefix=$(cat "$ctx_view" 2>/dev/null || true)
   fi
   count=$(echo "$prefix" | grep -cP '^\s*(\d+\.\s|\- \[[ xX]\]\s)' 2>/dev/null || true)
   echo "${count//[^0-9]/}"
@@ -423,28 +425,30 @@ resolve_test_user_catalog() {
 # Exit codes: 0 = found, 1 = file unreadable
 get_ticket_type() {
   local ticket_dir="$1"
-  local ctx="$ticket_dir/context.md"
+  local ctx="$ticket_dir/context.md" ctx_view
 
+  wz_view "$ctx" || return 12
+  ctx_view="$_WZ_PATH"
   if [ ! -f "$ctx" ]; then
     error_return 12 "notes-parse: file not found"
   fi
 
   # Check for bug label
-  if grep -qiP '\*\*Labels?:?\*\*[^*]*bug' "$ctx" 2>/dev/null; then
+  if grep -qiP '\*\*Labels?:?\*\*[^*]*bug' "$ctx_view" 2>/dev/null; then
     echo "bug"
     return 0
   fi
 
   # Check for feature/enhancement label
-  if grep -qiP '\*\*Labels?:?\*\*[^*]*(feature|enhancement)' "$ctx" 2>/dev/null; then
+  if grep -qiP '\*\*Labels?:?\*\*[^*]*(feature|enhancement)' "$ctx_view" 2>/dev/null; then
     echo "feature"
     return 0
   fi
 
   # Check description for bug indicators (no label but reads like a bug)
-  if grep -qiP '(bug|defect|broken|not working|error|crash|regression)' "$ctx" 2>/dev/null; then
+  if grep -qiP '(bug|defect|broken|not working|error|crash|regression)' "$ctx_view" 2>/dev/null; then
     # Weak signal — only use if no feature indicators present
-    if ! grep -qiP '(feature|enhancement|new |add |implement|build|create)' "$ctx" 2>/dev/null; then
+    if ! grep -qiP '(feature|enhancement|new |add |implement|build|create)' "$ctx_view" 2>/dev/null; then
       echo "bug"
       return 0
     fi
@@ -461,21 +465,23 @@ get_ticket_type() {
 # Exit codes: 0 = checked, 1 = file unreadable
 get_has_repro_steps() {
   local ticket_dir="$1"
-  local ctx="$ticket_dir/context.md"
+  local ctx="$ticket_dir/context.md" ctx_view
 
+  wz_view "$ctx" || return 12
+  ctx_view="$_WZ_PATH"
   if [ ! -f "$ctx" ]; then
     error_return 12 "notes-parse: file not found"
   fi
 
   # Pattern 1: "Steps to reproduce" or "Reproduction" heading
-  if grep -qiP '(steps to repro|reproduc|how to repro|reproduction steps|to reproduce)' "$ctx" 2>/dev/null; then
+  if grep -qiP '(steps to repro|reproduc|how to repro|reproduction steps|to reproduce)' "$ctx_view" 2>/dev/null; then
     echo "true"
     return 0
   fi
 
   # Pattern 2: At least 2 sequential numbered lines with browser action verbs
   local numbered_count
-  numbered_count=$(grep -ciP '^\s*\d+[\.\)]\s+(Go to|Navigate|Click|Open|Log in|Select|Type|Enter|Press|Choose|Check|Verify|See|Observe|Confirm)' "$ctx" 2>/dev/null || true)
+  numbered_count=$(grep -ciP '^\s*\d+[\.\)]\s+(Go to|Navigate|Click|Open|Log in|Select|Type|Enter|Press|Choose|Check|Verify|See|Observe|Confirm)' "$ctx_view" 2>/dev/null || true)
   if [ "${numbered_count//[^0-9]/}" -ge 2 ] 2>/dev/null; then
     echo "true"
     return 0
@@ -483,7 +489,7 @@ get_has_repro_steps() {
 
   # Pattern 3: Checkbox repro steps with action verbs
   local checkbox_count
-  checkbox_count=$(grep -ciP '^\s*- \[[ xX]\]\s*(Go to|Navigate|Click|Open|Log in|Select|Type|Enter)' "$ctx" 2>/dev/null || true)
+  checkbox_count=$(grep -ciP '^\s*- \[[ xX]\]\s*(Go to|Navigate|Click|Open|Log in|Select|Type|Enter)' "$ctx_view" 2>/dev/null || true)
   if [ "${checkbox_count//[^0-9]/}" -ge 2 ] 2>/dev/null; then
     echo "true"
     return 0
@@ -636,12 +642,13 @@ get_blast_radius_override() {
 # compares (the first number in the d=1 cell, minus the test files of a fully
 # enumerated caller list), 0 when the cell has none; `d=2 cell` is the cell
 # as written, trimmed. A tab inside a cell becomes a space.
-# Always exit 0. No notes.md, no section, no Target column or no data row
-# prints nothing. The text is an agent's: the caller checks it is plain
+# Exit 0. No notes.md, no section, no Target column or no data row prints
+# nothing. Exit 12 when notes.md was refused (two-user deployment). The text is an agent's: the caller checks it is plain
 # before it shows it.
 get_blast_radius_targets() {
   local notes="$1/notes.md"
-  wz_view "$notes" && [ -f "$notes" ] && [ -r "$notes" ] || return 0
+  wz_view "$notes" || return 12
+  [ -f "$notes" ] && [ -r "$notes" ] || return 0
   _blast_radius_scan "$_WZ_PATH" rows 2>/dev/null || true
   return 0
 }

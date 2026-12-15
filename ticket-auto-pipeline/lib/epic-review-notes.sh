@@ -97,7 +97,8 @@ EPIC_REVIEW_NOTES_MAX_CHARS=300
 
 # _ern_notes_file <TID>
 # Prints the path of the ticket's readable notes.md. Returns 1 when there is
-# no ticket directory, more than one, or no readable notes.md in it.
+# no ticket directory, more than one, or no readable notes.md in it, and 2
+# when control was refused it (two-user deployment).
 _ern_notes_file() {
   local tid="$1" root dir
   for root in "." "${REPOS_ROOT:-}"; do
@@ -105,7 +106,8 @@ _ern_notes_file() {
       continue
     fi
     dir=$(resolve_ticket_dir "$tid" "$root" 2>/dev/null) || dir=""
-    if [ -n "$dir" ] && wz_view "$dir/notes.md" && [ -f "$dir/notes.md" ] && [ -r "$dir/notes.md" ]; then
+    [ -z "$dir" ] || wz_view "$dir/notes.md" || return 2
+    if [ -n "$dir" ] && [ -f "$dir/notes.md" ] && [ -r "$dir/notes.md" ]; then
       printf '%s\n' "$dir/notes.md"
       return 0
     fi
@@ -296,7 +298,12 @@ epic_review_notes_collect() {
       continue
     fi
 
-    notes_file=$(_ern_notes_file "$child") || notes_file=""
+    # Refused: the notes in it would be left out of the cleanup ticket, or no
+    # ticket made. The collection fails, as for a refused manifest.
+    notes_file=$(_ern_notes_file "$child") || {
+      [ $? -ne 2 ] || return 1
+      notes_file=""
+    }
     if [ -z "$notes_file" ]; then
       warnings+="_Warning: no readable notes.md for ${child}._"$'\n'
       continue

@@ -94,14 +94,13 @@ _pi_write_verdict() {
   return 0
 }
 
-# _pi_vr_entries_ts LOG_FILE "PHASE [EXTRA ...]"
+# _pi_vr_entries_ts LOG_VIEW "PHASE [EXTRA ...]"
 # Prints "<ts>\t<json>" for every META|verifier-result line whose .phase is
 # one of the listed phases. Awk-join (never cut -f5) recovers JSON holding
 # pipes; per-line jq drops a torn line while its neighbours survive.
 _pi_vr_entries_ts() {
-  local log_file="$1" target_phases="$2" log_view
-  [ -n "$log_file" ] && wz_view "$log_file" && [ -f "$log_file" ] || return 0
-  log_view="$_WZ_PATH"
+  local log_view="$1" target_phases="$2"
+  [ -n "$log_view" ] && [ -f "$log_view" ] || return 0
   grep '^[^|]*|META|verifier-result|info|' "$log_view" 2>/dev/null |
     awk -F'|' '{ts=$1; s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print ts "\t" s}' |
     while IFS=$'\t' read -r _ts json_line; do
@@ -114,13 +113,12 @@ _pi_vr_entries_ts() {
   return 0
 }
 
-# _pi_return_incomplete_warn LOG_FILE FIRST_TS
+# _pi_return_incomplete_warn LOG_VIEW FIRST_TS
 # Prints the last RETURN_INCOMPLETE gate-warn at or after FIRST_TS (empty if
 # none). Only the IMPLEMENT inspector consults it (#418, see below).
 _pi_return_incomplete_warn() {
-  local log_file="$1" ts_first="$2" log_view
-  [ -n "$ts_first" ] && wz_view "$log_file" && [ -f "$log_file" ] || return 0
-  log_view="$_WZ_PATH"
+  local log_view="$1" ts_first="$2"
+  [ -n "$ts_first" ] && [ -f "$log_view" ] || return 0
   grep '^[^|]*|META|gate-warn|[^|]*|RETURN_INCOMPLETE' "$log_view" 2>/dev/null |
     awk -F'|' -v ts_first="$ts_first" '$1 >= ts_first {print}' | tail -1 || true
   return 0
@@ -131,15 +129,19 @@ _pi_return_incomplete_warn() {
 # verdict assemble_inspector_context writes — without writing anything.
 # Prints nothing when the phases have no verifier results. Fail-soft.
 compute_inspector_verdict() {
-  local phase="$1" log_file="$2" extra="${3:-}"
+  local phase="$1" log_file="$2" extra="${3:-}" log_view
   command -v jq >/dev/null 2>&1 || return 0
+  # One view for both reads below: a refusal between them would drop a
+  # RETURN_INCOMPLETE from the verdict.
+  wz_view "$log_file" || return 0
+  log_view="$_WZ_PATH"
   local targets="$phase" entries_ts="" ts_first="" has_ri="false"
   [ -n "$extra" ] && targets="$targets $extra"
-  entries_ts=$(_pi_vr_entries_ts "$log_file" "$targets")
+  entries_ts=$(_pi_vr_entries_ts "$log_view" "$targets")
   [ -n "$entries_ts" ] || return 0
   if [ "$phase" = "IMPLEMENT" ]; then
     ts_first=$(printf '%s\n' "$entries_ts" | head -1 | cut -f1)
-    [ -z "$(_pi_return_incomplete_warn "$log_file" "$ts_first")" ] || has_ri="true"
+    [ -z "$(_pi_return_incomplete_warn "$log_view" "$ts_first")" ] || has_ri="true"
   fi
   _pi_verdict_line "$phase" \
     "$(printf '%s\n' "$entries_ts" | cut -f2- | jq -c -s '.' 2>/dev/null || echo '[]')" "$has_ri"
@@ -187,7 +189,7 @@ assemble_inspector_context() {
     # every verifier-result in the whole log (P1-6 regression: a stale
     # gate-warn from an earlier phase kept reappearing in every later
     # phase's inspection context because the window was unscoped).
-    _vr_entries_ts=$(_pi_vr_entries_ts "$LOG_FILE" "$_target_phases")
+    _vr_entries_ts=$(_pi_vr_entries_ts "$log_view" "$_target_phases")
     if [ -n "$_vr_entries_ts" ]; then
       _vr_entries=$(printf '%s\n' "$_vr_entries_ts" | cut -f2-)
     fi
@@ -267,7 +269,7 @@ assemble_inspector_context() {
     _gate_warns=$(printf '%s\n' "$_gate_warns" | grep -v '|META|gate-warn|[^|]*|RETURN_INCOMPLETE' || true)
     if [ "$PHASE" = "IMPLEMENT" ]; then
       local _ri_warns=""
-      _ri_warns=$(_pi_return_incomplete_warn "$LOG_FILE" "$_vr_ts_first")
+      _ri_warns=$(_pi_return_incomplete_warn "$log_view" "$_vr_ts_first")
       if [ -n "$_ri_warns" ]; then
         _has_return_incomplete="true"
         if [ -n "$_gate_warns" ]; then

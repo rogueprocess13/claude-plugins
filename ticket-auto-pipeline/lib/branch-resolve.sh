@@ -35,6 +35,7 @@ if ! declare -f _wz_take >/dev/null 2>&1; then
       return 1
     }
     wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
+    wz_on() { ! _wz_absent 2>/dev/null; }
   fi
   unset _wz_dir
 fi
@@ -916,18 +917,25 @@ merge_outcome_all_smooth() {
 # detect-resume's value, which is read from the same notes.md). Either
 # source saying `complex` wins; `simple` needs one source and no `complex`.
 _merge_ticket_complexity() {
-  local tid="${1:-}" dir="${TICKET_DIR:-}" root matches notes_val="" env_val
+  local tid="${1:-}" dir="${TICKET_DIR:-}" root matches notes_val="" env_val refused=""
+  local kind=(-type d)
+  # Two-user deployment: a link with a ticket folder's name is looked at too,
+  # and refused. With `-type d` alone it would read as "no notes.md".
+  if wz_on; then
+    kind=(\( -type d -o -type l \))
+    [ -z "$dir" ] || wz_view "$dir/notes.md" || refused=1
+  fi
   if { [ -z "$dir" ] || [ ! -f "$dir/notes.md" ]; } && [[ "$tid" =~ ^[A-Za-z0-9_-]+$ ]]; then
     dir=""
     for root in . "${REPOS_ROOT:-}"; do
       [ -n "$root" ] && [ -d "$root" ] || continue
-      matches=$(find "$root" -maxdepth 2 -type d -iregex ".*/${tid}--[a-z0-9-]+$" 2>/dev/null || true)
+      matches=$(find "$root" -maxdepth 2 "${kind[@]}" -iregex ".*/${tid}--[a-z0-9-]+$" 2>/dev/null || true)
       [ "$(grep -c . <<<"$matches" || true)" -eq 1 ] || continue
       dir="$matches"
       break
     done
   fi
-  if [ -n "$dir" ] && ! wz_view "$dir/notes.md"; then
+  if [ -n "$refused" ] || { [ -n "$dir" ] && ! wz_view "$dir/notes.md"; }; then
     # Refused (two-user deployment): its class is unknown, so the strict one.
     notes_val=complex
   elif [ -n "$dir" ] && [ -f "$dir/notes.md" ]; then
