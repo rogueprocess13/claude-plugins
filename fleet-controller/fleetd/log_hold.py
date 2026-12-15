@@ -59,7 +59,7 @@ _NOTICED_MAX = 512
 STATE_LIMIT = 256 * 1024
 #: A ticket id longer than this is not one.
 TID_MAX = 64
-_REASONS = ('link', 'not-regular', 'oversize', 'error')
+_REASONS = ('link', 'not-regular', 'oversize', 'error', 'root-replaced')
 _TID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_-]*$')
 
 #: File names fleetd reads per ticket in the log directory. The longest

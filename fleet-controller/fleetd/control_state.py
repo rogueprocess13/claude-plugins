@@ -186,10 +186,80 @@ def resolved_log_dir(state_dir, environ=None):
     """
     env = _env(environ)
     if split(environ):
-        return str(_absolute_setting(LOG_SETTING, environ).resolve())
+        setting = _absolute_setting(LOG_SETTING, environ)
+        if _worker_zones_active():
+            # Two-user deployment: the folder is a worker's, so no link in
+            # its path decides where control reads. The hardened reader
+            # walks this name and refuses one.
+            return os.path.abspath(setting)
+        return str(setting.resolve())
     today = env.get(LOG_SETTING) or str(state_dir)
     return str(Path(
         _log_dir_mod.resolve_log_dir(fallback=today, env=env)).resolve())
+
+
+def _worker_file():
+    """The hardened reader and writer, imported on first use."""
+    try:
+        from fleetd import worker_file
+    except ImportError:
+        import worker_file
+    return worker_file
+
+
+def _worker_zones_active():
+    """Whether this process runs under the rules of a two-user deployment
+    (`open_worker_zones`). Never true without a deployment file."""
+    return _worker_file().zones_active()
+
+
+def worker_zone_roots(state_dir, environ=None, cwd=None):
+    """The folders a worker can write, as paths: the pipeline log
+    directory, the exchange root, `REPOS_ROOT`, the tickets root (fleetd's
+    current directory) and the scratch directory. Only absolute settings
+    are taken; what is not set is left out."""
+    env = _env(environ)
+    cwd = cwd or os.getcwd()
+    state_dir = state_dir or cwd
+    roots = []
+    for get in (lambda: resolved_log_dir(state_dir, environ),
+                lambda: exchange_root(state_dir, environ)):
+        try:
+            roots.append(str(get()))
+        except (ControlStateError, OSError, RuntimeError):
+            pass
+    for value in (env.get('REPOS_ROOT') or '', cwd,
+                  env.get('TICKET_TMP_DIR') or ''):
+        if value.startswith('/'):
+            roots.append(value)
+    return list(dict.fromkeys(roots))
+
+
+def open_worker_zones(deployment, state_dir, environ=None, cwd=None,
+                      **options):
+    """Two-user deployment: from now on this process reaches every file
+    outside the control directory by descriptor, with no link followed
+    (`worker_file.zones_open`). With no deployment file, or one that says
+    one user, the rules of before. Returns whether the rules are on.
+
+    A deployment file that cannot be trusted counts as two-user and names
+    no worker, so nothing is appended to a worker's file. Without the
+    control directory setting there is no folder a worker cannot write
+    (the self-check then fails on `control-dir`), so every path is walked.
+    """
+    worker_file = _worker_file()
+    worker_file.zones_close()
+    if not deployment.two_user:
+        return False
+    worker = (deployment.data or {}).get('worker_uid')
+    control = (str(control_root(state_dir, environ)) if split(environ)
+               else None)
+    # First with no folder named, so that the settings are read below as
+    # they are written (`resolved_log_dir`), never through a link.
+    worker_file.zones_open([], control, worker, **options)
+    worker_file.zones_open(worker_zone_roots(state_dir, environ, cwd),
+                           control, worker, **options)
+    return True
 
 
 def log_dir(state_dir, environ=None, resolved=None):
@@ -754,10 +824,13 @@ def sync_projection_marker(environ=None, project_dir=None):
         if path is None:
             return 'no-root'
         if split(environ):
-            try:
-                os.makedirs(path.parent, exist_ok=True)
-            except OSError:
-                return 'failed'
+            # Two-user deployment: the folder is in a worker's directory, so
+            # control does not make it; without it the write below fails.
+            if not worker_file.zones_active():
+                try:
+                    os.makedirs(path.parent, exist_ok=True)
+                except OSError:
+                    return 'failed'
             made = worker_file.write_atomic_path(
                 str(path), PROJECTION_MARKER_TEXT)
             return 'written' if made.ok else 'failed'
