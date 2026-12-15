@@ -16,10 +16,16 @@ control directory can be neither reached nor replaced by a worker.
 The socket (`bind_unix`):
 
 - **Mode.** It is bound inside a new folder of mode 0700 that fleetd owns,
-  set to mode 0600 and put in listening state there, and only then renamed
-  to its final name. At no moment can another user connect to it, whatever
+  set to mode 0600 and put in listening state there, and only then given
+  its final name. At no moment can another user connect to it, whatever
   the process umask is, and the umask is never changed (fleetd has other
   threads that create files).
+- **Two starts at once.** The check below and the naming step run under a
+  lock (`flock`) on the socket's folder, waited for at most `LOCK_TIMEOUT`
+  seconds, so two starts never both read one socket file as stale. The
+  naming step is a hard link, which never replaces a file: anything that
+  appeared at the path since the check stops the start
+  (`LISTEN_PATH_CHANGED`) and is left as it is.
 - **A file already at the path.** Replaced only when it is a socket, is
   owned by fleetd's user, and a connection attempt is refused
   (`ECONNREFUSED`: no process listens). A live listener, a file of another
@@ -48,12 +54,14 @@ Stdlib only. Linux only for the socket form.
 """
 
 import errno
+import fcntl
 import http.server
 import os
 import secrets
 import socket
 import stat
 import struct
+import time
 from collections import namedtuple
 
 SETTING = 'FLEETD_LISTEN'
@@ -65,6 +73,8 @@ BAD = 'bad'
 MAX_PATH_BYTES = 107
 # Seconds one connection attempt to an existing socket file may take.
 PROBE_TIMEOUT = 2.0
+# Seconds a start waits for another start in the same folder.
+LOCK_TIMEOUT = 10.0
 
 _MESSAGES = {
     'LISTEN_VALUE_UNKNOWN':
@@ -90,6 +100,11 @@ _MESSAGES = {
     'LISTEN_SOCKET_UNPROVEN':
         'it could not be shown that no process listens on the socket file '
         'at the path; it was left as it is',
+    'LISTEN_START_BUSY':
+        'another fleetd is starting on a socket in the same folder',
+    'LISTEN_PATH_CHANGED':
+        'the file at the socket path changed while fleetd was starting; '
+        'it was left as it is',
     'LISTEN_BIND_FAILED':
         'the socket could not be made',
     'LISTEN_NO_PEER_CHECK':
@@ -188,11 +203,12 @@ def _probe(parent_fd, name, timeout):
 
 def _check_existing(parent_fd, name, timeout):
     """Refuse unless the path is free or holds a socket of ours that no
-    process listens on."""
+    process listens on. Returns that stale socket's `(st_dev, st_ino)`,
+    or None when the path is free."""
     try:
         st = os.lstat(name, dir_fd=parent_fd)
     except FileNotFoundError:
-        return
+        return None
     except OSError as exc:
         raise ListenError('LISTEN_SOCKET_UNPROVEN',
                           errno.errorcode.get(exc.errno, 'error'))
@@ -205,14 +221,53 @@ def _check_existing(parent_fd, name, timeout):
         raise ListenError('LISTEN_SOCKET_IN_USE')
     if live is None:
         raise ListenError('LISTEN_SOCKET_UNPROVEN')
+    return (st.st_dev, st.st_ino)
 
 
-def bind_unix(sock, path, backlog=5, probe_timeout=PROBE_TIMEOUT):
+def _lock_folder(parent_fd, timeout):
+    """Take the start lock on the socket's folder, so that two starts never
+    both read one socket file as stale. Waits at most `timeout` seconds.
+    The lock goes when the descriptor is closed."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fcntl.flock(parent_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise ListenError('LISTEN_START_BUSY')
+            time.sleep(0.05)
+        except OSError as exc:
+            raise ListenError('LISTEN_PARENT_UNUSABLE',
+                              errno.errorcode.get(exc.errno, 'error'))
+
+
+def _retire_stale(parent_fd, name, stale, tmp_fd):
+    """Move the stale socket `stale` out of the way, into our private
+    folder, and remove it there. When the file at the name is no longer
+    that socket, it is put back and the start is refused."""
+    os.rename(name, 'old', src_dir_fd=parent_fd, dst_dir_fd=tmp_fd)
+    st = os.lstat('old', dir_fd=tmp_fd)
+    if (st.st_dev, st.st_ino) == stale and stat.S_ISSOCK(st.st_mode):
+        os.unlink('old', dir_fd=tmp_fd)
+        return
+    # Not the file that was checked: it is not ours to remove.
+    os.rename('old', name, src_dir_fd=tmp_fd, dst_dir_fd=parent_fd)
+    raise ListenError('LISTEN_PATH_CHANGED')
+
+
+def bind_unix(sock, path, backlog=5, probe_timeout=PROBE_TIMEOUT,
+              lock_timeout=LOCK_TIMEOUT):
     """Bind the unbound `AF_UNIX` socket `sock` at `path`, listening, mode
     0600, with no moment at which another user can connect. Returns the
     socket file's `(st_dev, st_ino)`. Raises `ListenError`; on a failure
     nothing of ours is left behind and a file that was at the path is
-    untouched."""
+    untouched.
+
+    The check of a file already at the path and the step that gives the
+    socket its name run under a lock on the folder, and that step never
+    replaces a file: the new socket is linked to the name, which fails
+    when anything is there."""
     listen = parse(f'unix:{path}')
     if listen.kind != UNIX:
         raise ListenError(listen.code)
@@ -228,7 +283,8 @@ def bind_unix(sock, path, backlog=5, probe_timeout=PROBE_TIMEOUT):
     made_dir = False
     made_sock = False
     try:
-        _check_existing(parent_fd, name, probe_timeout)
+        _lock_folder(parent_fd, lock_timeout)
+        stale = _check_existing(parent_fd, name, probe_timeout)
         try:
             os.mkdir(tmp_name, 0o700, dir_fd=parent_fd)
             made_dir = True
@@ -255,8 +311,14 @@ def bind_unix(sock, path, backlog=5, probe_timeout=PROBE_TIMEOUT):
                     or stat.S_IMODE(st.st_mode) & 0o077):
                 raise ListenError('LISTEN_BIND_FAILED', 'mode')
             sock.listen(backlog)
-            os.rename('s', name, src_dir_fd=tmp_fd, dst_dir_fd=parent_fd)
-            made_sock = False
+            if stale is not None:
+                _retire_stale(parent_fd, name, stale, tmp_fd)
+            try:
+                # A link never replaces: a file that appeared at the name
+                # since the check stops the start.
+                os.link('s', name, src_dir_fd=tmp_fd, dst_dir_fd=parent_fd)
+            except FileExistsError:
+                raise ListenError('LISTEN_PATH_CHANGED')
         except ListenError:
             raise
         except OSError as exc:
@@ -264,18 +326,20 @@ def bind_unix(sock, path, backlog=5, probe_timeout=PROBE_TIMEOUT):
                               errno.errorcode.get(exc.errno, 'error'))
         return (st.st_dev, st.st_ino)
     finally:
-        if made_sock and tmp_fd is not None:
-            try:
-                os.unlink('s', dir_fd=tmp_fd)
-            except OSError:
-                pass
         if tmp_fd is not None:
+            if made_sock:
+                # The name in our folder; the socket keeps its final name.
+                try:
+                    os.unlink('s', dir_fd=tmp_fd)
+                except OSError:
+                    pass
             os.close(tmp_fd)
         if made_dir:
             try:
                 os.rmdir(tmp_name, dir_fd=parent_fd)
             except OSError:
                 pass
+        # Closing the descriptor ends the start lock.
         os.close(parent_fd)
 
 

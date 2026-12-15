@@ -64,7 +64,7 @@ expect "surrounding blanks are trimmed, as fleetd does" "unix	/run/c/f.sock" "$(
 refused() { # <label> <value>
   local out rc=0
   out=$(FLEETD_LISTEN="$2" fleetd_http_target 2>/dev/null) || rc=$?
-  expect "refused: $1" "2:" "$rc:$out"
+  expect "refused: $1" "100:" "$rc:$out"
 }
 refused "unknown word" "udp:1"
 refused "a bare path" "/run/fleetd.sock"
@@ -82,21 +82,57 @@ refused "108 bytes" "unix:$long108"
 refused "length is counted in bytes" "unix:/$(printf 'é%.0s' $(seq 1 54))"
 contains "the refusal names the limit" "107 bytes" "$(FLEETD_LISTEN="unix:$long108" fleetd_http_target 2>&1 || true)"
 out=$(FLEETD_PORT=abc fleetd_http_target 2>/dev/null) && rc=0 || rc=$?
-expect "a port that is not a number is refused" "2:" "$rc:$out"
+expect "a port that is not a number is refused" "100:" "$rc:$out"
+
+# ── Two-user deployment: never TCP ───────────────────────────────────────────
+# The deployment file's path is fixed; the test redefines the function that
+# names it. Present (whatever it holds): TCP is refused with its own code,
+# also when FLEETD_LISTEN is simply not set, and nothing is sent.
+REAL_DEPLOYMENT_FILE=$(_fleetd_http_deployment_file)
+expect "the deployment file path is the fixed one" "/etc/fleet-controller/deployment.json" "$REAL_DEPLOYMENT_FILE"
+HOST_IS_TWO_USER=0
+if [ -e "$REAL_DEPLOYMENT_FILE" ] || [ -L "$REAL_DEPLOYMENT_FILE" ]; then
+  HOST_IS_TWO_USER=1
+  echo "NOTE: this host has a deployment file; the cases that run the helper as a script on TCP are skipped"
+fi
+_fleetd_http_deployment_file() { printf '%s\n' "$TMP/deployment.json"; }
+expect "no deployment file: TCP as before" "tcp	127.0.0.1	21001" "$(fleetd_http_target)"
+printf '{}\n' >"$TMP/deployment.json"
+out=$(fleetd_http_target 2>/dev/null) && rc=0 || rc=$?
+expect "two-user, FLEETD_LISTEN unset: refused with rc 103" "103:" "$rc:$out"
+out=$(FLEETD_LISTEN=tcp fleetd_http_target 2>/dev/null) && rc=0 || rc=$?
+expect "two-user, FLEETD_LISTEN=tcp: refused with rc 103" "103:" "$rc:$out"
+contains "two-user: the message says what to set" "Set FLEETD_LISTEN=unix:" "$(fleetd_http_target 2>&1 || true)"
+expect "two-user: the socket form is used" "unix	/run/c/f.sock" "$(FLEETD_LISTEN=unix:/run/c/f.sock fleetd_http_target)"
+mkdir -p "$TMP/tu-bin" "$TMP/tu-state"
+printf '#!/usr/bin/env bash\necho called >>"%s"\nprintf "{}\\n200"\n' "$TMP/tu-curl.record" >"$TMP/tu-bin/curl"
+chmod +x "$TMP/tu-bin/curl"
+printf 'tok_SECRET\n' >"$TMP/tu-state/fleetd-default-http.token"
+rc=0
+out=$(PATH="$TMP/tu-bin:$PATH" FLEET_STATE_DIR="$TMP/tu-state" fleetd_http POST /stop '{"epic_id":"E-1"}' 2>/dev/null) || rc=$?
+expect "two-user, unset: a POST is rc 103" "103:" "$rc:$out"
+[ ! -e "$TMP/tu-curl.record" ] && pass "two-user, unset: nothing is sent, the token stays here" || fail "two-user, unset: nothing is sent" "curl ran"
+rm -f "$TMP/deployment.json"
+ln -s /nonexistent "$TMP/deployment.json"
+out=$(fleetd_http_target 2>/dev/null) && rc=0 || rc=$?
+expect "a dangling link at the deployment file counts as present" "103:" "$rc:$out"
+rm -f "$TMP/deployment.json"
+# From here on: no deployment file, whatever this host has.
+_fleetd_http_deployment_file() { printf '%s\n' "$TMP/no-deployment.json"; }
 
 # ── Usage ────────────────────────────────────────────────────────────────────
 rc=0
 fleetd_http DELETE /health >/dev/null 2>&1 || rc=$?
-expect "only GET, HEAD and POST" "2" "$rc"
+expect "only GET, HEAD and POST" "100" "$rc"
 rc=0
 fleetd_http GET health >/dev/null 2>&1 || rc=$?
-expect "the path starts with a slash" "2" "$rc"
+expect "the path starts with a slash" "100" "$rc"
 rc=0
 fleetd_http GET "/a b" >/dev/null 2>&1 || rc=$?
-expect "no space in the path" "2" "$rc"
+expect "no space in the path" "100" "$rc"
 rc=0
 FLEETD_LISTEN=bogus fleetd_http GET /health >/dev/null 2>&1 || rc=$?
-expect "a bad FLEETD_LISTEN is rc 2" "2" "$rc"
+expect "a bad FLEETD_LISTEN is rc 100" "100" "$rc"
 
 # ── The curl line (a stub records it) ────────────────────────────────────────
 mkdir -p "$TMP/bin" "$TMP/state"
@@ -125,6 +161,7 @@ contains "unset: the TCP address of before" "[http://127.0.0.1:21001/health]" "$
 lacks "unset: no --unix-socket" "unix-socket" "$rec"
 contains "no curlrc is read" "ARGV [-q]" "$rec"
 contains "no proxy" "[--noproxy] [*]" "$rec"
+contains "no URL globbing" "[-g]" "$rec"
 
 # A socket is needed for the socket form; make one that nobody listens on.
 python3 - "$TMP/s.sock" <<'PY'
@@ -152,16 +189,16 @@ contains "POST: JSON content type" "[Content-Type: application/json]" "$argv"
 : >"$CURL_RECORD"
 rc=0
 stub env FLEET_STATE_DIR="$TMP/nowhere" bash "$LIB_DIR/fleetd-http.sh" POST /stop '{}' >/dev/null 2>&1 || rc=$?
-expect "POST with no token file is rc 3" "3" "$rc"
+expect "POST with no token file is rc 101" "101" "$rc"
 expect "POST with no token file sends nothing" "" "$(cat "$CURL_RECORD")"
 printf 'bad token"\nheader = "X: y\n' >"$TMP/state/fleetd-other-http.token"
 rc=0
 stub env FLEET_INSTANCE_ID=other bash "$LIB_DIR/fleetd-http.sh" POST /stop '{}' >/dev/null 2>&1 || rc=$?
-expect "a token file that holds no token is rc 3" "3" "$rc"
+expect "a token file that holds no token is rc 101" "101" "$rc"
 ln -s "$TMP/state/fleetd-default-http.token" "$TMP/state/fleetd-link-http.token"
 rc=0
 stub env FLEET_INSTANCE_ID=link bash "$LIB_DIR/fleetd-http.sh" POST /stop '{}' >/dev/null 2>&1 || rc=$?
-expect "a linked token file is not read" "3" "$rc"
+expect "a linked token file is not read" "101" "$rc"
 mkdir -p "$TMP/control"
 printf 'ctl_TOKEN\n' >"$TMP/control/fleetd-default-http.token"
 : >"$CURL_RECORD"
@@ -171,7 +208,7 @@ contains "the control directory's token is used first" "ctl_TOKEN" "$(cat "$CURL
 rc=0
 BASH_BIN=$(command -v bash)
 out=$(PATH="$TMP/empty" "$BASH_BIN" -c "source '$LIB_DIR/fleetd-http.sh'; fleetd_http GET /health" 2>&1) || rc=$?
-expect "no curl is rc 4" "4" "$rc"
+expect "no curl is rc 102" "102" "$rc"
 
 # ── A real fleetd listener ───────────────────────────────────────────────────
 if ! command -v curl >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
@@ -218,26 +255,45 @@ PY
     contains "live socket: HEAD /health" "200 OK" "$(live HEAD /health)"
     rc=0
     out=$(live GET /nothing 2>"$TMP/err") || rc=$?
-    expect "live socket: another status is rc 22" "22" "$rc"
+    expect "live socket: another status is rc 106" "106" "$rc"
     contains "live socket: the status is on stderr" "HTTP 404" "$(cat "$TMP/err")"
     out=$(live POST /stop '{"epic_id": "E-9", "reason": "test"}')
     contains "live socket: POST with the token" "STOP_RESULT" "$out"
     [ -f "$TMP/live/stop-E-9.json" ] && pass "live socket: the stop was done" || fail "live socket: the stop was done" "no stop file"
     rc=0
     out=$(live POST /stop '{"reason": "no epic"}' 2>/dev/null) || rc=$?
-    expect "live socket: a refused POST is rc 22 with the body" '22:{"error": "epic_id is required"}' "$rc:$out"
+    expect "live socket: a refused POST is rc 106 with the body" '106:{"error": "epic_id is required"}' "$rc:$out"
 
-    out=$(FLEET_STATE_DIR="$TMP/live" FLEETD_PORT="$PORT" bash "$LIB_DIR/fleetd-http.sh" GET /health)
+    out=$(FLEET_STATE_DIR="$TMP/live" FLEETD_PORT="$PORT" fleetd_http GET /health)
     contains "live TCP (unset): GET /health" '"worker_count": 0' "$out"
     lacks "live TCP (unset): the payload has no listen key" '"listen"' "$out"
-    out=$(FLEET_STATE_DIR="$TMP/live" FLEETD_PORT="$PORT" bash "$LIB_DIR/fleetd-http.sh" POST /stop '{"epic_id": "E-10"}')
+    out=$(FLEET_STATE_DIR="$TMP/live" FLEETD_PORT="$PORT" fleetd_http POST /stop '{"epic_id": "E-10"}')
     contains "live TCP (unset): POST with the token" "STOP_RESULT" "$out"
+    if [ "$HOST_IS_TWO_USER" = "0" ]; then
+      out=$(FLEET_STATE_DIR="$TMP/live" FLEETD_PORT="$PORT" bash "$LIB_DIR/fleetd-http.sh" GET /health)
+      contains "live TCP (unset), run as a script" '"worker_count": 0' "$out"
+    else
+      echo "SKIP: live TCP run as a script (this host has a deployment file)"
+    fi
+
+    # A folder this user cannot enter is named as such, not as "no socket".
+    if [ "$(id -u)" != "0" ]; then
+      mkdir -p "$TMP/closed"
+      chmod 000 "$TMP/closed"
+      rc=0
+      FLEETD_LISTEN="unix:$TMP/closed/f.sock" fleetd_http GET /health >/dev/null 2>"$TMP/err" || rc=$?
+      chmod 700 "$TMP/closed"
+      expect "a folder this user cannot enter: rc 104" "104" "$rc"
+      contains "a folder this user cannot enter: the message says so" "cannot enter" "$(cat "$TMP/err")"
+    else
+      echo "SKIP: the closed-folder case (runs as root)"
+    fi
 
     # A socket that is not there is never answered by the TCP port.
     rc=0
     out=$(FLEET_STATE_DIR="$TMP/live" FLEETD_PORT="$PORT" FLEETD_LISTEN="unix:$TMP/live/gone.sock" \
       bash "$LIB_DIR/fleetd-http.sh" GET /health 2>/dev/null) || rc=$?
-    expect "no socket file: rc 7 and nothing from TCP" "7:" "$rc:$out"
+    expect "no socket file: rc 105 and nothing from TCP" "105:" "$rc:$out"
     rc=0
     out=$(FLEET_STATE_DIR="$TMP/live" FLEETD_PORT="$PORT" FLEETD_LISTEN="unix:$TMP/s.sock" \
       bash "$LIB_DIR/fleetd-http.sh" GET /health 2>/dev/null) || rc=$?
@@ -247,9 +303,26 @@ PY
     wait "$SERVER_PID" 2>/dev/null || true
     SERVER_PID=""
     rc=0
-    FLEET_STATE_DIR="$TMP/live" FLEETD_PORT="$PORT" bash "$LIB_DIR/fleetd-http.sh" GET /health >/dev/null 2>&1 || rc=$?
-    expect "fleetd down on TCP: rc 7" "7" "$rc"
+    FLEET_STATE_DIR="$TMP/live" FLEETD_PORT="$PORT" fleetd_http GET /health >/dev/null 2>&1 || rc=$?
+    expect "fleetd down on TCP: rc 7 (curl's own)" "7" "$rc"
   fi
+fi
+
+# ── Sourced from zsh ─────────────────────────────────────────────────────────
+# zsh ties a variable called `path` to PATH and keeps `status` read-only: a
+# helper that uses either name loses curl or stops there.
+lacks "no variable is called path or status" "x" "$(grep -nE '(^|[^_[:alnum:]])(local|read)[^#]*[[:space:]](path|status)([[:space:]=]|$)' "$LIB_DIR/fleetd-http.sh" | sed 's/.*/x/')"
+if command -v zsh >/dev/null 2>&1; then
+  out=$(CURL_RECORD="$TMP/zsh.record" FLEET_STATE_DIR="$TMP/state" PATH="$TMP/bin:$PATH" zsh -c "
+    source '$LIB_DIR/fleetd-http.sh'
+    _fleetd_http_deployment_file() { printf '%s\n' '$TMP/no-deployment.json'; }
+    fleetd_http GET /health && fleetd_http POST /stop '{}'
+    echo \"rc=\$?\"" 2>&1)
+  contains "zsh: sourced, GET and POST work" "rc=0" "$out"
+  lacks "zsh: curl is found" "curl is not installed" "$out"
+  contains "zsh: the request was made" "[http://127.0.0.1:21001/health]" "$(cat "$TMP/zsh.record" 2>/dev/null)"
+else
+  echo "SKIP: zsh is not installed; the sourced form was not run in zsh"
 fi
 
 # ── fleet-env-check.sh row ───────────────────────────────────────────────────

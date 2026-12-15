@@ -42,7 +42,7 @@ Parent orchestrator above ticket-planner and ticket-auto. Dispatches planned tic
 
 **Crash recovery**: On restart, reads registry entries, verifies PID ownership via `starttime` from `/proc/<pid>/stat` compared against registry `started_at`, and adopts verified survivors into degraded supervision (polling-based exit detection instead of reaping).
 
-**Health API**: `GET http://127.0.0.1:21001/health` — returns live workers with PIDs and phases, queue depth, last cycle timestamp and success/failure, cycle count, and detection summary.
+**Health API**: `bash ~/.claude/skills/lib/fleetd-http.sh GET /health` (the helper finds fleetd on TCP, `127.0.0.1:21001` by default, or on its Unix socket when `FLEETD_LISTEN` is set) — returns live workers with PIDs and phases, queue depth, last cycle timestamp and success/failure, cycle count, and detection summary.
 
 **Generation fencing**: The supervisor assigns generations at spawn (`max(prior_gen, fenced_gen) + 1`), writes fence markers on kill, and `flow.sh` enforces the fence — a worker with `generation <= fenced_generation` cannot mutate Linear state.
 

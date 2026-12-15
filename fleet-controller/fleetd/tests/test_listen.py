@@ -151,11 +151,12 @@ class BindTest(_Tmp):
         self.assertEqual(os.umask(0), 0, 'the umask was changed')
 
     def test_socket_is_private_and_listening_before_it_has_its_name(self):
-        """At the rename the socket is already 0600, in a 0700 folder of
-        ours, and accepts a connection: no moment of another mode, and no
-        moment at which a second fleetd would read it as stale."""
+        """When it gets its name the socket is already 0600, in a 0700
+        folder of ours, and accepts a connection: no moment of another
+        mode, and no moment at which a second fleetd would read it as
+        stale."""
         seen = {}
-        real = os.rename
+        real = os.link
 
         def spy(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
             st = os.lstat(src, dir_fd=src_dir_fd)
@@ -173,7 +174,7 @@ class BindTest(_Tmp):
 
         old = os.umask(0)
         self.addCleanup(os.umask, old)
-        with mock.patch.object(listen.os, 'rename', spy):
+        with mock.patch.object(listen.os, 'link', spy):
             listen.bind_unix(self.new_socket(), self.path)
         self.assertEqual(seen, {'mode': 0o600, 'dir_mode': 0o700,
                                 'final_exists': False, 'listening': True})
@@ -278,12 +279,110 @@ class BindTest(_Tmp):
         probe.connect(path)
 
     def test_failed_bind_leaves_nothing(self):
-        with mock.patch.object(listen.os, 'rename',
+        with mock.patch.object(listen.os, 'link',
                                side_effect=OSError(5, 'no')):
             with self.assertRaises(listen.ListenError) as ctx:
                 listen.bind_unix(self.new_socket(), self.path)
         self.assertEqual(ctx.exception.code, 'LISTEN_BIND_FAILED')
         self.assertEqual(os.listdir(self.root), [])
+
+    def test_two_starts_on_one_stale_socket(self):
+        """The forced interleaving: the first start has read the socket
+        file as stale and is held there; the second start begins. Without
+        the lock both would bind. With it the second waits, then finds a
+        live listener."""
+        import threading
+        _stale_socket(self.path)
+        checked = threading.Event()
+        go_on = threading.Event()
+        real_mkdir = os.mkdir
+        first_thread = threading.current_thread()
+
+        def held_mkdir(*args, **kw):
+            # mkdir is the first step after the check.
+            if threading.current_thread() is not first_thread:
+                checked.set()
+                go_on.wait(10)
+            return real_mkdir(*args, **kw)
+
+        result = {}
+
+        def first():
+            try:
+                result['first'] = listen.bind_unix(self.new_socket(),
+                                                   self.path)
+            except listen.ListenError as exc:
+                result['first'] = exc.code
+
+        with mock.patch.object(listen.os, 'mkdir', held_mkdir):
+            worker = threading.Thread(target=first)
+            worker.start()
+            self.assertTrue(checked.wait(10))
+            # The second start cannot get past the lock while the first
+            # is between its check and its naming step.
+            with self.assertRaises(listen.ListenError) as ctx:
+                listen.bind_unix(self.new_socket(), self.path,
+                                 lock_timeout=0.3)
+            self.assertEqual(ctx.exception.code, 'LISTEN_START_BUSY')
+            # With time to wait it goes on after the first, and refuses.
+            second = {}
+
+            def late():
+                try:
+                    listen.bind_unix(self.new_socket(), self.path)
+                    second['code'] = 'bound'
+                except listen.ListenError as exc:
+                    second['code'] = exc.code
+            waiter = threading.Thread(target=late)
+            waiter.start()
+            time.sleep(0.2)
+            go_on.set()
+            worker.join(10)
+            waiter.join(10)
+        self.assertIsInstance(result['first'], tuple)
+        self.assertEqual(second['code'], 'LISTEN_SOCKET_IN_USE')
+        st = os.lstat(self.path)
+        self.assertEqual((st.st_dev, st.st_ino), result['first'])
+        self.assertEqual(os.listdir(self.root), ['fleetd.sock'])
+
+    def test_lock_is_released_after_a_start_and_after_a_refusal(self):
+        first = self.new_socket()
+        listen.bind_unix(first, self.path)
+        for _ in range(2):
+            with self.assertRaises(listen.ListenError) as ctx:
+                listen.bind_unix(self.new_socket(), self.path,
+                                 lock_timeout=0.2)
+            self.assertEqual(ctx.exception.code, 'LISTEN_SOCKET_IN_USE')
+
+    def _after_check(self, act):
+        """Run `act` once, right after the check of the path."""
+        real_mkdir = os.mkdir
+
+        def mkdir(*args, **kw):
+            act()
+            return real_mkdir(*args, **kw)
+        return mock.patch.object(listen.os, 'mkdir', mkdir)
+
+    def test_file_that_appears_at_a_free_path_is_not_replaced(self):
+        with self._after_check(lambda: Path(self.path).write_text('keep')):
+            with self.assertRaises(listen.ListenError) as ctx:
+                listen.bind_unix(self.new_socket(), self.path)
+        self.assertEqual(ctx.exception.code, 'LISTEN_PATH_CHANGED')
+        self.assertEqual(Path(self.path).read_text(), 'keep')
+        self.assertEqual(os.listdir(self.root), ['fleetd.sock'])
+
+    def test_file_that_takes_the_place_of_the_stale_socket_is_kept(self):
+        _stale_socket(self.path)
+
+        def swap():
+            os.unlink(self.path)
+            Path(self.path).write_text('keep')
+        with self._after_check(swap):
+            with self.assertRaises(listen.ListenError) as ctx:
+                listen.bind_unix(self.new_socket(), self.path)
+        self.assertEqual(ctx.exception.code, 'LISTEN_PATH_CHANGED')
+        self.assertEqual(Path(self.path).read_text(), 'keep')
+        self.assertEqual(os.listdir(self.root), ['fleetd.sock'])
 
     def test_remove_if_ours(self):
         ident = listen.bind_unix(self.new_socket(), self.path)
@@ -631,6 +730,12 @@ class ProcessTest(_Tmp):
         self.assertFalse(self.tcp_open(port), 'a TCP port was opened')
         self.assertEqual(stat.S_IMODE(os.lstat(path).st_mode), 0o600)
         self.assertNotIn('self_check', payload)
+        # fleetd takes its signal handlers after the listener is up: wait
+        # for the first cycle, or the signal ends it with no clean-up.
+        while time.time() < deadline and proc.poll() is None:
+            if _request(path)[1].get('cycle_count'):
+                break
+            time.sleep(0.1)
         proc.terminate()
         proc.wait(timeout=10)
         self.assertFalse(os.path.lexists(path),

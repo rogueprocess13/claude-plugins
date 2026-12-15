@@ -472,7 +472,8 @@ Built, off by default: `FLEETD_LISTEN=unix:<absolute path>` (`fleetd/listen.py`)
 - A socket file from a fleetd that died is replaced only when a connection attempt to it is refused. A live listener, another kind of file, another owner, or an attempt that ends any other way stops the start.
 - A path over 107 bytes is refused (`LISTEN_PATH_TOO_LONG`), never cut.
 - Self-check item `fleetd-socket`: in a two-user deployment nothing is dispatched unless fleetd listens on a socket whose folder is really inside the control directory, that is still the file it bound, owned by its user, with no group or other permission.
-- Callers use one helper, `lib/fleetd-http.sh`. It never uses TCP in place of a socket, and it hands the token and the body to curl on descriptors, not on the command line, which another user could read from the process list.
+- Two starts on one stale socket: the check and the naming step run under a lock on the folder, and the naming step is a hard link, which never replaces a file.
+- Callers use one helper, `lib/fleetd-http.sh`. With the deployment file present it refuses TCP, also when `FLEETD_LISTEN` is only missing from the caller's shell (exit 103), so the control token never goes to whoever holds the port. It never uses TCP in place of a socket, and it hands the token and the body to curl on descriptors, not on the command line, which another user could read from the process list.
 
 What stays open:
 
@@ -480,7 +481,7 @@ What stays open:
 - The spawner holds the TCP port fleetd used, so a worker cannot bind it (the Dexter change, K5). fleetd does not check that.
 - A caller that still builds its own TCP request talks to whoever holds the port. In this repository no script does; other repositories must move to the helper.
 - `FLEETD_LISTEN`, `FLEETD_BIND` and `FLEETD_PORT` are on the generated list of names a worker's environment gets. The socket path is not a secret.
-- A crash between making the temporary folder and removing it leaves an empty folder `.<name>.<pid>.<random>` beside the socket. Nothing reads it.
+- A crash between making the temporary folder and removing it leaves the folder `.<name>.<pid>.<random>` beside the socket, mode 0700; it can still hold the socket under the name `s`, or a file fleetd moved aside as `old`. Nothing reads it and nobody else can enter it; remove it by hand.
 
 **Requirement for Phase 7, not built.** A managed deployment refuses to start when any of these holds:
 

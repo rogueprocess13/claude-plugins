@@ -200,7 +200,7 @@ OBSERVE (0) → WARN (1) → KILL (2) → KILL+RESTART (3)
 FLEETD_SPAWN_ENABLED=1 python -m fleet-controller.fleetd --state-dir /path/to/workspace
 ```
 
-Health API: `GET http://127.0.0.1:21001/health` → live workers, queue depth, cycle status.
+Health API: `bash ~/.claude/skills/lib/fleetd-http.sh GET /health` (TCP `127.0.0.1:21001` by default, or fleetd's Unix socket with `FLEETD_LISTEN`; see "HTTP API") → live workers, queue depth, cycle status.
 
 **Default is observe-only** — without `FLEETD_SPAWN_ENABLED=1` it runs detection and serves health, but spawns nothing.
 
@@ -258,7 +258,9 @@ bash ~/.claude/skills/lib/fleetd-http.sh GET /health
 bash ~/.claude/skills/lib/fleetd-http.sh POST /dispatch '{"epic_id": "INIT-42"}'
 ```
 
-It finds fleetd from the settings fleetd itself reads (`FLEETD_LISTEN`, else `FLEETD_BIND` and `FLEETD_PORT`), sends the token on a POST without putting it on the command line, and prints the response body. Exit codes: 0 for a 2xx answer, 22 for another status (the body is still printed), 7 when fleetd is not reachable, 3 when a POST has no token file, 2 for a wrong call or setting. The curl lines below show what it sends on TCP.
+It finds fleetd from the settings fleetd itself reads (`FLEETD_LISTEN`, else `FLEETD_BIND` and `FLEETD_PORT`), sends the token on a POST without putting it on the command line, and prints the response body. Exit codes: 0 for a 2xx answer. The helper's own start at 100, which curl never uses: 100 for a wrong call or setting, 101 when a POST has no token file, 102 without curl, 103 for TCP in a two-user deployment, 104 when this user cannot enter the socket's folder, 105 when there is no socket file, 106 for another HTTP status (the body is still printed). A value below 100 is curl's own (7: nobody listens, 28: timed out). The curl lines below show what it sends on TCP.
+
+**In a two-user deployment the helper never uses TCP.** When the deployment file `/etc/fleet-controller/deployment.json` is there, the helper refuses with exit 103 unless `FLEETD_LISTEN` names the socket, also when the setting is only missing from the caller's shell. A worker could hold the TCP port, and a POST would hand it the control token. With no such file nothing changes.
 
 **On a Unix socket (`FLEETD_LISTEN`).** By default fleetd listens on TCP, as above. With `FLEETD_LISTEN=unix:<absolute path>` it listens on a Unix socket and opens no TCP port:
 
