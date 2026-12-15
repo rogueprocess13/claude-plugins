@@ -252,6 +252,8 @@ def open_worker_zones(deployment, state_dir, environ=None, cwd=None,
     if not deployment.two_user:
         return False
     worker = (deployment.data or {}).get('worker_uid')
+    options.setdefault('workspace_gid',
+                       (deployment.data or {}).get('workspace_gid'))
     control = (str(control_root(state_dir, environ)) if split(environ)
                else None)
     # First with no folder named, so that the settings are read below as

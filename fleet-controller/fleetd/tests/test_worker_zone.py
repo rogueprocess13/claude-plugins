@@ -36,6 +36,7 @@ from fleetd import control_state  # noqa: E402
 from fleetd import exchange  # noqa: E402
 from fleetd import gate_hold  # noqa: E402
 from fleetd import log_dir as log_dir_mod  # noqa: E402
+from fleetd import log_hold  # noqa: E402
 from fleetd import observer  # noqa: E402
 from fleetd import openat2  # noqa: E402
 from fleetd import phase_dispatch  # noqa: E402
@@ -98,6 +99,7 @@ class _Zone(unittest.TestCase):
         wf._reported.clear()
         wf._warned.clear()
         wf._unreadable.clear()
+        wf._append_refused.clear()
 
     def open(self, worker_uid=UID, roots=None, **options):
         options.setdefault('use_openat2', self.use_openat2)
@@ -260,6 +262,37 @@ class Roots(_Zone):
         got, _ = self.quiet(lambda: wf.read_one_shot_path(
             f'{self.control}/../zone/out/secret.log'))
         self.assertEqual(got.reason, wf.LINK)
+
+    def test_dots_behind_a_link_never_lead_back_to_the_worker(self):
+        # By its text this path is control's; as written it goes through
+        # the worker's link into the worker's own tree.
+        name = self.control.name
+        planted = self.zone / 'x' / name
+        (planted / 'sub').mkdir(parents=True)
+        (planted / 'f').write_text('planted')
+        (self.control / 'f').write_text('real')
+        os.symlink(planted / 'sub', self.zone / 'link')
+        for path in (f'{self.zone}/link/../../{name}/f',
+                     f'{self.zone}/link/../../{name}/./f'):
+            with self.subTest(path=path):
+                self.open()
+                self.assertFalse(wf._in_zone(path))
+                # As written, the kernel would follow the link.
+                wf.zones_close()
+                followed = wf.read_one_shot_path(path)
+                self.open()
+                got = wf.read_one_shot_path(path)
+                self.assertEqual(got.data, b'real')
+                self.assertEqual(wf.log_text_path(path).data, 'real')
+                self.assertTrue(wf.probe_log_path(path).ok)
+                self.assertNotEqual(followed.data, b'real')
+                self.assertTrue(wf.write_atomic_path(path, 'real').ok)
+                self.assertEqual((planted / 'f').read_text(), 'planted')
+        root = wf.open_root(f'{self.zone}/link/../../{name}', private=True)
+        self.assertTrue(root.ok)
+        self.assertTrue(os.path.samestat(os.fstat(root.data),
+                                         os.stat(self.control)))
+        os.close(root.data)
 
     def test_open_root_walks_and_takes_the_workers_folder(self):
         os.symlink(self.zone / 'project', self.zone / 'p')
@@ -452,6 +485,28 @@ class Replace(_Zone):
                         path.unlink()
         self.assertEqual(os.listdir(self.logs), [])
 
+    def test_the_new_file_is_never_open_to_the_group(self):
+        # A worker that opens the file before its mode is set keeps a
+        # writable descriptor of the finished file.
+        self.open()
+        modes = []
+        real = os.open
+
+        def seen(path, flags, mode=0o777, **kw):
+            fd = real(path, flags, mode, **kw)
+            if flags & os.O_CREAT:
+                modes.append(stat.S_IMODE(os.fstat(fd).st_mode))
+            return fd
+
+        with umask(0o007), mock.patch.object(os, 'open', seen):
+            self.assertTrue(wf.create_new_path(self.logs / 'a', 'x').ok)
+            self.assertTrue(wf.write_atomic_path(
+                self.logs / 'b', 'x', 0o666).ok)
+            self.assertTrue(wf.append_control_file_path(
+                self.logs / 'c', 'x', 0o666).ok)
+        self.assertEqual(modes, [0o600] * 3)
+        self.assertEqual(mode_of(self.logs / 'a'), 0o644)
+
     def test_a_planted_name_is_replaced_and_never_written_through(self):
         self.open()
         path = self.logs / 'f'
@@ -630,6 +685,201 @@ class Append(_Zone):
         self.assertEqual(self.secret.read_text(), SECRET)
 
 
+class ControlLog(_Zone):
+    """The log control created for a ticket: in the workspace group and
+    group-writable. `append_line` adds to it when every condition holds.
+    The worker is another user here."""
+
+    def setUp(self):
+        super().setUp()
+        self.path = self.logs / f'{TID}-pipeline.log'
+        self.path.write_text('first\n')
+        self.gid = os.stat(self.path).st_gid
+        os.chmod(self.path, 0o660)
+
+    def start(self, **over):
+        options = {'worker_uid': OTHER, 'workspace_gid': self.gid}
+        options.update(over)
+        self.open(**options)
+
+    def append(self, path=None):
+        wf._reported.clear()
+        return self.quiet(
+            lambda: wf.append_line_path(path or self.path, 'line\n'))
+
+    def refused(self, reason, path=None):
+        got, err = self.append(path)
+        self.assertEqual(got.reason, reason)
+        self.assertIn(f'append refused ({reason})', err)
+        self.assertEqual((path or self.path).read_text(), 'first\n')
+
+    def test_every_condition_holds(self):
+        self.start()
+        for mode in (0o660, 0o664, 0o620):
+            os.chmod(self.path, mode)
+            self.assertTrue(self.append()[0].ok)
+            self.assertEqual(mode_of(self.path), mode)
+        self.assertEqual(self.path.read_text(), 'first\n' + 'line\n' * 3)
+
+    def test_a_second_link(self):
+        self.start()
+        os.link(self.path, self.logs / 'second')
+        self.refused(wf.HARD_LINK)
+        os.unlink(self.logs / 'second')
+        self.assertTrue(self.append()[0].ok)
+
+    def test_no_link_left(self):
+        st = list(os.stat(self.path))
+        st[stat.ST_NLINK] = 0
+        self.start()
+        self.assertEqual(
+            wf._control_log_reason(os.stat_result(st), wf._ZONES), wf.ABSENT)
+
+    def test_another_owner(self):
+        # Neither the worker nor control.
+        self.start(control_uid=OTHER + 1, trusted={0, UID})
+        with mock.patch.object(wf._ZONES, 'owners', {UID}):
+            self.refused(wf.BAD_OWNER)
+
+    def test_another_group(self):
+        self.start(workspace_gid=self.gid + 1)
+        self.refused(wf.BAD_OWNER)
+
+    def test_no_group_in_the_deployment_file(self):
+        self.start(workspace_gid=None)
+        self.refused(wf.BAD_OWNER)
+
+    def test_each_wrong_mode(self):
+        self.start()
+        for mode in (0o640, 0o600,                  # not group-writable
+                     0o662, 0o666,                  # world-writable
+                     0o4660, 0o2660,                # setuid, setgid
+                     0o760, 0o670, 0o661):          # execute
+            with self.subTest(mode=oct(mode)):
+                os.chmod(self.path, mode)
+                self.assertEqual(mode_of(self.path), mode)
+                self.refused(wf.BAD_MODE)
+
+    def test_not_a_regular_file(self):
+        self.start()
+        self.path.unlink()
+        os.mkfifo(self.path, 0o660)
+        self.assertEqual(self.append()[0].reason, wf.NOT_REGULAR)
+
+    def test_outside_every_configured_root(self):
+        self.start()
+        other = self.top / 'elsewhere.log'
+        other.write_text('first\n')
+        os.chmod(other, 0o660)
+        self.refused(wf.BAD_OWNER, other)
+
+    def test_a_folder_of_the_control_directory_is_no_zone_for_it(self):
+        # A configured root inside the control directory is walked, and
+        # control's files in it are not logs a worker shares.
+        inside = self.control / 'exchange'
+        inside.mkdir()
+        path = inside / 'a.log'
+        path.write_text('first\n')
+        os.chmod(path, 0o660)
+        self.start(roots=[self.zone, inside])
+        self.assertTrue(wf._in_zone(path))
+        self.refused(wf.BAD_OWNER, path)
+
+    def test_no_control_directory_known(self):
+        wf.zones_open([self.zone], None, OTHER, workspace_gid=self.gid,
+                      use_openat2=self.use_openat2)
+        self.refused(wf.BAD_OWNER)
+
+    def test_only_the_append_of_a_line_takes_it(self):
+        self.start()
+        dirfd = os.open(self.logs, os.O_RDONLY)
+        self.addCleanup(os.close, dirfd)
+        for call in (
+                lambda: wf.open_lock_path(self.path),
+                lambda: wf.open_lock(dirfd, self.path.name),
+                # The descriptor form does not know the path.
+                lambda: wf.append_line(dirfd, self.path.name, 'x'),
+                lambda: wf.append_control_file_path(self.path, 'x')):
+            got, _ = self.quiet(call)
+            self.assertEqual(got.reason, wf.BAD_OWNER)
+        self.assertEqual(self.path.read_text(), 'first\n')
+
+    def test_with_no_deployment_file_none_of_it_applies(self):
+        os.link(self.path, self.logs / 'second')
+        os.chmod(self.path, 0o600)
+        self.assertTrue(self.append()[0].ok)
+        self.assertTrue(wf.probe_log_path(self.path).ok)
+        self.assertEqual(wf.append_refused(), {})
+
+    # ── the operator sees a refusal for a second link ──────────────────
+
+    def holds(self):
+        return log_hold.LogHolds(
+            self.control,
+            lambda tid: log_hold.probe_paths(self.path, self.logs, tid),
+            lambda: self.logs)
+
+    def test_a_second_link_holds_the_ticket_until_it_is_gone(self):
+        self.start()
+        holds = self.holds()
+        self.assertEqual(holds.check(TID), '')
+        os.link(self.path, self.logs / 'second')
+        self.assertEqual(holds.check(TID), wf.HARD_LINK)
+        self.assertEqual(holds.take_new(),
+                         [(TID, wf.HARD_LINK, self.path.name, True)])
+        self.assertEqual(holds.check(TID), wf.HARD_LINK)
+        os.unlink(self.logs / 'second')
+        self.assertEqual(holds.check(TID), '')
+
+    def test_a_link_that_is_gone_again_is_still_told(self):
+        self.start()
+        holds = self.holds()
+        os.link(self.path, self.logs / 'second')
+        self.refused(wf.HARD_LINK)
+        os.unlink(self.logs / 'second')
+        self.assertTrue(wf.probe_log_path(self.path).ok)
+        self.assertEqual(holds.noted_tids(), {TID})
+        self.assertEqual(holds.check(TID), wf.HARD_LINK)
+        self.assertEqual(holds.check(TID), wf.HARD_LINK)
+        self.assertEqual(holds.take_new(),
+                         [(TID, wf.HARD_LINK, self.path.name, True)])
+        self.assertEqual(holds.check(TID), '')
+        self.assertEqual(wf.append_refused(), {})
+
+    def test_a_link_to_the_heartbeat_log_is_told_too(self):
+        self.start()
+        holds = self.holds()
+        beat = self.logs / f'{TID}-heartbeat.log'
+        beat.write_text('first\n')
+        os.chmod(beat, 0o660)
+        os.link(beat, self.logs / 'second')
+        self.refused(wf.HARD_LINK, beat)
+        self.assertEqual(holds.check(TID), wf.HARD_LINK)
+        self.assertEqual(holds.take_new()[0][2], beat.name)
+
+    def test_the_workers_own_log_with_a_second_link_is_no_hold(self):
+        self.start(worker_uid=UID)
+        os.link(self.path, self.logs / 'second')
+        self.assertEqual(self.holds().check(TID), '')
+        self.assertTrue(self.append()[0].ok)
+
+
+class Notices(unittest.TestCase):
+
+    def test_each_reason_says_what_to_do(self):
+        for reason, words in (
+                (wf.ROOT_REPLACED, 'Put the old folder back at its name, '
+                                   'or restart fleetd'),
+                (wf.HARD_LINK, 'second link'),
+                (wf.NOT_DIRECTORY, 'Put the folder back'),
+                (wf.LINK, 'Put a regular file back')):
+            with self.subTest(reason=reason):
+                self.assertIn(reason, log_hold._REASONS)
+                text = log_hold.notice_text(TID, reason, 'a.log')
+                self.assertIn(words, text)
+                self.assertNotIn('cannot be opened', text)
+
+
 def _with_openat2(case):
     """The same tests through `openat2`."""
     made = type(case.__name__ + 'Openat2', (case,), {
@@ -645,6 +895,7 @@ ReadsOpenat2 = _with_openat2(Reads)
 ManifestOpenat2 = _with_openat2(Manifest)
 ReplaceOpenat2 = _with_openat2(Replace)
 AppendOpenat2 = _with_openat2(Append)
+ControlLogOpenat2 = _with_openat2(ControlLog)
 
 
 class Choice(_Zone):
@@ -861,6 +1112,28 @@ class Sites(_Zone):
         self.assertTrue((folder / 'pinger-stop').is_symlink())
         self.assertEqual(mode_of(folder / 'watchdog-stop'), 0o640)
         self.assertEqual(self.secret.read_text(), SECRET)
+
+    def test_a_stop_file_that_cannot_be_made_is_reported(self):
+        folder = self.zone / 'exchange' / TID
+        folder.mkdir(parents=True)
+        (folder / 'pinger-stop').write_text('')
+        with self.env():
+            self.start()
+            _, err = self.quiet(
+                lambda: exchange.write_stop_files(self.control, TID))
+            self.assertEqual(err, '')    # one that is there is the stop
+            os.unlink(folder / 'watchdog-stop')
+            with mock.patch.object(os, 'link', side_effect=PermissionError):
+                _, err = self.quiet(
+                    lambda: exchange.write_stop_files(self.control, TID))
+        self.assertIn(f'stop file refused (error): {TID}/watchdog-stop', err)
+
+    def test_the_shared_group_comes_from_the_deployment_file(self):
+        with self.env():
+            self.start()
+            self.assertIsNone(wf._ZONES.workspace_gid)
+            self.start(self.deployment(workspace_gid=1500))
+            self.assertEqual(wf._ZONES.workspace_gid, 1500)
 
     def test_no_folder_is_made_in_a_workers_folder(self):
         repos = self.zone / 'project'

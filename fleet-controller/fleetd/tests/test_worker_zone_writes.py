@@ -12,13 +12,15 @@ ones that are left, per file, against
   wherever it goes. The text of a call does not say which folder it lands
   in, so the writes into control's own directory are counted too, and the
   row's reason says what they are. Forms: `open` in a write mode, `os.open`
-  with a write flag or with flags the scan cannot read, `os` and `shutil`
+  with a write flag, a number or flags the scan cannot read, `os` and `shutil`
   calls that make, rename, remove, link or change a file, the same `Path`
-  methods, and `tempfile` with `dir=`.
+  methods, and `tempfile` with `dir=`; also under a name of their own
+  (`from os import replace`, `import os as o`).
 - **control-run bash** (the fleet-controller and ticket-auto-pipeline rows of
-  `scripts/no-eval-source-control.txt`): each line with a redirect, `tee`,
-  `mv`, `cp`, `ln`, `touch`, `mkdir`, `rm`, `rmdir`, `chmod`, `truncate`,
-  `install` or `sed -i` whose target names something in a worker's folder
+  `scripts/no-eval-source-control.txt`): each line with a redirect (`&>` and
+  `>&` too), `tee`, `mv`, `cp`, `ln`, `touch`, `mkdir`, `rm`, `rmdir`,
+  `unlink`, `chmod`, `truncate`, `install`, `dd of=` or `sed` with `-i`
+  among its options whose target names something in a worker's folder
   (a log, the outbox, a manifest, notes, the run records, the scratch files,
   the ticket workspace), directly or through a variable set from such a name
   in the same file. These scripts have no hardened writer; they run as
@@ -40,8 +42,7 @@ its plain form stays for a deployment with no deployment file.
 What the scan cannot see: a write by a program a script starts (`jq`,
 `python3`, `git`), a path that reaches a function as an argument, a name built
 at run time, a variable set from a command's output (but for `dirname`,
-`mktemp` and functions named `…_path`, `…_file`, `…_dir`), `os` under another
-name. It counts lines (bash) and calls (Python). It is a ratchet for
+`mktemp` and functions named `…_path`, `…_file`, `…_dir`). It counts lines (bash) and calls (Python). It is a ratchet for
 honest code, not a security control.
 
 Print today's rows:  python3 test_worker_zone_writes.py --counts
@@ -109,7 +110,27 @@ def _flag_names(node, named):
             if below is None:
                 return None
             names |= below
+        elif (isinstance(part, ast.Constant) and part.value != 0
+              and isinstance(part.value, int)):
+            return None    # flags written as a number
     return {n for n in names if n.startswith('O_')}
+
+
+def _imported(tree):
+    """({local name: module}, {local name: (module, function)}) for the
+    modules whose calls are counted."""
+    known = ('os', 'shutil', 'tempfile', 'io')
+    modules = {name: name for name in known}
+    functions = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for name in node.names:
+                if name.name in known and name.asname:
+                    modules[name.asname] = name.name
+        elif isinstance(node, ast.ImportFrom) and node.module in known:
+            for name in node.names:
+                functions[name.asname or name.name] = (node.module, name.name)
+    return modules, functions
 
 
 def python_writes(source):
@@ -123,39 +144,48 @@ def python_writes(source):
                         and p.attr.startswith('O_')
                         for p in ast.walk(node.value))):
             named[node.targets[0].id] = _flag_names(node.value, named)
+    modules, functions = _imported(tree)
     hits = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
         func = node.func
         if isinstance(func, ast.Name):
-            if func.id == 'open' and _writes(_mode(node, 1)):
-                hits.append((node.lineno, 'open'))
+            owner, attr = functions.get(func.id, ('', func.id))
+            if not owner:
+                if attr == 'open' and _writes(_mode(node, 1)):
+                    hits.append((node.lineno, 'open'))
+                continue
+        elif isinstance(func, ast.Attribute):
+            owner = (modules.get(func.value.id, '')
+                     if isinstance(func.value, ast.Name) else '')
+            attr = func.attr
+        else:
             continue
-        if not isinstance(func, ast.Attribute):
-            continue
-        owner = func.value.id if isinstance(func.value, ast.Name) else ''
         if owner == 'os':
-            if func.attr == 'open':
+            if attr == 'open':
                 flags = (_flag_names(node.args[1], named)
                          if len(node.args) > 1 else None)
                 if flags is None or flags - READ_FLAGS:
                     hits.append((node.lineno, 'os.open'))
-            elif func.attr in OS_CALLS:
-                hits.append((node.lineno, f'os.{func.attr}'))
+            elif attr in OS_CALLS:
+                hits.append((node.lineno, f'os.{attr}'))
         elif owner == 'shutil':
-            if func.attr in SHUTIL_CALLS:
-                hits.append((node.lineno, f'shutil.{func.attr}'))
+            if attr in SHUTIL_CALLS:
+                hits.append((node.lineno, f'shutil.{attr}'))
         elif owner == 'tempfile':
             if any(k.arg == 'dir' for k in node.keywords):
-                hits.append((node.lineno, f'tempfile.{func.attr}'))
-        elif func.attr == 'open':
-            if node.args and _writes(_mode(node, 0)) and not isinstance(
+                hits.append((node.lineno, f'tempfile.{attr}'))
+        elif owner == 'io':
+            if attr == 'open' and _writes(_mode(node, 1)):
+                hits.append((node.lineno, 'io.open'))
+        elif attr == 'open':
+            if _writes(_mode(node, 0)) and not isinstance(
                     func.value, ast.Constant):
                 hits.append((node.lineno, '.open'))
-        elif func.attr in PATH_CALLS:
-            hits.append((node.lineno, f'.{func.attr}'))
-        elif func.attr == 'replace' and len(node.args) == 1:
+        elif attr in PATH_CALLS:
+            hits.append((node.lineno, f'.{attr}'))
+        elif attr == 'replace' and len(node.args) == 1:
             # One argument: a Path's; a text's `replace` takes two.
             hits.append((node.lineno, '.replace'))
     return sorted(hits)
@@ -170,12 +200,16 @@ ZONE = re.compile(
     r'|trajectory|spawn.?meta|env_file|-env\.sh|-ctx\.txt|ticket_tmp'
     r'|ticket_dir|\.ticket-auto|repos_root', re.I)
 REDIRECT = re.compile(
-    r'(?:^|[^&<>=\-\\])[0-9]?>{1,2}\|?\s*'
+    r'(?:(?:^|[^&<>=\-\\])[0-9]?>{1,2}\|?|&>{1,2}|>&(?!\s*"?[0-9-]))\s*'
     r'(?!&|\(|"?/dev/)("[^"]+"|[^\s;|&)"]+)')
 COMMAND = re.compile(
     r'(?:^|[;&|({!]|\b(?:then|else|do|if)\b)\s*(?:command\s+)?'
-    r'(mv|cp|ln|touch|mkdir|rm|rmdir|tee|chmod|truncate|install|sed\s+-i)'
-    r'\s+([^;|&]*)')
+    r'(mv|cp|ln|touch|mkdir|rm|rmdir|unlink|tee|chmod|truncate|install'
+    # `sed` with `-i` anywhere among its words, quoted ones stepped over.
+    r'|sed(?:\s+(?:\'[^\']*\'|"[^"]*"|[^\s;|&\'"]+))*?'
+    r'\s+(?:-[a-zA-Z]*i\S*|--in-place\S*))'
+    r'\s+((?:\'[^\']*\'|"[^"]*"|[^;|&])*)')
+DD = re.compile(r'\bdd\s[^;|&]*?\bof=("[^"]+"|[^\s;|&]+)')
 ASSIGN = re.compile(
     r'(?:^|[;&|(]|\b(?:local|export|readonly|then|do)\b)\s*'
     r'(?:-[a-z]+\s+)*([A-Za-z_]\w*)=("[^"]*"|[^\s;|&]*)')
@@ -219,6 +253,7 @@ def bash_writes(source, every=False):
     for number, line in lines:
         targets = [m.group(1) for m in REDIRECT.finditer(line)]
         targets += [m.group(2) for m in COMMAND.finditer(line)]
+        targets += [m.group(1) for m in DD.finditer(line)]
         told = [t for t in targets if every or names_zone(t)]
         if told:
             hits.append((number, told[0].strip()))
@@ -351,6 +386,31 @@ class PythonScan(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(len(python_writes(line + '\n')), 1)
 
+    def test_a_mode_given_by_name_is_counted(self):
+        self.assertEqual(python_writes("Path(p).open(mode='w')\n"),
+                         [(1, '.open')])
+        self.assertEqual(python_writes("Path(p).open(mode='r')\n"), [])
+
+    def test_flags_written_as_a_number_are_counted(self):
+        for line in ('os.open(p, 65)', 'os.open(p, os.O_RDONLY | 1)',
+                     'FLAGS = 65\nos.open(p, FLAGS)'):
+            with self.subTest(line=line):
+                self.assertEqual(len(python_writes(line + '\n')), 1)
+        self.assertEqual(python_writes(
+            "os.open(p, os.O_RDONLY | getattr(os, 'O_CLOEXEC', 0))\n"), [])
+
+    def test_an_imported_function_is_counted(self):
+        for source, form in (
+                ('from os import replace\nreplace(a, b)\n', 'os.replace'),
+                ('from os import replace as r\nr(a, b)\n', 'os.replace'),
+                ('from os import open as o\no(p, 65)\n', 'os.open'),
+                ('from shutil import move\nmove(a, b)\n', 'shutil.move'),
+                ('import os as o\no.unlink(p)\n', 'os.unlink')):
+            with self.subTest(source=source):
+                self.assertEqual(python_writes(source), [(2, form)])
+        self.assertEqual(python_writes('from os import stat\nstat(p)\n'),
+                         [])
+
     def test_reads_and_texts_are_not_counted(self):
         for line in ("open(p)", "open(p, 'rb')", "Path(p).open()",
                      "os.open(p, os.O_RDONLY | os.O_NOFOLLOW)",
@@ -378,6 +438,33 @@ class BashScan(unittest.TestCase):
                      'sed -i s/a/b/ "$ticket_dir/x"'):
             with self.subTest(line=line):
                 self.assertEqual(len(bash_writes(line + '\n')), 1)
+
+    def test_a_redirect_of_both_streams_is_counted(self):
+        for line in ('cmd &>>"$LOG_FILE"', 'cmd &> "$LOG_FILE"',
+                     'cmd >&"$LOG_FILE"'):
+            with self.subTest(line=line):
+                self.assertEqual(len(bash_writes(line + '\n')), 1)
+        self.assertEqual(bash_writes('cat "$LOG_FILE" >&2\n'), [])
+
+    def test_dd_is_counted_by_its_output(self):
+        self.assertEqual(
+            len(bash_writes('dd if=/dev/null of="$LOG_FILE" bs=1\n')), 1)
+        self.assertEqual(bash_writes('dd if="$LOG_FILE" of=/tmp/x\n'), [])
+
+    def test_unlink_is_counted(self):
+        self.assertEqual(len(bash_writes('unlink "$LOG_FILE"\n')), 1)
+
+    def test_sed_in_place_is_counted_wherever_the_option_is(self):
+        for line in ('sed -E -i s/a/b/ "$notes"', 'sed -Ei s/a/b/ "$notes"',
+                     "sed -e 's|a|b|' -i.bak \"$notes\"",
+                     "sed -i 's|a|b|' \"$notes\"",
+                     'sed --in-place=.b s/a/b/ "$notes"'):
+            with self.subTest(line=line):
+                self.assertEqual(len(bash_writes(line + '\n')), 1)
+        for line in ("sed -E 's/a -i b/c/' \"$notes\"",
+                     'sed -n 1p "$notes" | grep -i x'):
+            with self.subTest(line=line):
+                self.assertEqual(bash_writes(line + '\n'), [])
 
     def test_a_variable_set_from_a_worker_name_is_followed(self):
         source = ('path="$REPOS_ROOT/.ticket-auto/x"\n'

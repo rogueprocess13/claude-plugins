@@ -141,8 +141,11 @@ def write_stop_files(state_dir, tid, environ=None):
             if worker_file.zones_active():
                 # Two-user deployment: a file control makes, never one it
                 # opens. One that is there already is the stop.
-                worker_file.create_new(opened.data, f'{stop_type}-stop', '',
-                                       0o640)
+                made = worker_file.create_new(
+                    opened.data, f'{stop_type}-stop', '', 0o640)
+                if not made.ok and made.reason != 'exists':
+                    worker_file.report('stop file', f'{tid}/{stop_type}-stop',
+                                       made.reason)
                 continue
             worker_file.append_line(opened.data, f'{stop_type}-stop', '',
                                     where=f'{tid}/{stop_type}-stop')

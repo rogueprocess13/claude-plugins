@@ -18,8 +18,9 @@ import errno
 import os
 import sys
 
-# The same number on every architecture that shares the numbers of new
-# calls (all but alpha).
+# The number on x86-64, arm64 and every other architecture that shares the
+# numbers of new calls. Alpha and MIPS add an offset to them; there this
+# number is no call (ENOSYS), and the caller walks component by component.
 SYS_OPENAT2 = 437
 RESOLVE_NO_SYMLINKS = 0x04
 RESOLVE_BENEATH = 0x08
