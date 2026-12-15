@@ -1646,25 +1646,132 @@ def _unlink_quiet(dirfd, name):
         pass
 
 
+# ── A name a worker took first (two-user-split P4) ─────────────────────────
+#
+# In a two-user deployment a worker can make any name in a shared folder
+# that control has not used yet. A link, a FIFO or a file there is replaced
+# by control's own file. A folder is not: nothing can be renamed over it.
+# Control owns the shared folders, so it moves such an entry to a generated
+# name in the same folder (by descriptor, never following a link) and then
+# takes the name. The moved entries are removed when the folder is next
+# prepared (`sweep_aside`). Never in a folder another user owns, and never
+# with no deployment file.
+
+ASIDE_PREFIX = '.aside.'
+#: How often a name is moved aside before the write gives up.
+ASIDE_TRIES = 3
+#: `Result.reason` when the name could not be taken after those tries.
+PLANTED = 'planted'
+_ASIDE_ENTRIES = 4096    # entries one sweep removes at most
+_ASIDE_DEPTH = 16        # folders below a moved entry one sweep goes into
+
+
+def _own_folder(dirfd):
+    try:
+        return os.fstat(dirfd).st_uid == os.geteuid()
+    except OSError:
+        return False
+
+
+def set_aside(dirfd, name):
+    """Move whatever is at `name` to a generated name in the same folder.
+    Two-user deployment only, and only in a folder this process's user
+    owns; otherwise a refusal and nothing is touched. Absent is `ok`."""
+    if not _name_ok(name):
+        return _no(BAD_NAME)
+    if _ZONES is None or not _own_folder(dirfd):
+        return _no(NOT_REGULAR)
+    aside = f'{ASIDE_PREFIX}{secrets.token_hex(6)}.{name[:96]}'
+    try:
+        os.rename(name, aside, src_dir_fd=dirfd, dst_dir_fd=dirfd)
+    except FileNotFoundError:
+        return _ok()
+    except OSError:
+        return _no(ERROR)
+    _say(('aside', name), f'fleetd: {name}: an entry another user made at '
+                          f'this name was moved to {aside}')
+    return _ok(aside)
+
+
+def _remove_entry(dirfd, name, budget, depth):
+    try:
+        st = os.lstat(name, dir_fd=dirfd)
+    except OSError:
+        return
+    if not stat.S_ISDIR(st.st_mode):
+        _unlink_quiet(dirfd, name)
+        return
+    if depth > 0:
+        try:
+            fd = os.open(name, _DIR_FLAGS | os.O_NOFOLLOW, dir_fd=dirfd)
+        except OSError:
+            fd = None
+        if fd is not None:
+            try:
+                for child in os.listdir(fd):
+                    if budget[0] <= 0:
+                        break
+                    budget[0] -= 1
+                    _remove_entry(fd, child, budget, depth - 1)
+            except OSError:
+                pass
+            finally:
+                os.close(fd)
+    try:
+        os.rmdir(name, dir_fd=dirfd)
+    except OSError:
+        pass
+
+
+def sweep_aside(dirfd):
+    """Remove the entries `set_aside` left in this folder: each by
+    descriptor, no link followed, a bounded number per call. What cannot be
+    removed (a folder control cannot open) stays under its generated name.
+    Two-user deployment only, in a folder this process's user owns."""
+    if _ZONES is None or not _own_folder(dirfd):
+        return
+    try:
+        names = [n for n in os.listdir(dirfd) if n.startswith(ASIDE_PREFIX)]
+    except OSError:
+        return
+    budget = [_ASIDE_ENTRIES]
+    for name in names:
+        if budget[0] <= 0:
+            break
+        budget[0] -= 1
+        _remove_entry(dirfd, name, budget, _ASIDE_DEPTH)
+
+
 def write_atomic(dirfd, name, data, mode=0o644, where=None):
     """Replace `name` with `data`: a temporary file made with `O_EXCL |
     O_NOFOLLOW` in the same directory, then `renameat`. A link at `name` is
-    replaced by the new file, never written through."""
+    replaced by the new file, never written through. In a two-user
+    deployment a folder at `name`, in a folder control owns, is moved aside
+    first (`set_aside`); when the name still cannot be taken the reason is
+    `planted`."""
     if not _name_ok(name):
         return _no(BAD_NAME)
     tmp, refused = _write_tmp(dirfd, name, data, mode)
     if tmp is None:
         return refused
-    try:
-        os.rename(tmp, name, src_dir_fd=dirfd, dst_dir_fd=dirfd)
-    except OSError as exc:
+    tries = 0
+    while True:
+        try:
+            os.rename(tmp, name, src_dir_fd=dirfd, dst_dir_fd=dirfd)
+            return _ok()
+        except OSError as exc:
+            reason = NOT_REGULAR if exc.errno in (
+                errno.EISDIR, errno.ENOTEMPTY, errno.EEXIST) else ERROR
+        if (reason == NOT_REGULAR and tries < ASIDE_TRIES
+                and set_aside(dirfd, name).ok):
+            tries += 1
+            continue
         _unlink_quiet(dirfd, tmp)
-        reason = NOT_REGULAR if exc.errno in (
-            errno.EISDIR, errno.ENOTEMPTY, errno.EEXIST) else ERROR
         if reason == NOT_REGULAR:
+            if tries:
+                reason = PLANTED
             report('write', where or name, reason)
         return _no(reason)
-    return _ok()
 
 
 def create_new(dirfd, name, data, mode=0o666):
@@ -1718,6 +1825,23 @@ def remove(dirfd, name):
     except FileNotFoundError:
         return _ok()
     except OSError as exc:
+        # A folder at the name. In a two-user deployment, in a folder
+        # control owns, it is moved aside: the name is then free, which is
+        # what the caller asked for. Elsewhere it is a refusal, as before.
+        if exc.errno in (errno.EISDIR, errno.EPERM) and _ZONES is not None:
+            moved = False
+            for _ in range(ASIDE_TRIES):
+                if not set_aside(dirfd, name).ok:
+                    break
+                moved = True
+                try:
+                    os.lstat(name, dir_fd=dirfd)
+                except FileNotFoundError:
+                    return _ok()
+                except OSError:
+                    break
+            if moved:
+                return _no(PLANTED)
         return _no(_reason(exc))
     return _ok()
 

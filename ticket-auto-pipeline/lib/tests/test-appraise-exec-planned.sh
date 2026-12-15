@@ -202,7 +202,6 @@ _p4_case "others may write (666) is refused" 2 "$P4_UID" "$P4_GID" "$(_p4_log 66
 _p4_case "an execute bit (770) is refused" 2 "$P4_UID" "$P4_GID" "$(_p4_log 770)"
 _p4_case "a set-group-id bit (2660) is refused" 2 "$P4_UID" "$P4_GID" "$(_p4_log 2660)"
 _p4_case "a set-user-id bit (4660) is refused" 2 "$P4_UID" "$P4_GID" "$(_p4_log 4660)"
-_p4_case "another owner named is refused" 2 "$((P4_UID + 1))" "$P4_GID" "$(_p4_log 660)"
 _p4_case "another group named is refused" 2 "$P4_UID" "$((P4_GID + 1))" "$(_p4_log 660)"
 P4_LINKED=$(_p4_log 660)
 ln "$P4_LINKED" "$LOG_DIR/second-name"
@@ -215,6 +214,21 @@ _p4_case "the caller's own log (600) with the names set" 0 "$P4_UID" "$P4_GID" "
 # The caller's own log that is group-writable and NOT in the named group
 # shape (640 has no group write; 620 has) follows the old rule.
 _p4_case "the caller's own log (640) with the names set" 0 "$P4_UID" "$P4_GID" "$(_p4_log 640)"
+# The worker's own log as umask 002 makes it (664), two-user mode only. One
+# user runs this, so the control-shaped cases above already took an own
+# 660/664 file through the control rule; here the named owner is another
+# user, so only the own-log rule can take it.
+P4_OTHER=$((P4_UID + 1))
+_p4_case "own log 664, another user named as control: taken" 0 "$P4_OTHER" "$P4_GID" "$(_p4_log 664)"
+_p4_case "own log 660, another user named as control: taken" 0 "$P4_OTHER" "$P4_GID" "$(_p4_log 660)"
+_p4_case "own log 664 with neither name: refused, as before" 2 "" "" "$(_p4_log 664)"
+_p4_case "own log 666: refused" 2 "$P4_OTHER" "$P4_GID" "$(_p4_log 666)"
+_p4_case "own log 674: refused" 2 "$P4_OTHER" "$P4_GID" "$(_p4_log 674)"
+_p4_case "own log 2664: refused" 2 "$P4_OTHER" "$P4_GID" "$(_p4_log 2664)"
+_p4_case "own log 664 in another group than the named one: refused" 2 "$P4_OTHER" "$((P4_GID + 1))" "$(_p4_log 664)"
+P4_LINKED2=$(_p4_log 664)
+ln "$P4_LINKED2" "$LOG_DIR/second-name-2"
+_p4_case "own log 664 with a second link: refused" 2 "$P4_OTHER" "$P4_GID" "$P4_LINKED2"
 rm -rf "$LOG_DIR"
 
 # Cleanup

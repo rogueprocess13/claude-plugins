@@ -320,6 +320,238 @@ class TwoUserExchange(_Base):
                          ['pinger-stop', 'watchdog-stop'])
 
 
+# ── A name a worker took first ──────────────────────────────────────────────
+
+class Planted(_Base):
+    """One user runs this, so the planted entries are control's own; what
+    is tested is that control takes the name whatever is there. That a
+    worker cannot undo it is measured with two users on the image."""
+
+    def setUp(self):
+        super().setUp()
+        self.zones()
+        self.quiet(lambda: exchange.prepare(str(self.control), TID, 1))
+        self.folder = self.xroot / TID
+        self.victim = self.control / 'victim'
+        self.victim.write_text('secret')
+        os.chmod(self.victim, 0o600)
+
+    def plant(self, kind, name, folder=None):
+        path = (folder or self.folder) / name
+        if kind == 'link':
+            os.symlink(self.victim, path)
+        elif kind == 'dir':
+            path.mkdir()
+            (path / 'inner').mkdir()
+            (path / 'inner' / 'x').write_text('w')
+            os.symlink(self.victim, path / 'inner' / 'l')
+        elif kind == 'fifo':
+            os.mkfifo(path)
+        else:
+            path.write_text('w')
+        return path
+
+    def aside(self, folder=None):
+        return sorted(n for n in os.listdir(folder or self.folder)
+                      if n.startswith(wf.ASIDE_PREFIX))
+
+    def test_prepare_frees_every_name_whatever_is_there(self):
+        names = ('gen5-hook.json', 'pinger-stop', 'watchdog-stop')
+        for kind in ('link', 'dir', 'fifo', 'file'):
+            with self.subTest(kind=kind):
+                for name in names:
+                    self.plant(kind, name)
+                ready, _ = self.quiet(lambda: exchange.prepare(
+                    str(self.control), TID, 5, strict=True))
+                self.assertTrue(ready)
+                left = os.listdir(self.folder)
+                for name in names:
+                    self.assertNotIn(name, left)
+                self.assertEqual(self.victim.read_text(), 'secret')
+                self.assertEqual(mode_of(self.victim), 0o600)
+                # Folders are moved aside; the next prepare removes them.
+                self.assertEqual(len(self.aside()),
+                                 3 if kind == 'dir' else 0)
+        self.quiet(lambda: exchange.prepare(str(self.control), TID, 6))
+        self.assertEqual(os.listdir(self.folder), [])
+        self.assertEqual(self.victim.read_text(), 'secret')
+
+    def test_stop_files_replace_whatever_is_there(self):
+        for kind in ('link', 'dir', 'fifo', 'file'):
+            with self.subTest(kind=kind):
+                for name in ('pinger-stop', 'watchdog-stop'):
+                    path = self.folder / name
+                    if path.is_symlink() or path.exists():
+                        os.unlink(path)
+                    self.plant(kind, name)
+                    if kind == 'file':
+                        os.chmod(path, 0o666)
+                # One user: a planted file is control's own here, so the
+                # owner test is answered as it is with a second user.
+                with mock.patch.object(exchange, '_controls_file',
+                                       return_value=False):
+                    self.quiet(lambda: exchange.write_stop_files(
+                        str(self.control), TID))
+                for name in ('pinger-stop', 'watchdog-stop'):
+                    st = os.lstat(self.folder / name)
+                    self.assertTrue(stat.S_ISREG(st.st_mode))
+                    self.assertEqual(stat.S_IMODE(st.st_mode), 0o640)
+                    self.assertEqual(st.st_size, 0)
+                self.assertEqual(self.victim.read_text(), 'secret')
+
+    def test_controls_own_stop_file_is_the_stop(self):
+        exchange.write_stop_files(str(self.control), TID)
+        before = os.lstat(self.folder / 'pinger-stop').st_ino
+        _, err = self.quiet(lambda: exchange.write_stop_files(
+            str(self.control), TID))
+        self.assertEqual(err, '')
+        self.assertEqual(os.lstat(self.folder / 'pinger-stop').st_ino,
+                         before)
+
+    def test_a_name_that_cannot_be_taken_is_never_counted_as_done(self):
+        self.plant('dir', 'gen5-hook.json')
+        with mock.patch.object(wf, 'set_aside',
+                               return_value=wf.Result(False, None, wf.ERROR)):
+            ready, err = self.quiet(lambda: exchange.prepare(
+                str(self.control), TID, 5))
+            self.assertTrue(ready)          # as before: a line, not a stop
+            self.assertIn('gen5-hook.json', err)
+            wf._reported.clear()
+            with self.assertRaises(exchange.NotReady) as raised:
+                self.quiet(lambda: exchange.prepare(
+                    str(self.control), TID, 5, strict=True))
+        self.assertEqual(raised.exception.name, 'gen5-hook.json')
+        self.assertFalse(raised.exception.folder)
+        self.assertTrue((self.folder / 'gen5-hook.json').is_dir())
+
+    def test_a_name_taken_again_at_once_is_given_up_after_three_tries(self):
+        self.plant('dir', 'gen5-hook.json')
+        calls = []
+        real = wf.set_aside
+
+        def again(dirfd, name):
+            calls.append(name)
+            got = real(dirfd, name)
+            os.mkdir(name, dir_fd=dirfd)     # the worker is quicker
+            return got
+        with mock.patch.object(wf, 'set_aside', side_effect=again):
+            with self.assertRaises(exchange.NotReady):
+                self.quiet(lambda: exchange.prepare(
+                    str(self.control), TID, 5, strict=True))
+        self.assertEqual(len(calls), wf.ASIDE_TRIES)
+
+    def test_a_refused_folder_raises_only_when_asked_and_with_two_users(self):
+        os.chmod(self.xroot, 0o755)
+        ready, _ = self.quiet(lambda: exchange.prepare(
+            str(self.control), TID, 5))
+        self.assertFalse(ready)
+        with self.assertRaises(exchange.NotReady) as raised:
+            self.quiet(lambda: exchange.prepare(
+                str(self.control), TID, 5, strict=True))
+        self.assertTrue(raised.exception.folder)
+        self.assertEqual(raised.exception.name, wf.BAD_MODE)
+        # With no deployment file `strict` changes nothing.
+        wf.zones_close()
+        os.chmod(self.xroot, 0o777)
+        ready, _ = self.quiet(lambda: exchange.prepare(
+            str(self.control), TID, 5, strict=True))
+        self.assertFalse(ready)
+
+    def test_a_scratch_file_takes_its_name_from_a_folder(self):
+        worker_dirs.use_deployment(deployment())
+        self.assertEqual(worker_dirs.ensure_scratch(deployment()), '')
+        name = 'ticket-auto-TST-1-spawn-meta.txt'
+        for kind in ('link', 'dir', 'fifo', 'file'):
+            with self.subTest(kind=kind):
+                self.plant(kind, name, self.scratch)
+                _, err = self.quiet(lambda: phase_dispatch._write_scratch(
+                    self.scratch / name, 'SESSION_ID=s\n'))
+                st = os.lstat(self.scratch / name)
+                self.assertTrue(stat.S_ISREG(st.st_mode))
+                self.assertEqual(stat.S_IMODE(st.st_mode), 0o640)
+                self.assertEqual((self.scratch / name).read_text(),
+                                 'SESSION_ID=s\n')
+                self.assertEqual(self.victim.read_text(), 'secret')
+                os.unlink(self.scratch / name)
+        self.assertEqual(len(self.aside(self.scratch)), 1)
+        # The start step removes what was moved aside, links inside it
+        # unfollowed.
+        self.assertEqual(worker_dirs.ensure_scratch(deployment()), '')
+        self.assertEqual(os.listdir(self.scratch), [])
+        self.assertEqual(self.victim.read_text(), 'secret')
+
+    def test_a_scratch_name_that_stays_taken_holds_the_ticket(self):
+        from fleetd import spawn_hold, spawner_client
+        worker_dirs.use_deployment(deployment())
+        worker_dirs.ensure_scratch(deployment())
+        name = 'ticket-auto-TST-1-spawn-meta.txt'
+        real = wf.set_aside
+
+        def again(dirfd, each):
+            got = real(dirfd, each)
+            os.mkdir(each, dir_fd=dirfd)
+            return got
+        self.plant('dir', name, self.scratch)
+        with mock.patch.object(wf, 'set_aside', side_effect=again):
+            with self.assertRaises(spawner_client.SpawnerError) as raised:
+                self.quiet(lambda: phase_dispatch._write_scratch(
+                    self.scratch / name, 'x'))
+        self.assertEqual(raised.exception.code,
+                         spawn_hold.SCRATCH_NAME_TAKEN)
+        self.assertEqual(raised.exception.detail, name)
+        holds = spawn_hold.SpawnHolds(None, trusted=False)
+        holds.refused(TID, raised.exception.code, raised.exception.detail)
+        text = spawn_hold.notice_text(TID, holds._rows[TID])
+        self.assertIn(name, text)
+        self.assertIn('scratch directory', text)
+        self.assertNotIn('spawner refuses', text)
+        # The supervisor's identity step lets this one failure stop the
+        # spawn (it runs before the worker exists) and no other.
+        spawn = mock.Mock(phase='IMPLEMENT')
+        with mock.patch.object(phase_dispatch, 'write_spawn_meta',
+                               side_effect=raised.exception):
+            with self.assertRaises(spawner_client.SpawnerError):
+                sup_mod._phase_write_identity(TID, spawn, 's')
+        with mock.patch.object(phase_dispatch, 'write_spawn_meta',
+                               side_effect=OSError('disk')):
+            self.quiet(lambda: sup_mod._phase_write_identity(TID, spawn, 's'))
+
+    def test_nothing_is_moved_in_a_folder_of_another_user_or_without_zones(
+            self):
+        path = self.plant('dir', 'gen5-hook.json')
+        fd = os.open(self.folder, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        with mock.patch.object(wf, '_own_folder', return_value=False):
+            got, _ = self.quiet(lambda: wf.write_atomic(
+                fd, 'gen5-hook.json', 'x'))
+            self.assertEqual((got.ok, got.reason), (False, wf.NOT_REGULAR))
+            self.assertFalse(wf.remove(fd, 'gen5-hook.json').ok)
+            wf.sweep_aside(fd)
+        wf.zones_close()
+        got, _ = self.quiet(lambda: wf.write_atomic(fd, 'gen5-hook.json', 'x'))
+        self.assertEqual((got.ok, got.reason), (False, wf.NOT_REGULAR))
+        self.assertFalse(wf.remove(fd, 'gen5-hook.json').ok)
+        self.assertFalse(wf.set_aside(fd, 'gen5-hook.json').ok)
+        self.assertTrue(path.is_dir())
+        self.assertEqual(self.aside(), [])
+
+    def test_the_sweep_touches_only_its_own_prefix_and_follows_no_link(self):
+        outside = self.top / 'outside'
+        outside.mkdir()
+        (outside / 'keep').write_text('k')
+        (self.folder / 'bgpids.txt').write_text('1')
+        aside = self.folder / (wf.ASIDE_PREFIX + 'abc.x')
+        aside.mkdir()
+        os.symlink(outside, aside / 'link')
+        (aside / 'f').write_text('')
+        os.symlink(outside, self.folder / (wf.ASIDE_PREFIX + 'def.y'))
+        fd = os.open(self.folder, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        wf.sweep_aside(fd)
+        self.assertEqual(os.listdir(self.folder), ['bgpids.txt'])
+        self.assertEqual((outside / 'keep').read_text(), 'k')
+
+
 # ── worker_dirs: the environment and the scratch directory ─────────────────
 
 class Environment(_Base):
@@ -614,6 +846,33 @@ class Supervisor(_Sup):
         self.assertEqual(env['TICKET_TMP_GROUP_GID'], str(GID))
         self.assertEqual(env['FLEET_WORKER_SESSION_ID'], 'sess-2')
 
+    def test_a_start_is_refused_with_the_file_named(self):
+        from fleetd import spawn_hold, spawner_client
+        self.sup(deployment())
+        self.spawn(session_id='s')            # the folder is made
+        (self.xroot / TID / 'gen4-hook.json').mkdir()
+        with mock.patch.object(wf, 'set_aside',
+                               return_value=wf.Result(False, None, wf.ERROR)):
+            with self.assertRaises(spawner_client.SpawnerError) as raised:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    sup_mod.spawn_worker(TID, 4, str(self.control),
+                                         cmd_override=['true'])
+        self.assertEqual((raised.exception.code, raised.exception.detail),
+                         (spawn_hold.EXCHANGE_NAME_TAKEN, 'gen4-hook.json'))
+        started = len(self.backend.specs)
+        os.chmod(self.xroot, 0o755)
+        with self.assertRaises(spawner_client.SpawnerError) as raised:
+            with contextlib.redirect_stderr(io.StringIO()):
+                sup_mod.spawn_worker(TID, 5, str(self.control),
+                                     cmd_override=['true'])
+        self.assertEqual((raised.exception.code, raised.exception.detail),
+                         (spawn_hold.EXCHANGE_NOT_READY, 'bad-mode'))
+        self.assertEqual(len(self.backend.specs), started)
+        os.chmod(self.xroot, 0o711)
+        # Moved aside when it can be: the worker starts.
+        env = self.spawn(session_id='s2')
+        self.assertEqual(env['FLEET_WORKER_SESSION_ID'], 's2')
+
     def test_a_sidecar_gets_no_session_name(self):
         self.sup(deployment())
         env = self.spawn(kind=sb.KIND_SIDECAR, session_id='sess-3')
@@ -648,6 +907,26 @@ class NoFile(_Sup):
         # The exchange folder is the private one of the split layout.
         self.assertEqual(mode_of(self.xroot / TID), 0o700)
         self.assertEqual(mode_of(self.xroot), 0o711)
+
+    def test_a_leftover_hook_identity_never_reaches_a_worker(self):
+        # A copy in fleetd's own environment (fleetd started from inside a
+        # worker's shell, say) would switch the Stop hooks of every worker
+        # to an identity that is not theirs. Both modes.
+        for mode in ('inherit', 'allowlist'):
+            with self.subTest(mode=mode):
+                os.environ['FLEET_WORKER_ENV_MODE'] = mode
+                os.environ['FLEET_WORKER_SESSION_ID'] = 'stale-session'
+                os.environ['FLEET_TICKET_ID'] = 'STALE-1'
+                self.sup()
+                env = self.spawn(session_id='sess-1')
+                self.assertNotIn('FLEET_WORKER_SESSION_ID', env)
+                self.assertNotIn('FLEET_TICKET_ID', env)
+                env = self.spawn(session_id='sess-1', phase='IMPLEMENT',
+                                 extra_env={'FLEET_TICKET_ID': TID})
+                self.assertEqual(env['FLEET_TICKET_ID'], TID)
+                self.assertNotIn('FLEET_WORKER_SESSION_ID', env)
+                env = self.spawn(kind=sb.KIND_SIDECAR)
+                self.assertNotIn('FLEET_WORKER_SESSION_ID', env)
 
     def test_a_one_user_file_changes_nothing_either(self):
         dep = assurance.Deployment(assurance.TRUSTED, False, False,

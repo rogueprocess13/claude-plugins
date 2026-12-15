@@ -320,6 +320,27 @@ expect "10 env file with the names" "640" "$(mode_of "$TMP/s10n/ticket-auto-TST-
 rc=0
 "${BARE[@]}" "${NAMED[@]}" TICKET_TMP_DIR="$TMP/s10n" bash -c 'source "$1"; ticket_tmp_trusted "$2"' _ "$TT" "$TMP/s10n/ticket-auto-TST-10-env.sh" || rc=$?
 expect "10 env file with the names is trusted" "0" "$rc"
+# The scratch folder of a two-user deployment is one folder for all tickets,
+# and the env file is group-readable there. That is acceptable only while it
+# holds no credential (#578). Two guards: no name spawn_write_env writes
+# looks like a credential, and a credential in the caller's environment
+# never ends up in the file.
+ENV_NAMES=$(grep -o '_spawn_env_line [A-Za-z_][A-Za-z0-9_]*' "$SH" | awk '{print $2}' | sort -u)
+expect "10 env file: spawn_write_env writes some names" "yes" "$([ "$(printf '%s\n' "$ENV_NAMES" | grep -c .)" -ge 10 ] && echo yes || echo no)"
+SECRET_LIKE=$(printf '%s\n' "$ENV_NAMES" | grep -iE 'KEY|TOKEN|SECRET|PASSW|PASS$|CREDENTIAL|AUTH|COOKIE|PRIVATE|BEARER|SESSION' || true)
+expect "10 env file: no name it writes looks like a credential" "" "$SECRET_LIKE"
+CANARY="p4-canary-$RANDOM-$RANDOM"
+(umask 022 && "${BARE[@]}" "${NAMED[@]}" TICKET_TMP_DIR="$TMP/s10n" \
+  LINEAR_API_KEY="$CANARY" GITHUB_PERSONAL_ACCESS_TOKEN="$CANARY" GH_TOKEN="$CANARY" ANTHROPIC_API_KEY="$CANARY" \
+  CLAUDE_CODE_OAUTH_TOKEN="$CANARY" SLACK_BOT_TOKEN="$CANARY" UAT_TEST_PASSWORD="$CANARY" LOCAL_TEST_PASSWORD="$CANARY" \
+  FLEETD_TOKEN="$CANARY" DASHBOARD_TOKEN="$CANARY" LANGFUSE_SECRET_KEY="$CANARY" \
+  bash -c 'source "$1"; spawn_write_env TICKET_ID=TST-11 REPOS_ROOT=/tmp/tst ISSUE_PREFIX=TST BE_SERVICES=svc1 UAT_URL=https://uat.example LOCAL_URL=http://localhost:9000' _ "$SH" >/dev/null 2>&1) || true
+if [ -f "$TMP/s10n/ticket-auto-TST-11-env.sh" ]; then
+  expect "10 env file: no credential of the caller's environment is in it" "0" "$(grep -c -- "$CANARY" "$TMP/s10n/ticket-auto-TST-11-env.sh" || true)"
+else
+  fail "10 env file" "spawn_write_env wrote no file for the credential check"
+fi
+
 if grep -nE 'chmod 600 "\$(_tmp_env|meta_file)"' "$SH" >/dev/null; then fail "10 spawn-helper" "a fixed 600 is left on the env or meta file"; else pass "10 spawn-helper has no fixed 600 on the env or meta file"; fi
 
 echo ""

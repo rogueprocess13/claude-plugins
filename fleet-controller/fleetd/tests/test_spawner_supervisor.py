@@ -61,6 +61,7 @@ class _Base(unittest.TestCase):
         self.state = self.root / 'control'
         self.state.mkdir(mode=0o700)
         (self.root / 'exchange').mkdir()
+        os.chmod(self.root / 'exchange', 0o711)
         self.logs = self.tickets / 'logs'
         self.logs.mkdir(parents=True)
         self.log = self.logs / 'T-1-pipeline.log'

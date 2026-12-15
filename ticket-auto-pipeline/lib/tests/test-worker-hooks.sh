@@ -428,6 +428,72 @@ test_failure_with_exchange_dir_and_no_absolute_log_dir_writes_nothing() {
 
 # ── dispatch ─────────────────────────────────────────────────────────────
 
+# ── token-tracker.sh and a start file of another user (two-user-split P4) ──
+# In a two-user deployment fleetd writes the start file into a sticky folder,
+# so the worker's hook cannot remove it. One user runs this test, so `rm` is
+# a stub that refuses start files, which is what the hook sees there.
+
+_tt_fire() {
+  # _tt_fire <scratch> <tid> <sid> <transcript> [path prefix]
+  printf '{"session_id":"%s","hook_event_name":"Stop","transcript_path":"%s"}\n' "$3" "$4" |
+    PATH="${5:+$5:}$PATH" TICKET_TMP_DIR="$1" bash "$HOOKS_DIR/token-tracker.sh"
+}
+
+_tt_setup() {
+  # _tt_setup <dir> <tid> <sid>; prints nothing, makes scratch, log, transcript
+  mkdir -p "$1/scratch" "$1/bin"
+  chmod 700 "$1/scratch"
+  : >"$1/$2-pipeline.log"
+  printf 'PHASE=IMPLEMENT\nSTEP=implement\nTICKET_ID=%s\nLOG_FILE=%s\nSESSION_ID=%s\nSPAWNED_BY=fleetd\n' \
+    "$2" "$1/$2-pipeline.log" "$3" >"$1/scratch/ticket-auto-$2-spawn-meta.txt"
+  printf '%s\n' '{"type": "assistant", "message": {"id": "m1", "usage": {"input_tokens": 100, "output_tokens": 50, "cache_read_input_tokens": 10, "cache_creation_input_tokens": 4}}}' >"$1/transcript.jsonl"
+  echo $(($(date +%s%N) - 2000000000)) >"$1/scratch/ticket-auto-$2-start-IMPLEMENT-1.ts"
+  cat >"$1/bin/rm" <<'STUB'
+#!/usr/bin/env bash
+for a in "$@"; do case "$a" in *-start-*.ts) echo "rm: cannot remove '$a': Operation not permitted" >&2; exit 1 ;; esac; done
+exec /bin/rm "$@"
+STUB
+  chmod +x "$1/bin/rm"
+}
+
+test_token_tracker_survives_a_start_file_it_cannot_remove() {
+  local d tid="TTP4A" sid="sess-ttp4a" log start
+  d=$(_mktemp_test_dir)
+  _tt_setup "$d" "$tid" "$sid"
+  log="$d/$tid-pipeline.log"
+  start="$d/scratch/ticket-auto-$tid-start-IMPLEMENT-1.ts"
+  _tt_fire "$d/scratch" "$tid" "$sid" "$d/transcript.jsonl" "$d/bin" || return 1
+  # The token lines are written, with the elapsed time, though rm failed.
+  [ "$(grep -c '|META|tokens|info|IMPLEMENT:100/50/14|elapsed_ms=' "$log")" = 1 ] || return 1
+  [ "$(grep -c '|META|cache-tokens|info|IMPLEMENT:10/4' "$log")" = 1 ] || return 1
+  [ -f "$start" ] && [ -f "$start.used" ] || return 1
+  # A second run finds the start file marked: tokens, no second elapsed time.
+  _tt_fire "$d/scratch" "$tid" "$sid" "$d/transcript.jsonl" "$d/bin" || return 1
+  [ "$(grep -c '|META|tokens|info|IMPLEMENT:' "$log")" = 2 ] || return 1
+  [ "$(grep -c 'elapsed_ms=' "$log")" = 1 ] || return 1
+  # A start file written again (the next spawn) is newer than the mark.
+  sleep 1.1
+  echo $(($(date +%s%N) - 1000000000)) >"$start"
+  _tt_fire "$d/scratch" "$tid" "$sid" "$d/transcript.jsonl" "$d/bin" || return 1
+  [ "$(grep -c 'elapsed_ms=' "$log")" = 2 ] || return 1
+  # A start file that is no number costs the elapsed time, not the tokens.
+  sleep 1.1
+  echo "not a number" >"$start"
+  _tt_fire "$d/scratch" "$tid" "$sid" "$d/transcript.jsonl" "$d/bin" || return 1
+  [ "$(grep -c '|META|tokens|info|IMPLEMENT:' "$log")" = 4 ] || return 1
+  [ "$(grep -c 'elapsed_ms=' "$log")" = 2 ]
+}
+
+test_token_tracker_removes_its_own_start_file_as_before() {
+  local d tid="TTP4B" sid="sess-ttp4b" start
+  d=$(_mktemp_test_dir)
+  _tt_setup "$d" "$tid" "$sid"
+  start="$d/scratch/ticket-auto-$tid-start-IMPLEMENT-1.ts"
+  _tt_fire "$d/scratch" "$tid" "$sid" "$d/transcript.jsonl" || return 1
+  [ "$(grep -c '|META|tokens|info|IMPLEMENT:100/50/14|elapsed_ms=' "$d/$tid-pipeline.log")" = 1 ] || return 1
+  [ ! -e "$start" ] && [ ! -e "$start.used" ]
+}
+
 for fn in \
   test_capture_writes_last_assistant_message \
   test_capture_leaves_no_temporary_file \
@@ -456,7 +522,9 @@ for fn in \
   test_failure_with_the_session_name_ignores_another_session \
   test_hooks_with_the_session_name_do_not_load_the_store \
   test_hooks_with_the_session_name_never_write_the_state_dir \
-  test_failure_with_exchange_dir_and_no_absolute_log_dir_writes_nothing; do
+  test_failure_with_exchange_dir_and_no_absolute_log_dir_writes_nothing \
+  test_token_tracker_survives_a_start_file_it_cannot_remove \
+  test_token_tracker_removes_its_own_start_file_as_before; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
 done

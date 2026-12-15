@@ -189,6 +189,9 @@ def _ensure_scratch(deployment, environ, top):
             shape=worker_file.Shape(control, group, SHARED_MODE))
         if not opened.ok:
             return _code('SCRATCH_DIR', opened.reason)
+        # What control moved out of the way of a name it needed (a folder a
+        # worker made there first) is removed here, by descriptor.
+        worker_file.sweep_aside(opened.data)
         _close(opened.data)
         return ''
     finally:

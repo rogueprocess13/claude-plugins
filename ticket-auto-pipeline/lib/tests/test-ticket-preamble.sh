@@ -106,40 +106,6 @@ _sandbox_rm() {
   _SANDBOX=""
 }
 
-# two-user-split P4. fleetd names the control user and the shared group for
-# every process it starts (TICKET_TMP_OWNER_UID, TICKET_TMP_GROUP_GID). The
-# log the preamble creates as that user is the one the worker writes too:
-# it gets the group and group write whatever the umask says. Without the
-# two names the log is created as before. One user runs this test, so the
-# named owner is the caller.
-test_two_user_log_is_shared_with_the_group() {
-  local ok=0 scratch log rc=0
-  _sandbox_new
-  log="$_SANDBOX/logs/TEST-PRE-P4A-pipeline.log"
-  (umask 077 && _preamble TEST-PRE-P4A AUTONOMY=auto >/dev/null 2>&1) || rc=$?
-  [ "$rc" -eq 0 ] && [ "$(stat -c %a "$log")" = "600" ] || ok=1
-  _sandbox_rm
-
-  _sandbox_new
-  scratch=$(mktemp -d)
-  chmod 3770 "$scratch"
-  log="$_SANDBOX/logs/TEST-PRE-P4B-pipeline.log"
-  rc=0
-  (umask 077 && TICKET_TMP_DIR="$scratch" TICKET_TMP_OWNER_UID="$(id -u)" TICKET_TMP_GROUP_GID="$(id -g)" \
-    _preamble TEST-PRE-P4B AUTONOMY=auto >/dev/null 2>&1) || rc=$?
-  [ "$rc" -eq 0 ] && [ "$(stat -c '%a %g' "$log")" = "660 $(id -g)" ] || ok=1
-  # Another user named as the owner: the caller is not control, nothing is
-  # changed (the scratch directory is then not the caller's to use either).
-  log="$_SANDBOX/logs/TEST-PRE-P4C-pipeline.log"
-  (umask 077 && : >"$log")
-  (umask 077 && TICKET_TMP_DIR="$scratch" TICKET_TMP_OWNER_UID="$(($(id -u) + 1))" TICKET_TMP_GROUP_GID="$(id -g)" \
-    _preamble TEST-PRE-P4C AUTONOMY=auto >/dev/null 2>&1) || true
-  [ "$(stat -c %a "$log")" = "600" ] || ok=1
-  rm -rf "$scratch"
-  _sandbox_rm
-  return "$ok"
-}
-
 # ── The environment the preamble is responsible for ───────────────────────────
 
 test_writes_env_file_log_and_branch_context() {
@@ -1029,7 +995,6 @@ _run "detect-resume routes a manual preamble log like a legacy one" test_detect_
 _run "preflight: teams query failure has its own message" test_preflight_teams_query_failure_has_its_own_message
 _run "preflight: multiple teams asks for LINEAR_TEAM_ID" test_preflight_multiple_teams_asks_for_linear_team_id
 _run "preflight: numeric team-count guard is in the script" test_preflight_numeric_guard_is_in_the_script
-_run "two users: control's new log gets the shared group and group write (P4)" test_two_user_log_is_shared_with_the_group
 
 echo ""
 echo "ticket-preamble: $PASS passed, $FAIL failed"

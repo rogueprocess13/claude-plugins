@@ -218,6 +218,24 @@ ticket_tmp_control_log() {
   (((8#$m & 8#020) != 0 && (8#$m & 8#6113) == 0))
 }
 
+# ticket_tmp_own_shared_log FILE: 0 only under the named rule, for a log the
+# caller itself made in a two-user deployment, where every worker process
+# runs with umask 002: the caller's own regular file, not a link, one link,
+# in the named group, with no other-write, set-id or execute bit. Group
+# write is allowed: the group is the pair of users of the deployment.
+ticket_tmp_own_shared_log() {
+  local f="${1:-}" og m links
+  _ticket_tmp_named || return 1
+  [ -f "$f" ] && [ ! -L "$f" ] && [ -O "$f" ] || return 1
+  og=$(_ticket_tmp_owner_group "$f")
+  [ "${og##* }" = "$((10#$TICKET_TMP_GROUP_GID))" ] || return 1
+  links=$(stat -c %h "$f" 2>/dev/null || stat -f %l "$f" 2>/dev/null)
+  [ "$links" = "1" ] || return 1
+  m=$(_ticket_tmp_mode "$f")
+  case "$m" in '' | *[!0-7]*) return 1 ;; esac
+  (((8#$m & 8#6113) == 0))
+}
+
 # ── Text readers (control-trust-audit, slices S4 and S5) ─────────────────────
 # A script that fleetd runs as control must not `eval` a producer's output or
 # `source` a file a worker can write: both run whatever text is there. These

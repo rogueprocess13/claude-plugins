@@ -119,7 +119,13 @@ esac
 # ── Security: verify spawn-meta file ownership ───────────────────────────────
 if [ -n "$META_FILE" ] && [ -f "$META_FILE" ]; then
   _meta_owner=$(stat -c %u "$META_FILE" 2>/dev/null || echo "")
-  [ -n "$_meta_owner" ] && [ "$_meta_owner" != "$(id -u)" ] && exit 0
+  if [ -n "$_meta_owner" ] && [ "$_meta_owner" != "$(id -u)" ]; then
+    # Two users (two-user-split P4): fleetd, as the control user, wrote the
+    # file. It is taken only under ticket-tmp.sh's named rule: both names
+    # set, a regular file of exactly that owner, no group or other write.
+    { declare -f ticket_tmp_trusted >/dev/null 2>&1 && _ticket_tmp_named &&
+      ticket_tmp_trusted "$META_FILE"; } || exit 0
+  fi
 fi
 
 # ── Security: validate LOG_DIR is within an allowed base ─────────────────────
@@ -129,7 +135,16 @@ LOG_DIR=$(cd "$LOG_DIR" 2>/dev/null && pwd || echo "")
 # Sanity: must be an absolute path under an allowed prefix
 case "$LOG_DIR" in
 /home/* | /tmp/*) ;; # allowed: under /home or /tmp
-*) exit 0 ;;         # outside allowed roots — reject
+*)
+  # Two users: the one log dir fleetd names for its workers is allowed too,
+  # wherever the image puts it. Otherwise outside the allowed roots: reject.
+  _fleet_logs=""
+  case "${FLEET_PIPELINE_LOG_DIR:-}" in
+  /*) _fleet_logs=$(cd "$FLEET_PIPELINE_LOG_DIR" 2>/dev/null && pwd || echo "") ;;
+  esac
+  { [ -n "$_fleet_logs" ] && [ "$LOG_DIR" = "$_fleet_logs" ] &&
+    declare -f _ticket_tmp_named >/dev/null 2>&1 && _ticket_tmp_named; } || exit 0
+  ;;
 esac
 
 [ -z "$PHASE" ] && PHASE="UNKNOWN"

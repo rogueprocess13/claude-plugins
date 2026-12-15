@@ -106,14 +106,21 @@ adopt_planner_proposal() {
   # (TICKET_TMP_OWNER_UID, TICKET_TMP_GROUP_GID), and the log is the file
   # control created for the ticket: that owner, that group, one link, group
   # write, no other-write, set-id or execute bit (ticket_tmp_control_log).
+  # And, with the same two names set, the worker's own log as its umask 002
+  # makes it: its own file in that group, group write allowed
+  # (ticket_tmp_own_shared_log). With neither name set: the old rule alone.
   if [ -n "$log_file" ]; then
     local _log_mode="" _log_control=0
     [ -e "$log_file" ] && _log_mode=$(stat -c %a "$log_file" 2>/dev/null || stat -f %Lp "$log_file" 2>/dev/null)
     if [ -n "${TICKET_TMP_OWNER_UID:-}${TICKET_TMP_GROUP_GID:-}" ]; then
-      declare -f ticket_tmp_control_log >/dev/null 2>&1 ||
-        source "$SCRIPT_DIR/ticket-tmp.sh" 2>/dev/null || true
-      if declare -f ticket_tmp_control_log >/dev/null 2>&1 &&
-        ticket_tmp_control_log "$log_file"; then
+      # ticket-tmp.sh beside this file; BASH_SOURCE is empty when an agent
+      # sources this from zsh, so fall back to the synced lib dir (the
+      # convention of lib/ticket-env.sh).
+      declare -f ticket_tmp_own_shared_log >/dev/null 2>&1 ||
+        source "$SCRIPT_DIR/ticket-tmp.sh" 2>/dev/null ||
+        source "${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/ticket-tmp.sh" 2>/dev/null || true
+      if declare -f ticket_tmp_own_shared_log >/dev/null 2>&1 &&
+        { ticket_tmp_control_log "$log_file" || ticket_tmp_own_shared_log "$log_file"; }; then
         _log_control=1
       fi
     fi

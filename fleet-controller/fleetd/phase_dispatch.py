@@ -44,6 +44,8 @@ from pathlib import Path
 
 from fleetd import helper as _helper
 from fleetd import spawn_backend
+from fleetd import spawn_hold
+from fleetd import spawner_client
 from fleetd import worker_file
 
 # ── Paths ───────────────────────────────────────────────────────────────────
@@ -1630,6 +1632,13 @@ def _write_scratch(path, text):
     control alone. Raises OSError like the plain write it stands for."""
     written = worker_file.write_atomic_path(path, text, 0o640)
     if not written.ok:
+        if written.reason == worker_file.PLANTED:
+            # A worker's folder at the name, which could not be moved out
+            # of the way: the ticket is held with a notice that names the
+            # file (`spawn_hold`), like a start the spawner refused.
+            raise spawner_client.SpawnerError(
+                spawn_hold.SCRATCH_NAME_TAKEN,
+                spawn_hold.detail_of(Path(path).name))
         raise OSError(f'scratch file not written ({written.reason}): {path}')
 
 

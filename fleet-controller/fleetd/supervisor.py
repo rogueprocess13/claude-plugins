@@ -4059,8 +4059,24 @@ def spawn_worker(tid, generation, state_dir, reason='dispatched',
     if kind == _spawn_backend.KIND_WORKER:
         # Split layout only: the ticket's exchange directory exists before
         # its worker does, and holds no hook record for this generation yet.
-        # Never raises; a failure is one stderr line and the worker starts.
-        _exchange.prepare(state_dir, tid, generation)
+        # A failure is one stderr line and the worker starts. Two-user
+        # deployment (slice P4): the folder, or a name in it that control
+        # could not take from a worker's planted entry, holds the ticket
+        # like a start the spawner refused: one notice that names the file,
+        # and a new try later.
+        try:
+            _exchange.prepare(state_dir, tid, generation, strict=True)
+        except _exchange.NotReady as exc:
+            for fd in (out_fd, err_fd):
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+            raise _spawner_client.SpawnerError(
+                _spawn_hold.EXCHANGE_NOT_READY if exc.folder
+                else _spawn_hold.EXCHANGE_NAME_TAKEN,
+                _spawn_hold.detail_of(exc.name)) from exc
     try:
         handle = backend.start(_spawn_backend.LaunchSpec(
             kind=kind, argv=cmd, env=worker_env,
@@ -4110,11 +4126,19 @@ def _phase_write_identity(tid, spawn, session_id, bracket_open=False):
     costs telemetry; refusing to spawn over an unwritable `/tmp` would cost
     the ticket. The failure is warned about rather than raised for the same
     reason `_store_do` swallows store failures.
+
+    One failure does stop the spawn, in a two-user deployment only: a name
+    in the scratch directory that a worker took first and control could not
+    take back (`spawn_hold.SCRATCH_NAME_TAKEN`). This runs before the
+    worker exists, so the ticket is held like a start the spawner refused,
+    with a notice that names the file.
     """
     try:
         _phase_mod.write_spawn_meta(tid, spawn, session_id,
                                     bracket_open=bracket_open)
         _phase_mod.write_phase_start_marker(tid, spawn.phase)
+    except _spawner_client.SpawnerError:
+        raise
     except OSError as exc:
         print(f'fleetd: spawn-meta write failed for {tid}/{spawn.phase}: '
               f'{exc}', file=sys.stderr)

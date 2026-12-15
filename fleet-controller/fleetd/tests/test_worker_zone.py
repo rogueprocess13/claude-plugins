@@ -1128,13 +1128,16 @@ class Sites(_Zone):
         os.chmod(self.zone / 'exchange', 0o711)
         return folder, self.deployment(workspace_gid=os.getegid())
 
-    def test_the_stop_files_are_made_and_a_planted_one_is_left(self):
+    def test_the_stop_files_are_made_and_a_planted_one_is_replaced(self):
+        # Slice P4: only control's own file is "the stop is there already".
+        # A link at the name is replaced by control's file, never followed.
         folder, deployment = self.exchange_folder()
         os.symlink(self.secret, folder / 'pinger-stop')
         with self.env(), umask(0):
             self.start(deployment)
-            exchange.write_stop_files(self.control, TID)
-        self.assertTrue((folder / 'pinger-stop').is_symlink())
+            self.quiet(lambda: exchange.write_stop_files(self.control, TID))
+        self.assertFalse((folder / 'pinger-stop').is_symlink())
+        self.assertEqual(mode_of(folder / 'pinger-stop'), 0o640)
         self.assertEqual(mode_of(folder / 'watchdog-stop'), 0o640)
         self.assertEqual(self.secret.read_text(), SECRET)
 

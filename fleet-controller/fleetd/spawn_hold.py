@@ -62,9 +62,45 @@ def _check(row, now):
             'again': min(again, now + RETRY_SECS[-1]), 'told': list(told)}
 
 
+#: Codes of fleetd itself, not of the spawner (two-user-split P4): a name
+#: in a shared folder that a worker took first and control could not take
+#: back. The detail is the file's name.
+EXCHANGE_NAME_TAKEN = 'EXCHANGE_NAME_TAKEN'
+SCRATCH_NAME_TAKEN = 'SCRATCH_NAME_TAKEN'
+NAME_TAKEN = (EXCHANGE_NAME_TAKEN, SCRATCH_NAME_TAKEN)
+#: The ticket's exchange folder could not be made or does not have its
+#: owner, group and mode. The detail is `worker_file`'s reason.
+EXCHANGE_NOT_READY = 'EXCHANGE_NOT_READY'
+
+
+def detail_of(name):
+    """`name` as a detail a row may hold: the characters of a file name,
+    the others replaced, at most 64."""
+    return re.sub(r'[^A-Za-z0-9_.-]', '_', str(name))[-64:] or '_'
+
+
 def notice_text(tid, row):
     """Fixed sentences, the ticket, the code and a checked detail."""
     code = row['code'] + (f" ({row['detail']})" if row['detail'] else '')
+    if row['code'] == EXCHANGE_NOT_READY:
+        return (f':warning: {tid} is held: its exchange folder is not '
+                f'usable ({row["detail"] or "?"}). In a two-user deployment '
+                f'the exchange root must be the control user\'s, in the '
+                f'workspace group, mode 0711, and the ticket\'s folder in '
+                f'it the control user\'s with mode 3770 (fleet-controller '
+                f'docs/control-trust-debt.md, 10 (b)). fleetd tries again '
+                f'after 1, 5, then every 15 minutes; the hold clears by '
+                f'itself when a worker starts.')
+    if row['code'] in NAME_TAKEN:
+        folder = ('exchange folder' if row['code'] == EXCHANGE_NAME_TAKEN
+                  else 'scratch directory')
+        return (f':warning: {tid} is held: fleetd cannot use the name '
+                f'`{row["detail"] or "?"}` in the {folder}. Something '
+                f'another user made is at that name and could not be moved '
+                f'out of the way. Remove it there by hand. The step keeps '
+                f'its place and fleetd tries again after 1, 5, then every '
+                f'15 minutes; the hold clears by itself when a worker '
+                f'starts.')
     if row['code'] in spawner_client.TEMPORARY:
         return (f':warning: {tid}: no worker started for '
                 f'{LONG_SECS // 60} minutes: {code}. fleetd tries again '

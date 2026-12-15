@@ -304,6 +304,63 @@ test_repeat_of_the_same_type_is_deduped() {
   }
 }
 
+# ── two-user deployment (two-user-split P4) ─────────────────────────────────
+# One user runs these, so the spawn-meta file is always the caller's own; that
+# control's file is taken under the named rule is measured with two users on
+# the image. What one user can test: the log dir outside /home and /tmp.
+
+_setup_outside() {
+  # A workspace outside /home and /tmp, and a scratch dir in the named shape.
+  [ -d /dev/shm ] && [ -w /dev/shm ] || return 1
+  _n=$((_n + 1))
+  _ws=$(mktemp -d /dev/shm/test-tool-err.XXXXXX)
+  _tid="TESTTE${_n}"
+  _sid="sess-test-tool-err-$$-${_n}"
+  _named="$_ws/scratch"
+  mkdir "$_named" && chmod 3770 "$_named"
+  printf 'PHASE=VERIFY\nLOG_FILE=%s\nSESSION_ID=%s\n' "${_ws}/${_tid}-pipeline.log" "$_sid" \
+    >"$_named/ticket-auto-${_tid}-spawn-meta.txt"
+  chmod 640 "$_named/ticket-auto-${_tid}-spawn-meta.txt"
+  : >"${_ws}/${_tid}-pipeline.log"
+}
+
+_fire_outside() {
+  # _fire_outside <env assignments...>; prints the number of captured lines
+  jq -nc --arg s "$_sid" '{tool_name:"Bash", error:"bash: line 1: frobnicate: command not found", session_id:$s}' |
+    env TICKET_TMP_DIR="$_named" "$@" bash "$HOOK" || true
+  if [ -f "${_ws}/${_tid}-tool-errors.log" ]; then
+    wc -l <"${_ws}/${_tid}-tool-errors.log"
+  else
+    echo 0
+  fi
+}
+
+test_two_user_log_dir_outside_the_roots_is_taken_only_when_fleetd_names_it() {
+  _setup_outside || {
+    echo "  skipped: no /dev/shm"
+    return 0
+  }
+  local uid gid n rc=0
+  uid=$(id -u) gid=$(stat -c %g "$_named")
+  # No names: outside the allowed roots, as before.
+  chmod 700 "$_named"
+  n=$(_fire_outside FLEET_PIPELINE_LOG_DIR="$_ws")
+  [ "$n" -eq 0 ] || rc=1
+  chmod 3770 "$_named"
+  # Names set, but the log is not in the dir fleetd names.
+  n=$(_fire_outside TICKET_TMP_OWNER_UID="$uid" TICKET_TMP_GROUP_GID="$gid" FLEET_PIPELINE_LOG_DIR="$_named")
+  [ "$n" -eq 0 ] || rc=1
+  n=$(_fire_outside TICKET_TMP_OWNER_UID="$uid" TICKET_TMP_GROUP_GID="$gid" FLEET_PIPELINE_LOG_DIR="relative")
+  [ "$n" -eq 0 ] || rc=1
+  n=$(_fire_outside TICKET_TMP_OWNER_UID="$uid" TICKET_TMP_GROUP_GID="$gid")
+  [ "$n" -eq 0 ] || rc=1
+  # Names set and the log dir is the one fleetd names: captured.
+  n=$(_fire_outside TICKET_TMP_OWNER_UID="$uid" TICKET_TMP_GROUP_GID="$gid" FLEET_PIPELINE_LOG_DIR="$_ws")
+  [ "$n" -eq 1 ] || rc=1
+  rm -rf "$_ws"
+  return $rc
+}
+
 FILTER="${1:-}"
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do
   if [ -z "$FILTER" ] || [[ $t == *"$FILTER"* ]]; then

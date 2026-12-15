@@ -60,8 +60,7 @@ ticket-auto-pipeline/lib/router-step.sh	1	worker zone: pipeline log lines
 ticket-auto-pipeline/lib/run-summary.sh	3	worker zone: runs.jsonl and its lock
 ticket-auto-pipeline/lib/session-single-flight.sh	3	worker zone: the session claim (manual router only)
 ticket-auto-pipeline/lib/spawn-helper.sh	13	worker zone: the scratch files of a spawn, pipeline log lines
-# allow-growth: two-user-split P4: the log control creates gets the shared group and group write (chgrp, chmod on control's own file), which fleetd's append and the worker both need
-ticket-auto-pipeline/lib/ticket-preamble.sh	2	worker zone: creates the pipeline log; in a two-user deployment gives control's own log the shared group and group write
+ticket-auto-pipeline/lib/ticket-preamble.sh	1	worker zone: creates the pipeline log
 ticket-auto-pipeline/lib/ticket-tmp.sh	1	worker zone: makes the scratch folder (slice P4)
 ticket-auto-pipeline/lib/verdict-recompute.sh	1	worker zone: pipeline log lines
 ticket-auto-pipeline/lib/verifier-result.sh	1	worker zone: pipeline log lines
