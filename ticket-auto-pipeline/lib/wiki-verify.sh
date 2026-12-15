@@ -20,8 +20,9 @@
 #
 # Net-new here: registry completeness (index.md File Registry vs the
 # filesystem, both directions), decisions-index consistency
-# (decisions/index.md vs the store, both directions), and glossary
-# entry-rot (a term with zero usages anywhere).
+# (decisions/index.md vs the store, both directions), glossary
+# entry-rot (a term with zero usages anywhere), and the manifest status
+# (lib/wiki-manifest.sh read: missing, invalid or newer is a finding).
 #
 # Sourceable lib (wiki_verify) and standalone CLI, output/exit conventions
 # matching wiki-check.sh and adr-check.sh: flat `WIKI_VERIFY|<code>|<loc>|
@@ -292,6 +293,26 @@ _wv_check_glossary() {
   done <"$glossary"
 }
 
+# ── manifest (app-knowledge-in-wiki, D12) ──────────────────────────────────
+# lib/wiki-manifest.sh read is the one reader (sourced through
+# wiki-bootstrap.sh). ok prints nothing; missing, invalid and newer are
+# findings, which warn like every other finding here.
+
+_wv_check_manifest() {
+  local wiki_root="$1" out status schema loc
+  WV_CHECKS=$((WV_CHECKS + 1))
+  loc="$wiki_root/$WIKI_MANIFEST_NAME"
+  out=$(wiki_manifest_read "$wiki_root") || out=""
+  status=$(sed -n 's/^WIKI_MANIFEST_STATUS=//p' <<<"$out" | head -1)
+  schema=$(sed -n 's/^WIKI_SCHEMA_VERSION=//p' <<<"$out" | head -1)
+  case "$status" in
+  ok) ;;
+  missing) _wv_finding "MANIFEST_MISSING" "$loc" "no manifest; run wiki-manifest.sh write --wiki-root <path> if this folder is this plugin's wiki" ;;
+  newer) _wv_finding "MANIFEST_NEWER" "$loc" "schema_version ${schema} is newer than this plugin knows (${WIKI_MANIFEST_KNOWN_SCHEMA})" ;;
+  *) _wv_finding "MANIFEST_INVALID" "$loc" "not a ticket-auto-wiki manifest (see docs/wiki-manifest.md)" ;;
+  esac
+}
+
 # ── main ─────────────────────────────────────────────────────────────────────
 
 usage() {
@@ -300,8 +321,9 @@ Usage: wiki-verify.sh --wiki-root <path>
 
 Verifies wiki and ADR-store integrity: registry completeness, related: link
 integrity, ADR store integrity (schema, duplicate-source, supersession
-reciprocity — via adr-check.sh), decisions-index consistency, and glossary
-term-drift/entry-rot. No model involvement, non-blocking — this is a warn,
+reciprocity — via adr-check.sh), decisions-index consistency, glossary
+term-drift/entry-rot, and the wiki manifest (MANIFEST_MISSING,
+MANIFEST_INVALID, MANIFEST_NEWER; lib/wiki-manifest.sh). No model involvement, non-blocking — this is a warn,
 not a gate-stop (design.md D13).
 
 Emits one WIKI_VERIFY|<code>|<location>|<detail> line per violation,
@@ -323,6 +345,7 @@ wiki_verify() {
   _wv_check_adr_store "$wiki_root"
   _wv_check_decisions_index "$wiki_root"
   _wv_check_glossary "$wiki_root"
+  _wv_check_manifest "$wiki_root"
 
   echo "WIKI_VERIFY_SUMMARY|checks=${WV_CHECKS}|violations=${WV_VIOLATIONS}"
   [ "$WV_VIOLATIONS" -eq 0 ]

@@ -752,6 +752,7 @@
         "plugin:skills/ticket-verify/references/templates.md",
         "plugin:skills/ticket-verify/references/record.md",
         "plugin:skills/ticket-verify/references/design-compare.md",
+        "plugin:skills/ticket-verify/references/navigation.md",
         "plugin:agents/ticket-verify-agent.md",
         "lib:skill-preamble-auto.md",
         "plugin:skills/adr-gate/references/gate.md",
@@ -765,6 +766,7 @@
       "files": [
         "plugin:skills/wiki-maintenance/SKILL.md",
         "plugin:skills/wiki-maintenance/references/errata-fix.md",
+        "plugin:skills/wiki-maintenance/references/app-knowledge-upkeep.md",
         "plugin:skills/wiki-maintenance/references/adr-decisions.md",
         "plugin:agents/ticket-maintenance-agent.md",
         "home:pipeline-log-format.md"

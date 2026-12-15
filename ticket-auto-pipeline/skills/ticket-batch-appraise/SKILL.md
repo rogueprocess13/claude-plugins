@@ -42,7 +42,7 @@ TRACE
 
 ## Step 1 — Resolve ticket IDs
 
-**If `--from` flag is present** (e.g. `--from project:Credit-Report state:Backlog`):
+**If `--from` flag is present** (e.g. `--from project:Reporting state:Backlog`):
 
 Call `mcp__linear-server__list_issues` with the qualifiers from the `--from` value. Parse `project:<name>` → team parameter, `state:<name>` → state parameter, `label:<name>` → label parameter. Collect up to 10 matching issue IDs.
 

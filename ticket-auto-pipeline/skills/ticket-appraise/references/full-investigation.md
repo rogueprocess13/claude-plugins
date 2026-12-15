@@ -111,7 +111,7 @@ No relevant prior art found.
 
 **Also search local tickets:**
 
-Derive 2–3 file or component keywords from the affected area identified so far (e.g. `progress-update`, `AttorneyProfileController`, `HandoverRepository`). Use the ticket directory path from Step 1 as `{TICKET-DIR}`. Then run:
+Derive 2–3 file or component keywords from the affected area identified so far (e.g. `order-update`, `CustomerProfileController`, `OrderRepository`). Use the ticket directory path from Step 1 as `{TICKET-DIR}`. Then run:
 
 ```bash
 grep -rl "{keyword1}\|{keyword2}" . --include="notes.md" | grep -v "{TICKET-DIR}" | head -20
@@ -180,8 +180,8 @@ Based on the ticket's description and labels, identify which service(s) are invo
 Prescan-agent docs under `REPOS_ROOT/.ticket-auto/<repo-slug>/docs/` are the preferred
 **per-repo** knowledge source — pre-built, freshness-tracked, and verified against live source.
 `WIKI_ROOT` is the cross-repo counterpart: prescan is scoped to one repo at scan time and
-cannot answer a ticket that spans services (billing across bom + credit-report, a handover
-export across gateway + debt-collection), or document a convention that cuts across all of
+cannot answer a ticket that spans services (billing across orders + invoicing, a report
+export across gateway + reporting), or document a convention that cuts across all of
 them — no matter how fresh that one repo's prescan is. A ticket that only ever reaches prescan
 never sees that knowledge, and prescan can itself go stale on exactly the facts wiki holds
 durably: `.ticket-auto/gateway/docs/overview.md` describing a routing layer a service migration

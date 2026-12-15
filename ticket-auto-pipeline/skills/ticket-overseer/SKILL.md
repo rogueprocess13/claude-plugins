@@ -64,7 +64,7 @@ To post reports to Linear, pass `--post linear:{ISSUE-ID}` — run the report th
 
 ### Slack
 
-The skill reads `SLACK_CHANNEL` from the project's `CLAUDE.md`. For this workspace the channel is `credit-network-biz-bot`.
+The skill reads `SLACK_CHANNEL` from the project's `CLAUDE.md`.
 
 When Slack is configured, run the generated report through the `humanizer` skill first, then post the result to that channel via `slack_send_message`. If the channel is not found by name (e.g., it hasn't been created yet), the skill falls back to stdout-only and warns the user.
 

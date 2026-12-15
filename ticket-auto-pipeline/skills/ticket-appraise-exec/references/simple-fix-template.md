@@ -30,8 +30,8 @@ field names, enum values, config keys, etc. where known.}
 - If no explicit ACs exist, derive checklist items from the ticket's core requirements
 - Each item must be independently verifiable — one concrete outcome per line
 Examples:
-- [ ] AC-1: User can initiate a handover from the matter detail page
-- [ ] AC-2: Error message displayed when handover fails due to missing attorney assignment}
+- [ ] AC-1: User can submit an order from the order detail page
+- [ ] AC-2: Error message displayed when submit fails due to a missing approver}
 
 ## Constraints and gotchas
 {Anything that could go wrong: ordering dependencies, side effects, things NOT to change.

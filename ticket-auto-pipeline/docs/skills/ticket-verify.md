@@ -33,7 +33,8 @@ Step 1e picks one of three verification modes with `lib/verify-mode.sh` (gate-ch
 | UAT_URL | CLAUDE.md | Yes (for --env uat) |
 | REPOS_ROOT | env, ticket env file, or CLAUDE.md (`verify_env_init`) | Yes (for --env local) |
 | VERIFY_SERVED_PORTS | env or CLAUDE.md — extra ports/URLs that must serve the ticket's code | No |
-| nav-hints.md | TICKETS_ROOT | No |
+| Navigation hints and app knowledge, `## Errata` included | `APP_NAV_FILE` (from `lib/app-knowledge-path.sh`: `WIKI_ROOT/app/navigation.md`, else `{TICKETS_ROOT}/nav-hints.md`); `APP_KNOWLEDGE_FILE` | No |
+| UI route map | `REPOS_ROOT/.ticket-auto/<repo>/docs/ui-routes.md` (prescan) | No |
 | app-knowledge | Skill reference | No |
 
 ## Outputs / Artifacts
@@ -45,7 +46,7 @@ Step 1e picks one of three verification modes with `lib/verify-mode.sh` (gate-ch
 | Verification #N section | Plan artifact | Persisted brief for ticket-implement to read |
 | PR (local pass) | GitHub | PR created against develop |
 | State transition | Linear | implement-complete (standalone local pass only — the ticket-auto router owns it under `--from-auto`), uat-pass, or uat-fail |
-| Nav hint | TICKETS_ROOT/nav-hints.md | New navigation path (if discovered) |
+| Nav hint | `APP_NAV_FILE` | `new hint`, `verified` or `failed hint`: an erratum in wiki mode, an edit of the file in tickets mode |
 
 ## How it works
 

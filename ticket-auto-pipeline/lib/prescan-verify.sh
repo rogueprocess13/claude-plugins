@@ -23,6 +23,10 @@ Checks per file:
   - For INDEX.md: has both Lookup by Topic and Lookup by Service tables
   - services/ dir has at least one .md file
 
+ui-routes.md (the UI route map) is optional: a repo with no frontend route
+files has none. Its absence is never a violation; the result only says
+PRESCAN_VERIFY_UI_ROUTES=present|absent.
+
 Exit: 0 all pass, 1 quality violations found, 2 missing docs
 EOF
   exit 2
@@ -222,6 +226,13 @@ main() {
   done
 
   _check_services_dir "$docs_dir"
+
+  # Optional: reported, never counted (a backend repo has no route map).
+  if [ -f "$docs_dir/ui-routes.md" ]; then
+    echo "PRESCAN_VERIFY_UI_ROUTES=present"
+  else
+    echo "PRESCAN_VERIFY_UI_ROUTES=absent"
+  fi
 
   # Emit result
   if [ "$VIOLATIONS" -eq 0 ]; then

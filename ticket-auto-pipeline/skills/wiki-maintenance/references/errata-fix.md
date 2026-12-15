@@ -13,7 +13,7 @@ outcome label). Common patterns:
 | Entity field not documented | Add the field to the entity table | `amount` \| `BigDecimal(21,2)` \| Recovery amount (ABC-52) |
 | Method signature stale | Update class name or method name in the Key Classes table | Replace `ReportJobService.setStatus()` with correct method |
 | Missing endpoint | Add to REST Endpoints table | Add row with method, path, purpose |
-| Cross-service dependency undocumented | Add a "## Dependencies" section or note in the flow | "Requires BOM service for commission calculation via `BomFeignClient` (ABC-61)" |
+| Cross-service dependency undocumented | Add a "## Dependencies" section or note in the flow | "Requires pricing service for discounts via `PricingClient` (ABC-61)" |
 
 After editing, the flow file must still read as a coherent document — the errata entry
 described a fix, but you apply it as part of the regular flow structure, not as an appended note.
