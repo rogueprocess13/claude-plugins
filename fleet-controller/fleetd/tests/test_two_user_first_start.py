@@ -284,6 +284,118 @@ class Bash(spr._Base):
         self.assertEqual(self.queued(), ['T-1'], out)
 
 
+    # ── the folder of the logs ──────────────────────────────────────────────
+
+    def from_fleetd(self, **kw):
+        """As fleetd calls it: its own directory, which holds no log."""
+        return self.bash(f'fleet_reconcile_orphans "{self.control}" '
+                         f'"{self.queue}"', **kw)
+
+    def test_the_logs_are_scanned_and_the_records_stay_with_control(self):
+        """A crashed ticket with a record is queued once per crash, the marker
+        is in the real log, and the cap ends it in control's dead letters."""
+        self.log()
+        self.record(text='4')
+        real = self.logs / 'T-1-pipeline.log'
+        self.assertIn('  resumed T-1', self.from_fleetd())
+        self.assertNotIn('resumed', self.from_fleetd())   # still queued
+        self.assertEqual(self.queued(), ['T-1'])
+        self.assertEqual(
+            json.loads(self.queue.read_text())['generation'], 5)
+        self.assertEqual(real.read_text().count('|fleet-restart|'), 1)
+        with real.open('a') as f:
+            f.write(f'{NOW}|IMPLEMENT|implement|start|go\n')
+        self.queue.unlink()
+        self.from_fleetd(FLEET_MAX_RESTARTS='2')
+        self.assertEqual(self.queued(), ['T-1'])
+        self.assertEqual(real.read_text().count('|fleet-restart|'), 2)
+        self.queue.unlink()
+        out = self.from_fleetd(FLEET_MAX_RESTARTS='2')
+        self.assertIn('restart cap reached (2/2), dead-lettered', out)
+        self.assertEqual(self.queued(), [])
+        self.assertIn('|META|dead-letter|warn|', real.read_text())
+        self.assertEqual(
+            [p.name for p in self.root.rglob('*dead-letter.jsonl')],
+            ['fleet-default-spawn-queue-dead-letter.jsonl'])
+        self.assertTrue(list(self.control.glob('*dead-letter.jsonl')))
+        self.assertEqual(list(self.control.glob('*-pipeline.log')), [])
+        self.from_fleetd()                     # and it stays ended
+        self.assertEqual(self.queued(), [])
+
+    def test_unset_auto_restart_is_off_with_two_users(self):
+        self.log()
+        self.record()
+        for said in (None, '', 'false'):
+            self.assertIn('auto-restart disabled',
+                          self.from_fleetd(FLEET_AUTO_RESTART=said))
+        ask = 'unset FLEET_AUTO_RESTART; fleet_can_restart T-1 && echo yes'
+        self.assertNotIn('yes', self.bash(ask))
+        self.assertIn('yes', self.bash(ask, two=False))
+        self.assertEqual(self.queued(), [])
+
+    def test_one_user_split_layout_is_left_as_it_is(self):
+        self.log()
+        self.assertEqual(self.from_fleetd(two=False), '')
+        self.assertEqual(self.queued(), [])
+
+
+class Reconcile(sps._Base):
+    """fleetd's own calls, with the real fleet-reconcile.sh."""
+
+    def setUp(self):
+        super().setUp()
+        self.deployment()
+        driver = self.root / 'spawner-run'
+        driver.write_text(spr.DRIVER.format(
+            python=sys.executable, plugin=str(spr.PLUGIN),
+            file=str(self.root / 'deployment.json'), top=str(self.root),
+            log=str(self.root / 'asked')))
+        driver.chmod(0o755)
+        # The path of the deployment file is a constant of fleet-config.sh,
+        # never read from the environment: set after sourcing.
+        self.lib = self.root / 'lib'
+        self.lib.mkdir()
+        (self.lib / 'fleet-reconcile.sh').write_text(
+            f'source "{LIB}/fleet-reconcile.sh"\n'
+            f'_FLEET_DEPLOYMENT_FILE="{self.root}/deployment.json"\n'
+            f'_FLEET_SPAWNER_RUN="{driver}"\n'
+            '_flow_mutex_held() { return 1; }\n')
+        self.log.write_text(CRASHED)
+        os.environ['FLEET_AUTO_RESTART'] = 'true'
+
+    def fleetd(self):
+        sup = self.sup()
+        del sup.reconcile_orphaned_tickets     # the real one
+        sup._fleet_lib_dir = self.lib
+        return sup
+
+    def queued(self):
+        return [e['tid'] for e in sup_mod._read_queue_entries(self.state)]
+
+    def test_start_up_scan(self):
+        store(self.state)
+        self.fleetd().reconcile_orphaned_tickets()
+        self.assertIn(NEVER, self.out.getvalue())
+        self.assertEqual(self.queued(), [])
+        store(self.state, workers=['T-1'])
+        self.fleetd().reconcile_orphaned_tickets()
+        self.assertEqual(self.queued(), ['T-1'], self.out.getvalue())
+
+    def test_the_scoped_reconcile_after_a_reap_passes_by_itself(self):
+        """Nothing is written by the test: the start of the worker is the
+        record."""
+        sup = self.fleetd()
+        pid, session = self.worker('exit 1')
+        sup._children.add(tid='T-1', pid=pid, generation=1, reason='x',
+                          adopted=False, session_id=session)
+        sup_mod._store_record_spawn(
+            str(self.state), 'T-1', pid, 1, 'x', session)
+        self.reap_until_exit(sup)
+        self.assertEqual(self.queued(), ['T-1'],
+                         self.out.getvalue() + self.err.getvalue())
+        self.assertIn('|fleet-restart|', self.log.read_text())
+
+
 class AskedAgain(sps._Base):
     """fleetd keeps a ticket whose record gave no answer, and asks again."""
 

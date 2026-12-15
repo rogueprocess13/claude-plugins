@@ -171,7 +171,7 @@ print(json.dumps(body))
   return 0
 }
 
-# fleet_notify_worker_event <tid> <state_dir> <event_type> [detail]
+# fleet_notify_worker_event <tid> <state_dir> <event_type> [detail] [log_file]
 # event_type: "non-terminal-exit" | "dead-letter". Builds the message body
 # from the ticket's exit record (when present) and pipeline log — observed
 # facts only (task 7.4): ticket, phase, generation, elapsed, exit
@@ -180,7 +180,7 @@ print(json.dumps(body))
 fleet_notify_worker_event() {
   local tid="$1" state_dir="$2" event_type="$3" detail="${4:-}"
 
-  local log_file="${state_dir}/${tid}-pipeline.log"
+  local log_file="${5:-${state_dir}/${tid}-pipeline.log}"
   local phase="unknown"
   if [ -f "$log_file" ] && ! { declare -f fleet_log_refused >/dev/null 2>&1 && fleet_log_refused "$log_file"; } &&
     wz_view "$log_file"; then

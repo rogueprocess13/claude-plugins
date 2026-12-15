@@ -411,7 +411,17 @@ fleet_reconcile_orphans() {
   local live_tids="${3:-}"
   local pinned_tids="${4:-}"
 
-  [ -d "$state_dir" ] || return 0
+  # Where the pipeline logs are. With two users fleetd's directory and the
+  # log directory are always two: the logs are scanned, counted and marked in
+  # the second, and every record stays in the first. One user: $1 is both, as
+  # before (with a split layout that finds no log: control-trust-debt.md 13c).
+  local log_dir="$state_dir"
+  if fleet_two_user; then
+    log_dir=$(fleet_log_dir_or "$state_dir")
+    state_dir=$(_fleet_state_dir "$state_dir")
+  fi
+
+  [ -d "$log_dir" ] || return 0
 
   # Campaign-scope controls — see the header comment. Read once, up front, so
   # per-ticket evaluation never re-reads the environment. Newlines are
@@ -440,8 +450,8 @@ fleet_reconcile_orphans() {
   fi
 
   local log_file tid state
-  declare -f fleet_view_scan >/dev/null 2>&1 && fleet_view_scan "$state_dir"
-  for log_file in "$state_dir"/*-pipeline.log; do
+  declare -f fleet_view_scan >/dev/null 2>&1 && fleet_view_scan "$log_dir"
+  for log_file in "$log_dir"/*-pipeline.log; do
     if declare -f fleet_log_refused >/dev/null 2>&1 && fleet_log_refused "$log_file"; then
       echo "fleet_reconcile: $(basename "$log_file") — log unreadable, left alone" >&2
       continue
@@ -585,7 +595,7 @@ fleet_reconcile_orphans() {
     # The reason string is captured and surfaced: a silent skip is how a
     # disabled auto-restart gate goes unnoticed in production.
     local not_restartable_reason
-    if ! not_restartable_reason=$(fleet_can_restart "$tid" "$state_dir" 2>&1); then
+    if ! not_restartable_reason=$(fleet_can_restart "$tid" "$log_dir" 2>&1); then
       local restarts max_restarts
       restarts=$(_count_restarts "$log_file") || restarts=0
       max_restarts="${FLEET_MAX_RESTARTS:-2}"
@@ -607,7 +617,7 @@ fleet_reconcile_orphans() {
         # idempotent) + structured notification line.
         _log_pipeline "$log_file" "META" "dead-letter" "warn" "reason=${dl_reason}"
         if declare -f fleet_notify_worker_event >/dev/null 2>&1; then
-          fleet_notify_worker_event "$tid" "$state_dir" "dead-letter" "$dl_reason" || true
+          fleet_notify_worker_event "$tid" "$state_dir" "dead-letter" "$dl_reason" "$log_file" || true
         fi
         echo "fleet-dead-letter|tid=${tid}|reason=${dl_reason}"
         echo "fleet_reconcile: ${tid} — restart cap reached (${restarts}/${max_restarts}), dead-lettered as ${dl_reason}"
