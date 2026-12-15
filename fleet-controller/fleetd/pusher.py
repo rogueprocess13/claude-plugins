@@ -119,9 +119,15 @@ def _pipeline_log_dir(log_dir=None):
     `${FLEET_PIPELINE_LOG_DIR:-./logs}`.
     """
     if log_dir:
+        if worker_file.zones_active():
+            # Two-user deployment: no link in a worker's path is followed.
+            return Path(os.path.abspath(log_dir))
         return Path(log_dir).resolve()
-    return Path(_log_dir_mod.resolve_log_dir(
-        fallback=os.environ.get('FLEET_PIPELINE_LOG_DIR') or './logs')).resolve()
+    found = Path(_log_dir_mod.resolve_log_dir(
+        fallback=os.environ.get('FLEET_PIPELINE_LOG_DIR') or './logs'))
+    if worker_file.zones_active():
+        return Path(os.path.abspath(found))
+    return found.resolve()
 
 
 def _configured_drivers():

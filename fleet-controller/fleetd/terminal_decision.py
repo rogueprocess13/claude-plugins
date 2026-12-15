@@ -835,5 +835,15 @@ def main(argv=None, out=None):
     return _plan_approval(args, out)
 
 
+def _open_zones(deployment_file):
+    """Two-user deployment: the plan, `notes.md` and the manifest are in a
+    worker's folder, so they are reached by descriptor with no link followed
+    (two-user-split, slice P3). With no deployment file nothing is set up."""
+    from fleetd import assurance
+    cs.open_worker_zones(assurance.load(deployment_file), state_dir())
+
+
 if __name__ == '__main__':
+    from fleetd.assurance import DEPLOYMENT_FILE
+    _open_zones(DEPLOYMENT_FILE)
     sys.exit(main())

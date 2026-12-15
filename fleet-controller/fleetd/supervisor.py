@@ -7024,6 +7024,11 @@ class Supervisor:
                                 if deployment_file else _assurance.NO_FILE)
         self._self_check = None
         self._self_check_status_last = None
+        # Two-user deployment (slice P3): from here on every path outside
+        # the control directory is walked by descriptor. Otherwise the
+        # rules of before.
+        _control_state.open_worker_zones(self._deployment,
+                                         str(self._state_dir))
         if not self._deployment.present:
             return
         self._self_check = _assurance.SelfCheck(self._deployment)

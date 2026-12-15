@@ -24,6 +24,7 @@ Reader:
 Writer:
 
     append_line(dirfd, name, text)            one `O_APPEND` write
+    append_control_file(dirfd, name, text)    the same for a file control owns
     write_atomic(dirfd, name, data, mode)     temporary name, then rename
     create_new(dirfd, name, data, mode)       write-once, never replaces
     open_lock(dirfd, name)                    a lock file's descriptor
@@ -39,7 +40,9 @@ check against accidents (a `cp -al` snapshot of a log directory), never a
 protection: it can change between the check and the write, and what stops
 a user from linking another user's file is the kernel setting
 `fs.protected_hardlinks`. A file with no link at all (removed while open)
-is not reported.
+is not reported. One exception, in a two-user deployment only: a log
+control owns is not added to while it has a second link (`hard-link`), and
+its ticket is held until the link is gone (`append_refused`, `log_hold.py`).
 
 Each function also has a `*_path` form that takes a path, opens the parent
 directory and calls the descriptor form. The parent directory is opened as
@@ -49,11 +52,46 @@ Directory descriptors: `open_root(path)` opens a root with `O_DIRECTORY |
 O_NOFOLLOW` and checks its owner and mode; `open_child(root_fd, name)` opens
 a per-ticket directory under it without following a link.
 
-**Not a protection yet.** fleetd and its workers are one Linux user. A
-worker can still replace a parent directory, write the same lines fleetd
-writes, or change a file between two reads. What this module removes is the
-case where a planted link or FIFO makes fleetd write into, read from or
-block on a file outside the directory it meant.
+Worker zones (two-user-split, slice P3). In a two-user deployment fleetd
+calls `zones_open` at start (`control_state.open_worker_zones`). From then
+on, and never without it, every `*_path` form, `open_root` and `LogLines`
+resolve a path outside the control directory by descriptor:
+
+  - each zone root is opened once and kept. The root is the deepest folder
+    of the configured path that only root or control can rename or replace;
+    every folder above it was checked on the way down from `/`;
+  - from that descriptor every component is walked without following a
+    link: `openat2` with `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS`, or, where
+    the kernel or a seccomp filter has no `openat2`, one `openat` with
+    `O_NOFOLLOW` per component. A link at any component is refused
+    (`link`), so a worker that swaps a parent folder for a link reaches
+    nothing outside its own zone;
+  - a path in no configured zone and not in the control directory is
+    walked from `/` under the same rule;
+  - a zone root whose name now leads to another folder is refused
+    (`root-replaced`) until fleetd restarts.
+
+  Writes then have two operations. A file control owns is **created or
+  replaced** (`write_atomic`, `create_new`): a new temporary file with an
+  explicit mode that is never group- or world-writable whatever the umask,
+  its owner checked, then `renameat` in the same descriptor. A file a
+  worker owns is **appended to** (`append_line`): never created, never
+  replaced, refused unless it is a regular file of the worker's user, or
+  the log control created for the ticket: control's own file with exactly
+  one link, in the workspace group and group-writable, with no world-write,
+  setuid, setgid or execute bit, below a configured zone root
+  (`_control_log_reason`). So the owner of a log is never proof of who
+  wrote a line in it. A file control owns and keeps adding to has its own call,
+  `append_control_file`. The folder a write lands in must belong to root,
+  control or the worker and must not be world-writable without the sticky
+  bit.
+
+**Not a protection** while fleetd and its workers are one Linux user, which
+is every deployment with no deployment file. A worker can then still
+replace a parent directory, write the same lines fleetd writes, or change a
+file between two reads. What this module removes there is the case where a
+planted link or FIFO makes fleetd write into, read from or block on a file
+outside the directory it meant.
 
 Stdlib only.
 """
@@ -78,7 +116,8 @@ Result = namedtuple('Result', 'ok data reason')
 ABSENT = 'absent'              # no such file (or no such directory)
 LINK = 'link'                  # a symbolic link at the name
 NOT_REGULAR = 'not-regular'    # FIFO, device, socket or directory
-HARD_LINK = 'hard-link'        # more than one link: a warning, never a refusal
+HARD_LINK = 'hard-link'        # more than one link: a warning; a refusal only
+                               # for a log control owns, two-user deployment
 OVERSIZE = 'oversize'          # a one-shot file over its limit
 MALFORMED = 'malformed'        # JSON that does not parse
 WRONG_TYPE = 'wrong-type'      # JSON whose top level is not the kind asked
@@ -86,6 +125,7 @@ NOT_DIRECTORY = 'not-directory'
 BAD_OWNER = 'bad-owner'        # a root another user owns
 BAD_MODE = 'bad-mode'          # a root other users can write
 BAD_NAME = 'bad-name'          # a name with a slash, or `.`/`..`
+ROOT_REPLACED = 'root-replaced'  # a zone root's name leads to another folder
 ERROR = 'error'                # any other OS error
 
 #: Limits the callers share. A `limit` or `window` of None means these,
@@ -124,8 +164,18 @@ def _no(reason):
     return Result(False, None, reason)
 
 
+class _Refused(OSError):
+    """A refusal of the zone walk that has its own reason code."""
+
+    def __init__(self, code):
+        super().__init__(errno.EACCES, code)
+        self.code = code
+
+
 def _reason(exc):
     """The reason code for an OSError from an open."""
+    if isinstance(exc, _Refused):
+        return exc.code
     if exc.errno == errno.ELOOP:
         return LINK
     if exc.errno in (errno.ENOENT,):
@@ -206,6 +256,277 @@ def _say(key, line):
         pass
 
 
+# ── Worker zones (two-user-split, slice P3) ─────────────────────────────────
+#
+# Set only in a two-user deployment. None: nothing in this section runs, and
+# every function behaves as it did before it existed.
+_ZONES = None
+
+_PATH_FLAGS = (getattr(os, 'O_PATH', 0) | os.O_DIRECTORY | os.O_NOFOLLOW
+               | os.O_CLOEXEC)
+
+_openat2_mod = None
+
+
+def _openat2():
+    """The module with the `openat2` call, or None when it cannot load.
+    Imported on first use: with no deployment file it is never needed."""
+    global _openat2_mod
+    if _openat2_mod is None:
+        try:
+            try:
+                from fleetd import openat2
+            except ImportError:
+                import openat2
+            _openat2_mod = openat2
+        except (ImportError, OSError):
+            _openat2_mod = False
+    return _openat2_mod or None
+
+
+def openat2_available():
+    """Whether `openat2` works here, asked once. An old kernel has no such
+    call and a container's seccomp filter may refuse it; either way the
+    walk goes component by component."""
+    mod = _openat2()
+    return mod is not None and mod.available()
+
+
+def _open_component(dirfd, name, flags):
+    """One folder under `dirfd`, its name not followed when it is a link."""
+    try:
+        return os.open(name, flags, dir_fd=dirfd)
+    except OSError as exc:
+        # O_DIRECTORY | O_NOFOLLOW answers ENOTDIR for a link.
+        if exc.errno == errno.ENOTDIR and _dir_reason(
+                exc, name, dirfd) == LINK:
+            raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), name)
+        raise
+
+
+def walk(root_fd, parts, use_openat2=None):
+    """A descriptor of the folder `parts` (a list of names) beneath
+    `root_fd`. A link at any component raises ELOOP; the kernel never
+    leaves the tree under `root_fd`. The caller closes the descriptor."""
+    parts = list(parts)
+    for part in parts:
+        if not _name_ok(part):
+            raise _Refused(BAD_NAME)
+    if not parts:
+        return os.open('.', _DIR_FLAGS, dir_fd=root_fd)
+    if openat2_available() if use_openat2 is None else use_openat2:
+        return _openat2().open_beneath(root_fd, '/'.join(parts), _DIR_FLAGS)
+    here = root_fd
+    try:
+        for part in parts[:-1]:
+            below = _open_component(here, part, _PATH_FLAGS)
+            if here != root_fd:
+                os.close(here)
+            here = below
+        return _open_component(here, parts[-1], _DIR_FLAGS | os.O_NOFOLLOW)
+    finally:
+        if here != root_fd:
+            os.close(here)
+
+
+def _parts(path):
+    """The components of `path`, made absolute by its text alone. No link is
+    followed on the way, so `a/../b` is `b`."""
+    path = os.path.abspath(os.fspath(path))
+    if not isinstance(path, str):
+        raise TypeError('a text path is needed')
+    return tuple(p for p in path.split('/') if p)
+
+
+def _open_anchor(parts, trusted):
+    """(descriptor, depth) of the zone root for a configured path.
+
+    Walked down from `/`. A folder is taken while only a trusted user (root
+    or control) can rename or replace it: it is a real folder a trusted user
+    owns, and the folder above it is not writable by others, or is sticky
+    (then only the owner can rename an entry). The walk stops at the first
+    component that is not, so the worker's own folders, a link and a folder
+    that does not exist yet are all left to the walk of each use.
+    """
+    fd = os.open('/', _PATH_FLAGS)
+    depth = 0
+    try:
+        for part in parts:
+            above = os.fstat(fd)
+            if (above.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+                    and not above.st_mode & stat.S_ISVTX):
+                break
+            try:
+                below = _open_component(fd, part, _PATH_FLAGS)
+            except OSError:
+                break
+            if os.fstat(below).st_uid not in trusted:
+                os.close(below)
+                break
+            os.close(fd)
+            fd = below
+            depth += 1
+        return fd, depth
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+class _Zones:
+    """The open zone roots of one two-user fleetd."""
+
+    def __init__(self, roots, control_root, worker_uid, control_uid, trusted,
+                 use_openat2, workspace_gid=None):
+        self.worker_uid = worker_uid
+        self.control_uid = control_uid
+        self.workspace_gid = workspace_gid
+        self.owners = {0, control_uid}
+        if worker_uid is not None:
+            self.owners.add(worker_uid)
+        self.use_openat2 = use_openat2
+        self.named = [_parts(root) for root in roots]
+        self.control = None if control_root is None else _parts(control_root)
+        self.anchors = []    # (parts, descriptor, (device, inode))
+        seen = set()
+        try:
+            for parts in [()] + self.named:
+                fd, depth = _open_anchor(parts, trusted)
+                if parts[:depth] in seen:
+                    os.close(fd)
+                    continue
+                seen.add(parts[:depth])
+                st = os.fstat(fd)
+                self.anchors.append((parts[:depth], fd,
+                                     (st.st_dev, st.st_ino)))
+        except BaseException:
+            self.close()
+            raise
+        self.anchors.sort(key=lambda a: -len(a[0]))
+
+    def close(self):
+        anchors, self.anchors = self.anchors, []
+        for _parts_, fd, _ident in anchors:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    def holds(self, parts):
+        """False for a path in the control directory, which is opened as
+        before. Every other path is walked, in a configured zone or not."""
+        control = self.control
+        if control is None or parts[:len(control)] != control:
+            return True
+        # A configured zone at or below the control root is still a zone.
+        return any(parts[:len(zone)] == zone and len(zone) >= len(control)
+                   for zone in self.named)
+
+    def configured(self, path):
+        """True for a path below a configured zone root and not in the
+        control directory. False when no control directory is known: a zone
+        may then be control's own folder."""
+        try:
+            parts = _parts(path)
+        except (TypeError, ValueError):
+            return False
+        control = self.control
+        if control is None or parts[:len(control)] == control:
+            return False
+        return any(parts[:len(zone)] == zone for zone in self.named)
+
+    def open_dir(self, path, write=False):
+        """A descriptor of the folder `path`. Raises OSError."""
+        try:
+            parts = _parts(path)
+        except (TypeError, ValueError):
+            raise _Refused(BAD_NAME)
+        for anchor, root_fd, ident in self.anchors:
+            if parts[:len(anchor)] == anchor:
+                break
+        else:
+            raise _Refused(ERROR)
+        now = os.stat('/' + '/'.join(anchor), follow_symlinks=False)
+        if (now.st_dev, now.st_ino) != ident:
+            raise _Refused(ROOT_REPLACED)
+        fd = walk(root_fd, parts[len(anchor):], self.use_openat2)
+        if write:
+            try:
+                st = os.fstat(fd)
+                if st.st_uid not in self.owners:
+                    raise _Refused(BAD_OWNER)
+                if st.st_mode & stat.S_IWOTH and not st.st_mode & stat.S_ISVTX:
+                    raise _Refused(BAD_MODE)
+            except OSError:
+                os.close(fd)
+                raise
+        return fd
+
+
+def zones_open(roots, control_root, worker_uid, control_uid=None,
+               trusted=None, use_openat2=None, workspace_gid=None):
+    """Turn the worker-zone rules on for this process.
+
+    `roots`: the folders a worker writes (the log directory, the exchange
+    root, the tickets root, `REPOS_ROOT`, the scratch directory), each
+    opened once here. `control_root`: control's own directory; paths in it
+    are opened as before. `worker_uid`: the user whose files `append_line`
+    accepts; None (a deployment file that cannot be trusted) accepts none.
+    `workspace_gid`: the group control and the worker share, from the
+    deployment file; without it `append_line` accepts no file of control's.
+    `trusted` and `use_openat2` are for tests: the users that may own a zone
+    root (root and control by default), and which walk is used.
+    """
+    global _ZONES
+    control_uid = os.geteuid() if control_uid is None else int(control_uid)
+    fresh = _Zones([r for r in roots if r], control_root,
+                   None if worker_uid is None else int(worker_uid),
+                   control_uid,
+                   {0, control_uid} if trusted is None else set(trusted),
+                   use_openat2,
+                   None if workspace_gid is None else int(workspace_gid))
+    old, _ZONES = _ZONES, fresh
+    if old is not None:
+        old.close()
+
+
+def zones_close():
+    """Back to the rules of a deployment with no deployment file."""
+    global _ZONES
+    old, _ZONES = _ZONES, None
+    if old is not None:
+        old.close()
+
+
+def zones_active():
+    """Whether this process runs in a two-user deployment's zones."""
+    return _ZONES is not None
+
+
+def _zones_for(path):
+    """The zones when `path` must be walked, else None."""
+    zones = _ZONES
+    if zones is None:
+        return None
+    try:
+        return zones if zones.holds(_parts(path)) else None
+    except (TypeError, ValueError):
+        return zones
+
+
+def _in_zone(path):
+    return _zones_for(path) is not None
+
+
+def _judged(path):
+    """The path to open for one that is not walked. In a two-user
+    deployment that is the path `_zones_for` judged, with `..` taken out by
+    its text: opened as written, `<zone>/link/../../control/f` would be
+    judged as control's and then followed through the worker's link."""
+    if _ZONES is None:
+        return path
+    return os.path.abspath(path)
+
+
 # ── Directory descriptors ───────────────────────────────────────────────────
 
 def _dir_reason(exc, name, dirfd):
@@ -231,14 +552,25 @@ def open_root(path, owner_uid=None, private=False):
     `private=True` (the control root) neither group nor other may write it,
     sticky bit or not. Group write is otherwise allowed: a two-user layout
     shares the exchange root through a group.
+
+    In a worker zone (`zones_open`) no component of the path may be a link,
+    and root's and the worker's folders are accepted too.
     """
+    zones = _zones_for(path)
     try:
-        fd = os.open(os.fspath(path), _DIR_FLAGS | os.O_NOFOLLOW)
+        if zones is not None:
+            fd = zones.open_dir(path)
+        else:
+            fd = os.open(_judged(os.fspath(path)),
+                         _DIR_FLAGS | os.O_NOFOLLOW)
     except OSError as exc:
-        return _no(_dir_reason(exc, os.fspath(path), None))
+        return _no(_reason(exc) if zones is not None
+                   else _dir_reason(exc, os.fspath(path), None))
     try:
         st = os.fstat(fd)
         allowed = {os.geteuid()}
+        if zones is not None and not private:
+            allowed |= zones.owners
         if owner_uid is not None:
             allowed.add(int(owner_uid))
         if st.st_uid not in allowed:
@@ -282,15 +614,20 @@ def open_child(root_fd, name, create=False, mode=0o700):
 
 
 def _open_parent(path):
-    """(descriptor of the parent directory, file name) for a path, or
-    (None, Result) when the parent cannot be opened. The parent is opened
-    as named, links in it followed: only the last name is guarded."""
+    """(descriptor of the parent directory, file name) for a path that is
+    about to be written, or (None, Result) when the parent cannot be
+    opened. The parent is opened as named, links in it followed: only the
+    last name is guarded. In a worker zone no component may be a link and
+    the folder's owner and mode are checked."""
     path = os.fspath(path)
     parent, name = os.path.split(path)
     if not _name_ok(name):
         return None, _no(BAD_NAME)
     try:
-        return os.open(parent or '.', _DIR_FLAGS), name
+        zones = _zones_for(path)
+        if zones is not None:
+            return zones.open_dir(parent, write=True), name
+        return os.open(_judged(parent or '.'), _DIR_FLAGS), name
     except OSError as exc:
         return None, _no(ABSENT if exc.errno == errno.ENOENT
                          else _reason(exc))
@@ -301,6 +638,9 @@ def _open_parent(path):
 def _with_parent(path, call):
     dirfd, name = _open_parent(path)
     if dirfd is None:
+        if _in_zone(path):
+            # A skipped write is never silent in a two-user deployment.
+            report('write', path, f'parent folder: {name.reason}')
         return name
     try:
         return call(dirfd, name)
@@ -399,7 +739,7 @@ def _kept_parent(parent):
     as `os.open` does."""
     kept = getattr(_DIR_PASS, 'kept', None)
     if kept is None:
-        return os.open(parent or '.', _DIR_FLAGS), False
+        return _open_read_dir(parent), False
     now = time.monotonic()
     have = kept.get(parent)
     if have is not None:
@@ -410,9 +750,18 @@ def _kept_parent(parent):
             os.close(have[0])
         except OSError:
             pass
-    fd = os.open(parent or '.', _DIR_FLAGS)
+    fd = _open_read_dir(parent)
     kept[parent] = (fd, now)
     return fd, True
+
+
+def _open_read_dir(parent):
+    """A descriptor of the directory a read is about to happen in. In a
+    worker zone it is walked to without following a link."""
+    zones = _zones_for(parent or '.')
+    if zones is not None:
+        return zones.open_dir(parent or '.')
+    return os.open(_judged(parent or '.'), _DIR_FLAGS)
 
 
 def _with_parent_read(path, call):
@@ -720,6 +1069,22 @@ def forget_unreadable(path):
     _unreadable.pop(str(path), None)
 
 
+# Logs `append_line` did not add to because of a second hard link. Kept
+# until the hold module has told the operator: a worker that links the log
+# and removes the link again must not silence fleetd without a notice.
+_append_refused = {}
+
+
+def append_refused():
+    """{path: reason} for every log an append was refused for and
+    `forget_append_refused` was not called for since."""
+    return dict(_append_refused)
+
+
+def forget_append_refused(path):
+    _append_refused.pop(str(path), None)
+
+
 class LogLines:
     """The lines of a log, one at a time, in constant memory.
 
@@ -890,7 +1255,7 @@ def log_tail_lines(path, window=None, what='log read'):
     return result.data.splitlines()
 
 
-def _probe_name(dirfd, name, limit):
+def _probe_name(dirfd, name, limit, zones=None):
     """One name, without opening it: `lstat` (a link is never followed) and
     an access check. The reasons are the reader's own."""
     if not _name_ok(name):
@@ -910,6 +1275,11 @@ def _probe_name(dirfd, name, limit):
         pass
     if st.st_size > limit:
         return _no(OVERSIZE)
+    if (zones is not None and st.st_nlink > 1
+            and st.st_uid == zones.control_uid
+            and st.st_uid != zones.worker_uid):
+        # fleetd may not add to it (`append_line`), so its ticket waits.
+        return _no(HARD_LINK)
     return _ok(st.st_size)
 
 
@@ -940,7 +1310,8 @@ def probe_log_paths(paths, limit=None):
                                 else _reason(exc))
                     dirfd = dirs[parent]
                     result = (dirfd if isinstance(dirfd, Result)
-                              else _probe_name(dirfd, name, limit))
+                              else _probe_name(dirfd, name, limit,
+                                               _zones_for(text)))
             except (OSError, TypeError, ValueError):
                 result = _no(ERROR)
             results[id(path)] = result
@@ -1000,20 +1371,7 @@ def _open_for_write(dirfd, name, flags, mode, where=None):
     return fd, None
 
 
-def append_line(dirfd, name, text, mode=0o666, where=None):
-    """Append `text` to `name` with one `O_APPEND` write.
-
-    The file is created when absent, with `mode` under the process umask,
-    as a plain `open(path, 'a')` creates it. `text` is written as given: the
-    caller supplies the newline. A refused target (`link`, `not-regular`)
-    is reported once on stderr; a missing directory is not, because that
-    was silent before.
-    """
-    fd, refused = _open_for_write(dirfd, name, _APPEND_FLAGS, mode, where)
-    if fd is None:
-        if refused.reason in (LINK, NOT_REGULAR):
-            report('write', where or name, refused.reason)
-        return refused
+def _append_all(fd, text):
     try:
         _write_all(fd, _to_bytes(text))
         return _ok()
@@ -1023,11 +1381,122 @@ def append_line(dirfd, name, text, mode=0o666, where=None):
         os.close(fd)
 
 
-def open_lock(dirfd, name, mode=0o644, where=None):
+def _control_log_reason(st, zones):
+    """'' when `append_line` may add to this open file of control's, else
+    the reason. It is the log control created for the ticket: in the shared
+    group and writable by it, so a worker writes there too. That control
+    owns it therefore says nothing about who wrote a line."""
+    if st.st_nlink > 1:
+        return HARD_LINK
+    if st.st_nlink < 1:
+        return ABSENT    # removed while it was opened
+    if zones.workspace_gid is None or st.st_gid != zones.workspace_gid:
+        return BAD_OWNER
+    if (not st.st_mode & stat.S_IWGRP
+            or st.st_mode & (stat.S_IWOTH | stat.S_ISUID | stat.S_ISGID
+                             | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)):
+        return BAD_MODE
+    return ''
+
+
+def _open_worker_file(dirfd, name, flags, where, control_log=False):
+    """Open a file the worker owns and keeps writing, for `append_line` and
+    `open_lock` in a two-user deployment. Never created; refused unless it
+    is a regular file of the worker's user. With `control_log` (a log line
+    below a configured zone root) control's own log is taken too
+    (`_control_log_reason`). (fd, None) or (None, Result); every refusal is
+    reported."""
+    fd, refused = _open_for_write(
+        dirfd, name, flags & ~(os.O_CREAT | os.O_EXCL), 0, where)
+    if fd is not None:
+        zones = _ZONES
+        reason = BAD_OWNER
+        try:
+            st = os.fstat(fd)
+            if zones is not None:
+                if (zones.worker_uid is not None
+                        and st.st_uid == zones.worker_uid):
+                    reason = ''
+                elif control_log and st.st_uid == zones.control_uid:
+                    reason = _control_log_reason(st, zones)
+        except OSError:
+            reason = ERROR
+        if not reason:
+            return fd, None
+        os.close(fd)
+        refused = _no(reason)
+        if reason == HARD_LINK and len(_append_refused) < _UNREADABLE_MAX:
+            _append_refused[str(where or name)] = reason
+    report('append', where or name, refused.reason)
+    return None, refused
+
+
+def append_control_file(dirfd, name, text, mode=0o640, where=None):
+    """Append `text` to a file control owns in a worker zone (the observer's
+    event log). Created when absent with `mode`, never group- or
+    world-writable whatever the umask. An existing file is refused unless it
+    is a regular file of this process's user that no one else can write: a
+    file a worker put at the name is never added to."""
+    flags = (os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
+             | os.O_CLOEXEC)
+    fd, refused = _open_for_write(dirfd, name, flags, 0, where)
+    if fd is None and refused.reason == ABSENT:
+        fd, refused = _open_for_write(
+            dirfd, name, flags | os.O_CREAT | os.O_EXCL, 0o600, where)
+        if fd is not None:
+            try:
+                os.fchmod(fd, _closed_mode(mode))
+            except OSError:
+                os.close(fd)
+                return _no(ERROR)
+    if fd is not None and not _is_controls(fd):
+        os.close(fd)
+        fd, refused = None, _no(BAD_OWNER)
+    if fd is None:
+        report('append', where or name, refused.reason)
+        return refused
+    return _append_all(fd, text)
+
+
+def append_line(dirfd, name, text, mode=0o666, where=None, zone=None,
+                control_log=False):
+    """Append `text` to `name` with one `O_APPEND` write.
+
+    In a two-user deployment this is the append to a file the **worker**
+    owns: never created, refused for any other owner (`_open_worker_file`).
+    The one addition is the log control created for the ticket, in the
+    workspace group (`_control_log_reason`); only the `_path` form, which
+    knows the path, asks for it (`control_log`). `zone=False` (the `_path` form, for a path in the control directory)
+    keeps the rule below.
+
+    The file is created when absent, with `mode` under the process umask,
+    as a plain `open(path, 'a')` creates it. `text` is written as given: the
+    caller supplies the newline. A refused target (`link`, `not-regular`)
+    is reported once on stderr; a missing directory is not, because that
+    was silent before.
+    """
+    if _ZONES is not None and zone is not False:
+        fd, refused = _open_worker_file(dirfd, name, _APPEND_FLAGS, where,
+                                        control_log)
+        return refused if fd is None else _append_all(fd, text)
+    fd, refused = _open_for_write(dirfd, name, _APPEND_FLAGS, mode, where)
+    if fd is None:
+        if refused.reason in (LINK, NOT_REGULAR):
+            report('write', where or name, refused.reason)
+        return refused
+    return _append_all(fd, text)
+
+
+def open_lock(dirfd, name, mode=0o644, where=None, zone=None):
     """Open (creating when absent) a lock file. `data` is the descriptor,
-    for `fcntl.flock`; the caller closes it. Never follows a link."""
+    for `fcntl.flock`; the caller closes it. Never follows a link. In a
+    two-user deployment a lock in a worker zone is the worker's file, under
+    the rule of `append_line`."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | (
         os.O_CLOEXEC)
+    if _ZONES is not None and zone is not False:
+        fd, refused = _open_worker_file(dirfd, name, flags, where)
+        return refused if fd is None else _ok(fd)
     fd, refused = _open_for_write(dirfd, name, flags, mode, where)
     if fd is None:
         if refused.reason in (LINK, NOT_REGULAR):
@@ -1040,17 +1509,46 @@ def _tmp_name(name):
     return f'.{name}.tmp.{os.getpid()}.{secrets.token_hex(4)}'
 
 
+def _closed_mode(mode):
+    """`mode` without group or world write and without any execute bit: the
+    mode of a file control puts where a worker can reach it."""
+    return (mode & 0o644) | 0o600
+
+
+def _is_controls(fd):
+    """Whether the open file belongs to this process's user and no other
+    user can write it."""
+    try:
+        st = os.fstat(fd)
+    except OSError:
+        return False
+    return (st.st_uid == os.geteuid()
+            and not st.st_mode & (stat.S_IWGRP | stat.S_IWOTH))
+
+
 def _write_tmp(dirfd, name, data, mode):
     """Write `data` to a new temporary file beside `name`. (tmp name, None)
-    or (None, Result)."""
+    or (None, Result). In a two-user deployment the mode is set explicitly,
+    whatever the umask, with no group or world write, and the new file's
+    owner is checked before a byte is written. It is made with 0600: a file
+    another user could open before the `fchmod` would stay open for them
+    after it."""
     tmp = _tmp_name(name)
     flags = (os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
              | os.O_CLOEXEC)
     try:
-        fd = os.open(tmp, flags, mode, dir_fd=dirfd)
+        fd = os.open(tmp, flags, mode if _ZONES is None else 0o600,
+                     dir_fd=dirfd)
     except OSError as exc:
         return None, _no(_reason(exc))
     try:
+        if _ZONES is not None:
+            os.fchmod(fd, _closed_mode(mode))
+            if not _is_controls(fd):
+                os.close(fd)
+                _unlink_quiet(dirfd, tmp)
+                report('write', name, BAD_OWNER)
+                return None, _no(BAD_OWNER)
         _write_all(fd, _to_bytes(data))
     except OSError:
         os.close(fd)
@@ -1106,6 +1604,10 @@ def create_new(dirfd, name, data, mode=0o666):
     except FileExistsError:
         return _no('exists')
     except OSError:
+        if _ZONES is not None:
+            # Two-user deployment: only the checked temporary file may take
+            # the name. No fallback.
+            return _no(ERROR)
         # No hard links on this filesystem: exclusive create.
         flags = (os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
                  | os.O_CLOEXEC)
@@ -1140,12 +1642,22 @@ def remove(dirfd, name):
 
 
 def append_line_path(path, text, mode=0o666):
+    zones = _zones_for(path)
     return _with_parent(
-        path, lambda d, n: append_line(d, n, text, mode, where=path))
+        path, lambda d, n: append_line(
+            d, n, text, mode, where=path, zone=zones is not None,
+            control_log=zones is not None and zones.configured(path)))
+
+
+def append_control_file_path(path, text, mode=0o640):
+    return _with_parent(
+        path, lambda d, n: append_control_file(d, n, text, mode, where=path))
 
 
 def open_lock_path(path, mode=0o644):
-    return _with_parent(path, lambda d, n: open_lock(d, n, mode, where=path))
+    return _with_parent(
+        path, lambda d, n: open_lock(d, n, mode, where=path,
+                                     zone=_in_zone(path)))
 
 
 def write_atomic_path(path, data, mode=0o644):
