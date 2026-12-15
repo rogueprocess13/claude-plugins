@@ -17,6 +17,20 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## fleet-controller 0.127.0 (2026-12-15) — two-user-split P8: fleetd on a Unix socket
+
+Structure, not a security boundary, until the split is on and the self-check passes on the built image. **With `FLEETD_LISTEN` unset nothing changes:** the same TCP listener on `FLEETD_BIND`:`FLEETD_PORT`, the same `GET /health` payload.
+
+- **`FLEETD_LISTEN=unix:<absolute path>`** (new `features.json` entry; also `--listen`): fleetd's HTTP API listens on a Unix socket and opens no TCP port. The socket is bound in a new 0700 folder, set to mode 0600 and listening before it gets its name, so no other user can connect at any moment; the umask is not changed. Any other value than `tcp` or a usable `unix:` path stops the start; fleetd never uses TCP in place of a socket.
+- **Peer check.** The kernel's record of every connection's peer (`SO_PEERCRED`) must name fleetd's own user id; any other user, root included, gets 403 before the request is parsed. The token check on the POST routes is unchanged. `GET /health` has `listen` (`kind`, `path`, `peer_refused`) on a socket only.
+- **A socket file already at the path** is replaced only when it is a socket of fleetd's user and a connection attempt is refused. A live listener, another kind of file or an unanswered attempt stops the start and removes nothing.
+- **Path length.** A path over 107 bytes, the most a Unix socket address holds, is refused with `LISTEN_PATH_TOO_LONG`.
+- **One helper for callers:** `fleet-controller/lib/fleetd-http.sh` (`fleetd_http METHOD PATH [BODY]`, or `bash fleetd-http.sh GET /health`). It reads the same settings, uses `curl --unix-socket` for the socket form, hands the token and the body to curl on descriptors, never on the command line, and never falls back to TCP. No script in this repository called the API before; the docs now name the helper.
+- **Self-check item `fleetd-socket`:** in a two-user deployment nothing is dispatched unless fleetd listens on a socket inside the control directory that is still its own, owned by its user, with no group or other permission.
+- **`fleet-env-check.sh`** has a `FLEETD_LISTEN` row when the setting is set (a value fleetd would refuse is a `fail` row).
+- **After review.** Two starts on one stale socket can no longer both bind: the check and the naming step hold a lock on the folder (`LISTEN_START_BUSY` after 10 seconds), and the socket gets its name by a hard link, so a file that appeared since the check is never replaced (`LISTEN_PATH_CHANGED`). The helper refuses TCP when the deployment file is present (exit 103), sources in zsh, passes `-g` to curl, says when the socket's folder cannot be entered, and uses exit codes 100 to 106 for its own errors so they cannot be taken for curl's.
+- **Tests:** `fleetd/tests/test_listen.py` (the hermetic half of the port-takeover test), `lib/tests/test-fleetd-http.sh`.
+
 ## 0.216.1 / fleet-controller 0.125.2 / ticket-planner 0.93.1 (2026-12-15) — JSON checks on jq 1.6
 
 - **Fix: an empty value passed the JSON checks on jq 1.6** (Debian 12). `jq -e <filter>` on empty input exits 0 on jq 1.6 and 4 on jq 1.7. A check such as `echo "$X" | jq -e 'type == "array"'` therefore let an empty `X` through. Worst case: nothing that creates a manifest writes `flags`, so the first `flow.sh` transition of a ticket or an epic exited 2 ("invalid JSON text passed to --argjson") and so did each later try. Other cases: an empty manifest file read as a valid one, `merge-poll.sh` took a Review ticket with no `flags` as reviewed, and the merge gate took empty `gh pr checks` output as a list of checks.
