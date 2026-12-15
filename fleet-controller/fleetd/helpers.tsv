@@ -21,8 +21,8 @@ pr-verify	gh pr view <n> --repo=<r> --json headRefName,baseRefName,state,isCross
 directive-fetch	directive-fetch.sh <TID> (facts.read_directive; FLEET_CONTROL_FACTS only)	control	tracker	-	inherit	30	-	-
 worktree	worktree.sh release_worktree	worker-step	none	WT_HELPER WT_TID	inherit	120	working repository	working repository
 pipeline-finalize	pipeline-finalize.sh	control	tracker github	-	inherit	120	pipeline log	pipeline log
-phase-terminal-write	spawn-helper.sh phase_terminal_write	control	none	PTW_*	inherit	30	pipeline log	pipeline log; heartbeat log
-phase-bracket-open	spawn-helper.sh phase_bracket_open	control	none	PBO_*	inherit	30	pipeline log	pipeline log
+phase-terminal-write	spawn-helper.sh phase_terminal_write	control	none	PTW_* LOG_FILE	inherit	30	pipeline log	pipeline log; heartbeat log
+phase-bracket-open	spawn-helper.sh phase_bracket_open	control	none	PBO_* LOG_FILE	inherit	30	pipeline log	pipeline log
 spawn-capture	spawn-helper.sh spawn_capture	control	none	CPR_* CLAUDE_SKILLS_LIB	inherit	30	return text	agent log
 detect-resume	detect-resume.sh	control	tracker github	CLAUDE_SKILLS_LIB	project	60	pipeline log; manifest	-
 ticket-type	manifest-read.sh get_ticket_manifest_field	control	none	-	inherit	30	manifest	-
@@ -32,10 +32,10 @@ fleet-env-check	fleet-env-check.sh	control	tracker github slack worker-command	F
 lib-sync-check	lib-sync-check.sh entry	control	none	-	inherit	10	install record	synced script folder
 router-step	router-step.sh	control	github verify-login	CLAUDE_SKILLS_LIB TICKET_RUN_TRIGGER	project	30-90	pipeline log; return text	pipeline log; agent log
 prescan-run	prescan-run.sh	control	github ssh-agent	CLAUDE_SKILLS_LIB TICKET_RUN_TRIGGER	project	30-180	repositories	pipeline log
-plan-review	plan-review.sh	control	none	CLAUDE_SKILLS_LIB TICKET_RUN_TRIGGER	project	60	pipeline log; plan; notes.md	pipeline log; instructions file
+plan-review	plan-review.sh	control	none	CLAUDE_SKILLS_LIB TICKET_RUN_TRIGGER LOG_FILE	project	60	pipeline log; plan; notes.md	pipeline log; instructions file
 gitnexus-refresh	gitnexus-refresh.sh	worker-step	github ssh-agent	CLAUDE_SKILLS_LIB	project	60	pipeline log	working repository index
 playwright-scrub	playwright-scrub.sh	control	verify-login	CLAUDE_SKILLS_LIB	project	30	browser snapshots	browser snapshots; pipeline log
-plog	plog.sh	control	none	CLAUDE_SKILLS_LIB TICKET_RUN_TRIGGER	project	30	-	pipeline log
+plog	plog.sh	control	none	CLAUDE_SKILLS_LIB TICKET_RUN_TRIGGER LOG_FILE	project	30	-	pipeline log
 flow-run	flow-run.sh	control	tracker	FLEET_STATE_DIR FLEET_PIPELINE_LOG_DIR LOG_FILE	item	60	manifest; workflow.json	manifest; outbox; pipeline log
 outcome-label-check	outcome-label-check.sh	control	none	LOG_FILE	item	30	pipeline log	pipeline log
 plan-commit	plan-commit.sh	control	none	LOG_FILE	item	30	plan; manifest	manifest

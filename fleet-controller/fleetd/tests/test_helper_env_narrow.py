@@ -252,8 +252,10 @@ class CallSiteNamesArriveWhole(_Case):
                'TICKET_DIR': '/t', 'REPOS_ROOT': '/r',
                'FLEET_STATE_DIR': '/s', 'FLEET_PIPELINE_LOG_DIR': '/l'}
         rows = helper.read_table()
+        # Every row a table item or a phase bracket starts with this one.
         items = [i for i, r in rows.items() if r['cwd'] == 'item']
-        self.assertGreater(len(items), 4)
+        items += ['plan-review', 'phase-bracket-open', 'phase-terminal-write']
+        self.assertGreater(len(items), 7)
         given = orchestration.build_item_env(ctx, environ={})
         for helper_id in items:
             with self.subTest(id=helper_id):
