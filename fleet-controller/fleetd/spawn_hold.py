@@ -80,7 +80,7 @@ EXCHANGE_NOT_READY = 'EXCHANGE_NOT_READY'
 
 #: What fleetd waits for, per code of a managed deployment.
 _ENFORCE_TEXT = {
-    'NOTES_UNREADABLE': 'its notes.md cannot be read, so fleetd cannot see '
+    'NOTES_UNREADABLE': 'its notes cannot be read, so fleetd cannot see '
                         'whether a question is open',
     'PLAN_UNREADABLE': 'its plan cannot be read',
     'PLAN_NOT_SHOWABLE': 'its plan is too large to show to the person who '

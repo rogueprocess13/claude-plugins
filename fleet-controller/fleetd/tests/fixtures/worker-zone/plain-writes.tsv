@@ -30,7 +30,8 @@ fleet-controller/fleetd/post_dispatch.py	4	control: the pending post-dispatch re
 fleet-controller/fleetd/pusher.py	2	control in the split layout: the board cursor lock and its folder; beside the outbox without it
 fleet-controller/fleetd/router_step.py	1	control: a temporary return file
 fleet-controller/fleetd/store.py	1	control: the store's folder
-fleet-controller/fleetd/supervisor.py	24	control: the queue, run, exit, fence, generation and kill records, the token, the lock; the worker output capture, in the state folder (local backend only)
+# allow-growth: half a line is taken back from the spawn queue, control's own file, after a failed append (managed only)
+fleet-controller/fleetd/supervisor.py	25	control: the queue, run, exit, fence, generation and kill records, the token, the lock; the worker output capture, in the state folder (local backend only)
 fleet-controller/fleetd/terminal_decision.py	1	the terminal /dev/tty, not a file
 fleet-controller/fleetd/version_drift.py	5	control: the version files
 fleet-controller/fleetd/worker_env.py	4	control: the names-only reports; the settings list in the checkout (maintainer command)

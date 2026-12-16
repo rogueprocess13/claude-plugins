@@ -3289,13 +3289,13 @@ def _queue_append_entry(state_dir, entry, undo=False):
             entries, _malformed = _parse_queue_with_malformed(state_dir)
             if any(e.get('tid') == entry.get('tid') for e in entries):
                 return False
-            size = (queue_file.stat().st_size
-                    if undo and queue_file.exists() else 0)
+            size = None
             try:
                 with open(queue_file, 'a') as f:
+                    size = f.tell()
                     f.write(json.dumps(entry, separators=(',', ':')) + '\n')
             except OSError:
-                if undo and queue_file.exists():
+                if undo and size is not None:
                     os.truncate(queue_file, size)
                 raise
             return True
