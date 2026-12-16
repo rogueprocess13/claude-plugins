@@ -542,6 +542,8 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_control_facts_off_cycle_trace.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_control_facts_flag.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_terminal_decision.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_enforce.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_enforce_records.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_facts.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_facts_supervisor.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_generation_resolve.py -v

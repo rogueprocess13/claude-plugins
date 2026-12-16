@@ -61,6 +61,7 @@ try:
     from . import content_id as cid
     from . import control_lines as cl
     from . import decisions as dc
+    from . import enforce
     from . import ledger as lg
     from . import worker_file as wf
 except ImportError:  # run as a plain script
@@ -68,6 +69,7 @@ except ImportError:  # run as a plain script
     from fleetd import content_id as cid
     from fleetd import control_lines as cl
     from fleetd import decisions as dc
+    from fleetd import enforce
     from fleetd import ledger as lg
     from fleetd import worker_file as wf
 
@@ -121,6 +123,9 @@ TOPIC_CLASS_LOOSEN_SEEN = 'class-loosen-seen'
 # class reset left it to the gate). A rebuild sets both first-gate marks
 # from it, as from a `class` fact (TicketFacts.questions_gate_seen).
 TOPIC_GATE_SEEN = 'gate-seen'
+# control-enforcement E1: a person began or went on with a run of the ticket
+# (managed deployments only; `Recorder.record_start` is the one writer).
+TOPIC_START = 'ticket-start'
 NOTE_TOPICS = (TOPIC, TOPIC_TERMINAL, TOPIC_RULE_MISMATCH,
                TOPIC_PLAN_UNREADABLE, TOPIC_GAP, TOPIC_FILE_MISSING,
                TOPIC_LINE, TOPIC_LINES_START, TOPIC_APPROVAL_OBSERVED,
@@ -133,7 +138,7 @@ NOTE_TOPICS = (TOPIC, TOPIC_TERMINAL, TOPIC_RULE_MISMATCH,
                TOPIC_CLASS_LOOSEN_SEEN, TOPIC_DIRECTIVE,
                TOPIC_DIRECTIVE_EFFECTIVE, TOPIC_DIRECTIVE_HOLD,
                TOPIC_DIRECTIVE_MALFORMED, TOPIC_DIRECTIVE_PARENT,
-               TOPIC_DIRECTIVE_HOLD_TOLD, TOPIC_GATE_SEEN)
+               TOPIC_DIRECTIVE_HOLD_TOLD, TOPIC_GATE_SEEN, TOPIC_START)
 # The timed codes of `control_hold.CODES`, that is `CODES` minus
 # `PERSON_CODES` (a test holds the two equal; this module does not import
 # control_hold). `DIRECTIVE_CHANGED` (slice 6b) is a person code and no
@@ -371,6 +376,7 @@ def past_gate(position):
 # log line and one notice. A later drain still reads it when it frees.
 OPEN_BUSY_FAULT_SECS = 60.0
 LEDGER_BUSY = 'LEDGER_BUSY'
+LEDGER_NOT_ENFORCED = 'LEDGER_NOT_ENFORCED'
 
 VALUE_LIMIT = 16 * 1024           # bytes of one fact's `value` (D2)
 FILE_VALUE_LIMIT = 512            # characters of one facts-file value
@@ -1702,7 +1708,7 @@ def _prefix_len(stored, bullet):
     return len(shorter) if _boundary(shorter, longer) else 0
 
 
-def match_questions(keys, bullets):
+def match_questions(keys, bullets, keep_empty=False):
     """Match the bullets of notes.md to the stored keys (design D3,
     "Identity and matching").
 
@@ -1713,13 +1719,18 @@ def match_questions(keys, bullets):
     bullet matched. Only `open` keys match by prefix; a `released` key
     matches only its exact text. A key takes at most one bullet: open
     bullets first, then answered ones, each in file order. An open bullet
-    that matches nothing is a new key; an answered one is nothing."""
+    that matches nothing is a new key; an answered one is nothing.
+
+    A bullet with no text is passed over. With `keep_empty` (a managed
+    deployment) an open one reads as EMPTY_QUESTION and so gets one key."""
     taken = set()
     changes = []
     texts = {key: entry['text'] for key, entry in keys.items()}
     order = ([b for b in bullets if b[0] == OPEN]
              + [b for b in bullets if b[0] != OPEN])
     for state, text in order:
+        if not text and keep_empty and state == OPEN:
+            text = EMPTY_QUESTION
         if not text:
             continue
         exact = [key for key, stored in texts.items()
@@ -1757,6 +1768,8 @@ def match_questions(keys, bullets):
 
 KEY_PREFIX = 12                   # characters of a key a person sees
 _PREFIX = re.compile(r'[0-9a-f]{12}\Z')
+# What an open bullet with no text reads as (`match_questions`, keep_empty).
+EMPTY_QUESTION = 'The worker left a question without a text'
 SHOWN_LIMIT = 200                 # characters of one displayed question
 # Marks of a listed question (`list_questions`): the open bullet that
 # matches the key; an answered bullet of the key; the key's stored text from
@@ -2131,6 +2144,23 @@ def gate_seen_ext_ok(ext):
             and _ticket_epoch_ok(ext) and _step_ok(ext['position']))
 
 
+START_KEYS = ('ticket', 'epoch', 'generation', 'by', 'entry', 'log_lines')
+
+
+def start_ext_ok(ext):
+    """A `ticket-start` note (control-enforcement E1): the run `epoch` a
+    person began or went on with, the queue entry's own timestamp, and the
+    complete lines of the ticket's log at that moment. Exactly these keys
+    (and the ledger writer's own `_` ones)."""
+    return (isinstance(ext, dict)
+            and {k for k in ext if not str(k).startswith('_')}
+            == set(START_KEYS)
+            and _ticket_epoch_ok(ext) and ext['epoch'] >= 1
+            and ext['by'] == enforce.PERSON
+            and enforce.timestamp_ok(ext['entry'])
+            and _int_ok(ext['log_lines']))
+
+
 def reap_mark_ext_ok(ext):
     """A `reap-mark` note (slice 4b, revision 10): the ledger seq fleetd
     had read when it reaped a worker of the ticket."""
@@ -2260,7 +2290,11 @@ NOTE_CHECKS = {
     TOPIC_DIRECTIVE_HOLD_TOLD: directive_hold_told_ext_ok,
     TOPIC_DIRECTIVE_MALFORMED: directive_malformed_ext_ok,
     TOPIC_DIRECTIVE_PARENT: directive_parent_ext_ok,
+    # Written by `Recorder.record_start` only, never queued.
+    TOPIC_START: start_ext_ok,
 }
+# The steps whose latest spawn record `FactsIndex.step_seq` keeps.
+START_STEPS = ('STEP_3_5', 'STEP_4')
 # The directive topics `directive_apply` rebuilds from.
 DIRECTIVE_TOPICS = (TOPIC_DIRECTIVE, TOPIC_DIRECTIVE_EFFECTIVE,
                     TOPIC_DIRECTIVE_HOLD, TOPIC_DIRECTIVE_MALFORMED,
@@ -2560,6 +2594,11 @@ class FactsIndex:
     def __init__(self):
         self.tickets = {}
         self.spawns = {}           # tid -> {(position, generation): plan_id}
+        # control-enforcement E1. tid -> its latest start record (the note's
+        # keys plus `seq` and `ts`); (tid, step) -> (seq, generation) of the
+        # latest spawn record of STEP_4 and STEP_3_5.
+        self.starts = {}
+        self.step_seq = {}
         self.last_spawn_gen = {}   # tid -> generation
         self.intents = set()       # intent ids seen in the ledger
         self.lines = {}            # tid -> [fleetd-line entry], oldest first
@@ -2635,6 +2674,7 @@ class FactsIndex:
             if (record.get('type') == 'phase-spawn' and _int_ok(seq)
                     and isinstance(record.get('ticket'), str)):
                 self.spawn_seq[record['ticket']] = seq
+                self._step_spawn(record, ext, seq)
         elif kind == 'decision':
             found = person_decision(record)
             if found is not None:
@@ -2669,6 +2709,11 @@ class FactsIndex:
             elif topic == TOPIC_GATE_SEEN:
                 if gate_seen_ext_ok(ext):
                     self.apply_gate_seen(ext)
+                else:
+                    self.skipped += 1
+            elif topic == TOPIC_START:
+                if start_ext_ok(ext) and _int_ok(seq):
+                    self.apply_ticket_start(ext, seq, record.get('ts'))
                 else:
                     self.skipped += 1
             elif topic == TOPIC_REAP_MARK:
@@ -2751,6 +2796,34 @@ class FactsIndex:
                         del kept[0]
                 else:
                     self.skipped += 1
+
+    def _step_spawn(self, record, ext, seq):
+        """Keep the spawn record of a step the enforcement rule asks about.
+        A `late` record was written after the fact and stands for nothing."""
+        step = (record.get('content') or {}).get('position')
+        if (step in START_STEPS and _int_ok(record.get('generation'))
+                and not (isinstance(ext, dict) and ext.get('late'))):
+            self.step_seq[(record['ticket'], step)] = (
+                seq, record['generation'])
+
+    def step_of_run(self, tid, step):
+        """The seq of the latest spawn record of `step` in the ticket's
+        current run, or None."""
+        found = self.step_seq.get((tid, step))
+        facts = self.tickets.get(tid)
+        floor = facts.spawn_floor() if facts is not None else None
+        if found is None or (floor is not None and found[1] <= floor):
+            return None
+        return found[0]
+
+    def apply_ticket_start(self, ext, seq, ts):
+        """A `ticket-start` note: a higher run number begins new facts, the
+        current one leaves them. A lower one is an old record's number and
+        is passed over."""
+        if self._epoch(ext['ticket'], ext['epoch']) is None:
+            return
+        self.starts[ext['ticket']] = {
+            **{key: ext[key] for key in START_KEYS}, 'seq': seq, 'ts': ts}
 
     def _policy(self, record, ext):
         tid = record.get('ticket')
@@ -3303,6 +3376,12 @@ class Recorder:
       directive_read(tid, t) fleetd's fetch of the ticket's parent epic and
                              its Branch Directive (`read_directive`), or
                              None: no directive is fetched (slice 6a)
+
+    Managed deployments (control-enforcement E1): `assurance` gives the
+    level of every record, `managed` turns on the strict reading. The calls
+    of that deployment (`settle`, `record_start`, `record_spawn_now`,
+    `judge_inputs`, `open_of`) do wait for the ledger, with a limit, on the
+    main thread; none raises.
     """
 
     def __init__(self, root, pending_path, facts_dir, repos_root=None,
@@ -3310,8 +3389,16 @@ class Recorder:
                  notify=None, log=None, clock=None, threaded=True,
                  interval=1.0, latest_generation=None, pr_read=None,
                  worker_running=None, group_alive=None,
-                 directive_read=None):
+                 directive_read=None, assurance=None, managed=False):
         self.root = str(root)
+        self._assurance = assurance
+        self._managed = managed is True
+        # Managed: the ledger holds records below `enforced`, so nothing is
+        # appended to it (LEDGER_NOT_ENFORCED).
+        self._not_enforced = False
+        self._ledger_since = ''
+        # Tickets whose start record may or may not have been written.
+        self._start_unsure = set()
         self.pending_path = str(pending_path)
         self.facts_dir = str(facts_dir)
         self._repos_root = repos_root or (lambda tid: None)
@@ -4605,6 +4692,223 @@ class Recorder:
                     'directive_state': self.index.directive_values(
                         facts)['state']}
 
+    # ── enforcement (managed deployments, main thread) ──
+
+    def usable(self):
+        """The ledger was read, has no fault and can take an enforced
+        record."""
+        return (self._loaded_once and self.state == 'ok'
+                and not self._not_enforced and not self.ledger.fault)
+
+    def ledger_problem(self):
+        """'' (also before the first read), the fault's code, or
+        LEDGER_NOT_ENFORCED."""
+        if self._not_enforced:
+            return LEDGER_NOT_ENFORCED
+        ledger = self.ledger
+        if ledger is not None and ledger.fault:
+            return ledger.fault
+        if self.state == 'fault':
+            return self._fault_told or lg.LEDGER_UNAVAILABLE
+        return ''
+
+    def ledger_since(self):
+        """The time of the ledger's first record, '' before the first
+        read."""
+        return self._ledger_since
+
+    def settle(self, tid, timeout=2.0):
+        """Apply and append what waits, now and on this thread, so the facts
+        of `tid` hold every boundary submitted so far. Starts no read of a
+        pull request or a directive and waits for none: the drain runs those
+        outside its lock. False when something of `tid` still waits."""
+        if not self._drain_lock.acquire(timeout=timeout):
+            return False
+        try:
+            self._settle_locked()
+            with self._lock:
+                return not any(intent.get('tid') == tid
+                               for intent in self._intents)
+        except Exception as exc:  # noqa: BLE001 - the caller waits
+            self._log(f'settle for {tid} failed '
+                      f'({type(exc).__name__}: {exc})')
+            return False
+        finally:
+            self._drain_lock.release()
+
+    def _settle_locked(self):
+        # As a drain pass: a file read by the last pass may have changed.
+        self._reads.clear()
+        self._planned.clear()
+        if self.state in ('ok', 'fault'):
+            self._apply_all()
+        if self.state == 'ok':
+            self._append_all()
+        self._write_pending()
+
+    def start_of(self, tid):
+        """The ticket's latest start record as a dict, or None."""
+        with self._lock:
+            found = self.index.starts.get(tid)
+            return dict(found) if found is not None else None
+
+    def run_done(self, tid):
+        """Whether the ticket's current run ended with `done`."""
+        with self._lock:
+            facts = self.index.tickets.get(tid)
+            return facts is not None and facts.terminal_gen is not None
+
+    def open_of(self, tid):
+        """'none', 'some' or 'unknown': is a question of the ticket open?
+        Reads notes.md now and records nothing. `unknown` when the file or
+        the ledger cannot be read."""
+        try:
+            notes = read_notes(tid, self._repos_root(tid))
+            if notes is None or not self._loaded_once:
+                return 'unknown'
+            with self._lock:
+                facts = self.index.tickets.get(tid)
+                entries = (list(facts.questions.values())
+                           if facts is not None else [])
+            if any(entry['state'] == OPEN for entry in entries):
+                return 'some'
+            # A released key matches its exact text only (match_questions).
+            released = {entry['text'] for entry in entries}
+            return ('some' if any((text or EMPTY_QUESTION) not in released
+                                  for state, text in read_questions(notes)
+                                  if state == OPEN) else 'none')
+        except Exception as exc:  # noqa: BLE001 - unknown starts nothing
+            self._log(f'questions of {tid} not read '
+                      f'({type(exc).__name__}: {exc})')
+            return 'unknown'
+
+    def _write_now(self, timeout, write):
+        """Append one record on this thread. '' when it is written, else the
+        ledger's code. The drain lock keeps the background writer out, so
+        its records and this one do not mix; what waited is written first."""
+        deadline = self._monotonic() + timeout
+        if not self._drain_lock.acquire(timeout=timeout):
+            return LEDGER_BUSY
+        try:
+            self._settle_locked()
+            while True:
+                if not self.usable():
+                    return self.ledger_problem() or LEDGER_BUSY
+                got = write()
+                if (got.code != LEDGER_BUSY
+                        or self._monotonic() >= deadline):
+                    break
+                time.sleep(0.02)
+            record = got.record
+            if record is None:
+                return got.code
+            with self._release_lock:
+                # This process's own: no reason to read the ledger again.
+                self._own_seqs.add(record['seq'])
+                self._dc_own.add(record['seq'])
+            with self._lock:
+                self.index.add(record)
+            return ''
+        except Exception as exc:  # noqa: BLE001 - never "written"
+            self._log(f'record not written ({type(exc).__name__}: {exc})')
+            return lg.LEDGER_WRITE_FAILED
+        finally:
+            self._drain_lock.release()
+
+    def record_start(self, tid, epoch, entry, generation, log_lines,
+                     timeout=5.0):
+        """Write the start record of run `epoch`, made by a person's queue
+        entry with the timestamp `entry`. '' when it is written. One entry
+        never makes two records. Call `settle` before the run number is
+        chosen: the end of the last run may still wait."""
+        ext = {'ticket': tid, 'epoch': epoch, 'generation': generation,
+               'by': enforce.PERSON, 'entry': entry, 'log_lines': log_lines}
+
+        def append():
+            if tid in self._start_unsure:
+                # The last try may have been written after all.
+                found = lg.scan(self.ledger.root, head_seq=self.ledger.seq,
+                                keep=lg.KEEP_TO_HEAD)
+                if found.error:
+                    return lg.Result(lg.LEDGER_OUTCOME_UNKNOWN)
+                for record in reversed(found.records):
+                    old = record.get('ext') or {}
+                    if (record.get('topic') == TOPIC_START
+                            and start_ext_ok(old)
+                            and all(old[k] == ext[k]
+                                    for k in ('ticket', 'epoch', 'entry'))):
+                        return lg.Result(lg.OK, record)
+            return self.ledger.append_locked('note', {'topic': TOPIC_START},
+                                             ext)
+
+        def write():
+            if epoch < self.epoch_of(tid):
+                return lg.Result(dc.BAD_ARGUMENT)
+            return self.ledger.run_locked(append)
+
+        if not start_ext_ok(ext):
+            return dc.BAD_ARGUMENT
+        known = self.start_of(tid)
+        if known and (known['epoch'], known['entry']) == (epoch, entry):
+            return ''
+        code = self._write_now(timeout, write)
+        if code == lg.LEDGER_OUTCOME_UNKNOWN:
+            self._start_unsure.add(tid)
+        elif not code:
+            self._start_unsure.discard(tid)
+        return code
+
+    def record_spawn_now(self, tid, position, generation, plan_id,
+                         timeout=5.0):
+        """Write the `phase-spawn` record before the fork. '' when it is
+        written or was there already. The same content as `_append_spawn`,
+        whose later try then finds a duplicate and skips."""
+        fetched = {'ticket': tid, 'position': position, 'plan_id': plan_id}
+        return self._write_now(timeout, lambda: dc.record_policy(
+            self.ledger, tid, 'phase-spawn',
+            lambda: cid.compute(tid, 'phase-spawn', 'position-v1',
+                                fetch=lambda *_: dict(fetched),
+                                display=False),
+            'phase-dispatch', generation=generation, position=position,
+            ext={'epoch': self.epoch_of(tid)}))
+
+    def judge_inputs(self, tid, step, plan):
+        """The `enforce.Inputs` of the ticket's `step`, or a wait code. Call
+        `settle` first. `plan` is the plan's `content_id.Computed` now, taken
+        with `display=False` (a plan too large to show still has its id), or
+        None."""
+        try:
+            if not self.usable():
+                return 'FACTS_PENDING'
+            readable = plan is not None and plan.ok
+            with self._lock:
+                facts = self.index.tickets.get(tid) or TicketFacts()
+                epoch, mode, cls = facts.epoch, facts.mode, facts.cls
+                step4 = self.index.step_of_run(tid, 'STEP_4')
+                reconciled = self.index.step_of_run(tid, 'STEP_3_5')
+            found = dc.standing(self.ledger, tid, epoch,
+                                plan.content_id if readable else None)
+            if found.code != dc.OK:
+                return 'FACTS_PENDING'
+            size = cid.plan_display_size(plan) if readable else None
+            decided = found.record['seq'] if found.record else None
+            return enforce.Inputs(
+                step=_STEP_OF.match(step).group(0), mode=mode, cls=cls,
+                open=self.open_of(tid), person=found.person,
+                person_run=found.run, person_plan=found.plan,
+                policy=found.policy,
+                plan=('unreadable' if size is None else
+                      'too-large' if size > cid.DISPLAY_LIMIT else 'ok'),
+                step4=step4 is not None,
+                no_after=(found.person == 'no' and step4 is not None
+                          and decided > step4),
+                reconciled=(reconciled is not None and decided is not None
+                            and reconciled > decided))
+        except Exception as exc:  # noqa: BLE001 - the step waits
+            self._log(f'judge inputs of {tid} not read '
+                      f'({type(exc).__name__}: {exc})')
+            return 'FACTS_PENDING'
+
     # ── the drain (background thread) ──
 
     def drain_once(self):
@@ -4676,7 +4980,8 @@ class Recorder:
         try:
             if self.ledger is None:
                 self.state = 'opening'
-                self.ledger = lg.Ledger(self.root, log=self._ledger_log)
+                self.ledger = lg.Ledger(self.root, log=self._ledger_log,
+                                        assurance=self._assurance)
             elif self.ledger.fault:
                 if self.ledger.reopen().code != lg.OK:
                     self._fault(self.ledger.fault)
@@ -4709,6 +5014,10 @@ class Recorder:
         if found.error:
             self._fault(found.error.get('code', 'LEDGER_UNREADABLE'))
             return
+        if found.records:
+            self._ledger_since = found.records[0]['ts']
+        if self._managed:
+            self._not_enforced = enforce.not_enforced(found.records)
         if self._loaded_once:
             # Re-opened after a fault: memory is ahead of the ledger and
             # stays; the records still waiting are appended next.
@@ -5480,7 +5789,8 @@ class Recorder:
                                              if isinstance(b, (list, tuple))
                                              and len(b) == 2)
                          if s in (OPEN, ANSWERED) and isinstance(t, str)]
-                changes, present = match_questions(facts.questions, clean)
+                changes, present = match_questions(
+                    facts.questions, clean, keep_empty=self._managed)
                 # Open keys no bullet matched (the bullet was deleted or
                 # reworded past matching): still open, counted on health.
                 facts.question_unmatched = sum(
@@ -7661,6 +7971,8 @@ class Recorder:
 
     def _append_all(self):
         appended = 0
+        if self._not_enforced:
+            return 0
         while self.state == 'ok' and not self._stop.is_set():
             with self._lock:
                 if not self._jobs:
