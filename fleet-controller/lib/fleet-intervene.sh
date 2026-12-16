@@ -725,8 +725,14 @@ fleet_can_restart() {
   local log_file="${workspace}/${tid}-pipeline.log"
 
   # Check auto-restart enabled. Default is enabled; set FLEET_AUTO_RESTART=false
-  # to opt out.
-  if [ "${FLEET_AUTO_RESTART:-true}" != "true" ]; then
+  # to opt out. (config.sh of the pipeline sets it to false when it is unset,
+  # so "enabled" holds only where that file was not sourced.) With two users
+  # unset is off, whatever was sourced.
+  local auto_restart="${FLEET_AUTO_RESTART:-true}"
+  if [ -z "${FLEET_AUTO_RESTART:-}" ] && fleet_two_user; then
+    auto_restart=false
+  fi
+  if [ "$auto_restart" != "true" ]; then
     echo "fleet_can_restart: auto-restart disabled (set FLEET_AUTO_RESTART=false to disable)"
     return 1
   fi

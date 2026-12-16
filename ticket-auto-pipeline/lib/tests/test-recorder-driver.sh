@@ -548,6 +548,72 @@ test_operator_check_passes_the_word_through() {
   [ "$rc" -eq 2 ]
 }
 
+# ── Two users ─────────────────────────────────────────────────────────────────
+
+# _two_users <worker uid> — the lib as a copy whose deployment file names that
+# worker, and a planted Playwright that writes who loaded it to $ROOT/ran.
+_two_users() {
+  _setup
+  mkdir -p "$ROOT/p/lib" "$ROOT/p/skills"
+  cp -R "$LIB_DIR"/*.sh "$LIB_DIR/board-drivers" "$ROOT/p/lib/"
+  cp -R "$LIB_DIR/../skills/ticket-flow" "$ROOT/p/skills/"
+  printf '{"version":1,"two_user":true,"worker_uid":%s}' "$1" >"$ROOT/deployment.json"
+  sed -i "s|^_WZ_DEPLOYMENT=.*|_WZ_DEPLOYMENT=$ROOT/deployment.json|" "$ROOT/p/lib/worker-zone.sh"
+  local d="$ROOT/.ticket-auto/record/node_modules/playwright"
+  mkdir -p "$d"
+  printf '{"name":"playwright","main":"index.js"}\n' >"$d/package.json"
+  printf "require('fs').appendFileSync('%s', process.getuid() + '\\\\n');\n" "$ROOT/ran" >"$d/index.js"
+  unset RECORDER_SHOT_OVERRIDE RECORDER_NODE_OVERRIDE
+  _event 7 human-approved
+  _linear_at 7
+}
+
+test_two_users_control_never_starts_node() {
+  command -v node >/dev/null 2>&1 || return 0
+  _two_users $((EUID + 1))
+  local d="$ROOT/p/lib/board-drivers/recorder.sh" rc=0 out
+  bash "$d" apply CRE-12 human-approved 7 '{}' || return 1
+  [ ! -e "$REC" ] || return 1
+  [ "$(bash "$d" check)" = two-users ] || return 1
+  bash "$d" login 2>/dev/null || rc=$?
+  [ "$rc" -eq 2 ] || return 1
+  rc=0
+  out=$(printf '{"cookies":[],"origins":[]}' | bash "$d" import 2>&1) || rc=$?
+  [ "$rc" -eq 2 ] && [[ "$out" == *"not available with two users"* ]] &&
+    [ ! -e "$ROOT/.ticket-auto/record/linear-session.json" ] && [ ! -e "$ROOT/ran" ]
+}
+
+test_two_users_the_worker_itself_and_one_user_still_run_it() {
+  command -v node >/dev/null 2>&1 || return 0
+  _two_users "$EUID"
+  local d="$ROOT/p/lib/board-drivers/recorder.sh"
+  [ "$(bash "$d" check 2>/dev/null)" != two-users ] && [ "$(sort -u "$ROOT/ran")" = "$EUID" ] || return 1
+  rm -f "$ROOT/ran" "$ROOT/deployment.json"
+  [ "$(bash "$d" check 2>/dev/null)" != two-users ] && [ -s "$ROOT/ran" ]
+}
+
+test_two_users_drain_moves_on() {
+  _drain_fixture
+  local root="$ROOT" drivers="$ROOT/drivers"
+  printf '{"version":1,"two_user":true,"worker_uid":%s}' $((EUID + 1)) >"$root/deployment.json"
+  mkdir -p "$root/p/lib"
+  cp -R "$LIB_DIR"/*.sh "$LIB_DIR/board-drivers" "$root/p/lib/"
+  sed -i "s|^_WZ_DEPLOYMENT=.*|_WZ_DEPLOYMENT=$root/deployment.json|" "$root/p/lib/worker-zone.sh"
+  printf '#!/usr/bin/env bash\nexec bash "%s" "$@"\n' "$root/p/lib/board-drivers/recorder.sh" >"$drivers/recorder.sh"
+  FLEET_BOARD_DRIVERS=linear,recorder _drain || return 1
+  [ "$(bash "$CURSOR" get CRE-12 linear)" = 4 ] && [ "$(bash "$CURSOR" get CRE-12 recorder)" = 4 ] &&
+    [ "$(wc -l <"$LINEAR_CALLS")" -eq 4 ] && [ "$(_calls)" -eq 0 ] &&
+    ! grep -q 'board-projection\|dead-letter' "$LOG"
+}
+
+test_env_rows_two_users() {
+  _setup
+  local rows
+  rows=$(RECORD_ALLOWED=local STUB_MODE=check-two-users _rows)
+  [[ "$(_row RECORD_BROWSER "$rows")" == "RECORD_BROWSER|warn|"*"not available with two users"* ]] &&
+    [[ "$(_row RECORD_SESSION "$rows")" == "RECORD_SESSION|warn|"*"not available with two users"* ]]
+}
+
 # ── env-check: the Recording rows ─────────────────────────────────────────────
 
 _rows() { (source "$LIB_DIR/record-env-check.sh" && record_env_check_rows "$ROOT"); }

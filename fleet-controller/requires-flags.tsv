@@ -43,4 +43,6 @@ FLEET_CONTROL_FACTS	ticket-auto-pipeline	0.212.0
 # start (TWO_USER_PIPELINE_TOO_OLD).
 # 0.220.0: every control-run script reads a worker's files through
 # lib/worker-zone.sh (two-user-split P3c).
-two-user-deployment	ticket-auto-pipeline	0.220.0
+# 0.221.0: control never starts the recorder board driver's browser code,
+# which is in a folder a worker can write (two-user-split P9).
+two-user-deployment	ticket-auto-pipeline	0.221.0

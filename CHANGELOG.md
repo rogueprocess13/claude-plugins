@@ -17,6 +17,18 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.221.0 / fleet-controller 0.132.0 (2026-12-15) — no first start without a person
+
+Two-user deployments only (slice P9). With no `/etc/fleet-controller/deployment.json` nothing changes. Not a security boundary until the split is enforced.
+
+- **`FLEET_AUTO_DISPATCH` is refused.** The finding stays and says that a person dispatches the epic; so does a dry run. A cleanup ticket of the epic cleanup sweep then waits for a person too.
+- **The start-up reconcile, `FLEET_AUTO_RESUME_STALLED` and the monitor's restart** queue a ticket only when fleetd's own record says it started a worker for it before: a `workers` row of the store, else a run, fence, last-generation or exit record in the control directory. A pipeline log or a manifest alone starts nothing, and is not dead-lettered either.
+- **No answer from the record** leaves the ticket alone for that time. fleetd asks again after 60 seconds, then up to every 15 minutes.
+- **Fix: the reconcile scans the log directory.** fleetd passed its control directory, which holds no pipeline log, so neither the start-up scan nor the reconcile after a worker's exit found a ticket. The restart count and the marker use the real log. One user with the split layout has the same defect and is left as it is (`docs/control-trust-debt.md` section 13c).
+- **`FLEET_AUTO_RESTART` unset is off** with two users, whatever was sourced.
+- **The `recorder` board driver does nothing in a control process.** It loads Playwright from `$REPOS_ROOT/.ticket-auto/record`, a folder a worker can write, so a worker's code ran as control with the tracker key. `apply` is now a clean skip, `check` answers `two-users` (the environment check shows "not available with two users"), `login` and `import` are refused, and fleetd says once at its start that the setting names it. One user is unchanged.
+- **Docs:** every path that queues or starts a ticket, in `docs/control-trust-debt.md` section 13c. `features.json` no longer says that crash recovery is on when `FLEET_AUTO_RESTART` is unset.
+
 ## 0.220.0 / fleet-controller 0.131.0 (2026-12-15) — control's bash reads of worker files
 
 Two-user deployments only (slice P3c). With no `/etc/fleet-controller/deployment.json` the scripts read by path as before, but for the two notes at the end.

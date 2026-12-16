@@ -8,7 +8,13 @@
 #   recorder.sh login     headed browser; saves the Linear session
 #   recorder.sh import    saves a Playwright storage state read from stdin
 #   recorder.sh check     prints ok | browser-missing | no-session | expired |
-#                         timeout | error
+#                         timeout | error | two-users
+#
+# Two users (/etc/fleet-controller/deployment.json). board-shot.mjs loads
+# Playwright from $REPOS_ROOT/.ticket-auto/record, a folder a worker can write.
+# So a process that is not the worker's own never starts node here: `apply`
+# does nothing and exits 0 (the drain goes on, nothing is retried), `check`
+# prints `two-users`, `login` and `import` are refused with exit 2.
 #
 # `apply` exits 0 for every input: a recording problem is a manifest entry,
 # never a failed drain. It writes only under <ticket dir>/artifacts/recordings/
@@ -48,6 +54,16 @@ _RD_LIB_DIR="$(cd "$_RD_DIR/.." && pwd)"
 source "$_RD_LIB_DIR/record.sh" 2>/dev/null || true
 source "$_RD_LIB_DIR/ticket-dir.sh" 2>/dev/null || true
 source "$_RD_LIB_DIR/board-cursor.sh" 2>/dev/null || true
+
+# _recorder_withheld — 0 in a two-user deployment, unless this process is the
+# worker's own. Without worker-zone.sh (an older lib) the file alone decides.
+_recorder_withheld() {
+  if declare -f wz_on >/dev/null 2>&1; then
+    wz_on
+  else
+    [ -e /etc/fleet-controller/deployment.json ] || [ -L /etc/fleet-controller/deployment.json ]
+  fi
+}
 
 _RD_EVENT_RE='^[a-z0-9-]+$'
 
@@ -162,6 +178,7 @@ _recorder_shot_timeout() {
 }
 
 _recorder_apply() {
+  ! _recorder_withheld || return 0
   local tid="${1:-}" event="${2:-}" seq="${3:-}" data="${4:-}"
   [[ "$tid" =~ $_REC_TID_RE ]] || return 0
   [[ "$event" =~ $_RD_EVENT_RE ]] || return 0
@@ -253,6 +270,14 @@ _recorder_apply() {
 # from the environment, else ./CLAUDE.md.
 _recorder_operator() {
   local mode="$1" root url node shot
+  if _recorder_withheld; then
+    [ "$mode" != check ] || {
+      echo two-users
+      return 0
+    }
+    echo "recorder.sh $mode: not available with two users: it would run code from a folder a worker can write" >&2
+    return 2
+  fi
   root="${REPOS_ROOT:-}"
   if [ -z "$root" ] && [ -f ./CLAUDE.md ]; then
     root=$(claude_md_field ./CLAUDE.md REPOS_ROOT 2>/dev/null) || root=""

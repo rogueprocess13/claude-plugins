@@ -123,6 +123,61 @@ AND status = 'running' LIMIT 1;" "$workspace")
   [ "$owned" = "1" ]
 }
 
+# ── Has fleetd started this ticket before? (two-user-split P9) ───────────────
+# Two-user deployments only. A pipeline log, an outbox and a manifest are
+# files a worker can write, so none of them may give a ticket its first start.
+# These two read what control alone writes, in FLEET_CONTROL_STATE_DIR: a
+# `workers` row (written after a worker started, never deleted), else a run,
+# fence, last-generation or exit record of the ticket. A `tickets` row is no
+# evidence: a ticket fleetd only watched has one.
+
+# fleet_started_snapshot: `|T-1|T-2|`, the tickets with a `workers` row, `|`
+# for none, `unknown` when the store gives no answer (no control directory
+# set, no database, locked, damaged). A caller that asks for many tickets puts
+# it in _FLEET_STARTED first, as with _FLEET_WORKERS.
+fleet_started_snapshot() {
+  local db
+  case "${FLEET_CONTROL_STATE_DIR:-}" in
+  /*) db=$(_fleet_store_path) ;;
+  *)
+    echo unknown
+    return 0
+    ;;
+  esac
+  if [ ! -e "$db" ] && [ "${FLEET_STORE_ENABLE:-true}" != "true" ]; then
+    echo "|" # no store by setting: the files speak alone
+    return 0
+  fi
+  python3 -I -c '
+import sqlite3, sys, urllib.request
+conn = sqlite3.connect(
+    "file:" + urllib.request.pathname2url(sys.argv[1]) + "?mode=ro",
+    uri=True, timeout=2)
+rows = conn.execute("SELECT DISTINCT tid FROM workers").fetchall()
+print("|" + "".join(str(r[0]) + "|" for r in rows))
+' "$db" 2>/dev/null || echo unknown
+}
+
+# fleet_started_before <tid>: 0 fleetd started a worker for the ticket before,
+# 1 it never did, 2 no answer. 2 is neither: the caller leaves the ticket
+# alone this time. A name that is no ticket id is 1: `<tid>-<phase>` would
+# else match the run record of another ticket.
+fleet_started_before() {
+  local tid="$1" known dir file
+  [[ "$tid" =~ ^[A-Z][A-Z0-9]*-[0-9]+$ ]] || return 1
+  known="${_FLEET_STARTED:-$(fleet_started_snapshot)}"
+  case "$known" in *"|${tid}|"*) return 0 ;; esac
+  case "${FLEET_CONTROL_STATE_DIR:-}" in /*) ;; *) return 2 ;; esac
+  dir=$(_fleet_state_dir)
+  [ -d "$dir" ] && [ -r "$dir" ] && [ -x "$dir" ] || return 2
+  for file in "$dir/$tid"-run.json "$dir/$tid"-*-run.json "$dir/$tid"-fence \
+    "$dir/$tid"-last-generation "$dir/$tid"-gen*-exit.json; do
+    [ ! -f "$file" ] || return 0
+  done
+  [ "$known" != unknown ] || return 2
+  return 1
+}
+
 # Recorded dispatch position, empty when none. The automated path reads this
 # instead of re-deriving position from the log.
 # Usage: fleet_store_position <tid> [workspace]

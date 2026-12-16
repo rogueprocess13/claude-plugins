@@ -27,7 +27,7 @@
         { "flag": "FLEETD_SPAWN_ENABLED" }
       ],
       "recommend": "on",
-      "why": "Unset, the detector and dashboard cap severity at KILL, so a stalled run is killed and left dead. Crash/orphan reconciliation (fleet_can_restart) already restarts by default, which is why the docs call this default-on; the detection escalation path does not. Setting it true makes both paths agree. Restarts stay capped at FLEET_MAX_RESTARTS.",
+      "why": "Unset, the detector and dashboard cap severity at KILL, so a stalled run is killed and left dead. fleet_can_restart alone reads unset as enabled, but the pipeline's config.sh, which crash/orphan reconciliation sources, sets an unset flag to false: crash recovery needs true as well. In a two-user deployment unset is false everywhere, and only a ticket fleetd started before is restarted. Restarts stay capped at FLEET_MAX_RESTARTS.",
       "docs": "fleet-controller/lib/fleet-detect.sh",
       "default_exceptions": [
         { "file": "fleet-controller/lib/fleet-intervene.sh", "default": "true", "why": "fleet_can_restart (used by orphan reconciliation and fleet_restart_pipeline) treats unset as enabled" }
@@ -96,7 +96,7 @@
         { "flag": "FLEETD_SPAWN_ENABLED" }
       ],
       "recommend": "situational",
-      "why": "Turn on once you trust planner output to start work unattended. Off, every epic waits for an explicit /fleet-controller dispatch or POST /dispatch. The approval gate still applies either way: under FLEET_WORKER_AUTONOMY=auto it stops only a ticket whose plan has an open question for a person, under semi-auto every complex ticket, under manual every ticket.",
+      "why": "Turn on once you trust planner output to start work unattended. Off, every epic waits for an explicit /fleet-controller dispatch or POST /dispatch. The approval gate still applies either way: under FLEET_WORKER_AUTONOMY=auto it stops only a ticket whose plan has an open question for a person, under semi-auto every complex ticket, under manual every ticket. Refused in a two-user deployment: the finding says that a person dispatches.",
       "docs": "fleet-controller/CLAUDE.md#configuration"
     },
     {
@@ -110,7 +110,7 @@
         { "flag": "FLEETD_SPAWN_ENABLED" }
       ],
       "recommend": "situational",
-      "why": "Closes the gap where a ticket fixed or re-approved outside the pipeline sits idle forever and blocks its blocked_by chain. Off, the finding is only reported. Pairs naturally with FLEET_AUTO_DISPATCH.",
+      "why": "Closes the gap where a ticket fixed or re-approved outside the pipeline sits idle forever and blocks its blocked_by chain. Off, the finding is only reported. Pairs naturally with FLEET_AUTO_DISPATCH. In a two-user deployment only a child fleetd started before is resumed.",
       "docs": "fleet-controller/CLAUDE.md#configuration"
     },
     {

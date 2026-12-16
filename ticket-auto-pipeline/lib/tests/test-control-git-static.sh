@@ -28,7 +28,10 @@
 #      `# allow-growth: <reason>` line directly above it. The line is used
 #      up by that change: once the base ref holds the same count, the line
 #      fails ("remove the allow-growth line"), so the next raise needs a new
-#      reason. With no base ref, or
+#      reason. A push run on main has the base ref at HEAD itself, where every
+#      raise of the last merge would look used up: that one rule is then
+#      skipped with a NOTE, and the next change's run asks for the removal.
+#      With no base ref, or
 #      a base ref that does not hold the file yet, this part is skipped and
 #      says so; then only "the file holds today's number" is enforced, and a
 #      hand edit of both the code and the baseline passes.
@@ -155,6 +158,15 @@ _base_copy() {
   local rel="${FIX#"$REPO_ROOT"/}"
   [ "$rel" != "$FIX" ] || return 1
   git -C "$REPO_ROOT" show "${CONTROL_GIT_STATIC_BASE:-origin/main}:$rel/$1" 2>/dev/null
+}
+
+# _base_is_head : 0 when the base ref is the commit that is checked out.
+_base_is_head() {
+  [ -z "${CONTROL_GIT_STATIC_BASE_DIR:-}" ] || return 1
+  local head base
+  head=$(git -C "$REPO_ROOT" rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null) || return 1
+  base=$(git -C "$REPO_ROOT" rev-parse --verify -q "${CONTROL_GIT_STATIC_BASE:-origin/main}^{commit}" 2>/dev/null) || return 1
+  [ "$head" = "$base" ]
 }
 
 _tsv_value() { # _tsv_value <file> <path> : column 2 of the row, rc 1 when absent
@@ -294,7 +306,10 @@ run_check() {
       }' "$FIX/$bf")
     while IFS=$'\t' read -r p prev cur kind; do
       [ -n "$p" ] || continue
-      if [ "$kind" = stale ]; then
+      if [ "$kind" = stale ] && _base_is_head; then
+        echo "NOTE $bf: the base ref is HEAD; the '# allow-growth:' line of '$p' is left to the next change"
+        continue
+      elif [ "$kind" = stale ]; then
         echo "FAIL $bf: '$p' is at $cur, as at the base ref, under an '# allow-growth:' line. That line"
         echo "     was used by the change that raised the count: remove the allow-growth line."
       else
@@ -450,6 +465,39 @@ if [ "$rc" -eq 0 ] && grep -q '^NOTE legacy-baseline.tsv: no copy at the base re
 else
   fail "no base copy" "rc=$rc out=[$out]"
 fi
+
+# The base ref is HEAD (a push run on main): only the used-up rule is skipped.
+_tree
+mkdir -p "$TMP/r/fx"
+printf 'control_git_legacy -C "$r" push origin x\n' >>"$TMP/r/fleet-controller/lib/a.sh"
+cp "$TMP/fx/"* "$TMP/r/fx/"
+printf '# path\tcount\n# allow-growth: one more push, owner said yes\nfleet-controller/lib/a.sh\t2\n' >"$TMP/r/fx/legacy-baseline.tsv"
+_rgit() { git -C "$TMP/r" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
+_at_base() { # the check in the repository at $TMP/r, base ref `base`
+  (
+    unset CONTROL_GIT_STATIC_BASE_DIR
+    CONTROL_GIT_STATIC_ROOT="$TMP/r" CONTROL_GIT_STATIC_FIXTURES="$TMP/r/fx" \
+      CONTROL_GIT_STATIC_BASE=base bash "${BASH_SOURCE[0]}" --check-only
+  )
+}
+_at_expect() { # _at_expect <name> <want rc: 0 | 1> <text>
+  local out rc=0
+  out=$(_at_base) || rc=$?
+  [ "$rc" -eq 0 ] || rc=1
+  if [ "$rc" = "$2" ] && grep -qF -- "$3" <<<"$out"; then
+    pass "$1"
+  else
+    fail "$1" "rc=$rc out=[$out]"
+  fi
+}
+_rgit init -q && _rgit add -A && _rgit commit -qm one && _rgit branch base
+_at_expect "with the base ref at HEAD a used-up allow-growth line is a NOTE" 0 "NOTE legacy-baseline.tsv: the base ref is HEAD"
+printf 'control_git_legacy -C "$r" push origin y\n' >>"$TMP/r/fleet-controller/lib/a.sh"
+printf '# path\tcount\nfleet-controller/lib/a.sh\t3\n' >"$TMP/r/fx/legacy-baseline.tsv"
+_at_expect "with the base ref at HEAD a raised count without the line still fails" 1 "went from 2 to 3"
+_rgit checkout -q -- . && _rgit commit -q --allow-empty -m two
+_at_expect "with the base ref behind HEAD the used-up line fails" 1 "remove the allow-growth line"
+rm -rf "$TMP/r/.git" "$TMP/r/fx"
 
 _tree
 printf 'echo "this is not a git repository"\necho "the git work tree"\nfor t in jq git python3; do :; done\nx="$d/.git"\ncommand -v git >/dev/null\n' >>"$TMP/r/fleet-controller/lib/a.sh"

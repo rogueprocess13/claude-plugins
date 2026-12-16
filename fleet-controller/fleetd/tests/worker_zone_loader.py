@@ -54,6 +54,8 @@ THROUGH = {
         'ticket-auto-pipeline/lib/manifest-write.sh',
     'ticket-auto-pipeline/lib/board-drivers/linear.sh':
         'ticket-auto-pipeline/lib/heartbeat.sh',
+    'ticket-auto-pipeline/lib/board-drivers/recorder.sh':
+        'ticket-auto-pipeline/lib/record.sh',
     'ticket-auto-pipeline/skills/ticket-detect-resume/detect-resume.sh':
         'ticket-auto-pipeline/lib/heartbeat.sh',
     'ticket-auto-pipeline/skills/ticket-flow/outbox-drain.sh':

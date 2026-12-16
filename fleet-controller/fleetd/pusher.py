@@ -135,6 +135,16 @@ def _configured_drivers():
     return [d.strip() for d in raw.split(',') if d.strip()]
 
 
+def recorder_notice():
+    """fleetd's one line at its start when FLEET_BOARD_DRIVERS names the
+    recorder in a two-user deployment, else ''. The driver itself does
+    nothing there: its browser code is in a folder a worker can write."""
+    if not _helper.two_user() or 'recorder' not in _configured_drivers():
+        return ''
+    return ('FLEET_BOARD_DRIVERS names recorder, which is not available with '
+            'two users: no board frames are kept; the other drivers run')
+
+
 def _driver_script(name, lib_dir=None, driver_dir_override=None):
     """Resolves a configured driver name to its script path.
 

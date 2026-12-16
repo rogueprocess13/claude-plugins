@@ -331,7 +331,19 @@ fleet_monitor_cycle() {
         "{\"tid\":\"$tid\",\"severity\":$sev,\"anomalies\":\"$anomalies\"}"
 
       if [ "$sev" -eq 3 ]; then
-        # KILL+RESTART
+        # KILL+RESTART. The severity comes from the log, a worker's file:
+        # with two users only a ticket fleetd started before is queued.
+        if fleet_two_user; then
+          local record_rc=0
+          fleet_started_before "$tid" || record_rc=$?
+          if [ "$record_rc" -eq 1 ]; then
+            fl_write "WARN" "monitor" "not restarted: ${tid} was never started by fleetd; a person dispatches its epic"
+            continue
+          elif [ "$record_rc" -ne 0 ]; then
+            fl_write "WARN" "monitor" "not restarted this cycle: no answer from fleetd's own record about ${tid}"
+            continue
+          fi
+        fi
         if fleet_restart_pipeline "$tid" "auto-restart" "$workspace" 2>/dev/null; then
           # Scan for fresh restart-intent markers
           if wz_view "${workspace}/${tid}-pipeline.log" &&

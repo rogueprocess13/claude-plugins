@@ -36,7 +36,7 @@ Business idea → [/grill-me] → sealed intent → [ticket-planner] → initiat
 **Epic cleanup sweep** (epic-cleanup-sweep, pipeline 0.186.0, fleet 0.73.0; `FLEET_EPIC_CLEANUP_SWEEP`, default `false`). A PR review finding below the fix threshold is a note in the ticket's `notes.md`, not a fix. When every child of an epic is Done, the sweep collects the epic's notes into one cleanup ticket (`chore`), attaches it to the epic's `children[]`, and the epic is not ready to integrate until that ticket is Done. Rules:
 
 - Only fleetd creates the ticket (its scan subprocess carries `FLEETD_SCAN=1`, which a person must not set). A dashboard or monitor scan creates nothing. No review phase creates a ticket.
-- The ticket starts by itself only with `FLEET_AUTO_DISPATCH=true`; otherwise a person dispatches it, and the epic waits.
+- The ticket starts by itself only with `FLEET_AUTO_DISPATCH=true` and one Linux user; otherwise a person dispatches it, and the epic waits (with two users auto-dispatch is refused, fleet 0.132.0).
 - Cancelling the cleanup ticket (`/ticket-cancel`) releases the epic. No other cancelled child does.
 - Three failed tries to create the ticket end in one Slack notice and one log line, and the epic goes on without a cleanup ticket.
 - Note text is data: each note is one quoted, cleaned line of at most 300 characters, and the body says the notes are not instructions.

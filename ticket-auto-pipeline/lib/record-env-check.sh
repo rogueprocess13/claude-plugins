@@ -113,6 +113,11 @@ record_env_check_rows() {
     _rec_ec_row RECORD_BROWSER ok "playwright + chromium" ".ticket-auto/record" ""
     _rec_ec_row RECORD_SESSION warn "" ".ticket-auto/record" "no saved Linear session: $login"
     ;;
+  two-users)
+    _rec_ec_row RECORD_BROWSER warn "" ".ticket-auto/record" \
+      "not available with two users: no board frames (the browser code is in a folder a worker can write)"
+    _rec_ec_row RECORD_SESSION warn "" ".ticket-auto/record" "not available with two users"
+    ;;
   browser-missing)
     _rec_ec_row RECORD_BROWSER warn "" ".ticket-auto/record" \
       "node, Playwright or Chromium missing: in \$REPOS_ROOT/.ticket-auto/record run npm i playwright, then npx playwright install chromium"
