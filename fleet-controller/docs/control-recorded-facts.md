@@ -297,27 +297,41 @@ entry, after the waiting list and before the held check:
 | its run is over | `merge-waits`, `reap-resume` | it finishes that run |
 | its run is over | any other | dropped, with a line in fleetd's output |
 | never started | any other | dropped, and the ticket is in `dropped` |
+| any | a person's, not new and not the one of the last start | dropped, and the ticket is in `dropped` |
 
-A person's entry says `by: person`. It is "new" when its `timestamp` is later
-than the entry of the last start record and not older than the ledger. As
-before, an entry of a ticket whose log says it is finished also needs
-`override_terminal: true`, or it is removed before this is asked. The
-start record (a `ticket-start` note) is written before the preamble, so three
+A person's entry says `by: person`. It is "new" when its `timestamp`
+(`YYYY-MM-DDTHH:MM:SSZ`) is later than the entry of the last start record, and
+not older than the ledger or than the end of the last run. The pipeline log is
+not asked: a worker can write it, so no line in it ends a run, removes an entry
+or keeps a click from being a start (`override_terminal` means nothing here).
+One reader is left: the start-up reconcile does not queue a ticket whose log
+says it is finished. When its run is not over, a person's click goes on with
+it. The start record (a `ticket-start` note) is written before the preamble, so three
 failed preambles are one start. A run begins nowhere else: a worker, a restart
 and a reconcile cannot begin one.
 
-**Dropped.** `GET /health` has `dropped`: `[{tid, code: "NO_START_RECORD",
-since}]`, at most 200, kept in `fleetd-spawn-hold.json`. A person gets one
-notice per ticket: `<ticket> was started under another ledger. Start it
-again.` The row goes at the next start record. It happens when the ledger was
-set aside while the store or the queue was kept. A hold row of a ticket with
-no start record is cleared in the same way, before fleetd asks anybody about
-it, and no new one is made.
+**Dropped.** `GET /health` has `dropped`: `[{tid, code, since}]`, at most 200,
+kept in `fleetd-spawn-hold.json`. A person gets one notice per ticket and code
+(`START_NOT_ACCEPTED`: per click). The row goes at the next start record.
+
+| Code | Why |
+|---|---|
+| `NO_START_RECORD` | the ledger was set aside while the store or the queue was kept: `<ticket> was started under another ledger. Start it again.` A merge that still waited is given up |
+| `START_NOT_ACCEPTED` | a person's entry whose time is not new or cannot be read: click again, or check the clock of the dashboard's host |
+| `TICKET_CANCELLED` | the manifest says `Canceled`. A worker can write the manifest, so it is told |
+
+The mark is on the disk before the entry is removed. When it cannot be written
+the entry stays, so a restart or a full disk loses no ticket. A hold row of a
+ticket with no start record is cleared in the same way, before fleetd asks
+anybody about it, and no new one is made.
 
 **Waiting for other tickets.** An entry with `wait_for_blockers: true` (a click
 on an initiative) gets its start record only when every ticket of `blocked_by`
 in its manifest is done. Done is fleetd's own record: the run ended with
-`done`, and each verified pull request was seen merged in that run. A blocker
+`done`, and its verified pull requests were seen merged in that run. One that
+was closed does not count when another one was merged. The merge poll looks at
+each of them, not only at the one the worker named last. A blocker that is in
+the queue or in `dropped` has not started, so it is not done. Any other one
 with no start in this ledger is asked about with
 `ticket_pipeline_merge_state`, at most once a minute. Without the mark nothing
 is checked: a person may start a blocked ticket. `GET /health` `blocked` is
@@ -329,13 +343,21 @@ is checked: a person may start a blocked ticket. `GET /health` `blocked` is
 | `NOT_MERGED` | its run is over, the merge was not seen |
 | `CANCELLED` | it will never be done: start the waiting ticket itself, cancel it, or plan again |
 | `PR_CLOSED`, `PR_OTHER_BASE` | its pull request was closed, or went to another branch |
+| `EPIC_STOPPED` | the ticket's epic (`tid`) is stopped; it starts when the stop is lifted |
 | `NOT_KNOWN` | the script gave no answer |
 | `BLOCKERS_UNREADABLE` | the waiting ticket's own list cannot be read |
 | `NOT_LOOKED_AT` | this pass had no time left; the next one looks |
 
-`blocked_by` is in a file a worker can write. A worker that takes an edge away
-makes a ticket start early. The ticket still needs a person's click, and every
-other rule holds.
+`CANCELLED`, `PR_CLOSED`, `PR_OTHER_BASE`, `BLOCKERS_UNREADABLE` and
+`EPIC_STOPPED` end only when a person does something. They get one notice per
+ticket and code, also over a restart, that says what to do.
+
+A worker can make a ticket start early: `blocked_by` is in a file it can write,
+and so is the log the script reads of a blocker that this ledger does not know.
+A blocker whose worker never names its pull request counts as one that has
+none. The ticket still needs a person's click, and every other rule holds. The
+other way round, a ticket of another ledger that is in `dropped` is not done
+even when it was merged: start the waiting ticket itself.
 
 **Initiatives** are started in the dashboard, which queues the tickets it has
 shown. `POST /dispatch` answers 409 `USE_DASHBOARD`, and
@@ -347,7 +369,9 @@ removes `stop-<epic>.json` from the state directory.
 row of a stopped fleetd and prints the ticket ids. Use it on the way into a
 managed deployment and on the way back to a version that does not know a kind
 of hold. Nothing but the hold columns changes. Exit 3: a fleetd runs, or that
-is not known. Run it as the owner of the state directory.
+is not known. Exit 4: there is no store in that directory. Run it as the owner
+of the state directory, and do not start fleetd meanwhile: it would find its
+lock taken and stop.
 
 **The ledger is kept and the state directory is lost.** A worker's generation
 goes on from the highest one in the ledger. Each ticket waits for a person's
