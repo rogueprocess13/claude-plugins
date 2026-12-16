@@ -12,6 +12,9 @@ rule of the dispatch script (`gate_hold.read_merge_state`), at most once in
 `blocked_by` itself is in the manifest, so a worker can take an edge away:
 its ticket then starts early and still passes every other rule.
 
+Some codes never end without a person (`PERSON_TEXT`): the supervisor sends
+one notice per ticket and code.
+
 Not thread-safe: the supervisor asks under its lock, in the queue pass. So a
 pass spends at most `PASS_SECS` here; the tickets after that are shown as
 `NOT_LOOKED_AT` and wait for the next pass.
@@ -22,6 +25,8 @@ import time
 
 ASK_SECS = 60
 PASS_SECS = 10
+#: Less time than this is too little for the script: the next pass asks.
+CALL_SECS = 3
 
 #: The one `code` of a ticket with no readable list of blockers.
 UNREADABLE = 'BLOCKERS_UNREADABLE'
@@ -33,18 +38,51 @@ NOT_DONE = 'NOT_DONE'
 #: Its run is over; fleetd has not seen the merge.
 NOT_MERGED = 'NOT_MERGED'
 NOT_KNOWN = 'NOT_KNOWN'
+PR_CLOSED = 'PR_CLOSED'
+PR_OTHER_BASE = 'PR_OTHER_BASE'
+#: Not a ticket but the epic is in the way: it is stopped.
+EPIC_STOPPED = 'EPIC_STOPPED'
 #: The words of `ticket_pipeline_merge_state` for a ticket that is not done.
 _WORDS = {'cancelled': CANCELLED, 'not-complete': NOT_DONE,
-          'open': NOT_MERGED, 'closed': 'PR_CLOSED',
-          'merged-other-base': 'PR_OTHER_BASE'}
+          'open': NOT_MERGED, 'closed': PR_CLOSED,
+          'merged-other-base': PR_OTHER_BASE}
+
+_ANYWAY = 'start {tid} itself without waiting'
+#: The waits that end only when a person does something, and what.
+PERSON_TEXT = {
+    CANCELLED: 'it waits for {names}, which is cancelled and so never done. '
+               'Cancel {tid} too, or ' + _ANYWAY,
+    PR_CLOSED: 'it waits for {names}, whose pull request was closed and not '
+               'merged. Start {names} again, or ' + _ANYWAY,
+    PR_OTHER_BASE: 'it waits for {names}, whose pull request was merged into '
+                   'another branch than planned. Bring the change to the '
+                   'right branch and ' + _ANYWAY,
+    UNREADABLE: 'the list of tickets it waits for (`blocked_by` in its '
+                'manifest) cannot be read. Put the manifest right, or '
+                + _ANYWAY,
+    EPIC_STOPPED: 'its epic {names} is stopped. It starts when the stop is '
+                  'lifted',
+}
+
+
+def person_notices(tid, found):
+    """[(code, text)] of what in `found` ([(blocker, code)]) needs a
+    person."""
+    out = []
+    for code, text in PERSON_TEXT.items():
+        names = [blocker for blocker, why in found if why == code]
+        if names:
+            out.append((code, f':warning: {tid} waits: ' + text.format(
+                tid=tid, names=', '.join(names[:5])) + f'. Code: {code}.'))
+    return out
 
 _TID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z')
 
 
 class Blockers:
     def __init__(self, manifest, merge_state, now=time.monotonic):
-        """`manifest(tid)`: a dict or None. `merge_state(tid)`: the word and
-        whether it counts as done."""
+        """`manifest(tid)`: a dict or None. `merge_state(tid, timeout)`:
+        the word and whether it counts as done."""
         self._manifest = manifest
         self._merge_state = merge_state
         self._now = now
@@ -57,10 +95,11 @@ class Blockers:
         self._asked = {tid: row for tid, row in self._asked.items()
                        if now - row[0] < ASK_SECS}
 
-    def open_of(self, tid, recorder, observations):
+    def open_of(self, tid, recorder, observations, waiting=()):
         """[(blocker, code)] of what `tid` still waits for; [] when it may
         start. The blocker is '' when the ticket's own list is at fault.
-        `observations()`: the rows of the merge poll's control file."""
+        `observations()`: the rows of the merge poll's control file.
+        `waiting`: the tickets fleetd itself knows have not started."""
         if self._now() >= self._until:
             return [('', NOT_LOOKED_AT)]
         manifest = self._manifest(tid)
@@ -76,21 +115,37 @@ class Blockers:
         for blocker in dict.fromkeys(listed):
             if self._now() >= self._until:
                 return found or [(blocker, NOT_LOOKED_AT)]
-            code = self._open(blocker, recorder, observations)
+            code = self._open(blocker, recorder, observations, waiting)
             if code:
                 found.append((blocker, code))
         return found
 
-    def _open(self, blocker, recorder, observations):
+    def _open(self, blocker, recorder, observations, waiting):
         """Why `blocker` is not done, or ''."""
         done = recorder.done_of(blocker, observations())
-        if done == 'no-record':
+        if done == 'no-record' and blocker not in waiting:
+            if self._until - self._now() < CALL_SECS and (
+                    blocker, '_by_script') not in self._asked:
+                return NOT_LOOKED_AT
             return self._once(blocker, self._by_script)
-        if self._once(blocker, self._cancelled):
+        cancelled = self.cancelled(blocker)
+        if cancelled:
             return CANCELLED
+        if cancelled is None:
+            return NOT_LOOKED_AT
         if done == 'done':
             return ''
+        if done == 'closed':
+            return PR_CLOSED
         return NOT_MERGED if recorder.run_done(blocker) else NOT_DONE
+
+    def cancelled(self, tid):
+        """Whether the ticket's manifest says so, asked once a minute. None:
+        the pass has no time left to ask."""
+        if (self._now() >= self._until
+                and (tid, '_cancelled') not in self._asked):
+            return None
+        return bool(self._once(tid, self._cancelled))
 
     def _once(self, blocker, ask):
         """`ask(blocker)`, or its answer of the last `ASK_SECS`."""
@@ -100,7 +155,8 @@ class Blockers:
         return self._asked[key][1]
 
     def _by_script(self, blocker):
-        word, done = self._merge_state(blocker)
+        word, done = self._merge_state(blocker,
+                                       max(1, self._until - self._now()))
         return '' if done else _WORDS.get(word, NOT_KNOWN)
 
     def _cancelled(self, blocker):

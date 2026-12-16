@@ -2497,6 +2497,7 @@ class TicketFacts:
         self.prs_bracket = set()
         self.policy_plan = None    # content id of the latest policy approval
         self.terminal_gen = None   # generation of the epoch's `done`
+        self.done_at = ''          # when that was, '' when not known
         # Generation of the epoch's latest `stopped` terminal (review of
         # 6b-B2, B2-S3: a stopped held ticket out of scope is released).
         self.stopped_gen = None
@@ -2700,7 +2701,7 @@ class FactsIndex:
                     self.apply_fact(ext)
             elif topic == TOPIC_TERMINAL:
                 if terminal_ext_ok(ext):
-                    self.apply_terminal(ext)
+                    self.apply_terminal(ext, record.get('ts'))
                     if ext.get('outcome') == OUTCOME_DONE and _int_ok(seq):
                         self.done_seq[ext['ticket']] = seq
                 else:
@@ -3228,7 +3229,7 @@ class FactsIndex:
             out['state'] = DIRECTIVE_UNVERIFIED
         return out
 
-    def apply_terminal(self, ext):
+    def apply_terminal(self, ext, ts=''):
         """Only a `done` terminal ends the epoch (D3a); a `stopped` one is
         a record and nothing more."""
         if ext.get('outcome') == OUTCOME_STOPPED:
@@ -3241,6 +3242,7 @@ class FactsIndex:
         facts = self._epoch(ext['ticket'], ext['epoch'])
         if facts is not None:
             facts.terminal_gen = ext['generation']
+            facts.done_at = ts
 
 
 # ── The facts file ──────────────────────────────────────────────────────────
@@ -4831,6 +4833,12 @@ class Recorder:
             facts = self.index.tickets.get(tid)
             return facts is not None and facts.terminal_gen is not None
 
+    def done_at(self, tid):
+        """When the ticket's current run ended with `done`, or ''."""
+        with self._lock:
+            facts = self.index.tickets.get(tid)
+            return facts.done_at if facts is not None else ''
+
     def last_generation(self, tid):
         """The highest generation the ledger has a worker or the end of a
         run for, 0 for none. A later worker must be above it: one at or
@@ -4842,11 +4850,13 @@ class Recorder:
 
     def done_of(self, tid, observations):
         """Whether a blocker is done, by fleetd's own records (design 3.5):
-        'done', 'not-done', or 'no-record' for a ticket this ledger has no
-        start of. Done: the current run ended with fleetd's `done`, and it
-        has no pull request or each verified one was merged in this run.
-        One that was seen and that fleetd could not verify is not merged.
-        `observations`: the rows of the merge poll's control file."""
+        'done', 'not-done', 'closed', or 'no-record' for a ticket this
+        ledger has no start of. Done: the current run ended with fleetd's
+        `done`, and it has no pull request or its verified ones were merged
+        in this run. A closed one does not count when another was merged;
+        'closed': each of them is closed. One that was seen and that fleetd
+        could not verify is not merged. `observations`: the rows of the
+        merge poll's control file, the oldest first."""
         with self._lock:
             if tid not in self.index.starts:
                 return 'no-record'
@@ -4857,11 +4867,17 @@ class Recorder:
             wanted, since = set(facts.prs_verified), facts.since
         if not seen and not wanted:
             return 'done'
-        merged = {(row.get('repo'), row.get('pr')) for row in observations
-                  if row.get('kind') == 'merge' and row.get('tid') == tid
-                  and row.get('state') == 'merged'
-                  and since and str(row.get('observed_at')) >= since}
-        return 'done' if wanted and wanted <= merged else 'not-done'
+        seen_as = {}  # pair -> its last state; a merge is the last one
+        for row in observations:
+            pair = (row.get('repo'), row.get('pr'))
+            if (row.get('kind') == 'merge' and row.get('tid') == tid
+                    and since and str(row.get('observed_at')) >= since
+                    and pair in wanted and seen_as.get(pair) != 'merged'):
+                seen_as[pair] = row.get('state')
+        states = {seen_as.get(pair) for pair in wanted}
+        if not wanted or not states <= {'merged', 'closed'}:
+            return 'not-done'
+        return 'done' if 'merged' in states else 'closed'
 
     def spawn_recorded(self, tid, step, generation):
         """`FactsIndex.spawn_recorded`: is there a record from before the
@@ -5909,6 +5925,8 @@ class Recorder:
                 # Only `done` ends the epoch (D3a). A failure or a
                 # gate-stop keeps the facts as strict as they are.
                 facts.terminal_gen = generation
+                facts.done_at = time.strftime(
+                    '%Y-%m-%dT%H:%M:%SZ', time.gmtime(self._clock()))
             else:
                 facts.stopped_gen = generation
             epoch = facts.epoch

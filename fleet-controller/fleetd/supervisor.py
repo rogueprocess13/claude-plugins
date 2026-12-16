@@ -1651,7 +1651,14 @@ class HealthHandler(http.server.BaseHTTPRequestHandler):
             # it: a person would start more than was on the screen.
             self._send_json(409, {
                 'error': 'USE_DASHBOARD',
-                'message': 'Start the initiative in the dashboard.'})
+                'message': (
+                    'Start the initiative in the dashboard.'
+                    if self.supervisor._deployment.managed else
+                    f'Nothing starts: the deployment file '
+                    f'{_assurance.DEPLOYMENT_FILE} '
+                    f'cannot be trusted '
+                    f'({self.supervisor._deployment.code}). Put it right '
+                    f'first.')})
             return
         result = self.supervisor.dispatch_epic(
             str(data.get('epic_id')),
@@ -2368,12 +2375,13 @@ def _count_log_lines(log_file):
 
 
 def _count_whole_lines(log_file):
-    """The lines of `log_file` that end with a newline, 0 when it cannot be
-    read. A half-written last line goes on with what is written next, so it
-    is not one of them."""
-    log = _worker_file.LogLines(log_file)
-    count = sum(1 for line in log if line.endswith('\n'))
-    return 0 if log.reason else count
+    """The lines `_log_lines` gives for `log_file`, less a half-written last
+    one: it goes on with what is written next. 0 when it cannot be read."""
+    got = _worker_file.log_text_path(log_file, None, None, 'log read')
+    if not got.ok:
+        return 0
+    return len(got.data.splitlines()) - (not got.data.endswith('\n')
+                                         and bool(got.data))
 
 
 # ── Worker exit persistence (worker-reap-recovery) ─────────────────────────
@@ -3257,7 +3265,7 @@ def _read_queue_entries(state_dir):
 def _remove_consumed_entries(state_dir, consumed_tids, entries=()):
     """Rewrite the spawn queue without entries whose TIDs are in `consumed_tids`,
     and without the very `entries` named (managed: one that a person changed
-    since it was read stays).
+    since it was read stays). Not written: the file is as it was.
 
     The read-modify-rewrite is serialized against concurrent appends with the
     SAME sidecar lock file the bash append path uses
@@ -4575,7 +4583,12 @@ def _collect_stop_pinned_tids(state_dir):
     Used by startup reconciliation — it has no epic context of its own, so
     the pinned tid list is what makes a stop survive a fleetd restart.
     """
-    pinned = set()
+    return set(_collect_stop_pins(state_dir))
+
+
+def _collect_stop_pins(state_dir):
+    """The same as ticket id -> the epic that is stopped."""
+    pinned = {}
     state = Path(state_dir)
     try:
         for stop_file in sorted(state.glob('stop-*.json')):
@@ -4585,7 +4598,7 @@ def _collect_stop_pinned_tids(state_dir):
                 continue
             for tid in data.get('tickets', []):
                 if isinstance(tid, str) and tid:
-                    pinned.add(tid)
+                    pinned.setdefault(tid, stop_file.stem[len('stop-'):])
     except OSError:
         pass
     return pinned
@@ -6688,8 +6701,8 @@ class Supervisor:
                                 str(self._state_dir), tid, generation,
                                 'requeued: control-hold-resume')
                 else:
-                    if (tid not in queued and not _log_reached_terminal(
-                            str(self._state_dir), tid)):
+                    if (tid not in queued
+                            and not self._ticket_over_locked(tid)):
                         reconcile = not self._control_hold_requeue_locked(
                             tid)
                 if reconcile is _CONTROL_HELD:
@@ -7378,8 +7391,9 @@ class Supervisor:
             return 'the ticket has a queue entry'
         if tid in pinned:
             return 'the ticket is stopped (stop pin)'
-        if _log_reached_terminal(str(self._state_dir), tid):
-            return 'the pipeline log is terminal'
+        if self._run_over(tid):
+            return ('the run is done' if self._deployment.managed
+                    else 'the pipeline log is terminal')
         if _gate_hold_mod is not None:
             manifest = _gate_hold_mod._read_ticket_manifest(
                 tid, repos_root=self._record_repos_root(
@@ -7424,10 +7438,14 @@ class Supervisor:
         epoch; `STEP_3` when there is none or the result is at or before
         the gate (`facts.lower_adopted`). Never moved forward. Returns the
         position to use (recorded in the store when it changed)."""
-        if self._facts is None or not self._facts_mod.past_gate(step_id):
+        # Managed: a log that says the ticket is finished ends no run, so it
+        # is no place to go on at either: the last step, lowered like any.
+        adopted = ('STEP_6' if step_id == 'done' and self._deployment.managed
+                   else step_id)
+        if self._facts is None or not self._facts_mod.past_gate(adopted):
             return step_id
         try:
-            lowered = self._facts.lowered_position(tid, step_id)
+            lowered = self._facts.lowered_position(tid, adopted)
         except Exception:  # noqa: BLE001
             lowered = self._facts_mod.ADOPT_FLOOR
         if lowered != step_id:
@@ -7442,9 +7460,15 @@ class Supervisor:
         if self._facts is None:
             return
         try:
+            generation = max(self._resolve_generation(tid) - 1, 0)
+            if self._deployment.managed:
+                # A start that was recorded and whose fork failed is in the
+                # ledger only. It belongs to the run that ends here.
+                generation = max(generation,
+                                 self._facts.last_generation(tid))
+                self._ledger_gens[tid] = generation
             self._facts.terminal(
-                tid, max(self._resolve_generation(tid) - 1, 0),
-                'done' if exit_code == 0 else 'stopped')
+                tid, generation, 'done' if exit_code == 0 else 'stopped')
             self._facts_repos.pop(tid, None)
         except Exception as exc:  # noqa: BLE001
             self._facts_say('terminal', tid, exc)
@@ -7650,8 +7674,8 @@ class Supervisor:
         self._blocked = {}
         self._blockers = _blockers_mod.Blockers(
             self._facts_manifest,
-            lambda tid: _gate_hold_mod.read_merge_state(
-                tid, _resolved_log_dir(self._state_dir)))
+            lambda tid, timeout: _gate_hold_mod.read_merge_state(
+                tid, _resolved_log_dir(self._state_dir), timeout=timeout))
         remote = _spawn_backend.get().remote_workers
         self._spawn_holds = _spawn_hold.SpawnHolds(
             _control_state.path('spawn-hold', str(self._state_dir))
@@ -7990,37 +8014,89 @@ class Supervisor:
         start, epoch = facts.start_of(tid), facts.epoch_of(tid)
         # A start record of another run than the facts' stands for no run.
         current = start is not None and start['epoch'] == epoch
+        goes_on = current and not facts.run_done(tid)
         rule = _enforce.start_rule(
             entry.get('by'), entry.get('timestamp'), start, epoch,
-            facts.run_done(tid) or not current, facts.ledger_since())
+            not goes_on, facts.ledger_since(), facts.done_at(tid))
         if (rule.kind == 'drop' and current
                 and entry.get('reason') in _enforce.CONTINUE_REASONS):
             return _enforce.Start('go', epoch)
-        if rule.kind == 'drop':
-            self._drop_entry_locked(tid, entry, current)
-        return rule
+        if rule.kind not in ('drop', 'refuse'):
+            return rule
+        code = (_spawn_hold.NOT_ACCEPTED if rule.kind == 'refuse'
+                else '' if current else _spawn_hold.DROPPED_CODE)
+        return rule if self._drop_entry_locked(
+            tid, entry, code, goes_on) else None
 
-    def _drop_entry_locked(self, tid, entry, current):
-        """An entry that starts nothing goes, and the ticket's hold row with
-        it. A person is told, unless the ledger has the ticket's run and it
-        is over: then there is nothing to start again."""
-        _store_clear_holds(self._state_dir, [tid])
-        self._blocked.pop(tid, None)
-        if current or self._spawn_holds.drop(tid):
-            why = ('its run is done' if current
-                   else 'the ledger has no start record of it')
+    def _drop_entry_locked(self, tid, entry, code, goes_on=False):
+        """An entry that starts nothing. True: the caller removes it. The
+        ticket's hold row goes too, unless its run `goes_on`. `code`: what
+        the person is told, '' when the ledger has the ticket's run and it
+        is over: then there is nothing to start again. That mark is on the
+        disk first, or a restart would forget the ticket; not written: all
+        stays as it is for the next cycle."""
+        holds = self._spawn_holds
+        if not code or holds.drop(
+                tid, code, entry.get('timestamp')
+                if code == _spawn_hold.NOT_ACCEPTED else ''):
             print(f"fleetd[{os.getpid()}]: {tid}: queue entry "
-                  f"({entry.get('reason', '')}) dropped, no person started "
-                  f"it and {why}", file=sys.stderr)
+                  f"({entry.get('reason', '')}) starts nothing: "
+                  f"{code or 'its run is done'}", file=sys.stderr)
+        if code and not holds.save():
+            return False
+        if code == _spawn_hold.DROPPED_CODE:
+            self._close_old_record(tid)
+        if not goes_on:
+            _store_clear_holds(self._state_dir, [tid])
+        self._blocked.pop(tid, None)
+        return True
 
-    def _entry_blocked_locked(self, tid, entry, rule, observations):
+    def _close_old_record(self, tid):
+        """A step of a run of another ledger left work open, a merge that
+        waits for one. Nobody does it now, and the notices that say fleetd
+        goes on with it must stop."""
+        if _post_dispatch_mod is None:
+            return
+        record = _post_dispatch_mod.open_for(str(self._state_dir), tid)
+        if record is not None:
+            _post_dispatch_mod.drop_stale(
+                str(self._state_dir), record,
+                str(_pipeline_log_path(self._state_dir, tid)),
+                'the ledger has no start record of the ticket')
+
+    def _run_over(self, tid):
+        """Whether the ticket's run has ended. Managed: the ledger says it,
+        not the log, which any worker can write."""
+        if not self._deployment.managed:
+            return _log_reached_terminal(str(self._state_dir), tid)
+        return self._facts is not None and self._facts.run_done(tid)
+
+    def _cancelled(self, tid):
+        """Managed: whether the ticket's manifest says it is cancelled (not
+        managed, the log says it)."""
+        return (self._deployment.managed
+                and (self._facts_manifest(tid) or {}).get('stage')
+                == 'Canceled')
+
+    def _ticket_over_locked(self, tid):
+        """Whether nothing more runs for the ticket. Of one that is
+        cancelled a person is told: a worker can write the manifest."""
+        if self._run_over(tid):
+            return True
+        if not self._cancelled(tid):
+            return False
+        self._spawn_holds.drop(tid, _spawn_hold.CANCELLED)
+        return True
+
+    def _entry_blocked_locked(self, tid, entry, rule, observations,
+                              waiting):
         """Managed: whether the ticket of a person's entry waits for other
         tickets. Not asked again once the entry has its start record."""
         found = []
         if rule.kind == 'record' and entry.get('wait_for_blockers') is True:
             try:
-                found = self._blockers.open_of(tid, self._facts,
-                                               observations)
+                found = self._blockers.open_of(
+                    tid, self._facts, observations, waiting)
             except Exception as exc:  # noqa: BLE001 - not known: it waits
                 print(f"fleetd[{os.getpid()}]: the blockers of {tid} are "
                       f"not known ({type(exc).__name__}: {exc})",
@@ -8079,12 +8155,17 @@ class Supervisor:
             if old:
                 clicked = {e['tid'] for e in _read_queue_entries(
                     self._state_dir) if e.get('by') == _enforce.PERSON}
+                for tid in old:
+                    if tid not in clicked:
+                        self._spawn_holds.drop(tid)
+                if not self._spawn_holds.save():
+                    return False  # cleared now, a restart would forget them
+                for tid in old:
+                    self._close_old_record(tid)
                 for tid in _store_clear_holds(self._state_dir, old):
                     print(f"fleetd[{os.getpid()}]: {tid}: hold cleared, the "
                           f"ledger has no start record of it",
                           file=sys.stderr)
-                    if tid not in clicked:
-                        self._spawn_holds.drop(tid)
         return True
 
     def _enforce_guard(self, tid, step_id, position, generation, plan):
@@ -8338,9 +8419,12 @@ class Supervisor:
                 rows, due = holds.health(), holds.due_notices()
                 if rows or 'spawn_held' in self._health_state:
                     self._health_state['spawn_held'] = rows
-                dropped = holds.dropped_notices()
+                dropped, blocked = holds.dropped_notices(), []
                 if self._deployment.managed:
                     self._blocked_health_locked()
+                    blocked = holds.blocked_notices({
+                        tid: _blockers_mod.person_notices(tid, found)
+                        for tid, found in self._blocked.items()})
             for tid, code, text in due:  # the network, with no lock held
                 if self._notify_control(tid, text) is not False:
                     with self._state_lock:
@@ -8349,6 +8433,10 @@ class Supervisor:
                 if self._notify_control(tid, text) is not False:
                     with self._state_lock:
                         holds.dropped_told(tid)
+            for tid, code, text in blocked:
+                if self._notify_control(tid, text) is not False:
+                    with self._state_lock:
+                        holds.blocked_told(tid, code)
             with self._state_lock:
                 holds.save()
         except Exception as exc:  # noqa: BLE001 - never into the cycle
@@ -8357,10 +8445,11 @@ class Supervisor:
 
     def _blocked_health_locked(self):
         """`GET /health` `blocked` and `dropped` (managed only)."""
-        if self._blocked:
+        if self._blocked or self._spawn_holds.any_blocked():
             queued = {e['tid'] for e in _read_queue_entries(self._state_dir)}
             self._blocked = {tid: found for tid, found
                              in self._blocked.items() if tid in queued}
+            self._spawn_holds.blocked_keep(queued)
         self._health_state['blocked'] = [
             {'tid': tid, 'blockers': [{'tid': blocker, 'code': code}
                                       for blocker, code in found]}
@@ -8995,8 +9084,8 @@ class Supervisor:
                     # reconcile is not run a second time.
                     reconcile = False
             else:
-                reconcile = (tid not in queued and not _log_reached_terminal(
-                    str(self._state_dir), tid))
+                reconcile = (tid not in queued
+                             and not self._ticket_over_locked(tid))
         self._drain_offlock()
         if reconcile:
             self.reconcile_orphaned_tickets(scope_tids=[tid])
@@ -9061,7 +9150,7 @@ class Supervisor:
         if bracket and not entry.get(BRACKET_DONE):
             self._facts_bracket_reaped(tid, entry)
         generation = entry.get('generation', 0)
-        terminal = _log_reached_terminal(str(self._state_dir), tid)
+        terminal = self._ticket_over_locked(tid)
         skip_127 = (exit_type == 'exit' and exit_code == 127)
         if terminal:
             _update_exit_record_action(
@@ -9640,8 +9729,7 @@ class Supervisor:
                     ctl_held = ('' if log_held
                                 else self._control_held_locked(tid))
                     terminal = (False if log_held or ctl_held
-                                else _log_reached_terminal(
-                                    str(self._state_dir), tid))
+                                else self._ticket_over_locked(tid))
                     skip_127 = (exit_type == 'exit' and exit_code == 127)
                     action = 'terminal' if terminal else None
                     suppressed = 'exec-failure (exit 127)' if skip_127 else None
@@ -9838,17 +9926,25 @@ class Supervisor:
         pinned_tids = _collect_stop_pinned_tids(self._state_dir)
         in_memory = self._in_memory()
         managed = self._deployment.managed
-        gone, rule = [], None  # entries dropped; what the entry may do
+        gone, rule = [], None  # entries to remove; what the entry may do
+        entries = list(_read_queue_entries(self._state_dir))
         if managed:
             self._blockers.begin_pass()
             observations = functools.lru_cache(None)(
                 self._merge_poll_observations)
-        for entry in _read_queue_entries(self._state_dir):
+            pins = _collect_stop_pins(self._state_dir)
+            # Not started, whatever their logs say.
+            waiting = {e['tid'] for e in entries}.union(
+                row['tid'] for row in self._spawn_holds.dropped())
+        for entry in entries:
             if len(consumed) >= slots:
                 break
 
             tid = entry['tid']
             if tid in pinned_tids or tid in in_memory:
+                if managed and tid in pins:
+                    self._blocked[tid] = [
+                        (pins[tid], _blockers_mod.EPIC_STOPPED)]
                 continue
             # Don't double-spawn a ticket that's already running.
             if self._children.get(tid) is not None:
@@ -9897,8 +9993,21 @@ class Supervisor:
             # unmodified `_log_reached_terminal` check above. This does NOT
             # weaken `_log_reached_terminal` itself: entries without the
             # field are classified exactly as before.
+            #
+            # Managed, the log is not asked: a worker can write it, and the
+            # start rule below knows from the ledger what is over. A
+            # cancelled ticket is told, so a click is never lost in silence.
             override_terminal = bool(entry.get('override_terminal'))
-            if override_terminal:
+            if managed:
+                cancelled = self._blockers.cancelled(tid)
+                if cancelled and self._drop_entry_locked(
+                        tid, entry, _spawn_hold.CANCELLED):
+                    gone.append(entry)
+                elif cancelled is None:
+                    self._blocked[tid] = [('', _blockers_mod.NOT_LOOKED_AT)]
+                if cancelled is not False:
+                    continue
+            elif override_terminal:
                 print(
                     f"fleetd[{os.getpid()}]: {tid} — override_terminal set on "
                     f"queue entry, bypassing terminal-state check "
@@ -9941,11 +10050,11 @@ class Supervisor:
                     if self._enforce_busy():
                         break
                     continue
-                if rule.kind == 'drop':
+                if rule.kind in ('drop', 'refuse'):
                     gone.append(entry)
                     continue
                 if self._entry_blocked_locked(tid, entry, rule,
-                                              observations):
+                                              observations, waiting):
                     continue
 
             # A held ticket is parked, not abandoned: leave its entry in
@@ -9997,6 +10106,7 @@ class Supervisor:
                     started = self._dispatch_phase_locked(tid, reason)
                 if started:
                     consumed.add(tid)
+                    gone.append(entry)
                 if self._enforce_busy():
                     break
                 continue
@@ -10041,13 +10151,23 @@ class Supervisor:
             _store_record_spawn(
                 str(self._state_dir), tid, pid, generation, reason, session_id)
             consumed.add(tid)
+            gone.append(entry)
             print(
                 f"fleetd[{os.getpid()}]: spawned {tid} (pid {pid}, "
                 f"gen={generation})"
             )
 
         if consumed or gone:
-            _remove_consumed_entries(self._state_dir, consumed, gone)
+            if managed:
+                # By entry: a click that replaced one meanwhile stays.
+                try:
+                    _remove_consumed_entries(self._state_dir, (), gone)
+                except OSError as exc:
+                    # They stay. One that was used starts nothing again.
+                    print(f"fleetd[{os.getpid()}]: queue entries not removed "
+                          f"({type(exc).__name__}: {exc})", file=sys.stderr)
+            else:
+                _remove_consumed_entries(self._state_dir, consumed)
             self._sync_health()
 
         return consumed
@@ -13420,7 +13540,7 @@ class Supervisor:
         """
         state_dir = str(self._state_dir)
         generation = child.get('generation', 0)
-        terminal = _log_reached_terminal(state_dir, tid)
+        terminal = self._ticket_over_locked(tid)
         # A cooperative stop lets the worker exit on its own — the Stop hook
         # fires for that rung same as any normal end. SIGINT/SIGTERM/SIGKILL
         # do not fire it, so hook_capture is simply {} for those; harmless
@@ -13633,6 +13753,11 @@ class Supervisor:
                 # D12): the sweep observes and closes only pairs fleetd
                 # verified, and the tickets it gave up on (R3-1).
                 extra.update(self._merge_poll_control_env(runs_file))
+                if self._deployment.managed:
+                    name = 'MERGE_POLL_CONTROL_GIVEN_UP'
+                    extra[name] = ','.join(dict.fromkeys(
+                        [pair for pair in extra[name].split(',') if pair]
+                        + self._merge_poll_other_pairs()))
         env = _helper.environ_with(extra)
         if todays_rule:
             env.pop(CONTROL_FACTS_DIR_SETTING, None)
@@ -13722,6 +13847,38 @@ class Supervisor:
                       file=sys.stderr)
         env['MERGE_POLL_CONTROL_PRS'] = ','.join(keep)
         return env
+
+    def _merge_poll_other_pairs(self):
+        """Managed: the verified pull requests that the sweep's own list
+        (`runs.jsonl`, one per ticket) can leave out, in the form of the
+        given-up pairs, which merge-poll.sh looks at one by one: those of
+        the tickets another one waits for, and of a ticket with several of
+        which one was seen lately. One that is merged or closed is not read
+        again. Never raises."""
+        out = []
+        try:
+            since = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(
+                time.time() - _MERGE_POLL_MAX_AGE_DAYS * 86400))
+            blocking = {blocker for found in list(self._blocked.values())
+                        for blocker, code in found
+                        if code == _blockers_mod.NOT_MERGED}
+            seen = {ev.get('tid') for ev in self._merge_poll_observations()
+                    if _merge_poll_tid_ok(ev.get('tid'))
+                    and str(ev.get('observed_at')) >= since}
+            for tid in sorted(blocking | seen):
+                facts = self._facts.merge_facts(tid) or {}
+                pairs = facts.get('prs_verified') or []
+                epoch = _merge_poll_epoch_since(facts)
+                if not epoch or len(pairs) < 2 and tid not in blocking:
+                    continue
+                out += [f'{tid}:{repo}:{number}:{epoch}'
+                        for repo, number in pairs
+                        if _merge_poll_pair(tid, repo, number)]
+        except Exception as exc:  # noqa: BLE001 - the next sweep asks again
+            print(f"fleetd[{os.getpid()}]: merge-poll: other pull requests "
+                  f"not passed ({type(exc).__name__}: {exc})",
+                  file=sys.stderr)
+        return out[:self.MERGE_POLL_CONTROL_LIMIT]
 
     def _merge_poll_runs_file(self):
         """The runs.jsonl file the merge-poll sweep reads and writes."""
@@ -14018,11 +14175,11 @@ class Supervisor:
             return
         if self._not_started(tid):
             return
-        if _log_reached_terminal(self._state_dir, tid):
+        if self._run_over(tid):
             return
 
         record = _find_unreleased_human_hold(self._state_dir, tid)
-        if record is None:
+        if record is None or self._cancelled(tid):
             return
 
         row = _store_get_ticket(self._state_dir, tid) or {}
@@ -14142,11 +14299,11 @@ class Supervisor:
             return
         if self._not_started(tid):
             return
-        if _log_reached_terminal(self._state_dir, tid):
+        if self._run_over(tid):
             return
 
         record = _find_unreleased_gate_hold(self._state_dir, tid)
-        if record is None:
+        if record is None or self._cancelled(tid):
             return
 
         row = _store_get_ticket(self._state_dir, tid) or {}

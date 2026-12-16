@@ -13,10 +13,11 @@ until a person has put it right. This module keeps, per ticket:
 The wait codes of a managed deployment (`enforce.WAIT_CODES`) are kept here
 too: fleetd itself does not start the step yet.
 
-The tickets whose queue entry was dropped because no person started them in
-this ledger (`enforce.start_rule`, managed) are kept here as well: they wait
-for a person, not for a try, so they have a list of their own (`dropped`).
-A ticket leaves it at its next start record.
+The tickets whose queue entry was dropped (`enforce.start_rule`, managed) are
+kept here as well: they wait for a person, not for a try, so they have a list
+of their own (`dropped`). A ticket leaves it at its next start record. And
+the codes of a ticket that waits for another one (`blockers.PERSON_TEXT`) a
+person was told of, as long as it is queued (`blocked_told`).
 
 A row goes away when a start succeeds or the ticket no longer waits in the
 queue. fleetd writes the rows to `<control root>/fleetd-spawn-hold.json`
@@ -118,13 +119,24 @@ _ENFORCE_TEXT = {
 }
 
 
-#: The one code of a dropped ticket.
+#: Why a ticket was dropped, and what its person reads.
 DROPPED_CODE = 'NO_START_RECORD'
+NOT_ACCEPTED = 'START_NOT_ACCEPTED'
+CANCELLED = 'TICKET_CANCELLED'
+_DROPPED_TEXT = {
+    DROPPED_CODE: '{} was started under another ledger. Start it again.',
+    NOT_ACCEPTED: '{} was not started: the time of the click is not later '
+                  'than its last start or than the end of its last run, or '
+                  'fleetd cannot read it. If it must still run, start it '
+                  'again. If that does not help, check the clock of the '
+                  'dashboard\'s host.',
+    CANCELLED: '{} is cancelled, so nothing more runs for it. If that is '
+               'wrong, put its stage right and start it again.',
+}
 
 
-def dropped_text(tid):
-    return (f':warning: {tid} was started under another ledger. Start it '
-            f'again.')
+def dropped_text(tid, code=DROPPED_CODE):
+    return ':warning: ' + _DROPPED_TEXT[code].format(tid)
 
 
 def detail_of(name):
@@ -188,7 +200,9 @@ class SpawnHolds:
         self._path = path
         self._now = now or time.time
         self._rows = {}
-        self._dropped = {}  # tid -> {'at', 'told'}, the oldest first
+        # tid -> {'at', 'told', 'code', 'entry'}, the oldest first
+        self._dropped = {}
+        self._blocked_told = {}  # tid -> codes
         self._saved = None
         if not trusted:
             return
@@ -201,13 +215,21 @@ class SpawnHolds:
                     if row is not None:
                         self._rows[raw['tid']] = row
                 for raw in (got.data.get('dropped') or [])[:DROPPED_LIMIT]:
-                    at = raw['at']
+                    at, code = raw['at'], raw.get('code', DROPPED_CODE)
                     if (_TID.match(raw['tid']) and type(at) is int
-                            and 0 <= at <= now + 60):
+                            and 0 <= at <= now + 60
+                            and code in _DROPPED_TEXT):
                         self._dropped[raw['tid']] = {
-                            'at': at, 'told': raw.get('told') is True}
+                            'at': at, 'told': raw.get('told') is True,
+                            'code': code,
+                            'entry': str(raw.get('entry', ''))[:40]}
+                for tid, codes in (got.data.get('blocked_told')
+                                   or {}).items():
+                    if _TID.match(tid):
+                        self._blocked_told[tid] = [
+                            c for c in codes if _CODE.match(c)]
         except Exception:  # noqa: BLE001 - no marks: a notice may repeat
-            self._rows, self._dropped = {}, {}
+            self._rows, self._dropped, self._blocked_told = {}, {}, {}
 
     def refused(self, tid, code, detail=''):
         """A start for `tid` failed with this code."""
@@ -229,15 +251,22 @@ class SpawnHolds:
     def code(self, tid):
         return (self._rows.get(tid) or {}).get('code', '')
 
-    def drop(self, tid):
-        """Nothing in this ledger says that a person started `tid`."""
-        if tid in self._dropped:
-            return
+    def drop(self, tid, code=DROPPED_CODE, entry=''):
+        """The entry of `tid` starts nothing. `entry`: its time, when each
+        such entry is to be told. True when that is new. `save` before the
+        entry or the hold row goes, or a restart forgets the ticket."""
+        entry = str(entry)[:40]
+        row = self._dropped.get(tid)
+        if row and (row['code'], row['entry']) == (code, entry):
+            return False
+        self._dropped.pop(tid, None)
         if len(self._dropped) >= DROPPED_LIMIT:
             old = next((t for t, row in self._dropped.items()
                         if row['told']), next(iter(self._dropped)))
             del self._dropped[old]
-        self._dropped[tid] = {'at': int(self._now()), 'told': False}
+        self._dropped[tid] = {'at': int(self._now()), 'told': False,
+                              'code': code, 'entry': entry}
+        return True
 
     def begun(self, tid):
         """The ticket has its start record now."""
@@ -246,18 +275,37 @@ class SpawnHolds:
         self.answered(tid, 'SPAWN_NOT_RECORDED')
 
     def dropped(self):
-        return [{'tid': tid, 'code': DROPPED_CODE, 'since': _iso(row['at'])}
+        return [{'tid': tid, 'code': row['code'], 'since': _iso(row['at'])}
                 for tid, row in self._dropped.items()]
 
     def dropped_notices(self):
         """[(tid, text)] not told yet, at most NOTICES_PER_CYCLE."""
-        return [(tid, dropped_text(tid))
+        return [(tid, dropped_text(tid, row['code']))
                 for tid, row in self._dropped.items()
                 if not row['told']][:NOTICES_PER_CYCLE]
 
     def dropped_told(self, tid):
         if tid in self._dropped:
             self._dropped[tid]['told'] = True
+
+    def blocked_notices(self, waits):
+        """[(tid, code, text)] not told yet, at most NOTICES_PER_CYCLE.
+        `waits`: tid -> [(code, text)] of what needs a person."""
+        return [(tid, code, text) for tid, found in sorted(waits.items())
+                for code, text in found
+                if code not in self._blocked_told.get(tid, ())
+                ][:NOTICES_PER_CYCLE]
+
+    def blocked_told(self, tid, code):
+        self._blocked_told.setdefault(tid, []).append(code)
+
+    def blocked_keep(self, queued):
+        """Drop the marks of the tickets that wait no more."""
+        for tid in set(self._blocked_told) - set(queued):
+            del self._blocked_told[tid]
+
+    def any_blocked(self):
+        return bool(self._blocked_told)
 
     def any(self):
         return bool(self._rows)
@@ -306,21 +354,27 @@ class SpawnHolds:
             row['told'].append(code)
 
     def save(self):
-        """Write the file when its text changed. No row ever: no file."""
+        """Write the file when its text changed. No row ever: no file. True
+        when the disk has what is in memory (without a path: nothing is
+        kept over a restart, and nothing better can be done)."""
         if self._path is None:
-            return
+            return True
         data = {'pid': os.getpid(),
                 'held': [dict(row, tid=tid, shown=self._shown(row))
                          for tid, row in sorted(self._rows.items())]}
         if self._dropped:
             data['dropped'] = [dict(row, tid=tid)
                                for tid, row in self._dropped.items()]
+        if self._blocked_told:
+            data['blocked_told'] = self._blocked_told
         text = json.dumps(data, sort_keys=True) + '\n'
         if text == self._saved or (
                 self._saved is None and not self._rows
-                and not self._dropped
+                and not self._dropped and not self._blocked_told
                 and not os.path.exists(self._path)):
-            return
-        if worker_file.write_atomic_path(str(self._path), text,
-                                         mode=0o644).ok:
-            self._saved = text
+            return True
+        if not worker_file.write_atomic_path(str(self._path), text,
+                                             mode=0o644).ok:
+            return False
+        self._saved = text
+        return True

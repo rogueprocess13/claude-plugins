@@ -10,9 +10,11 @@ itself. Only the hold columns of the held tickets change
 not lost: fleetd makes the hold again when it meets it.
 
 Prints the ticket ids, one per line. `--dry-run` prints them and changes
-nothing. Exit 0: done, also when there is no store. 1: the store could not
-be read or written. 2: usage. 3: a fleetd runs on this store, or it is not
-known whether one does.
+nothing. Exit 0: done. 1: the store could not be read or written. 2: usage.
+3: a fleetd runs on this store, or it is not known whether one does. 4: there
+is no store in this directory, so nothing was looked at: is the path right?
+
+Do not start fleetd meanwhile: it would find its lock taken and stop.
 """
 
 import argparse
@@ -27,7 +29,7 @@ if __package__ in (None, ''):  # run by its path
 
 from fleetd import store  # noqa: E402
 
-OK, FAILED, USAGE, RUNNING = 0, 1, 2, 3
+OK, FAILED, USAGE, RUNNING, NO_STORE = 0, 1, 2, 3, 4
 
 
 def pidfiles(state_dir, environ=None):
@@ -44,21 +46,23 @@ def pidfiles(state_dir, environ=None):
            os.path.join(scratch, 'fleetd.pid'), '/tmp/fleetd.pid'])]
 
 
-def held(path):
-    """Whether a process holds the lock of this pidfile. A file that cannot
-    be looked at counts as held, whoever owns it. Writes nothing."""
+def take(path, locks):
+    """Share the lock of this pidfile and add its descriptor to `locks`. The
+    caller keeps it until the store is closed, so that no fleetd starts and
+    makes a hold in between. False when a process holds it, or the file
+    cannot be looked at, whoever owns it. No file: nothing to hold. Writes
+    nothing."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
                      | os.O_CLOEXEC)
     except OSError as exc:
-        return exc.errno not in (errno.ENOENT, errno.ENOTDIR)
+        return exc.errno in (errno.ENOENT, errno.ENOTDIR)
+    locks.append(fd)
     try:
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        return False
-    except OSError:
         return True
-    finally:
-        os.close(fd)
+    except OSError:
+        return False
 
 
 def _say(text):
@@ -75,13 +79,22 @@ def main(argv=None, environ=None):
     if not os.path.isdir(args.state_dir):
         _say(f'{args.state_dir} is not a directory')
         return USAGE
+    locks = []
+    try:
+        return _clear(args, environ, locks)
+    finally:
+        for fd in locks:
+            os.close(fd)
+
+
+def _clear(args, environ, locks):
     for path in pidfiles(args.state_dir, environ):
-        if held(path):
+        if not take(path, locks):
             _say(f'fleetd runs, or it is not known ({path}). Stop it first')
             return RUNNING
     if not store.store_path(args.state_dir).is_file():
-        _say('no store there: nothing is held')
-        return OK
+        _say(f'no store in {args.state_dir}: nothing was cleared')
+        return NO_STORE
     try:
         with store.FleetStore(store.store_path(args.state_dir),
                               read_only=args.dry_run) as db:

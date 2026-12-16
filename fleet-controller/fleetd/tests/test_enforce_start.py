@@ -30,9 +30,11 @@ import _unmanaged_start_trace  # noqa: E402
 from fleetd import blockers  # noqa: E402
 from fleetd import clear_holds  # noqa: E402
 from fleetd import control_state  # noqa: E402
+from fleetd import enforce  # noqa: E402
 from fleetd import facts as facts_mod  # noqa: E402
 from fleetd import gate_hold  # noqa: E402
 from fleetd import phase_dispatch  # noqa: E402
+from fleetd import post_dispatch  # noqa: E402
 from fleetd import spawn_hold  # noqa: E402
 from fleetd import store  # noqa: E402
 from fleetd import supervisor as sup_mod  # noqa: E402
@@ -315,6 +317,20 @@ class StartRule(_Case):
         self.assertEqual(list(sup_mod._read_queue_entries(h.state_dir)),
                          [new])
 
+    def test_a_click_that_replaces_the_entry_being_started_stays(self):
+        h = self.harness()
+        h.begin()
+        self.put(h, {'tid': TID, 'reason': 'reconcile'})
+        real = h.sup._dispatch_phase_locked
+
+        def replace(*args):
+            sup_mod._queue_file_path(h.state_dir).unlink()
+            self.click(h)
+            return real(*args)
+        with mock.patch.object(h.sup, '_dispatch_phase_locked', replace):
+            h.passes()
+        self.assertEqual((len(h.forks), self.queued(h)), (1, [TID]))
+
     def test_a_start_of_another_run_is_no_start(self):
         """The facts are in run 2 and the only start record is of run 1."""
         h = self.harness()
@@ -387,6 +403,159 @@ class Dropped(_Case):
         path = control_state.path('spawn-hold', str(h.state_dir))
         self.assertNotIn('dropped', json.loads(path.read_text()))
 
+    def test_a_restart_before_the_mark_is_saved(self):
+        """The hold pass comes after the pass that saves the marks, and the
+        queue pass just before it."""
+        for held in (True, False):
+            h = self.harness()
+            if held:
+                sup_mod._store_set_hold(str(h.state_dir), TID, 'human', 'h',
+                                        'r', 1)
+                h.hold_pass()
+                self.assertFalse(
+                    sup_mod._store_ticket_is_held(h.state_dir, TID))
+            else:
+                self.put(h, {'tid': TID})
+                with h.sup._state_lock:
+                    h.sup._consume_queue_locked()
+                self.assertEqual(self.queued(h), [])
+            self.assertEqual(self.told, [])
+            self.restart(h)
+            h.passes(2)
+            self.assertEqual([t for t, _ in self.told], [TID], held)
+            self.assertEqual([r['tid'] for r in
+                              h.sup._spawn_holds.dropped()], [TID])
+
+    def test_a_mark_that_is_not_written_drops_nothing(self):
+        """A full disk: the hold row and the entry stay for the next cycle."""
+        h = self.harness()
+        sup_mod._store_set_hold(str(h.state_dir), TID, 'human', 'h', 'r', 1)
+        self.put(h, {'tid': 'T-2'})
+        with mock.patch.object(spawn_hold.SpawnHolds, 'save',
+                               lambda self: False):
+            h.hold_pass()
+            h.passes(2)
+        self.assertTrue(sup_mod._store_ticket_is_held(h.state_dir, TID))
+        self.assertEqual(self.queued(h), ['T-2'])
+        h.hold_pass()
+        h.passes()
+        self.assertFalse(sup_mod._store_ticket_is_held(h.state_dir, TID))
+        self.assertEqual(self.queued(h), [])
+        self.assertEqual({t for t, _ in self.told}, {TID, 'T-2'})
+        self.assertEqual(len(self.told), 2)
+
+    def test_save_says_whether_it_is_written(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.chmod(tmp, 0o700)
+            holds = spawn_hold.SpawnHolds(Path(tmp) / 'h.json', True)
+            self.assertTrue(holds.drop('T-1'))
+            self.assertFalse(holds.drop('T-1'))          # nothing new
+            with mock.patch.object(
+                    spawn_hold.worker_file, 'write_atomic_path',
+                    return_value=mock.Mock(ok=False)):
+                self.assertFalse(holds.save())
+            self.assertTrue(holds.save())
+            self.assertTrue(holds.save())
+
+    def test_a_full_disk_at_the_removal(self):
+        """fleetd goes on, and the entry is gone at a later pass."""
+        h = self.harness()
+        self.put(h, {'tid': TID}, {'tid': 'T-2'})
+        with mock.patch.object(sup_mod, '_remove_consumed_entries',
+                               side_effect=OSError(28, 'no space')):
+            h.passes()
+        self.assertEqual(self.queued(h), [TID, 'T-2'])
+        h.passes()
+        self.assertEqual(self.queued(h), [])
+        self.assertEqual(len(self.told), 2)
+
+    def test_a_click_with_a_wrong_time_is_told(self):
+        """In another form, or a clock was set back. Never a start, and
+        never gone in silence; each such click is told once."""
+        for over in (True, False):
+            h = self.harness()
+            self.click(h)
+            h.passes()
+            used = self.starts(h)[0]['entry']
+            h.sup._children.remove(TID)
+            if over:
+                self.finish(h)
+            else:
+                sup_mod._store_set_hold(str(h.state_dir), TID, 'human', 'h',
+                                        'r', 1)
+            want = 0
+            for wrong in (used.replace('Z', '.123456+00:00'), stamp(-300),
+                          None, 7):
+                del self.told[:]
+                self.put(h, {'tid': TID, 'by': 'person', 'timestamp': wrong})
+                h.passes(2)
+                self.assertEqual(
+                    self.told, [(TID, spawn_hold.dropped_text(
+                        TID, 'START_NOT_ACCEPTED'))], (over, wrong))
+                self.assertEqual(self.queued(h), [])
+                want += 1
+            self.assertEqual([r['code'] for r in
+                              h.sup._spawn_holds.dropped()],
+                             ['START_NOT_ACCEPTED'])
+            self.assertEqual((len(self.starts(h)), len(h.forks)), (1, 1))
+            # The hold of a run that goes on is not this entry's business.
+            self.assertEqual(
+                sup_mod._store_ticket_is_held(h.state_dir, TID), not over)
+            # The used one again: nothing to tell.
+            del self.told[:]
+            if over:
+                self.put(h, {'tid': TID, 'by': 'person', 'timestamp': used})
+                h.passes()
+                self.assertEqual((self.told, self.queued(h)), ([], []))
+
+    def test_a_wrong_time_of_a_ticket_that_never_started(self):
+        h = self.harness()
+        self.put(h, {'tid': TID, 'by': 'person', 'timestamp': 'soon'})
+        h.passes()
+        self.assertEqual(self.told, [(TID, spawn_hold.dropped_text(
+            TID, 'START_NOT_ACCEPTED'))])
+
+    def test_a_click_in_the_run_that_ended_since(self):
+        """It was for that run: not a second one after it."""
+        h = self.harness()
+        self.click(h)
+        h.passes()
+        h.rec._clock = lambda: time.time() + 100
+        self.finish(h)
+        self.click(h, offset=50)
+        h.passes()
+        self.assertEqual((len(self.starts(h)), self.queued(h)), (1, []))
+        self.assertIn('end of its last run', self.told[0][1])
+        self.click(h, offset=120)
+        h.passes()
+        self.assertEqual(len(self.starts(h)), 2)
+        self.finish(h)
+        self.restart(h)                      # the time comes from the ledger
+        self.assertTrue(enforce.timestamp_ok(h.rec.done_at(TID)))
+
+    def test_the_open_merge_of_another_ledger_is_closed(self):
+        """Or a person would read "start it again" and, each day, "fleetd
+        goes on by itself"."""
+        h = self.harness()
+        h.begin()
+        state = str(h.state_dir)
+        for held in (False, True):
+            post_dispatch._write(state, TID, {
+                'tid': TID, 'step': 'STEP_5', 'generation': 1,
+                'opened_at': stamp(), 'merge_waits': stamp(-3 * 86400),
+                'items': [{'kind': 'auto_merge', 'name': 'merge',
+                           'status': 'pending'}]})
+            self.assertEqual(len(post_dispatch.waiting_merges(state)), 1)
+            if held:
+                sup_mod._store_set_hold(state, TID, 'human', 'h', 'r', 1)
+            else:
+                self.put(h, {'tid': TID, 'reason': 'merge-waits'})
+            self.restart(h, ledger=False)
+            h.hold_pass()
+            h.passes()
+            self.assertEqual(post_dispatch.waiting_merges(state), [])
+        self.assertEqual(len(self.told), 1)
+
     def test_at_most_200_and_the_untold_stay(self):
         holds = spawn_hold.SpawnHolds(None, False, now=lambda: 1000)
         for n in range(200):
@@ -440,7 +609,7 @@ class Blockers(_Case):
         self.words, self.asked = {}, []
         self.merged = []
 
-        def word(tid):
+        def word(tid, timeout):
             self.asked.append(tid)
             return self.words.get(tid, ('', False))
         self.now = [1000.0]
@@ -477,7 +646,8 @@ class Blockers(_Case):
         self.assertEqual(h.sup._health_state['blocked'], [
             {'tid': 'T-2', 'blockers': [{'tid': 'T-1', 'code': 'NOT_DONE'}]},
             {'tid': 'T-3', 'blockers': [
-                {'tid': 'T-2', 'code': 'NOT_KNOWN'}]}])
+                {'tid': 'T-2', 'code': 'NOT_DONE'}]}])
+        self.assertEqual(self.asked, [])     # T-2 is in the queue
         self.assertEqual(self.starts(h, 'T-2'), [])  # waits: no start yet
         self.over(h, 'T-1')
         self.assertEqual(self.run_pass(h), ['T-2'])
@@ -589,14 +759,49 @@ class Blockers(_Case):
         for n in range(1, 6):
             self.click(h, f'T-{n}', wait_for_blockers=True)
 
-        def slow(tid):
+        def slow(tid, timeout):
             self.asked.append(tid)
+            self.left = timeout
             self.now[0] += 6
             return 'open', False
         h.sup._blockers._merge_state = slow
         self.assertEqual(self.run_pass(h), [])
         self.assertEqual(len(self.asked), 2)
+        self.assertEqual(self.left, 4)       # the call gets what is left
         self.assertEqual(h.sup._blocked['T-5'], [('', 'NOT_LOOKED_AT')])
+        self.assertEqual(h.sup._blockers.open_of(
+            'T-5', h.rec, list), [('', 'NOT_LOOKED_AT')])
+        self.assertEqual(self.starts(h, 'T-5'), [])
+
+    def test_too_little_time_left_is_not_an_answer(self):
+        h = self.harness({'T-2': ['OLD-1', 'OLD-2']})
+        self.click(h, 'T-2', wait_for_blockers=True)
+
+        def slow(tid, timeout):
+            self.asked.append(tid)
+            self.now[0] += 8
+            return 'merged', True
+        h.sup._blockers._merge_state = slow
+        self.run_pass(h)
+        self.assertEqual(h.sup._blocked['T-2'], [('OLD-2', 'NOT_LOOKED_AT')])
+        self.now[0] -= 999                   # the first answer still counts
+        self.assertEqual(self.run_pass(h), ['T-2'])
+        self.assertEqual(self.asked, ['OLD-1', 'OLD-2'])
+
+    def test_no_time_left_to_ask_whether_it_is_cancelled(self):
+        h = self.harness({'T-2': ['T-1']})
+        self.click(h, 'T-1')
+        self.run_pass(h)
+        self.over(h, 'T-1')
+
+        def slow():
+            self.now[0] += 11
+            return []
+        h.sup._blockers = blockers.Blockers(self.manifests.get, None,
+                                            lambda: self.now[0])
+        h.sup._blockers.begin_pass()
+        self.assertEqual(h.sup._blockers.open_of('T-2', h.rec, slow),
+                         [('T-1', 'NOT_LOOKED_AT')])
 
     def test_the_script_itself(self):
         """The helper against the real `manifest-read.sh`."""
@@ -606,6 +811,274 @@ class Blockers(_Case):
                 ('not-complete', False))
             self.assertEqual(gate_hold.read_merge_state('T-1', tmp, tmp),
                              ('', False))
+
+
+    def test_two_pull_requests(self):
+        """Both merged, or one merged and the other one closed."""
+        h = self.harness()
+        h.begin()
+        self.over(h, TID, pr=('o/r', 7))
+        with h.rec._lock:
+            h.rec.index.ticket(TID).prs_verified.append(('o/s', 8))
+
+        def rows(*states):
+            return [{'kind': 'merge', 'tid': TID, 'repo': repo, 'pr': pr,
+                     'state': state, 'observed_at': stamp(60)}
+                    for repo, pr, state in states]
+        a, b = ('o/r', 7), ('o/s', 8)
+        for states, want in (
+                ([], 'not-done'), ([(*a, 'merged')], 'not-done'),
+                ([(*a, 'merged'), (*b, 'open')], 'not-done'),
+                ([(*a, 'merged'), (*b, 'merged')], 'done'),
+                ([(*b, 'closed'), (*a, 'merged')], 'done'),
+                ([(*a, 'merged'), (*b, 'closed'), (*b, 'open')], 'not-done'),
+                ([(*a, 'merged'), (*a, 'open'), (*b, 'closed')], 'done'),
+                ([(*a, 'closed')], 'not-done'),
+                ([(*a, 'closed'), (*b, 'closed')], 'closed')):
+            self.assertEqual(h.rec.done_of(TID, rows(*states)), want, states)
+
+    def test_the_poll_looks_at_each_of_them(self):
+        """The real script with a `gh` of this test: the run record names
+        one pull request only, as the worker writes it."""
+        h = self.harness({'T-1': [], 'T-2': ['T-1']})
+        del h.sup._merge_poll_observations   # the file itself
+        self.click(h, 'T-1')
+        self.run_pass(h)
+        self.over(h, 'T-1', pr=('o/r', 7))
+        with h.rec._lock:
+            facts = h.rec.index.ticket('T-1')
+            facts.prs_seen.append(('o/s', 8))
+            facts.prs_verified.append(('o/s', 8))
+            facts.since = '2026-01-01T00:00:00Z'
+        h.sup._merge_poll_runs_file().write_text(json.dumps(
+            {'kind': 'run', 'tid': 'T-1', 'ended_at': stamp(),
+             'pr': {'repo': 'o/r', 'pr': 7}}) + '\n')
+        bin_dir = h.root / 'bin'
+        bin_dir.mkdir()
+        gh = bin_dir / 'gh'
+        gh.write_text(
+            '#!/bin/sh\necho "$5#$3" >>"$GH_CALLS"\n'
+            'echo "{\\"state\\":\\"MERGED\\",\\"mergedAt\\":'
+            '\\"2026-12-01T00:00:00Z\\",\\"baseRefName\\":\\"main\\"}"\n')
+        gh.chmod(0o755)
+        calls = h.root / 'gh-calls'
+        self.click(h, 'T-2', wait_for_blockers=True)
+        self.assertEqual(self.run_pass(h), [])
+        self.assertEqual(h.sup._blocked['T-2'], [('T-1', 'NOT_MERGED')])
+        with mock.patch.object(phase_dispatch, 'ticket_auto_lib_dir',
+                               lambda *a, **k: Path(ct.CHECKOUT_LIB)), \
+                mock.patch.dict(os.environ, {
+                    'PATH': f'{bin_dir}:{os.environ["PATH"]}',
+                    'GH_CALLS': str(calls),
+                    'FLEET_CONTROL_FACTS_DIR': str(h.root / 'facts')}):
+            h.sup._merge_poll_sweep()
+            h.sup._merge_poll_sweep()        # merged: not read again
+        self.assertEqual(sorted(calls.read_text().split()),
+                         ['o/r#7', 'o/s#8'])
+        self.assertEqual(self.run_pass(h), ['T-2'])
+
+    def test_the_other_pull_request_of_a_ticket_nobody_waits_for(self):
+        """Once one of two is merged, the sweep's own list has the ticket no
+        more: the other one is still looked at. One alone is the list's."""
+        h = self.harness()
+        h.begin()
+        self.over(h, TID, pr=('o/r', 7))
+        with h.rec._lock:
+            h.rec.index.ticket(TID).since = '2026-01-01T00:00:00Z'
+        self.merged[:] = [{'kind': 'merge', 'tid': TID, 'repo': 'o/r',
+                           'pr': 7, 'state': 'merged',
+                           'observed_at': stamp()}]
+        self.assertEqual(h.sup._merge_poll_other_pairs(), [])
+        with h.rec._lock:
+            h.rec.index.ticket(TID).prs_verified.append(('o/s', 8))
+        self.assertEqual(h.sup._merge_poll_other_pairs(), [
+            f'{TID}:{pair}:2026-01-01T00:00:00Z' for pair in
+            ('o/r:7', 'o/s:8')])
+        self.merged[0]['observed_at'] = stamp(-20 * 86400)
+        self.assertEqual(h.sup._merge_poll_other_pairs(), [])
+        h.sup._facts = None
+        self.assertEqual(h.sup._merge_poll_other_pairs(), [])
+
+    def test_one_notice_for_what_needs_a_person(self):
+        """Per ticket and code, also after a restart, until the ticket
+        waits no more."""
+        h = self.harness({'T-2': ['OLD-1'], 'T-3': ['OLD-1', 'OLD-2'],
+                          'T-4': 'x', 'T-5': ['OLD-3']})
+        self.words.update({'OLD-1': ('closed', False),
+                           'OLD-2': ('merged-other-base', False),
+                           'OLD-3': ('open', False)})
+        old = h.sup._blockers
+        for tid in ('T-2', 'T-3', 'T-4', 'T-5'):
+            self.click(h, tid, wait_for_blockers=True)
+        for _ in range(3):
+            self.run_pass(h)
+        told = sorted((tid, text.rsplit('Code: ')[-1])
+                      for tid, text in self.told)
+        self.assertEqual(told, [
+            ('T-2', 'PR_CLOSED.'), ('T-3', 'PR_CLOSED.'),
+            ('T-3', 'PR_OTHER_BASE.'), ('T-4', 'BLOCKERS_UNREADABLE.')])
+        self.assertIn('OLD-1', self.told[0][1])
+        self.restart(h)
+        h.sup._blockers = old
+        h.prefetch('T-2')
+        h.passes()
+        self.run_pass(h)
+        self.assertEqual(len(self.told), 4)
+        self.words['OLD-1'] = ('cancelled', False)
+        self.run_pass(h)
+        self.assertEqual(sorted(t for t, _ in self.told[4:]), ['T-2', 'T-3'])
+        self.words['OLD-1'] = ('merged', True)
+        self.assertEqual(self.run_pass(h), ['T-2'])
+        self.assertEqual(sorted(h.sup._spawn_holds._blocked_told),
+                         ['T-3', 'T-4'])
+        sup_mod._queue_file_path(h.state_dir).unlink()   # nobody waits now
+        self.run_pass(h)
+        self.assertEqual(h.sup._spawn_holds._blocked_told, {})
+
+    def test_a_notice_that_is_not_sent_is_due_again(self):
+        h = self.harness({'T-2': 'x'})
+        self.click(h, 'T-2', wait_for_blockers=True)
+        h.sup._notify_control = lambda *a: False
+        self.run_pass(h)
+        self.assertEqual(h.sup._spawn_holds._blocked_told, {})
+
+    def test_each_code_that_needs_a_person_has_a_text(self):
+        for code in blockers.PERSON_TEXT:
+            (got, text), = blockers.person_notices(
+                'T-2', [('T-1', code), ('T-9', 'NOT_DONE')])
+            self.assertEqual(got, code)
+            self.assertNotIn('{', text)
+            self.assertNotIn('T-9', text)
+
+    def test_a_click_on_a_stopped_epic_is_shown_and_told(self):
+        h = self.harness()
+        old = h.sup._blockers
+        stop = h.state_dir / 'stop-EP-9.json'
+        stop.write_text(json.dumps({'tickets': ['T-2']}))
+        self.click(h, 'T-2')
+        self.assertEqual(self.run_pass(h), [])
+        self.restart(h)
+        self.assertEqual(self.run_pass(h), [])
+        self.assertEqual(h.sup._health_state['blocked'], [
+            {'tid': 'T-2', 'blockers': [
+                {'tid': 'EP-9', 'code': 'EPIC_STOPPED'}]}])
+        self.assertEqual(len(self.told), 1)
+        self.assertIn('EP-9', self.told[0][1])
+        stop.unlink()
+        h.sup._blockers = old
+        h.prefetch('T-2')
+        self.assertEqual(self.run_pass(h), ['T-2'])
+        self.assertEqual(h.sup._health_state['blocked'], [])
+
+    def test_a_blocker_that_never_started_is_not_done(self):
+        """Its log can say so: the script is not asked for one that fleetd
+        knows has not started, whoever wrote its entry."""
+        for how in ('clicked', 'nobody', 'dropped', 'cancelled'):
+            h = self.harness({'T-2': ['T-1'], 'T-3': ['T-2']})
+            self.words.update({'T-1': ('open', False),
+                               'T-2': ('merged', True)})
+            self.click(h, 'T-3', wait_for_blockers=True)
+            if how == 'clicked':
+                self.click(h, 'T-2', wait_for_blockers=True)
+            elif how == 'nobody':            # seen before it is dropped
+                self.put(h, {'tid': 'T-2'})
+            else:
+                h.sup._spawn_holds.drop('T-2')
+            if how == 'cancelled':
+                self.manifests['T-2'] = {'stage': 'Canceled'}
+            self.assertEqual(self.run_pass(h), [], how)
+            self.assertNotIn('T-2', self.asked)
+            self.assertEqual(h.sup._blocked['T-3'], [
+                ('T-2', 'CANCELLED' if how == 'cancelled' else 'NOT_DONE')])
+
+
+class LogIsNotAsked(_Case):
+    """Managed: no log line ends a run or removes an entry."""
+
+    DONE = 'META|outcome|info|completed: ok'
+
+    def test_a_click_is_not_swallowed(self):
+        h = self.harness()
+        self.click(h)
+        h.passes()
+        h.sup._children.remove(TID)
+        h.add(self.DONE)
+        self.click(h, offset=60)
+        h.passes()
+        self.assertEqual((len(self.starts(h)), len(h.forks)), (2, 2))
+
+    def test_nor_fleetds_own_entry(self):
+        h = self.harness()
+        h.begin()
+        h.add(self.DONE)
+        self.put(h, {'tid': TID, 'reason': 'enforce-resume'})
+        seen = []
+        real = h.sup._dispatch_from_locked
+        with mock.patch.object(
+                h.sup, '_dispatch_from_locked',
+                lambda tid, step, *a: seen.append(step)
+                or real(tid, step, *a)):
+            h.passes()
+        # No place is stored, and the log's is `done`: through the gate.
+        self.assertEqual(seen, [facts_mod.ADOPT_FLOOR])
+        self.assertEqual((len(h.forks), h.waits()), (1, ''))
+
+    def moved_on(self, h):
+        """Whether fleetd takes the next step when a worker wrote that line
+        and exits."""
+        h.prefetch()
+        h.queue()
+        self.assertEqual(len(h.forks), 1)
+        moved = []
+        with mock.patch.object(h.sup, '_advance_phase_dispatch_locked',
+                               lambda tid, *a: moved.append(tid)):
+            h.worker((*ct.APPRAISE, self.DONE), 'PASS')
+        return moved == [TID]
+
+    def test_nor_the_next_step(self):
+        h = self.harness()
+        h.begin()
+        self.assertTrue(self.moved_on(h))
+
+    def test_not_managed_the_next_step_is_not_taken(self):
+        self.assertFalse(self.moved_on(self.harness(deployment=m.TWO_USER)))
+
+    def test_the_end_in_the_ledger_is_the_end(self):
+        h = self.harness()
+        h.begin()
+        h.observe()
+        self.assertFalse(h.sup._ticket_over_locked(TID))
+        self.finish(h)
+        self.assertTrue(h.sup._ticket_over_locked(TID))
+
+    def test_a_cancelled_ticket_is_told_and_does_not_run(self):
+        """Its manifest is a worker's file too, so never in silence."""
+        h = self.harness()
+        h.begin()
+        stage = {'stage': 'Canceled'}
+        with mock.patch.object(h.sup, '_facts_manifest', lambda tid: stage):
+            h.sup._blockers = blockers.Blockers(
+                h.sup._facts_manifest, None)
+            self.assertTrue(h.sup._ticket_over_locked(TID))
+            h.sup._spawn_hold_pass()
+            self.assertEqual(len(self.told), 1)  # with nothing queued
+            self.put(h, {'tid': TID})
+            h.passes()
+            self.assertEqual((h.forks, self.queued(h)), ([], []))
+            self.click(h)
+            h.passes()
+            self.assertEqual((h.forks, self.queued(h)), ([], []))
+        self.assertEqual(self.told, [
+            (TID, spawn_hold.dropped_text(TID, 'TICKET_CANCELLED'))])
+
+    def test_not_managed_the_log_decides(self):
+        h = self.harness(deployment=m.TWO_USER)
+        self.assertFalse(h.sup._ticket_over_locked(TID))
+        h.add(self.DONE)
+        self.assertTrue(h.sup._ticket_over_locked(TID))
+        h.queue()
+        h.passes()
+        self.assertEqual((h.forks, self.queued(h)), ([], []))
 
 
 class Holds(_Case):
@@ -760,6 +1233,27 @@ class ClearHolds(_Case):
         self.assertTrue(sup_mod._store_ticket_is_held(h.state_dir, 'T-1'))
         self.assertEqual(self.run_it(h)[0], 0)
 
+    def test_no_fleetd_starts_while_it_works(self):
+        h = self.harness()
+        self.hold(h, 'T-1', 'human')
+        pid = h.state_dir / 'fleetd.pid'
+        pid.write_text('1\n')
+        real, free = store.FleetStore.clear_holds, []
+
+        def spy(*args, **kwargs):
+            with open(pid) as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    free.append(True)
+                except OSError:
+                    free.append(False)
+            return real(*args, **kwargs)
+        with mock.patch.object(store.FleetStore, 'clear_holds', spy):
+            self.assertEqual(self.run_it(h)[0], 0)
+        self.assertEqual(free, [False])
+        with open(pid) as lock:              # and free again after it
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
     def test_a_pidfile_that_cannot_be_looked_at(self):
         h = self.harness()
         (h.state_dir / 'fleetd.pid').symlink_to(h.root / 'elsewhere')
@@ -771,8 +1265,8 @@ class ClearHolds(_Case):
                 store.store_path(h.state_dir).name + '*'):
             path.unlink()
         code, out, err = self.run_it(h)
-        self.assertEqual((code, out), (0, []))
-        self.assertIn('nothing is held', err)
+        self.assertEqual((code, out), (4, []))
+        self.assertIn('no store in', err)
         store.store_path(h.state_dir).write_text('not a database' * 100)
         self.assertEqual(self.run_it(h)[0], 1)
         with contextlib.redirect_stderr(io.StringIO()):
@@ -840,6 +1334,17 @@ class Limits(_Case):
             self.assertEqual(sup_mod._count_whole_lines(
                 Path(tmp) / 'none'), 0)
 
+    def test_lines_are_counted_as_they_are_read(self):
+        """Or a click would leave old lines in the limits."""
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / 'x.log'
+            for text, whole in (('a\u2028b\x0cc\nd\n', 4), ('', 0),
+                                ('a\u2028b\nhalf', 2), ('half', 0)):
+                log.write_text(text, encoding='utf-8')
+                self.assertEqual(sup_mod._count_whole_lines(log), whole)
+                self.assertEqual(len(sup_mod._log_lines(log)),
+                                 whole + text.endswith('half'))
+
 
 class Dispatch(_Case):
 
@@ -852,6 +1357,7 @@ class Dispatch(_Case):
         with mock.patch.object(h.sup, 'dispatch_epic',
                                return_value={}) as run:
             handler._handle_dispatch()
+        self.text = sent[0][1].get('message', '')
         return sent[0][0], sent[0][1].get('error'), run.called
 
     def test_post_dispatch_refuses(self):
@@ -859,8 +1365,39 @@ class Dispatch(_Case):
         for deployment in (m.MANAGED, m.BAD):
             h.sup._deployment = deployment
             self.assertEqual(self.post(h), (409, 'USE_DASHBOARD', False))
+            # With a bad file the dashboard cannot start it either.
+            self.assertEqual('deployment.json' in self.text,
+                             deployment is m.BAD)
         h.sup._deployment = m.TWO_USER
         self.assertEqual(self.post(h), (200, None, True))
+
+
+class FailedFork(_Case):
+
+    def test_its_number_stays_in_the_run_that_ended(self):
+        """The start was recorded, the fork failed, and the run ended with
+        no other worker. The number is in the ledger only."""
+        for outcome in (0, 1):
+            h = self.harness()
+            self.click(h)
+            h.passes()
+            h.observe()
+            h.sup._children.remove(TID)
+            number = h.sup._resolve_generation(TID)
+            self.assertEqual(h.rec.record_spawn_now(
+                TID, 'STEP_5', number, None), '')
+            h.sup._facts_terminal(TID, outcome)
+            h.drain()
+            self.assertEqual(h.sup._resolve_generation(TID), number + 1)
+            if outcome:
+                continue
+            self.assertEqual(h.rec.index.ticket(TID).terminal_gen, number)
+            self.click(h, offset=60)
+            with mock.patch.object(h.sup, '_dispatch_phase_locked',
+                                   lambda *a: False):
+                h.passes()
+            self.assertEqual(h.rec.epoch_of(TID), 2)
+            self.assertFalse(h.rec.spawned_in_run(TID))
 
 
 class LedgerSetAside(_Case):
