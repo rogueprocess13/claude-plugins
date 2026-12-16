@@ -322,6 +322,80 @@ class FailingTest(_Base):
         self.assertEqual(sup._self_check.interval, 600)
 
 
+class ManagedTest(_Base):
+    """The managed items as the supervisor measures them, and what its one
+    recorder is given (control-enforcement E1)."""
+
+    def codes(self, sup):
+        facts = sup._self_check_facts()
+        return facts.control_facts, facts.ledger, facts.enforcement
+
+    def test_the_codes(self):
+        self.passing()
+        sup = self.sup(self.deployment(managed=True))
+        self.assertEqual(self.codes(sup),
+                         ('CONTROL_FACTS_OFF', '', 'ENFORCEMENT_INCOMPLETE'))
+        sup._control_facts = True
+        self.assertEqual(self.codes(sup)[:2], ('RECORDER_MISSING', ''))
+        sup._facts = mock.Mock()
+        sup._facts.ledger_problem.return_value = 'LEDGER_NOT_ENFORCED'
+        self.assertEqual(self.codes(sup)[:2], ('', 'LEDGER_NOT_ENFORCED'))
+        sup._facts.ledger_problem.side_effect = RuntimeError('x')
+        self.assertEqual(self.codes(sup)[1], 'LEDGER_UNCHECKED')
+        sup._facts.ledger_problem = lambda: ''
+        with mock.patch.object(sup_mod._enforce, 'COMPLETE', True):
+            self.assertEqual(self.codes(sup), ('', '', ''))
+
+    def test_not_managed_measures_nothing(self):
+        self.passing()
+        sup = self.sup(self.deployment())
+        sup._control_facts = True
+        sup._facts = mock.Mock()
+        self.assertEqual(self.codes(sup), ('', '', ''))
+        sup._facts.ledger_problem.assert_not_called()
+
+    def test_a_managed_fleetd_starts_nothing_yet(self):
+        """`enforce.COMPLETE` is False until the last slice."""
+        self.passing()
+        sup = self.sup(self.deployment(managed=True))
+        self.enqueue()
+        sup.self_check_cycle(force=True)
+        self.assertIn('enforcement', sup._self_check_blocks())
+        self.assertEqual(self.consume(sup), [])
+
+    def test_the_recorder_gets_the_level_of_the_file(self):
+        """Before any self-check, and also after a failed one."""
+        from fleetd import facts as facts_mod
+        self.passing()
+        for over, want in (({}, ('cooperative', False)),
+                           ({'managed': True}, ('enforced', True))):
+            for checked in (False, True):
+                sup = self.sup(self.deployment(**over))
+                if checked:
+                    sup.self_check_cycle(force=True)
+                sup._control_facts = True
+                with mock.patch.object(facts_mod, 'Recorder') as made:
+                    sup.control_facts_start()
+                kwargs = made.call_args[1]
+                self.assertEqual((kwargs['assurance'](), kwargs['managed']),
+                                 want)
+                self.assertIs(kwargs['untrusted'], False)
+
+    def test_the_recorder_is_told_of_a_file_it_cannot_trust(self):
+        from fleetd import facts as facts_mod
+        self.passing()
+        self.deployment(managed=True)
+        path = self.root / 'deployment.json'
+        os.chmod(path, 0o666)
+        sup = self.sup(a.load(path, owner_uid=os.getuid(), top=self.root))
+        sup._control_facts = True
+        with mock.patch.object(facts_mod, 'Recorder') as made:
+            sup.control_facts_start()
+        kwargs = made.call_args[1]
+        self.assertEqual((kwargs['assurance'](), kwargs['managed'],
+                          kwargs['untrusted']), ('cooperative', False, True))
+
+
 class PassingTest(_Base):
     def test_all_items_pass_dispatches(self):
         self.passing()

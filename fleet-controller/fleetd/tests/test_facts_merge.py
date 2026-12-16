@@ -517,6 +517,35 @@ class LedgerFault(_Base):
         self.assertEqual(len(self.env.notices), 1, self.env.notices)
         self.assertNotIn('PR_UNVERIFIED', self.text())
 
+    def test_a_bad_deployment_file_is_never_today_s_inputs(self):
+        """control-enforcement E1, review R1: such a file begins no ledger.
+        A merge, the feedback check's recorder and the merge-poll sweep keep
+        to fleetd's facts, and so wait."""
+        self._unread()
+        self.rec._untrusted = True
+        self.rec.drain_once()
+        self.assertFalse((self.env.root / 'control-ledger').exists())
+        self.assertEqual(self.rec.state, 'fault')
+        ctx = {'control_facts': self.rec}
+        self.assertIs(orchestration.control_recorder(ctx), self.rec)
+        result, gh = self.merge(_Gh(base=None, cross=None))
+        self.assertEqual((result.status, gh.calls),
+                         (orchestration.SKIPPED, []))
+        self.assertIn("PR_UNVERIFIED: PR 12: fleetd's facts are not read "
+                      "yet", self.text())
+        sup = sup_mod.Supervisor.__new__(sup_mod.Supervisor)
+        sup._facts = self.rec
+        self.assertFalse(sup._merge_poll_faulted_unread())
+        # A gate that passes is run again later, not believed.
+        self.assertEqual(self.rec.gate(TID, 'entry-gate', 0, 1, 'STEP_2_5',
+                                       self.env.obs()), 'hold')
+        # Also when a ledger is there and faults before the first read.
+        self.rec._fault('LEDGER_UNREADABLE')
+        self.assertIs(orchestration.control_recorder(ctx), self.rec)
+        text = self.env.notices[-1][-1]
+        self.assertNotIn("today's rule", text)
+        self.assertIn('No worker starts', text)
+
     def test_the_fault_notice_says_what_it_means_for_merges(self):
         # Round 3 (R3-2): before the first read the notice says the merge
         # and merge-poll's close follow today's rule; after a read it does

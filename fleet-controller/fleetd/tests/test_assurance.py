@@ -447,5 +447,128 @@ class SelfCheckTest(unittest.TestCase):
         self.assertNotIn('/secret', a.notice_text(odd))
 
 
+class ManagedItems(unittest.TestCase):
+    """The three items and the notice limit of a managed deployment
+    (control-enforcement E1)."""
+
+    dep = a.Deployment(a.TRUSTED, True, True, good(managed=True), '')
+    BROKEN = {'control_facts': 'CONTROL_FACTS_OFF',
+              'ledger': 'LEDGER_NOT_ENFORCED',
+              'enforcement': 'ENFORCEMENT_INCOMPLETE'}
+
+    def test_only_a_trusted_managed_file_has_them(self):
+        unmanaged = a.Deployment(a.TRUSTED, True, False, good(), '')
+        bad = a.Deployment(a.BAD, True, False, {}, 'FILE_WRITABLE')
+        for dep in (unmanaged, bad, a.NO_FILE):
+            want = a.evaluate(dep, passing_facts())
+            self.assertEqual([i.id for i in want], list(a.ITEMS))
+            self.assertEqual(a.evaluate(dep, passing_facts(**self.BROKEN)),
+                             want)
+        items = a.evaluate(self.dep, passing_facts())
+        self.assertEqual([i.id for i in items],
+                         list(a.ITEMS + a.MANAGED_ITEMS))
+        self.assertTrue(all(i.ok for i in items))
+
+    def test_each_item_gives_its_code(self):
+        items = a.evaluate(self.dep, passing_facts(**self.BROKEN))
+        self.assertEqual(
+            {i.id: i.code for i in items if not i.ok},
+            {'control-facts': 'CONTROL_FACTS_OFF',
+             'ledger': 'LEDGER_NOT_ENFORCED',
+             'enforcement': 'ENFORCEMENT_INCOMPLETE'})
+        self.assertIn('ENFORCEMENT_INCOMPLETE', a.notice_text(items[-1]))
+
+    def test_unmanaged_health_and_status_are_as_before(self):
+        check = a.SelfCheck(a.Deployment(a.TRUSTED, True, False, good(), ''),
+                            interval=300)
+        check.run(passing_facts(control_dir=False, **self.BROKEN), 0)
+        check.at = 'T'
+        items = [{'id': name, 'ok': name != 'control-dir',
+                  'code': '' if name != 'control-dir'
+                  else 'CONTROL_DIR_UNSET',
+                  'plan_item': a.PLAN_NUMBER.get(name)}
+                 for name in ('deployment-file', 'worker-user',
+                              'phase-dispatch', 'worker-env',
+                              'dashboard-auth', 'control-dir', 'script-root',
+                              'helper-env', 'spawner', 'probe', 'worker-dirs',
+                              'control-git', 'fleetd-socket')]
+        health = {'result': 'fail', 'summary': 'fail control-dir',
+                  'failed': ['control-dir'], 'items': items,
+                  'deployment': 'trusted', 'two_user': True,
+                  'managed': False, 'checked_at': 'T', 'interval_secs': 300}
+        self.assertEqual(check.health(), health)
+        self.assertEqual(check.status(42), {
+            'pid': 42, 'noticed': ['control-dir'], **health})
+
+    def flap(self, dep):
+        """The item fails, passes, fails, ... for ten minutes."""
+        check, sent = a.SelfCheck(dep, interval=60), []
+        for number in range(6):
+            bad = passing_facts(phase_dispatch=number % 2 == 1)
+            sent += [i.id for i in check.run(bad, number * 100)]
+        return check, sent
+
+    def test_a_flapping_check_sends_one_notice_an_hour(self):
+        check, sent = self.flap(self.dep)
+        self.assertEqual(sent, ['phase-dispatch'])
+        # It passed since its notice and fails when the hour is over: told
+        # once, and then no more while it stays failed.
+        for now, want in ((3500, []), (3700, ['phase-dispatch']),
+                          (4000, []), (9000, []), (90000, [])):
+            self.assertEqual(
+                [i.id for i in check.run(passing_facts(phase_dispatch=False),
+                                         now)], want, now)
+        # It passed after the hour, then fails again: a new notice.
+        check.run(passing_facts(), 90100)
+        self.assertEqual(check.noticed, set())
+        self.assertEqual(len(check.run(passing_facts(phase_dispatch=False),
+                                       90200)), 1)
+        # Not managed: each failure after a pass is told, as before.
+        _check, sent = self.flap(
+            a.Deployment(a.TRUSTED, True, False, good(), ''))
+        self.assertEqual(sent, ['phase-dispatch'] * 3)
+
+    def test_a_second_failure_is_told_in_the_end_also_after_a_restart(self):
+        bad, sent = passing_facts(phase_dispatch=False), []
+        check = a.SelfCheck(self.dep, interval=300)
+        check.run(bad, 0)
+        check.run(passing_facts(), 300)
+        check.run(bad, 600)
+        again = a.SelfCheck(self.dep, interval=300)
+        again.load_noticed(json.dumps(check.status(1)))
+        for now in range(0, 90000, 300):
+            sent += [now for _ in again.run(bad, now)]
+        self.assertEqual(sent, [3600])
+
+    def test_a_fault_that_never_passed_is_told_once(self):
+        check = a.SelfCheck(self.dep, interval=300)
+        sent = [now for now in range(0, 90000, 300)
+                for _ in check.run(passing_facts(phase_dispatch=False), now)]
+        self.assertEqual(sent, [0])
+
+    def test_one_item_flaps_beside_one_that_always_fails(self):
+        check, sent = a.SelfCheck(self.dep, interval=60), []
+        for number in range(6):
+            facts = passing_facts(phase_dispatch=number % 2 == 1,
+                                  enforcement='ENFORCEMENT_INCOMPLETE')
+            sent += [i.id for i in check.run(facts, number * 100)]
+        self.assertEqual(sent, ['phase-dispatch', 'enforcement'])
+
+    def test_marks_of_the_three_items_survive_a_restart(self):
+        check = a.SelfCheck(self.dep, interval=300)
+        self.assertEqual(len(check.run(passing_facts(**self.BROKEN), 0)), 3)
+        again = a.SelfCheck(self.dep, interval=300)
+        again.load_noticed(json.dumps(check.status(1)))
+        self.assertEqual(again.run(passing_facts(**self.BROKEN), 50), [])
+        again.run(passing_facts(), 100)
+        self.assertEqual(again.run(passing_facts(**self.BROKEN), 200), [])
+
+    def test_a_notice_not_sent_is_tried_again(self):
+        check = a.SelfCheck(self.dep, interval=300)
+        broken = passing_facts(ledger='LEDGER_NOT_ENFORCED')
+        check.unmark(check.run(broken, 0)[0].id)
+        self.assertEqual([i.id for i in check.run(broken, 1)], ['ledger'])
+
+
 if __name__ == '__main__':
     unittest.main()

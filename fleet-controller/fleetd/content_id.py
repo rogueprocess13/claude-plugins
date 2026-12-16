@@ -148,10 +148,13 @@ PlanSources = namedtuple('PlanSources',
 NotesSource = namedtuple('NotesSource', 'ticket_dir owner_uid',
                          defaults=(None,))
 #: One open question: `question` is the sha256 of its bullet line, as
-#: `open_questions` gives it.
+#: `open_questions` gives it. `text` and `section` (bytes, both or
+#: neither): control's own copy of the line and of its section, for a
+#: question that is not a `- [needs-human]` bullet of notes.md. No file is
+#: read then, so a later compute cannot find that a file changed.
 QuestionSource = namedtuple('QuestionSource',
-                            'ticket_dir question owner_uid',
-                            defaults=(None,))
+                            'ticket_dir question owner_uid text section',
+                            defaults=(None, None, None))
 #: One ADR file: `directory` holds it, `name` is the file, `adr` the
 #: record id its front matter must carry.
 AdrSource = namedtuple('AdrSource', 'directory name adr owner_uid',
@@ -505,6 +508,29 @@ def _display(parts):
     return b''.join(out)
 
 
+def plan_display_size(computed):
+    """The length of the text a person would be shown for a `plan-v1`
+    result taken with `display=False`, or None for any other result. Kept
+    equal to `compute(..., display=True).display` by a test."""
+    if not computed.ok or computed.scheme != 'plan-v1':
+        return None
+    parts = [(f"plan file {item['path']!r}", computed.blobs[item['sha256']])
+             for item in computed.content['files']]
+    for item in computed.content['notes']:
+        name = item['section']
+        if item.get('missing'):
+            parts.append((NOTES_FILE, None))
+        elif item.get('excluded'):
+            parts.append((f"{NOTES_FILE} section {name!r} at place "
+                          f"{item['index']}, text left out, heading line",
+                          computed.blobs[item['heading_sha256']]))
+        else:
+            parts.append((f'{NOTES_FILE} section {name!r}' if name
+                          else f'{NOTES_FILE} before the first section',
+                          computed.blobs[item['sha256']]))
+    return len(_display(parts))
+
+
 # ── Schemes read from files ─────────────────────────────────────────────────
 
 def _plan_files(sources, show=True):
@@ -606,6 +632,14 @@ def _question_v1(ticket, sources):
     if not isinstance(sources.question, str) or not _HEX64.match(
             sources.question):
         raise _Refused('question: not a sha256')
+    if sources.text is not None or sources.section is not None:
+        if not (isinstance(sources.text, bytes)
+                and isinstance(sources.section, bytes)):
+            raise _Refused('question: text and section go together')
+        if _sha(sources.text) != sources.question:
+            raise _Refused('question: not the hash of its text')
+        return _question_parts(sources.question, sources.text,
+                               sources.section)
     found = split_sections(_notes_of(sources))
     if not found.ok:
         raise _Refused(f'{NOTES_FILE}: {found.error}')
@@ -617,10 +651,14 @@ def _question_v1(ticket, sources):
     if len(lines) != 1:
         raise _Refused('question: ' + ('not-found' if not lines
                                        else 'ambiguous'))
+    return _question_parts(sources.question, lines[0], section)
+
+
+def _question_parts(question, text, section):
     digest = _sha(section)
-    content = {'question': sources.question, 'section_sha256': digest}
-    blobs = {sources.question: lines[0], digest: section}
-    return content, blobs, [('question', lines[0]),
+    content = {'question': question, 'section_sha256': digest}
+    blobs = {question: text, digest: section}
+    return content, blobs, [('question', text),
                             (f'{NOTES_FILE} section {QUESTIONS_HEADING!r}',
                              section)]
 

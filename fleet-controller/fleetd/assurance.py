@@ -81,6 +81,16 @@ Items (plan 3.3 numbers in brackets):
                      the file gives `workspace_gid`
                      (`worker_dirs.problem`; slice P4)
 
+Three more items, only with a trusted file that says `managed`
+(control-enforcement, slice E1):
+
+    control-facts    `FLEET_CONTROL_FACTS` is on and the recorder runs
+    ledger           the decision ledger has no fault and holds no decision
+                     below the level `enforced`. "Not read yet" is no
+                     failure of this item (a start would send a notice)
+    enforcement      fails with `ENFORCEMENT_INCOMPLETE` until every part
+                     of the enforcement is built (`enforce.COMPLETE`)
+
 This is structure, not a security boundary, until the split is on and the
 self-check passes on the built image.
 
@@ -142,6 +152,11 @@ _MAX_PATH = 4096
 ITEMS = ('deployment-file', 'worker-user', 'phase-dispatch', 'worker-env',
          'dashboard-auth', 'control-dir', 'script-root', 'helper-env',
          'spawner', 'probe', 'worker-dirs', 'control-git', 'fleetd-socket')
+# The items after them in a managed deployment.
+MANAGED_ITEMS = ('control-facts', 'ledger', 'enforcement')
+# Managed only: one item gets at most one notice in this time, also when it
+# passed in between.
+NOTICE_MIN_SECS = 3600
 # The plan's numbers (section 3.3) where an item has one.
 PLAN_NUMBER = {'worker-user': '1', 'phase-dispatch': '6', 'worker-env': '7',
                'dashboard-auth': '8', 'probe': '2-5, 7, 9-13'}
@@ -374,7 +389,11 @@ Facts = namedtuple('Facts', [
     'worker_dirs',         # '' when the exchange root and the scratch
                            # directory have their shape, else a code
     'control_git',         # '' when git that writes runs as the worker, else a code
-])
+    # Read only in a managed deployment.
+    'control_facts',       # '' when the facts are recorded, else a code
+    'ledger',              # '' when the ledger has no known problem, else a code
+    'enforcement',         # '' when the enforcement is complete, else a code
+], defaults=('', '', ''))
 
 
 def auth_disabled(environ=None):
@@ -385,7 +404,8 @@ def auth_disabled(environ=None):
 
 
 def evaluate(deployment, facts):
-    """The items, in `ITEMS` order, as a list of `Item`. Never raises."""
+    """The items, in `ITEMS` order (managed: then `MANAGED_ITEMS`), as a
+    list of `Item`. Never raises."""
     out = []
 
     def add(item_id, ok, code=''):
@@ -427,6 +447,10 @@ def evaluate(deployment, facts):
     add('worker-dirs', not facts.worker_dirs, facts.worker_dirs)
     add('control-git', not facts.control_git, facts.control_git)
     add('fleetd-socket', not facts.listen, facts.listen)
+    if deployment.state == TRUSTED and deployment.managed:
+        add('control-facts', not facts.control_facts, facts.control_facts)
+        add('ledger', not facts.ledger, facts.ledger)
+        add('enforcement', not facts.enforcement, facts.enforcement)
     return out
 
 
@@ -441,6 +465,12 @@ class SelfCheck:
     A failed item gets one notice. An item that passes again loses its
     mark, so a later failure gets a new notice. The marks are kept in the
     status file, so a restart does not repeat a notice.
+
+    Managed: a mark stays for `NOTICE_MIN_SECS` after its notice, so a
+    check that fails and passes in turn sends one notice an hour. An item
+    that passed in that time and is failed when it is over gets its next
+    notice then: the person saw the first fault end. A mark read from the
+    status file counts from the first run after the restart.
     """
 
     def __init__(self, deployment, interval=None):
@@ -451,6 +481,8 @@ class SelfCheck:
         self.at = ''
         self.last_run = None
         self.noticed = set()
+        self._noticed_at = {}      # item id -> time of its notice (managed)
+        self._passed = set()       # noticed items that passed since (managed)
 
     @property
     def active(self):
@@ -466,15 +498,31 @@ class SelfCheck:
         self.at = _now()
         self.last_run = now
         failed = {i.id for i in self.items if not i.ok}
-        self.noticed &= failed
+        keep = failed
+        if self.deployment.managed:
+            for item_id in self.noticed:
+                self._noticed_at.setdefault(item_id, now)
+            self._passed |= self.noticed - failed
+            keep = (failed - self._passed) | {
+                item_id for item_id, at in self._noticed_at.items()
+                if now - at < NOTICE_MIN_SECS}
+        self.noticed &= keep
+        self._passed &= self.noticed
         new = [i for i in self.items if not i.ok and i.id not in self.noticed]
         self.noticed |= {i.id for i in new}
+        if self.deployment.managed:
+            self._noticed_at = {
+                **{k: at for k, at in self._noticed_at.items()
+                   if k in self.noticed},
+                **{i.id: now for i in new}}
         return new
 
     def unmark(self, item_id):
         """Forget a notice that could not be sent, so the next check tries
         again."""
         self.noticed.discard(item_id)
+        self._noticed_at.pop(item_id, None)
+        self._passed.discard(item_id)
 
     @property
     def passed(self):
@@ -512,6 +560,8 @@ class SelfCheck:
         body = self.health()
         body['pid'] = int(pid)
         body['noticed'] = sorted(self.noticed)
+        if self.deployment.managed:
+            body['noticed_passed'] = sorted(self._passed)
         return body
 
     def load_noticed(self, text):
@@ -522,7 +572,12 @@ class SelfCheck:
             marks = data.get('noticed') if isinstance(data, dict) else None
             if isinstance(marks, list):
                 self.noticed = {m for m in marks
-                                if isinstance(m, str) and m in ITEMS}
+                                if isinstance(m, str)
+                                and m in ITEMS + MANAGED_ITEMS}
+                passed = data.get('noticed_passed')
+                if self.deployment.managed and isinstance(passed, list):
+                    self._passed = {m for m in passed if isinstance(m, str)
+                                    and m in self.noticed}
         except (ValueError, TypeError):
             pass
 

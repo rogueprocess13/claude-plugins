@@ -66,6 +66,7 @@ from fleetd import helper as _helper  # noqa: E402
 # The deployment file and the self-check (two-user-split P1). Pure stdlib.
 # With no deployment file the supervisor never calls into it.
 from fleetd import assurance as _assurance  # noqa: E402
+from fleetd import enforce as _enforce  # noqa: E402
 from fleetd import listen as _listen  # noqa: E402
 
 # The OTel exporter module. otel.py is pure stdlib at import time — its
@@ -5798,7 +5799,10 @@ class Supervisor:
                 threaded=threaded, latest_generation=latest_generation,
                 pr_read=facts_mod.read_pr_gh,
                 worker_running=self._facts_worker_running,
-                directive_read=facts_mod.read_directive)
+                directive_read=facts_mod.read_directive,
+                assurance=_enforce.record_level(self._deployment),
+                managed=self._deployment.managed,
+                untrusted=self._deployment.state == _assurance.BAD)
             self._facts_mod = facts_mod
             _CONTROL_FACTS_DIR = facts_dir
             os.environ[CONTROL_FACTS_DIR_SETTING] = facts_dir
@@ -7748,12 +7752,28 @@ class Supervisor:
         except Exception:  # noqa: BLE001 - an unchecked folder fails
             return 'WORKER_DIRS_UNCHECKED'
 
+    def _self_check_managed(self):
+        """The `control-facts`, `ledger` and `enforcement` items as three
+        codes, '' for a pass. Not managed: nothing is asked."""
+        if not self._deployment.managed:
+            return '', '', ''
+        recorder = self._facts
+        facts = ('CONTROL_FACTS_OFF' if not self._control_facts
+                 else 'RECORDER_MISSING' if recorder is None else '')
+        try:
+            ledger = recorder.ledger_problem() if recorder else ''
+        except Exception:  # noqa: BLE001 - an unchecked ledger fails
+            ledger = 'LEDGER_UNCHECKED'
+        return facts, ledger, ('' if _enforce.COMPLETE is True
+                               else 'ENFORCEMENT_INCOMPLETE')
+
     def _self_check_facts(self):
         try:
             mode = _worker_env.fleetd_mode()
         except Exception:  # noqa: BLE001
             mode = ('', False)
         spawner, probe = self._self_check_spawner()
+        control_facts, ledger, enforcement = self._self_check_managed()
         return _assurance.Facts(
             euid=os.geteuid(),
             phase_dispatch=FLEET_PHASE_DISPATCH_ENABLE is True,
@@ -7768,6 +7788,9 @@ class Supervisor:
             listen=self._self_check_listen(),
             worker_dirs=self._self_check_worker_dirs(),
             control_git=self._self_check_control_git(),
+            control_facts=control_facts,
+            ledger=ledger,
+            enforcement=enforcement,
         )
 
     def _self_check_blocks(self):
