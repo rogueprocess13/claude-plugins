@@ -286,6 +286,37 @@ def set_next_step(state_dir, tid, record, next_step):
     return _write(state_dir, tid, record)
 
 
+def merge_waits(state_dir, tid, record):
+    """Keep in the record since when its merge waits because fleetd may not
+    merge (managed only): such a record never gets too old."""
+    if record.get('merge_waits'):
+        return True
+    record['merge_waits'] = time.strftime('%Y-%m-%dT%H:%M:%SZ',
+                                          time.gmtime())
+    return _write(state_dir, tid, record)
+
+
+def waiting_merges(state_dir):
+    """[(tid, since)] of the open records whose merge waits, `since` in
+    epoch seconds."""
+    out = []
+    for path in sorted(Path(state_dir).glob(f'*{_SUFFIX}')):
+        record = open_for(state_dir, path.name[:-len(_SUFFIX)])
+        if record is None or not record.get('merge_waits'):
+            continue
+        try:
+            out.append((record['tid'], calendar.timegm(time.strptime(
+                str(record['merge_waits']), '%Y-%m-%dT%H:%M:%SZ'))))
+        except (ValueError, OverflowError):
+            continue
+    return out
+
+
+def merge_not_ready(results):
+    """Whether the run stopped at a merge fleetd may not make now."""
+    return bool(results) and results[-1].code == orchestration.NOT_READY
+
+
 def pending(record, stage=STAGE_ALL):
     out = []
     for entry in record.get('items', []):
@@ -344,7 +375,8 @@ def stale_reason(record, fenced_generation=0, position='', now=None):
       would be refused and its item lost without a word).
     - The ticket's stored position is not the step the record names as
       next: something moved the ticket on after the record was opened.
-    - The record is older than `MAX_AGE_S`, or its age cannot be read.
+    - The record is older than `MAX_AGE_S`, or its age cannot be read. Not
+      one whose merge waits for fleetd itself (`merge_waits`).
     """
     try:
         generation = int(record.get('generation') or 0)
@@ -365,7 +397,7 @@ def stale_reason(record, fenced_generation=0, position='', now=None):
     if opened is None:
         return 'its opening time cannot be read'
     age = (time.time() if now is None else now) - opened
-    if age > MAX_AGE_S:
+    if age > MAX_AGE_S and not record.get('merge_waits'):
         return f'it was opened {int(age // 3600)}h ago'
     return ''
 
@@ -436,7 +468,8 @@ def run_pending(state_dir, record, table, ctx, stage=STAGE_ALL, lib_dir=None,
     one do not run, nothing is marked and the record stays open for the
     caller to close as stale; the results end with a `SUPERSEDED` entry
     either way (`superseded_result`). An item that answers `SUPERSEDED`
-    itself stops the sequence the same way. With `ctx['shutdown']` set and
+    itself stops the sequence the same way, and so does a merge that answers
+    `NOT_READY` (managed: `merge_not_ready`). With `ctx['shutdown']` set and
     true, the run stops in front of the next off-lock item with nothing
     added: the open record is what the next start finishes.
 
@@ -496,7 +529,8 @@ def run_pending(state_dir, record, table, ctx, stage=STAGE_ALL, lib_dir=None,
             item.get('kind'), orchestration.FAILED, 'did not run',
             orchestration._is_blocking(item), None)
         results.append(result)
-        if result.status == orchestration.SUPERSEDED:
+        if (result.status == orchestration.SUPERSEDED
+                or merge_not_ready(results)):
             stopped = True
             break
         if result.status == orchestration.UNAVAILABLE:

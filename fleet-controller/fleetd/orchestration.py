@@ -155,6 +155,11 @@ GATE_STOP_ROUTER_STEP_UNAVAILABLE = 'ROUTER_STEP_UNAVAILABLE'
 # ticket is next dispatched.
 GATE_STOP_POST_DISPATCH_BLOCKED = 'POST_DISPATCH_BLOCKED'
 
+# Managed deployment: a phase worker ended and the ledger has no record of
+# its start from before the fork. Its result is not used; a person starts
+# the ticket again and that step runs again.
+GATE_STOP_SPAWN_RECORD_MISSING = 'SPAWN_RECORD_MISSING'
+
 _PLACEHOLDER_RE = re.compile(r'\{([A-Za-z_][A-Za-z0-9_]*)\}')
 _USAGE_RE = re.compile(
     r'^\s*(usage:|.*\bunknown (sub)?command\b|.*\bunknown (argument|option)\b)',
@@ -635,8 +640,22 @@ PR_MERGED_EARLIER = 'PR_MERGED_EARLIER'
 # like PR_UNVERIFIED: the supervisor tries the merge again once the hold
 # ends.
 DIRECTIVE_CHANGED = 'DIRECTIVE_CHANGED'
+# Managed deployment only (`enforce.merge_code`): fleetd may merge nothing
+# now, a question of the ticket is open, or the mode wants a person's merge.
+# The first two are deferrals that never age; the third is final.
+NOT_READY = 'NOT_READY'
+QUESTION_OPEN = 'QUESTION_OPEN'
+PERSON_MERGES = 'PERSON_MERGES'
+ENFORCE_REASONS = {
+    NOT_READY: 'fleetd may not merge now (self-check or ledger); the merge '
+               'waits and needs no person',
+    QUESTION_OPEN: 'a question of the ticket is open; the merge waits for '
+                   'the answer',
+    PERSON_MERGES: 'the ticket is not in mode auto, so a person merges it',
+}
 # The skips a retry of a deferred merge writes no second line for.
-MERGE_DEFER_CODES = (PR_UNVERIFIED, DIRECTIVE_CHANGED)
+MERGE_DEFER_CODES = (PR_UNVERIFIED, DIRECTIVE_CHANGED, NOT_READY,
+                     QUESTION_OPEN)
 PR_CONTROL_REASONS = {
     PR_UNVERIFIED: 'is not in fleetd\'s verified set (not read yet, or the '
                    'read failed); the merge waits',
@@ -1275,6 +1294,43 @@ def superseded_reason(ctx):
         return f'the supersede check failed ({type(exc).__name__})'
 
 
+def enforced_merge_skip(ctx, mode=None):
+    """Managed, or a deployment file that cannot be trusted: the skip of
+    `enforce.merge_code`, else None. `mode` None asks only whether fleetd may
+    merge at all. The supervisor sets `ctx['enforce_merge']`; without it
+    (every other deployment) nothing is asked."""
+    ask = (ctx or {}).get('enforce_merge')
+    if ask is None:
+        return None
+    try:
+        code = ask(mode)
+    except Exception:  # noqa: BLE001 - not known: the merge waits
+        code = NOT_READY
+    return _skip(code, ENFORCE_REASONS.get(code, code)) if code else None
+
+
+def _merge_skipped(ctx, decision, log_file, tid):
+    """The line and the result of a merge that is not made."""
+    if ctx.get('merge_retry') and decision.code in MERGE_DEFER_CODES:
+        # fleetd's retry of a deferred merge (slice 5 review, M3): the
+        # first skip wrote the line; a retry that still waits adds none.
+        return StepResult('auto_merge', SKIPPED,
+                          f'{decision.code}: {decision.reason}', False,
+                          None, decision.code)
+    _append(log_file, f'|META|pr-auto-merge|skip|{decision.code}: '
+                      f'{_one_line(decision.reason)}, not auto-merging',
+            note=_control_lines.MERGE_ATTEMPT, tid=tid,
+            **_note_generation(ctx))
+    if decision.code not in (MERGE_NOT_ELIGIBLE, 'MERGE_AUTHORIZATION'):
+        print(f'fleetd: auto-merge refused ({decision.code}): '
+              f'{decision.reason}', file=sys.stderr)
+    detail = (decision.reason if decision.code in (
+        MERGE_NOT_ELIGIBLE, 'MERGE_AUTHORIZATION')
+        else f'{decision.code}: {decision.reason}')
+    return StepResult('auto_merge', SKIPPED, detail, False, None,
+                      decision.code)
+
+
 def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
     """Merge a passing pull request when the merge rule says so.
 
@@ -1291,10 +1347,19 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
     a restart or a stop in that time must not be followed by a merge. The
     answer is `SUPERSEDED` and `META|pr-auto-merge|warn|superseded: <why>,
     not merging <n>`.
+
+    Managed deployment: before everything else, whether fleetd may merge at
+    all; then, before the shared rule and once more before the merge call,
+    `enforce.merge_code` (`enforced_merge_skip`).
     """
+    refused = enforced_merge_skip(ctx)
+    if refused is not None:
+        return _merge_skipped(ctx, refused, ctx.get('LOG_FILE') or '',
+                              ctx.get('tid') or '')
     directive_before_merge(ctx, timeout)
     inputs = gather_merge_inputs(ctx, lib_dir)
-    decision = decide_merge(inputs)
+    decision = (enforced_merge_skip(ctx, inputs.mode)
+                or decide_merge(inputs))
     # The merge-attempt notes carry the record's generation (flag on only:
     # with it off a note is not kept), so a restarted fleetd can tell which
     # run a deferral belongs to (slice 5 review, M3).
@@ -1347,26 +1412,16 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
         held = directive_merge_skip(ctx)
         if held:
             decision = _skip(DIRECTIVE_CHANGED, held)
+    if decision.action == MERGE and (ctx or {}).get('enforce_merge'):
+        # The block above never runs: after the reads the action is `merge`
+        # or `skip`. Managed, both questions are asked again here.
+        held = directive_merge_skip(ctx)
+        decision = (_skip(DIRECTIVE_CHANGED, held) if held
+                    else enforced_merge_skip(ctx, inputs.mode) or decision)
     log_file = inputs.log_file
     if decision.action == MERGE_SKIP:
         _control_pr_contradiction(ctx, inputs, decision)
-        if ctx.get('merge_retry') and decision.code in MERGE_DEFER_CODES:
-            # fleetd's retry of a deferred merge (slice 5 review, M3): the
-            # first skip wrote the line; a retry that still waits adds none.
-            return StepResult('auto_merge', SKIPPED,
-                              f'{decision.code}: {decision.reason}', False,
-                              None, decision.code)
-        _append(log_file, f'|META|pr-auto-merge|skip|{decision.code}: '
-                          f'{_one_line(decision.reason)}, not auto-merging',
-                note=_control_lines.MERGE_ATTEMPT, tid=inputs.tid, **noted)
-        if decision.code not in (MERGE_NOT_ELIGIBLE, 'MERGE_AUTHORIZATION'):
-            print(f'fleetd: auto-merge refused ({decision.code}): '
-                  f'{decision.reason}', file=sys.stderr)
-        detail = (decision.reason if decision.code in (
-            MERGE_NOT_ELIGIBLE, 'MERGE_AUTHORIZATION')
-            else f'{decision.code}: {decision.reason}')
-        return StepResult('auto_merge', SKIPPED, detail, False, None,
-                          decision.code)
+        return _merge_skipped(ctx, decision, log_file, inputs.tid)
     if decision.action == MERGE_OBSERVED:
         _append(log_file, '|META|auto-merge|info|observed: merged by worker',
                 note=_control_lines.MERGE_ATTEMPT, tid=inputs.tid, **noted)
