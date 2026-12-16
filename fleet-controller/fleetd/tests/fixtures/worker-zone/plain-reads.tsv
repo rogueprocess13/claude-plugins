@@ -27,6 +27,8 @@ control_state.py:repos_root	1	one-user: CLAUDE.md is not read with FLEET_CONTROL
 control_state.py:sync_projection_marker	1	one-user: only without FLEET_CONTROL_STATE_DIR; a name check, no content
 exchange.py:_ingest_split	1	control: whether control's own copy is there
 exchange.py:_read_accepted	1	control: control's own copy
+# allow-growth: whether a ledger is there, before one is begun under a deployment file that cannot be trusted
+facts.py:_open	1	control: the ledger's folder
 facts.py:_read_pending	1	control: its facts and pending files
 facts.py:_remove_file	1	control: its facts and pending files
 facts.py:_write_file	1	control: its facts and pending files
