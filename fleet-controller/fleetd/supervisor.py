@@ -7528,7 +7528,8 @@ class Supervisor:
             block['enabled'] = True
             block['ledger'] = health
             # What waits for the first ledger read (round 3 S1).
-            block['waiting_reaps'] = sorted(self._facts_wait_reaps)
+            block['waiting_reaps'] = sorted(
+                {*self._facts_wait_reaps, *self._reap_pending})
             block['gate_retries'] = sorted(self._facts_gate_retry)
             # Merges waiting for fleetd to verify their pull request (M3).
             block['deferred_merges'] = sorted(self._merge_deferred)
@@ -7598,9 +7599,17 @@ class Supervisor:
         # queued (tid -> (position, entry)), and until when the ledger
         # counts as busy.
         self._park_pending = {}
+        # The same for a finished step whose post-dispatch record could not
+        # be written (tid -> what `_after_phase_locked` was called with),
+        # and for the mark of a merge that waits (tid -> since).
+        self._reap_pending = {}
+        self._merge_mark_pending = {}
         # tid -> (since, days told) of a merge that waits without ageing.
         self._merge_wait_told = {}
+        self._merge_wait_cursor = ''
+        self._merge_waits_open = set()  # those that wait in an open record
         self._enforce_busy_until = 0.0
+        self._enforce_busy_by = None  # the ticket a slow yes was for
         self._unread_told = set()  # handle ids a person was told about
         remote = _spawn_backend.get().remote_workers
         self._spawn_holds = _spawn_hold.SpawnHolds(
@@ -7890,24 +7899,29 @@ class Supervisor:
             return _enforce.Ready(False, 'NOT_READY')
 
     def _enforce_busy(self):
-        """The ledger just kept fleetd waiting for a "no". Every ticket
-        could cost the main thread that long, so nobody asks for a while."""
+        """The ledger just kept fleetd waiting. Every ticket could cost
+        the main thread that long, so nobody asks for a while."""
         return time.monotonic() < self._enforce_busy_until
 
-    def _enforce_timed(self, ask):
+    def _enforce_timed(self, tid, ask):
         """`ask()`, a recorder call that may wait for the ledger and gives
-        '' or a code. A slow code makes the ledger busy."""
+        '' or a code. A slow answer makes the ledger busy. After a slow yes
+        `tid` itself may ask again: a merge asks twice, and would never be
+        made on a ledger that is always slow."""
         begun = time.monotonic()
         code = ask()
         now = time.monotonic()
-        if code and now - begun >= ENFORCE_SLOW_SECS:
+        if now - begun >= ENFORCE_SLOW_SECS:
             self._enforce_busy_until = now + ENFORCE_BUSY_SECS
+            self._enforce_busy_by = None if code else tid
         return code
 
     def _enforce_settled(self, tid):
         """Whether the facts of `tid` hold every boundary so far."""
-        return not self._enforce_busy() and not self._enforce_timed(
-            lambda: '' if self._facts.settle(tid) else 'FACTS_PENDING')
+        if self._enforce_busy() and tid != self._enforce_busy_by:
+            return False
+        return not self._enforce_timed(
+            tid, lambda: '' if self._facts.settle(tid) else 'FACTS_PENDING')
 
     def _enforce_guard(self, tid, step_id, position, generation, plan):
         """The last thing before the fork of a phase worker: may it start,
@@ -7931,7 +7945,7 @@ class Supervisor:
         if answer.kind != _enforce.SPAWN:
             raise EnforceRefused(tid, 'JUDGE_AGAIN', answer.arg)
         plan_id = plan.content_id if plan is not None and plan.ok else None
-        code = self._enforce_timed(lambda: facts.record_spawn_now(
+        code = self._enforce_timed(tid, lambda: facts.record_spawn_now(
             tid, position, generation, plan_id))
         if code:
             raise EnforceRefused(tid, 'SPAWN_NOT_RECORDED', code)
@@ -8023,7 +8037,7 @@ class Supervisor:
             'generation': self._resolve_generation(tid)}
         if _enforce.strict(self._deployment):
             self._park_pending[tid] = (position, entry)
-            queued = self._park_write_locked(tid)
+            queued = self._park_write_locked(tid, first=True)
         else:
             _store_record_position(str(self._state_dir), tid, position,
                                    source='dispatch')
@@ -8032,11 +8046,11 @@ class Supervisor:
             print(f"fleetd[{os.getpid()}]: {tid}: {position} waits in the "
                   f"queue; {why}", file=sys.stderr)
 
-    def _park_write_locked(self, tid):
+    def _park_write_locked(self, tid, first=False):
         """Store and queue a parked step (managed or a bad deployment file).
         On a full disk it stays in `_park_pending` and `_park_retry_locked`
-        tries again each cycle. Never raises. True when the queue entry was
-        written now."""
+        tries again each cycle. Said at the `first` try only. Never raises.
+        True when the queue entry was written now."""
         position, entry = self._park_pending[tid]
         state = str(self._state_dir)
         try:
@@ -8048,19 +8062,40 @@ class Supervisor:
                 raise OSError('its position was not stored')
             queued = _queue_append_entry(state, entry, undo=True)
         except Exception as exc:  # noqa: BLE001 - kept in memory
-            print(f"fleetd[{os.getpid()}]: {tid}: {position} waits in "
-                  f"memory, it could not be queued "
-                  f"({type(exc).__name__}: {exc})", file=sys.stderr)
+            if first:
+                print(f"fleetd[{os.getpid()}]: {tid}: {position} waits in "
+                      f"memory, it could not be queued "
+                      f"({type(exc).__name__}: {exc})", file=sys.stderr)
             return False
         del self._park_pending[tid]
         return queued
 
     def _park_retry_locked(self):
+        """Once per cycle: write what waits in memory. What still cannot be
+        written is in the list of held starts, so it is on `GET /health`
+        and a person is told."""
         for tid in sorted(self._park_pending):
             if self._children.get(tid) is not None:
                 del self._park_pending[tid]  # it runs again
             else:
                 self._park_write_locked(tid)
+        for tid, since in sorted(self._merge_mark_pending.items()):
+            if tid in self._offlock_busy:
+                continue  # the job has the record
+            record = _post_dispatch_mod.open_for(str(self._state_dir), tid)
+            if record is None or _post_dispatch_mod.merge_waits(
+                    str(self._state_dir), tid, record, since):
+                del self._merge_mark_pending[tid]
+        for tid in self._in_memory():
+            self._spawn_holds.refused(tid, 'STEP_NOT_STORED')
+        self._spawn_holds.written(self._in_memory())
+
+    def _in_memory(self):
+        """The tickets that go on at a place only this process knows. The
+        queue pass leaves them alone: the stored place is the step before,
+        and that step would run again."""
+        return {*self._park_pending, *self._reap_pending,
+                *self._merge_mark_pending}
 
     def _phase_spawn_failed_locked(self, tid, step_id, exc, sequence_index=0,
                                    label=''):
@@ -8132,7 +8167,7 @@ class Supervisor:
                     waiting = {e['tid'] for e in _read_queue_entries(
                         self._state_dir)
                         if self._children.get(e['tid']) is None}
-                    waiting.update(self._park_pending)
+                    waiting.update(self._in_memory())
                 holds.keep_only(waiting)
                 for tid in set(self._spawn_retry) - waiting:
                     del self._spawn_retry[tid]
@@ -8266,6 +8301,9 @@ class Supervisor:
                 # the finished step, and a restart would run it again.
                 return (f'{len(self._facts_wait_reaps)} reap(s) wait for '
                         f'the control-facts ledger')
+            if (self._park_pending or self._reap_pending
+                    or self._merge_mark_pending):
+                return 'a step waits in memory, it could not be stored'
             managed = (self._version_drift is not None
                        and self._version_drift.managed())
             if managed and workers:
@@ -9363,6 +9401,7 @@ class Supervisor:
         """
         # What waited for the first ledger read (flag on) goes first.
         self._facts_wait_replay_locked()
+        self._reap_pending_retry_locked()
         non_terminal_tids = []
         newly_reaped = self._reaper.reap()
         for pid, exit_code, exit_type in newly_reaped:
@@ -9598,12 +9637,13 @@ class Supervisor:
         # entries for pinned tickets must never be consumed, or a stop would
         # be defeated by reconciliation re-enqueues after a daemon restart.
         pinned_tids = _collect_stop_pinned_tids(self._state_dir)
+        in_memory = self._in_memory()
         for entry in _read_queue_entries(self._state_dir):
             if len(consumed) >= slots:
                 break
 
             tid = entry['tid']
-            if tid in pinned_tids:
+            if tid in pinned_tids or tid in in_memory:
                 continue
             # Don't double-spawn a ticket that's already running.
             if self._children.get(tid) is not None:
@@ -9724,7 +9764,7 @@ class Supervisor:
                     started = self._dispatch_phase_locked(tid, reason)
                 if started:
                     consumed.add(tid)
-                elif self._enforce_busy():
+                if self._enforce_busy():
                     break
                 continue
 
@@ -10835,6 +10875,22 @@ class Supervisor:
                 and decision.kind == _phase_mod.NEXT_HOLD):
             decision = decision._replace(
                 detail=self._reapprove_hold_reason(tid, decision.detail))
+        self._after_phase_locked(tid, entry, dict(
+            table=table, result=result, decision=decision, counters=counters,
+            bracket_lines=bracket_lines, is_bug=is_bug,
+            router_steps=router_steps))
+
+    def _after_phase_locked(self, tid, entry, got, again=False):
+        """The last part of a reap: the finished step's own items, then the
+        next step. `got` is what the reap found out. `again`: the
+        post-dispatch record could not be written before."""
+        table, result, decision = got['table'], got['result'], got['decision']
+        counters, router_steps = got['counters'], got['router_steps']
+        step_id = entry.get('step_id', '')
+        log_file = entry.get('log_file', '')
+        hb_log_file = entry.get('hb_log_file', '')
+        env_file = entry.get('env_file', '')
+        reason = entry.get('reason', 'phase-dispatch')
         if (result.result == 'done'
                 and decision.kind == _phase_mod.NEXT_ADVANCE):
             # The step's own `run` items, before the next step is spawned
@@ -10842,11 +10898,14 @@ class Supervisor:
             # fail for the decision; a missing script entry ends it.
             outcome = self._begin_post_dispatch_locked(
                 tid, entry, step_id, table, decision, log_file, hb_log_file,
-                env_file, reason)
+                env_file, reason, again)
+            if outcome == 'unwritten':
+                self._reap_pending[tid] = (dict(entry), got)
+                return
             if outcome == 'blocked':
                 decision = _phase_mod.next_step(
                     table, step_id, result._replace(result='fail'), counters,
-                    log_lines=bracket_lines, is_bug=is_bug)
+                    log_lines=got['bracket_lines'], is_bug=got['is_bug'])
                 if decision.kind == _phase_mod.NEXT_ADVANCE:
                     # The failed step is spawned again (a retry); that
                     # attempt opens its own record. A stop keeps this one
@@ -10855,8 +10914,8 @@ class Supervisor:
             elif outcome is not None:
                 decision = outcome
         if router_steps and self._router_step_inspect_locked(
-                tid, phase_token, decision, log_file, hb_log_file, env_file,
-                reason, counters, step_from=step_id):
+                tid, entry.get('phase', ''), decision, log_file, hb_log_file,
+                env_file, reason, counters, step_from=step_id):
             # The inspector worker is running; its reap acts on `decision`.
             return
         if self._park_offlock_locked(
@@ -10868,6 +10927,31 @@ class Supervisor:
         self._act_on_next_step_locked(
             tid, decision, table, log_file, hb_log_file, env_file, reason,
             counters, step_from=step_id)
+
+    def _reap_pending_retry_locked(self):
+        """Once per cycle: the reaps whose post-dispatch record could not be
+        written, from that point on. Nothing before it is done twice."""
+        if not self._reap_pending:
+            return
+        pinned = _collect_stop_pinned_tids(self._state_dir)
+        for tid, (entry, got) in sorted(self._reap_pending.items()):
+            del self._reap_pending[tid]
+            try:
+                generation = int(entry.get('generation') or 0)
+                if 0 < generation <= int(self._fenced_generation(tid) or 0):
+                    stale = 'the ticket was restarted'
+                else:  # a queue entry waits for this, it does not end it
+                    stale = self._facts_wait_stale_locked(
+                        tid, entry.get('env_file', ''), (), pinned)
+                if stale:
+                    print(f"fleetd[{os.getpid()}]: {tid} deferred reap "
+                          f"dropped — {stale}", file=sys.stderr)
+                    continue
+                self._after_phase_locked(tid, entry, got, again=True)
+            except Exception as exc:  # noqa: BLE001 - one ticket
+                print(f"fleetd[{os.getpid()}]: {tid} deferred reap not "
+                      f"advanced ({type(exc).__name__}: {exc})",
+                      file=sys.stderr)
 
     def _reapprove_hold_reason(self, tid, default):
         """The reason of the hold the reapprove gate just set: the ticket's
@@ -11159,37 +11243,103 @@ class Supervisor:
             self._merge_deferred[tid]['last'] = str(merges[-1].detail or '')
 
     def _merge_waits_pass(self, now):
-        """Not ready, managed or a bad deployment file: one notice per day
-        for each merge that waits in an open record. The queue pass goes on
-        with such a ticket when fleetd is ready again."""
+        """Managed or a bad deployment file: one notice per day for each
+        merge that waits in an open record, also while fleetd is ready (the
+        ledger can be busy or the disk full). The queue pass goes on with
+        such a ticket. A notice can take the main thread half a minute: at
+        most MERGE_DEFER_PER_PASS of them, the others in the next passes, in
+        turn."""
         if (_post_dispatch_mod is None
-                or not _enforce.strict(self._deployment)
-                or self._enforce_ready().ok):
+                or not _enforce.strict(self._deployment)):
             return
-        for tid, since in _post_dispatch_mod.waiting_merges(
-                str(self._state_dir)):
-            self._merge_wait_tell(tid, since, 'NOT_READY', now)
+        state = str(self._state_dir)
+        waiting = {**self._merge_mark_pending,
+                   **dict(_post_dispatch_mod.waiting_merges(state))}
+        self._merge_waits_open = set(waiting)
+        due = sorted(tid for tid, since in waiting.items()
+                     if self._merge_wait_due(tid, since, now))
+        asked = 0
+        for tid in ([t for t in due if t > self._merge_wait_cursor]
+                    + [t for t in due if t <= self._merge_wait_cursor]):
+            if asked >= MERGE_DEFER_PER_PASS:
+                break
+            since = waiting[tid]
+            record = _post_dispatch_mod.open_for(state, tid)
+            if (record is None or self._record_stale_reason(tid, record)
+                    or self._merge_wait_over(tid, record)):
+                # Nobody merges it any more. Asked again tomorrow.
+                self._merge_wait_told[tid] = (
+                    since, self._merge_wait_due(tid, since, now))
+                continue
+            self._merge_wait_cursor = tid
+            asked += self._merge_wait_tell(tid, since, 'NOT_READY', now)
 
-    def _merge_wait_tell(self, tid, since, code, now):
-        """One notice per whole day a merge waits without ageing. The days
-        are counted from `since`, so a restart repeats none."""
+    def _merge_wait_due(self, tid, since, now):
+        """The whole days a merge has waited without ageing when a person is
+        to be told of them now, else 0. Counted from `since`, so a restart
+        repeats none."""
         days = int((now - since) // 86400)
         told = self._merge_wait_told.get(tid)
         if told is None or told[0] != since:
             told = self._merge_wait_told[tid] = (since, days)
-        if days <= told[1]:
+        return days if days > told[1] else 0
+
+    def _merge_wait_tell(self, tid, since, code, now):
+        """The day's notice, when it is due. True when the notifier was
+        asked; one that was not sent is due again."""
+        days = self._merge_wait_due(tid, since, now)
+        if not days:
             return False
-        why = ('an open question of the ticket waits for an answer'
-               if code == 'QUESTION_OPEN' else
-               'fleetd is not ready: see the self-check on the dashboard')
+        if code == 'QUESTION_OPEN':
+            questions = self._facts.open_of(tid)
+            if questions == 'none':
+                return False  # answered: the next try goes on
+            why = ('its notes cannot be read, so fleetd cannot see whether '
+                   'a question is open. Make them readable'
+                   if questions == 'unknown' else
+                   'a question of the ticket is open. A person must answer '
+                   'it')
+        elif self._enforce_ready().ok:
+            why = ('at the last try the decision ledger was busy or could '
+                   'not be written. Check its disk and its lock')
+        else:
+            why = ('fleetd is not ready. See the self-check on the '
+                   'dashboard')
         if self._notify_control(
                 tid, f'{tid}: {code}: the merge of its pull request has '
-                     f'waited for {days * 24}h: {why}. fleetd merges it by '
-                     f'itself when that is settled. Nothing else is '
-                     f'needed.') is False:
-            return False
-        self._merge_wait_told[tid] = (since, days)
+                     f'waited for {days * 24}h: {why}. After that fleetd '
+                     f'goes on by itself: it merges a ticket in mode auto, '
+                     f'and leaves any other to a person.') is not False:
+            self._merge_wait_told[tid] = (since, days)
         return True
+
+    def _merge_wait_over(self, tid, entry):
+        """Why a merge that waits without ageing has nothing left to do, or
+        ''. A person can merge on GitHub instead of answering, and fleetd
+        does not read the pull request while it waits. Its own records say
+        it: the manifest at Done, or a merge the merge poll observed in the
+        current run. No network."""
+        if not _enforce.strict(self._deployment):
+            return ''
+        if _gate_hold_mod is not None:
+            manifest = _gate_hold_mod._read_ticket_manifest(
+                tid, repos_root=self._record_repos_root(entry))
+            if isinstance(manifest, dict) and manifest.get(
+                    'stage') == 'Done':
+                return 'the ticket is done'
+        merged = [(ev.get('repo'), ev.get('pr'), str(ev.get('observed_at')))
+                  for ev in self._merge_poll_observations()
+                  if ev.get('kind') == 'merge' and ev.get('tid') == tid
+                  and ev.get('state') == 'merged']
+        if not merged or self._facts is None:
+            return ''
+        pair = self._merge_give_up_log_pair(tid, entry)
+        since = _merge_poll_epoch_since(self._facts.merge_facts(tid))
+        if pair and since and any(
+                (repo, number) == tuple(pair) and at >= since
+                for repo, number, at in merged):
+            return 'its pull request is merged'
+        return ''
 
     def _merge_deferred_settled(self, tid, record, result):
         """A first merge answer other than PR_UNVERIFIED (R4-2). When the
@@ -11388,6 +11538,8 @@ class Supervisor:
             if isinstance(manifest, dict) and manifest.get(
                     'stage') == 'Canceled':
                 return 'the ticket is cancelled'
+        if self._merge_deferred_last_code(entry) in _enforce.MERGE_WAITS:
+            return self._merge_wait_over(tid, entry)
         return ''
 
     def _merge_deferred_pass(self, now=None):
@@ -11468,12 +11620,15 @@ class Supervisor:
             return False
         last_code = self._merge_deferred_last_code(entry)
         waits = last_code in _enforce.MERGE_WAITS
+        told = False
         if waits:
             # Managed only: such an answer does not age. The age of the
             # next one begins when it comes.
-            self._merge_wait_tell(
-                tid, entry.setdefault('waits_since', entry['first']),
-                last_code, now)
+            since = entry.setdefault('waits_since', entry['first'])
+            # After a restart the same merge can wait in an open record too,
+            # which tells of it.
+            if tid not in self._merge_waits_open:
+                told = self._merge_wait_tell(tid, since, last_code, now)
             entry['first'] = now
         with self._state_lock:
             busy = self._merge_deferred_busy_locked(tid)
@@ -11483,7 +11638,7 @@ class Supervisor:
             # and its own reminders; the deferral neither ages nor gives up
             # under it. When it ends the wait starts again.
             entry['person_held'] = person
-            return False
+            return told
         if entry.pop('person_held', None):
             entry['first'] = now
         age = now - entry['first']
@@ -11513,9 +11668,9 @@ class Supervisor:
                 age = 0
         if age < MERGE_DEFER_CEILING_S:
             if busy and busy != self.MERGE_DEFER_WORKER_BUSY:
-                return False
+                return told
             if age < MERGE_DEFER_MAX_AGE_S and busy:
-                return False
+                return told
         if age >= MERGE_DEFER_MAX_AGE_S:
             self._merge_deferred.pop(tid, None)
             if age >= MERGE_DEFER_CEILING_S and busy:
@@ -12113,7 +12268,7 @@ class Supervisor:
 
     def _begin_post_dispatch_locked(self, tid, entry, step_id, table,
                                     decision, log_file, hb_log_file,
-                                    env_file, reason):
+                                    env_file, reason, again=False):
         """Open the pending record of a finished phase and run the items
         that come before the inspector.
 
@@ -12121,6 +12276,9 @@ class Supervisor:
         runs; the store position is moved to that step next. So a fleetd
         that stops anywhere after this finishes the items and dispatches
         the next step, and never spawns the finished phase again.
+
+        Managed or a bad deployment file: 'unwritten' when the record cannot
+        be written. Going on would lose the items, the merge among them.
         """
         if _post_dispatch_mod is None or not _post_dispatch_mod.has_items(
                 table, step_id, decision.step_id):
@@ -12132,7 +12290,14 @@ class Supervisor:
             # An adopted worker began before fleetd counted the log: no
             # position of fleetd's own (R6-3).
             log_line_offset=(None if entry.get('adopted')
-                             else entry.get('log_line_offset')))
+                             else entry.get('log_line_offset')),
+            quiet=again)
+        if record is None and _enforce.strict(self._deployment):
+            if not again:
+                print(f"fleetd[{os.getpid()}]: {tid} waits after {step_id}: "
+                      f"its post-dispatch record cannot be written",
+                      file=sys.stderr)
+            return 'unwritten'
         if record is None:
             print(f"fleetd[{os.getpid()}]: {tid} {step_id} post-dispatch "
                   f"record not written; items not run", file=sys.stderr)
@@ -12394,8 +12559,9 @@ class Supervisor:
                 # Managed or a bad deployment file: the merge was not made
                 # and its item is not marked. The record and the queue entry
                 # are on disk, so it is made later, also after a restart.
-                _post_dispatch_mod.merge_waits(str(self._state_dir), tid,
-                                               record)
+                if not _post_dispatch_mod.merge_waits(
+                        str(self._state_dir), tid, record):
+                    self._merge_mark_pending[tid] = int(time.time())
                 self._park_step_locked(
                     tid, record.get('next_step') or decision.step_id, 0,
                     'merge-waits', 'fleetd may not merge now (NOT_READY)')

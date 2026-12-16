@@ -344,7 +344,7 @@ class Waiting(_Case):
             h.prefetch()
         self.assertEqual((h.forks, h.queued()), ([], []))
         self.assertIn(TID, h.sup._park_pending)
-        self.assertEqual(h.waits(), 'SPAWN_NOT_RECORDED')
+        self.assertEqual(h.waits(), 'STEP_NOT_STORED')
         h.sup._spawn_hold_pass()
         self.assertEqual((h.queued(), h.sup._park_pending),
                          (['enforce-resume'], {}))
@@ -362,6 +362,29 @@ class Waiting(_Case):
         h.sup._spawn_hold_pass()
         self.assertEqual((h.position(), h.queued()),
                          ('STEP_4', ['enforce-resume']))
+
+    def test_a_step_in_memory_is_not_overtaken(self):
+        """S4 of the code review: the store has the finished step, and
+        something else queues the ticket. That step must not run again."""
+        h = self.harness(seed=('META|autonomy|info|manual',))
+        h.begin()
+        sup_mod._store_record_position(str(h.state_dir), TID, 'STEP_2')
+        with mock.patch.object(sup_mod, '_store_record_position',
+                               lambda *a, **kw: None):
+            self.assertFalse(dispatch(h, 'STEP_4'))
+            sup_mod._queue_append_entry(h.state_dir, {
+                'tid': TID, 'reason': 'click'})
+            h.passes(4)
+            self.assertEqual(h.forks, [])
+            # Not for ever in silence: in health, and told once.
+            [row] = h.sup._health_state['spawn_held']
+            self.assertEqual((row['tid'], row['code']),
+                             (TID, 'STEP_NOT_STORED'))
+            self.assertEqual(h.sup._spawn_holds._rows[TID]['told'],
+                             ['STEP_NOT_STORED'])
+        h.sup._spawn_hold_pass()
+        self.assertEqual((h.position(), h.sup._park_pending, h.waits()),
+                         ('STEP_4', {}, ''))
 
     def test_half_a_line_is_taken_back(self):
         h = self.harness()
@@ -450,6 +473,26 @@ class Waiting(_Case):
             self.assertEqual(len(asked), 2)
         self.assertEqual(tried, asked)
         self.assertEqual(len(h.queued()), 3)
+
+        # N4: a slow yes costs as much. The ticket starts and the pass ends.
+        def yes(tid, timeout=2.0):
+            clock[0] += 2
+            return True
+
+        def starts(tid, reason):
+            tried.append(tid)
+            return h.sup._enforce_settled(tid)
+        del tried[:]
+        clock[0] += sup_mod.ENFORCE_BUSY_SECS
+        with mock.patch.object(h.rec, 'settle', yes), \
+                mock.patch.object(h.sup, '_dispatch_phase_locked', starts), \
+                mock.patch.object(sup_mod.time, 'monotonic',
+                                  lambda: clock[0]):
+            cycle()
+            self.assertEqual(tried, ['T-1'])
+            # A merge asks twice: its ticket still gets its answer.
+            self.assertTrue(h.sup._enforce_settled('T-1'))
+            self.assertFalse(h.sup._enforce_settled('T-2'))
 
 
 #: Design 11.2, the rows that stop everything: name -> how it is broken.

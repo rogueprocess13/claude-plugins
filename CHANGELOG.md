@@ -23,8 +23,8 @@ Second slice (E2a) of control enforcement. Managed deployments only, and those s
 
 - **One check before every worker start.** The ticket's run must have a start record and the rule must allow the step. An inspector and a prescan pass a smaller check.
 - **The spawn record is written before the fork.** Not written: no worker. A worker that ends with no such record stops its ticket with `SPAWN_RECORD_MISSING`, and its result is not used.
-- **A step that may not start waits** in the list of held starts with its own code and one notice. On a full disk it waits in memory. A pass over the queue ends at the first answer that shows a busy ledger.
-- **fleetd's merge waits with `NOT_READY` and `QUESTION_OPEN`**, without an age limit and also across a restart, with one notice a day. `PERSON_MERGES`: the ticket is not in mode `auto`. All other waits keep their age.
+- **A step that may not start waits** in the list of held starts with its own code and one notice. On a full disk it waits in memory, and so does the rest of a reap whose post-dispatch record cannot be written; the list then shows `STEP_NOT_STORED` and nothing else starts the ticket in that time. A pass over the queue ends at the first slow answer of the ledger.
+- **fleetd's merge waits with `NOT_READY` and `QUESTION_OPEN`**, without an age limit and also across a restart, with one notice a day that says what to do. A merge by a person ends the wait. `PERSON_MERGES`: the ticket is not in mode `auto`. All other waits keep their age.
 - **Strict reads:** a ledger that faults before its first read, a store that does not answer and an unreadable `control-holds.json` (`CONTROL_HOLDS_UNREADABLE`) all mean "no". The unreadable file is not overwritten.
 - **Docs:** "Enforcement" in `docs/control-recorded-facts.md`; the parts of Phase 10 that are not built, in `docs/decision-ledger.md`.
 

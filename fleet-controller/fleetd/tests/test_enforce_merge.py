@@ -7,6 +7,8 @@ The supervisor, the merge rule and the pipeline's scripts are real
 stand-in that keeps fleetd's lines, as the ledger does.
 """
 
+import contextlib
+import io
 import json
 import os
 import sys
@@ -23,6 +25,7 @@ sys.path.insert(0, str(HERE))
 import _managed as m  # noqa: E402
 from fleetd import orchestration  # noqa: E402
 from fleetd import post_dispatch  # noqa: E402
+from fleetd import router_step  # noqa: E402
 from fleetd import supervisor as sup_mod  # noqa: E402
 from fleetd.tests import _hermetic  # noqa: E402
 from fleetd.tests import test_auto_merge_supervisor as am  # noqa: E402
@@ -121,6 +124,32 @@ class _Managed(am._Base):
         return [e['reason'] for e in
                 sup_mod._read_queue_entries(self.state_dir)]
 
+    def _observed(self, at, state='merged', number=12):
+        """A merge the merge poll observed, in control's own file."""
+        path = Path(sup_mod._control_state.path('merge-observations',
+                                                self.state_dir))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, 'a') as fh:
+            fh.write(json.dumps({
+                'kind': 'merge', 'tid': TID, 'repo': 'acme/web',
+                'pr': number, 'state': state, 'observed_at': at}) + '\n')
+
+    @contextlib.contextmanager
+    def _full_disk(self, when=lambda record: True):
+        """No post-dispatch record for which `when` holds can be written.
+        Yields what was said on stderr."""
+        real, replace = post_dispatch._write, os.replace
+
+        def write(state_dir, tid, record, *args, **kwargs):
+            broken = (OSError(28, 'No space left on device')
+                      if when(record) else replace)
+            with mock.patch.object(post_dispatch.os, 'replace',
+                                   side_effect=broken):
+                return real(state_dir, tid, record, *args, **kwargs)
+        with mock.patch.object(post_dispatch, '_write', write), \
+                contextlib.redirect_stderr(io.StringIO()) as said:
+            yield said
+
 
 class NotReady(_Managed):
     """M4, the first half: the self-check fails at the merge."""
@@ -176,6 +205,101 @@ class NotReady(_Managed):
         self.assertEqual(len(self.posted), 3)
         self._pass(now + 96 * 3600)
         self.assertEqual(len(self.posted), 4)
+
+    def test_one_notice_a_day_for_a_record_and_a_deferral_of_it(self):
+        """The deferral is made from the note of the same answer, and its
+        time differs."""
+        self._refused()
+        record = post_dispatch.open_for(self.state_dir, TID)
+        now = time.time()
+        record['merge_waits'] = time.strftime(
+            '%Y-%m-%dT%H:%M:%SZ', time.gmtime(now - 7200))
+        post_dispatch._write(self.state_dir, TID, record)
+        for hour in range(0, 73):
+            self._pass(now + hour * 3600)
+        self.assertIn(TID, self.sup._merge_deferred)
+        self.assertEqual(len(self.posted), 3)
+
+    def test_told_also_while_fleetd_is_ready(self):
+        """S1 of the code review: the ledger is locked or its disk is full,
+        which is no fault, so the self-check passes."""
+        self.facts.settled = False
+        self._reap()
+        self.assertTrue(self.sup._enforce_ready().ok)
+        now = time.time()
+        for hour in range(0, 73):
+            self._pass(now + hour * 3600)
+        self.assertEqual(len(self.posted), 3)
+        self.assertIn('decision ledger', self.posted[0])
+        self.assertNotIn('self-check', self.posted[0])
+
+    def test_no_notice_for_a_merge_nobody_waits_for(self):
+        self._refused()
+        now = time.time() + DAY
+        for reason in ('_record_stale_reason', '_merge_wait_over'):
+            self._start()
+            self._pass(now - DAY)
+            with mock.patch.object(self.sup, reason, return_value='gone'):
+                self._pass(now)
+        self.assertEqual(self.posted, [])
+        record = post_dispatch.open_for(self.state_dir, TID)
+        for item in record['items']:          # merged, another item is left
+            item['done'] = item['kind'] == 'auto_merge'
+        post_dispatch._write(self.state_dir, TID, record)
+        self.assertEqual(post_dispatch.waiting_merges(self.state_dir), [])
+
+    def test_a_mark_that_was_not_written_is_written_later(self):
+        """S2: without the mark the record is too old after a week and the
+        merge is dropped."""
+        with self._full_disk(lambda r: r.get('merge_waits')) as said:
+            self._refused()
+            # The ledger's disk is full as well: no note of the answer.
+            self.facts.lines[TID] = [
+                note for note in self.facts.lines[TID]
+                if note['kind'] != sup_mod._control_lines.MERGE_ATTEMPT]
+            for _ in range(5):
+                self.sup._spawn_hold_pass()
+            now = time.time()
+            self._pass(now)
+            self._pass(now + DAY + 60)
+            self.assertEqual(len(self.posted), 1)      # told all the same
+            # Not run with a record that is too old by now.
+            self.check.passed = True
+            with mock.patch.object(self.sup, '_dispatch_phase_locked') as go:
+                self.sup._consume_queue()
+            go.assert_not_called()
+        self.assertEqual(said.getvalue().count('cannot write'), 1)
+        [since] = self.sup._merge_mark_pending.values()
+        self.sup._spawn_hold_pass()
+        self.assertEqual(self.sup._merge_mark_pending, {})
+        self.assertEqual(post_dispatch.waiting_merges(self.state_dir),
+                         [(TID, since)])
+        self._resume()
+        self.assertEqual(self._merges(), [MERGE])
+
+    def test_a_few_notices_a_pass_and_none_is_lost(self):
+        """N3: each can take the main thread half a minute."""
+        now = time.time()
+        tids = [f'T-{n}' for n in range(1, 6)]
+        sent, tries = [], []
+
+        def notify(tid, text):
+            tries.append(tid)
+            if tid == 'T-1':
+                return False                  # always times out
+            sent.append(tid)
+        self.sup._notify_control = notify
+        with mock.patch.object(post_dispatch, 'waiting_merges',
+                               return_value=[(t, now) for t in tids]), \
+                mock.patch.object(post_dispatch, 'open_for',
+                                  return_value={'log_file': ''}), \
+                mock.patch.object(self.sup, '_record_stale_reason',
+                                  return_value=''):
+            self._pass(now)
+            for n in range(1, 4):
+                self._pass(now + DAY + n)
+                self.assertEqual(len(tries), n * 2)
+        self.assertEqual(sorted(sent), tids[1:])
 
     def test_not_ready_between_the_read_and_the_merge_call(self):
         """The answer is asked once more directly before the call."""
@@ -239,6 +363,75 @@ class BadFile(NotReady):
     test_not_ready_between_the_read_and_the_merge_call = None
     test_a_looser_directive_seen_during_the_read = None
     test_the_recorder_is_busy_with_the_ticket = None
+    test_told_also_while_fleetd_is_ready = None
+    test_a_mark_that_was_not_written_is_written_later = None
+
+
+class RecordNotWritten(_Managed):
+    """S3: the disk is full when the review is reaped."""
+
+    def _cycle(self):
+        """The next reap pass."""
+        skip = router_step.Inspector(True, 'skip', '', '')
+        no_retro = router_step.RetroCheck(False, (), False, True, '')
+        with mock.patch.object(router_step, 'inspector',
+                               return_value=skip), \
+                mock.patch.object(router_step, 'retro_check',
+                                  return_value=no_retro), \
+                mock.patch.object(self.sup, 'spawn_phase') as spawn, \
+                mock.patch.object(orchestration, 'finalize_terminal',
+                                  return_value=[]):
+            with self.sup._state_lock:
+                self.sup._reap_children_locked()
+            self.sup._drain_offlock()
+        return [c.args[1] for c in spawn.call_args_list]
+
+    def test_the_reap_waits_and_the_merge_is_made(self):
+        with self._full_disk() as said:
+            spawned, _ = self._reap()
+            self.assertEqual(spawned, [])
+            for _ in range(5):
+                self.assertEqual(self._cycle(), [])
+                self.sup._spawn_hold_pass()
+            # Something else queues the ticket: the review must not run
+            # again.
+            sup_mod._queue_append_entry(self.state_dir, {
+                'tid': TID, 'reason': 'click'})
+            with mock.patch.object(self.sup, '_dispatch_phase_locked') as go:
+                self.sup._consume_queue()
+            go.assert_not_called()
+        self.assertLessEqual(said.getvalue().count('cannot'), 2)
+        self.assertEqual(self._merges(), [])
+        self.assertEqual(self.sup._spawn_holds._rows[TID]['code'],
+                         'STEP_NOT_STORED')
+        self.assertIn('in memory', self.sup._version_exit_blocker())
+        lines = self._log().count('|PR-REVIEW|')
+        self.assertTrue(self._cycle())
+        self.assertEqual(self._merges(), [MERGE])
+        self.assertEqual(self.sup._reap_pending, {})
+        # What the reap did before that point was not done twice.
+        self.assertEqual(self._log().count('|PR-REVIEW|'), lines)
+        self.sup._spawn_hold_pass()
+        self.assertEqual(self.sup._spawn_holds._rows, {})
+
+    def test_a_ticket_that_was_restarted_or_stopped_does_not_go_on(self):
+        for name, value in (('_fenced_generation', 1),
+                            ('_facts_wait_stale_locked', 'stopped')):
+            with self._full_disk():
+                self._reap()
+            self.assertIn(TID, self.sup._reap_pending)
+            with mock.patch.object(self.sup, name, return_value=value):
+                self.assertEqual(self._cycle(), [])
+            self.assertEqual((self._merges(), self.sup._reap_pending),
+                             ([], {}))
+            self.assertNotIn('stale record', self._log())   # none opened
+
+    def test_not_managed_it_goes_on_as_before(self):
+        self.sup._deployment = m.TWO_USER
+        with self._full_disk():
+            spawned, _ = self._reap()
+        self.assertTrue(spawned)
+        self.assertEqual(self.sup._reap_pending, {})
 
 
 class QuestionOpen(_Managed):
@@ -270,6 +463,54 @@ class QuestionOpen(_Managed):
         self._pass(now + 73 * 3600)
         self.assertEqual(self._merges(), [MERGE])
         self.assertNotIn(TID, self.sup._merge_deferred)
+
+    def test_the_notice_says_what_a_person_must_do(self):
+        """N1 and N2."""
+        now = time.time() + 3600
+        self._pass(now)
+        self._pass(now + DAY + 60)
+        self.facts.question = 'unknown'
+        self._pass(now + 2 * DAY + 60)
+        some, unknown = self.posted
+        self.assertIn('A person must answer it', some)
+        self.assertIn('its notes cannot be read', unknown)
+        self.assertNotIn('answer', unknown)
+        for text in self.posted:
+            self.assertIn('any other to a person', text)
+            self.assertNotIn('Nothing else', text)
+
+    def _merged_by_a_person(self, waits=False):
+        """One more pass. No pull request is read and nobody is told."""
+        calls = len(self._gh_calls())
+        self._pass(time.time() + 3600)
+        self._pass(time.time() + DAY + 3660)
+        self.assertEqual(len(self._gh_calls()), calls)
+        self.assertEqual(TID in self.sup._merge_deferred, waits)
+        self.assertEqual(len(self.posted), int(waits))
+
+    def test_merged_by_a_person_instead_of_an_answer(self):
+        """S5: the merge poll observed it."""
+        self._observed('2026-12-01T00:00:00Z')
+        self._merged_by_a_person()
+
+    def test_another_merge_does_not_count(self):
+        self._observed('2025-12-01T00:00:00Z')             # an earlier run
+        self._observed('2026-12-01T00:00:00Z', number=11)
+        self._observed('2026-12-01T00:00:00Z', state='closed')
+        self._merged_by_a_person(waits=True)
+
+    def test_a_ticket_at_done(self):
+        with mock.patch.object(sup_mod._gate_hold_mod,
+                               '_read_ticket_manifest',
+                               return_value={'stage': 'Done'}):
+            self._merged_by_a_person()
+
+    def test_not_managed_nothing_more_is_read(self):
+        self.sup._deployment = m.TWO_USER
+        with mock.patch.object(self.sup, '_merge_poll_observations') as read:
+            self.assertEqual(self.sup._merge_deferred_stale(
+                TID, self.sup._merge_deferred[TID]), '')
+        read.assert_not_called()
 
     def _back_date(self, days):
         """The ledger's merge notes, as written that many days ago."""

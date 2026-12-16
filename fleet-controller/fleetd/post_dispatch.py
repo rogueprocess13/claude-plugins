@@ -189,8 +189,9 @@ def has_items(table, step_id, next_step=None):
     return bool(plan_items(table, step_id))
 
 
-def _write(state_dir, tid, record):
-    """Write the record atomically. Returns True on success."""
+def _write(state_dir, tid, record, quiet=False):
+    """Write the record atomically. Returns True on success. `quiet`: a
+    try that is made again each cycle says nothing when it fails."""
     path = record_path(state_dir, tid)
     tmp = path.with_name(f'.{path.name}.{os.getpid()}.tmp')
     try:
@@ -201,7 +202,9 @@ def _write(state_dir, tid, record):
         os.replace(tmp, path)
         return True
     except OSError as exc:
-        print(f'post_dispatch: cannot write {path}: {exc}', file=sys.stderr)
+        if not quiet:
+            print(f'post_dispatch: cannot write {path}: {exc}',
+                  file=sys.stderr)
         try:
             os.unlink(tmp)
         except OSError:
@@ -211,7 +214,7 @@ def _write(state_dir, tid, record):
 
 def open_record(state_dir, tid, step_id, generation, next_step, table,
                 log_file='', hb_log_file='', env_file='', reason='',
-                log_line_offset=None):
+                log_line_offset=None, quiet=False):
     """Open the pending record for one finished phase. Returns the record,
     or None when the step has no item or the record cannot be written.
 
@@ -239,7 +242,7 @@ def open_record(state_dir, tid, step_id, generation, next_step, table,
             and not isinstance(log_line_offset, bool)
             and log_line_offset >= 0):
         record['log_line_offset'] = log_line_offset
-    return record if _write(state_dir, tid, record) else None
+    return record if _write(state_dir, tid, record, quiet) else None
 
 
 def open_for(state_dir, tid):
@@ -286,23 +289,27 @@ def set_next_step(state_dir, tid, record, next_step):
     return _write(state_dir, tid, record)
 
 
-def merge_waits(state_dir, tid, record):
+def merge_waits(state_dir, tid, record, since=None):
     """Keep in the record since when its merge waits because fleetd may not
-    merge (managed only): such a record never gets too old."""
+    merge (managed only): such a record never gets too old. `since`: the
+    time of a mark that could not be written before. False when it was not
+    written."""
     if record.get('merge_waits'):
         return True
     record['merge_waits'] = time.strftime('%Y-%m-%dT%H:%M:%SZ',
-                                          time.gmtime())
-    return _write(state_dir, tid, record)
+                                          time.gmtime(since))
+    return _write(state_dir, tid, record, quiet=since is not None)
 
 
 def waiting_merges(state_dir):
-    """[(tid, since)] of the open records whose merge waits, `since` in
-    epoch seconds."""
+    """[(tid, since)] of the open records whose merge is still to be made
+    and waits, `since` in epoch seconds."""
     out = []
     for path in sorted(Path(state_dir).glob(f'*{_SUFFIX}')):
         record = open_for(state_dir, path.name[:-len(_SUFFIX)])
-        if record is None or not record.get('merge_waits'):
+        if (record is None or not record.get('merge_waits')
+                or not any(e.get('kind') == 'auto_merge'
+                           for e in pending(record))):
             continue
         try:
             out.append((record['tid'], calendar.timegm(time.strptime(

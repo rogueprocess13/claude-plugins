@@ -47,10 +47,11 @@ WAIT_CODES = ('NOTES_UNREADABLE', 'PLAN_UNREADABLE', 'PLAN_NOT_SHOWABLE',
               'FACTS_PENDING', 'SPAWN_NOT_RECORDED', 'DECISION_NOT_RECORDED',
               'HOLD_STATE_UNKNOWN', 'FILES_NOT_PLACED',
               'NOT_READY',     # `ready` said no between the pass and the fork
+              'STEP_NOT_STORED',  # where it goes on is in memory only
               'JUDGE_AGAIN')   # the guard got another answer than `SPAWN`
 #: The wait codes that go away without a person: tried again every cycle.
 BRIEF_CODES = ('FACTS_PENDING', 'HOLD_STATE_UNKNOWN', 'NOT_READY',
-               'JUDGE_AGAIN')
+               'STEP_NOT_STORED', 'JUDGE_AGAIN')
 #: Why fleetd's merge waits. Neither ages: the merge happens when the cause
 #: is gone, however long that takes.
 MERGE_WAITS = ('NOT_READY', 'QUESTION_OPEN')

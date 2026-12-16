@@ -297,6 +297,7 @@ every 15 minutes.
 | `NOT_READY` (brief) | fleetd is not ready (above) |
 | `FACTS_PENDING` (brief) | the recorder is busy, or the ledger is locked |
 | `HOLD_STATE_UNKNOWN` (brief) | fleetd's store does not say whether the ticket is held |
+| `STEP_NOT_STORED` (brief) | fleetd could not write down where the ticket goes on, and keeps it in memory (below) |
 | `JUDGE_AGAIN` (brief) | the rule gave another answer than "start" at the guard. Until the judge is merged this is also the answer for a step that needs a decision |
 | `NO_START_RECORD` | no person started this run |
 | `SPAWN_NOT_RECORDED` | the spawn record could not be written: a locked ledger or a full disk |
@@ -307,8 +308,13 @@ every 15 minutes.
 | `FILES_NOT_PLACED` | a file for the worker could not be placed (no writer yet) |
 
 On a full disk the queue cannot be written either. The step then waits in
-memory and is queued when there is room. A restart in that time loses it from
-memory; the start-up reconcile queues the ticket at its stored position.
+memory and is queued when there is room. The same for a finished step whose
+post-dispatch record (its merge, its trigger) cannot be written: the rest of
+its reap waits. fleetd tries again every cycle, the queue pass leaves the
+ticket alone, and after 30 minutes the list of held starts shows
+`STEP_NOT_STORED`. fleetd does not restart itself for a new version in that
+time. A restart by a person loses what is in memory; the start-up reconcile
+then queues the ticket at its stored position, which can be the finished step.
 
 **A worker with no record.** When a phase worker ends and the ledger has no
 record of its start from before the fork, its result is not used and the
@@ -326,7 +332,10 @@ the merge call:
 | `PERSON_MERGES` | the ticket is not in mode `auto` | a person merges |
 
 The two waits have no age limit: the merge is made when the cause is gone,
-also after a restart, and a person gets one notice a day. `PR_UNVERIFIED` and
+also after a restart, and a person gets one notice a day that says what to
+do. A `QUESTION_OPEN` wait also ends when the ticket is `Done` or the merge
+poll observed the merge of its pull request in this run: a person merged it
+instead of answering. `PR_UNVERIFIED` and
 `DIRECTIVE_CHANGED` keep their own age. With no such answer the shared merge
 rule decides as before.
 

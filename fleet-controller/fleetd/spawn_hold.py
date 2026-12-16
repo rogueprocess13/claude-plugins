@@ -100,6 +100,10 @@ _ENFORCE_TEXT = {
                         'folder',
     'NOT_READY': 'fleetd may start nothing now. See the self-check on the '
                  'dashboard',
+    'STEP_NOT_STORED': 'fleetd could not write down where it goes on, and '
+                       'keeps that in memory. Check the disk and the store '
+                       'file of the state directory, and do not restart '
+                       'fleetd before that',
     'JUDGE_AGAIN': 'the plan or a decision changed just before the start, or '
                    'the step needs a decision',
 }
@@ -207,6 +211,12 @@ class SpawnHolds:
         """What `code` waited for is there: its row goes, no other."""
         if (self._rows.get(tid) or {}).get('code') == code:
             del self._rows[tid]
+
+    def written(self, still):
+        """Drop the `STEP_NOT_STORED` rows of all tickets but `still`."""
+        for tid, row in list(self._rows.items()):
+            if row['code'] == 'STEP_NOT_STORED' and tid not in still:
+                del self._rows[tid]
 
     def keep_only(self, tids):
         """Drop the rows of tickets that no longer wait for a worker."""
