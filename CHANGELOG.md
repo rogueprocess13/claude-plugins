@@ -17,6 +17,10 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## fleet-controller 0.132.1 (2026-12-16) — two test programs end by themselves
+
+Test fixtures only. When a spawner test was cut off, its stand-in worker `counter` stayed behind, and after 300 seconds it used a full core for good. `counter` now stops when its `sleep` is gone, and `stubborn` stops after 300 seconds. A copy of `fleetd/tests/fixtures/spawner/` in another repository needs a refresh.
+
 ## 0.221.0 / fleet-controller 0.132.0 (2026-12-15) — no first start without a person
 
 Two-user deployments only (slice P9). With no `/etc/fleet-controller/deployment.json` nothing changes. Not a security boundary until the split is enforced.
