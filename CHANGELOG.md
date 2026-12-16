@@ -17,6 +17,17 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## fleet-controller 0.134.0 (2026-12-16) — the guard before a worker start, and the record before the fork
+
+Second slice (E2a) of control enforcement. Managed deployments only, and those still start no worker (`ENFORCEMENT_INCOMPLETE`). With no deployment file, and with a trusted one that does not say `managed`, nothing changes. A deployment file that cannot be trusted now also stops fleetd's merge and the merge poll.
+
+- **One check before every worker start.** The ticket's run must have a start record and the rule must allow the step. An inspector and a prescan pass a smaller check.
+- **The spawn record is written before the fork.** Not written: no worker. A worker that ends with no such record stops its ticket with `SPAWN_RECORD_MISSING`, and its result is not used.
+- **A step that may not start waits** in the list of held starts with its own code and one notice. On a full disk it waits in memory. A pass over the queue ends at the first answer that shows a busy ledger.
+- **fleetd's merge waits with `NOT_READY` and `QUESTION_OPEN`**, without an age limit and also across a restart, with one notice a day. `PERSON_MERGES`: the ticket is not in mode `auto`. All other waits keep their age.
+- **Strict reads:** a ledger that faults before its first read, a store that does not answer and an unreadable `control-holds.json` (`CONTROL_HOLDS_UNREADABLE`) all mean "no". The unreadable file is not overwritten.
+- **Docs:** "Enforcement" in `docs/control-recorded-facts.md`; the parts of Phase 10 that are not built, in `docs/decision-ledger.md`.
+
 ## fleet-controller 0.133.0 (2026-12-16) — the rule and the records of control enforcement
 
 First slice (E1) of control enforcement. With no deployment file, and with a trusted one that does not say `managed`, nothing changes but the last point.
