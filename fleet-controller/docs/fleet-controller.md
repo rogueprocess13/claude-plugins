@@ -217,6 +217,8 @@ Gated behind `FLEET_FENCE_ENFORCE=true` (default). Set to `false` for emergency 
 any time, and it resumes dead/incomplete child pipelines, enqueues the
 newly-unblocked next wave, and skips what is queued/running/done. Consecutive
 calls converge (second call enqueues/resumes zero when nothing changed).
+In a managed deployment it returns 4 and writes nothing: the dashboard starts
+an initiative.
 
 1. **Initiative validation**: queries Linear for the epic, verifies `state:execution` label; stop-file gate (only `--resume` clears)
 2. **Campaign reconcile (Step 1.75)**: runs the shared `fleet_reconcile_orphans` scoped to ALL of the epic's children (`FLEET_RECONCILE_TIDS` = every child identifier from the epic query, regardless of label/state — a mid-flight child is not in Backlog), re-enqueueing incomplete pipelines with reason `campaign-resume from {epic}` (`FLEET_RECONCILE_EPIC`). Dry-run propagates via `FLEET_RECONCILE_DRY_RUN`. Killed pipelines are resumable: `fleet_ticket_terminal_state` classifies a `stopped: fleet-kill` outcome as `incomplete` unless the log carries a `|META|gate-stop|fail|` line. The startup path sets none of these envs and stays global.
@@ -472,7 +474,8 @@ through `fleet_requeue_dead_letter <entry_json> <queue_file>`
 `override_terminal: true` onto the entry before appending — a field both
 consume paths check for and bypass the terminal-state guard on, precisely
 for this entry, without weakening the guard for anything else still on the
-queue:
+queue. In a managed deployment it also writes `by: person` and the time of the
+call, which make it a person's new start:
 
 ```bash
 source fleet-controller/lib/fleet-dispatch.sh

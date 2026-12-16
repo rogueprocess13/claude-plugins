@@ -538,10 +538,12 @@ Every path that appends to the spawn queue or starts a ticket's worker:
 | the steps after a reap, sequences, plan review, PR iterate, prescan, inspector, gate retries | fleetd | a dispatched ticket | no |
 | `_hold_reconcile_pass`, the two hold intake passes | fleetd | worker-written logs and manifests | no: they write or release a hold row and queue nothing; a hold row is no record |
 | `_adopt_held_workers`, `_recheck_held` | fleetd | the root spawner's list | no |
-| `fleet_dispatch_initiative` (Step 1.75 and Step 5) | a person: `POST /dispatch`, the skill | `children[]` of the epic's manifest | a person's act; see the limits |
-| `fleet_requeue_dead_letter` | a person | the dead-letter file, in control's directory | no |
+| `fleet_dispatch_initiative` (Step 1.75 and Step 5) | a person: `POST /dispatch`, the skill | `children[]` of the epic's manifest | a person's act; see the limits. Managed (0.135.0): refused, the dashboard queues the tickets it has shown |
+| `fleet_requeue_dead_letter` | a person | the dead-letter file, in control's directory | no; managed: the entry says `by: person` |
 | epic cleanup sweep | fleetd | the epic's notes | no: it creates a ticket; with two users a person dispatches it |
 | exporter and observer | fleetd | settings | no ticket |
+
+Managed (0.135.0): whatever the path, the queue pass starts a ticket only with a start record a person's entry made (`enforce.start_rule`; `docs/control-recorded-facts.md`, "Who starts a run").
 
 Limits:
 

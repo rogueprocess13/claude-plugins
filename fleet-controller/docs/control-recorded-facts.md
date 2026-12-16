@@ -268,7 +268,7 @@ wait in memory; more are dropped and counted the same way.
 ## Enforcement
 
 Managed deployments only: a trusted deployment file with `managed: true`
-(openspec change `control-enforcement`, slice E2a, fleet-controller 0.134.0).
+(openspec change `control-enforcement`, slices E2a and E2b, fleet-controller 0.134.0 and 0.135.0).
 Everywhere else nothing in this section happens. **A managed fleetd starts no
 worker yet**: the self-check item `enforcement` fails
 (`ENFORCEMENT_INCOMPLETE`) until the last slice is merged.
@@ -286,6 +286,74 @@ fork: is there a start record of the ticket's run, and does the rule
 to the ledger. Only after that does the worker start. An inspector or a
 prescan passes a smaller check and gets no record.
 
+**Who starts a run.** Only a person. Each pass over the queue asks for an
+entry, after the waiting list and before the held check:
+
+| The ticket in this ledger | The entry | Then |
+|---|---|---|
+| its run has begun and is not over | a person's new click | a new start record in the same run; the place stays and the loop limits begin again |
+| the same | any other | the run goes on |
+| never started, or its run is over | a person's new click | run number plus one, at the entry gate (`STEP_3`) at the latest |
+| its run is over | `merge-waits`, `reap-resume` | it finishes that run |
+| its run is over | any other | dropped, with a line in fleetd's output |
+| never started | any other | dropped, and the ticket is in `dropped` |
+
+A person's entry says `by: person`. It is "new" when its `timestamp` is later
+than the entry of the last start record and not older than the ledger. As
+before, an entry of a ticket whose log says it is finished also needs
+`override_terminal: true`, or it is removed before this is asked. The
+start record (a `ticket-start` note) is written before the preamble, so three
+failed preambles are one start. A run begins nowhere else: a worker, a restart
+and a reconcile cannot begin one.
+
+**Dropped.** `GET /health` has `dropped`: `[{tid, code: "NO_START_RECORD",
+since}]`, at most 200, kept in `fleetd-spawn-hold.json`. A person gets one
+notice per ticket: `<ticket> was started under another ledger. Start it
+again.` The row goes at the next start record. It happens when the ledger was
+set aside while the store or the queue was kept. A hold row of a ticket with
+no start record is cleared in the same way, before fleetd asks anybody about
+it, and no new one is made.
+
+**Waiting for other tickets.** An entry with `wait_for_blockers: true` (a click
+on an initiative) gets its start record only when every ticket of `blocked_by`
+in its manifest is done. Done is fleetd's own record: the run ended with
+`done`, and each verified pull request was seen merged in that run. A blocker
+with no start in this ledger is asked about with
+`ticket_pipeline_merge_state`, at most once a minute. Without the mark nothing
+is checked: a person may start a blocked ticket. `GET /health` `blocked` is
+`[{tid, blockers: [{tid, code}]}]`:
+
+| Code | Meaning |
+|---|---|
+| `NOT_DONE` | its run goes on |
+| `NOT_MERGED` | its run is over, the merge was not seen |
+| `CANCELLED` | it will never be done: start the waiting ticket itself, cancel it, or plan again |
+| `PR_CLOSED`, `PR_OTHER_BASE` | its pull request was closed, or went to another branch |
+| `NOT_KNOWN` | the script gave no answer |
+| `BLOCKERS_UNREADABLE` | the waiting ticket's own list cannot be read |
+| `NOT_LOOKED_AT` | this pass had no time left; the next one looks |
+
+`blocked_by` is in a file a worker can write. A worker that takes an edge away
+makes a ticket start early. The ticket still needs a person's click, and every
+other rule holds.
+
+**Initiatives** are started in the dashboard, which queues the tickets it has
+shown. `POST /dispatch` answers 409 `USE_DASHBOARD`, and
+`fleet_dispatch_initiative` returns 4; neither writes anything. Both could also
+lift the stop of an epic (`--resume`). Until the dashboard can, a person
+removes `stop-<epic>.json` from the state directory.
+
+**`python3 -m fleetd.clear_holds <state-dir> [--dry-run]`** clears every hold
+row of a stopped fleetd and prints the ticket ids. Use it on the way into a
+managed deployment and on the way back to a version that does not know a kind
+of hold. Nothing but the hold columns changes. Exit 3: a fleetd runs, or that
+is not known. Run it as the owner of the state directory.
+
+**The ledger is kept and the state directory is lost.** A worker's generation
+goes on from the highest one in the ledger. Each ticket waits for a person's
+click, unless the ledger has its run as not over; then the ticket is started
+again by any entry, at `STEP_3` at the latest.
+
 **A step that waits** keeps its place in the queue and is in the list of held
 starts (`GET /health`, the dashboard, the monitor). A person gets one notice
 per ticket and code. The hold clears by itself. Codes marked "brief" are tried
@@ -300,7 +368,7 @@ every 15 minutes.
 | `STEP_NOT_STORED` (brief) | fleetd could not write down where the ticket goes on, or could not finish the step before, and keeps it in memory (below) |
 | `JUDGE_AGAIN` (brief) | the rule gave another answer than "start" at the guard. Until the judge is merged this is also the answer for a step that needs a decision |
 | `NO_START_RECORD` | no person started this run |
-| `SPAWN_NOT_RECORDED` | the spawn record could not be written: a locked ledger or a full disk |
+| `SPAWN_NOT_RECORDED` | the start or spawn record could not be written: a locked ledger or a full disk |
 | `DECISION_NOT_RECORDED` | the same for a decision (no writer yet) |
 | `NOTES_UNREADABLE`, `PLAN_UNREADABLE` | the file cannot be read |
 | `PLAN_NOT_SHOWABLE` | the plan is too large to show to the person who must decide |

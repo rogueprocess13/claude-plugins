@@ -17,6 +17,18 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## fleet-controller 0.135.0 (2026-12-17) — only a person starts a run
+
+Third slice (E2b) of control enforcement. Managed deployments only, and those still start no worker (`ENFORCEMENT_INCOMPLETE`). With no deployment file, and with a trusted one that does not say `managed`, nothing changes; a recording of the version before holds that. A deployment file that cannot be trusted now also makes `POST /dispatch` answer 409.
+
+- **The start rule in the queue pass.** An entry begins a run only when it says `by: person` and is newer than the last start and than the ledger. The start record is written before the preamble; when it cannot be written, the entry waits with `SPAWN_NOT_RECORDED`. An entry of nobody goes on with a run that has begun, and is dropped when there is none. fleetd's own `merge-waits` and `reap-resume` entries also finish a run that is over.
+- **Dropped tickets** are listed in `GET /health` (`dropped`, at most 200), with one notice: `<ticket> was started under another ledger. Start it again.` The list ends at the next start.
+- **Holds of another ledger** are cleared by the hold pass before any probe, and `python3 -m fleetd.clear_holds <state-dir> [--dry-run]` clears every hold of a stopped fleetd.
+- **Blockers.** An entry with `wait_for_blockers: true` waits until the tickets before it are done by fleetd's own record, so one click starts a whole chain. `GET /health` `blocked` says what each ticket waits for.
+- **The loop limits begin again** each time a person starts the ticket.
+- **Initiatives are started in the dashboard**: `POST /dispatch` answers 409 `USE_DASHBOARD` and `fleet_dispatch_initiative` returns 4. `fleet_requeue_dead_letter` writes `by: person` and the time of the call.
+- **A lost state directory with a kept ledger**: a worker's generation goes on from the ledger's highest one.
+
 ## fleet-controller 0.134.0 (2026-12-16) — the guard before a worker start, and the record before the fork
 
 Second slice (E2a) of control enforcement. Managed deployments only, and those still start no worker (`ENFORCEMENT_INCOMPLETE`). With no deployment file, and with a trusted one that does not say `managed`, nothing changes. A deployment file that cannot be trusted now also stops fleetd's merge and the merge poll.
