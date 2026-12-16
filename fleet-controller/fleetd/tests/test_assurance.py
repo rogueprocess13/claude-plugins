@@ -524,6 +524,14 @@ class ManagedItems(unittest.TestCase):
             a.Deployment(a.TRUSTED, True, False, good(), ''))
         self.assertEqual(sent, ['phase-dispatch'] * 3)
 
+    def test_one_item_flaps_beside_one_that_always_fails(self):
+        check, sent = a.SelfCheck(self.dep, interval=60), []
+        for number in range(6):
+            facts = passing_facts(phase_dispatch=number % 2 == 1,
+                                  enforcement='ENFORCEMENT_INCOMPLETE')
+            sent += [i.id for i in check.run(facts, number * 100)]
+        self.assertEqual(sent, ['phase-dispatch', 'enforcement'])
+
     def test_marks_of_the_three_items_survive_a_restart(self):
         check = a.SelfCheck(self.dep, interval=300)
         self.assertEqual(len(check.run(passing_facts(**self.BROKEN), 0)), 3)
