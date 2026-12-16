@@ -125,6 +125,7 @@ class Level(unittest.TestCase):
     def test_a_managed_recorder_leaves_only_enforced_records(self):
         env = _Env(self)
         env.rec.first_dispatch(TID, 1, env.obs('META|autonomy|info|auto'))
+        self.assertEqual(env.rec.record_spawn_now(TID, 'STEP_4', 2, None), '')
         env.rec.spawned(TID, 'STEP_4', 2)
         env.rec.drain_once()
         self.assertEqual(env.rec.record_start(TID, 1, CLICK, 3, 0), '')
@@ -946,7 +947,7 @@ class Settle(unittest.TestCase):
         self.assertTrue(env.rec.settle(TID))
 
     def test_an_intent_is_applied_once(self):
-        env = self.env()
+        env = self.env(managed=False)
         for generation in range(1, 21):
             env.rec.spawned(TID, 'STEP_4', generation)
             self.assertTrue(env.rec.settle(TID))
@@ -1001,7 +1002,7 @@ class Settle(unittest.TestCase):
 
     def test_an_intent_or_record_lost_by_an_error_gives_false_once(self):
         for name in ('_apply', '_append_spawn'):
-            env = _Env(self)
+            env = _Env(self, managed=False)
             env.rec.spawned(TID, 'STEP_4', 1)
             with mock.patch.object(env.rec, name,
                                    side_effect=RuntimeError('x')):

@@ -10,9 +10,10 @@ with `managed` true). A deployment file that is there and cannot be trusted
 counts as managed for every refusal (`strict`). With no file, or a two-user
 file that is not managed, fleetd asks nothing here.
 
-In slice E1 only two things use this module: the level of a ledger record
-(`record_level`) and the self-check item `enforcement` (`COMPLETE`). The
-judge and the guard that ask `judge` before a worker starts come with E2.
+The guard in the supervisor's `spawn_phase` and `spawn_router_aux` asks
+`judge` and `judge_aux` before every fork and accepts `SPAWN` only. fleetd's
+merge asks `merge_code`, and everything asks `ready` (slice E2a). The judge
+that writes a policy decision, holds or goes a step back comes with E2c.
 
 The whole table is a fixture, `tests/fixtures/enforce-table.tsv`; a row
 changes there and here together.
@@ -40,11 +41,20 @@ Answer = namedtuple('Answer', 'kind arg')
 
 HOLD_REASONS = ('question-open', 'approval-missing', 'approval-stale',
                 'approval-rejected', 'approval-unclear')
-# The last five are given by the callers of later slices, not by `judge`.
+# From `FACTS_PENDING` on they are given by the callers, not by `judge`.
 WAIT_CODES = ('NOTES_UNREADABLE', 'PLAN_UNREADABLE', 'PLAN_NOT_SHOWABLE',
               'NO_START_RECORD', 'JUDGE_INPUT',
               'FACTS_PENDING', 'SPAWN_NOT_RECORDED', 'DECISION_NOT_RECORDED',
-              'HOLD_STATE_UNKNOWN', 'FILES_NOT_PLACED')
+              'HOLD_STATE_UNKNOWN', 'FILES_NOT_PLACED',
+              'NOT_READY',     # `ready` said no between the pass and the fork
+              'STEP_NOT_STORED',  # where it goes on is in memory only
+              'JUDGE_AGAIN')   # the guard got another answer than `SPAWN`
+#: The wait codes that go away without a person: tried again every cycle.
+BRIEF_CODES = ('FACTS_PENDING', 'HOLD_STATE_UNKNOWN', 'NOT_READY',
+               'STEP_NOT_STORED', 'JUDGE_AGAIN')
+#: Why fleetd's merge waits. Neither ages: the merge happens when the cause
+#: is gone, however long that takes.
+MERGE_WAITS = ('NOT_READY', 'QUESTION_OPEN')
 
 #: The steps that write the plan and the questions: nothing to ask yet.
 PLAN_STEPS = ('STEP_1', 'STEP_1_5', 'STEP_2', 'STEP_2_2')

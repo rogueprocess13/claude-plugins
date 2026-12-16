@@ -338,6 +338,12 @@ class ManagedTest(_Base):
         sup._control_facts = True
         self.assertEqual(self.codes(sup)[:2], ('RECORDER_MISSING', ''))
         sup._facts = mock.Mock()
+        sup._facts.ledger_problem.return_value = ''
+        self.assertEqual(self.codes(sup)[:2],
+                         ('', 'CONTROL_HOLDS_UNREADABLE'))
+        sup._control_holds = mock.Mock(state_refused='not-json')
+        self.assertEqual(self.codes(sup)[1], 'CONTROL_HOLDS_UNREADABLE')
+        sup._control_holds.state_refused = ''
         sup._facts.ledger_problem.return_value = 'LEDGER_NOT_ENFORCED'
         self.assertEqual(self.codes(sup)[:2], ('', 'LEDGER_NOT_ENFORCED'))
         sup._facts.ledger_problem.side_effect = RuntimeError('x')

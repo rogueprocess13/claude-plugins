@@ -29,7 +29,8 @@ reordered or cut-off record is found and named.
 - **Two levels** (0.133.0). fleetd writes `enforced` only with a trusted
   deployment file that says `managed` (`enforce.record_level`); every
   other record is `cooperative`. The level comes from the file, not from
-  the self-check. Nothing uses the level for a gate yet: a managed fleetd
+  the self-check. Since 0.134.0 a managed fleetd writes the spawn record
+  before the fork (`docs/control-recorded-facts.md`, "Enforcement"). It still
   fails its self-check (`ENFORCEMENT_INCOMPLETE`) and starts no worker.
   The two never mix: when a managed fleetd finds a ledger whose genesis,
   or any decision or policy record, is not `enforced`, it appends nothing
@@ -908,6 +909,21 @@ Kept here so that no phase loses them.
   server starts. A long append must never stall the cycle.
 - `policy` records, and the fetch function for `position-v1`.
 
+**Cut from Phase 10.** The change `control-enforcement` does not build these
+parts of the list below and of the plan:
+
+| Part | Why it is cut |
+|---|---|
+| An anchor of the ledger outside the machine, checked at start | It protects against control's own user, which is outside the model, and against a restore. For a restore the ledger is set aside, and every approval is asked again |
+| An automatic repair of a torn last record, with its tool | A rare fault with a safe way out by hand: stop fleetd, move the ledger and its head aside, start it |
+| A floor for the clock | Only root can change the clock |
+| `plan-v2` with the ticket body | The plan is what is built. The body can be read beside it |
+| A separate request for a risk acknowledgement | The plan approval covers the same bytes |
+| A root-owned command for workers to read the ledger | The facts copy in the exchange folder does the same |
+| Refusing the policy trigger of a worker | It would break the review iteration and protect nothing |
+| Removing fleetd's deciding log lines | At `enforced` nothing in fleetd decides from them; other readers need them |
+| One extended hold format | The request is the one format. The worker's block stays a hint |
+
 **Phase 10 (enforcement)**
 
 - No enforcement without an automatic anchor outside the machine and
@@ -1024,7 +1040,7 @@ user are container tests of Phase 7.
 |---|---|
 | A process of the same user rewrites the ledger and the head and computes the chain again | Workers as a second Linux user (later phases) |
 | Nothing enforces the ledger | Later phases |
-| The ledger and its head are restored together from one backup | A copy of the head outside the machine (required before any enforcement) |
+| The ledger and its head are restored together from one backup | Not closed (cut from Phase 10). After a restore, set the ledger aside |
 | A person with the control user's rights rewrites history | Not closed. The chain plus an outside copy shows it |
 | A parent directory of the root is replaced by a link after the writer opened | Not closed with one user. Only the last name of each path is guarded |
 | A process of the same user rewrites a stored copy and the record that names it | Workers as a second Linux user. `verify` finds a copy that no longer hashes to its name, not one replaced together with its record |
@@ -1059,6 +1075,9 @@ user are container tests of Phase 7.
   `fetch` schemes, stored copies.
 - `test_content_id_compare.py`: the real bash binding and risk
   fingerprint against this module (see "Known differences").
+- `test_enforce_guard.py`, `test_enforce_merge.py`: the guard before every
+  worker start, the spawn record before the fork, what stops when the ledger
+  faults, the merge that waits.
 - `test_enforce.py`: the enforcement rule against its whole table
   (`fixtures/enforce-table.tsv`), who begins a run, the two levels.
   `test_enforce_records.py`: the level of every record, `ext`,

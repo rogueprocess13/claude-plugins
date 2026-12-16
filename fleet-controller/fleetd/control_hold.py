@@ -329,8 +329,11 @@ class ControlHolds:
     """
 
     def __init__(self, state_dir, now=None, pause=None, path=None,
-                 environ=None):
+                 environ=None, keep_refused=False):
         self._now = now or time.time
+        # Managed: a file that cannot be used stays for a person to look
+        # at (fleetd does nothing until then, `CONTROL_HOLDS_UNREADABLE`).
+        self._keep_refused = keep_refused
         self.pause = pause if pause is not None else pause_secs(environ)
         if path is not None:
             self._path = os.fspath(path)
@@ -637,6 +640,8 @@ class ControlHolds:
         try:
             if not self._dirty:
                 return True
+            if self._keep_refused and self.state_refused:
+                return False
             text = self._fit(json.dumps(self._payload(), sort_keys=True))
             if text is None:
                 return False

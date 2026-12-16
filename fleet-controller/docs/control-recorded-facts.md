@@ -37,6 +37,7 @@ question is still the worker's claim (trust on first use).
 - [Policy records](#policy-records)
 - [Epochs and baselines](#epochs-and-baselines)
 - [Nothing waits on the ledger](#nothing-waits-on-the-ledger)
+- [Enforcement](#enforcement)
 - [The facts file](#the-facts-file)
 - [Health and the dashboard](#health-and-the-dashboard)
 - [fleetd's own deciding lines (slice 7)](#fleetds-own-deciding-lines-slice-7)
@@ -237,7 +238,8 @@ gap.
 ## Nothing waits on the ledger
 
 A spawn, reap, gate or terminal never waits for the ledger, and a ledger
-fault never stops one (design D4).
+fault never stops one (design D4). A managed deployment is the exception:
+see [Enforcement](#enforcement).
 
 - **Busy** (another process holds the lock): the records wait in memory and
   in the pending file `<control root>/ledger-pending.jsonl`; the next drain
@@ -262,6 +264,89 @@ newest generation for the ticket, and its record is always written with
 `ext.late: true`: nothing but the ticket, position and generation of the
 line is used. While the ledger has not opened, at most 10,000 observations
 wait in memory; more are dropped and counted the same way.
+
+## Enforcement
+
+Managed deployments only: a trusted deployment file with `managed: true`
+(openspec change `control-enforcement`, slice E2a, fleet-controller 0.134.0).
+Everywhere else nothing in this section happens. **A managed fleetd starts no
+worker yet**: the self-check item `enforcement` fails
+(`ENFORCEMENT_INCOMPLETE`) until the last slice is merged.
+
+**Ready.** fleetd starts a worker, merges or closes only when all of this is
+true: the deployment file is trusted, the self-check passed, the recorder has
+read the ledger and it has no fault, and `control-holds.json` can be read. A
+deployment file that is there and cannot be trusted counts as "not ready" too.
+A ledger that faults before fleetd has read it once does not bring today's
+inputs back.
+
+**The guard.** Every worker start goes through one check directly before the
+fork: is there a start record of the ticket's run, and does the rule
+(`fleetd/enforce.py`) allow the step? Then the `phase-spawn` record is written
+to the ledger. Only after that does the worker start. An inspector or a
+prescan passes a smaller check and gets no record.
+
+**A step that waits** keeps its place in the queue and is in the list of held
+starts (`GET /health`, the dashboard, the monitor). A person gets one notice
+per ticket and code. The hold clears by itself. Codes marked "brief" are tried
+every cycle and told after 30 minutes; the others are tried after 1, 5, then
+every 15 minutes.
+
+| Code | What fleetd waits for |
+|---|---|
+| `NOT_READY` (brief) | fleetd is not ready (above) |
+| `FACTS_PENDING` (brief) | the recorder is busy, or the ledger is locked |
+| `HOLD_STATE_UNKNOWN` (brief) | fleetd's store does not say whether the ticket is held |
+| `STEP_NOT_STORED` (brief) | fleetd could not write down where the ticket goes on, or could not finish the step before, and keeps it in memory (below) |
+| `JUDGE_AGAIN` (brief) | the rule gave another answer than "start" at the guard. Until the judge is merged this is also the answer for a step that needs a decision |
+| `NO_START_RECORD` | no person started this run |
+| `SPAWN_NOT_RECORDED` | the spawn record could not be written: a locked ledger or a full disk |
+| `DECISION_NOT_RECORDED` | the same for a decision (no writer yet) |
+| `NOTES_UNREADABLE`, `PLAN_UNREADABLE` | the file cannot be read |
+| `PLAN_NOT_SHOWABLE` | the plan is too large to show to the person who must decide |
+| `JUDGE_INPUT` | a fact has a value the rule does not know |
+| `FILES_NOT_PLACED` | a file for the worker could not be placed (no writer yet) |
+
+On a full disk the queue cannot be written either. The step then waits in
+memory and is queued when there is room. The same for a finished step whose
+post-dispatch record (its merge, its trigger) cannot be written: the rest of
+its reap waits. fleetd tries again every cycle, the queue pass leaves the
+ticket alone, and after 30 minutes the list of held starts shows
+`STEP_NOT_STORED`. fleetd does not restart itself for a new version in that
+time. A restart by a person loses what is in memory; the start-up reconcile
+then queues the ticket at its stored position, which can be the finished step.
+A kept reap waits for a control hold and an unreadable log like any other. When
+it fails for another reason, no part of it runs twice: the ticket goes on from
+the queue, or, when it was to stop, stays in the list until a person restarts,
+stops or cancels it.
+
+**A worker with no record.** When a phase worker ends and the ledger has no
+record of its start from before the fork, its result is not used and the
+ticket stops with `SPAWN_RECORD_MISSING`. A person starts it again and that
+step runs again. A managed fleetd writes no late record, neither at the reap
+nor from the pending file.
+
+**The merge.** fleetd asks, before anything else and once more directly before
+the merge call:
+
+| Code | Meaning | Then |
+|---|---|---|
+| `NOT_READY` | fleetd is not ready, or the recorder is busy | the merge waits |
+| `QUESTION_OPEN` | a question of the ticket is open, or `notes.md` cannot be read | the merge waits |
+| `PERSON_MERGES` | the ticket is not in mode `auto` | a person merges |
+
+The two waits have no age limit: the merge is made when the cause is gone,
+also after a restart, and a person gets one notice a day that says what to
+do. A `QUESTION_OPEN` wait also ends when the merge poll observed the merge of
+its pull request in this run: a person merged it instead of answering. The
+stage `Done` alone does not end it, because the review sets it before the
+merge. `PR_UNVERIFIED` and
+`DIRECTIVE_CHANGED` keep their own age. With no such answer the shared merge
+rule decides as before.
+
+**`control-holds.json` that cannot be read** is kept as it is and stops
+everything (`ledger`: `CONTROL_HOLDS_UNREADABLE`). Look at the file, repair it
+or move it aside, and restart fleetd.
 
 ## The facts file
 

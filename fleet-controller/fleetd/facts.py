@@ -2603,6 +2603,8 @@ class FactsIndex:
         # latest spawn record of STEP_4 and STEP_3_5.
         self.starts = {}
         self.step_seq = {}
+        self.late = {}             # tid -> {(position, generation)} written
+                                   # after the fact
         self.last_spawn_gen = {}   # tid -> generation
         self.intents = set()       # intent ids seen in the ledger
         self.lines = {}            # tid -> [fleetd-line entry], oldest first
@@ -2810,6 +2812,23 @@ class FactsIndex:
             self.step_seq[(record['ticket'], step)] = (
                 seq, record['generation'])
 
+    def spawn_recorded(self, tid, step, generation):
+        """Whether a spawn of this step (or one of its sub-steps) at this
+        generation was recorded, and not after the fact."""
+        late = self.late.get(tid, ())
+        return any(gen == generation and (pos, gen) not in late
+                   and _STEP_OF.match(pos).group(0) == step
+                   for pos, gen in self.spawns.get(tid, {}))
+
+    def spawned_in_run(self, tid):
+        """Whether a phase worker of the ticket's current run has a spawn
+        record."""
+        facts = self.tickets.get(tid)
+        floor = facts.spawn_floor() if facts is not None else None
+        late = self.late.get(tid, ())
+        return any((floor is None or gen > floor) and (pos, gen) not in late
+                   for pos, gen in self.spawns.get(tid, {}))
+
     def step_of_run(self, tid, step):
         """The seq of the latest spawn record of `step` in the ticket's
         current run, or None."""
@@ -2840,6 +2859,9 @@ class FactsIndex:
             if isinstance(position, str) and _int_ok(generation):
                 self.spawns.setdefault(tid, {})[(position, generation)] = (
                     content.get('plan_id'))
+                if isinstance(ext, dict) and ext.get('late'):
+                    self.late.setdefault(tid, set()).add(
+                        (position, generation))
                 self.last_spawn_gen[tid] = max(
                     generation, self.last_spawn_gen.get(tid, 0))
         elif record.get('type') == 'plan-approval':
@@ -3929,15 +3951,19 @@ class Recorder:
         inputs (D4, as `_gate_now` and LEDGER_BUSY do; the one notice per
         fault is `_fault`'s). False before the first read with no fault (the
         merge waits: a deferral) and after a read (a later fault keeps the
-        facts already read). Never True with a deployment file that cannot
-        be trusted: the strict side is taken, and the merge waits."""
+        facts already read). Never True when managed or with a deployment
+        file that cannot be trusted: the strict side is taken, and the merge
+        waits."""
         return (not self._loaded_once and self.state == 'fault'
-                and not self._untrusted)
+                and not self._untrusted and not self._managed)
 
     def loading(self):
         """True before the first ledger read of this process, unless the
-        ledger is faulted (then today's inputs, D4)."""
-        return not self._loaded_once and self.state != 'fault'
+        ledger is faulted (then today's inputs, D4). Managed, a faulted
+        ledger nobody read stays `True`: what waits for the read waits on,
+        and nothing is judged on an empty index."""
+        return not self._loaded_once and (
+            self.state != 'fault' or self._managed)
 
     def _need_of(self, facts, obs):
         """fleetd's approval rule over its facts and the boundary's
@@ -4373,7 +4399,10 @@ class Recorder:
         when the previous snapshot was taken while no worker ran, no
         worker runs now, no process of the last worker's group lives, and
         no person-side decision of that field's group was seen since the
-        latest spawn."""
+        latest spawn. Managed: never, only a decision in the ledger counts
+        (the snapshot is not even taken)."""
+        if self._managed:
+            return False
         running = self._running_now(tid) or self._group_running(tid)
         with self._release_lock:
             decided = dict(self._decided.get(tid, {}))
@@ -4796,6 +4825,16 @@ class Recorder:
         with self._lock:
             facts = self.index.tickets.get(tid)
             return facts is not None and facts.terminal_gen is not None
+
+    def spawn_recorded(self, tid, step, generation):
+        """`FactsIndex.spawn_recorded`: is there a record from before the
+        fork for this worker?"""
+        with self._lock:
+            return self.index.spawn_recorded(tid, step, generation)
+
+    def spawned_in_run(self, tid):
+        with self._lock:
+            return self.index.spawned_in_run(tid)
 
     def open_of(self, tid):
         """'none', 'some' or 'unknown': is a question of the ticket open?
@@ -5286,7 +5325,7 @@ class Recorder:
                         f'locked by another process for '
                         f'{int(OPEN_BUSY_FAULT_SECS)} seconds before fleetd '
                         'could read it. fleetd '
-                        + ('waits' if self._untrusted else
+                        + ('waits' if self._untrusted or self._managed else
                            'goes on with today\'s inputs')
                         + ' and reads the ledger when the lock is released; '
                         'find the process that holds it (a long '
@@ -5300,7 +5339,7 @@ class Recorder:
                         f'{waits} `python3 -m fleetd.ledger verify '
                         f'--root {self.root}`, repair or move the ledger '
                         'aside and restart fleetd.')
-            if not self._loaded_once and not self._untrusted:
+            if self.faulted_unread():
                 # D4 before the first read (slice 5 review, R3-2).
                 text += (' Until fleetd has read the ledger, merges and '
                          'the merge-poll close of merged tickets follow '
@@ -5343,6 +5382,10 @@ class Recorder:
                 self._generation.setdefault(job.tid, job.spawn[1])
 
     def _pending_job(self, line):
+        if self._managed:
+            # The record is written before the fork. Writing it now would
+            # heal a missing one (`SPAWN_RECORD_MISSING`).
+            return None
         try:
             item = json.loads(line)
         except (ValueError, RecursionError):
@@ -5616,13 +5659,14 @@ class Recorder:
             self._position[tid] = position
             self._generation[tid] = generation
             self._active.add(tid)
-        job = Job('spawn', tid, {'late': False},
-                  spawn=(position, generation))
         snap = intent.get('plan')
-        job.plan_known = True
-        job.plan_id = (snap.content_id if snap is not None
-                       and getattr(snap, 'ok', False) else None)
-        self._queue_job(job)
+        if not self._managed:  # managed: written before the fork
+            job = Job('spawn', tid, {'late': False},
+                      spawn=(position, generation))
+            job.plan_known = True
+            job.plan_id = (snap.content_id if snap is not None
+                           and getattr(snap, 'ok', False) else None)
+            self._queue_job(job)
         # The step of a sequence sub-step's position, without parsing the
         # format (phase_dispatch.parse_position is its one parser).
         if _STEP_OF.match(position).group(0) not in BEFORE_GATE:
@@ -5642,9 +5686,11 @@ class Recorder:
                          for job in self._jobs)
         if (isinstance(position, str) and _POSITION.match(position)
                 and _int_ok(generation) and generation > 0
-                and (position, generation) not in known and not queued):
+                and (position, generation) not in known and not queued
+                and not self._managed):
             # The spawn's own record never got written (a crash between
             # the spawn and the append): written now, marked late (D4).
+            # Managed: never, the ticket stops (`spawn_recorded`).
             self._queue_job(Job('spawn', tid, {'late': True},
                                 spawn=(position, generation)))
         obs = intent.get('obs') or {}

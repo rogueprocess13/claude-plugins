@@ -10,13 +10,16 @@ until a person has put it right. This module keeps, per ticket:
 - which codes a person was told about: once per ticket and code, also
   across a restart, and for a temporary code only after `LONG_SECS`.
 
+The wait codes of a managed deployment (`enforce.WAIT_CODES`) are kept here
+too: fleetd itself does not start the step yet.
+
 A row goes away when a start succeeds or the ticket no longer waits in the
 queue. fleetd writes the rows to `<control root>/fleetd-spawn-hold.json`
 (kind `spawn-hold`), which the dashboard and the monitor read. The file is
 read back at start only when it is in the control directory: anywhere else a
 worker could write it to keep a notice quiet.
 
-Stdlib, `worker_file` and `spawner_client` only. Not thread-safe: the
+Stdlib, `worker_file`, `spawner_client` and `enforce` only. Not thread-safe: the
 supervisor calls it under its lock.
 """
 
@@ -25,10 +28,12 @@ import os
 import re
 import time
 
-from fleetd import spawner_client, worker_file
+from fleetd import enforce, spawner_client, worker_file
 
 #: Seconds before the second, the third and every later try.
 RETRY_SECS = (60, 300, 900)
+#: Codes that go away without a person: tried again every cycle.
+TEMPORARY = spawner_client.TEMPORARY | frozenset(enforce.BRIEF_CODES)
 #: A ticket that waits this long on temporary codes is told to a person.
 LONG_SECS = 1800
 #: A cap on the notices of one cycle; the others go out in the next ones.
@@ -73,6 +78,38 @@ NAME_TAKEN = (EXCHANGE_NAME_TAKEN, SCRATCH_NAME_TAKEN)
 EXCHANGE_NOT_READY = 'EXCHANGE_NOT_READY'
 
 
+#: What fleetd waits for, per code of a managed deployment.
+_ENFORCE_TEXT = {
+    'NOTES_UNREADABLE': 'its notes cannot be read, so fleetd cannot see '
+                        'whether a question is open',
+    'PLAN_UNREADABLE': 'its plan cannot be read',
+    'PLAN_NOT_SHOWABLE': 'its plan is too large to show to the person who '
+                         'must decide on it. Make it shorter',
+    'NO_START_RECORD': 'the ledger has no record that a person started it. '
+                       'Start it again',
+    'JUDGE_INPUT': 'the facts fleetd decides by have a value it does not '
+                   'know',
+    'FACTS_PENDING': 'the decision ledger is busy',
+    'SPAWN_NOT_RECORDED': 'the start could not be written to the decision '
+                          'ledger. Check its disk and its lock',
+    'DECISION_NOT_RECORDED': 'a decision could not be written to the '
+                             'decision ledger. Check its disk and its lock',
+    'HOLD_STATE_UNKNOWN': 'fleetd\'s store does not say whether it is held. '
+                          'Check the store file in the state directory',
+    'FILES_NOT_PLACED': 'fleetd could not place its files in the exchange '
+                        'folder',
+    'NOT_READY': 'fleetd may start nothing now. See the self-check on the '
+                 'dashboard',
+    'STEP_NOT_STORED': 'fleetd could not write down where it goes on, or could '
+                       'not finish the step before, and keeps that in '
+                       'memory. Check the disk, the store file of the state '
+                       'directory and fleetd\'s log, and do not restart '
+                       'fleetd before that',
+    'JUDGE_AGAIN': 'the plan or a decision changed just before the start, or '
+                   'the step needs a decision',
+}
+
+
 def detail_of(name):
     """`name` as a detail a row may hold: the characters of a file name,
     the others replaced, at most 64."""
@@ -101,6 +138,13 @@ def notice_text(tid, row):
                 f'its place and fleetd tries again after 1, 5, then every '
                 f'15 minutes; the hold clears by itself when a worker '
                 f'starts.')
+    if row['code'] in _ENFORCE_TEXT:
+        again = ('every cycle' if row['code'] in TEMPORARY
+                 else 'after 1, 5, then every 15 minutes')
+        return (f':warning: {tid} waits: {_ENFORCE_TEXT[row["code"]]}. '
+                f'Code: {code}. The step keeps its place and fleetd tries '
+                f'again {again} (fleet-controller '
+                f'docs/control-recorded-facts.md, "Enforcement").')
     if row['code'] in spawner_client.TEMPORARY:
         return (f':warning: {tid}: no worker started for '
                 f'{LONG_SECS // 60} minutes: {code}. fleetd tries again '
@@ -150,7 +194,7 @@ class SpawnHolds:
         row['tries'] = row['tries'] + 1 if row['code'] == code else 1
         row['code'] = code
         row['detail'] = detail if _DETAIL.match(str(detail)) else ''
-        row['again'] = now if code in spawner_client.TEMPORARY else (
+        row['again'] = now if code in TEMPORARY else (
             now + RETRY_SECS[min(row['tries'], len(RETRY_SECS)) - 1])
 
     def waits(self, tid):
@@ -164,13 +208,24 @@ class SpawnHolds:
     def started(self, tid):
         self._rows.pop(tid, None)
 
+    def answered(self, tid, code):
+        """What `code` waited for is there: its row goes, no other."""
+        if (self._rows.get(tid) or {}).get('code') == code:
+            del self._rows[tid]
+
+    def written(self, still):
+        """Drop the `STEP_NOT_STORED` rows of all tickets but `still`."""
+        for tid, row in list(self._rows.items()):
+            if row['code'] == 'STEP_NOT_STORED' and tid not in still:
+                del self._rows[tid]
+
     def keep_only(self, tids):
         """Drop the rows of tickets that no longer wait for a worker."""
         for tid in set(self._rows) - set(tids):
             del self._rows[tid]
 
     def _shown(self, row):
-        return (row['code'] not in spawner_client.TEMPORARY
+        return (row['code'] not in TEMPORARY
                 or self._now() - row['since'] >= LONG_SECS)
 
     def health(self):
