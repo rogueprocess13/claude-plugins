@@ -206,6 +206,12 @@ def timestamp_ok(text):
                     for char, form in zip(text, _TS_FORM)))
 
 
+#: Reasons of fleetd's own entries that only finish what the run began: a
+#: merge that waits, the rest of a reap. They may come after the run's
+#: `done` and are never dropped for want of a person.
+CONTINUE_REASONS = ('merge-waits', 'reap-resume')
+
+
 def start_rule(by, entry_ts, start, epoch, done, ledger_ts):
     """What a queue entry may do: only a person begins a run or goes on
     with one again, and one entry does it once. An entry that is not

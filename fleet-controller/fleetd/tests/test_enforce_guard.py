@@ -441,6 +441,8 @@ class Waiting(_Case):
             for n in range(1, 4)))
         for n in range(1, 4):
             h.prefetch(f'T-{n}')
+            self.assertEqual(
+                h.rec.record_start(f'T-{n}', 1, m.CLICK, 1, 0), '')
         asked, tried, clock = [], [], [1000.0]
 
         def slow(tid, timeout=2.0):
@@ -471,7 +473,8 @@ class Waiting(_Case):
             clock[0] += sup_mod.ENFORCE_BUSY_SECS
             cycle()
             self.assertEqual(len(asked), 2)
-        self.assertEqual(tried, asked)
+        # Asked before the preamble, for the start rule.
+        self.assertEqual(tried, [])
         self.assertEqual(len(h.queued()), 3)
 
         # N4: a slow yes costs as much. The ticket starts and the pass ends.

@@ -714,9 +714,16 @@ class StartRecord(unittest.TestCase):
                              lg.LEDGER_BUSY)
             self.assertLess(time.monotonic() - began, 3)
 
+    def test_a_new_ledger_begins_when_it_is_opened(self):
+        """Its first record is there at once: a click made after it is new,
+        with no restart in between."""
+        since = _Env(self).rec.ledger_since()
+        self.assertTrue(enforce.timestamp_ok(since), since)
+
     def test_a_dispatch_after_it_does_not_step_the_run_again(self):
         """After `done` an unmanaged dispatch begins the next run itself.
-        Managed, the start record has done that already."""
+        Managed, only the start record does: a merge that still waits then
+        goes on in the run that is over."""
         for start in (True, False):
             env = _Env(self)
             rec = env.rec
@@ -730,8 +737,8 @@ class StartRecord(unittest.TestCase):
                 self.assertFalse(rec.run_done(TID))
             rec.first_dispatch(TID, 3, env.obs('META|autonomy|info|auto'))
             self.assertTrue(rec.settle(TID))
-            self.assertEqual(rec.epoch_of(TID), 2)
-            self.assertFalse(rec.run_done(TID))
+            self.assertEqual(rec.epoch_of(TID), 2 if start else 1)
+            self.assertEqual(rec.run_done(TID), not start)
 
 
 # ── Spawn records and the inputs of the rule ────────────────────────────────

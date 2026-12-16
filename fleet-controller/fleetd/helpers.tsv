@@ -43,6 +43,7 @@ planned-feedback-write	planned-feedback-write.sh	control	none	LOG_FILE	item	30	p
 return-completeness-check	return-completeness-check.sh	control	none	LOG_FILE	item	30	pipeline log; notes.md; tasks	pipeline log
 phase-result-parse	phase-result-parse.sh	control	none	LOG_FILE	item	30	pipeline log; return text	pipeline log
 manifest-path	manifest-read.sh get_ticket_manifest_path	control	none	MANIFEST_READ TID	inherit	10	manifest	-
+merge-state	manifest-read.sh ticket_pipeline_merge_state	control	none	FLEET_PIPELINE_LOG_DIR	inherit	30	pipeline log; runs.jsonl; manifest	-
 tracker-read	linear-api.sh get_me; get_comments	control	tracker	-	inherit	30	-	-
 tracker-comment	linear-api.sh save_comment	control	tracker	LINEAR_API TID BODY	inherit	30	-	-
 hold-released-emit	events.sh emit_event human-hold-released	control	none	-	inherit	15	outbox	outbox; pipeline log

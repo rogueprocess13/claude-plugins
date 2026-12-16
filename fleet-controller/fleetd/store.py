@@ -431,6 +431,25 @@ class FleetStore:
         self.conn.commit()
         return cur.rowcount
 
+    def clear_holds(self, tids=None, dry_run=False):
+        """Clear every hold, or those of `tids`, whatever its kind and id, in
+        one transaction. Returns the ticket ids, sorted. Nothing but the
+        hold columns of those rows changes (control-enforcement, design
+        3.4): for a hold nobody can release any more, made under another
+        ledger or by another version."""
+        found = [row['tid'] for row in self.conn.execute(
+            'SELECT tid FROM tickets WHERE held = 1 ORDER BY tid')
+            if tids is None or row['tid'] in tids]
+        if dry_run:
+            return found
+        with self.conn:  # all of them or none
+            self.conn.executemany(
+                "UPDATE tickets SET held = 0, hold_kind = '', hold_id = '', "
+                "hold_reason = '', released_at = ? "
+                'WHERE tid = ? AND held = 1',
+                [(_now_iso(), tid) for tid in found])
+        return found
+
     def held_tickets(self):
         """Every currently held ticket, oldest hold first, carrying its kind.
 

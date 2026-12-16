@@ -571,6 +571,27 @@ def _read_ticket_manifest(tid, lib_dir=None,
     return manifest.data if manifest.ok else None
 
 
+def read_merge_state(tid, log_dir, lib_dir=None, timeout=30):
+    """The word `ticket_pipeline_merge_state` (manifest-read.sh) has for a
+    ticket and whether it counts as done: `('merged', True)`, `('open',
+    False)`... `('', False)` when the script gives no answer."""
+    try:
+        lib = Path(lib_dir) if lib_dir else phase_dispatch.ticket_auto_lib_dir()
+        script = lib / 'manifest-read.sh'
+        if not script.is_file():
+            return '', False
+        proc = _helper.run_helper(
+            'merge-state',
+            ['bash', '-c', 'source "$1" >/dev/null 2>&1 || exit 90; '
+             'ticket_pipeline_merge_state "$2" "$3"',
+             '_', str(script), tid, str(log_dir)],
+            capture_output=True, text=True, timeout=timeout)
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        return '', False
+    word = (proc.stdout or '').strip()
+    return word, proc.returncode == 0 and word in ('merged', 'no-pr')
+
+
 def _hold_needs_person(hold_reason, log_file, lib_dir=None):
     """Whether only a person's approval ends this hold. False only for a
     reason in `POLICY_RELEASED_IN_AUTO` on a ticket whose log is in

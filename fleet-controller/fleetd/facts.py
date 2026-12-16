@@ -2454,6 +2454,9 @@ class TicketFacts:
         # one: a spawn at or below it belongs to an earlier epoch (D7's
         # adoption lowering counts only this epoch's spawns).
         self.floor_gen = floor_gen
+        # The `branch` record of the run before, kept for the notice at this
+        # run's first dispatch (managed: a start record began the run).
+        self.branch_before = None
         self.mode = ''
         self.cls = ''
         self.questions = {}        # key -> {'text', 'state'}
@@ -2884,8 +2887,10 @@ class FactsIndex:
     def _epoch(self, tid, epoch):
         facts = self.ticket(tid)
         if epoch > facts.epoch:
+            before = facts.branch
             facts = self.tickets[tid] = TicketFacts(epoch,
                                                     facts.spawn_floor())
+            facts.branch_before = dict(before) if before else None
         return facts if epoch == facts.epoch else None
 
     def apply_approval_baseline(self, ext):
@@ -4826,6 +4831,38 @@ class Recorder:
             facts = self.index.tickets.get(tid)
             return facts is not None and facts.terminal_gen is not None
 
+    def last_generation(self, tid):
+        """The highest generation the ledger has a worker or the end of a
+        run for, 0 for none. A later worker must be above it: one at or
+        below the end of the last run would not count as this run's."""
+        with self._lock:
+            facts = self.index.tickets.get(tid)
+            return max(self.index.last_spawn_gen.get(tid, 0),
+                       (facts.spawn_floor() or 0) if facts else 0)
+
+    def done_of(self, tid, observations):
+        """Whether a blocker is done, by fleetd's own records (design 3.5):
+        'done', 'not-done', or 'no-record' for a ticket this ledger has no
+        start of. Done: the current run ended with fleetd's `done`, and it
+        has no pull request or each verified one was merged in this run.
+        One that was seen and that fleetd could not verify is not merged.
+        `observations`: the rows of the merge poll's control file."""
+        with self._lock:
+            if tid not in self.index.starts:
+                return 'no-record'
+            facts = self.index.tickets[tid]
+            if facts.terminal_gen is None:
+                return 'not-done'
+            seen = facts.prs_seen or facts.prs_seen_over
+            wanted, since = set(facts.prs_verified), facts.since
+        if not seen and not wanted:
+            return 'done'
+        merged = {(row.get('repo'), row.get('pr')) for row in observations
+                  if row.get('kind') == 'merge' and row.get('tid') == tid
+                  and row.get('state') == 'merged'
+                  and since and str(row.get('observed_at')) >= since}
+        return 'done' if wanted and wanted <= merged else 'not-done'
+
     def spawn_recorded(self, tid, step, generation):
         """`FactsIndex.spawn_recorded`: is there a record from before the
         fork for this worker?"""
@@ -5536,7 +5573,10 @@ class Recorder:
         previous = None
         with self._lock:
             facts = self.index.ticket(tid)
-            if (facts.terminal_gen is not None and _int_ok(generation)
+            if self._managed:
+                # Only a person's start record begins a run (`record_start`).
+                previous = facts.branch_before
+            elif (facts.terminal_gen is not None and _int_ok(generation)
                     and generation > facts.terminal_gen):
                 # A dispatch after fleetd's own `done` record: a new
                 # epoch. A worker writes neither the store row nor the

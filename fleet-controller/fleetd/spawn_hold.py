@@ -13,6 +13,11 @@ until a person has put it right. This module keeps, per ticket:
 The wait codes of a managed deployment (`enforce.WAIT_CODES`) are kept here
 too: fleetd itself does not start the step yet.
 
+The tickets whose queue entry was dropped because no person started them in
+this ledger (`enforce.start_rule`, managed) are kept here as well: they wait
+for a person, not for a try, so they have a list of their own (`dropped`).
+A ticket leaves it at its next start record.
+
 A row goes away when a start succeeds or the ticket no longer waits in the
 queue. fleetd writes the rows to `<control root>/fleetd-spawn-hold.json`
 (kind `spawn-hold`), which the dashboard and the monitor read. The file is
@@ -38,6 +43,9 @@ TEMPORARY = spawner_client.TEMPORARY | frozenset(enforce.BRIEF_CODES)
 LONG_SECS = 1800
 #: A cap on the notices of one cycle; the others go out in the next ones.
 NOTICES_PER_CYCLE = 3
+
+#: The most tickets in `dropped`; the oldest one a person was told of goes.
+DROPPED_LIMIT = 200
 
 _FILE_LIMIT = 262144
 _TID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z')
@@ -110,6 +118,15 @@ _ENFORCE_TEXT = {
 }
 
 
+#: The one code of a dropped ticket.
+DROPPED_CODE = 'NO_START_RECORD'
+
+
+def dropped_text(tid):
+    return (f':warning: {tid} was started under another ledger. Start it '
+            f'again.')
+
+
 def detail_of(name):
     """`name` as a detail a row may hold: the characters of a file name,
     the others replaced, at most 64."""
@@ -171,6 +188,7 @@ class SpawnHolds:
         self._path = path
         self._now = now or time.time
         self._rows = {}
+        self._dropped = {}  # tid -> {'at', 'told'}, the oldest first
         self._saved = None
         if not trusted:
             return
@@ -182,8 +200,14 @@ class SpawnHolds:
                     row = _check(raw, now)
                     if row is not None:
                         self._rows[raw['tid']] = row
+                for raw in (got.data.get('dropped') or [])[:DROPPED_LIMIT]:
+                    at = raw['at']
+                    if (_TID.match(raw['tid']) and type(at) is int
+                            and 0 <= at <= now + 60):
+                        self._dropped[raw['tid']] = {
+                            'at': at, 'told': raw.get('told') is True}
         except Exception:  # noqa: BLE001 - no marks: a notice may repeat
-            self._rows = {}
+            self._rows, self._dropped = {}, {}
 
     def refused(self, tid, code, detail=''):
         """A start for `tid` failed with this code."""
@@ -201,6 +225,39 @@ class SpawnHolds:
         """Whether the ticket's next try is not due yet."""
         row = self._rows.get(tid)
         return row is not None and self._now() < row['again']
+
+    def code(self, tid):
+        return (self._rows.get(tid) or {}).get('code', '')
+
+    def drop(self, tid):
+        """Nothing in this ledger says that a person started `tid`."""
+        if tid in self._dropped:
+            return
+        if len(self._dropped) >= DROPPED_LIMIT:
+            old = next((t for t, row in self._dropped.items()
+                        if row['told']), next(iter(self._dropped)))
+            del self._dropped[old]
+        self._dropped[tid] = {'at': int(self._now()), 'told': False}
+
+    def begun(self, tid):
+        """The ticket has its start record now."""
+        self._dropped.pop(tid, None)
+        self.answered(tid, DROPPED_CODE)
+        self.answered(tid, 'SPAWN_NOT_RECORDED')
+
+    def dropped(self):
+        return [{'tid': tid, 'code': DROPPED_CODE, 'since': _iso(row['at'])}
+                for tid, row in self._dropped.items()]
+
+    def dropped_notices(self):
+        """[(tid, text)] not told yet, at most NOTICES_PER_CYCLE."""
+        return [(tid, dropped_text(tid))
+                for tid, row in self._dropped.items()
+                if not row['told']][:NOTICES_PER_CYCLE]
+
+    def dropped_told(self, tid):
+        if tid in self._dropped:
+            self._dropped[tid]['told'] = True
 
     def any(self):
         return bool(self._rows)
@@ -252,13 +309,16 @@ class SpawnHolds:
         """Write the file when its text changed. No row ever: no file."""
         if self._path is None:
             return
-        text = json.dumps({
-            'pid': os.getpid(),
-            'held': [dict(row, tid=tid, shown=self._shown(row))
-                     for tid, row in sorted(self._rows.items())]},
-            sort_keys=True) + '\n'
+        data = {'pid': os.getpid(),
+                'held': [dict(row, tid=tid, shown=self._shown(row))
+                         for tid, row in sorted(self._rows.items())]}
+        if self._dropped:
+            data['dropped'] = [dict(row, tid=tid)
+                               for tid, row in self._dropped.items()]
+        text = json.dumps(data, sort_keys=True) + '\n'
         if text == self._saved or (
                 self._saved is None and not self._rows
+                and not self._dropped
                 and not os.path.exists(self._path)):
             return
         if worker_file.write_atomic_path(str(self._path), text,
