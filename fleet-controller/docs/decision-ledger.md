@@ -36,7 +36,10 @@ reordered or cut-off record is found and named.
   to it (`LEDGER_NOT_ENFORCED`). Any other fleetd's recorder appends
   nothing to a ledger that began as `enforced`: `LEDGER_IS_ENFORCED`, or
   `DEPLOYMENT_NOT_TRUSTED` when the deployment file is there and cannot be
-  trusted. With such a file no new ledger is begun either.
+  trusted. With such a file no new ledger is begun either, and merges
+  wait instead of following today's inputs. `GET /health` and the
+  dashboard show the refusal as a fault, and one notice names it: what
+  fleetd notes meanwhile is in memory only and lost at its next restart.
   (`terminal_decision.py` writes `cooperative` records in every deployment
   until it refuses a managed one.)
 - **No operator list.** `record_decision` takes the caller's `authorise`

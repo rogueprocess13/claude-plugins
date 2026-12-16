@@ -379,6 +379,7 @@ LEDGER_BUSY = 'LEDGER_BUSY'
 LEDGER_NOT_ENFORCED = 'LEDGER_NOT_ENFORCED'
 # The other way round: this fleetd would write below the ledger's level.
 LEDGER_IS_ENFORCED = 'LEDGER_IS_ENFORCED'
+WRITE_RETRY_SECS = 0.25
 DEPLOYMENT_NOT_TRUSTED = 'DEPLOYMENT_NOT_TRUSTED'
 
 VALUE_LIMIT = 16 * 1024           # bytes of one fact's `value` (D2)
@@ -3403,6 +3404,7 @@ class Recorder:
         # Why nothing is appended to this ledger, '' when it may be: the
         # levels `enforced` and `cooperative` never mix (`_level_problem`).
         self._refused = ''
+        self._retry_code = ''      # why the last append is to be tried again
         self._ledger_since = ''
         # Tickets whose start record may or may not have been written.
         self._start_unsure = set()
@@ -3927,8 +3929,10 @@ class Recorder:
         inputs (D4, as `_gate_now` and LEDGER_BUSY do; the one notice per
         fault is `_fault`'s). False before the first read with no fault (the
         merge waits: a deferral) and after a read (a later fault keeps the
-        facts already read)."""
-        return not self._loaded_once and self.state == 'fault'
+        facts already read). Never True with a deployment file that cannot
+        be trusted: the strict side is taken, and the merge waits."""
+        return (not self._loaded_once and self.state == 'fault'
+                and not self._untrusted)
 
     def loading(self):
         """True before the first ledger read of this process, unless the
@@ -3954,7 +3958,7 @@ class Recorder:
             # (no hold row, nothing said to a person). No wait here: the
             # caller holds the supervisor lock. A faulted ledger is today's
             # inputs (D4): a fault never stops the fleet.
-            if self.state == 'fault':
+            if self.faulted_unread():
                 return None
             with self._lock:
                 self.counts['gate_unloaded_hold'] += 1
@@ -4542,12 +4546,15 @@ class Recorder:
     # ── read-only ──
 
     def health(self):
+        refused = self._refused
         with self._lock:
             pending = len(self._jobs) + len(self._intents)
             return {
-                'state': self.state,
-                'fault': (self.ledger.fault if self.ledger is not None
-                          else None),
+                # A ledger this fleetd may not append to is a fault to a
+                # person: `pending` grows and is lost at the next restart.
+                'state': 'fault' if refused else self.state,
+                'fault': refused or (
+                    self.ledger.fault if self.ledger is not None else None),
                 'pending': pending,
                 'appended': self.counts['appended'],
                 'gap': self.counts['gap'],
@@ -4710,10 +4717,12 @@ class Recorder:
     def _see_fault(self):
         """The ledger's fault, or None. One met on this thread is made the
         recorder's state, as the drain does with its own: only a drain that
-        finds the state `fault` opens the ledger again."""
+        finds the state `fault` opens the ledger again. That drain also
+        sends the notice, which can take 30 seconds: not on this thread."""
         fault = self.ledger.fault
         if fault and self.state == 'ok':
-            self._fault(fault)
+            self.state = 'fault'
+            self._wake.set()
         return fault
 
     def ledger_problem(self):
@@ -4823,6 +4832,7 @@ class Recorder:
             return LEDGER_BUSY
         try:
             while True:
+                self._retry_code = ''
                 whole = self._settle_locked(deadline)
                 if not self.usable():
                     return self.ledger_problem() or LEDGER_BUSY
@@ -4833,9 +4843,12 @@ class Recorder:
                     self._see_fault()
                     if got.code != LEDGER_BUSY:
                         break
-                if self._monotonic() >= deadline or self._stop.is_set():
+                left = deadline - self._monotonic()
+                if left <= 0 or self._stop.is_set():
                     return LEDGER_BUSY
-                time.sleep(0.02)
+                # A lock is soon free again; a full disk is not.
+                time.sleep(min(left, WRITE_RETRY_SECS if self._retry_code
+                               not in ('', LEDGER_BUSY) else 0.02))
             record = got.record
             if record is None:
                 return got.code
@@ -5027,6 +5040,32 @@ class Recorder:
                     else LEDGER_IS_ENFORCED)
         return ''
 
+    def _refuse(self, code):
+        """Append nothing to the ledger from now on for the reason `code`,
+        or '' to go on. A new reason is told once, on the drain's thread.
+        When managed the self-check item `ledger` tells it."""
+        told, self._refused = self._refused, code
+        if not code or code == told:
+            return
+        self._log(f'nothing is appended to the ledger: {code}')
+        if self._managed:
+            return
+        if code == DEPLOYMENT_NOT_TRUSTED:
+            fix = ('Repair the deployment file and restart fleetd; leave '
+                   'the ledger where it is.')
+        else:
+            fix = ('The ledger was begun while the deployment file said '
+                   '`managed`. Say it again, or set the ledger and its head '
+                   'file aside, and restart fleetd.')
+        try:
+            self._notify('fleetd-control-facts',
+                         f'control facts: nothing is recorded in the ledger '
+                         f'at {self.root} ({code}). What fleetd notes now is '
+                         f'kept in memory and lost at its next restart. '
+                         f'{fix}')
+        except Exception:  # noqa: BLE001
+            pass
+
     def _open(self):
         if self.state == 'ok':
             return
@@ -5035,13 +5074,9 @@ class Recorder:
                 if self._untrusted and not os.path.lexists(
                         os.path.join(self.root, lg.FIRST_FILE)):
                     # No new ledger under a file that says nothing sure: its
-                    # first record would fix the level. The self-check tells
-                    # of the file, so no notice here.
-                    if self.state != 'fault':
-                        self._log('no ledger is begun: '
-                                  + DEPLOYMENT_NOT_TRUSTED)
+                    # first record would fix the level.
                     self.state = 'fault'
-                    self._fault_told = DEPLOYMENT_NOT_TRUSTED
+                    self._refuse(DEPLOYMENT_NOT_TRUSTED)
                     return
                 self.state = 'opening'
                 self.ledger = lg.Ledger(self.root, log=self._ledger_log,
@@ -5080,10 +5115,7 @@ class Recorder:
             return
         if found.records:
             self._ledger_since = found.records[0]['ts']
-        refused = self._level_problem(found.records)
-        if refused and refused != self._refused:
-            self._log(f'nothing is appended to the ledger: {refused}')
-        self._refused = refused
+        self._refuse(self._level_problem(found.records))
         if self._loaded_once:
             # Re-opened after a fault: memory is ahead of the ledger and
             # stays; the records still waiting are appended next.
@@ -5253,17 +5285,22 @@ class Recorder:
                 text = (f'control facts: the ledger at {self.root} has been '
                         f'locked by another process for '
                         f'{int(OPEN_BUSY_FAULT_SECS)} seconds before fleetd '
-                        'could read it. fleetd goes on with today\'s inputs '
-                        'and reads the ledger when the lock is released; '
+                        'could read it. fleetd '
+                        + ('waits' if self._untrusted else
+                           'goes on with today\'s inputs')
+                        + ' and reads the ledger when the lock is released; '
                         'find the process that holds it (a long '
                         '`python3 -m fleetd.ledger verify`?).')
             else:
+                waits = ('No worker starts until it is. Run'
+                         if self._managed or self._untrusted else
+                         'Nothing waits on it: records are kept in the '
+                         'pending file. Run')
                 text = (f'control facts: the ledger is not usable ({code}). '
-                        'Nothing waits on it: records are kept in the '
-                        'pending file. Run `python3 -m fleetd.ledger verify '
+                        f'{waits} `python3 -m fleetd.ledger verify '
                         f'--root {self.root}`, repair or move the ledger '
                         'aside and restart fleetd.')
-            if not self._loaded_once:
+            if not self._loaded_once and not self._untrusted:
                 # D4 before the first read (slice 5 review, R3-2).
                 text += (' Until fleetd has read the ledger, merges and '
                          'the merge-poll close of merged tickets follow '
@@ -8081,6 +8118,7 @@ class Recorder:
         if code == lg.LEDGER_OUTCOME_UNKNOWN:
             return 'unknown'
         if code in (lg.LEDGER_BUSY, lg.LEDGER_WRITE_FAILED):
+            self._retry_code = code
             return 'retry'
         if code == lg.LEDGER_UNAVAILABLE or (self.ledger is not None
                                              and self.ledger.fault):

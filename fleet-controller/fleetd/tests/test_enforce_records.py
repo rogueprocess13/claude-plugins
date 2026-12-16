@@ -53,12 +53,13 @@ class _Env:
         self.tdir.mkdir(parents=True)
         (self.tdir / 'simple-fix.md').write_bytes(b'# Simple fix\n')
         self.notes()
-        self.lines = []
+        self.lines, self.notices = [], []
         level = enforce.record_level(MANAGED if managed else a.NO_FILE)
         self.rec = f.Recorder(
             self.root / 'ledger', self.root / 'pending.jsonl',
             self.root / 'facts', repos_root=lambda tid: str(self.repos),
-            manifest=lambda tid: None, notify=lambda tid, text: None,
+            manifest=lambda tid: None,
+            notify=lambda tid, text: self.notices.append(text),
             log=self.lines.append, clock=lambda: NOW, threaded=threaded,
             assurance=level, managed=managed, **kwargs)
         if not threaded:
@@ -162,6 +163,7 @@ class Level(unittest.TestCase):
         rec = f.Recorder(
             env.root / 'ledger', env.root / name, env.root / 'facts',
             repos_root=lambda tid: str(env.repos), manifest=lambda tid: None,
+            notify=lambda tid, text: env.notices.append(text),
             log=env.lines.append, clock=lambda: NOW, threaded=False, **kwargs)
         rec.drain_once()
         return rec
@@ -186,6 +188,14 @@ class Level(unittest.TestCase):
                 self.assertEqual(env.records(), before)
                 self.assertEqual(low.ledger_problem(), code)
                 self.assertFalse(low.usable())
+                # Seen by a person: health, the dashboard, one notice.
+                health = low.health()
+                self.assertEqual((health['state'], health['fault']),
+                                 ('fault', code))
+                self.assertGreater(health['pending'], 0)
+                self.assertEqual(len(env.notices), 1)
+                self.assertIn(code, env.notices[0])
+                self.assertIn('lost at its next restart', env.notices[0])
                 good = self.other(env, 'p3', managed=True,
                                   assurance=enforced)
                 self.assertEqual(good.ledger_problem(), '')
@@ -207,6 +217,8 @@ class Level(unittest.TestCase):
              if p not in before and 'facts' not in str(p)], [])
         self.assertEqual(rec.ledger_problem(), 'DEPLOYMENT_NOT_TRUSTED')
         self.assertFalse(rec.usable())
+        self.assertEqual(rec.health()['fault'], 'DEPLOYMENT_NOT_TRUSTED')
+        self.assertEqual(len(env.notices), 1)
 
     def test_an_untrusted_file_goes_on_with_a_cooperative_ledger(self):
         env = _Env(self, managed=False)
@@ -234,6 +246,13 @@ class Level(unittest.TestCase):
             self.assertEqual(rec.state, 'fault')
             lock.rmdir()
             self.assertFalse(rec._jobs)
+            # The notice is the drain's: it can take 30 seconds.
+            self.assertEqual(env.notices, [])
+            rec.drain_once()
+            rec.drain_once()
+            self.assertEqual(len(env.notices), 1)
+            self.assertIn('No worker starts', env.notices[0])
+            self.assertNotIn('Nothing waits', env.notices[0])
             later = time.monotonic() + lg.REOPEN_MAX_SECS
             rec.ledger._monotonic = lambda later=later: later
             rec.drain_once()
@@ -647,6 +666,22 @@ class StartRecord(unittest.TestCase):
                 self.assertEqual(env.rec.record_start(TID, 1, CLICK, 1, 0,
                                                       timeout=0.1), code)
                 self.assertEqual(env.rec.settle(TID, timeout=0.1), not code)
+
+    def test_a_ledger_that_cannot_be_written_is_not_tried_all_the_time(self):
+        for code, low, high in ((lg.LEDGER_WRITE_FAILED, 2, 6),
+                                (lg.LEDGER_BUSY, 10, 10 ** 6)):
+            env = _Env(self)
+            env.rec._queue_job(f.Job('note', TID, {'topic': f.TOPIC_GAP,
+                                                   'ext': {}}))
+            tries = []
+
+            def append(*_args, code=code, tries=tries):
+                tries.append(1)
+                return lg.Result(code)
+            with mock.patch.object(env.rec.ledger, 'append', append):
+                self.assertEqual(env.rec.record_start(
+                    TID, 1, CLICK, 1, 0, timeout=1.0), lg.LEDGER_BUSY)
+            self.assertTrue(low <= len(tries) <= high, (code, len(tries)))
 
     def test_bad_arguments_write_nothing(self):
         env = _Env(self)
