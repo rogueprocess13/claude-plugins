@@ -26,6 +26,14 @@ reordered or cut-off record is found and named.
   compute the chain again. Every record says so: `assurance:
   cooperative`. Today the chain guards against accidents and careless
   edits, nothing more.
+- **Two levels** (0.133.0). fleetd writes `enforced` only with a trusted
+  deployment file that says `managed` (`enforce.record_level`); every
+  other record is `cooperative`. The level comes from the file, not from
+  the self-check. Nothing uses the level for a gate yet: a managed fleetd
+  fails its self-check (`ENFORCEMENT_INCOMPLETE`) and starts no worker.
+  The two never mix: when a managed fleetd finds a ledger whose genesis,
+  or any decision or policy record, is not `enforced`, it appends nothing
+  to it (`LEDGER_NOT_ENFORCED`).
 - **No operator list.** `record_decision` takes the caller's `authorise`
   function. Until a later phase supplies a real one, only tests record
   decisions.
@@ -535,7 +543,10 @@ functions themselves are later phases.
   that start with `- [needs-human]`). The record also holds the hash of
   the whole section, so an edit to a neighbouring question changes the
   id. A question that is edited, struck out or present twice is not
-  found.
+  found. Since 0.133.0 the caller can give control's own copy of the line
+  and the section instead (`QuestionSource` `text` and `section`, both or
+  neither): then no file is read, and `CONTENT_CHANGED` cannot find that
+  a file changed.
 - `adr-v1`: the raw bytes of one ADR file, whose front matter must carry
   exactly one `id:` line equal to the record id asked for.
 
@@ -675,7 +686,7 @@ was written; the record was there) and `durable` (the record is synced;
 false after `LEDGER_WRITTEN_UNSYNCED`).
 
 **`create_request(ledger, ticket, type, compute, question, options,
-ttl, generation, plan_id, position)`**
+ttl, generation, plan_id, position, ext)`**
 
 - `compute` is a function of no arguments that returns a `Computed`; the
   caller binds the sources. A refusal from it means no request. The rule
@@ -686,14 +697,17 @@ ttl, generation, plan_id, position)`**
 - One request is open per (ticket, type). A new one names the open one
   in `supersedes`. A call with the same ticket, type, scheme, content id
   and generation as the open, unexpired request writes nothing and
-  returns it with `duplicate`.
+  returns it with `duplicate`, also when its `ext` differs.
+- `ext` (0.133.0, also on `record_decision`) is the caller's extra data,
+  a dict (`BAD_ARGUMENT` otherwise). Keys in use: `epoch`, the run number
+  the record belongs to, and on a decision `text`, the person's free text.
 - `expires` is the time below plus `ttl` (default 72 hours).
 - Codes: `TYPE_UNKNOWN`, `BAD_ARGUMENT`, `CONTENT_UNREADABLE`,
   `CONTENT_TOO_LARGE_TO_SHOW`, `BLOB_WRITE_FAILED`, `BLOB_MISMATCH`, the
   format's own codes, and the ledger's.
 
 **`record_decision(ledger, request, answer, operator, channel,
-client_ref, content_id, snapshot_sha256, authorise, compute)`**
+client_ref, content_id, snapshot_sha256, authorise, compute, ext)`**
 
 The checks run in this order under the writer's lock. The first that
 fails names the refusal, and a refused call writes nothing.
@@ -718,9 +732,10 @@ fails names the refusal, and a refused call writes nothing.
   no operator list yet. A function that raises, or returns anything but
   `True`, authorises nothing. `operator` must be `{id, team}`; `channel`
   must be a known channel and never `policy`.
-- **Repeat rule.** A second call with the same request, operator and
-  answer returns the first decision with `duplicate` and writes nothing.
-  Any other second call is `REQUEST_USED`.
+- **Repeat rule.** A second call with the same request, operator, answer
+  and `ext.text` (none is the same as an empty one) returns the first
+  decision with `duplicate` and writes nothing. Any other second call is
+  `REQUEST_USED`.
 - **`CONTENT_CHANGED` writes nothing.** The request stays open and works
   again when the bytes are as they were.
 - The decision's ticket, type, scheme, content id and snapshot hash are
@@ -774,6 +789,30 @@ decisions for the ticket and type from the latest to the earliest,
 - Limit: a record written by hand that does not agree with its request
   (rule 1), or a hand-written `revoke`, can deny a decision until a
   person decides again. It cannot make one.
+
+**`standing(ledger, ticket, epoch, content_id, type)`** (0.133.0)
+
+Every fact the enforcement rule (`fleetd/enforce.py`) asks about one
+ticket, in one read. `find_decision` gives `NO_DECISION` for "a person
+said no", "nothing there" and "untied" alike. Nothing calls it in a
+deployment yet.
+
+| Field | Value |
+|---|---|
+| `code` | `OK`, `LEDGER_BUSY` or `LEDGER_UNAVAILABLE`. With the last two every other field is empty and the caller waits |
+| `person` | from the latest `decision` record alone: `untied` (does not agree with its request); `no` (a reject, at any level, revoked or not); `yes` (an approve, `enforced`, not revoked); else `none` |
+| `run` | `this` when the decision's `ext.epoch`, else its request's, is `epoch`; else `earlier` |
+| `plan` | `same` when it is for `content_id`, else `changed` |
+| `policy` | the latest `policy` record with this `ext.epoch`: `same` or `changed` when it says `allow`, is `enforced` and not revoked; else `none` |
+| `record` | the person's decision record, or None |
+
+**The note topic `ticket-start`** (0.133.0, managed deployments only): a
+person began a run of the ticket, or went on with it. Written by
+`facts.Recorder.record_start`, never from the background queue. `ext` has
+exactly `ticket`, `epoch` (1 is the first run), `generation` (or null),
+`by` (`person`), `entry` (the queue entry's timestamp,
+`YYYY-MM-DDTHH:MM:SSZ`; one entry makes one record) and `log_lines` (the
+complete lines of the ticket's pipeline log at that moment).
 
 **Time.** Expiry uses the larger of the ledger's clock and the time of
 its last record, so a clock set back after a later record does not open
@@ -1012,6 +1051,12 @@ user are container tests of Phase 7.
   `fetch` schemes, stored copies.
 - `test_content_id_compare.py`: the real bash binding and risk
   fingerprint against this module (see "Known differences").
+- `test_enforce.py`: the enforcement rule against its whole table
+  (`fixtures/enforce-table.tsv`), who begins a run, the two levels.
+  `test_enforce_records.py`: the level of every record, `ext`,
+  `standing`, the start record, and the recorder calls that write now.
+  `fixtures/enforce-unmanaged.json` is what the version before wrote, for
+  the test that an unmanaged fleetd writes the same bytes.
 - `test_decisions.py`: requests, the ten checks and their order, what a
   caller who is not authorised learns, the repeat rule, `find_decision`,
   time, voids, two threads, and the ledger's own answers.
