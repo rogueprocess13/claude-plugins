@@ -145,6 +145,9 @@ GROUPS = {
         'AWS_REGION', 'AWS_DEFAULT_REGION', 'AWS_PROFILE',
         'ANTHROPIC_VERTEX_PROJECT_ID', 'CLOUD_ML_REGION',
         'CLAUDE_BIN', 'CLAUDE_CMD',
+        # Set for the workers of a two-user deployment: no notes of one
+        # worker that the next one reads.
+        'CLAUDE_CODE_DISABLE_AUTO_MEMORY',
     ),
     # Phase 9 (control owns telemetry; Q3 asks whether a worker keeps the
     # endpoint credential that fleetd sets for it until then).

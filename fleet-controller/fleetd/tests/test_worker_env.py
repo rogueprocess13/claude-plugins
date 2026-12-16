@@ -101,6 +101,14 @@ class Lists(unittest.TestCase):
         for name in ('FLEET_X', 'TICKET_X', 'CLAUDE_CODE_X', 'OTEL_X'):
             self.assertEqual(build({name: '1'}), {}, name)
 
+    def test_the_auto_memory_switch_reaches_a_worker(self):
+        """control-enforcement E1: the two-user split sets it for its
+        workers; on no list, `allowlist` mode dropped it."""
+        name = 'CLAUDE_CODE_DISABLE_AUTO_MEMORY'
+        for mode in (worker_env.MODE_ALLOWLIST, worker_env.MODE_INHERIT):
+            self.assertEqual(build({name: '1'}, mode=mode).get(name), '1')
+        self.assertEqual(worker_env.report_for({name: '1'})['dropped'], [])
+
     def test_every_group_passes_its_names(self):
         for group, members in worker_env.groups().items():
             for name in members:
