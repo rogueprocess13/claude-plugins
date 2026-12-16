@@ -224,6 +224,8 @@ _spawn_queue_consume() {
       override_terminal=$(echo "$line" | jq -r '.override_terminal // false' 2>/dev/null)
       if [ "$override_terminal" = "true" ]; then
         fl_write "INFO" "queue" "override_terminal set on queue entry, bypassing terminal-state check: ${tid} (fleet-requeue-override|tid=${tid})"
+      elif fleet_managed; then
+        : # a worker can write the log: fleetd alone removes an entry
       elif declare -f fleet_ticket_terminal_state >/dev/null 2>&1; then
         local term_state
         term_state=$(fleet_ticket_terminal_state "$tid" "${state_dir}/${tid}-pipeline.log")
