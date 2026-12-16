@@ -51,6 +51,7 @@ is a requirement for a later phase (`docs/decision-ledger.md`).
 """
 import secrets
 import sys
+from collections import namedtuple
 from pathlib import Path
 
 try:
@@ -194,7 +195,7 @@ def _computed(compute, ticket, type_, scheme):
 
 def create_request(ledger, ticket, type_, compute, question, options,
                    ttl=DEFAULT_TTL_SECS, generation=None, plan_id=None,
-                   position=None):
+                   position=None, ext=None):
     """Ask for one decision. Returns an `Outcome` whose record is the
     request.
 
@@ -206,13 +207,18 @@ def create_request(ledger, ticket, type_, compute, question, options,
     One request is open per (ticket, type). A new one names the open one
     in `supersedes`. A call with the same ticket, type, scheme, content
     id and generation as the open, unexpired request writes nothing and
-    returns that request with `duplicate`.
+    returns that request with `duplicate`, also when its `ext` differs.
+
+    `ext` is the caller's extra data; the list of stored copies is added
+    to it.
     """
     if type_ not in lf.TYPES:
         return Outcome(TYPE_UNKNOWN, detail=f'{type_!r}')
     if (isinstance(ttl, bool) or not isinstance(ttl, int)
             or not 0 < ttl <= 10 * 365 * 86400):
         return Outcome(BAD_ARGUMENT, detail='ttl')
+    if ext is not None and not isinstance(ext, dict):
+        return Outcome(BAD_ARGUMENT, detail='ext')
     if ledger.fault:
         return Outcome(LEDGER_UNAVAILABLE, detail=ledger.fault)
     scheme = cid.TYPE_SCHEMES[type_]
@@ -252,7 +258,8 @@ def create_request(ledger, ticket, type_, compute, question, options,
             'supersedes': before['request'] if before is not None else None,
         }
         return _from_result(ledger.append_locked(
-            'request', fields, {lg.BLOBS_KEY: sorted(computed.blobs)}))
+            'request', fields,
+            {**(ext or {}), lg.BLOBS_KEY: sorted(computed.blobs)}))
 
     return _locked(ledger, action)
 
@@ -288,6 +295,11 @@ def void(ledger, request_id, reason):
 
 # ── Decisions ───────────────────────────────────────────────────────────────
 
+def _ext(record):
+    ext = record.get('ext')
+    return ext if isinstance(ext, dict) else {}
+
+
 def _operator_ok(operator):
     return (isinstance(operator, dict) and set(operator) == {'id', 'team'}
             and isinstance(operator['id'], str))
@@ -308,7 +320,7 @@ def _authorised(authorise, operator, channel, type_, ticket):
 
 def record_decision(ledger, request_id, answer, operator, channel,
                     client_ref, content_id, snapshot_sha256, authorise,
-                    compute):
+                    compute, ext=None):
     """Record a person's decision on one request. Returns an `Outcome`
     whose record is the decision.
 
@@ -336,14 +348,22 @@ def record_decision(ledger, request_id, answer, operator, channel,
     `channel` is a known channel and never `policy`.
 
     The repeat rule (check 5): a second call with the same request,
-    operator and answer returns the first decision with `duplicate` and
-    writes nothing. Any other second call is `REQUEST_USED`.
+    operator, answer and free text (`ext.text`, '' when there is none)
+    returns the first decision with `duplicate` and writes nothing. Any
+    other second call is `REQUEST_USED`, so a second text is never lost
+    behind an `ok`.
+
+    `ext` is the caller's extra data for the decision record; one that is
+    not a dict is `BAD_ARGUMENT`, before any check.
 
     `CONTENT_CHANGED` writes nothing: the request stays open, and works
     again when the bytes are as they were.
 
     `compute` is a function of no arguments, as for `create_request`.
     """
+    if ext is not None and not isinstance(ext, dict):
+        return Outcome(BAD_ARGUMENT, detail='ext')
+
     def action():
         index = ledger.index
         known = isinstance(request_id, str) and request_id in index.requests
@@ -358,7 +378,9 @@ def record_decision(ledger, request_id, answer, operator, channel,
             return Outcome(REQUEST_SUPERSEDED)
         first = index.decision_of.get(request_id)
         if first is not None:
-            if first['operator'] == operator and first['answer'] == answer:
+            if (first['operator'] == operator and first['answer'] == answer
+                    and _ext(first).get('text', '')
+                    == (ext or {}).get('text', '')):
                 return Outcome(OK, first, duplicate=True)
             return Outcome(REQUEST_USED)
         if _expired(request, effective_time(ledger)):
@@ -386,7 +408,7 @@ def record_decision(ledger, request_id, answer, operator, channel,
             'channel': channel,
             'client_ref': client_ref,
             'snapshot_sha256': shown,
-        }))
+        }, ext))
 
     return _locked(ledger, action)
 
@@ -689,3 +711,79 @@ def find_decision(ledger, ticket, type_, scheme, content_id, answer,
             return Outcome(LEDGER_UNAVAILABLE, detail=ledger.fault)
         return look(ledger.index)
     return _locked(ledger, lambda: look(ledger.index))
+
+
+# ── What stands for one ticket ──────────────────────────────────────────────
+
+#: `person`: the latest person's decision, 'yes', 'no', 'untied' or 'none';
+#: `run` ('this', 'earlier') and `plan` ('same', 'changed') say of which run
+#: and for which content it is, '' with 'none'. `policy`: the latest policy
+#: approval of this run, 'same', 'changed' or 'none'. `record`: the
+#: person's decision record, or None.
+Standing = namedtuple('Standing', 'code person run plan policy record')
+
+
+def standing(ledger, ticket, epoch, content_id, type_='plan-approval'):
+    """Every fact the enforcement rule asks about the decisions of one
+    ticket and type, in one read. `find_decision` gives `NO_DECISION` for
+    "a person said no", "nothing there" and "untied" alike, and looks at
+    policy only behind a person's decision.
+
+    `code` is `OK`, `LEDGER_BUSY` or `LEDGER_UNAVAILABLE`. With the last
+    two every other field is '' or None: the caller waits.
+
+    The latest `decision` record alone decides `person`. One that does not
+    agree with its request is `untied`. A "reject" is `no` at any level,
+    also when a `revoke` names it (rule 2 of `find_decision`). An "approve"
+    is `yes` only at the level `enforced` and not revoked. Anything else is
+    `none`; an earlier decision never comes back.
+
+    The run of a decision is its own `ext.epoch`, else its request's; a
+    decision without one is of an earlier run. The latest policy record of
+    this run counts when it says `allow`, is `enforced` and not revoked. A
+    `content_id` of None (no readable plan) is the same as nothing.
+    """
+    def run_of(index, record):
+        for source in (record, index.requests.get(record['request'], {})):
+            found = _ext(source).get('epoch')
+            if isinstance(found, int) and not isinstance(found, bool):
+                return found
+        return None
+
+    def plan_of(record):
+        return ('same' if content_id is not None
+                and record['content_id'] == content_id else 'changed')
+
+    def stands(index, record):
+        return (record['assurance'] == 'enforced'
+                and record['seq'] not in index.revoked)
+
+    def action():
+        index = ledger.index
+        records = _of_pair(index, ticket, type_)
+        person, run, plan, found = 'none', '', '', None
+        latest = next((r for r in records if r['kind'] == 'decision'), None)
+        if latest is not None:
+            if not _tied(index, latest):
+                person = 'untied'
+            elif latest['answer'] == 'reject':
+                person = 'no'
+            elif latest['answer'] == 'approve' and stands(index, latest):
+                person = 'yes'
+        if person != 'none':
+            found = latest
+            run = 'this' if run_of(index, latest) == epoch else 'earlier'
+            plan = plan_of(latest)
+        approval = next((r for r in records if r['kind'] == 'policy'
+                         and _ext(r).get('epoch') == epoch), None)
+        policy = 'none'
+        if (approval is not None and approval['answer'] == 'allow'
+                and stands(index, approval)):
+            policy = plan_of(approval)
+        return Standing(OK, person, run, plan, policy, found)
+
+    result = _locked(ledger, action)
+    if isinstance(result, Standing):
+        return result
+    return Standing(lg.LEDGER_BUSY if result.code == lg.LEDGER_BUSY
+                    else LEDGER_UNAVAILABLE, '', '', '', '', None)
