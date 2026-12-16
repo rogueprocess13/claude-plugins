@@ -414,6 +414,99 @@ class RecordNotWritten(_Managed):
         self.sup._spawn_hold_pass()
         self.assertEqual(self.sup._spawn_holds._rows, {})
 
+    def test_a_paused_ticket_runs_nothing(self):
+        """R2 of the re-check: as at an ordinary reap."""
+        for name in ('_control_held_locked', '_log_hold_reason_locked'):
+            with self.subTest(hold=name):
+                self.setUp()
+                with self._full_disk():
+                    self._reap()
+                with mock.patch.object(self.sup, name,
+                                       return_value='PAUSED'):
+                    self.assertEqual(self._cycle(), [])
+                    self.assertEqual(self._cycle(), [])
+                self.assertEqual(self._merges(), [])
+                self.assertIsNone(
+                    post_dispatch.open_for(self.state_dir, TID))
+                self.assertIn(TID, self.sup._reap_pending)
+                self.assertTrue(self._cycle())
+                self.assertEqual(self._merges(), [MERGE])
+                self.assertEqual(self.sup._reap_pending, {})
+
+    def _failing(self, name, when='before', cycles=4):
+        """`cycles` reap passes with room on the disk while the method
+        `name` raises before or after it did its work. Returns how often it
+        was called."""
+        with self._full_disk():
+            self._reap()
+        real, calls = getattr(self.sup, name), []
+
+        def fails(*args, **kwargs):
+            calls.append(1)
+            if when == 'after':
+                real(*args, **kwargs)
+            raise RuntimeError('x')
+        with mock.patch.object(self.sup, name, fails), \
+                contextlib.redirect_stderr(io.StringIO()) as said:
+            for _ in range(cycles):
+                self.assertEqual(self._cycle(), [])
+        self.assertEqual(said.getvalue().count('not finished'), 1)
+        return len(calls)
+
+    def test_an_error_before_anything_ran_is_tried_again(self):
+        """R3: the entry is not lost."""
+        self.assertEqual(self._failing('_begin_post_dispatch_locked'), 4)
+        self.assertIn(TID, self.sup._reap_pending)
+        self.assertTrue(self._cycle())
+        self.assertEqual(self._merges(), [MERGE])
+        self.assertEqual(self.sup._reap_pending, {})
+
+    def test_an_error_after_a_part_ran_repeats_none(self):
+        """The queue pass goes on with the open record."""
+        for name, when in (('_begin_post_dispatch_locked', 'after'),
+                           ('_park_offlock_locked', 'before')):
+            with self.subTest(name=name):
+                self.setUp()
+                self.assertEqual(self._failing(name, when), 1)
+                self.assertEqual((self.sup._reap_pending, self._queue()),
+                                 ({}, ['reap-resume']))
+                self._resume()
+                self.assertEqual(self._merges(), [MERGE])
+
+    def test_it_goes_on_at_the_step_the_last_item_chose(self):
+        """The feedback check can send the ticket back."""
+        def finish(tid, table, decision, counters):
+            return decision._replace(step_id='PR_ITERATE')
+        with mock.patch.object(self.sup, '_park_offlock_locked',
+                               return_value=False), \
+                mock.patch.object(self.sup, '_finish_post_dispatch_locked',
+                                  finish):
+            self._failing('_act_on_next_step_locked')
+        self.assertEqual(sup_mod._store_get_position(
+            str(self.state_dir), TID)['position'], 'PR_ITERATE')
+
+    def test_a_ticket_that_was_to_stop_does_not_go_on(self):
+        stop = sup_mod._phase_mod._terminal(1, 'X', 'stop')
+        with mock.patch.object(sup_mod.Supervisor,
+                               '_begin_post_dispatch_locked',
+                               side_effect=['unwritten'] + [stop] * 9):
+            self._reap()
+            with mock.patch.object(
+                    self.sup, '_act_on_next_step_locked',
+                    side_effect=RuntimeError('x')) as act:
+                for _ in range(4):
+                    self._cycle()
+        act.assert_called_once()
+        self.assertEqual(self._queue(), [])
+        self.assertIn(TID, self.sup._reap_pending)
+        self.sup._spawn_hold_pass()
+        self.assertEqual(self.sup._spawn_holds._rows[TID]['code'],
+                         'STEP_NOT_STORED')
+        with mock.patch.object(self.sup, '_fenced_generation',
+                               return_value=1):     # a person's restart
+            self._cycle()
+        self.assertEqual(self.sup._reap_pending, {})
+
     def test_a_ticket_that_was_restarted_or_stopped_does_not_go_on(self):
         for name, value in (('_fenced_generation', 1),
                             ('_facts_wait_stale_locked', 'stopped')):
@@ -499,11 +592,50 @@ class QuestionOpen(_Managed):
         self._observed('2026-12-01T00:00:00Z', state='closed')
         self._merged_by_a_person(waits=True)
 
+    def _done(self):
+        """The manifest as Step 6a of the review leaves it."""
+        root = self.tickets / '.ticket-auto' / 'initiatives'
+        path = root / 'INIT-1' / 'tickets' / TID / 'planner' / 'manifest.json'
+        path.parent.mkdir(parents=True)
+        (root / '_index').mkdir()
+        (root / '_index' / f'{TID}.initiative').write_text('INIT-1\n')
+        path.write_text(json.dumps({'ticket_id': TID, 'stage': 'Done',
+                                    'flags': ['reviewed']}))
+        self.assertEqual(sup_mod._gate_hold_mod._read_ticket_manifest(
+            TID, repos_root=str(self.tickets)).get('stage'), 'Done')
+
     def test_a_ticket_at_done(self):
-        with mock.patch.object(sup_mod._gate_hold_mod,
-                               '_read_ticket_manifest',
-                               return_value={'stage': 'Done'}):
-            self._merged_by_a_person()
+        """R1 of the re-check: Done is no merge. The review worker writes
+        it and its merge can still fail. Told, and merged when answered."""
+        self._done()
+        now = time.time()
+        for hour in range(1, 97):
+            self._pass(now + hour * 3600)
+        self.assertEqual(len(self.posted), 4)
+        self.assertEqual(self._merges(), [])
+        self.facts.question = 'none'
+        for hour in range(97, 120):
+            self._pass(now + hour * 3600)
+        self.assertEqual(self._merges(), [MERGE])
+        self.assertEqual(len(self.posted), 4)
+
+    def test_the_merge_poll_sees_the_merge_of_a_ticket_at_done(self):
+        """The real sweep: it asks for no stage."""
+        self._done()
+        (self.state_dir / 'runs.jsonl').write_text(json.dumps({
+            'kind': 'run', 'tid': TID, 'pr': {'repo': 'acme/web', 'pr': 12},
+            'ended_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+        }) + '\n')
+        self.pr_json.write_text(json.dumps({
+            'state': 'MERGED', 'mergedAt': '2026-12-10T00:00:00Z',
+            'mergeCommit': {'oid': 'abc'}, 'baseRefName': 'main',
+            'mergedBy': {'login': 'a-person'}}))
+        with mock.patch.dict(os.environ, {
+                sup_mod.CONTROL_FACTS_DIR_SETTING: str(self.root / 'facts')}):
+            self.sup._merge_poll_sweep()
+        [seen] = self.sup._merge_poll_observations()
+        self.assertEqual((seen['state'], seen['pr']), ('merged', 12))
+        self._merged_by_a_person()
 
     def test_not_managed_nothing_more_is_read(self):
         self.sup._deployment = m.TWO_USER

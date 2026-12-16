@@ -297,7 +297,7 @@ every 15 minutes.
 | `NOT_READY` (brief) | fleetd is not ready (above) |
 | `FACTS_PENDING` (brief) | the recorder is busy, or the ledger is locked |
 | `HOLD_STATE_UNKNOWN` (brief) | fleetd's store does not say whether the ticket is held |
-| `STEP_NOT_STORED` (brief) | fleetd could not write down where the ticket goes on, and keeps it in memory (below) |
+| `STEP_NOT_STORED` (brief) | fleetd could not write down where the ticket goes on, or could not finish the step before, and keeps it in memory (below) |
 | `JUDGE_AGAIN` (brief) | the rule gave another answer than "start" at the guard. Until the judge is merged this is also the answer for a step that needs a decision |
 | `NO_START_RECORD` | no person started this run |
 | `SPAWN_NOT_RECORDED` | the spawn record could not be written: a locked ledger or a full disk |
@@ -315,6 +315,10 @@ ticket alone, and after 30 minutes the list of held starts shows
 `STEP_NOT_STORED`. fleetd does not restart itself for a new version in that
 time. A restart by a person loses what is in memory; the start-up reconcile
 then queues the ticket at its stored position, which can be the finished step.
+A kept reap waits for a control hold and an unreadable log like any other. When
+it fails for another reason, no part of it runs twice: the ticket goes on from
+the queue, or, when it was to stop, stays in the list until a person restarts,
+stops or cancels it.
 
 **A worker with no record.** When a phase worker ends and the ledger has no
 record of its start from before the fork, its result is not used and the
@@ -333,9 +337,10 @@ the merge call:
 
 The two waits have no age limit: the merge is made when the cause is gone,
 also after a restart, and a person gets one notice a day that says what to
-do. A `QUESTION_OPEN` wait also ends when the ticket is `Done` or the merge
-poll observed the merge of its pull request in this run: a person merged it
-instead of answering. `PR_UNVERIFIED` and
+do. A `QUESTION_OPEN` wait also ends when the merge poll observed the merge of
+its pull request in this run: a person merged it instead of answering. The
+stage `Done` alone does not end it, because the review sets it before the
+merge. `PR_UNVERIFIED` and
 `DIRECTIVE_CHANGED` keep their own age. With no such answer the shared merge
 rule decides as before.
 

@@ -10883,7 +10883,8 @@ class Supervisor:
     def _after_phase_locked(self, tid, entry, got, again=False):
         """The last part of a reap: the finished step's own items, then the
         next step. `got` is what the reap found out. `again`: the
-        post-dispatch record could not be written before."""
+        post-dispatch record could not be written before. 'unwritten' when
+        it still cannot: nothing was run."""
         table, result, decision = got['table'], got['result'], got['decision']
         counters, router_steps = got['counters'], got['router_steps']
         step_id = entry.get('step_id', '')
@@ -10901,7 +10902,7 @@ class Supervisor:
                 env_file, reason, again)
             if outcome == 'unwritten':
                 self._reap_pending[tid] = (dict(entry), got)
-                return
+                return outcome
             if outcome == 'blocked':
                 decision = _phase_mod.next_step(
                     table, step_id, result._replace(result='fail'), counters,
@@ -10913,20 +10914,24 @@ class Supervisor:
                     _post_dispatch_mod.close(str(self._state_dir), tid)
             elif outcome is not None:
                 decision = outcome
+        # From here on this reap is never begun again (`_reap_failed_locked`).
+        got.update(begun=True, decision=decision)
         if router_steps and self._router_step_inspect_locked(
                 tid, entry.get('phase', ''), decision, log_file, hb_log_file,
                 env_file, reason, counters, step_from=step_id):
             # The inspector worker is running; its reap acts on `decision`.
-            return
+            return None
         if self._park_offlock_locked(
                 tid, table, decision, log_file, hb_log_file, env_file,
                 reason, counters, step_from=step_id):
-            return
+            return None
         decision = self._finish_post_dispatch_locked(tid, table, decision,
                                                      counters)
+        got['decision'] = decision
         self._act_on_next_step_locked(
             tid, decision, table, log_file, hb_log_file, env_file, reason,
             counters, step_from=step_id)
+        return None
 
     def _reap_pending_retry_locked(self):
         """Once per cycle: the reaps whose post-dispatch record could not be
@@ -10935,23 +10940,65 @@ class Supervisor:
             return
         pinned = _collect_stop_pinned_tids(self._state_dir)
         for tid, (entry, got) in sorted(self._reap_pending.items()):
-            del self._reap_pending[tid]
             try:
                 generation = int(entry.get('generation') or 0)
                 if 0 < generation <= int(self._fenced_generation(tid) or 0):
                     stale = 'the ticket was restarted'
-                else:  # a queue entry waits for this, it does not end it
+                else:
+                    # A paused ticket runs nothing, as at an ordinary reap.
+                    log_held = self._log_hold_reason_locked(tid)
+                    if log_held:
+                        self._log_hold_say_once_locked(tid, log_held)
+                        continue
+                    ctl_held = self._control_hold_now_locked(tid)
+                    if ctl_held:
+                        self._control_hold_say_once_locked(tid, ctl_held)
+                        continue
+                    # A queue entry waits for this, it does not end it.
                     stale = self._facts_wait_stale_locked(
                         tid, entry.get('env_file', ''), (), pinned)
                 if stale:
                     print(f"fleetd[{os.getpid()}]: {tid} deferred reap "
                           f"dropped — {stale}", file=sys.stderr)
+                elif got.get('begun') or self._after_phase_locked(
+                        tid, entry, got, again=True) == 'unwritten':
                     continue
-                self._after_phase_locked(tid, entry, got, again=True)
             except Exception as exc:  # noqa: BLE001 - one ticket
-                print(f"fleetd[{os.getpid()}]: {tid} deferred reap not "
-                      f"advanced ({type(exc).__name__}: {exc})",
-                      file=sys.stderr)
+                if not got.get('told'):
+                    got['told'] = True
+                    print(f"fleetd[{os.getpid()}]: {tid} deferred reap not "
+                          f"finished ({type(exc).__name__}: {exc})",
+                          file=sys.stderr)
+                if not self._reap_failed_locked(tid, entry, got):
+                    continue
+            self._reap_pending.pop(tid, None)
+
+    def _reap_failed_locked(self, tid, entry, got):
+        """The rest of a kept reap raised. True when it needs no memory any
+        more. No part of it may run twice, so:
+
+        - nothing was begun and no record is on disk: it stays and is tried
+          again;
+        - the ticket was to go on to a step: the queue pass does that from
+          there, and finishes what an open record still lists;
+        - it was to stop or to be held: it stays, is not run again and is
+          shown as `STEP_NOT_STORED`, until a person restarts, stops or
+          cancels the ticket."""
+        if self._children.get(tid) is not None:
+            return True
+        decision = got['decision']
+        if not got.get('begun'):
+            record = _post_dispatch_mod.open_for(str(self._state_dir), tid)
+            if (record is None or record.get('step') != entry.get('step_id')
+                    or record.get('generation')
+                    != int(entry.get('generation') or 0)):
+                return False
+            got['begun'] = True
+        if decision.kind != _phase_mod.NEXT_ADVANCE or not decision.step_id:
+            return False
+        self._park_step_locked(tid, decision.step_id, 0, 'reap-resume',
+                               'the rest of its reap failed')
+        return True
 
     def _reapprove_hold_reason(self, tid, default):
         """The reason of the hold the reapprove gate just set: the ticket's
@@ -11316,17 +11363,13 @@ class Supervisor:
     def _merge_wait_over(self, tid, entry):
         """Why a merge that waits without ageing has nothing left to do, or
         ''. A person can merge on GitHub instead of answering, and fleetd
-        does not read the pull request while it waits. Its own records say
-        it: the manifest at Done, or a merge the merge poll observed in the
-        current run. No network."""
+        does not read the pull request while it waits. The merge poll does,
+        in fleetd's own file: its merge of this pull request in the current
+        run ends the wait, and nothing else does. A manifest at Done proves
+        no merge: the review worker writes it before the merge. No
+        network."""
         if not _enforce.strict(self._deployment):
             return ''
-        if _gate_hold_mod is not None:
-            manifest = _gate_hold_mod._read_ticket_manifest(
-                tid, repos_root=self._record_repos_root(entry))
-            if isinstance(manifest, dict) and manifest.get(
-                    'stage') == 'Done':
-                return 'the ticket is done'
         merged = [(ev.get('repo'), ev.get('pr'), str(ev.get('observed_at')))
                   for ev in self._merge_poll_observations()
                   if ev.get('kind') == 'merge' and ev.get('tid') == tid

@@ -100,9 +100,10 @@ _ENFORCE_TEXT = {
                         'folder',
     'NOT_READY': 'fleetd may start nothing now. See the self-check on the '
                  'dashboard',
-    'STEP_NOT_STORED': 'fleetd could not write down where it goes on, and '
-                       'keeps that in memory. Check the disk and the store '
-                       'file of the state directory, and do not restart '
+    'STEP_NOT_STORED': 'fleetd could not write down where it goes on, or could '
+                       'not finish the step before, and keeps that in '
+                       'memory. Check the disk, the store file of the state '
+                       'directory and fleetd\'s log, and do not restart '
                        'fleetd before that',
     'JUDGE_AGAIN': 'the plan or a decision changed just before the start, or '
                    'the step needs a decision',
