@@ -5801,7 +5801,8 @@ class Supervisor:
                 worker_running=self._facts_worker_running,
                 directive_read=facts_mod.read_directive,
                 assurance=_enforce.record_level(self._deployment),
-                managed=self._deployment.managed)
+                managed=self._deployment.managed,
+                untrusted=self._deployment.state == _assurance.BAD)
             self._facts_mod = facts_mod
             _CONTROL_FACTS_DIR = facts_dir
             os.environ[CONTROL_FACTS_DIR_SETTING] = facts_dir

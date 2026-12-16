@@ -186,10 +186,9 @@ def _crash(point):
 
 
 def assurance_level():
-    """The level every record written now carries. The one place.
-
-    `enforced` needs workers that cannot write the ledger and a passed
-    self-check; neither exists yet.
+    """The level of a record when the caller of `Ledger` gives no function
+    of its own. fleetd's recorder does: `enforce.record_level` says
+    `enforced` for a managed deployment.
     """
     return 'cooperative'
 

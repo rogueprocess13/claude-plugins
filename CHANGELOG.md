@@ -19,10 +19,10 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 
 ## fleet-controller 0.133.0 (2026-12-16) — the rule and the records of control enforcement
 
-First slice (E1) of control enforcement. With no deployment file, and with one that does not say `managed`, nothing changes but the last point.
+First slice (E1) of control enforcement. With no deployment file, and with a trusted one that does not say `managed`, nothing changes but the last point.
 
 - **`fleetd/enforce.py`**: the pure rule for when a worker may start, who begins a run, and whether fleetd is ready. No dispatch code calls it yet. In `auto` mode no class, score or outcome ever holds a ticket.
-- **Records in a managed deployment are `enforced`.** A ledger that already holds cooperative decisions is left alone (`LEDGER_NOT_ENFORCED`).
+- **Records in a managed deployment are `enforced`.** A ledger that already holds cooperative decisions is left alone (`LEDGER_NOT_ENFORCED`). The other way round, a fleetd that is not managed, or whose deployment file cannot be trusted, appends nothing to an enforced ledger, and with an untrusted file begins no new one.
 - **Three more self-check items when managed**: `control-facts`, `ledger`, `enforcement`. The last fails until the enforcement is complete, so a managed fleetd starts no worker yet. One item sends at most one notice an hour.
 - **Ledger rules**: `create_request` and `record_decision` take `ext`; a repeated decision with another text is `REQUEST_USED`; `standing` answers every question of the rule in one read; the note topic `ticket-start`.
 - **`CLAUDE_CODE_DISABLE_AUTO_MEMORY` reaches a worker** with `FLEET_WORKER_ENV_MODE=allowlist`.

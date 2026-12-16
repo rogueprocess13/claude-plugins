@@ -379,6 +379,21 @@ class ManagedTest(_Base):
                 kwargs = made.call_args[1]
                 self.assertEqual((kwargs['assurance'](), kwargs['managed']),
                                  want)
+                self.assertIs(kwargs['untrusted'], False)
+
+    def test_the_recorder_is_told_of_a_file_it_cannot_trust(self):
+        from fleetd import facts as facts_mod
+        self.passing()
+        self.deployment(managed=True)
+        path = self.root / 'deployment.json'
+        os.chmod(path, 0o666)
+        sup = self.sup(a.load(path, owner_uid=os.getuid(), top=self.root))
+        sup._control_facts = True
+        with mock.patch.object(facts_mod, 'Recorder') as made:
+            sup.control_facts_start()
+        kwargs = made.call_args[1]
+        self.assertEqual((kwargs['assurance'](), kwargs['managed'],
+                          kwargs['untrusted']), ('cooperative', False, True))
 
 
 class PassingTest(_Base):

@@ -33,7 +33,12 @@ reordered or cut-off record is found and named.
   fails its self-check (`ENFORCEMENT_INCOMPLETE`) and starts no worker.
   The two never mix: when a managed fleetd finds a ledger whose genesis,
   or any decision or policy record, is not `enforced`, it appends nothing
-  to it (`LEDGER_NOT_ENFORCED`).
+  to it (`LEDGER_NOT_ENFORCED`). Any other fleetd's recorder appends
+  nothing to a ledger that began as `enforced`: `LEDGER_IS_ENFORCED`, or
+  `DEPLOYMENT_NOT_TRUSTED` when the deployment file is there and cannot be
+  trusted. With such a file no new ledger is begun either.
+  (`terminal_decision.py` writes `cooperative` records in every deployment
+  until it refuses a managed one.)
 - **No operator list.** `record_decision` takes the caller's `authorise`
   function. Until a later phase supplies a real one, only tests record
   decisions.
@@ -800,7 +805,7 @@ deployment yet.
 | Field | Value |
 |---|---|
 | `code` | `OK`, `LEDGER_BUSY` or `LEDGER_UNAVAILABLE`. With the last two every other field is empty and the caller waits |
-| `person` | from the latest `decision` record alone: `untied` (does not agree with its request); `no` (a reject, at any level, revoked or not); `yes` (an approve, `enforced`, not revoked); else `none` |
+| `person` | from the latest `decision` record: `untied` (does not agree with its request); `no` (a reject, at any level, revoked or not); `yes` (an approve, `enforced`, not revoked). An approve that does not count is passed over: an earlier `no` or `untied` behind it stands, an earlier approve does not come back (`none`) |
 | `run` | `this` when the decision's `ext.epoch`, else its request's, is `epoch`; else `earlier` |
 | `plan` | `same` when it is for `content_id`, else `changed` |
 | `policy` | the latest `policy` record with this `ext.epoch`: `same` or `changed` when it says `allow`, is `enforced` and not revoked; else `none` |

@@ -198,7 +198,8 @@ def timestamp_ok(text):
 
 def start_rule(by, entry_ts, start, epoch, done, ledger_ts):
     """What a queue entry may do: only a person begins a run or goes on
-    with one again, and one entry does it once.
+    with one again, and one entry does it once. An entry that is not
+    later than the one of the latest start record was used or passed over.
 
     `by`: the entry's value ('person' or ''). `entry_ts`: its timestamp.
     `start`: the ticket's latest start record (`{'epoch', 'entry'}`) or
@@ -207,7 +208,7 @@ def start_rule(by, entry_ts, start, epoch, done, ledger_ts):
     a click made for another ledger."""
     fresh = (by == PERSON and timestamp_ok(entry_ts)
              and timestamp_ok(ledger_ts) and entry_ts >= ledger_ts
-             and not (start and start.get('entry') == entry_ts))
+             and not (start and entry_ts <= start.get('entry', '')))
     if start and not done:
         return Start('record' if fresh else 'go', epoch)
     if fresh:

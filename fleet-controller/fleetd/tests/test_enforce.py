@@ -221,6 +221,11 @@ class StartRule(unittest.TestCase):
         self.check(('record', 1), 'person', LATER, start, 1)
         self.check(('record', 2), 'person', LATER, start, 1, done=True)
 
+    def test_an_entry_older_than_the_start_record_is_used_up(self):
+        start = {'epoch': 1, 'entry': LATER}
+        self.check(('go', 1), 'person', CLICK, start, 1)
+        self.check(('drop', 1), 'person', CLICK, start, 1, done=True)
+
     def test_an_entry_nobody_made(self):
         start = {'epoch': 1, 'entry': CLICK}
         self.check(('go', 1), '', LATER, start, 1)

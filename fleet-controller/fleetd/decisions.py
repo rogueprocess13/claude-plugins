@@ -732,11 +732,12 @@ def standing(ledger, ticket, epoch, content_id, type_='plan-approval'):
     `code` is `OK`, `LEDGER_BUSY` or `LEDGER_UNAVAILABLE`. With the last
     two every other field is '' or None: the caller waits.
 
-    The latest `decision` record alone decides `person`. One that does not
-    agree with its request is `untied`. A "reject" is `no` at any level,
-    also when a `revoke` names it (rule 2 of `find_decision`). An "approve"
-    is `yes` only at the level `enforced` and not revoked. Anything else is
-    `none`; an earlier decision never comes back.
+    The latest `decision` record decides `person`. One that does not agree
+    with its request is `untied`. A "reject" is `no` at any level, also
+    when a `revoke` names it (rule 2 of `find_decision`). An "approve" is
+    `yes` only at the level `enforced` and not revoked. One that does not
+    count is passed over, so it never hides an earlier "no" (or an untied
+    record); an earlier "yes" behind it does not come back: `none`.
 
     The run of a decision is its own `ext.epoch`, else its request's; a
     decision without one is of an earlier run. The latest policy record of
@@ -762,18 +763,23 @@ def standing(ledger, ticket, epoch, content_id, type_='plan-approval'):
         index = ledger.index
         records = _of_pair(index, ticket, type_)
         person, run, plan, found = 'none', '', '', None
-        latest = next((r for r in records if r['kind'] == 'decision'), None)
-        if latest is not None:
-            if not _tied(index, latest):
+        passed_over = False
+        for record in (r for r in records if r['kind'] == 'decision'):
+            if not _tied(index, record):
                 person = 'untied'
-            elif latest['answer'] == 'reject':
+            elif record['answer'] == 'reject':
                 person = 'no'
-            elif latest['answer'] == 'approve' and stands(index, latest):
+            elif (record['answer'] != 'approve'
+                  or not stands(index, record)):
+                passed_over = True
+                continue
+            elif not passed_over:
                 person = 'yes'
-        if person != 'none':
-            found = latest
-            run = 'this' if run_of(index, latest) == epoch else 'earlier'
-            plan = plan_of(latest)
+            if person != 'none':
+                found = record
+                run = 'this' if run_of(index, record) == epoch else 'earlier'
+                plan = plan_of(record)
+            break
         approval = next((r for r in records if r['kind'] == 'policy'
                          and _ext(r).get('epoch') == epoch), None)
         policy = 'none'

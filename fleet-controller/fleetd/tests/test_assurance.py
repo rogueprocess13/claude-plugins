@@ -511,18 +511,40 @@ class ManagedItems(unittest.TestCase):
     def test_a_flapping_check_sends_one_notice_an_hour(self):
         check, sent = self.flap(self.dep)
         self.assertEqual(sent, ['phase-dispatch'])
-        # It still fails an hour later: the mark stays, as ever.
-        self.assertEqual(check.run(passing_facts(phase_dispatch=False),
-                                   4000), [])
+        # It passed since its notice and fails when the hour is over: told
+        # once, and then no more while it stays failed.
+        for now, want in ((3500, []), (3700, ['phase-dispatch']),
+                          (4000, []), (9000, []), (90000, [])):
+            self.assertEqual(
+                [i.id for i in check.run(passing_facts(phase_dispatch=False),
+                                         now)], want, now)
         # It passed after the hour, then fails again: a new notice.
-        check.run(passing_facts(), 4100)
+        check.run(passing_facts(), 90100)
         self.assertEqual(check.noticed, set())
         self.assertEqual(len(check.run(passing_facts(phase_dispatch=False),
-                                       4200)), 1)
+                                       90200)), 1)
         # Not managed: each failure after a pass is told, as before.
         _check, sent = self.flap(
             a.Deployment(a.TRUSTED, True, False, good(), ''))
         self.assertEqual(sent, ['phase-dispatch'] * 3)
+
+    def test_a_second_failure_is_told_in_the_end_also_after_a_restart(self):
+        bad, sent = passing_facts(phase_dispatch=False), []
+        check = a.SelfCheck(self.dep, interval=300)
+        check.run(bad, 0)
+        check.run(passing_facts(), 300)
+        check.run(bad, 600)
+        again = a.SelfCheck(self.dep, interval=300)
+        again.load_noticed(json.dumps(check.status(1)))
+        for now in range(0, 90000, 300):
+            sent += [now for _ in again.run(bad, now)]
+        self.assertEqual(sent, [3600])
+
+    def test_a_fault_that_never_passed_is_told_once(self):
+        check = a.SelfCheck(self.dep, interval=300)
+        sent = [now for now in range(0, 90000, 300)
+                for _ in check.run(passing_facts(phase_dispatch=False), now)]
+        self.assertEqual(sent, [0])
 
     def test_one_item_flaps_beside_one_that_always_fails(self):
         check, sent = a.SelfCheck(self.dep, interval=60), []

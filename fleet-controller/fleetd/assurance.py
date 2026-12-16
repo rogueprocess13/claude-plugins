@@ -467,8 +467,10 @@ class SelfCheck:
     status file, so a restart does not repeat a notice.
 
     Managed: a mark stays for `NOTICE_MIN_SECS` after its notice, so a
-    check that fails and passes in turn sends one notice an hour. A mark
-    read from the status file counts from the first run after the restart.
+    check that fails and passes in turn sends one notice an hour. An item
+    that passed in that time and is failed when it is over gets its next
+    notice then: the person saw the first fault end. A mark read from the
+    status file counts from the first run after the restart.
     """
 
     def __init__(self, deployment, interval=None):
@@ -480,6 +482,7 @@ class SelfCheck:
         self.last_run = None
         self.noticed = set()
         self._noticed_at = {}      # item id -> time of its notice (managed)
+        self._passed = set()       # noticed items that passed since (managed)
 
     @property
     def active(self):
@@ -499,10 +502,12 @@ class SelfCheck:
         if self.deployment.managed:
             for item_id in self.noticed:
                 self._noticed_at.setdefault(item_id, now)
-            keep = failed | {
+            self._passed |= self.noticed - failed
+            keep = (failed - self._passed) | {
                 item_id for item_id, at in self._noticed_at.items()
                 if now - at < NOTICE_MIN_SECS}
         self.noticed &= keep
+        self._passed &= self.noticed
         new = [i for i in self.items if not i.ok and i.id not in self.noticed]
         self.noticed |= {i.id for i in new}
         if self.deployment.managed:
@@ -517,6 +522,7 @@ class SelfCheck:
         again."""
         self.noticed.discard(item_id)
         self._noticed_at.pop(item_id, None)
+        self._passed.discard(item_id)
 
     @property
     def passed(self):
@@ -554,6 +560,8 @@ class SelfCheck:
         body = self.health()
         body['pid'] = int(pid)
         body['noticed'] = sorted(self.noticed)
+        if self.deployment.managed:
+            body['noticed_passed'] = sorted(self._passed)
         return body
 
     def load_noticed(self, text):
@@ -566,6 +574,10 @@ class SelfCheck:
                 self.noticed = {m for m in marks
                                 if isinstance(m, str)
                                 and m in ITEMS + MANAGED_ITEMS}
+                passed = data.get('noticed_passed')
+                if self.deployment.managed and isinstance(passed, list):
+                    self._passed = {m for m in passed if isinstance(m, str)
+                                    and m in self.noticed}
         except (ValueError, TypeError):
             pass
 

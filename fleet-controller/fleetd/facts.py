@@ -377,6 +377,9 @@ def past_gate(position):
 OPEN_BUSY_FAULT_SECS = 60.0
 LEDGER_BUSY = 'LEDGER_BUSY'
 LEDGER_NOT_ENFORCED = 'LEDGER_NOT_ENFORCED'
+# The other way round: this fleetd would write below the ledger's level.
+LEDGER_IS_ENFORCED = 'LEDGER_IS_ENFORCED'
+DEPLOYMENT_NOT_TRUSTED = 'DEPLOYMENT_NOT_TRUSTED'
 
 VALUE_LIMIT = 16 * 1024           # bytes of one fact's `value` (D2)
 FILE_VALUE_LIMIT = 512            # characters of one facts-file value
@@ -3378,7 +3381,8 @@ class Recorder:
                              None: no directive is fetched (slice 6a)
 
     Managed deployments (control-enforcement E1): `assurance` gives the
-    level of every record, `managed` turns on the strict reading. The calls
+    level of every record, `managed` turns on the strict reading,
+    `untrusted` says that the deployment file cannot be trusted. The calls
     of that deployment (`settle`, `record_start`, `record_spawn_now`,
     `judge_inputs`, `open_of`) do wait for the ledger, with a limit, on the
     main thread; none raises.
@@ -3389,13 +3393,16 @@ class Recorder:
                  notify=None, log=None, clock=None, threaded=True,
                  interval=1.0, latest_generation=None, pr_read=None,
                  worker_running=None, group_alive=None,
-                 directive_read=None, assurance=None, managed=False):
+                 directive_read=None, assurance=None, managed=False,
+                 untrusted=False):
         self.root = str(root)
         self._assurance = assurance
         self._managed = managed is True
-        # Managed: the ledger holds records below `enforced`, so nothing is
-        # appended to it (LEDGER_NOT_ENFORCED).
-        self._not_enforced = False
+        # The deployment file is there and cannot be trusted.
+        self._untrusted = untrusted is True
+        # Why nothing is appended to this ledger, '' when it may be: the
+        # levels `enforced` and `cooperative` never mix (`_level_problem`).
+        self._refused = ''
         self._ledger_since = ''
         # Tickets whose start record may or may not have been written.
         self._start_unsure = set()
@@ -4698,13 +4705,22 @@ class Recorder:
         """The ledger was read, has no fault and can take an enforced
         record."""
         return (self._loaded_once and self.state == 'ok'
-                and not self._not_enforced and not self.ledger.fault)
+                and not self._refused and not self._see_fault())
+
+    def _see_fault(self):
+        """The ledger's fault, or None. One met on this thread is made the
+        recorder's state, as the drain does with its own: only a drain that
+        finds the state `fault` opens the ledger again."""
+        fault = self.ledger.fault
+        if fault and self.state == 'ok':
+            self._fault(fault)
+        return fault
 
     def ledger_problem(self):
-        """'' (also before the first read), the fault's code, or
-        LEDGER_NOT_ENFORCED."""
-        if self._not_enforced:
-            return LEDGER_NOT_ENFORCED
+        """'' (also before the first read), the fault's code, or why this
+        fleetd may not append to the ledger (`_level_problem`)."""
+        if self._refused:
+            return self._refused
         ledger = self.ledger
         if ledger is not None and ledger.fault:
             return ledger.fault
@@ -4721,14 +4737,17 @@ class Recorder:
         """Apply and append what waits, now and on this thread, so the facts
         of `tid` hold every boundary submitted so far. Starts no read of a
         pull request or a directive and waits for none: the drain runs those
-        outside its lock. False when something of `tid` still waits."""
+        outside its lock. False when something of `tid` still waits, also
+        for the ledger, or when something was lost in this call.
+
+        Everything is worked through in its order. The time is looked at
+        between two pieces, so the call ends at most one piece late; the
+        rest stays for the drain or the next call."""
+        deadline = self._monotonic() + timeout
         if not self._drain_lock.acquire(timeout=timeout):
             return False
         try:
-            self._settle_locked()
-            with self._lock:
-                return not any(intent.get('tid') == tid
-                               for intent in self._intents)
+            return self._settle_locked(deadline) and not self._waits(tid)
         except Exception as exc:  # noqa: BLE001 - the caller waits
             self._log(f'settle for {tid} failed '
                       f'({type(exc).__name__}: {exc})')
@@ -4736,15 +4755,26 @@ class Recorder:
         finally:
             self._drain_lock.release()
 
-    def _settle_locked(self):
-        # As a drain pass: a file read by the last pass may have changed.
-        self._reads.clear()
-        self._planned.clear()
+    def _settle_locked(self, deadline):
+        """False when an intent or a record was dropped by an error."""
+        def lost():
+            return self.counts['apply_errors'] + self.counts['append_errors']
+
+        before = lost()
         if self.state in ('ok', 'fault'):
-            self._apply_all()
+            self._apply_all(deadline)
         if self.state == 'ok':
-            self._append_all()
+            self._append_all(deadline)
         self._write_pending()
+        return lost() == before
+
+    def _waits(self, tid):
+        """Whether an intent or a record of `tid` is not yet written."""
+        with self._lock:
+            return (any(intent.get('tid') == tid for intent in self._intents)
+                    or any(tid in (job.tid,
+                                   (job.data.get('ext') or {}).get('ticket'))
+                           for job in self._jobs))
 
     def start_of(self, tid):
         """The ticket's latest start record as a dict, or None."""
@@ -4782,22 +4812,29 @@ class Recorder:
                       f'({type(exc).__name__}: {exc})')
             return 'unknown'
 
-    def _write_now(self, timeout, write):
-        """Append one record on this thread. '' when it is written, else the
-        ledger's code. The drain lock keeps the background writer out, so
-        its records and this one do not mix; what waited is written first."""
+    def _write_now(self, tid, timeout, write):
+        """Append one record of `tid` on this thread. '' when it is written,
+        else the ledger's code. The drain lock keeps the background writer
+        out. The record never goes before one of the ticket that waits: the
+        `done` of a run behind the start of the next would be passed over
+        by a rebuild."""
         deadline = self._monotonic() + timeout
         if not self._drain_lock.acquire(timeout=timeout):
             return LEDGER_BUSY
         try:
-            self._settle_locked()
             while True:
+                whole = self._settle_locked(deadline)
                 if not self.usable():
                     return self.ledger_problem() or LEDGER_BUSY
-                got = write()
-                if (got.code != LEDGER_BUSY
-                        or self._monotonic() >= deadline):
-                    break
+                if not whole:
+                    return LEDGER_BUSY
+                if not self._waits(tid):
+                    got = write()
+                    self._see_fault()
+                    if got.code != LEDGER_BUSY:
+                        break
+                if self._monotonic() >= deadline or self._stop.is_set():
+                    return LEDGER_BUSY
                 time.sleep(0.02)
             record = got.record
             if record is None:
@@ -4851,7 +4888,7 @@ class Recorder:
         known = self.start_of(tid)
         if known and (known['epoch'], known['entry']) == (epoch, entry):
             return ''
-        code = self._write_now(timeout, write)
+        code = self._write_now(tid, timeout, write)
         if code == lg.LEDGER_OUTCOME_UNKNOWN:
             self._start_unsure.add(tid)
         elif not code:
@@ -4864,7 +4901,7 @@ class Recorder:
         written or was there already. The same content as `_append_spawn`,
         whose later try then finds a duplicate and skips."""
         fetched = {'ticket': tid, 'position': position, 'plan_id': plan_id}
-        return self._write_now(timeout, lambda: dc.record_policy(
+        return self._write_now(tid, timeout, lambda: dc.record_policy(
             self.ledger, tid, 'phase-spawn',
             lambda: cid.compute(tid, 'phase-spawn', 'position-v1',
                                 fetch=lambda *_: dict(fetched),
@@ -4888,6 +4925,7 @@ class Recorder:
                 reconciled = self.index.step_of_run(tid, 'STEP_3_5')
             found = dc.standing(self.ledger, tid, epoch,
                                 plan.content_id if readable else None)
+            self._see_fault()
             if found.code != dc.OK:
                 return 'FACTS_PENDING'
             size = cid.plan_display_size(plan) if readable else None
@@ -4974,11 +5012,37 @@ class Recorder:
                         self._directive_planned.discard(task['tid'])
         return appended
 
+    def _level_problem(self, records):
+        """Why this fleetd may not append to the ledger, or ''. A managed
+        one needs every decision at `enforced`; any other one leaves a
+        ledger alone that began as `enforced`, because one lower decision
+        or policy record in it would spoil it for good."""
+        if self._managed:
+            return (LEDGER_NOT_ENFORCED if enforce.not_enforced(records)
+                    else '')
+        level = self._assurance() if self._assurance else 'cooperative'
+        if (records and records[0].get('assurance') == 'enforced'
+                and level != 'enforced'):
+            return (DEPLOYMENT_NOT_TRUSTED if self._untrusted
+                    else LEDGER_IS_ENFORCED)
+        return ''
+
     def _open(self):
         if self.state == 'ok':
             return
         try:
             if self.ledger is None:
+                if self._untrusted and not os.path.lexists(
+                        os.path.join(self.root, lg.FIRST_FILE)):
+                    # No new ledger under a file that says nothing sure: its
+                    # first record would fix the level. The self-check tells
+                    # of the file, so no notice here.
+                    if self.state != 'fault':
+                        self._log('no ledger is begun: '
+                                  + DEPLOYMENT_NOT_TRUSTED)
+                    self.state = 'fault'
+                    self._fault_told = DEPLOYMENT_NOT_TRUSTED
+                    return
                 self.state = 'opening'
                 self.ledger = lg.Ledger(self.root, log=self._ledger_log,
                                         assurance=self._assurance)
@@ -5016,8 +5080,10 @@ class Recorder:
             return
         if found.records:
             self._ledger_since = found.records[0]['ts']
-        if self._managed:
-            self._not_enforced = enforce.not_enforced(found.records)
+        refused = self._level_problem(found.records)
+        if refused and refused != self._refused:
+            self._log(f'nothing is appended to the ledger: {refused}')
+        self._refused = refused
         if self._loaded_once:
             # Re-opened after a fault: memory is ahead of the ledger and
             # stays; the records still waiting are appended next.
@@ -5288,9 +5354,14 @@ class Recorder:
 
     # ── applying intents ──
 
-    def _apply_all(self):
+    def _late(self, deadline):
+        return deadline is not None and self._monotonic() >= deadline
+
+    def _apply_all(self, deadline=None):
+        """`deadline` (also in `_append_all`): stop between two pieces when
+        it has passed. The drain gives none."""
         changed = set()
-        while True:
+        while not self._late(deadline):
             with self._lock:
                 if not self._intents:
                     break
@@ -7969,11 +8040,12 @@ class Recorder:
 
     # ── appending ──
 
-    def _append_all(self):
+    def _append_all(self, deadline=None):
         appended = 0
-        if self._not_enforced:
+        if self._refused:
             return 0
-        while self.state == 'ok' and not self._stop.is_set():
+        while (self.state == 'ok' and not self._stop.is_set()
+               and not self._late(deadline)):
             with self._lock:
                 if not self._jobs:
                     break

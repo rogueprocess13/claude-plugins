@@ -5,8 +5,10 @@ that write and read now.
 Hermetic: scratch folders, a fixed clock, no worker, no network.
 """
 
+import fcntl
 import hashlib
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -155,6 +157,95 @@ class Level(unittest.TestCase):
                          'FACTS_PENDING')
         self.assertEqual(env.records(), before)
 
+    def other(self, env, name, **kwargs):
+        """A later fleetd on the same ledger."""
+        rec = f.Recorder(
+            env.root / 'ledger', env.root / name, env.root / 'facts',
+            repos_root=lambda tid: str(env.repos), manifest=lambda tid: None,
+            log=env.lines.append, clock=lambda: NOW, threaded=False, **kwargs)
+        rec.drain_once()
+        return rec
+
+    BAD = a.Deployment(a.BAD, True, False, {}, 'FILE_WRITABLE')
+
+    def test_an_enforced_ledger_takes_nothing_lower(self):
+        """The file goes bad, or away, and is repaired: the ledger is
+        still good."""
+        for dep, code in ((self.BAD, 'DEPLOYMENT_NOT_TRUSTED'),
+                          (a.NO_FILE, 'LEDGER_IS_ENFORCED')):
+            with self.subTest(code=code):
+                env = _Env(self)
+                env.rec.record_start(TID, 1, CLICK, 1, 0)
+                before = env.records()
+                low = self.other(env, 'p2', managed=dep.managed,
+                                 assurance=enforce.record_level(dep),
+                                 untrusted=dep.state == a.BAD)
+                low.reaped(TID, 'STEP_4', 2,
+                           env.obs('META|autonomy|info|auto'))
+                low.drain_once()
+                self.assertEqual(env.records(), before)
+                self.assertEqual(low.ledger_problem(), code)
+                self.assertFalse(low.usable())
+                good = self.other(env, 'p3', managed=True,
+                                  assurance=enforced)
+                self.assertEqual(good.ledger_problem(), '')
+                self.assertTrue(good.usable())
+
+    def test_an_untrusted_file_begins_no_ledger(self):
+        env = _Env(self)
+        for path in (env.root / 'ledger').rglob('*'):
+            if path.is_file():
+                path.unlink()
+        (env.root / 'ledger.head.json').unlink()
+        before = sorted(env.root.rglob('*'))
+        rec = self.other(env, 'p2', untrusted=True)
+        rec.first_dispatch(TID, 1, env.obs('META|autonomy|info|auto'))
+        rec.drain_once()
+        self.assertFalse((env.root / 'ledger' / lg.FIRST_FILE).exists())
+        self.assertEqual(
+            [p for p in sorted(env.root.rglob('*'))
+             if p not in before and 'facts' not in str(p)], [])
+        self.assertEqual(rec.ledger_problem(), 'DEPLOYMENT_NOT_TRUSTED')
+        self.assertFalse(rec.usable())
+
+    def test_an_untrusted_file_goes_on_with_a_cooperative_ledger(self):
+        env = _Env(self, managed=False)
+        rec = self.other(env, 'p2', untrusted=True)
+        rec.first_dispatch(TID, 1, env.obs('META|autonomy|info|auto'))
+        before = len(env.records())
+        rec.drain_once()
+        self.assertGreater(len(env.records()), before)
+        self.assertEqual(rec.ledger_problem(), '')
+
+    def test_a_fault_that_passes_heals_with_no_job_queued(self):
+        """Met on the main thread, by a write or by a read."""
+        for call in (
+                lambda env: env.rec.record_start(TID, 1, CLICK, 1, 0),
+                lambda env: env.rec.judge_inputs(TID, 'STEP_4', env.plan())):
+            env = _Env(self)
+            rec = env.rec
+            rec.drain_once()
+            lock = env.root / 'ledger' / '.lock'
+            lock.unlink()
+            lock.mkdir()
+            self.assertNotIsInstance(call(env), enforce.Inputs)
+            self.assertEqual(rec.ledger_problem(), 'LEDGER_LOCK_UNUSABLE')
+            # Healed by the drain alone: usable() is not asked before.
+            self.assertEqual(rec.state, 'fault')
+            lock.rmdir()
+            self.assertFalse(rec._jobs)
+            later = time.monotonic() + lg.REOPEN_MAX_SECS
+            rec.ledger._monotonic = lambda later=later: later
+            rec.drain_once()
+            self.assertTrue(rec.usable())
+            self.assertEqual(rec.record_start(TID, 1, CLICK, 1, 0), '')
+
+    def test_usable_sees_a_fault_another_caller_met(self):
+        env = _Env(self)
+        env.rec.ledger.fault = 'LEDGER_LOCK_UNUSABLE'
+        self.assertFalse(env.rec.usable())
+        self.assertEqual(env.rec.state, 'fault')
+
     def test_a_fault_is_named(self):
         env = _Env(self)
         ledger_file = env.root / 'ledger' / lg.FIRST_FILE
@@ -293,6 +384,33 @@ class Decisions(td.Base):
         no = self.ask('reject').record
         self.revoke(no)
         self.assertEqual(self.stand().person, 'no')
+
+    def test_a_yes_that_does_not_count_hides_no_no(self):
+        for kind in ('cooperative', 'revoked'):
+            with self.subTest(kind=kind):
+                no = self.ask('reject').record
+                if kind == 'cooperative':
+                    self.ledger._assurance = lambda: 'cooperative'
+                yes = self.ask('approve').record
+                self.ledger._assurance = enforced
+                if kind == 'revoked':
+                    self.revoke(yes)
+                got = self.stand()
+                self.assertEqual((got.person, got.record['seq']),
+                                 ('no', no['seq']))
+
+    def test_a_yes_that_does_not_count_brings_no_yes_back(self):
+        self.ask('reject')
+        self.ask('approve')
+        self.ledger._assurance = lambda: 'cooperative'
+        self.ask('approve')
+        self.ledger._assurance = enforced
+        self.assertEqual(self.stand()[1:], ('none', '', '', 'none', None))
+
+    def test_another_answer_is_never_a_yes(self):
+        request = self.asked(options=['approve', 'reject', 'later'])
+        self.decide(request, 'later')
+        self.assertEqual(self.stand().person, 'none')
 
     def test_an_earlier_yes_never_comes_back(self):
         self.ask('approve')
@@ -479,6 +597,56 @@ class StartRecord(unittest.TestCase):
         self.assertEqual(env.rec.record_start(TID, 1, CLICK, 3, 0), '')
         self.assertEqual(env.count(topic=f.TOPIC_START), 1)
         self.assertEqual(env.rec.start_of(TID)['epoch'], 1)
+
+    def test_it_never_goes_before_the_end_of_the_last_run(self):
+        """Another process holds the ledger's lock while the `done` of run
+        1 waits. A rebuild must not count the STEP_4 of run 1 in run 2."""
+        env = _Env(self)
+        rec = env.rec
+        rec.record_start(TID, 1, CLICK, 1, 0)
+        rec.record_spawn_now(TID, 'STEP_4', 5, None)
+        rec.terminal(TID, 6, 'done')
+        fd = os.open(str(env.root / 'ledger' / '.lock'), os.O_RDWR)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            self.assertFalse(rec.settle(TID, timeout=0.1))
+            self.assertEqual(
+                rec.record_start(TID, 2, LATER, 6, 0, timeout=0.1),
+                lg.LEDGER_BUSY)
+        except BaseException:
+            os.close(fd)
+            raise
+        # Released in the middle of the next call.
+        timer = threading.Timer(0.8, os.close, (fd,))
+        timer.start()
+        self.addCleanup(timer.join)
+        self.assertEqual(rec.record_start(TID, 2, LATER, 6, 0), '')
+        topics = [r.get('topic') for r in env.records()]
+        self.assertLess(topics.index(f.TOPIC_TERMINAL),
+                        len(topics) - 1 - topics[::-1].index(f.TOPIC_START))
+        index = f.FactsIndex()
+        for record in env.records():
+            index.add(record)
+        for found in (rec.index, index):
+            self.assertEqual(found.tickets[TID].epoch, 2)
+            self.assertIsNone(found.step_of_run(TID, 'STEP_4'))
+
+    def test_a_write_waits_for_every_kind_of_the_ticket_only(self):
+        for job, code in (
+                (f.Job('spawn', TID, {}, spawn=('STEP_1', 1)),
+                 lg.LEDGER_BUSY),
+                (f.Job('note', '', {'topic': f.TOPIC_GAP,
+                                    'ext': {'ticket': TID}}),
+                 lg.LEDGER_BUSY),
+                (f.Job('note', 'TST-8', {'topic': f.TOPIC_GAP,
+                                         'ext': {}}), '')):
+            env = _Env(self)
+            env.rec._queue_job(job)
+            with mock.patch.object(env.rec, '_append',
+                                   lambda job: 'retry'):
+                self.assertEqual(env.rec.record_start(TID, 1, CLICK, 1, 0,
+                                                      timeout=0.1), code)
+                self.assertEqual(env.rec.settle(TID, timeout=0.1), not code)
 
     def test_bad_arguments_write_nothing(self):
         env = _Env(self)
@@ -755,10 +923,66 @@ class Settle(unittest.TestCase):
     def test_false_while_something_of_the_ticket_waits(self):
         env = _Env(self)
         env.rec.spawned(TID, 'STEP_4', 1)
-        with mock.patch.object(env.rec, '_apply_all', lambda: None):
+        with mock.patch.object(env.rec, '_apply_all', lambda deadline=None: None):
             self.assertFalse(env.rec.settle(TID))
             self.assertTrue(env.rec.settle('TST-8'))
         self.assertTrue(env.rec.settle(TID))
+
+    def test_it_keeps_its_limit_and_the_order(self):
+        env = _Env(self)
+        done = []
+
+        def slow(job):
+            time.sleep(0.02)
+            done.append(job)
+            return 'skip'
+        jobs = [f.Job('note', TID, {'topic': f.TOPIC_GAP, 'ext': {}})
+                for _ in range(200)]
+        for job in jobs:
+            env.rec._queue_job(job)
+        with mock.patch.object(env.rec, '_append', slow):
+            for call in (lambda: env.rec.settle(TID, timeout=0.2),
+                         lambda: not env.rec.record_start(
+                             TID, 1, CLICK, 1, 0, timeout=0.2)):
+                began = time.monotonic()
+                self.assertFalse(call())
+                self.assertLess(time.monotonic() - began, 1.5)
+        self.assertTrue(0 < len(done) < 200)
+        self.assertEqual(done + list(env.rec._jobs), jobs)
+
+    def test_the_intents_keep_the_limit_too(self):
+        env = _Env(self)
+        for generation in range(1, 101):
+            env.rec.spawned(TID, 'STEP_4', generation)
+        real = env.rec._apply
+
+        def slow(intent):
+            time.sleep(0.02)
+            return real(intent)
+        with mock.patch.object(env.rec, '_apply', slow):
+            self.assertFalse(env.rec.settle(TID, timeout=0.2))
+        self.assertTrue(0 < len(env.rec._intents) < 100)
+        self.assertTrue(env.rec.settle(TID, timeout=30))
+
+    def test_an_intent_or_record_lost_by_an_error_gives_false_once(self):
+        for name in ('_apply', '_append_spawn'):
+            env = _Env(self)
+            env.rec.spawned(TID, 'STEP_4', 1)
+            with mock.patch.object(env.rec, name,
+                                   side_effect=RuntimeError('x')):
+                self.assertFalse(env.rec.settle(TID), name)
+            self.assertTrue(env.rec.settle(TID))
+
+    def test_it_leaves_the_planned_reads_alone(self):
+        """The drain runs them outside its lock: a pair that is being read
+        must not be planned again, nor the count of the pass begin anew."""
+        env = _Env(self)
+        env.rec._planned.add('pair')
+        env.rec._reads[TID] = 3
+        env.rec.settle(TID)
+        env.rec.record_start(TID, 1, CLICK, 1, 0)
+        self.assertEqual(env.rec._planned, {'pair'})
+        self.assertEqual(env.rec._reads[TID], 3)
 
     def test_it_never_raises(self):
         env = _Env(self)
