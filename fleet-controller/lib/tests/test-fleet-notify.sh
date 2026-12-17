@@ -633,6 +633,20 @@ test_gate_stop_regression_managed_names_the_repair() (
   [[ "$(_fleet_risk_reason 'reason=do-this-now; risk=x')" == "" ]]
 )
 
+# control-enforcement E3: the person answered already; the text says so and
+# names no command.
+test_gate_stop_reconcile_not_finished() (
+  local state_dir bindir capture
+  bindir=$(_with_stub_path)
+  state_dir=$(_mktemp_test_dir)
+  capture="$state_dir/.capture"
+  SLACK_BOT_TOKEN="xoxb-test" SLACK_CHANNEL="#alerts" FAKE_CURL_CAPTURE="$capture" \
+    PATH="$bindir:$PATH" fleet_notify_gate_stop "TST-47" "$state_dir" \
+    "RECONCILE_NOT_FINISHED" "x" >/dev/null 2>&1
+  grep -qF "Start TST-47 again in the dashboard. You do not have to answer again." "$capture" || return 1
+  ! grep -q 'fleet-dispatch.sh' "$capture"
+)
+
 test_gate_stop_other_codes_post_no_comment() (
   local state_dir comments
   state_dir=$(_mktemp_test_dir)
@@ -1275,6 +1289,7 @@ for fn in \
   test_gate_stop_regression_posts_tracker_comment \
   test_gate_stop_regression_comment_posted_once \
   test_gate_stop_regression_managed_names_the_repair \
+  test_gate_stop_reconcile_not_finished \
   test_gate_stop_regression_comment_failure_retries_and_keeps_slack \
   test_gate_stop_other_codes_post_no_comment \
   test_split_hold_notified_once_whatever_the_callers_directory \

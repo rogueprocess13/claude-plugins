@@ -2767,6 +2767,10 @@ class FactsIndex:
         # tid -> the highest decision that a reconcile worker was given
         # which fleetd saw finish. A later one is new for the next.
         self.reconciled = {}
+        # tid -> {generation: (seq, known, reconciled then)} of its spawn
+        # records of STEP_3_5. `known`: the highest decision there was when
+        # the worker was started, also one that did not fit.
+        self.reconciles = {}
         self.late = {}             # tid -> {(position, generation)} written
                                    # after the fact
         self.last_spawn_gen = {}   # tid -> generation
@@ -2981,6 +2985,14 @@ class FactsIndex:
             seen = ext.get('seen') if isinstance(ext, dict) else None
             self.step_seq[(record['ticket'], step)] = (
                 seq, record['generation'], seen if _int_ok(seen) else None)
+            if step == 'STEP_3_5':
+                # A record that does not say it is taken as "all until now".
+                known = (ext.get('known', seen) if isinstance(ext, dict)
+                         else None)
+                self.reconciles.setdefault(record['ticket'], {})[
+                    record['generation']] = (
+                        seq, known if _int_ok(known) else seq,
+                        self.reconciled.get(record['ticket'], 0))
 
     def spawn_recorded(self, tid, step, generation):
         """Whether a spawn of this step (or one of its sub-steps) at this
@@ -3002,6 +3014,14 @@ class FactsIndex:
     def apply_reconciled(self, ext):
         tid = ext['ticket']
         self.reconciled[tid] = max(ext['seen'], self.reconciled.get(tid, 0))
+
+    def reconciles_of_run(self, tid):
+        """[(generation, seq, known, reconciled then)] of the reconcile
+        workers of the ticket's current run."""
+        facts = self.tickets.get(tid)
+        floor = facts.spawn_floor() if facts is not None else None
+        return [(gen, *row) for gen, row in self.reconciles.get(
+            tid, {}).items() if floor is None or gen > floor]
 
     def step_seen(self, tid, step, seq):
         """Whether the run's latest worker of `step` was started with
@@ -3592,6 +3612,12 @@ def answers_json(tid, found, done=0):
         'left_out': len(dropped), 'rejection': latest,
         'earlier_rejections': kept['refusals'],
     }, indent=1, ensure_ascii=False) + '\n', seen
+
+
+def new_decisions(found, done):
+    """The decisions in `found` (`decisions.answers`) later than `done`."""
+    return [record['seq'] for record, _request in (
+        *found.by_key.values(), *found.refusals) if record['seq'] > done]
 
 
 def plan_copy(plan):
@@ -5588,14 +5614,17 @@ class Recorder:
         return code
 
     def record_spawn_now(self, tid, position, generation, plan_id,
-                         seen=None, timeout=5.0):
+                         seen=None, known=None, timeout=5.0):
         """Write the `phase-spawn` record before the fork. '' when it is
         written or was there already. The same content as `_append_spawn`,
         whose later try then finds a duplicate and skips. `seen`: the
-        highest decision in what was placed for this worker."""
+        highest decision in what was placed for this worker; `known`: the
+        highest there is, recorded when not all of them fitted."""
         ext = {'epoch': self.epoch_of(tid)}
         if seen is not None:
             ext['seen'] = seen
+            if known is not None and known != seen:
+                ext['known'] = known
         fetched = {'ticket': tid, 'position': position, 'plan_id': plan_id}
         return self._write_now(tid, timeout, lambda: dc.record_policy(
             self.ledger, tid, 'phase-spawn',
@@ -5619,11 +5648,38 @@ class Recorder:
             with self._lock:
                 self.index.apply_reconciled(ext)
 
-    def judge_inputs(self, tid, step, plan):
+    def _unread(self, tid, epoch, generation):
+        """`enforce.Inputs.unread`, or None when the ledger cannot be read
+        now. All from the ledger: fleetd's own records of the starts, of the
+        ends it saw, and of what persons decided.
+
+        A try is a reconcile worker started with the latest of the new
+        decisions, since the last one that got any further and since a
+        person started the ticket: a later decision, some progress and a new
+        start each give all tries again. `generation` is the one a worker
+        would get now: a record that has it already was never forked."""
+        with self._lock:
+            done = self.index.reconciled.get(tid, 0)
+            begun = self.index.starts.get(tid, {}).get('seq', 0)
+            given = self.index.reconciles_of_run(tid)
+        known = max((row[2] for row in given), default=0)
+        if known <= done:
+            return 'none'
+        found = dc.answers(self.ledger, tid, epoch)
+        if found.code != dc.OK:
+            return None
+        new = new_decisions(found, done)
+        if not any(seq <= known for seq in new):
+            return 'none'
+        tries = sum(gen < generation and seq > begun and then == done
+                    and had >= max(new) for gen, seq, had, then in given)
+        return 'over' if tries >= enforce.RECONCILE_TRIES else 'again'
+
+    def judge_inputs(self, tid, step, plan, generation):
         """The `enforce.Inputs` of the ticket's `step`, or a wait code. Call
-        `settle` first. `plan` is the plan's `content_id.Computed` now, taken
-        with `display=False` (a plan too large to show still has its id), or
-        None."""
+        `settle` first. `generation` is the one the worker would get. `plan`
+        is the plan's `content_id.Computed` now, taken with `display=False`
+        (a plan too large to show still has its id), or None."""
         try:
             if not self.usable():
                 return 'FACTS_PENDING'
@@ -5636,6 +5692,9 @@ class Recorder:
                                 plan.content_id if readable else None)
             self._see_fault()
             if found.code != dc.OK:
+                return 'FACTS_PENDING'
+            unread = self._unread(tid, epoch, generation)
+            if unread is None:
                 return 'FACTS_PENDING'
             size = cid.plan_display_size(plan) if readable else None
             decided = found.record['seq'] if found.record else None
@@ -5654,7 +5713,7 @@ class Recorder:
                 step4=step4 is not None,
                 no_after=(found.person == 'no' and step4 is not None
                           and not built),
-                reconciled=reconciled)
+                reconciled=reconciled, unread=unread)
         except Exception as exc:  # noqa: BLE001 - the step waits
             self._log(f'judge inputs of {tid} not read '
                       f'({type(exc).__name__}: {exc})')
@@ -5662,8 +5721,9 @@ class Recorder:
 
     def for_worker(self, tid):
         """What a worker of the ticket is given before it starts, as
-        `(facts file text, answers.json text, the highest decision in it)`,
-        or None when the ledger cannot be read now."""
+        `(facts file text, answers.json text, the highest decision in it,
+        the highest there is)`, or None when the ledger cannot be read
+        now."""
         found = dc.answers(self.ledger, tid, self.epoch_of(tid))
         self._see_fault()
         if found.code != dc.OK:
@@ -5671,7 +5731,9 @@ class Recorder:
         with self._lock:
             text = self._render_locked(tid)
             done = self.index.reconciled.get(tid, 0)
-        return (text, *answers_json(tid, found, done))
+        answers, seen = answers_json(tid, found, done)
+        return text, answers, seen, max(new_decisions(found, done),
+                                        default=seen)
 
     def approved_by_person(self, tid):
         """Whether a person's yes is what lets the ticket's plan be built;

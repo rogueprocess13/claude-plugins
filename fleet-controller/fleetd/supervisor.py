@@ -8305,7 +8305,7 @@ class Supervisor:
         start = facts.start_of(tid)
         if start is None or start['epoch'] != facts.epoch_of(tid):
             raise EnforceRefused(tid, 'NO_START_RECORD')
-        inputs = facts.judge_inputs(tid, step_id, plan)
+        inputs = facts.judge_inputs(tid, step_id, plan, generation)
         if not isinstance(inputs, _enforce.Inputs):
             raise EnforceRefused(tid, inputs)
         answer = _enforce.judge(inputs)
@@ -8313,11 +8313,11 @@ class Supervisor:
             raise EnforceRefused(tid, answer.arg)
         if answer.kind != _enforce.SPAWN:
             raise EnforceRefused(tid, 'JUDGE_AGAIN', answer.arg)
-        seen = self._enforce_place(tid, plan if step_id == 'STEP_4' else None,
+        told = self._enforce_place(tid, plan if step_id == 'STEP_4' else None,
                                    implement=step_id == 'STEP_4')
         plan_id = plan.content_id if plan is not None and plan.ok else None
         code = self._enforce_timed(tid, lambda: facts.record_spawn_now(
-            tid, position, generation, plan_id, seen))
+            tid, position, generation, plan_id, *told))
         if code:
             raise EnforceRefused(tid, 'SPAWN_NOT_RECORDED', code)
 
@@ -8326,20 +8326,21 @@ class Supervisor:
         approved plan into the worker's folder. Not complete: no worker.
         Before the spawn's record: stopped in between, the next try places
         all of it again. `plan` is the snapshot the judge just said yes to.
-        Returns the highest decision the worker is told of."""
+        Returns the highest decision the worker is told of, and the highest
+        there is."""
         copy = self._facts_mod.plan_copy(plan) if implement else None
         if implement and copy is None:
             raise EnforceRefused(tid, 'FILES_NOT_PLACED', 'the plan')
         told = self._facts.for_worker(tid)
         if told is None:
             raise EnforceRefused(tid, 'FACTS_PENDING')
-        *texts, seen = told
+        *texts, seen, known = told
         try:
             _exchange.place(str(self._state_dir), tid, *texts, plan=copy)
         except _exchange.NotReady as exc:
             raise EnforceRefused(tid, 'FILES_NOT_PLACED',
                                  f'{exc.name}: {exc.reason}')
-        return seen
+        return seen, known
 
     # ── the judge, and the holds that ask a person (managed only) ──
 
@@ -8357,8 +8358,9 @@ class Supervisor:
         if code:
             return wait, code, ''
         plan = facts.plan_now(tid)
+        generation = self._resolve_generation(tid)
         for written in (False, True):
-            inputs = facts.judge_inputs(tid, step_id, plan)
+            inputs = facts.judge_inputs(tid, step_id, plan, generation)
             if not isinstance(inputs, _enforce.Inputs):
                 return wait, inputs, ''
             answer = _enforce.judge(inputs)
@@ -8367,7 +8369,7 @@ class Supervisor:
             if written:
                 return wait, 'DECISION_NOT_RECORDED', 'not-counted'
             code = self._enforce_timed(tid, lambda: facts.record_policy_now(
-                tid, plan, self._resolve_generation(tid), step_id))
+                tid, plan, generation, step_id))
             if code:
                 return wait, 'DECISION_NOT_RECORDED', code
         if answer.kind == _enforce.SPAWN and (
@@ -8416,6 +8418,13 @@ class Supervisor:
                                          env_file, reason, step_id)
         if kind == _enforce.HOLD:
             return self._ask_person_locked(tid, step_id, sequence_index, arg)
+        if kind == _enforce.STOP:
+            # Fixed words: nothing of the answer or of the worker's log.
+            self._retire_block(tid, f'retired: {arg}')
+            return self._act_on_next_step_locked(
+                tid, _phase_mod._terminal(1, arg, _spawn_hold.UNREAD_TEXT),
+                table, log_file, hb_log_file, env_file, reason, None,
+                step_from=step_id)
         if kind == _enforce.BACK:
             return self._go_back_locked(tid, arg, table, log_file,
                                         hb_log_file, env_file, reason)

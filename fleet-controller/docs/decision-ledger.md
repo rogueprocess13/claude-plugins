@@ -840,7 +840,9 @@ complete lines of the ticket's pipeline log at that moment).
 fleetd saw a reconcile worker finish. `ext` has exactly `ticket`, `epoch`,
 `generation` (the worker's) and `seen`, the highest decision `seq` that worker
 was given. A `phase-spawn` record carries the same number as `ext.seen`; one
-without it (an older record) is compared by its own `seq`.
+without it (an older record) is compared by its own `seq`. When not every new
+decision fitted into what the worker was given, `ext.known` is the highest
+there was.
 
 **Time.** Expiry uses the larger of the ledger's clock and the time of
 its last record, so a clock set back after a later record does not open

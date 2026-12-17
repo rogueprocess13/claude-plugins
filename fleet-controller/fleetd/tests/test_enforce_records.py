@@ -156,7 +156,7 @@ class Level(unittest.TestCase):
                          'LEDGER_NOT_ENFORCED')
         self.assertEqual(rec.record_spawn_now(TID, 'STEP_4', 1, None),
                          'LEDGER_NOT_ENFORCED')
-        self.assertEqual(rec.judge_inputs(TID, 'STEP_4', env.plan()),
+        self.assertEqual(rec.judge_inputs(TID, 'STEP_4', env.plan(), 9),
                          'FACTS_PENDING')
         self.assertEqual(env.records(), before)
 
@@ -235,7 +235,7 @@ class Level(unittest.TestCase):
         """Met on the main thread, by a write or by a read."""
         for call in (
                 lambda env: env.rec.record_start(TID, 1, CLICK, 1, 0),
-                lambda env: env.rec.judge_inputs(TID, 'STEP_4', env.plan())):
+                lambda env: env.rec.judge_inputs(TID, 'STEP_4', env.plan(), 9)):
             env = _Env(self)
             rec = env.rec
             rec.drain_once()
@@ -801,7 +801,7 @@ class SpawnAndJudge(unittest.TestCase):
         return env
 
     def judge(self, env, step='STEP_4', plan=None):
-        got = env.rec.judge_inputs(TID, step, plan or env.plan())
+        got = env.rec.judge_inputs(TID, step, plan or env.plan(), 9)
         self.assertIsInstance(got, enforce.Inputs)
         return got, enforce.judge(got)
 
@@ -810,7 +810,7 @@ class SpawnAndJudge(unittest.TestCase):
         got, answer = self.judge(env)
         self.assertEqual(got, enforce.Inputs(
             'STEP_4', 'semi-auto', 'complex', 'none', 'none', '', '', 'none',
-            'ok', False, False, False))
+            'ok', False, False, False, 'none'))
         self.assertEqual(answer, ('hold', 'approval-missing'))
         env.decide('approve')
         got, answer = self.judge(env)
@@ -829,10 +829,29 @@ class SpawnAndJudge(unittest.TestCase):
         self.assertEqual((got.step, got.no_after, got.reconciled),
                          ('STEP_5', True, False))
         self.assertEqual(answer, ('back', 'STEP_3_5'))
-        env.rec.record_spawn_now(TID, 'STEP_3_5', 3, None)
+        env.rec.record_spawn_now(TID, 'STEP_3_5', 3, None,
+                                 seen=env.rec.ledger.seq)
         got, answer = self.judge(env)
-        self.assertTrue(got.reconciled)
+        self.assertEqual((got.reconciled, got.unread), (True, 'again'))
+        self.assertEqual(answer, ('back', 'STEP_3_5'))
+        env.rec.reconcile_finished(TID, 3)
+        got, answer = self.judge(env)
+        self.assertEqual((got.reconciled, got.unread), (True, 'none'))
         self.assertEqual(answer, ('hold', 'approval-rejected'))
+
+    def test_unread_is_asked_of_the_run(self):
+        env = self.ready()
+        rec = env.rec
+        env.decide('reject')
+        rec.record_spawn_now(TID, 'STEP_3_5', 3, None, seen=rec.ledger.seq)
+        self.assertEqual(self.judge(env)[0].unread, 'again')
+        rec.terminal(TID, 3, 'done')
+        self.assertTrue(rec.settle(TID))
+        self.assertEqual(rec.record_start(
+            TID, 2, '2026-12-12T00:00:00Z', 4, 0), '')
+        got, answer = self.judge(env)
+        self.assertEqual((got.unread, answer),
+                         ('none', ('hold', 'approval-rejected')))
 
     def test_a_step_before_the_no_is_not_after_it(self):
         env = self.ready()
@@ -854,7 +873,7 @@ class SpawnAndJudge(unittest.TestCase):
     def test_the_plan_now(self):
         env = self.ready()
         self.assertEqual(
-            env.rec.judge_inputs(TID, 'STEP_4', None).plan, 'unreadable')
+            env.rec.judge_inputs(TID, 'STEP_4', None, 9).plan, 'unreadable')
         (env.tdir / 'simple-fix.md').unlink()
         self.assertEqual(self.judge(env)[0].plan, 'unreadable')
         (env.tdir / 'simple-fix.md').write_bytes(b'x\n' * 2000)
@@ -869,10 +888,10 @@ class SpawnAndJudge(unittest.TestCase):
         with mock.patch.object(env.rec.ledger, 'run_locked',
                                lambda action: lg.Result(lg.LEDGER_BUSY)):
             self.assertEqual(
-                env.rec.judge_inputs(TID, 'STEP_4', env.plan()),
+                env.rec.judge_inputs(TID, 'STEP_4', env.plan(), 9),
                 'FACTS_PENDING')
         for step in (None, 5):
-            self.assertEqual(env.rec.judge_inputs(TID, step, env.plan()),
+            self.assertEqual(env.rec.judge_inputs(TID, step, env.plan(), 9),
                              'FACTS_PENDING')
 
     def test_open_of(self):

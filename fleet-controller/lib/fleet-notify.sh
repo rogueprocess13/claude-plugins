@@ -487,6 +487,8 @@ _fleet_risk_reason() {
 #     runs lib/regression-ack.sh (README "Human Decisions"). For
 #     reason=record-failed the manifest write failed, so the file is fixed
 #     first. `tid` comes from fleetd's own registry, never the log text.
+#   RECONCILE_NOT_FINISHED — no reconcile worker finished with a person's
+#     answer; a person starts the ticket again in the dashboard.
 _fleet_gate_stop_next_step() {
   local tid="$1" code="$2" detail="${3:-}"
   case "$code" in
@@ -501,6 +503,10 @@ _fleet_gate_stop_next_step() {
     printf '%s\n' "A person must acknowledge the regression risk before implementation can start. Review the \`## ⚠️ Regression Risk\` section of the ticket's notes.md, then in your own terminal, from the tickets root, run:" \
       "\`bash ~/.claude/skills/lib/regression-ack.sh ${tid}\`" \
       "and type back the risk id it asks for. Then resume with \`fleet-dispatch.sh <EPIC> --resume\`."
+    ;;
+  RECONCILE_NOT_FINISHED)
+    # Managed only. Answered already: a new start gives the answer again.
+    printf '%s\n' "Start ${tid} again in the dashboard. You do not have to answer again."
     ;;
   *)
     printf '%s\n' "$_FLEET_GATE_STOP_RESUME"

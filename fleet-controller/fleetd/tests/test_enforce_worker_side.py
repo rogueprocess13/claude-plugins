@@ -490,7 +490,7 @@ class New(_Case):
     """What a reconcile worker is told is new: all that persons decided
     since the last one that fleetd saw finish."""
 
-    DONE = ('GATE|reconcile|done|clean — answers recorded',)
+    DONE = ea.RECONCILED
 
     def ask(self, h, text):
         """The next worker's question, held and asked about."""
@@ -697,16 +697,232 @@ class New(_Case):
         self.assertEqual(self.placed(h)['rejection']['text'], 'Second.')
 
     def test_a_repeat_makes_no_cycle_in_auto(self):
-        """Every reconcile dies, or holds again each time: the ticket goes
-        on after each, and a reconcile starts for a person's act only."""
-        for end in (dict(exit_code=1),
-                    dict(lines=('GATE|reconcile|done|cycle#1|held: x',))):
-            with self.subTest(end):
+        """A reconcile that holds again has finished; one that never does
+        is started once more, and then the run is over."""
+        h = self.reconciling()
+        h.worker(('GATE|reconcile|done|cycle#1|held: x',))
+        h.passes(4)
+        self.assertEqual(self.spawned(h), ['STEP_3_5', 'STEP_4'])
+        self.assertIsNone(h.hold())
+        h = self.reconciling()
+        for _ in range(6):
+            if h.sup._children.get(TID):
+                h.worker(exit_code=1)
+            h.passes(2)
+        self.over(h)
+
+    # ── a worker that does not finish builds nothing ──
+
+    def ends(self, h):
+        return [e['gate_stop_code'] for e in h.events if 'terminal' in e]
+
+    def over(self, h, spawned=('STEP_3_5', 'STEP_3_5')):
+        """The run ended, the person is told once, and nothing was built."""
+        self.assertEqual(self.ends(h), ['RECONCILE_NOT_FINISHED'])
+        self.assertEqual(self.spawned(h), list(spawned))
+        self.assertIsNone(h.hold())
+        self.assertEqual((h.waits(), h.queued()), ('', []))
+
+    #: How the worker ends, with no end that fleetd can take as finished.
+    ENDS = {
+        'exit 1': dict(exit_code=1),
+        'a false done line and exit 1': dict(lines=DONE, exit_code=1),
+        'exit 0 and not a word': dict(),
+        'killed': dict(lines=DONE, exit_code=9, how='signal'),
+        'a time-out': dict(lines=DONE, exit_code=124),
+    }
+
+    def end(self, h, lines=(), exit_code=0, how='exit'):
+        if how == 'exit':
+            return h.worker(lines, 'PASS' if lines and not exit_code else '',
+                            exit_code)
+        pid = h.sup._children.get(TID)['pid']
+        h.add(*lines)
+        with mock.patch.object(h.sup._reaper, 'reap',
+                               return_value=[(pid, exit_code, how)]), \
+                h.sup._state_lock:
+            h.sup._reap_children_locked()
+        h.sup._drain_offlock()
+
+    def test_one_that_dies_twice_ends_the_run(self):
+        for name, end in self.ENDS.items():
+            for mode in ('auto', 'a no'):
+                with self.subTest(name, mode=mode):
+                    if mode == 'auto':
+                        h = self.reconciling()
+                    else:
+                        h = self.held()
+                        self.refuse(h, 'First.')
+                        h.passes(2)
+                    self.end(h, **end)
+                    h.passes(2)
+                    self.assertEqual(self.ends(h), [])
+                    self.assertEqual(self.spawned(h), ['STEP_3_5'] * 2)
+                    self.assertEqual(len(self.told_now(h)), 1)
+                    self.end(h, **end)
+                    h.passes(4)
+                    self.over(h)
+
+    def test_dead_then_good(self):
+        for name, end in self.ENDS.items():
+            with self.subTest(name):
                 h = self.reconciling()
-                h.worker(**end)
-                h.passes(4)
-                self.assertEqual(self.spawned(h), ['STEP_3_5', 'STEP_4'])
-                self.assertIsNone(h.hold())
+                self.end(h, **end)
+                h.passes(2)
+                self.end(h, lines=self.DONE)
+                h.passes(2)
+                self.assertEqual(self.spawned(h),
+                                 ['STEP_3_5', 'STEP_3_5', 'STEP_4'])
+                self.assertEqual(self.ends(h), [])
+                self.assertFalse(self.placed(h)['answers'][0]['new'])
+
+    def test_a_restart_keeps_the_count(self):
+        """fleetd stops after the first death, or while the first worker
+        runs and that one then ends well with nobody looking."""
+        for adopted in (False, True):
+            for good in (False, True):
+                with self.subTest(adopted=adopted, good=good):
+                    h = self.reconciling()
+                    if adopted:
+                        h.sup._children.get(TID)['adopted'] = True
+                        h.worker(self.DONE, 'PASS')
+                    else:
+                        h.worker(exit_code=1)
+                    self.assertEqual(len(self.spawned(h)), 2)
+                    self.restart(h)
+                    h.sup._children.remove(TID)
+                    if good:
+                        # It died unseen: the second and last try is over.
+                        dispatch(h, 'STEP_4')
+                    else:
+                        dispatch(h, 'STEP_3_5')
+                    h.passes(2)
+                    self.over(h)
+
+    def test_the_place_does_not_matter(self):
+        """No way to a later step goes round it: the same rule is asked
+        before each, and by the guard at the fork."""
+        for step in ('STEP_4', 'STEP_4_5', 'STEP_5', 'PR_ITERATE'):
+            with self.subTest(step):
+                h = self.reconciling()
+                h.sup._children.remove(TID)
+                dispatch(h, step)
+                self.assertEqual(self.spawned(h), ['STEP_3_5'] * 2)
+        h = self.reconciling()
+        h.sup._children.remove(TID)
+        with self.assertRaises(sup_mod.EnforceRefused) as got:
+            with h.sup._state_lock:
+                h.sup.spawn_phase(TID, 'STEP_4', str(h.log), table=h.table)
+        self.assertEqual((got.exception.code, got.exception.detail),
+                         ('JUDGE_AGAIN', 'STEP_3_5'))
+        self.assertEqual(self.spawned(h), ['STEP_3_5'])
+
+    def test_a_start_that_was_refused_is_no_try(self):
+        """The spawner does not answer: the record is there, no worker."""
+        h = self.reconciling()
+        with mock.patch.object(
+                sup_mod, 'spawn_phase_worker',
+                side_effect=sup_mod._spawner_client.SpawnerError(
+                    'SPAWNER_UNREACHABLE')):
+            h.worker(exit_code=1)
+            h.passes(3)
+            self.assertEqual(self.ends(h), [])
+        h.passes(3)
+        self.assertEqual((self.spawned(h), self.ends(h)),
+                         (['STEP_3_5'] * 2, []))
+        self.assertIsNotNone(h.sup._children.get(TID))
+
+    def test_a_later_no_has_its_own_tries(self):
+        h = self.held()
+        self.refuse(h, 'First.')
+        h.passes(2)
+        self.refuse_anew(h, 'Second.')
+        h.worker(exit_code=1)       # it had the first one only
+        h.passes(2)
+        h.worker(exit_code=1)
+        h.passes(2)
+        self.assertEqual(self.ends(h), [])
+        self.assertEqual(len(self.told_now(h)), 2)
+        h.worker()      # a third exit 1 trips fleetd's own breaker
+        h.passes(2)
+        self.over(h, ['STEP_3_5'] * 3)
+
+    def test_a_new_start_gives_the_decision_again(self):
+        """Not asked again and not lost, whether or not the dead worker
+        had taken the question out of the notes."""
+        for gone in (False, True):
+            for restart in (False, True):
+                with self.subTest(gone=gone, restart=restart):
+                    h = self.reconciling()
+                    if gone:
+                        self.notes(h, '')
+                    for code in (1, 0):
+                        h.worker(exit_code=code)
+                        h.passes(2)
+                    self.over(h)
+                    if restart:
+                        self.restart(h)
+                        h.passes(2)
+                        self.assertEqual(len(self.spawned(h)), 2)
+                    self.click(h, offset=3600)
+                    h.passes(3)
+                    self.assertEqual(self.spawned(h), ['STEP_3_5'] * 3)
+                    (line,) = self.told_now(h)
+                    self.assertIn('The left one.', line)
+                    self.assertEqual(len(self.asks(h)), 1)
+                    h.worker(exit_code=1)        # the whole limit again
+                    h.passes(2)
+                    h.worker(self.DONE, 'PASS')
+                    h.passes(2)
+                    self.assertEqual(self.spawned(h),
+                                     ['STEP_3_5'] * 4 + ['STEP_4'])
+
+    def test_what_did_not_fit_gets_a_reconcile_of_its_own(self):
+        h = self.auto()
+        self.notes(h, eq.bullets('Which one?', 'And when?'))
+        dispatch(h, 'STEP_4')
+        h.passes()
+        with mock.patch.object(facts_mod, 'ANSWERS_LIMIT', 400):
+            for n in range(2):
+                self.answer(h, text=f'{n}' * 200)
+                h.passes(2)
+            self.assertEqual(self.placed(h)['left_out'], 1)
+            h.worker(exit_code=1)
+            h.passes(2)
+            self.assertEqual(self.placed(h)['left_out'], 1)
+            h.worker(self.DONE, 'PASS')
+            h.passes(2)
+            self.assertEqual(self.spawned(h), ['STEP_3_5'] * 3)
+            (line,) = self.told_now(h)
+            self.assertIn('1' * 200, line)
+            h.worker(self.DONE, 'PASS')
+            h.passes(2)
+        self.assertEqual(self.spawned(h), ['STEP_3_5'] * 3 + ['STEP_4'])
+        self.assertEqual(self.ends(h), [])
+
+    def test_one_that_never_fits_ends_the_run(self):
+        """No cycle, even when each worker finishes and gets no further."""
+        h = self.auto()
+        self.ask(h, 'Which one?')
+        self.answer(h, text='x' * 200)
+        with mock.patch.object(facts_mod, 'ANSWERS_LIMIT', 100):
+            for _ in range(5):
+                h.passes(2)
+                if h.sup._children.get(TID):
+                    h.worker(self.DONE, 'PASS')
+        # The first one got as far as "all before it", which is nothing.
+        self.over(h, ['STEP_3_5'] * 3)
+
+    def test_an_answer_for_the_step_that_asked_needs_no_reconcile(self):
+        """Asked after the implement step, with the plan as it was: the
+        asking step gets the answer, and a rework after it does too."""
+        h = self.auto()
+        dispatch(h, 'STEP_4')
+        h.sup._children.remove(TID)
+        self.ask(h, 'Which one?')
+        self.answer(h)
+        h.passes(2)
+        self.assertEqual(self.spawned(h), ['STEP_4', 'STEP_4'])
 
     def test_what_did_not_fit_is_said(self):
         h = self.reconciling()
@@ -1083,6 +1299,24 @@ class WhatAWorkerCanDo(_Case):
             got = check()
             self.assertEqual(got.returncode, 0, got.stdout)
             self.assertIn('REGRESSION_RISK_GATE=recorded', got.stdout)
+
+    def test_a_risk_that_nobody_was_shown_is_said(self):
+        """In a section the approved copy has no text of."""
+        risk = '### \u26a0\ufe0f Regression Risk\n\n| x | y |\n'
+        for where, said in (('', False), (risk, True)):
+            with self.subTest(said=said):
+                h = self.auto()
+                self.notes(h, '# N\n')
+                notes = h.ticket_dir / 'notes.md'
+                notes.write_text(notes.read_text()
+                                 + '\n## Session Log\n\n' + where)
+                dispatch(h, 'STEP_4')
+                got = h.as_worker(h.lib / 'regression-risk.sh', 'check', TID,
+                                  str(notes), '--log-file', str(h.log))
+                self.assertIn('REGRESSION_RISK_GATE=clear', got.stdout)
+                self.assertEqual(len(self.log(
+                    h, '|regression-risk|info|not in the approved plan')),
+                    int(said), h.log.read_text())
 
     def test_a_stop_ends_with_what_its_text_says(self):
         """Nobody was shown the risk: the plan was approved without it, or

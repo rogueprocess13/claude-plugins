@@ -2687,9 +2687,24 @@ and the folder has the sticky bit:
   (its own child, exit 0, result `done`, its `GATE|reconcile|done` line in its
   bracket) makes its items old: the note `reconcile-finished`. One that died,
   was adopted or whose note was not written leaves them new, so an item can be
-  shown twice and is never lost. A repeat starts no reconcile by itself: only
-  a person's act does. After a reconcile that did not finish the ticket goes
-  on as before, and the implementer has the item in `answers.json`.
+  shown twice and is never lost.
+- **A reconcile that did not finish builds nothing**, in every mode. The rule
+  (`enforce.judge`, input `unread`) is asked before every worker from
+  `STEP_3_5` on, and once more at the fork. While a decision that a reconcile
+  worker of the run was started for is not worked through, each later step
+  goes back to `STEP_3_5`. One more worker may try. When that one does not
+  finish either, the run ends with `RECONCILE_NOT_FINISHED` and the person is
+  told. It is an end and not a hold, because nothing waits for a decision.
+  - The tries are the spawn records in the ledger, so a restart of fleetd
+    keeps the count. A start that the spawner refused is no try. A fleetd that
+    was killed between the record and the fork has used one.
+  - A later decision, a reconcile that got further and a new start by a person
+    each give two tries again. Nothing else starts a reconcile, so there is no
+    cycle in `auto`.
+  - A new start goes on in the same run: the decision is given again, and
+    nobody has to answer again.
+  - What did not fit into `answers.json` gets a reconcile of its own after the
+    first one finished.
 - **Both sections that are not approved content** (`Review Notes`,
   `Session Log`) are added to `notes.md` before the first gate. Else a worker
   that writes the first heading changes the approved plan.

@@ -2,58 +2,62 @@
 # case, tab separated; tests/test_enforce.py expands each row and compares.
 # `-` is an empty value, `*` every value of the column, `a,b` a list. In the
 # column `step` a `*` is a step id of its own, not "every step".
-# step	mode	cls	open	person	person_run	person_plan	policy	plan	step4	no_after	reconciled	answer	arg
+# step	mode	cls	open	person	person_run	person_plan	policy	plan	step4	no_after	reconciled	unread	answer	arg
 # The steps that write the plan and the questions.
-STEP_1,STEP_1_5,STEP_2,STEP_2_2	*	*	*	*	*	*	*	*	*	*	*	spawn	-
+STEP_1,STEP_1_5,STEP_2,STEP_2_2	*	*	*	*	*	*	*	*	*	*	*	*	spawn	-
 # Every other step that starts a worker: questions first.
-STEP_3_5,STEP_4,STEP_4_5,STEP_4_6,PR_ITERATE,STEP_5,STEP_5_5,STEP_6	*	*	some	*	*	*	*	*	*	*	*	hold	question-open
-STEP_3_5,STEP_4,STEP_4_5,STEP_4_6,PR_ITERATE,STEP_5,STEP_5_5,STEP_6	*	*	unknown	*	*	*	*	*	*	*	*	wait	NOTES_UNREADABLE
-STEP_3_5	*	*	none	*	*	*	*	*	*	*	*	spawn	-
+STEP_3_5,STEP_4,STEP_4_5,STEP_4_6,PR_ITERATE,STEP_5,STEP_5_5,STEP_6	*	*	some	*	*	*	*	*	*	*	*	*	hold	question-open
+STEP_3_5,STEP_4,STEP_4_5,STEP_4_6,PR_ITERATE,STEP_5,STEP_5_5,STEP_6	*	*	unknown	*	*	*	*	*	*	*	*	*	wait	NOTES_UNREADABLE
+STEP_3_5	*	*	none	*	*	*	*	*	*	*	*	none,again	spawn	-
+# A reconcile worker had a person's decision and did not finish: once more,
+# then the run ends. In every mode, and before every step after it.
+STEP_3_5,STEP_4,STEP_4_5,STEP_4_6,PR_ITERATE,STEP_5,STEP_5_5,STEP_6	*	*	none	*	*	*	*	*	*	*	*	over	stop	RECONCILE_NOT_FINISHED
+STEP_4,STEP_4_5,STEP_4_6,PR_ITERATE,STEP_5,STEP_5_5,STEP_6	*	*	none	*	*	*	*	*	*	*	*	again	back	STEP_3_5
 # STEP_4, the one step that turns a plan into code.
-STEP_4	*	*	none	*	*	*	*	unreadable	*	*	*	wait	PLAN_UNREADABLE
+STEP_4	*	*	none	*	*	*	*	unreadable	*	*	*	none	wait	PLAN_UNREADABLE
 # Policy decides. auto: the class is never asked, not even when it is unknown.
-STEP_4	auto	*	none	none	-	-	same	ok,too-large	*	*	*	spawn	-
-STEP_4	auto	*	none	none	-	-	none,changed	ok,too-large	*	*	*	policy	-
-STEP_4	auto	*	none	yes	this	same	*	ok,too-large	*	*	*	spawn	-
-STEP_4	auto	*	none	yes	this	changed	same	ok,too-large	*	*	*	spawn	-
-STEP_4	auto	*	none	yes	this	changed	none,changed	ok,too-large	*	*	*	policy	-
-STEP_4	auto	*	none	yes	earlier	*	same	ok,too-large	*	*	*	spawn	-
-STEP_4	auto	*	none	yes	earlier	*	none,changed	ok,too-large	*	*	*	policy	-
+STEP_4	auto	*	none	none	-	-	same	ok,too-large	*	*	*	none	spawn	-
+STEP_4	auto	*	none	none	-	-	none,changed	ok,too-large	*	*	*	none	policy	-
+STEP_4	auto	*	none	yes	this	same	*	ok,too-large	*	*	*	none	spawn	-
+STEP_4	auto	*	none	yes	this	changed	same	ok,too-large	*	*	*	none	spawn	-
+STEP_4	auto	*	none	yes	this	changed	none,changed	ok,too-large	*	*	*	none	policy	-
+STEP_4	auto	*	none	yes	earlier	*	same	ok,too-large	*	*	*	none	spawn	-
+STEP_4	auto	*	none	yes	earlier	*	none,changed	ok,too-large	*	*	*	none	policy	-
 # Policy decides. semi-auto and simple.
-STEP_4	semi-auto	simple	none	none	-	-	same	ok,too-large	*	*	*	spawn	-
-STEP_4	semi-auto	simple	none	none	-	-	none,changed	ok,too-large	*	*	*	policy	-
-STEP_4	semi-auto	simple	none	yes	this	same	*	ok,too-large	*	*	*	spawn	-
-STEP_4	semi-auto	simple	none	yes	this	changed	same	ok,too-large	*	*	*	spawn	-
-STEP_4	semi-auto	simple	none	yes	this	changed	none,changed	ok,too-large	*	*	*	policy	-
-STEP_4	semi-auto	simple	none	yes	earlier	*	same	ok,too-large	*	*	*	spawn	-
-STEP_4	semi-auto	simple	none	yes	earlier	*	none,changed	ok,too-large	*	*	*	policy	-
+STEP_4	semi-auto	simple	none	none	-	-	same	ok,too-large	*	*	*	none	spawn	-
+STEP_4	semi-auto	simple	none	none	-	-	none,changed	ok,too-large	*	*	*	none	policy	-
+STEP_4	semi-auto	simple	none	yes	this	same	*	ok,too-large	*	*	*	none	spawn	-
+STEP_4	semi-auto	simple	none	yes	this	changed	same	ok,too-large	*	*	*	none	spawn	-
+STEP_4	semi-auto	simple	none	yes	this	changed	none,changed	ok,too-large	*	*	*	none	policy	-
+STEP_4	semi-auto	simple	none	yes	earlier	*	same	ok,too-large	*	*	*	none	spawn	-
+STEP_4	semi-auto	simple	none	yes	earlier	*	none,changed	ok,too-large	*	*	*	none	policy	-
 # A person decides; a policy record does not help.
-STEP_4	semi-auto	complex,-	none	none	-	-	*	ok	*	*	*	hold	approval-missing
-STEP_4	semi-auto	complex,-	none	yes	this	same	*	ok,too-large	*	*	*	spawn	-
-STEP_4	semi-auto	complex,-	none	yes	this	changed	*	ok	*	*	*	hold	approval-stale
-STEP_4	semi-auto	complex,-	none	yes	earlier	*	*	ok	*	*	*	hold	approval-missing
-STEP_4	semi-auto	complex,-	none	none	-	-	*	too-large	*	*	*	wait	PLAN_NOT_SHOWABLE
-STEP_4	semi-auto	complex,-	none	yes	this	changed	*	too-large	*	*	*	wait	PLAN_NOT_SHOWABLE
-STEP_4	semi-auto	complex,-	none	yes	earlier	*	*	too-large	*	*	*	wait	PLAN_NOT_SHOWABLE
+STEP_4	semi-auto	complex,-	none	none	-	-	*	ok	*	*	*	none	hold	approval-missing
+STEP_4	semi-auto	complex,-	none	yes	this	same	*	ok,too-large	*	*	*	none	spawn	-
+STEP_4	semi-auto	complex,-	none	yes	this	changed	*	ok	*	*	*	none	hold	approval-stale
+STEP_4	semi-auto	complex,-	none	yes	earlier	*	*	ok	*	*	*	none	hold	approval-missing
+STEP_4	semi-auto	complex,-	none	none	-	-	*	too-large	*	*	*	none	wait	PLAN_NOT_SHOWABLE
+STEP_4	semi-auto	complex,-	none	yes	this	changed	*	too-large	*	*	*	none	wait	PLAN_NOT_SHOWABLE
+STEP_4	semi-auto	complex,-	none	yes	earlier	*	*	too-large	*	*	*	none	wait	PLAN_NOT_SHOWABLE
 # A person decides; a policy record does not help.
-STEP_4	manual,-	*	none	none	-	-	*	ok	*	*	*	hold	approval-missing
-STEP_4	manual,-	*	none	yes	this	same	*	ok,too-large	*	*	*	spawn	-
-STEP_4	manual,-	*	none	yes	this	changed	*	ok	*	*	*	hold	approval-stale
-STEP_4	manual,-	*	none	yes	earlier	*	*	ok	*	*	*	hold	approval-missing
-STEP_4	manual,-	*	none	none	-	-	*	too-large	*	*	*	wait	PLAN_NOT_SHOWABLE
-STEP_4	manual,-	*	none	yes	this	changed	*	too-large	*	*	*	wait	PLAN_NOT_SHOWABLE
-STEP_4	manual,-	*	none	yes	earlier	*	*	too-large	*	*	*	wait	PLAN_NOT_SHOWABLE
+STEP_4	manual,-	*	none	none	-	-	*	ok	*	*	*	none	hold	approval-missing
+STEP_4	manual,-	*	none	yes	this	same	*	ok,too-large	*	*	*	none	spawn	-
+STEP_4	manual,-	*	none	yes	this	changed	*	ok	*	*	*	none	hold	approval-stale
+STEP_4	manual,-	*	none	yes	earlier	*	*	ok	*	*	*	none	hold	approval-missing
+STEP_4	manual,-	*	none	none	-	-	*	too-large	*	*	*	none	wait	PLAN_NOT_SHOWABLE
+STEP_4	manual,-	*	none	yes	this	changed	*	too-large	*	*	*	none	wait	PLAN_NOT_SHOWABLE
+STEP_4	manual,-	*	none	yes	earlier	*	*	too-large	*	*	*	none	wait	PLAN_NOT_SHOWABLE
 # A "no", or a decision that does not agree with its request: every mode.
-STEP_4	*	*	none	no	this	*	*	ok,too-large	*	*	no	back	STEP_3_5
-STEP_4	*	*	none	no	this	*	*	ok	*	*	yes	hold	approval-rejected
-STEP_4	*	*	none	no	this	*	*	too-large	*	*	yes	wait	PLAN_NOT_SHOWABLE
-STEP_4	*	*	none	no	earlier	*	*	ok	*	*	*	hold	approval-rejected
-STEP_4	*	*	none	no	earlier	*	*	too-large	*	*	*	wait	PLAN_NOT_SHOWABLE
-STEP_4	*	*	none	untied	*	*	*	ok	*	*	*	hold	approval-unclear
-STEP_4	*	*	none	untied	*	*	*	too-large	*	*	*	wait	PLAN_NOT_SHOWABLE
+STEP_4	*	*	none	no	this	*	*	ok,too-large	*	*	no	none	back	STEP_3_5
+STEP_4	*	*	none	no	this	*	*	ok	*	*	yes	none	hold	approval-rejected
+STEP_4	*	*	none	no	this	*	*	too-large	*	*	yes	none	wait	PLAN_NOT_SHOWABLE
+STEP_4	*	*	none	no	earlier	*	*	ok	*	*	*	none	hold	approval-rejected
+STEP_4	*	*	none	no	earlier	*	*	too-large	*	*	*	none	wait	PLAN_NOT_SHOWABLE
+STEP_4	*	*	none	untied	*	*	*	ok	*	*	*	none	hold	approval-unclear
+STEP_4	*	*	none	untied	*	*	*	too-large	*	*	*	none	wait	PLAN_NOT_SHOWABLE
 # The steps after it: they do not compare the plan.
-STEP_4_5,STEP_4_6,PR_ITERATE,STEP_5,STEP_5_5,STEP_6	*	*	none	*	*	*	*	*	no	*	*	back	STEP_3
-STEP_4_5,STEP_4_6,PR_ITERATE,STEP_5,STEP_5_5,STEP_6	*	*	none	no	this	*	*	*	yes	yes	*	back	STEP_3_5
-STEP_4_5,STEP_4_6,PR_ITERATE,STEP_5,STEP_5_5,STEP_6	*	*	none	*	*	*	*	*	yes	no	*	spawn	-
+STEP_4_5,STEP_4_6,PR_ITERATE,STEP_5,STEP_5_5,STEP_6	*	*	none	*	*	*	*	*	no	*	*	none	back	STEP_3
+STEP_4_5,STEP_4_6,PR_ITERATE,STEP_5,STEP_5_5,STEP_6	*	*	none	no	this	*	*	*	yes	yes	*	none	back	STEP_3_5
+STEP_4_5,STEP_4_6,PR_ITERATE,STEP_5,STEP_5_5,STEP_6	*	*	none	*	*	*	*	*	yes	no	*	none	spawn	-
 # These start no worker. `*` is here the error row of the dispatch table.
-STEP_2_5,STEP_3,done,*	*	*	*	*	*	*	*	*	*	*	*	wait	JUDGE_INPUT
+STEP_2_5,STEP_3,done,*	*	*	*	*	*	*	*	*	*	*	*	*	wait	JUDGE_INPUT
