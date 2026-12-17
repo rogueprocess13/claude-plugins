@@ -9024,7 +9024,7 @@ class Supervisor:
                 sent = self._notify_control(tid, text)
                 with self._state_lock:
                     if sent in (False, NOTICE_REFUSED):
-                        holds.over_failed()
+                        holds.over_failed(tid, text)
                         break
                     holds.over_told(text)
             for tid, code, text in blocked:
@@ -14549,7 +14549,11 @@ class Supervisor:
                 timeout=60, capture_output=True,
             )
         except (OSError, subprocess.SubprocessError):
-            pass
+            # That says nothing about a pull request. They had their turn:
+            # one that makes the poll time out must not be first for ever.
+            for pair in reads:
+                self._merge_turns.read(pair, True)
+            return
         if reads:
             seen = self._merge_poll_seen()
             for pair, before in reads.items():

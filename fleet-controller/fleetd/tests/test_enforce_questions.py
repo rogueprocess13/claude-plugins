@@ -1176,6 +1176,19 @@ class Poll(_Case):
             self.read(h)
             self.assertEqual({w for _at, w in turns._read.values()}, {0})
 
+    def test_a_poll_that_was_killed(self):
+        """No pair waits longer for it, and the next sweep takes others."""
+        h = self.auto()
+        with self.many(h, 4):
+            with mock.patch.object(
+                    sup_mod._helper, 'run_helper',
+                    side_effect=subprocess.TimeoutExpired('x', 60)):
+                h.sup._merge_poll_sweep()
+            turns = h.sup._merge_turns
+            self.assertEqual([w for _at, w in turns._read.values()], [0, 0])
+            self.assertEqual([sorted(self.read(h)) for _ in range(2)],
+                             [[2, 3], [0, 1]])
+
     def test_one_that_is_gone_is_tried_again_among_many(self):
         """The others are due every ten minutes. It comes behind the one
         read before it, and before those read after it."""
@@ -1686,6 +1699,21 @@ class TooOften(_Case):
         h.passes(1)
         self.assertEqual((len(seen), answers), (5, []))
 
+    def test_one_that_is_always_refused_keeps_no_other_back(self):
+        h = self.auto()
+        sent = []
+        h.sup._notify_control = lambda tid, text: (
+            sent.append(tid) or True if tid != 'A-1' else False)
+        holds, now = h.sup._spawn_holds, [time.time()]
+        holds._now = lambda: now[0]
+        for tid in ('A-1', 'B-1', 'C-1', 'D-1'):
+            holds.over(tid, spawn_hold.RUN_STOPPED, 'x')
+        for _ in range(4):
+            h.passes(1)
+            now[0] += 900
+        self.assertEqual(sorted(sent), ['B-1', 'C-1', 'D-1'])
+        self.assertEqual([row[0] for row in holds._over], ['A-1'])
+
     def test_what_the_notifier_says(self):
         h = self.auto()
         lib = h.root / 'notify'
@@ -1862,6 +1890,8 @@ class Secrets(_Case):
                      'token: a1b2c3', 'secret: aBcDeFgH', 'password: p@sswo',
                      'token: ' + 'a' * 21, 'password=swordfish',
                      'password: swordfish', 'PASSWORD: "correct"',
+                     'passwd: swordfish', 'pwd=swordfish',
+                     'passphrase: correct', 'client_secret: swordfish',
                      'aws_secret_access_key = ' + 'aB3/' * 10,
                      'Authorization: Basic dXNlcjpwYXNz',
                      '"authorization": "Bearer abcdefgh"'):

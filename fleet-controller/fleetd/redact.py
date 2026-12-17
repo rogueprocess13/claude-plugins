@@ -26,7 +26,8 @@ _PATTERNS = (
     re.compile(r'eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}'),
 )
 _NAMED = re.compile(
-    r'(?i)((?:api[_-]?key|access[_-]?key|token|secret|password|credential)'
+    r'(?i)((?:api[_-]?key|access[_-]?key|token|secret|password|'
+    r'passwd|passphrase|pwd|credential)'
     r'[\'"]?\s*[:=]\s*|authorization[\'"]?\s*[:=]\s*[\'"]?'
     r'(?:basic|bearer)\s+)([^\s,;]{6,})')
 #: "Which token: production or staging?" is a question. Words of one case, or
@@ -44,7 +45,10 @@ def _named(found):
     value = found.group(2)
     if (len(value) <= _WORDS_LIMIT and _WORDS.match(value)
             # An assignment is no question, and a password can be a word.
-            and not re.search('=|password', found.group(1), re.I)):
+            and not re.search('=|pass|pwd', found.group(1), re.I)
+            # `client_secret: x` is a setting, `which secret: x` is not.
+            and found.string[max(found.start() - 1, 0):found.start()]
+            not in ('_', '-')):
         return found.group(0)
     return found.group(1) + MASK
 

@@ -2633,6 +2633,9 @@ Set `FLEET_CONTROL_FACTS=false` and restart fleetd (design, "Rollback").
 - The ledger, the facts files, the hold file and the pending file stay on
   disk and are not read. The switch file `control-facts.on` names a fleetd
   that no longer runs, so `approve.sh` does nothing with it.
+- An older fleetd does not know the list of stops and open questions that
+  were not told yet (`over` in `fleetd-spawn-hold.json`) and drops it at its
+  first write. Look at the file before a rollback to one before 0.137.0.
 - Every pipeline-log line was written throughout, so no reader sees a gap.
 - Turning the setting on again takes a baseline of each ticket
   ("Epochs and baselines").

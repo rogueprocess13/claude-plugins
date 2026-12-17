@@ -454,9 +454,11 @@ class SpawnHolds:
         return self._in_turn('over', [(row[0], dropped_text(*row))
                                       for row in self._over])
 
-    def over_failed(self):
-        """One was not sent. The next try waits as a refused start does: a
-        chat that takes nothing must not be asked in every cycle."""
+    def over_failed(self, tid, text):
+        """This one was not sent. The next try waits as a refused start
+        does: a chat that takes nothing must not be asked in every cycle. It
+        goes on after this one, which may be the only one refused."""
+        self._turns['over'] = (tid, text)
         self._over_fails += 1
         self._over_again = self._now() + RETRY_SECS[
             min(self._over_fails, len(RETRY_SECS)) - 1]
