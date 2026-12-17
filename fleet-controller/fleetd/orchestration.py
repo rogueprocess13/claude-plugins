@@ -387,6 +387,10 @@ def run_flow_trigger(item, ctx, lib_dir=None, timeout=180):
     carries `--log-file` and, when `ctx` names one, `--generation`, so a late
     reap of a superseded generation is fenced (exit 10) like any caller. An
     unset `REPOS_ROOT` is exit 13: a failed item, never a silent one.
+
+    `no_drain` in the item: flow.sh writes the manifest and the outbox and
+    calls no board, for a trigger fired under the supervisor's lock; the
+    pusher pass projects the event.
     """
     flow = _flow_script(lib_dir)
     trigger = str(item.get('trigger') or '')
@@ -414,6 +418,8 @@ def run_flow_trigger(item, ctx, lib_dir=None, timeout=180):
     if ctx.get('FLEET_STATE_DIR'):
         # The fence marker's directory, named and not left to a fallback.
         args += ['--state-dir', str(ctx['FLEET_STATE_DIR'])]
+    if item.get('no_drain'):
+        args.append('--no-drain')
     # flow.sh reads trigger data only from `--data key=value`; a bare
     # `key=value` positional used to be ignored, and is now a usage error.
     for key, value in (item.get('data') or {}).items():

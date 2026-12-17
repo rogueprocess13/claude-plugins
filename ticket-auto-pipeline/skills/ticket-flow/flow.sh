@@ -101,6 +101,7 @@ CALLER_GENERATION=""
 FLEET_STATE_DIR="${FLEET_STATE_DIR:-}"
 OVERRIDE_REASON=""
 PROVENANCE="human"
+NO_DRAIN=false
 declare -A DATA=()
 # A flag that takes a value must have one. Without this check `--data` as the
 # last argument crashed on an empty array subscript, and the other value
@@ -114,6 +115,10 @@ _need_value() {
 while [ $# -gt 0 ]; do
   case "$1" in
   --dry-run) DRY_RUN=true ;;
+  # fleetd, for a trigger it fires while it holds its lock: no board is
+  # called here, its pusher pass projects the event. Not in the usage text:
+  # nobody else has a pass that comes after.
+  --no-drain) NO_DRAIN=true ;;
   --generation)
     _need_value "$1" $#
     CALLER_GENERATION="$2"
@@ -872,7 +877,7 @@ else
 fi
 
 # ── Drain this ticket's outbox before exiting ───────────────────────────────
-# Unconditional and best-effort (flow-local-transitions spec: "A drain
+# But for `--no-drain`: unconditional and best-effort (flow-local-transitions spec: "A drain
 # failure SHALL NOT fail the transition" / "not gated on any inferred
 # daemon-liveness signal"). Correctness rests on the cursor lock shared
 # with fleetd's own pusher pass, not on avoiding concurrency.
@@ -882,7 +887,7 @@ fi
 # ticket exit 42 until the board answers (review ARCH-8).
 flock -u 9 2>/dev/null || true
 exec 9>&-
-bash "$SCRIPT_DIR/outbox-drain.sh" "$TICKET_ID" >/dev/null 2>&1 || true
+$NO_DRAIN || bash "$SCRIPT_DIR/outbox-drain.sh" "$TICKET_ID" >/dev/null 2>&1 || true
 
 jq -n \
   --arg trigger "$TRIGGER" \

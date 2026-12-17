@@ -8409,7 +8409,10 @@ class Supervisor:
         """Managed: after the decision the ticket's stage goes to Ready, as
         approve.sh or the gate do it elsewhere, for the board and for the
         triggers that come after. The label says where the decision is, and
-        nothing decides by it. Not applied: a log line, the worker starts."""
+        nothing decides by it. Not applied: a log line, the worker starts.
+
+        Under the supervisor's lock, so no tracker is called (`no_drain`; the
+        pusher pass projects the event) and the limit is the short one."""
         person = self._facts.approved_by_person(tid)
         manifest = self._facts_manifest(tid) or {}  # flow.sh makes one
         stage = manifest.get('stage') or ''
@@ -8421,11 +8424,12 @@ class Supervisor:
             return
         result = _orchestration_mod.run_flow_trigger(
             {'kind': 'flow_trigger', 'trigger': 'human-approve',
-             'provenance': label},
+             'provenance': label, 'no_drain': True},
             self._post_dispatch_ctx(tid, {
                 'log_file': log_file, 'hb_log_file': hb_log_file,
                 'env_file': env_file,
-                'generation': self._resolve_generation(tid)}))
+                'generation': self._resolve_generation(tid)}),
+            timeout=_post_dispatch_mod.short_limit())
         if result.status != _orchestration_mod.OK:
             print(f"fleetd[{os.getpid()}]: {tid}: the stage did not follow "
                   f"the decision ({result.detail})", file=sys.stderr)

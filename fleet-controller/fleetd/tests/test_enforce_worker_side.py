@@ -16,6 +16,7 @@ import re
 import stat
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -35,6 +36,7 @@ from fleetd import exchange  # noqa: E402
 from fleetd import facts as facts_mod  # noqa: E402
 from fleetd import gate_hold  # noqa: E402
 from fleetd import phase_dispatch  # noqa: E402
+from fleetd import post_dispatch  # noqa: E402
 from fleetd import supervisor as sup_mod  # noqa: E402
 from fleetd import terminal_decision  # noqa: E402
 from fleetd import worker_file as wf  # noqa: E402
@@ -756,6 +758,39 @@ class RealGate(_Case):
         dispatch(h, 'STEP_2_5')
         self.assertEqual(self.spawned(h), ['STEP_4'])
         self.assertFalse(h.manifest_file.exists())
+
+    def test_no_board_is_called_under_the_lock(self):
+        h = self.harness(complexity='simple', seed=(*eq.AUTO, *ct.EXEC))
+        ran = h.root / 'drained'
+        drain = h.flow.parent / 'outbox-drain.sh'
+        drain.unlink()
+        drain.write_text(f'echo "$1" >>"{ran}"\n')
+        h.begin()
+        h.observe()
+        dispatch(h, 'STEP_4')
+        self.assertEqual(self.spawned(h), ['STEP_4'])
+        self.assertFalse(ran.exists())
+        box = [json.loads(line) for path in h.root.rglob(f'{TID}-outbox.jsonl')
+               for line in path.read_text().splitlines()]
+        self.assertEqual([(e['event'], e['data']['provenance'])
+                          for e in box], [('human-approved', 'policy')])
+        # Anyone else's trigger drains as before.
+        got = h.as_worker(h.lib / 'flow-run.sh', TID, 'implement-complete',
+                          FLOW_RUN_FLOW_SH=str(h.flow))
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual(ran.read_text().split(), [TID])
+
+    def test_a_flow_that_hangs_costs_the_short_limit(self):
+        h = self.harness(complexity='simple', seed=(*eq.AUTO, *ct.EXEC))
+        h.flow.unlink()
+        h.flow.write_text('#!/bin/bash\nsleep 100\n')
+        h.begin()
+        h.observe()
+        begun = time.monotonic()
+        with mock.patch.object(post_dispatch, 'TIMEOUT_BASH', 1):
+            dispatch(h, 'STEP_4')
+        self.assertLess(time.monotonic() - begun, 20)
+        self.assertEqual(self.spawned(h), ['STEP_4'])
 
     def test_the_stage_is_moved_once(self):
         h = self.ticket('auto', 'simple')
