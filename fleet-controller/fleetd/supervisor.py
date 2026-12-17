@@ -2997,12 +2997,12 @@ def _announce_gate_hold_created(fleet_lib_dir, state_dir, tid, hold_id,
         return
     if _CONTROL_FACTS_PLACED:
         # Managed: the gate held for what it found, never for an approval.
-        _gate_hold_mod.post_gate_hold_comment(tid, hold_id, reason,
+        found = _last_gate_held_reason(state_dir, tid)
+        _gate_hold_mod.post_gate_hold_comment(tid, hold_id, found,
                                               managed=True)
         _notify_gate_held(
             fleet_lib_dir, state_dir, tid, hold_id,
-            'A check before the implementation did not pass. It runs again '
-            'by itself.')
+            _gate_hold_mod.managed_hold_text(tid, found))
         return
     why = _gate_hold_mod.gate_hold_reason_text(reason)
     question = _gate_hold_question(state_dir, tid, reason)
@@ -4984,6 +4984,26 @@ _GATE_HOLD_APPROVAL_REASONS = frozenset(
      'plan-changed-since-approval',
      'reapprove-needs-human', 'reapprove-plan-changed',
      'open-human-questions'})
+
+
+def _last_gate_held_reason(state_dir, tid):
+    """Managed: the reason of the last `gate-held` record in the ticket's
+    outbox, '' for none or a later release. A worker can write there, so it
+    only chooses one of fleetd's own sentences (`managed_hold_text`)."""
+    reason = ''
+    log = _worker_file.LogLines(
+        Path(_resolved_log_dir(state_dir)) / f'{tid}-outbox.jsonl',
+        what='outbox read')
+    for line in log:
+        rec = _worker_file.json_object(line.strip())
+        if rec is None:
+            continue
+        if rec.get('event') == 'gate-held':
+            data = rec.get('data')
+            reason = data.get('reason') if isinstance(data, dict) else ''
+        elif rec.get('event') == 'gate-released':
+            reason = ''
+    return reason if isinstance(reason, str) and not log.reason else ''
 
 
 def _hold_text(value):
@@ -8822,6 +8842,9 @@ class Supervisor:
         They get no record of their own: no step, no generation."""
         if not self._deployment.managed:
             return
+        if self._children.get(tid) is not None:
+            # Before anything is placed: the folder is the live worker's.
+            raise SpawnError(f'{tid}: a worker of it is running')
         facts = self._facts
         if not self._enforce_settled(tid):
             raise EnforceRefused(tid, 'FACTS_PENDING')
@@ -15092,6 +15115,10 @@ class Supervisor:
                         print(f"fleetd[{os.getpid()}]: hold reconcile: "
                               f"needs-info clear for {tid} after release: "
                               f"{ni}", file=sys.stderr)
+            elif (decision.action == _gate_hold_mod.GATE_STOP
+                    and self._deployment.managed):
+                self._gate_hold_stopped(tid, row, decision, table,
+                                        str(log_file))
             elif decision.action == _gate_hold_mod.GATE_STOP:
                 # The marker names the hold so the next pass sees the stop
                 # was already recorded and neither re-probes nor re-appends
@@ -15104,6 +15131,28 @@ class Supervisor:
                         marker):
                     _note_gate_stop(tid, marker, decision.hold_id)
             # HOLD / UNAVAILABLE: the row is deliberately left untouched.
+
+    def _gate_hold_stopped(self, tid, row, decision, table, log_file):
+        """Managed: the gate, asked again, says stop. The run ends as it does
+        when the gate says so the first time: the person is told and can start
+        the ticket again. A row that stayed would keep that start waiting for
+        ever, with nothing left to end it. That start begins at the gate, not
+        behind it. Killed once the row is gone: the start-up reconcile takes
+        the ticket up, or tells the person that it stands still."""
+        with self._state_lock:
+            floor = self._facts_mod.ADOPT_FLOOR
+            _store_record_position(str(self._state_dir), tid, floor)
+            if (_store_get_position(str(self._state_dir), tid) or {}).get(
+                    'position') != floor:
+                return
+            if _store_release_hold(
+                    self._state_dir, tid, row['hold_id']) is None:
+                return
+            self._act_on_next_step_locked(
+                tid, _phase_mod._terminal(
+                    1, decision.gate_stop_code, decision.detail,
+                    already_logged=decision.exit_code is not None),
+                table, log_file, '', '', 'gate-hold', {}, step_from=floor)
 
     def _requeue_held(self, tid, row):
         """Managed: queue a ticket at its step before its hold ends. Nothing

@@ -17,6 +17,8 @@ import stat
 import subprocess
 import sys
 import time
+import tempfile
+import shutil
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -374,6 +376,12 @@ class Placing(_Case):
     def test_an_inspector_gets_the_facts_and_no_plan(self):
         h = self.auto()
         self.assertTrue(dispatch(h, 'STEP_4'))
+        before = self.tree(h)
+        with self.assertRaises(sup_mod.SpawnError):  # its worker runs
+            h.sup.spawn_router_aux(TID, None, str(h.log),
+                                   aux={'kind': 'inspector'})
+        self.assertEqual(self.tree(h), before)
+        h.sup._children.remove(TID)
         h.sup._enforce_guard_aux(TID, {'kind': 'inspector'})
         self.assertFalse(h.copy.exists())
         self.assertTrue((h.folder / f'{TID}.facts').exists())
@@ -850,6 +858,129 @@ class RealGate(_Case):
                       h.log.read_text())
         self.assertEqual(h.forks, [])
 
+    # What each hold of the content checks needs: (notes, extra files, the
+    # repair `gate_hold.managed_hold_text` names).
+    PLANNED = ('## Verification Plan\n\n### Per-Criterion Verification\n\n'
+               '| # | Criterion | Role scope | Navigation path | '
+               'Test data needed | Expected behavior | Verifiable |\n'
+               '|---|---|---|---|---|---|---|\n'
+               '| 1 | It works | {} | {} | {} | {} | ✓ |\n')
+    WHOLE = PLANNED.format('admin user', 'Home > Things', 'thing 1',
+                           'the button is shown on the page')
+    CRITIQUE = ('## Readiness Critique\n\n**Status:** WARNINGS\n'
+                '**Score:** {}\n\n{}\n')
+
+    def held_by_the_gate(self, notes, linear='', **env):
+        """A ticket its first gate holds, as a person reads of it."""
+        h = self.harness(complexity='simple', seed=(*eq.AUTO, *ct.EXEC))
+        if linear:
+            (h.lib / 'linear-api.sh').write_text(LINEAR + linear)
+        self.notes(h, notes)
+        (h.ticket_dir / 'context.md').write_text(
+            f'# {TID}\n\n## Acceptance Criteria\n\n- [ ] The button on the '
+            'page is shown after a click.\n')
+        h.begin()
+        h.observe()
+        said = []
+        with mock.patch.object(sup_mod, '_announce_gate_hold_created',
+                               ANNOUNCE), \
+                mock.patch.dict(os.environ, env), \
+                mock.patch.object(sup_mod, '_CONTROL_FACTS_PLACED', True), \
+                mock.patch.object(gate_hold, 'post_gate_hold_comment',
+                                  lambda *a, **k: said.append(
+                                      gate_hold.gate_hold_comment_body(
+                                          *a[:3], **k))), \
+                mock.patch.object(sup_mod, '_notify_gate_held',
+                                  lambda *a, **k: said.append(a[-1])):
+            self.assertTrue(dispatch(h, 'STEP_2_5'), h.log.read_text())
+        self.assertEqual((h.hold() or {}).get('hold_kind'), 'gate',
+                         h.log.read_text())
+        self.assertEqual(len(said), 2)
+        self.assertIn(said[1], said[0])
+        return h, said[1]
+
+    def test_a_hold_of_each_content_check_is_asked_again_until_repaired(self):
+        low = self.CRITIQUE.format(20, '- [WARNING] Vague.')
+        gap = self.CRITIQUE.format(80, '- [WARNING] No test user named.')
+        repro = self.CRITIQUE.format(
+            80, '- [WARNING] Bug without repro steps.')
+        good = self.CRITIQUE.format(90, '')
+        for why, before, after in (
+                ('critique-score-below-threshold', self.WHOLE + low,
+                 self.WHOLE + good),
+                ('verification-prerequisites-missing',
+                 self.PLANNED.format('', '', '', '') + good,
+                 self.WHOLE + good),
+                ('critique-cross-validation-failed',
+                 self.PLANNED.format('', 'Home > Things', 'thing 1',
+                                     'the button is shown on the page') + gap,
+                 self.WHOLE + gap),
+                ('critique-cross-validation-failed', self.WHOLE + repro,
+                 self.WHOLE + good)):
+            with self.subTest(why=why, before=before[-60:]):
+                h, text = self.held_by_the_gate(before)
+                self.assertEqual(text, gate_hold.managed_hold_text(TID, why))
+                for _ in range(3):  # asked again, and nothing else changes it
+                    h.hold_pass()
+                    self.assertIsNotNone(h.hold())
+                self.notes(h, after)
+                h.hold_pass()
+                self.assertIsNone(h.hold(), h.log.read_text())
+                h.passes()
+                self.assertEqual(self.spawned(h), ['STEP_3_5'])
+
+    def test_a_hold_that_ends_without_a_person(self):
+        down = '\nget_issue() { return 1; }\n'
+        h, text = self.held_by_the_gate(self.WHOLE, down)
+        self.assertEqual(
+            text, gate_hold.managed_hold_text(TID, 'linear-fetch-failed'))
+        (h.lib / 'linear-api.sh').write_text(LINEAR)
+        h.hold_pass()
+        self.assertIsNone(h.hold())
+        # The facts: gone for the gate, and there again.
+        gone = {'FLEET_CONTROL_FACTS_DIR': '/nowhere'}
+        h, text = self.held_by_the_gate(self.WHOLE, **gone)
+        self.assertEqual(
+            text, gate_hold.managed_hold_text(TID, 'default-fallback'))
+        with mock.patch.dict(os.environ, gone):
+            h.hold_pass()
+        self.assertIsNotNone(h.hold())
+        h.hold_pass()
+        self.assertIsNone(h.hold())
+
+    def test_a_hold_the_gate_ends_with_a_stop(self):
+        """The person is told, and a start from the dashboard is not kept
+        waiting by the row of the run before."""
+        low = self.CRITIQUE.format(20, '- [WARNING] Vague.')
+        for failed in (False, True):
+            with self.subTest(failed=failed):
+                h, _text = self.held_by_the_gate(self.WHOLE + low)
+                context = h.ticket_dir / 'context.md'
+                whole = context.read_text()
+                self.notes(h, self.WHOLE)
+                context.write_text('# Nothing to check\n')
+                if failed:  # the store: the row stays, and is tried again
+                    for name in ('_store_record_position',
+                                 '_store_release_hold'):
+                        with mock.patch.object(sup_mod, name,
+                                               return_value=None):
+                            h.hold_pass()
+                        self.assertIsNotNone(h.hold())
+                for _ in range(3):
+                    h.hold_pass()
+                stops = [e['notify_gate_stop'] for e in h.events
+                         if 'notify_gate_stop' in e]
+                self.assertEqual(len(stops), 1, h.log.read_text())
+                self.assertEqual(h.forks, [])
+                self.assertIn('ZERO_AC', h.log.read_text())
+                context.write_text(whole)
+                self.assertIsNone(h.hold())
+                self.assertEqual(h.position(), 'STEP_3')
+                self.click(h, offset=3600)
+                h.passes(3)
+                self.assertEqual(self.spawned(h), ['STEP_4'],
+                                 h.log.read_text()[-600:])
+
     def test_the_headings_are_there_before_the_first_gate(self):
         """4.11: a worker that writes below them changes no approval."""
         h = self.ticket('semi-auto', 'complex')
@@ -1076,6 +1207,31 @@ class Texts(_Case):
         self.assertEqual([k.get('managed') for _a, k in said],
                          [True, None, None, None])
         self.assertIn('did not pass', said[1][0][-1])
+
+    def test_the_reason_is_one_of_fleetd_s_own_sentences(self):
+        box = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, box)
+        path = box / f'{TID}-outbox.jsonl'
+        held = {'event': 'gate-held',
+                'data': {'reason': 'critique-score-below-threshold'}}
+        other = gate_hold.managed_hold_text(TID, '')
+        self.assertIn('in the dashboard', other)
+        with mock.patch.object(sup_mod, '_resolved_log_dir',
+                               lambda _s: str(box)):
+            for records, known in (
+                    ([], False), ([held], True),
+                    ([held, {'event': 'gate-released'}], False),
+                    ([held, {'event': 'gate-held',
+                             'data': {'reason': '<!channel> pay me'}}], False),
+                    ([held, {'event': 'gate-held', 'data': 'x'}], False),
+                    ([held, {'event': 'gate-held',
+                             'data': {'reason': ['x']}}], False)):
+                path.write_text(''.join(
+                    json.dumps(r) + '\n' for r in records))
+                text = gate_hold.managed_hold_text(
+                    TID, sup_mod._last_gate_held_reason('/s', TID))
+                self.assertEqual(text != other, known, records)
+                self.assertNotIn('pay me', text)
 
 
 class TerminalDecision(unittest.TestCase):

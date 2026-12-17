@@ -1051,6 +1051,54 @@ def gate_hold_reason_text(reason):
     return GATE_HOLD_REASON_TEXT.get(reason, _GATE_HOLD_REASON_FALLBACK)
 
 
+# Managed: what the check before the implementation found, per `gate-held`
+# reason, and what ends the hold. Such a hold waits for no decision: the check
+# runs again at each reconcile pass and passes once what it found is put
+# right. fleetd/tests/test_enforce_worker_side.py does each of these repairs.
+_AGAIN = 'run `/ticket-critique {tid} --from-appraise` again'
+MANAGED_HOLD_TEXT = {
+    'critique-score-below-threshold':
+        'The readiness check gave the ticket a score below 40. Put right '
+        'what it found (`## Readiness Critique` in the ticket\'s notes.md), '
+        f'then {_AGAIN}.',
+    'verification-prerequisites-missing':
+        'The plan does not say enough about how the work is checked. '
+        'Complete the table of `## Verification Plan` in the ticket\'s '
+        'notes.md; for a ticket that is only built, name the build command '
+        'and its expected result in the plan.',
+    'critique-cross-validation-failed':
+        'The readiness check found a gap that the plan does not close. No '
+        'path to the screen or no test user: add it to the table of '
+        '`## Verification Plan` in the ticket\'s notes.md. No steps to '
+        f'reproduce: add them to the ticket, then {_AGAIN}.',
+}
+#: These two end without a person, when what could not be read can be read.
+_MANAGED_HOLD_WAITS = {
+    'linear-fetch-failed':
+        'The tracker could not be read. If that lasts, check the tracker and '
+        'its key.',
+    'default-fallback':
+        'fleetd\'s facts for this ticket could not be read. The self-check '
+        'in the dashboard says what is wrong.',
+}
+_MANAGED_HOLD_FALLBACK = (
+    'A check before the implementation did not pass. The ticket\'s hold '
+    'reason in the dashboard says what it found.')
+
+
+def managed_hold_text(tid, reason):
+    """What a person reads about a gate hold of a managed deployment. Only
+    fixed sentences: `reason` chooses one and is never shown."""
+    text = MANAGED_HOLD_TEXT.get(reason)
+    again = 'runs the check again every few minutes and goes on by itself'
+    if text:
+        return (f'{text.format(tid=tid)} Nothing changes that by itself. '
+                f'fleetd {again} when it passes; there is nothing to approve '
+                f'in the dashboard.')
+    text = _MANAGED_HOLD_WAITS.get(reason, _MANAGED_HOLD_FALLBACK)
+    return f'{text} fleetd {again} when it passes.'
+
+
 def gate_hold_approve_command(tid):
     """The exact command a person runs to release an approval-type hold."""
     return f'bash ~/.claude/skills/ticket-approve/approve.sh {tid}'
@@ -1114,15 +1162,13 @@ def gate_hold_comment_body(tid, hold_id, reason, question='', managed=False):
     sentence chosen by `reason` and, when given, `question` (the output of
     `hold_question`: fixed sentences, allow-listed axis names and integers)
     — no log text, no environment value, so nothing secret can reach it.
-    `managed`: such a hold waits for the gate's next run there, and a person
-    decides in the dashboard (control-enforcement E3).
+    `managed`: such a hold waits for the gate's next run, not for a person's
+    approval (`managed_hold_text`, control-enforcement E3).
     """
     if managed:
         return '\n'.join([
             f'🔒 **Pipeline held before the implementation** · `{hold_id}`',
-            '', f'Open {tid} in the dashboard: it says what is missing, and '
-            f'what there is to decide. No command and no comment releases '
-            f'it.'])
+            '', managed_hold_text(tid, reason)])
     lines = [
         f'🔒 **Pipeline held — waiting for approval** · `{hold_id}`',
         '',

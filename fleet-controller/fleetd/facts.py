@@ -4871,7 +4871,8 @@ class Recorder:
                     return True
                 result = wf.write_atomic_path(
                     path, render(None, STATE_OK if self._loaded_once
-                                 else STATE_UNAVAILABLE, rev=0),
+                                 else STATE_UNAVAILABLE, rev=0,
+                                 enforced=self._managed),
                     mode=0o644)
                 ok = bool(getattr(result, 'ok', False))
                 if ok:

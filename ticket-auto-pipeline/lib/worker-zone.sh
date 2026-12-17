@@ -138,7 +138,7 @@ _wz_deployment() {
           elif ["control_paths", "secret_paths", "sockets"] | index($k) then list(path)
           elif $k == "control_path" then list(path and (contains(":") | not))
           elif $k == "worker_gids" then list(int)
-          elif $k == "control_ports" then list(int and . >= 1 and . <= 65535)
+          elif $k == "control_ports" then list(int and . != 0 and . < 65536)
           elif $k == "dashboard_auth" then . == "required"
           else false end)
         and .version == 1 and has("two_user") and has("managed")
