@@ -85,6 +85,7 @@ Paths that are not a `next_step` result:
 - **Off-lock close.** Items that reach the network run after the lock is released. `_record_stale_reason` is asked before the job, before each item and before the merge call.
 - **Reapprove gate.** After `PR_ITERATE`, fleetd runs `gate-check.sh --mode reapprove`.
 - **Gate hold and release.** `gate_hold.py` holds a ticket as a store row and resumes it at the recorded step.
+- **Decision hold and release.** Managed deployments only, section 7.
 
 ### Where the routing inputs come from
 
@@ -135,3 +136,15 @@ The manual router runs `verify-carry.sh check` before it dispatches STEP_4_5 and
 With the setting on (fleet-controller 0.105.0, control-recorded-facts slice 2) fleetd records at the boundaries of section 2 and adds no step and no trigger: a `phase-spawn` policy record after every step spawn (`spawn_phase`, also `PR_ITERATE`), facts at every step worker's reap and at the entry and reapprove gates, a `plan-approval` policy record when a gate passes and fleetd's rule gives `policy`, and a `ticket-terminal` note at `NEXT_TERMINAL` and a preamble gate-stop. A synchronous bash step (`STEP_2_5`, `STEP_3`, `STEP_6`), an inspector and a prescan worker get no `phase-spawn` record; the next spawn or reap of a table step covers them. Nothing reads what is recorded yet, and a ledger fault never stops a transition. Details: `docs/control-recorded-facts.md`.
 
 Since fleet-controller 0.107.0 (slice 7) fleetd also records, at the same boundaries, the deciding log lines it writes itself: the STEP_4_6 and STEP_5_5 review terminals and the plan-review `EXEC|exec|done` line at the reap, its own `META|gate-stop` lines (the hold reconcile pass, `HUMAN_HOLD_EXHAUSTED`, `LINEAR_FETCH_FAILED`, `finalize_terminal`) and the merge lines of `run_auto_merge` at STEP_6. With the setting on, three readers decide from those notes: the merge check (`_review_terminal`), the review and reconcile loop caps (`ITERATION`, `PR_FEEDBACK_CYCLE`, never below the notes' count) and the one-stop-per-hold check (`_gate_stop_recorded_for_hold`, for holds created since the current start of fleetd). No step, trigger or route is added, and every line is still written.
+
+## 7. What each transition needs in a managed deployment
+
+Control enforcement, slice E2c (fleet-controller 0.136.0). A managed fleetd asks `enforce.judge` before each worker (`_judged_locked`) and the same rule once more directly before the fork (`_enforce_guard`). Every step below also needs a person's start record of the run and settled facts, and from `STEP_3_5` on no open question. The gate steps (`STEP_2_5`, `STEP_3`) are not judged, and `STEP_6` only before a retro worker: when that one may not start, the run ends as `done` without it. Elsewhere this section does not apply.
+
+| Step | Needs | When it is missing |
+|---|---|---|
+| `STEP_1`, `STEP_1_5`, `STEP_2`, `STEP_2_2`, `STEP_3_5` | nothing more | - |
+| `STEP_4` | an approval that counts for the plan as it is now: the policy's in mode `auto` and for class `simple` in mode `semi-auto`, a person's otherwise, and a person's in every case after a rejection | fleetd writes the policy's. Else a hold of the kind `decision` |
+| `STEP_4_5`, `STEP_4_6`, `PR_ITERATE`, `STEP_5`, `STEP_5_5`, `STEP_6` | a `STEP_4` spawn record of this run | back to `STEP_3`; to `STEP_3_5` when a person said no after that record |
+
+A decision hold ends on a person's decision that names it: `approve` goes to `STEP_4`, `reject` to `STEP_3_5`. A gate reconcile that ends "held again" goes to `STEP_4`, where the rule asks the person. The entry and reapprove gates still run and can still hold with the kind `gate`. Details: `docs/control-recorded-facts.md`, "Who approves".

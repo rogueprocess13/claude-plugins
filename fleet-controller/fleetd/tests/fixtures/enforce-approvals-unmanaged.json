@@ -1,0 +1,6742 @@
+{
+"extra": [
+[
+[
+1,
+0,
+{
+"autonomy": "",
+"base_branch": "",
+"fenced_generation": null,
+"generation": 0,
+"held": 1,
+"hold_attempts": 1,
+"hold_generation": 3,
+"hold_id": "hold:gate",
+"hold_kind": "gate",
+"hold_reason": "why",
+"integration_branch": "",
+"iteration": 0,
+"notify_state": "",
+"owner": "manual",
+"position": "STEP_3_5",
+"position_source": "dispatch",
+"pr_feedback_cycle": 0,
+"reconcile_cycle": 0,
+"ticket_branch": "",
+"tid": "TST-1",
+"uat_policy": "",
+"verify_attempts": 0
+},
+1,
+1,
+0,
+{
+"autonomy": "",
+"base_branch": "",
+"fenced_generation": null,
+"generation": 0,
+"held": 1,
+"hold_attempts": 2,
+"hold_generation": 3,
+"hold_id": "hold:human",
+"hold_kind": "human",
+"hold_reason": "why",
+"integration_branch": "",
+"iteration": 0,
+"notify_state": "",
+"owner": "manual",
+"position": "STEP_3_5",
+"position_source": "dispatch",
+"pr_feedback_cycle": 0,
+"reconcile_cycle": 0,
+"ticket_branch": "",
+"tid": "TST-1",
+"uat_policy": "",
+"verify_attempts": 0
+},
+1,
+1,
+0,
+{
+"autonomy": "",
+"base_branch": "",
+"fenced_generation": null,
+"generation": 0,
+"held": 1,
+"hold_attempts": 3,
+"hold_generation": 3,
+"hold_id": "hold:gate",
+"hold_kind": "gate",
+"hold_reason": "why",
+"integration_branch": "",
+"iteration": 0,
+"notify_state": "",
+"owner": "manual",
+"position": "STEP_3_5",
+"position_source": "dispatch",
+"pr_feedback_cycle": 0,
+"reconcile_cycle": 0,
+"ticket_branch": "",
+"tid": "TST-1",
+"uat_policy": "",
+"verify_attempts": 0
+},
+1
+],
+[
+[
+"index",
+"idx_activity_tid",
+"CREATE INDEX idx_activity_tid ON activity_events (tid, line_no)"
+],
+[
+"index",
+"idx_findings_severity",
+"CREATE INDEX idx_findings_severity ON findings (severity)"
+],
+[
+"index",
+"idx_findings_tid",
+"CREATE INDEX idx_findings_tid ON findings (tid, phase)"
+],
+[
+"index",
+"idx_log_events_phase",
+"CREATE INDEX idx_log_events_phase  ON log_events (tid, phase, step)"
+],
+[
+"index",
+"idx_log_events_status",
+"CREATE INDEX idx_log_events_status ON log_events (tid, status)"
+],
+[
+"index",
+"idx_log_events_tid",
+"CREATE INDEX idx_log_events_tid    ON log_events (tid, line_no)"
+],
+[
+"index",
+"idx_phase_results_tid",
+"CREATE INDEX idx_phase_results_tid ON phase_results (tid, phase)"
+],
+[
+"index",
+"idx_phase_runs_tid",
+"CREATE INDEX idx_phase_runs_tid ON phase_runs (tid, phase)"
+],
+[
+"index",
+"idx_tickets_held",
+"CREATE INDEX idx_tickets_held  ON tickets (held)"
+],
+[
+"index",
+"idx_tickets_owner",
+"CREATE INDEX idx_tickets_owner ON tickets (owner)"
+],
+[
+"index",
+"idx_workers_running",
+"CREATE INDEX idx_workers_running   ON workers (tid, status)"
+],
+[
+"index",
+"idx_workers_session",
+"CREATE INDEX idx_workers_session   ON workers (session_id)"
+],
+[
+"index",
+"idx_workers_tid",
+"CREATE INDEX idx_workers_tid       ON workers (tid)"
+],
+[
+"index",
+"sqlite_autoindex_activity_events_1",
+null
+],
+[
+"index",
+"sqlite_autoindex_findings_1",
+null
+],
+[
+"index",
+"sqlite_autoindex_ingest_state_1",
+null
+],
+[
+"index",
+"sqlite_autoindex_log_events_1",
+null
+],
+[
+"index",
+"sqlite_autoindex_phase_results_1",
+null
+],
+[
+"index",
+"sqlite_autoindex_phase_runs_1",
+null
+],
+[
+"index",
+"sqlite_autoindex_tickets_1",
+null
+],
+[
+"table",
+"activity_events",
+"CREATE TABLE activity_events (\n  id       INTEGER PRIMARY KEY AUTOINCREMENT,\n  tid      TEXT    NOT NULL,\n  line_no  INTEGER NOT NULL,\n  iso      TEXT    NOT NULL DEFAULT '',\n  epoch    INTEGER,\n  phase    TEXT    NOT NULL DEFAULT '',\n  tool     TEXT    NOT NULL DEFAULT '',\n  UNIQUE (tid, line_no)\n)"
+],
+[
+"table",
+"findings",
+"CREATE TABLE findings (\n  id           INTEGER PRIMARY KEY AUTOINCREMENT,\n  tid          TEXT    NOT NULL,\n  phase        TEXT    NOT NULL DEFAULT '',\n  gen          INTEGER,\n  type         TEXT    NOT NULL DEFAULT '',\n  severity     TEXT    NOT NULL DEFAULT '',\n  fingerprint  TEXT    NOT NULL,\n  count        INTEGER NOT NULL DEFAULT 1,\n  first_seen   TEXT    NOT NULL DEFAULT '',\n  last_seen    TEXT    NOT NULL DEFAULT '',\n  evidence_json TEXT   NOT NULL DEFAULT '{}',\n  UNIQUE (tid, phase, fingerprint)\n)"
+],
+[
+"table",
+"ingest_state",
+"CREATE TABLE ingest_state (\n  source_path  TEXT PRIMARY KEY,\n  tid          TEXT    NOT NULL DEFAULT '',\n  kind         TEXT    NOT NULL DEFAULT ''\n                 CHECK (kind IN ('pipeline', 'activity', '')),\n  lines_read   INTEGER NOT NULL DEFAULT 0,\n  bytes_read   INTEGER NOT NULL DEFAULT 0,\n  updated_at   TEXT    NOT NULL DEFAULT ''\n)"
+],
+[
+"table",
+"log_events",
+"CREATE TABLE log_events (\n  id        INTEGER PRIMARY KEY AUTOINCREMENT,\n  tid       TEXT    NOT NULL,\n  line_no   INTEGER NOT NULL,\n  iso       TEXT    NOT NULL DEFAULT '',\n  epoch     INTEGER,\n  phase     TEXT    NOT NULL DEFAULT '',\n  step      TEXT    NOT NULL DEFAULT '',\n  status    TEXT    NOT NULL DEFAULT '',\n  msg       TEXT    NOT NULL DEFAULT '',\n  UNIQUE (tid, line_no)\n)"
+],
+[
+"table",
+"phase_results",
+"CREATE TABLE phase_results (\n  id              INTEGER PRIMARY KEY AUTOINCREMENT,\n  tid             TEXT    NOT NULL,\n  line_no         INTEGER NOT NULL,\n  iso             TEXT    NOT NULL DEFAULT '',\n  schema_version  INTEGER,\n  phase           TEXT    NOT NULL DEFAULT '',\n  verifier        TEXT    NOT NULL DEFAULT '',\n  claimed_verdict TEXT    NOT NULL DEFAULT '',\n  criteria_met    INTEGER,\n  criteria_total  INTEGER,\n  attempt         INTEGER,\n  evidence        TEXT    NOT NULL DEFAULT '',\n  unaddressed     TEXT    NOT NULL DEFAULT '',\n  parse_status    TEXT    NOT NULL DEFAULT '',\n  parse_error     TEXT    NOT NULL DEFAULT '',\n  raw_json        TEXT    NOT NULL DEFAULT '',\n  UNIQUE (tid, line_no)\n)"
+],
+[
+"table",
+"phase_runs",
+"CREATE TABLE phase_runs (\n  id          INTEGER PRIMARY KEY AUTOINCREMENT,\n  tid         TEXT    NOT NULL,\n  phase       TEXT    NOT NULL,\n  step        TEXT    NOT NULL DEFAULT '',\n  attempt     INTEGER NOT NULL DEFAULT 1,\n  worker_id   INTEGER,\n  verdict     TEXT    NOT NULL DEFAULT '',\n  outcome     TEXT    NOT NULL DEFAULT '',\n  exit_code   INTEGER,\n  started_at  TEXT    NOT NULL DEFAULT '',\n  ended_at    TEXT    NOT NULL DEFAULT '',\n  UNIQUE (tid, phase, step, attempt)\n)"
+],
+[
+"table",
+"schema_version",
+"CREATE TABLE schema_version (\n  id         INTEGER PRIMARY KEY CHECK (id = 1),\n  version    INTEGER NOT NULL,\n  applied_at TEXT    NOT NULL\n)"
+],
+[
+"table",
+"sqlite_sequence",
+"CREATE TABLE sqlite_sequence(name,seq)"
+],
+[
+"table",
+"tickets",
+"CREATE TABLE tickets (\n  tid                TEXT PRIMARY KEY,\n\n  -- Dispatch position\n  position           TEXT    NOT NULL DEFAULT '',\n  position_source    TEXT    NOT NULL DEFAULT 'dispatch'\n                       CHECK (position_source IN ('dispatch', 'adopted')),\n\n  -- Ownership. 'fleetd' gates severity >= 2 intervention; a ticket a human is\n  -- running by hand is 'manual' and is reported on but never killed.\n  owner              TEXT    NOT NULL DEFAULT 'manual'\n                       CHECK (owner IN ('fleetd', 'manual')),\n\n  -- Hold. Kind-agnostic: a hold is a row regardless of what put the ticket\n  -- there, which is what lets an indefinite wait for a human survive a\n  -- fleetd restart without keeping anything alive. hold_id is minted by\n  -- fleetd (`hold:{tid}:g{generation}:a{attempt}`) and is the compare-and-\n  -- swap guard both set_hold and release_hold key on \u2014 rowcount, not a\n  -- lock, is the idempotency proof (design.md D2). notify_state/notified_at/\n  -- escalated_at are created here and written by nothing yet \u2014 a column\n  -- with no writer is cheaper than a second migration once a notifier\n  -- lands.\n  held               INTEGER NOT NULL DEFAULT 0,\n  hold_kind          TEXT    NOT NULL DEFAULT '' CHECK (hold_kind IN ('', 'gate', 'human')),\n  hold_id            TEXT    NOT NULL DEFAULT '',\n  hold_reason        TEXT    NOT NULL DEFAULT '',\n  held_at            TEXT    NOT NULL DEFAULT '',\n  hold_generation    INTEGER NOT NULL DEFAULT 0,\n  hold_attempts      INTEGER NOT NULL DEFAULT 0,\n  notify_state       TEXT    NOT NULL DEFAULT '' CHECK (notify_state IN ('', 'pending', 'sent', 'failed')),\n  notified_at        TEXT    NOT NULL DEFAULT '',\n  escalated_at       TEXT    NOT NULL DEFAULT '',\n  released_at        TEXT    NOT NULL DEFAULT '',\n\n  -- Router-managed cycle counters. Caller-owned state: phase-result's ATTEMPT\n  -- field is explicitly not the source of truth for these\n  -- (docs/phase-result-schema.md).\n  verify_attempts    INTEGER NOT NULL DEFAULT 0,\n  iteration          INTEGER NOT NULL DEFAULT 0,\n  reconcile_cycle    INTEGER NOT NULL DEFAULT 0,\n  pr_feedback_cycle  INTEGER NOT NULL DEFAULT 0,\n\n  -- Branch context, resolved once per ticket by the preamble\n  base_branch        TEXT    NOT NULL DEFAULT '',\n  integration_branch TEXT    NOT NULL DEFAULT '',\n  ticket_branch      TEXT    NOT NULL DEFAULT '',\n  uat_policy         TEXT    NOT NULL DEFAULT '',\n  autonomy           TEXT    NOT NULL DEFAULT '',\n\n  -- Generation and fence. fenced_generation preserves the file-based fence\n  -- semantics exactly: a mutation from generation <= fenced_generation is\n  -- refused, and a fenced ticket with no generation token fails closed.\n  generation         INTEGER NOT NULL DEFAULT 0,\n  fenced_generation  INTEGER,\n  fenced_at          TEXT    NOT NULL DEFAULT '',\n\n  created_at         TEXT    NOT NULL DEFAULT '',\n  updated_at         TEXT    NOT NULL DEFAULT ''\n)"
+],
+[
+"table",
+"workers",
+"CREATE TABLE workers (\n  id           INTEGER PRIMARY KEY AUTOINCREMENT,\n  tid          TEXT    NOT NULL,\n  phase        TEXT    NOT NULL DEFAULT '',\n  pid          INTEGER NOT NULL,\n  start_ticks  TEXT    NOT NULL DEFAULT '',\n  generation   INTEGER NOT NULL DEFAULT 0,\n  session_id   TEXT    NOT NULL DEFAULT '',\n  reason       TEXT    NOT NULL DEFAULT '',\n  status       TEXT    NOT NULL DEFAULT 'running'\n                 CHECK (status IN ('running', 'exited', 'killed', 'unknown')),\n  started_at   TEXT    NOT NULL DEFAULT '',\n  exited_at    TEXT    NOT NULL DEFAULT '',\n  exit_code    INTEGER,\n  exit_type    TEXT    NOT NULL DEFAULT ''\n)"
+]
+],
+3
+],
+[
+[
+"gate",
+0,
+0,
+[
+"release",
+"T-5",
+1,
+0,
+"",
+"STEP_3_5",
+"gate passed on re-check; resuming from STEP_3_5",
+"hold:T-5:g1:a0",
+0
+]
+],
+[
+"gate",
+0,
+1,
+[
+"hold",
+"T-5",
+0,
+1,
+"",
+"STEP_3_5",
+"still held",
+"hold:T-5:g1:a0",
+0
+]
+],
+[
+"gate",
+0,
+2,
+[
+"gate-stop",
+"T-5",
+0,
+2,
+"",
+"STEP_3_5",
+"entry gate returned a structural failure",
+"hold:T-5:g1:a0",
+0
+]
+],
+[
+"gate",
+0,
+null,
+[
+"unavailable",
+"T-5",
+0,
+null,
+"",
+"STEP_3_5",
+"entry gate did not answer (exit None)",
+"hold:T-5:g1:a0",
+0
+]
+],
+[
+"gate",
+3,
+0,
+[
+"gate-stop",
+"T-5",
+3,
+null,
+"RECONCILE_EXHAUSTED",
+"STEP_3_5",
+"RECONCILE_CYCLE reached 3 of 3",
+"hold:T-5:g1:a0",
+0
+]
+],
+[
+"gate",
+3,
+1,
+[
+"gate-stop",
+"T-5",
+3,
+null,
+"RECONCILE_EXHAUSTED",
+"STEP_3_5",
+"RECONCILE_CYCLE reached 3 of 3",
+"hold:T-5:g1:a0",
+0
+]
+],
+[
+"gate",
+3,
+2,
+[
+"gate-stop",
+"T-5",
+3,
+null,
+"RECONCILE_EXHAUSTED",
+"STEP_3_5",
+"RECONCILE_CYCLE reached 3 of 3",
+"hold:T-5:g1:a0",
+0
+]
+],
+[
+"gate",
+3,
+null,
+[
+"gate-stop",
+"T-5",
+3,
+null,
+"RECONCILE_EXHAUSTED",
+"STEP_3_5",
+"RECONCILE_CYCLE reached 3 of 3",
+"hold:T-5:g1:a0",
+0
+]
+],
+[
+"human",
+0,
+0,
+[
+"unavailable",
+"T-5",
+0,
+null,
+"",
+"STEP_3_5",
+"x",
+"hold:T-5:g1:a0",
+0
+]
+],
+[
+"human",
+0,
+1,
+[
+"unavailable",
+"T-5",
+0,
+null,
+"",
+"STEP_3_5",
+"x",
+"hold:T-5:g1:a0",
+0
+]
+],
+[
+"human",
+0,
+2,
+[
+"unavailable",
+"T-5",
+0,
+null,
+"",
+"STEP_3_5",
+"x",
+"hold:T-5:g1:a0",
+0
+]
+],
+[
+"human",
+0,
+null,
+[
+"unavailable",
+"T-5",
+0,
+null,
+"",
+"STEP_3_5",
+"x",
+"hold:T-5:g1:a0",
+0
+]
+],
+[
+"human",
+3,
+0,
+[
+"gate-stop",
+"T-5",
+3,
+null,
+"RECONCILE_EXHAUSTED",
+"STEP_3_5",
+"RECONCILE_CYCLE reached 3 of 3",
+"hold:T-5:g1:a0",
+0
+]
+],
+[
+"human",
+3,
+1,
+[
+"gate-stop",
+"T-5",
+3,
+null,
+"RECONCILE_EXHAUSTED",
+"STEP_3_5",
+"RECONCILE_CYCLE reached 3 of 3",
+"hold:T-5:g1:a0",
+0
+]
+],
+[
+"human",
+3,
+2,
+[
+"gate-stop",
+"T-5",
+3,
+null,
+"RECONCILE_EXHAUSTED",
+"STEP_3_5",
+"RECONCILE_CYCLE reached 3 of 3",
+"hold:T-5:g1:a0",
+0
+]
+],
+[
+"human",
+3,
+null,
+[
+"gate-stop",
+"T-5",
+3,
+null,
+"RECONCILE_EXHAUSTED",
+"STEP_3_5",
+"RECONCILE_CYCLE reached 3 of 3",
+"hold:T-5:g1:a0",
+0
+]
+],
+[
+"decision",
+0,
+0,
+[
+"unavailable",
+"T-5",
+0,
+null,
+"",
+"STEP_3_5",
+"no release predicate registered for hold_kind 'decision'",
+"hold:T-5:g1:a0",
+0
+]
+],
+[
+"decision",
+0,
+1,
+[
+"unavailable",
+"T-5",
+0,
+null,
+"",
+"STEP_3_5",
+"no release predicate registered for hold_kind 'decision'",
+"hold:T-5:g1:a0",
+0
+]
+],
+[
+"decision",
+0,
+2,
+[
+"unavailable",
+"T-5",
+0,
+null,
+"",
+"STEP_3_5",
+"no release predicate registered for hold_kind 'decision'",
+"hold:T-5:g1:a0",
+0
+]
+],
+[
+"decision",
+0,
+null,
+[
+"unavailable",
+"T-5",
+0,
+null,
+"",
+"STEP_3_5",
+"no release predicate registered for hold_kind 'decision'",
+"hold:T-5:g1:a0",
+0
+]
+],
+[
+"decision",
+3,
+0,
+[
+"unavailable",
+"T-5",
+3,
+null,
+"",
+"STEP_3_5",
+"no release predicate registered for hold_kind 'decision'",
+"hold:T-5:g1:a0",
+0
+]
+],
+[
+"decision",
+3,
+1,
+[
+"unavailable",
+"T-5",
+3,
+null,
+"",
+"STEP_3_5",
+"no release predicate registered for hold_kind 'decision'",
+"hold:T-5:g1:a0",
+0
+]
+],
+[
+"decision",
+3,
+2,
+[
+"unavailable",
+"T-5",
+3,
+null,
+"",
+"STEP_3_5",
+"no release predicate registered for hold_kind 'decision'",
+"hold:T-5:g1:a0",
+0
+]
+],
+[
+"decision",
+3,
+null,
+[
+"unavailable",
+"T-5",
+3,
+null,
+"",
+"STEP_3_5",
+"no release predicate registered for hold_kind 'decision'",
+"hold:T-5:g1:a0",
+0
+]
+],
+[
+"",
+0,
+0,
+[
+"unavailable",
+"T-5",
+0,
+null,
+"",
+"STEP_3_5",
+"no release predicate registered for hold_kind ''",
+"hold:T-5:g1:a0",
+0
+]
+],
+[
+"",
+0,
+1,
+[
+"unavailable",
+"T-5",
+0,
+null,
+"",
+"STEP_3_5",
+"no release predicate registered for hold_kind ''",
+"hold:T-5:g1:a0",
+0
+]
+],
+[
+"",
+0,
+2,
+[
+"unavailable",
+"T-5",
+0,
+null,
+"",
+"STEP_3_5",
+"no release predicate registered for hold_kind ''",
+"hold:T-5:g1:a0",
+0
+]
+],
+[
+"",
+0,
+null,
+[
+"unavailable",
+"T-5",
+0,
+null,
+"",
+"STEP_3_5",
+"no release predicate registered for hold_kind ''",
+"hold:T-5:g1:a0",
+0
+]
+],
+[
+"",
+3,
+0,
+[
+"unavailable",
+"T-5",
+3,
+null,
+"",
+"STEP_3_5",
+"no release predicate registered for hold_kind ''",
+"hold:T-5:g1:a0",
+0
+]
+],
+[
+"",
+3,
+1,
+[
+"unavailable",
+"T-5",
+3,
+null,
+"",
+"STEP_3_5",
+"no release predicate registered for hold_kind ''",
+"hold:T-5:g1:a0",
+0
+]
+],
+[
+"",
+3,
+2,
+[
+"unavailable",
+"T-5",
+3,
+null,
+"",
+"STEP_3_5",
+"no release predicate registered for hold_kind ''",
+"hold:T-5:g1:a0",
+0
+]
+],
+[
+"",
+3,
+null,
+[
+"unavailable",
+"T-5",
+3,
+null,
+"",
+"STEP_3_5",
+"no release predicate registered for hold_kind ''",
+"hold:T-5:g1:a0",
+0
+]
+]
+],
+[
+[
+{
+"announce_gate_hold": [
+"T-6",
+"hold:T-6:g0:a0"
+]
+}
+],
+[
+[
+"T-6",
+"gate",
+"hold:T-6:g0:a0",
+"complex-ticket",
+1
+]
+]
+]
+],
+"gates": [
+[
+"auto",
+"simple",
+null,
+0,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"from": "STEP_3",
+"hook": "STEP_4",
+"position": "",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-implement-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 1,
+"phase": "IMPLEMENT",
+"reason": "x",
+"sequence_index": null,
+"spawn": "STEP_4"
+}
+],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "auto"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "simple"
+}
+],
+[
+"policy",
+"plan-approval",
+"entry-gate",
+"STEP_3",
+"allow",
+{
+"epoch": 0,
+"intent": "@HEX@"
+}
+],
+[
+"policy",
+"phase-spawn",
+"phase-dispatch",
+"STEP_4",
+"allow",
+{
+"intent": "@HEX@"
+}
+]
+],
+{
+"CONTROL_APPROVAL": "policy",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "simple",
+"CONTROL_FACTS_REV": "3",
+"CONTROL_MODE": "auto"
+},
+[]
+]
+],
+[
+"auto",
+"simple",
+null,
+0,
+"reapprove",
+[
+{
+"from": "PR_ITERATE",
+"hook": "STEP_4",
+"position": "STEP_4",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-implement-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 2,
+"phase": "IMPLEMENT",
+"reason": "x",
+"sequence_index": null,
+"spawn": "STEP_4"
+}
+],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[
+[
+"policy",
+"plan-approval",
+"reapprove-gate",
+"PR_ITERATE",
+"allow",
+{
+"epoch": 0,
+"intent": "@HEX@"
+}
+],
+[
+"policy",
+"phase-spawn",
+"phase-dispatch",
+"STEP_4",
+"allow",
+{
+"intent": "@HEX@"
+}
+]
+],
+{
+"CONTROL_APPROVAL": "policy",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "simple",
+"CONTROL_FACTS_REV": "8",
+"CONTROL_MODE": "auto"
+},
+[]
+]
+],
+[
+"auto",
+"simple",
+null,
+0,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[],
+{
+"CONTROL_APPROVAL": "policy",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "simple",
+"CONTROL_FACTS_REV": "8",
+"CONTROL_MODE": "auto"
+},
+[]
+]
+],
+[
+"auto",
+"simple",
+null,
+1,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a0"
+]
+}
+],
+[
+"STEP_3_5",
+1,
+"gate",
+"hold:TST-1:g1:a0",
+"gate held for approval",
+1
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "auto"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "simple"
+}
+]
+],
+{},
+[]
+]
+],
+[
+"auto",
+"simple",
+null,
+1,
+"reapprove",
+[
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a100"
+]
+}
+],
+[
+"STEP_4",
+1,
+"gate",
+"hold:TST-1:g1:a100",
+"reapprove-needs-human",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"auto",
+"simple",
+null,
+1,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"auto",
+"simple",
+"policy",
+0,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"from": "STEP_3",
+"hook": "STEP_4",
+"position": "",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-implement-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 1,
+"phase": "IMPLEMENT",
+"reason": "x",
+"sequence_index": null,
+"spawn": "STEP_4"
+}
+],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "auto"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "simple"
+}
+],
+[
+"policy",
+"plan-approval",
+"entry-gate",
+"STEP_3",
+"allow",
+{
+"epoch": 0,
+"intent": "@HEX@"
+}
+],
+[
+"policy",
+"phase-spawn",
+"phase-dispatch",
+"STEP_4",
+"allow",
+{
+"intent": "@HEX@"
+}
+]
+],
+{
+"CONTROL_APPROVAL": "policy",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "simple",
+"CONTROL_FACTS_REV": "3",
+"CONTROL_MODE": "auto"
+},
+[]
+]
+],
+[
+"auto",
+"simple",
+"policy",
+0,
+"reapprove",
+[
+{
+"from": "PR_ITERATE",
+"hook": "STEP_4",
+"position": "STEP_4",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-implement-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 2,
+"phase": "IMPLEMENT",
+"reason": "x",
+"sequence_index": null,
+"spawn": "STEP_4"
+}
+],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[
+[
+"policy",
+"plan-approval",
+"reapprove-gate",
+"PR_ITERATE",
+"allow",
+{
+"epoch": 0,
+"intent": "@HEX@"
+}
+],
+[
+"policy",
+"phase-spawn",
+"phase-dispatch",
+"STEP_4",
+"allow",
+{
+"intent": "@HEX@"
+}
+]
+],
+{
+"CONTROL_APPROVAL": "policy",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "simple",
+"CONTROL_FACTS_REV": "8",
+"CONTROL_MODE": "auto"
+},
+[]
+]
+],
+[
+"auto",
+"simple",
+"policy",
+0,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[],
+{
+"CONTROL_APPROVAL": "policy",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "simple",
+"CONTROL_FACTS_REV": "8",
+"CONTROL_MODE": "auto"
+},
+[]
+]
+],
+[
+"auto",
+"simple",
+"policy",
+1,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a0"
+]
+}
+],
+[
+"STEP_3_5",
+1,
+"gate",
+"hold:TST-1:g1:a0",
+"gate held for approval",
+1
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "auto"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "simple"
+}
+]
+],
+{},
+[]
+]
+],
+[
+"auto",
+"simple",
+"policy",
+1,
+"reapprove",
+[
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a100"
+]
+}
+],
+[
+"STEP_4",
+1,
+"gate",
+"hold:TST-1:g1:a100",
+"reapprove-needs-human",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"auto",
+"simple",
+"policy",
+1,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"auto",
+"simple",
+"human",
+0,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"from": "STEP_3",
+"hook": "STEP_4",
+"position": "",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-implement-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 1,
+"phase": "IMPLEMENT",
+"reason": "x",
+"sequence_index": null,
+"spawn": "STEP_4"
+}
+],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "auto"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "simple"
+}
+],
+[
+"policy",
+"plan-approval",
+"entry-gate",
+"STEP_3",
+"allow",
+{
+"epoch": 0,
+"intent": "@HEX@"
+}
+],
+[
+"policy",
+"phase-spawn",
+"phase-dispatch",
+"STEP_4",
+"allow",
+{
+"intent": "@HEX@"
+}
+]
+],
+{
+"CONTROL_APPROVAL": "policy",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "simple",
+"CONTROL_FACTS_REV": "3",
+"CONTROL_MODE": "auto"
+},
+[]
+]
+],
+[
+"auto",
+"simple",
+"human",
+0,
+"reapprove",
+[
+{
+"from": "PR_ITERATE",
+"hook": "STEP_4",
+"position": "STEP_4",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-implement-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 2,
+"phase": "IMPLEMENT",
+"reason": "x",
+"sequence_index": null,
+"spawn": "STEP_4"
+}
+],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[
+[
+"policy",
+"plan-approval",
+"reapprove-gate",
+"PR_ITERATE",
+"allow",
+{
+"epoch": 0,
+"intent": "@HEX@"
+}
+],
+[
+"policy",
+"phase-spawn",
+"phase-dispatch",
+"STEP_4",
+"allow",
+{
+"intent": "@HEX@"
+}
+]
+],
+{
+"CONTROL_APPROVAL": "policy",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "simple",
+"CONTROL_FACTS_REV": "8",
+"CONTROL_MODE": "auto"
+},
+[]
+]
+],
+[
+"auto",
+"simple",
+"human",
+0,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[],
+{
+"CONTROL_APPROVAL": "policy",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "simple",
+"CONTROL_FACTS_REV": "8",
+"CONTROL_MODE": "auto"
+},
+[]
+]
+],
+[
+"auto",
+"simple",
+"human",
+1,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a0"
+]
+}
+],
+[
+"STEP_3_5",
+1,
+"gate",
+"hold:TST-1:g1:a0",
+"gate held for approval",
+1
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "auto"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "simple"
+}
+]
+],
+{},
+[]
+]
+],
+[
+"auto",
+"simple",
+"human",
+1,
+"reapprove",
+[
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a100"
+]
+}
+],
+[
+"STEP_4",
+1,
+"gate",
+"hold:TST-1:g1:a100",
+"reapprove-needs-human",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"auto",
+"simple",
+"human",
+1,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"auto",
+"complex",
+null,
+0,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"from": "STEP_3",
+"hook": "STEP_4",
+"position": "",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-implement-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 1,
+"phase": "IMPLEMENT",
+"reason": "x",
+"sequence_index": null,
+"spawn": "STEP_4"
+}
+],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "auto"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "complex"
+}
+],
+[
+"policy",
+"plan-approval",
+"entry-gate",
+"STEP_3",
+"allow",
+{
+"epoch": 0,
+"intent": "@HEX@"
+}
+],
+[
+"policy",
+"phase-spawn",
+"phase-dispatch",
+"STEP_4",
+"allow",
+{
+"intent": "@HEX@"
+}
+]
+],
+{
+"CONTROL_APPROVAL": "policy",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "complex",
+"CONTROL_FACTS_REV": "3",
+"CONTROL_MODE": "auto"
+},
+[]
+]
+],
+[
+"auto",
+"complex",
+null,
+0,
+"reapprove",
+[
+{
+"from": "PR_ITERATE",
+"hook": "STEP_4",
+"position": "STEP_4",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-implement-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 2,
+"phase": "IMPLEMENT",
+"reason": "x",
+"sequence_index": null,
+"spawn": "STEP_4"
+}
+],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[
+[
+"policy",
+"plan-approval",
+"reapprove-gate",
+"PR_ITERATE",
+"allow",
+{
+"epoch": 0,
+"intent": "@HEX@"
+}
+],
+[
+"policy",
+"phase-spawn",
+"phase-dispatch",
+"STEP_4",
+"allow",
+{
+"intent": "@HEX@"
+}
+]
+],
+{
+"CONTROL_APPROVAL": "policy",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "complex",
+"CONTROL_FACTS_REV": "8",
+"CONTROL_MODE": "auto"
+},
+[]
+]
+],
+[
+"auto",
+"complex",
+null,
+0,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[],
+{
+"CONTROL_APPROVAL": "policy",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "complex",
+"CONTROL_FACTS_REV": "8",
+"CONTROL_MODE": "auto"
+},
+[]
+]
+],
+[
+"auto",
+"complex",
+null,
+1,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a0"
+]
+}
+],
+[
+"STEP_3_5",
+1,
+"gate",
+"hold:TST-1:g1:a0",
+"gate held for approval",
+1
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "auto"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "complex"
+}
+]
+],
+{},
+[]
+]
+],
+[
+"auto",
+"complex",
+null,
+1,
+"reapprove",
+[
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a100"
+]
+}
+],
+[
+"STEP_4",
+1,
+"gate",
+"hold:TST-1:g1:a100",
+"reapprove-needs-human",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"auto",
+"complex",
+null,
+1,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"auto",
+"complex",
+"policy",
+0,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"from": "STEP_3",
+"hook": "STEP_4",
+"position": "",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-implement-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 1,
+"phase": "IMPLEMENT",
+"reason": "x",
+"sequence_index": null,
+"spawn": "STEP_4"
+}
+],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "auto"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "complex"
+}
+],
+[
+"policy",
+"plan-approval",
+"entry-gate",
+"STEP_3",
+"allow",
+{
+"epoch": 0,
+"intent": "@HEX@"
+}
+],
+[
+"policy",
+"phase-spawn",
+"phase-dispatch",
+"STEP_4",
+"allow",
+{
+"intent": "@HEX@"
+}
+]
+],
+{
+"CONTROL_APPROVAL": "policy",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "complex",
+"CONTROL_FACTS_REV": "3",
+"CONTROL_MODE": "auto"
+},
+[]
+]
+],
+[
+"auto",
+"complex",
+"policy",
+0,
+"reapprove",
+[
+{
+"from": "PR_ITERATE",
+"hook": "STEP_4",
+"position": "STEP_4",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-implement-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 2,
+"phase": "IMPLEMENT",
+"reason": "x",
+"sequence_index": null,
+"spawn": "STEP_4"
+}
+],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[
+[
+"policy",
+"plan-approval",
+"reapprove-gate",
+"PR_ITERATE",
+"allow",
+{
+"epoch": 0,
+"intent": "@HEX@"
+}
+],
+[
+"policy",
+"phase-spawn",
+"phase-dispatch",
+"STEP_4",
+"allow",
+{
+"intent": "@HEX@"
+}
+]
+],
+{
+"CONTROL_APPROVAL": "policy",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "complex",
+"CONTROL_FACTS_REV": "8",
+"CONTROL_MODE": "auto"
+},
+[]
+]
+],
+[
+"auto",
+"complex",
+"policy",
+0,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[],
+{
+"CONTROL_APPROVAL": "policy",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "complex",
+"CONTROL_FACTS_REV": "8",
+"CONTROL_MODE": "auto"
+},
+[]
+]
+],
+[
+"auto",
+"complex",
+"policy",
+1,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a0"
+]
+}
+],
+[
+"STEP_3_5",
+1,
+"gate",
+"hold:TST-1:g1:a0",
+"gate held for approval",
+1
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "auto"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "complex"
+}
+]
+],
+{},
+[]
+]
+],
+[
+"auto",
+"complex",
+"policy",
+1,
+"reapprove",
+[
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a100"
+]
+}
+],
+[
+"STEP_4",
+1,
+"gate",
+"hold:TST-1:g1:a100",
+"reapprove-needs-human",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"auto",
+"complex",
+"policy",
+1,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"auto",
+"complex",
+"human",
+0,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"from": "STEP_3",
+"hook": "STEP_4",
+"position": "",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-implement-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 1,
+"phase": "IMPLEMENT",
+"reason": "x",
+"sequence_index": null,
+"spawn": "STEP_4"
+}
+],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "auto"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "complex"
+}
+],
+[
+"policy",
+"plan-approval",
+"entry-gate",
+"STEP_3",
+"allow",
+{
+"epoch": 0,
+"intent": "@HEX@"
+}
+],
+[
+"policy",
+"phase-spawn",
+"phase-dispatch",
+"STEP_4",
+"allow",
+{
+"intent": "@HEX@"
+}
+]
+],
+{
+"CONTROL_APPROVAL": "policy",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "complex",
+"CONTROL_FACTS_REV": "3",
+"CONTROL_MODE": "auto"
+},
+[]
+]
+],
+[
+"auto",
+"complex",
+"human",
+0,
+"reapprove",
+[
+{
+"from": "PR_ITERATE",
+"hook": "STEP_4",
+"position": "STEP_4",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-implement-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 2,
+"phase": "IMPLEMENT",
+"reason": "x",
+"sequence_index": null,
+"spawn": "STEP_4"
+}
+],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[
+[
+"policy",
+"plan-approval",
+"reapprove-gate",
+"PR_ITERATE",
+"allow",
+{
+"epoch": 0,
+"intent": "@HEX@"
+}
+],
+[
+"policy",
+"phase-spawn",
+"phase-dispatch",
+"STEP_4",
+"allow",
+{
+"intent": "@HEX@"
+}
+]
+],
+{
+"CONTROL_APPROVAL": "policy",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "complex",
+"CONTROL_FACTS_REV": "8",
+"CONTROL_MODE": "auto"
+},
+[]
+]
+],
+[
+"auto",
+"complex",
+"human",
+0,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[],
+{
+"CONTROL_APPROVAL": "policy",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "complex",
+"CONTROL_FACTS_REV": "8",
+"CONTROL_MODE": "auto"
+},
+[]
+]
+],
+[
+"auto",
+"complex",
+"human",
+1,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a0"
+]
+}
+],
+[
+"STEP_3_5",
+1,
+"gate",
+"hold:TST-1:g1:a0",
+"gate held for approval",
+1
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "auto"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "complex"
+}
+]
+],
+{},
+[]
+]
+],
+[
+"auto",
+"complex",
+"human",
+1,
+"reapprove",
+[
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a100"
+]
+}
+],
+[
+"STEP_4",
+1,
+"gate",
+"hold:TST-1:g1:a100",
+"reapprove-needs-human",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"auto",
+"complex",
+"human",
+1,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"semi-auto",
+"simple",
+null,
+0,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"from": "STEP_3",
+"hook": "STEP_4",
+"position": "",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-implement-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 1,
+"phase": "IMPLEMENT",
+"reason": "x",
+"sequence_index": null,
+"spawn": "STEP_4"
+}
+],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "semi-auto"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "simple"
+}
+],
+[
+"policy",
+"plan-approval",
+"entry-gate",
+"STEP_3",
+"allow",
+{
+"epoch": 0,
+"intent": "@HEX@"
+}
+],
+[
+"policy",
+"phase-spawn",
+"phase-dispatch",
+"STEP_4",
+"allow",
+{
+"intent": "@HEX@"
+}
+]
+],
+{
+"CONTROL_APPROVAL": "policy",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "simple",
+"CONTROL_FACTS_REV": "3",
+"CONTROL_MODE": "semi-auto"
+},
+[]
+]
+],
+[
+"semi-auto",
+"simple",
+null,
+0,
+"reapprove",
+[
+{
+"from": "PR_ITERATE",
+"hook": "STEP_4",
+"position": "STEP_4",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-implement-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 2,
+"phase": "IMPLEMENT",
+"reason": "x",
+"sequence_index": null,
+"spawn": "STEP_4"
+}
+],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[
+[
+"policy",
+"plan-approval",
+"reapprove-gate",
+"PR_ITERATE",
+"allow",
+{
+"epoch": 0,
+"intent": "@HEX@"
+}
+],
+[
+"policy",
+"phase-spawn",
+"phase-dispatch",
+"STEP_4",
+"allow",
+{
+"intent": "@HEX@"
+}
+]
+],
+{
+"CONTROL_APPROVAL": "policy",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "simple",
+"CONTROL_FACTS_REV": "8",
+"CONTROL_MODE": "semi-auto"
+},
+[]
+]
+],
+[
+"semi-auto",
+"simple",
+null,
+0,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[],
+{
+"CONTROL_APPROVAL": "policy",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "simple",
+"CONTROL_FACTS_REV": "8",
+"CONTROL_MODE": "semi-auto"
+},
+[]
+]
+],
+[
+"semi-auto",
+"simple",
+null,
+1,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a0"
+]
+}
+],
+[
+"STEP_3_5",
+1,
+"gate",
+"hold:TST-1:g1:a0",
+"gate held for approval",
+1
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "semi-auto"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "simple"
+}
+]
+],
+{},
+[]
+]
+],
+[
+"semi-auto",
+"simple",
+null,
+1,
+"reapprove",
+[
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a100"
+]
+}
+],
+[
+"STEP_4",
+1,
+"gate",
+"hold:TST-1:g1:a100",
+"reapprove-needs-human",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"semi-auto",
+"simple",
+null,
+1,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"semi-auto",
+"simple",
+"policy",
+0,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"from": "STEP_3",
+"hook": "STEP_4",
+"position": "",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-implement-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 1,
+"phase": "IMPLEMENT",
+"reason": "x",
+"sequence_index": null,
+"spawn": "STEP_4"
+}
+],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "semi-auto"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "simple"
+}
+],
+[
+"policy",
+"plan-approval",
+"entry-gate",
+"STEP_3",
+"allow",
+{
+"epoch": 0,
+"intent": "@HEX@"
+}
+],
+[
+"policy",
+"phase-spawn",
+"phase-dispatch",
+"STEP_4",
+"allow",
+{
+"intent": "@HEX@"
+}
+]
+],
+{
+"CONTROL_APPROVAL": "policy",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "simple",
+"CONTROL_FACTS_REV": "3",
+"CONTROL_MODE": "semi-auto"
+},
+[]
+]
+],
+[
+"semi-auto",
+"simple",
+"policy",
+0,
+"reapprove",
+[
+{
+"from": "PR_ITERATE",
+"hook": "STEP_4",
+"position": "STEP_4",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-implement-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 2,
+"phase": "IMPLEMENT",
+"reason": "x",
+"sequence_index": null,
+"spawn": "STEP_4"
+}
+],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[
+[
+"policy",
+"plan-approval",
+"reapprove-gate",
+"PR_ITERATE",
+"allow",
+{
+"epoch": 0,
+"intent": "@HEX@"
+}
+],
+[
+"policy",
+"phase-spawn",
+"phase-dispatch",
+"STEP_4",
+"allow",
+{
+"intent": "@HEX@"
+}
+]
+],
+{
+"CONTROL_APPROVAL": "policy",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "simple",
+"CONTROL_FACTS_REV": "8",
+"CONTROL_MODE": "semi-auto"
+},
+[]
+]
+],
+[
+"semi-auto",
+"simple",
+"policy",
+0,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[],
+{
+"CONTROL_APPROVAL": "policy",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "simple",
+"CONTROL_FACTS_REV": "8",
+"CONTROL_MODE": "semi-auto"
+},
+[]
+]
+],
+[
+"semi-auto",
+"simple",
+"policy",
+1,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a0"
+]
+}
+],
+[
+"STEP_3_5",
+1,
+"gate",
+"hold:TST-1:g1:a0",
+"gate held for approval",
+1
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "semi-auto"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "simple"
+}
+]
+],
+{},
+[]
+]
+],
+[
+"semi-auto",
+"simple",
+"policy",
+1,
+"reapprove",
+[
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a100"
+]
+}
+],
+[
+"STEP_4",
+1,
+"gate",
+"hold:TST-1:g1:a100",
+"reapprove-needs-human",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"semi-auto",
+"simple",
+"policy",
+1,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"semi-auto",
+"simple",
+"human",
+0,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"from": "STEP_3",
+"hook": "STEP_4",
+"position": "",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-implement-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 1,
+"phase": "IMPLEMENT",
+"reason": "x",
+"sequence_index": null,
+"spawn": "STEP_4"
+}
+],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "semi-auto"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "simple"
+}
+],
+[
+"policy",
+"plan-approval",
+"entry-gate",
+"STEP_3",
+"allow",
+{
+"epoch": 0,
+"intent": "@HEX@"
+}
+],
+[
+"policy",
+"phase-spawn",
+"phase-dispatch",
+"STEP_4",
+"allow",
+{
+"intent": "@HEX@"
+}
+]
+],
+{
+"CONTROL_APPROVAL": "policy",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "simple",
+"CONTROL_FACTS_REV": "3",
+"CONTROL_MODE": "semi-auto"
+},
+[]
+]
+],
+[
+"semi-auto",
+"simple",
+"human",
+0,
+"reapprove",
+[
+{
+"from": "PR_ITERATE",
+"hook": "STEP_4",
+"position": "STEP_4",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-implement-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 2,
+"phase": "IMPLEMENT",
+"reason": "x",
+"sequence_index": null,
+"spawn": "STEP_4"
+}
+],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[
+[
+"policy",
+"plan-approval",
+"reapprove-gate",
+"PR_ITERATE",
+"allow",
+{
+"epoch": 0,
+"intent": "@HEX@"
+}
+],
+[
+"policy",
+"phase-spawn",
+"phase-dispatch",
+"STEP_4",
+"allow",
+{
+"intent": "@HEX@"
+}
+]
+],
+{
+"CONTROL_APPROVAL": "policy",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "simple",
+"CONTROL_FACTS_REV": "8",
+"CONTROL_MODE": "semi-auto"
+},
+[]
+]
+],
+[
+"semi-auto",
+"simple",
+"human",
+0,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[],
+{
+"CONTROL_APPROVAL": "policy",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "simple",
+"CONTROL_FACTS_REV": "8",
+"CONTROL_MODE": "semi-auto"
+},
+[]
+]
+],
+[
+"semi-auto",
+"simple",
+"human",
+1,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a0"
+]
+}
+],
+[
+"STEP_3_5",
+1,
+"gate",
+"hold:TST-1:g1:a0",
+"gate held for approval",
+1
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "semi-auto"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "simple"
+}
+]
+],
+{},
+[]
+]
+],
+[
+"semi-auto",
+"simple",
+"human",
+1,
+"reapprove",
+[
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a100"
+]
+}
+],
+[
+"STEP_4",
+1,
+"gate",
+"hold:TST-1:g1:a100",
+"reapprove-needs-human",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"semi-auto",
+"simple",
+"human",
+1,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"semi-auto",
+"complex",
+null,
+0,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a0"
+]
+}
+],
+[
+"STEP_3_5",
+1,
+"gate",
+"hold:TST-1:g1:a0",
+"gate held for approval",
+1
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "semi-auto"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "complex"
+}
+],
+[
+"note",
+"approval-cleared",
+null,
+null,
+null,
+{
+"epoch": 0,
+"generation": 0,
+"intent": "@HEX@",
+"reason": "mismatch",
+"ticket": "TST-1"
+}
+]
+],
+{},
+[]
+]
+],
+[
+"semi-auto",
+"complex",
+null,
+0,
+"reapprove",
+[
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a100"
+]
+}
+],
+[
+"STEP_4",
+1,
+"gate",
+"hold:TST-1:g1:a100",
+"reapprove-needs-human",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"semi-auto",
+"complex",
+null,
+0,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"semi-auto",
+"complex",
+null,
+1,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a0"
+]
+}
+],
+[
+"STEP_3_5",
+1,
+"gate",
+"hold:TST-1:g1:a0",
+"gate held for approval",
+1
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "semi-auto"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "complex"
+}
+]
+],
+{},
+[]
+]
+],
+[
+"semi-auto",
+"complex",
+null,
+1,
+"reapprove",
+[
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a100"
+]
+}
+],
+[
+"STEP_4",
+1,
+"gate",
+"hold:TST-1:g1:a100",
+"reapprove-needs-human",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"semi-auto",
+"complex",
+null,
+1,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"semi-auto",
+"complex",
+"policy",
+0,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a0"
+]
+}
+],
+[
+"STEP_3_5",
+1,
+"gate",
+"hold:TST-1:g1:a0",
+"gate held for approval",
+1
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "semi-auto"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "complex"
+}
+],
+[
+"note",
+"rule-mismatch",
+null,
+null,
+null,
+{
+"bash": "policy",
+"class": "complex",
+"fleetd": "human",
+"generation": 0,
+"intent": "@HEX@",
+"mode": "semi-auto",
+"rule": "entry-gate",
+"ticket": "TST-1"
+}
+],
+[
+"note",
+"approval-cleared",
+null,
+null,
+null,
+{
+"epoch": 0,
+"generation": 0,
+"intent": "@HEX@",
+"reason": "mismatch",
+"ticket": "TST-1"
+}
+]
+],
+{},
+[
+[
+"TST-1",
+"control facts: rule mismatch at the entry-gate for TST-1: the gate passed on a policy approval, fleetd's rule over its own facts (mode semi-auto, class complex) needs a person. The ticket is held for a person: run approve.sh TST-1 in your own terminal."
+]
+]
+]
+],
+[
+"semi-auto",
+"complex",
+"policy",
+0,
+"reapprove",
+[
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a100"
+]
+}
+],
+[
+"STEP_4",
+1,
+"gate",
+"hold:TST-1:g1:a100",
+"reapprove-needs-human",
+2
+],
+[
+[
+[
+"note",
+"rule-mismatch",
+null,
+null,
+null,
+{
+"bash": "policy",
+"class": "complex",
+"fleetd": "human",
+"generation": 0,
+"intent": "@HEX@",
+"mode": "semi-auto",
+"rule": "reapprove-gate",
+"ticket": "TST-1"
+}
+]
+],
+{},
+[
+[
+"TST-1",
+"control facts: rule mismatch at the reapprove-gate for TST-1: the gate passed on a policy approval, fleetd's rule over its own facts (mode semi-auto, class complex) needs a person. The ticket is held for a person: run approve.sh TST-1 in your own terminal."
+]
+]
+]
+],
+[
+"semi-auto",
+"complex",
+"policy",
+0,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"semi-auto",
+"complex",
+"policy",
+1,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a0"
+]
+}
+],
+[
+"STEP_3_5",
+1,
+"gate",
+"hold:TST-1:g1:a0",
+"gate held for approval",
+1
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "semi-auto"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "complex"
+}
+]
+],
+{},
+[]
+]
+],
+[
+"semi-auto",
+"complex",
+"policy",
+1,
+"reapprove",
+[
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a100"
+]
+}
+],
+[
+"STEP_4",
+1,
+"gate",
+"hold:TST-1:g1:a100",
+"reapprove-needs-human",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"semi-auto",
+"complex",
+"policy",
+1,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"semi-auto",
+"complex",
+"human",
+0,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"from": "STEP_3",
+"hook": "STEP_4",
+"position": "",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-implement-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 1,
+"phase": "IMPLEMENT",
+"reason": "x",
+"sequence_index": null,
+"spawn": "STEP_4"
+}
+],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "semi-auto"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "complex"
+}
+],
+[
+"note",
+"approval-observed",
+null,
+null,
+null,
+{
+"generation": 0,
+"intent": "@HEX@",
+"rule": "entry-gate",
+"ticket": "TST-1"
+}
+],
+[
+"policy",
+"phase-spawn",
+"phase-dispatch",
+"STEP_4",
+"allow",
+{
+"intent": "@HEX@"
+}
+]
+],
+{
+"CONTROL_APPROVAL": "human-observed",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "complex",
+"CONTROL_FACTS_REV": "2",
+"CONTROL_MODE": "semi-auto"
+},
+[]
+]
+],
+[
+"semi-auto",
+"complex",
+"human",
+0,
+"reapprove",
+[
+{
+"from": "PR_ITERATE",
+"hook": "STEP_4",
+"position": "STEP_4",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-implement-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 2,
+"phase": "IMPLEMENT",
+"reason": "x",
+"sequence_index": null,
+"spawn": "STEP_4"
+}
+],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[
+[
+"note",
+"approval-observed",
+null,
+null,
+null,
+{
+"generation": 1,
+"intent": "@HEX@",
+"rule": "reapprove-gate",
+"ticket": "TST-1"
+}
+],
+[
+"policy",
+"phase-spawn",
+"phase-dispatch",
+"STEP_4",
+"allow",
+{
+"intent": "@HEX@"
+}
+]
+],
+{
+"CONTROL_APPROVAL": "human-observed",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "complex",
+"CONTROL_FACTS_REV": "6",
+"CONTROL_MODE": "semi-auto"
+},
+[]
+]
+],
+[
+"semi-auto",
+"complex",
+"human",
+0,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[],
+{
+"CONTROL_APPROVAL": "human-observed",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "complex",
+"CONTROL_FACTS_REV": "6",
+"CONTROL_MODE": "semi-auto"
+},
+[]
+]
+],
+[
+"semi-auto",
+"complex",
+"human",
+1,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a0"
+]
+}
+],
+[
+"STEP_3_5",
+1,
+"gate",
+"hold:TST-1:g1:a0",
+"gate held for approval",
+1
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "semi-auto"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "complex"
+}
+]
+],
+{},
+[]
+]
+],
+[
+"semi-auto",
+"complex",
+"human",
+1,
+"reapprove",
+[
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a100"
+]
+}
+],
+[
+"STEP_4",
+1,
+"gate",
+"hold:TST-1:g1:a100",
+"reapprove-needs-human",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"semi-auto",
+"complex",
+"human",
+1,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"manual",
+"simple",
+null,
+0,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a0"
+]
+}
+],
+[
+"STEP_3_5",
+1,
+"gate",
+"hold:TST-1:g1:a0",
+"gate held for approval",
+1
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "manual"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "simple"
+}
+],
+[
+"note",
+"approval-cleared",
+null,
+null,
+null,
+{
+"epoch": 0,
+"generation": 0,
+"intent": "@HEX@",
+"reason": "mismatch",
+"ticket": "TST-1"
+}
+]
+],
+{},
+[]
+]
+],
+[
+"manual",
+"simple",
+null,
+0,
+"reapprove",
+[
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a100"
+]
+}
+],
+[
+"STEP_4",
+1,
+"gate",
+"hold:TST-1:g1:a100",
+"reapprove-needs-human",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"manual",
+"simple",
+null,
+0,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"manual",
+"simple",
+null,
+1,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a0"
+]
+}
+],
+[
+"STEP_3_5",
+1,
+"gate",
+"hold:TST-1:g1:a0",
+"gate held for approval",
+1
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "manual"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "simple"
+}
+]
+],
+{},
+[]
+]
+],
+[
+"manual",
+"simple",
+null,
+1,
+"reapprove",
+[
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a100"
+]
+}
+],
+[
+"STEP_4",
+1,
+"gate",
+"hold:TST-1:g1:a100",
+"reapprove-needs-human",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"manual",
+"simple",
+null,
+1,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"manual",
+"simple",
+"policy",
+0,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a0"
+]
+}
+],
+[
+"STEP_3_5",
+1,
+"gate",
+"hold:TST-1:g1:a0",
+"gate held for approval",
+1
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "manual"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "simple"
+}
+],
+[
+"note",
+"rule-mismatch",
+null,
+null,
+null,
+{
+"bash": "policy",
+"class": "simple",
+"fleetd": "human",
+"generation": 0,
+"intent": "@HEX@",
+"mode": "manual",
+"rule": "entry-gate",
+"ticket": "TST-1"
+}
+],
+[
+"note",
+"approval-cleared",
+null,
+null,
+null,
+{
+"epoch": 0,
+"generation": 0,
+"intent": "@HEX@",
+"reason": "mismatch",
+"ticket": "TST-1"
+}
+]
+],
+{},
+[
+[
+"TST-1",
+"control facts: rule mismatch at the entry-gate for TST-1: the gate passed on a policy approval, fleetd's rule over its own facts (mode manual, class simple) needs a person. The ticket is held for a person: run approve.sh TST-1 in your own terminal."
+]
+]
+]
+],
+[
+"manual",
+"simple",
+"policy",
+0,
+"reapprove",
+[
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a100"
+]
+}
+],
+[
+"STEP_4",
+1,
+"gate",
+"hold:TST-1:g1:a100",
+"reapprove-needs-human",
+2
+],
+[
+[
+[
+"note",
+"rule-mismatch",
+null,
+null,
+null,
+{
+"bash": "policy",
+"class": "simple",
+"fleetd": "human",
+"generation": 0,
+"intent": "@HEX@",
+"mode": "manual",
+"rule": "reapprove-gate",
+"ticket": "TST-1"
+}
+]
+],
+{},
+[
+[
+"TST-1",
+"control facts: rule mismatch at the reapprove-gate for TST-1: the gate passed on a policy approval, fleetd's rule over its own facts (mode manual, class simple) needs a person. The ticket is held for a person: run approve.sh TST-1 in your own terminal."
+]
+]
+]
+],
+[
+"manual",
+"simple",
+"policy",
+0,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"manual",
+"simple",
+"policy",
+1,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a0"
+]
+}
+],
+[
+"STEP_3_5",
+1,
+"gate",
+"hold:TST-1:g1:a0",
+"gate held for approval",
+1
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "manual"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "simple"
+}
+]
+],
+{},
+[]
+]
+],
+[
+"manual",
+"simple",
+"policy",
+1,
+"reapprove",
+[
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a100"
+]
+}
+],
+[
+"STEP_4",
+1,
+"gate",
+"hold:TST-1:g1:a100",
+"reapprove-needs-human",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"manual",
+"simple",
+"policy",
+1,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"manual",
+"simple",
+"human",
+0,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"from": "STEP_3",
+"hook": "STEP_4",
+"position": "",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-implement-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 1,
+"phase": "IMPLEMENT",
+"reason": "x",
+"sequence_index": null,
+"spawn": "STEP_4"
+}
+],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "manual"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "simple"
+}
+],
+[
+"note",
+"approval-observed",
+null,
+null,
+null,
+{
+"generation": 0,
+"intent": "@HEX@",
+"rule": "entry-gate",
+"ticket": "TST-1"
+}
+],
+[
+"policy",
+"phase-spawn",
+"phase-dispatch",
+"STEP_4",
+"allow",
+{
+"intent": "@HEX@"
+}
+]
+],
+{
+"CONTROL_APPROVAL": "human-observed",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "simple",
+"CONTROL_FACTS_REV": "2",
+"CONTROL_MODE": "manual"
+},
+[]
+]
+],
+[
+"manual",
+"simple",
+"human",
+0,
+"reapprove",
+[
+{
+"from": "PR_ITERATE",
+"hook": "STEP_4",
+"position": "STEP_4",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-implement-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 2,
+"phase": "IMPLEMENT",
+"reason": "x",
+"sequence_index": null,
+"spawn": "STEP_4"
+}
+],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[
+[
+"note",
+"approval-observed",
+null,
+null,
+null,
+{
+"generation": 1,
+"intent": "@HEX@",
+"rule": "reapprove-gate",
+"ticket": "TST-1"
+}
+],
+[
+"policy",
+"phase-spawn",
+"phase-dispatch",
+"STEP_4",
+"allow",
+{
+"intent": "@HEX@"
+}
+]
+],
+{
+"CONTROL_APPROVAL": "human-observed",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "simple",
+"CONTROL_FACTS_REV": "6",
+"CONTROL_MODE": "manual"
+},
+[]
+]
+],
+[
+"manual",
+"simple",
+"human",
+0,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[],
+{
+"CONTROL_APPROVAL": "human-observed",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "simple",
+"CONTROL_FACTS_REV": "6",
+"CONTROL_MODE": "manual"
+},
+[]
+]
+],
+[
+"manual",
+"simple",
+"human",
+1,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a0"
+]
+}
+],
+[
+"STEP_3_5",
+1,
+"gate",
+"hold:TST-1:g1:a0",
+"gate held for approval",
+1
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "manual"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "simple"
+}
+]
+],
+{},
+[]
+]
+],
+[
+"manual",
+"simple",
+"human",
+1,
+"reapprove",
+[
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a100"
+]
+}
+],
+[
+"STEP_4",
+1,
+"gate",
+"hold:TST-1:g1:a100",
+"reapprove-needs-human",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"manual",
+"simple",
+"human",
+1,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"manual",
+"complex",
+null,
+0,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a0"
+]
+}
+],
+[
+"STEP_3_5",
+1,
+"gate",
+"hold:TST-1:g1:a0",
+"gate held for approval",
+1
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "manual"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "complex"
+}
+],
+[
+"note",
+"approval-cleared",
+null,
+null,
+null,
+{
+"epoch": 0,
+"generation": 0,
+"intent": "@HEX@",
+"reason": "mismatch",
+"ticket": "TST-1"
+}
+]
+],
+{},
+[]
+]
+],
+[
+"manual",
+"complex",
+null,
+0,
+"reapprove",
+[
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a100"
+]
+}
+],
+[
+"STEP_4",
+1,
+"gate",
+"hold:TST-1:g1:a100",
+"reapprove-needs-human",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"manual",
+"complex",
+null,
+0,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"manual",
+"complex",
+null,
+1,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a0"
+]
+}
+],
+[
+"STEP_3_5",
+1,
+"gate",
+"hold:TST-1:g1:a0",
+"gate held for approval",
+1
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "manual"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "complex"
+}
+]
+],
+{},
+[]
+]
+],
+[
+"manual",
+"complex",
+null,
+1,
+"reapprove",
+[
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a100"
+]
+}
+],
+[
+"STEP_4",
+1,
+"gate",
+"hold:TST-1:g1:a100",
+"reapprove-needs-human",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"manual",
+"complex",
+null,
+1,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"manual",
+"complex",
+"policy",
+0,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a0"
+]
+}
+],
+[
+"STEP_3_5",
+1,
+"gate",
+"hold:TST-1:g1:a0",
+"gate held for approval",
+1
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "manual"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "complex"
+}
+],
+[
+"note",
+"rule-mismatch",
+null,
+null,
+null,
+{
+"bash": "policy",
+"class": "complex",
+"fleetd": "human",
+"generation": 0,
+"intent": "@HEX@",
+"mode": "manual",
+"rule": "entry-gate",
+"ticket": "TST-1"
+}
+],
+[
+"note",
+"approval-cleared",
+null,
+null,
+null,
+{
+"epoch": 0,
+"generation": 0,
+"intent": "@HEX@",
+"reason": "mismatch",
+"ticket": "TST-1"
+}
+]
+],
+{},
+[
+[
+"TST-1",
+"control facts: rule mismatch at the entry-gate for TST-1: the gate passed on a policy approval, fleetd's rule over its own facts (mode manual, class complex) needs a person. The ticket is held for a person: run approve.sh TST-1 in your own terminal."
+]
+]
+]
+],
+[
+"manual",
+"complex",
+"policy",
+0,
+"reapprove",
+[
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a100"
+]
+}
+],
+[
+"STEP_4",
+1,
+"gate",
+"hold:TST-1:g1:a100",
+"reapprove-needs-human",
+2
+],
+[
+[
+[
+"note",
+"rule-mismatch",
+null,
+null,
+null,
+{
+"bash": "policy",
+"class": "complex",
+"fleetd": "human",
+"generation": 0,
+"intent": "@HEX@",
+"mode": "manual",
+"rule": "reapprove-gate",
+"ticket": "TST-1"
+}
+]
+],
+{},
+[
+[
+"TST-1",
+"control facts: rule mismatch at the reapprove-gate for TST-1: the gate passed on a policy approval, fleetd's rule over its own facts (mode manual, class complex) needs a person. The ticket is held for a person: run approve.sh TST-1 in your own terminal."
+]
+]
+]
+],
+[
+"manual",
+"complex",
+"policy",
+0,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"manual",
+"complex",
+"policy",
+1,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a0"
+]
+}
+],
+[
+"STEP_3_5",
+1,
+"gate",
+"hold:TST-1:g1:a0",
+"gate held for approval",
+1
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "manual"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "complex"
+}
+]
+],
+{},
+[]
+]
+],
+[
+"manual",
+"complex",
+"policy",
+1,
+"reapprove",
+[
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a100"
+]
+}
+],
+[
+"STEP_4",
+1,
+"gate",
+"hold:TST-1:g1:a100",
+"reapprove-needs-human",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"manual",
+"complex",
+"policy",
+1,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"manual",
+"complex",
+"human",
+0,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"from": "STEP_3",
+"hook": "STEP_4",
+"position": "",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-implement-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 1,
+"phase": "IMPLEMENT",
+"reason": "x",
+"sequence_index": null,
+"spawn": "STEP_4"
+}
+],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "manual"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "complex"
+}
+],
+[
+"note",
+"approval-observed",
+null,
+null,
+null,
+{
+"generation": 0,
+"intent": "@HEX@",
+"rule": "entry-gate",
+"ticket": "TST-1"
+}
+],
+[
+"policy",
+"phase-spawn",
+"phase-dispatch",
+"STEP_4",
+"allow",
+{
+"intent": "@HEX@"
+}
+]
+],
+{
+"CONTROL_APPROVAL": "human-observed",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "complex",
+"CONTROL_FACTS_REV": "2",
+"CONTROL_MODE": "manual"
+},
+[]
+]
+],
+[
+"manual",
+"complex",
+"human",
+0,
+"reapprove",
+[
+{
+"from": "PR_ITERATE",
+"hook": "STEP_4",
+"position": "STEP_4",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-implement-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 2,
+"phase": "IMPLEMENT",
+"reason": "x",
+"sequence_index": null,
+"spawn": "STEP_4"
+}
+],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[
+[
+"note",
+"approval-observed",
+null,
+null,
+null,
+{
+"generation": 1,
+"intent": "@HEX@",
+"rule": "reapprove-gate",
+"ticket": "TST-1"
+}
+],
+[
+"policy",
+"phase-spawn",
+"phase-dispatch",
+"STEP_4",
+"allow",
+{
+"intent": "@HEX@"
+}
+]
+],
+{
+"CONTROL_APPROVAL": "human-observed",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "complex",
+"CONTROL_FACTS_REV": "6",
+"CONTROL_MODE": "manual"
+},
+[]
+]
+],
+[
+"manual",
+"complex",
+"human",
+0,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+0
+],
+[
+[],
+{
+"CONTROL_APPROVAL": "human-observed",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "complex",
+"CONTROL_FACTS_REV": "6",
+"CONTROL_MODE": "manual"
+},
+[]
+]
+],
+[
+"manual",
+"complex",
+"human",
+1,
+"entry",
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a0"
+]
+}
+],
+[
+"STEP_3_5",
+1,
+"gate",
+"hold:TST-1:g1:a0",
+"gate held for approval",
+1
+],
+[
+[
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "manual"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "complex"
+}
+]
+],
+{},
+[]
+]
+],
+[
+"manual",
+"complex",
+"human",
+1,
+"reapprove",
+[
+{
+"announce_gate_hold": [
+"TST-1",
+"hold:TST-1:g1:a100"
+]
+}
+],
+[
+"STEP_4",
+1,
+"gate",
+"hold:TST-1:g1:a100",
+"reapprove-needs-human",
+2
+],
+[
+[],
+{},
+[]
+]
+],
+[
+"manual",
+"complex",
+"human",
+1,
+"probe",
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"",
+2
+],
+[
+[],
+{},
+[]
+]
+]
+],
+"kept": [
+[
+[
+[
+"genesis",
+null,
+null,
+null,
+null,
+{}
+],
+[
+"note",
+"fleetd-lines-start",
+null,
+null,
+null,
+{
+"intent": "@HEX@"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "mode",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "boundary",
+"ticket": "TST-1",
+"value": "auto"
+}
+],
+[
+"note",
+"ticket-fact",
+null,
+null,
+null,
+{
+"epoch": 0,
+"fact": "class",
+"from": null,
+"generation": 0,
+"intent": "@HEX@",
+"position": "STEP_3",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": "simple"
+}
+],
+[
+"policy",
+"plan-approval",
+"entry-gate",
+"STEP_3",
+"allow",
+{
+"epoch": 0,
+"intent": "@HEX@"
+}
+],
+[
+"policy",
+"phase-spawn",
+"phase-dispatch",
+"STEP_4",
+"allow",
+{
+"intent": "@HEX@"
+}
+]
+],
+{
+"CONTROL_APPROVAL": "policy",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "simple",
+"CONTROL_FACTS_REV": "3",
+"CONTROL_MODE": "auto"
+},
+[]
+],
+[
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"from": "STEP_3",
+"hook": "STEP_4",
+"position": "",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-implement-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 1,
+"phase": "IMPLEMENT",
+"reason": "x",
+"sequence_index": null,
+"spawn": "STEP_4"
+},
+{
+"from": "STEP_4",
+"hook": "STEP_4_5",
+"position": "STEP_4_5",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-verify-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 2,
+"phase": "VERIFY",
+"reason": "x",
+"sequence_index": null,
+"spawn": "STEP_4_5"
+},
+{
+"from": "STEP_4_5",
+"hook": "STEP_4_6",
+"position": "STEP_4_6",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-pr-review-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 3,
+"phase": "PR-REVIEW",
+"reason": "x",
+"sequence_index": null,
+"spawn": "STEP_4_6"
+}
+],
+[
+[
+[
+"note",
+"reap-mark",
+null,
+null,
+null,
+{
+"epoch": 0,
+"generation": 1,
+"intent": "@HEX@",
+"reap_seq": 5,
+"ticket": "TST-1"
+}
+],
+[
+"policy",
+"phase-spawn",
+"phase-dispatch",
+"STEP_4_5",
+"allow",
+{
+"intent": "@HEX@"
+}
+],
+[
+"policy",
+"plan-approval",
+"plan-changed",
+"STEP_4_5",
+"allow",
+{
+"epoch": 0,
+"intent": "@HEX@"
+}
+]
+],
+{
+"CONTROL_APPROVAL": "policy",
+"CONTROL_APPROVAL_CONTENT_ID": "@HEX@",
+"CONTROL_CLASS": "simple",
+"CONTROL_FACTS_REV": "8",
+"CONTROL_MODE": "auto"
+},
+[]
+]
+],
+[
+[
+{
+"from": "",
+"hook": "STEP_3",
+"position": "",
+"verdict": "allow"
+},
+{
+"from": "STEP_3",
+"hook": "STEP_4",
+"position": "",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-implement-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 1,
+"phase": "IMPLEMENT",
+"reason": "x",
+"sequence_index": null,
+"spawn": "STEP_4"
+},
+{
+"from": "STEP_4",
+"hook": "STEP_4_5",
+"position": "STEP_4_5",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-verify-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 2,
+"phase": "VERIFY",
+"reason": "x",
+"sequence_index": null,
+"spawn": "STEP_4_5"
+},
+{
+"from": "STEP_4_5",
+"hook": "STEP_4_6",
+"position": "STEP_4_6",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-pr-review-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 3,
+"phase": "PR-REVIEW",
+"reason": "x",
+"sequence_index": null,
+"spawn": "STEP_4_6"
+}
+],
+[
+[
+[
+"note",
+"approval-cleared",
+null,
+null,
+null,
+{
+"epoch": 0,
+"generation": 2,
+"intent": "@HEX@",
+"reason": "manifest-cleared",
+"ticket": "TST-1"
+}
+],
+[
+"note",
+"reap-mark",
+null,
+null,
+null,
+{
+"epoch": 0,
+"generation": 2,
+"intent": "@HEX@",
+"reap_seq": 8,
+"ticket": "TST-1"
+}
+],
+[
+"policy",
+"phase-spawn",
+"phase-dispatch",
+"STEP_4_6",
+"allow",
+{
+"intent": "@HEX@"
+}
+]
+],
+{
+"CONTROL_APPROVAL": "none",
+"CONTROL_APPROVAL_CONTENT_ID": "",
+"CONTROL_CLASS": "simple",
+"CONTROL_FACTS_REV": "11",
+"CONTROL_MODE": "auto"
+},
+[]
+]
+],
+"OK",
+[
+"",
+[
+"none",
+null
+],
+[
+[
+[
+"note",
+"class-reset",
+null,
+null,
+null,
+{
+"decision_seq": 13,
+"epoch": 0,
+"generation": 3,
+"intent": "@HEX@",
+"ticket": "TST-1",
+"via": "ledger"
+}
+]
+],
+{
+"CONTROL_APPROVAL": "none",
+"CONTROL_APPROVAL_CONTENT_ID": "",
+"CONTROL_CLASS": "",
+"CONTROL_FACTS_REV": "12",
+"CONTROL_MODE": "auto"
+},
+[]
+]
+],
+"OK",
+[
+"",
+[
+"none",
+null
+],
+[
+[
+[
+"note",
+"class-reset",
+null,
+null,
+null,
+{
+"decision_seq": 13,
+"epoch": 0,
+"generation": 3,
+"intent": "@HEX@",
+"ticket": "TST-1",
+"via": "ledger"
+}
+],
+[
+"request",
+"plan-approval",
+null,
+null,
+null,
+{}
+],
+[
+"decision",
+"plan-approval",
+null,
+null,
+"reject",
+{
+"stage": "Review"
+}
+],
+[
+"note",
+"reject-not-counted",
+null,
+null,
+null,
+{
+"decision_seq": 16,
+"epoch": 0,
+"generation": 3,
+"intent": "@HEX@",
+"ticket": "TST-1"
+}
+]
+],
+{
+"CONTROL_APPROVAL": "none",
+"CONTROL_APPROVAL_CONTENT_ID": "",
+"CONTROL_CLASS": "",
+"CONTROL_FACTS_REV": "12",
+"CONTROL_MODE": "auto"
+},
+[
+[
+"TST-1",
+"control facts: a rejection of TST-1 was recorded while the ticket was past its entry gate; the complexity class was not reset."
+]
+]
+]
+]
+],
+"rules": [
+[
+"OK",
+false,
+1
+],
+[
+"OK",
+false,
+1
+],
+[
+"OK",
+true,
+1
+],
+[
+"OK",
+true,
+1
+],
+[
+"OK",
+false,
+2
+],
+[
+"OK",
+false,
+2
+]
+],
+"two-user": "the same"
+}

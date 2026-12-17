@@ -1248,11 +1248,10 @@ class LeftAlone(_Case):
                     TID, 'RUN_LEFT_ALONE'))], line)
             self.click(h)
             self.cycle(h)
-            # Off the list, with a new start in the same run. The step itself
-            # waits for a decision, which a later slice asks for.
+            # Off the list, with a new start in the same run, and it runs.
             self.assertEqual([s['epoch'] for s in self.starts(h)], [1, 1])
-            self.assertEqual((self.codes(h), h.waits()),
-                             ([], 'JUDGE_AGAIN'))
+            self.assertEqual((self.codes(h), h.waits()), ([], ''))
+            self.assertIsNotNone(h.sup._children.get(TID))
             self.assertEqual(len(self.told), 1)
 
     def test_an_honest_log_is_queued_and_not_told(self):
@@ -1352,13 +1351,15 @@ class LeftAlone(_Case):
                 sup._left_alone_pass()
             self.assertEqual((self.codes(h), sup._left_due), ([], {TID}))
         for name, value in (('_store_ticket_hold_state', None),
-                            ('_find_unreleased_human_hold', {}),
-                            ('_find_unreleased_gate_hold', {})):
+                            ('_find_unreleased_human_hold', {})):
             with mock.patch.object(sup_mod, name, lambda *a, v=value: v):
                 sup._left_alone_pass()
             self.assertEqual((self.codes(h), sup._left_due), ([], {TID}),
                              name)
-        sup._left_alone_pass()
+        # A gate's hold line is no reason: no intake makes a hold of it.
+        with mock.patch.object(sup_mod, '_find_unreleased_gate_hold',
+                               lambda *a: {}):
+            sup._left_alone_pass()
         self.assertEqual(self.codes(h), ['RUN_LEFT_ALONE'])
 
     def test_it_leaves_the_list(self):

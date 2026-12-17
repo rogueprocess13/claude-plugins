@@ -288,7 +288,7 @@ def _gate_stop_recorded_for_hold(log_file, hold_id, held_at, tid=''):
 
 def reconcile_hold(table, tid, ticket_row, log_file, hb_log_file='',
                    lib_dir=None, entry_gate=None, answer_probe=None,
-                   reapprove_gate=None, facts_on=False):
+                   reapprove_gate=None, facts_on=False, decision_probe=None):
     """Decide the fate of one held ticket, dispatched by its `hold_kind`.
 
     An unregistered kind resolves to `UNAVAILABLE` rather than a guess —
@@ -311,6 +311,10 @@ def reconcile_hold(table, tid, ticket_row, log_file, hb_log_file='',
     log-plus-manifest shortcut off. It is never read from the environment,
     so a facts directory name inherited by a flag-off fleetd changes
     nothing here.
+    `decision_probe` gives the answer a person gave to the question of a
+    `'decision'` hold (managed only), '' for none yet. Such a hold is asked
+    about before anything else: the log, which a worker can write, has no
+    say in it.
     """
     kind = (ticket_row or {}).get('hold_kind') or ''
     hold_id = (ticket_row or {}).get('hold_id') or ''
@@ -320,6 +324,10 @@ def reconcile_hold(table, tid, ticket_row, log_file, hb_log_file='',
     held_at = (ticket_row or {}).get('held_at') or ''
     fenced_generation = (ticket_row or {}).get('fenced_generation')
     hold_reason = (ticket_row or {}).get('hold_reason') or ''
+
+    if kind == DECISION_KIND and decision_probe is not None:
+        return _reconcile_decision_hold(
+            tid, cycle, position, hold_id, hold_generation, decision_probe)
 
     # One-shot gate-stop (#529): this hold already gate-stopped and is
     # waiting on a human. Neither probe again nor write again.
@@ -344,6 +352,24 @@ def reconcile_hold(table, tid, ticket_row, log_file, hb_log_file='',
         fenced_generation=fenced_generation, answer_probe=answer_probe,
         hold_reason=hold_reason, reapprove_gate=reapprove_gate,
         facts_on=bool(facts_on))
+
+
+#: A hold that asks a person through the decision ledger, and the step each
+#: answer leads to.
+DECISION_KIND = 'decision'
+DECISION_STEPS = {'approve': 'STEP_4', 'reject': 'STEP_3_5'}
+
+
+def _reconcile_decision_hold(tid, cycle, position, hold_id, hold_generation,
+                             decision_probe):
+    """The `'decision'` release rule: a person's decision that names this
+    hold, and nothing else. No limit: the person is waited for as long as it
+    takes. Whether the decision counts for the next step is not asked here;
+    the judge asks it before the worker, and holds again when not."""
+    step = DECISION_STEPS.get(decision_probe())
+    return GateHoldDecision(
+        RELEASE if step else HOLD, tid, cycle, None, '', step or position,
+        'decided' if step else 'no decision yet', hold_id, hold_generation)
 
 
 def _reconcile_gate_hold(table, tid, cycle, position, hold_id,

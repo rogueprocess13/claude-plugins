@@ -110,6 +110,8 @@ class _Managed(am._Base):
         self.sup._facts = self.facts
         self.sup._notify_control = (
             lambda tid, text: self.posted.append(text) or True)
+        # The step after the merge is not what these tests are about.
+        self.sup._judged_locked = lambda *a, **kw: None
 
     def _merges(self):
         return self._gh_calls('pr merge')

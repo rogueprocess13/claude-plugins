@@ -2305,6 +2305,14 @@ DIRECTIVE_TOPICS = (TOPIC_DIRECTIVE, TOPIC_DIRECTIVE_EFFECTIVE,
                     TOPIC_DIRECTIVE_HOLD_TOLD)
 
 
+#: The `question` of a request for a decision on a plan.
+QUESTION_PLAN = 'approve-plan'
+#: `code`: why there is no request that stands, '' when there is one or an
+#: `answer`; `detail`: the ledger's code. `request`: the open request.
+Question = collections.namedtuple('Question',
+                                  'code detail answer request')
+
+
 def person_decision(record):
     """`(tid, answer, prefixes, stage)` of a person's terminal decision
     that the release rules read (type `plan-approval`, channel `terminal`,
@@ -2359,17 +2367,47 @@ def plan_sources(tid, repos_root):
         return None
     if os.path.isfile(os.path.join(tdir, cid.SIMPLE_FIX_FILE)):
         return cid.PlanSources(tdir, cid.PLAN_SIMPLE)
-    changes = Path(repos_root) / 'openspec' / 'changes'
-    low = tid.lower()
-    try:
-        found = [d for d in changes.iterdir()
-                 if d.is_dir() and (d.name.lower() == low
-                                    or d.name.lower().startswith(low + '-'))]
-    except OSError:
-        return None
+    found = openspec_changes(tid, repos_root)
     if len(found) != 1:
         return None
     return cid.PlanSources(tdir, cid.PLAN_OPENSPEC, str(found[0]))
+
+
+def openspec_changes(tid, repos_root):
+    """The openspec change directories named for the ticket."""
+    changes = Path(repos_root) / 'openspec' / 'changes'
+    low = tid.lower()
+    try:
+        return [d for d in changes.iterdir()
+                if d.is_dir() and (d.name.lower() == low
+                                   or d.name.lower().startswith(low + '-'))]
+    except OSError:
+        return []
+
+
+def several_changes(tid, repos_root):
+    """A detail for a plan that cannot be told: the first two openspec
+    changes of a ticket that has more than one and no `simple-fix.md`."""
+    tdir = ticket_dir(tid, repos_root)
+    if tdir is None or os.path.isfile(os.path.join(tdir,
+                                                   cid.SIMPLE_FIX_FILE)):
+        return ''
+    names = sorted(d.name for d in openspec_changes(tid, repos_root))
+    return (enforce.SEVERAL_CHANGES + '.'.join(
+        re.sub(r'[^A-Za-z0-9_-]', '_', name)[:27] for name in names[:2])
+        if len(names) > 1 else '')
+
+
+def other_plan(tid, repos_root):
+    """What else looks like a plan of a ticket whose plan is
+    `simple-fix.md`: the first openspec change named for it, as a cleaned
+    path, or ''. A person who is asked about one of two must know it."""
+    sources = plan_sources(tid, repos_root)
+    if sources is None or sources.plan != cid.PLAN_SIMPLE:
+        return ''
+    names = sorted(d.name for d in openspec_changes(tid, repos_root))
+    return ('openspec/changes/' + re.sub(r'[^A-Za-z0-9_.-]', '_', names[0])[
+        :100] if names else '')
 
 
 def read_notes(tid, repos_root):
@@ -3924,12 +3962,14 @@ class Recorder:
         leaves the ticket at its step, with no hold row and nothing said
         to a person, and runs the gate again on a later cycle), or None
         (the gate did not pass, or the ledger is faulted: today's inputs,
-        D4). Never raises."""
+        D4). Managed: always None, the judge of the next step decides who
+        must approve (control-enforcement). Never raises."""
         plan = self._plan_snapshot(tid) if exit_code == 0 else None
         self._submit({'k': 'gate', 'tid': tid, 'rule': rule,
                       'exit': exit_code, 'gen': generation,
                       'pos': position, 'obs': obs, 'plan': plan})
-        if exit_code != 0 or rule not in ('entry-gate', 'reapprove-gate'):
+        if (exit_code != 0 or self._managed
+                or rule not in ('entry-gate', 'reapprove-gate')):
             return None
         try:
             return self._gate_now(tid, obs or {}, plan, generation)
@@ -4203,6 +4243,12 @@ class Recorder:
             facts = self.index.ticket(tid)
             epoch = facts.epoch
             gen = self._generation.get(tid)
+            if self._managed and answer == ANSWER_REJECT:
+                # The "no" itself holds the ticket, at any time and for any
+                # content (`decisions.standing`). It resets no class: that
+                # would let the ticket classify itself again.
+                self.index.applied.setdefault(tid, set()).add(seq)
+                return False
         in_table = self._running_now(tid)
         running = in_table or self._group_running(tid)
         counted = (not running and reap_seq is not None and seq > reap_seq)
@@ -5057,6 +5103,96 @@ class Recorder:
                       f'({type(exc).__name__}: {exc})')
             return 'FACTS_PENDING'
 
+    def plan_now(self, tid):
+        """The plan as `judge_inputs` takes it."""
+        return self._plan_snapshot(tid)
+
+    def plan_detail(self, tid):
+        """Why its plan cannot be read, when that is known, else ''."""
+        try:
+            return several_changes(tid, self._repos_root(tid))
+        except Exception:  # noqa: BLE001 - only a word for the notice
+            return ''
+
+    def record_policy_now(self, tid, plan, generation, position,
+                          timeout=5.0):
+        """Write the policy approval of `plan` for the current run. '' when
+        this run has one for this content that counts."""
+        return self._write_now(tid, timeout, lambda: dc.record_policy(
+            self.ledger, tid, DECISION_TYPE, lambda: plan, 'enforce',
+            generation=generation, position=position,
+            ext={'epoch': self.epoch_of(tid)}, repeat_ext=('epoch',)))
+
+    def next_hold_number(self):
+        """A number for the id of a new hold. No two holds of one ticket
+        get the same: the first is answered by a record in between."""
+        return self.ledger.seq or 0
+
+    def question(self, tid, hold, reason, generation, position,
+                 may_ask=True, may_replace=True, timeout=5.0):
+        """What became of the question hold `hold` asks, and the request
+        for it when there must be one (design 5.2). Call `settle` first.
+
+        With no answer there is one open request that names this hold, this
+        run and the plan on disk: an expired one, one of another hold (the
+        store was lost) and one of an earlier plan get a successor.
+        `may_replace` False leaves one of an earlier plan for now; nobody
+        can approve by it. `may_ask` False: only look for the answer."""
+        try:
+            found = dc.asked(self.ledger, tid, hold)
+            self._see_fault()
+            if found.code != dc.OK:
+                return Question('FACTS_PENDING', '', '', None)
+            if found.answer or not may_ask:
+                return Question('', '', found.answer, found.request)
+            root = self._repos_root(tid)
+            sources = plan_sources(tid, root)
+            plan = (cid.compute(tid, DECISION_TYPE, 'plan-v1', sources)
+                    if sources is not None else None)
+            if plan is None or not plan.ok:
+                large = (plan is not None
+                         and plan.code == cid.CONTENT_TOO_LARGE_TO_SHOW)
+                return Question('PLAN_NOT_SHOWABLE' if large
+                                else 'PLAN_UNREADABLE',
+                                '' if large else self.plan_detail(tid), '',
+                                found.request)
+            with self._lock:
+                facts = self.index.tickets.get(tid) or TicketFacts()
+                ext = {'hold': hold, 'epoch': facts.epoch, 'reason': reason,
+                       'mode': facts.mode, 'class': facts.cls,
+                       'other_plan': other_plan(tid, root),
+                       # A decision ends the open request, so this stays
+                       # right for as long as one is open.
+                       'same_as_rejected':
+                           plan.content_id in found.rejected}
+            old = found.request
+            if old is not None:
+                had = old.get('ext') or {}
+                same = all(had.get(k) == ext[k] for k in ('hold', 'epoch'))
+                if same and (not may_replace or (
+                        old['content_id'] == plan.content_id
+                        and had.get('other_plan') == ext['other_plan'])):
+                    return Question('', '', '', old)
+            got = []
+
+            def write():
+                got.append(dc.create_request(
+                    self.ledger, tid, DECISION_TYPE, lambda: plan,
+                    QUESTION_PLAN, [ANSWER_APPROVE, ANSWER_REJECT],
+                    generation=generation, plan_id=plan.content_id,
+                    position=position, ext=ext,
+                    repeat_ext=('hold', 'epoch', 'other_plan')))
+                return got[-1]
+
+            code = self._write_now(tid, timeout, write)
+            if code:
+                return Question('DECISION_NOT_RECORDED', code, '', old)
+            return Question('', '', '', got[-1].record)
+        except Exception as exc:  # noqa: BLE001 - the hold stays
+            self._log(f'question of {tid} not asked '
+                      f'({type(exc).__name__}: {exc})')
+            return Question('FACTS_PENDING', '', '', None)
+
     # ── the drain (background thread) ──
 
     def drain_once(self):
@@ -5343,7 +5479,8 @@ class Recorder:
                 if decided:
                     self._decided.setdefault(tid, {}).update(decided)
             for seq, tid, answer, prefixes, stage in index.decisions:
-                if seq in index.applied.get(tid, set()):
+                if (seq in index.applied.get(tid, set())
+                        or self._managed and answer == ANSWER_REJECT):
                     continue
                 if seq > self._reap_seq.get(tid, head):
                     self._unclassified.append((seq, tid, answer, prefixes,
@@ -5783,7 +5920,11 @@ class Recorder:
           re-claim and reject clear it; an unreadable manifest counts as
           cleared): the facts say `none`, so a policy approval later
           written into the manifest alone is refused at implement (T52).
+
+        Managed: nothing. The manifest approves nothing there.
         """
+        if self._managed:
+            return
         try:
             manifest = self._manifest(tid)
         except Exception:  # noqa: BLE001
@@ -5843,8 +5984,8 @@ class Recorder:
             facts.questions_gate_seen = True
         self._observe(tid, obs, 'boundary', generation, position,
                       at_gate=True, marked=marked)
-        if intent.get('exit') != 0:
-            return
+        if intent.get('exit') != 0 or self._managed:
+            return  # managed: the judge decides and records
         rule = intent.get('rule')
         if rule not in ('entry-gate', 'reapprove-gate'):
             return

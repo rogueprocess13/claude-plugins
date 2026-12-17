@@ -12,8 +12,9 @@ file that is not managed, fleetd asks nothing here.
 
 The guard in the supervisor's `spawn_phase` and `spawn_router_aux` asks
 `judge` and `judge_aux` before every fork and accepts `SPAWN` only. fleetd's
-merge asks `merge_code`, and everything asks `ready` (slice E2a). The judge
-that writes a policy decision, holds or goes a step back comes with E2c.
+merge asks `merge_code`, and everything asks `ready` (slice E2a). The
+supervisor asks `judge` before that too (`_judge_locked`, slice E2c), and
+there it writes the policy decision, holds or goes a step back.
 
 The whole table is a fixture, `tests/fixtures/enforce-table.tsv`; a row
 changes there and here together.
@@ -49,6 +50,9 @@ WAIT_CODES = ('NOTES_UNREADABLE', 'PLAN_UNREADABLE', 'PLAN_NOT_SHOWABLE',
               'NOT_READY',     # `ready` said no between the pass and the fork
               'STEP_NOT_STORED',  # where it goes on is in memory only
               'JUDGE_AGAIN')   # the guard got another answer than `SPAWN`
+#: A detail of `PLAN_UNREADABLE` that starts with this names two openspec
+#: changes of a ticket that must have one.
+SEVERAL_CHANGES = 'changes.'
 #: The wait codes that go away without a person: tried again every cycle.
 BRIEF_CODES = ('FACTS_PENDING', 'HOLD_STATE_UNKNOWN', 'NOT_READY',
                'STEP_NOT_STORED', 'JUDGE_AGAIN')

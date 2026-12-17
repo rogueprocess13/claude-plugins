@@ -1,7 +1,7 @@
 """The cycle-trace harness with a managed supervisor (control-enforcement):
 a trusted managed deployment, a passing self-check, the recorder in this
-thread. Nothing writes a start record or a decision yet (later slices), so
-a test writes them itself with `begin` and `approve`.
+thread. A test writes the start record with `begin`, and a policy approval
+from before the judge with `approve`.
 """
 
 import sys
@@ -112,6 +112,11 @@ class ManagedHarness(FactsHarness):
         row = self.sup._spawn_holds._rows.get(TID) or {}
         return row.get('code', '')
 
+    def hold(self):
+        """The ticket's store row when it is held, else None."""
+        row = sup_mod._store_get_ticket(str(self.state_dir), TID) or {}
+        return row if row.get('held') else None
+
     def position(self):
         return (sup_mod._store_get_position(str(self.state_dir), TID)
                 or {}).get('position', '')
@@ -123,8 +128,7 @@ class ManagedHarness(FactsHarness):
     def passes(self, n=1):
         for _ in range(n):
             self.clock[0] += 1000
-            with self.sup._state_lock:
-                self.sup._consume_queue_locked()
+            self.sup._ledger_passes()
             self.sup._drain_offlock()
             self.sup._spawn_hold_pass()
             self.drain()
