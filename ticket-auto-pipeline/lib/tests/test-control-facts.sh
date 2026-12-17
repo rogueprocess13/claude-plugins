@@ -733,6 +733,39 @@ test_approve_deleted_reworded_struck_shown_with_the_mark() {
   }
 }
 
+# Two folders (the ticket dir in the tickets root, where approve.sh runs,
+# and none under REPOS_ROOT): a recorded question and a new bullet. The
+# listing and plan-approval's check of it read the same notes.md, so the
+# release goes through. Before 0.223.1 the listing read REPOS_ROOT only,
+# missed the new bullet, and the check refused every time (stuck).
+test_approve_two_folders_lists_what_plan_approval_checks() {
+  [ -r /proc/self/stat ] || return 0
+  local t="$WORK/q-two" rc k1 k2
+  _apf_build "$t" || return 1
+  _apf_live "$t"
+  printf '%s\n' "$CFF_PLUGIN_DIR" >"$t/home/.claude/skills/lib/.plugin-root"
+  _facts "$t/repos/ticket-facts" "$APF" CONTROL_WORKER_RUNNING=0
+  [ "$(_apf_run "$t")" = 0 ] && grep -q "^already_approved=false" "$t/shown" || {
+    echo "first run:"
+    cat "$t/shown"
+    return 1
+  }
+  mkdir -p "$t/repos/control-ledger"
+  printf '\n## Open Questions\n- [needs-human] Which currency applies?\n- [needs-human] And which rounding rule?\n' >>"$t/$APF--test/notes.md"
+  k1=$(_qkey '- [needs-human] Which currency applies?')
+  k2=$(_qkey '- [needs-human] And which rounding rule?')
+  _facts "$t/repos/ticket-facts" "$APF" CONTROL_WORKER_RUNNING=0 CONTROL_OPEN_UNRELEASED=1 "CONTROL_OPEN_KEYS=$k1"
+  rc=$(_apf_run "$t")
+  [ "$rc" = 0 ] && grep -q "Open questions for $APF (2):" "$t/shown" &&
+    grep -qF "  $k2  And which rounding rule?" "$t/shown" &&
+    ! grep -q 'changed while they were on screen' "$t/shown" &&
+    grep -q '^questions_released=2' "$t/shown" || {
+    echo "rc=$rc"
+    cat "$t/shown"
+    return 1
+  }
+}
+
 # The list changes while it is on screen: no decision, no questions_ack.
 test_approve_questions_changed_records_no_release() {
   [ -r /proc/self/stat ] || return 0
@@ -1049,6 +1082,7 @@ for t in test_load_unset_is_silent_and_reads_nothing test_load_ok_sets_the_names
   test_approve_planted_prefix_shown_and_acknowledged \
   test_approve_deleted_reworded_struck_shown_with_the_mark \
   test_approve_questions_changed_records_no_release \
+  test_approve_two_folders_lists_what_plan_approval_checks \
   test_approve_fresh_with_questions \
   test_approve_empty_list_clears_the_count \
   test_approve_stale_switch_with_questions_unreleased \

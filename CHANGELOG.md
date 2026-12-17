@@ -17,7 +17,7 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
-## fleet-controller 0.139.2 (2026-12-17) — plan review finds the workspace in the tickets root
+## 0.223.1 / fleet-controller 0.139.2 (2026-12-17) — the ticket workspace is found in the tickets root
 
 - Under phase dispatch fleetd looked for a ticket's workspace (`<TID>--slug`)
   under REPOS_ROOT only. A worker runs in the tickets root, and ticket-setup
@@ -36,8 +36,25 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
   imports nothing new. The class the merge rule reads
   (`resolve_ticket_complexity`) is read under the tickets root when it holds
   the workspace; the command is unchanged.
-- `features.json`: `TICKET_ROUTER_PLAN_REVIEW` no longer says that phase
-  dispatch skips the step; it runs STEP_2_2 through plan-review.sh.
+- One rule for both lookups (`fleetd/ticket_workspace.py`): a name at depth 1
+  or 2, a linked folder never entered, a plain file not counted. A link named
+  for the ticket, or several names, end the search with None and never send
+  it on to REPOS_ROOT. A link alone under REPOS_ROOT is now no workspace in
+  phase dispatch too (before, plan review followed it). The plan's openspec
+  change is taken from the root that holds the ticket folder.
+- `gate-check.sh` runs in the tickets root when fleetd knows it, as the
+  manual router runs it (its `resolve_ticket_dir "$TID" "."` looked in
+  fleetd's own working directory). Unknown: fleetd's own, as before.
+- `terminal_decision.py` (`plan-id`, `questions`, `plan-approval`,
+  `plan-rejection`) looks under the tickets root first: `--tickets-root`,
+  else its working directory, which is where approve.sh runs.
+- ticket-auto-pipeline 0.223.1: approve.sh passes `--ticket-dir` to the
+  `questions` listing, so the list a person sees and plan-approval's check of
+  it read the same notes.md. Before, with two folders, a new open bullet made
+  that check fail every time.
+- Outside the bug fix, a wording correction: `features.json`'s
+  `TICKET_ROUTER_PLAN_REVIEW` no longer says that phase dispatch skips the
+  step; it runs STEP_2_2 through plan-review.sh.
 
 ## fleet-controller 0.139.1 (2026-12-17) — the decision contract, two corrections
 

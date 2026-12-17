@@ -543,6 +543,15 @@ class WorkspaceDirTest(unittest.TestCase):
         path.mkdir()
         return str(path)
 
+    def test_the_repos_root_lookup_is_unchanged(self):
+        # The old call (origin/main has it): one folder found, two not.
+        found = self._make(self.repos)
+        self.assertEqual(phase_mod._resolve_ticket_dir(TID, str(self.repos)),
+                         found)
+        self._make(self.repos, 'other')
+        self.assertIsNone(phase_mod._resolve_ticket_dir(TID,
+                                                        str(self.repos)))
+
     def test_unknown_tickets_root_is_repos_root_alone(self):
         found = self._make(self.repos)
         self.assertEqual(
@@ -560,6 +569,98 @@ class WorkspaceDirTest(unittest.TestCase):
         self._make(self.repos)
         self.assertIsNone(phase_mod.resolve_workspace_dir(
             TID, str(self.tickets), str(self.repos)))
+
+
+class OneRuleTest(unittest.TestCase):
+    """Phase dispatch and the facts recorder find a workspace by one rule
+    (`ticket_workspace`), so they never read two different folders. A link
+    named for the ticket in the tickets root ends the search with None."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.tickets = self.root / 'project'
+        self.repos = self.root / 'repos'
+        self.elsewhere = self.root / 'elsewhere'
+        for d in (self.tickets, self.repos, self.elsewhere):
+            d.mkdir()
+        (self.elsewhere / 'notes.md').write_text(
+            '## Complexity\n**Score:** simple\n')
+
+    def _real(self, where, slug='real'):
+        path = where / f'{TID}--{slug}'
+        path.mkdir()
+        (path / 'notes.md').write_text('## Complexity\n**Score:** simple\n')
+        return str(path)
+
+    def _link(self, where, slug='link'):
+        (where / f'{TID}--{slug}').symlink_to(self.elsewhere)
+
+    def _answers(self):
+        from fleetd import facts as facts_mod
+        t, r = str(self.tickets), str(self.repos)
+        return (phase_mod.resolve_workspace_dir(TID, t, r),
+                facts_mod.ticket_dir(TID, r, t),
+                phase_mod.resolve_ticket_complexity(
+                    TID, repos_root=r, lib_dir=str(LIB), tickets_root=t))
+
+    def test_a_link_in_the_tickets_root_ends_the_search(self):
+        self._link(self.tickets)
+        self._real(self.repos)
+        self.assertEqual(self._answers(), (None, None, ''))
+
+    def test_a_link_and_a_folder_in_the_tickets_root_are_none(self):
+        self._link(self.tickets)
+        self._real(self.tickets)
+        self._real(self.repos)
+        self.assertEqual(self._answers(), (None, None, ''))
+
+    def test_a_link_under_repos_root_is_none(self):
+        self._link(self.repos)
+        self.assertEqual(self._answers(), (None, None, ''))
+
+    def test_a_link_inside_a_linked_folder_is_not_entered(self):
+        inner = self.elsewhere / 'sub'
+        inner.mkdir()
+        (inner / f'{TID}--deep').mkdir()
+        (self.tickets / 'linked').symlink_to(inner)
+        found = self._real(self.repos)
+        self.assertEqual(self._answers()[:2], (found, found))
+
+    def test_a_plain_file_of_that_name_is_not_counted(self):
+        (self.tickets / f'{TID}--file').write_text('x')
+        found = self._real(self.repos)
+        self.assertEqual(self._answers(), (found, found, 'simple'))
+
+    def test_one_real_folder_in_the_tickets_root(self):
+        found = self._real(self.tickets)
+        self._real(self.repos)
+        self.assertEqual(self._answers(), (found, found, 'simple'))
+
+
+class GateCheckCwdTest(_Case):
+    """gate-check.sh runs in the tickets root, as the manual router runs
+    it, so its `resolve_ticket_dir "$TID" "."` finds the workspace."""
+
+    def test_run_gate_check_runs_in_the_given_folder(self):
+        lib = self.ws.root / 'stublib'
+        lib.mkdir()
+        out = self.ws.root / 'gate-cwd'
+        (lib / 'gate-check.sh').write_text(f'pwd -P >"{out}"\nexit 0\n')
+        self.assertEqual(phase_mod.run_gate_check(
+            TID, self.log, lib_dir=str(lib), cwd=str(self.ws.ticket_dir)), 0)
+        self.assertEqual(out.read_text().strip(),
+                         str(self.ws.ticket_dir.resolve()))
+
+    def test_the_entry_gate_gets_the_tickets_root(self):
+        self.ws.exec_done()
+        with mock.patch.dict(os.environ,
+                             {'FLEETD_WORKSPACE': str(self.ws.root)}), \
+                mock.patch.object(phase_mod, 'run_gate_check',
+                                  return_value=2) as gate:
+            self.dispatch('STEP_2_5')
+        self.assertEqual(gate.call_args.kwargs.get('cwd'), str(self.ws.root))
 
 
 class SkipDecisionTest(unittest.TestCase):

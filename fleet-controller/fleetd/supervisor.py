@@ -11455,8 +11455,11 @@ class Supervisor:
                 self._facts_mod.add_notes_headings(
                     tid, self._facts_repos_root(tid),
                     self._facts_tickets_root(tid))
+            # In the tickets root, as the manual router runs it:
+            # gate-check.sh finds the workspace under ".".
             exit_code = _phase_mod.run_gate_check(
-                tid, log_file, hb_log_file=hb_log_file)
+                tid, log_file, hb_log_file=hb_log_file,
+                cwd=_tickets_root(self._state_dir) or None)
             answer = self._facts_gate(tid, 'entry-gate', exit_code, log_file,
                                       step_id)
             if answer == _FACTS_GATE_RETRY:
@@ -12249,7 +12252,8 @@ class Supervisor:
             # The reapprove gate, run the way the entry gate is: the amended
             # plan holds for a person's approval (exit 1) or stops (exit 2).
             reapprove_exit = _phase_mod.run_gate_check(
-                tid, log_file, hb_log_file=hb_log_file, mode='reapprove')
+                tid, log_file, hb_log_file=hb_log_file, mode='reapprove',
+                cwd=_tickets_root(self._state_dir) or None)
             # `hold` cannot be answered here: a reap waits for the first
             # ledger read (`_facts_wait_reaps`), and once that read is done
             # it is never undone (`Recorder.loading` stays False).

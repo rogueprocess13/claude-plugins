@@ -2328,16 +2328,29 @@ class TestResolveTicketComplexityTicketsRoot(unittest.TestCase):
             tickets, repos = self._roots(tmp, 'tickets')
             self.assertEqual(self._class(tickets, repos), 'simple')
 
+    def test_the_old_call_is_unchanged(self):
+        # The call origin/main makes: REPOS_ROOT alone.
+        with tempfile.TemporaryDirectory() as tmp:
+            tickets, repos = self._roots(tmp, 'repos')
+            self.assertEqual(resolve_ticket_complexity(
+                'CRE-9', repos_root=repos, lib_dir=str(TICKET_AUTO_LIB)),
+                'simple')
+            self.assertEqual(resolve_ticket_complexity(
+                'CRE-9', repos_root=tickets, lib_dir=str(TICKET_AUTO_LIB)),
+                '')
+
     def test_repos_root_only_is_still_found(self):
         with tempfile.TemporaryDirectory() as tmp:
             tickets, repos = self._roots(tmp, 'repos')
             self.assertEqual(self._class(tickets, repos), 'simple')
 
-    def test_equal_folders_unchanged(self):
+    def test_equal_folders_match_the_old_call(self):
         with tempfile.TemporaryDirectory() as tmp:
             _, repos = self._roots(tmp, 'repos')
-            self.assertEqual(self._class(repos, repos), 'simple')
-            self.assertEqual(self._class('', repos), 'simple')
+            old = resolve_ticket_complexity(
+                'CRE-9', repos_root=repos, lib_dir=str(TICKET_AUTO_LIB))
+            self.assertEqual(self._class(repos, repos), old)
+            self.assertEqual(self._class('', repos), old)
 
     def test_the_merge_inputs_pass_the_tickets_root(self):
         from fleetd import orchestration

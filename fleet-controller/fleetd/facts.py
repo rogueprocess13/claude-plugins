@@ -64,6 +64,7 @@ try:
     from . import enforce
     from . import ledger as lg
     from . import risk_versions as rv
+    from . import ticket_workspace as tw
     from . import worker_file as wf
     from .redact import redact
 except ImportError:  # run as a plain script
@@ -74,6 +75,7 @@ except ImportError:  # run as a plain script
     from fleetd import enforce
     from fleetd import ledger as lg
     from fleetd import risk_versions as rv
+    from fleetd import ticket_workspace as tw
     from fleetd import worker_file as wf
     from fleetd.redact import redact
 
@@ -2457,59 +2459,37 @@ def person_decision(record, managed=False):
             stage)
 
 
-def _ticket_dirs(tid, root_dir):
-    """Every directory under `root_dir` (depth <= 2) named
-    `{tid}--[a-z0-9-]+`, links left out."""
-    if not root_dir or not _TICKET.match(tid or ''):
-        return set()
-    root = Path(root_dir)
-    if not root.is_dir():
-        return set()
-    pattern = re.compile(rf'{re.escape(tid)}--[a-z0-9-]+\Z', re.IGNORECASE)
-    found = set()
-    for depth in ('*', '*/*'):
-        for candidate in root.glob(depth):
-            if (pattern.match(candidate.name) and candidate.is_dir()
-                    and not candidate.is_symlink()):
-                found.add(candidate)
-    return found
-
-
 def ticket_dir(tid, repos_root, tickets_root=''):
-    """The one directory named `{tid}--[a-z0-9-]+` (depth <= 2), as
-    `resolve_ticket_dir` finds it: under `tickets_root` first (a worker runs
-    there and ticket-setup makes the folder in its working directory), then
-    under `repos_root`. None for none or more than one; several under the
-    tickets root are never a reason to look under `repos_root`. With no
-    tickets root, or the same folder, the answer is the REPOS_ROOT one."""
-    if tickets_root:
-        found = _ticket_dirs(tid, tickets_root)
-        if found:
-            return str(found.pop()) if len(found) == 1 else None
-    found = _ticket_dirs(tid, repos_root)
-    return str(found.pop()) if len(found) == 1 else None
+    """The ticket's workspace, by `ticket_workspace`'s rule (the one
+    phase dispatch uses): under `tickets_root` first (a worker runs there
+    and ticket-setup makes the folder in its working directory), then under
+    `repos_root`. None for none, several, or a link; several or a link under
+    the tickets root end the search. With no tickets root, or the same
+    folder, the answer is the REPOS_ROOT one."""
+    return tw.resolve(tid, tickets_root, repos_root)
 
 
 def plan_sources(tid, repos_root, tickets_root=''):
     """The `content_id.PlanSources` of the ticket's plan, as
     `resolve_plan_artifact` finds it without the log's own record:
     `simple-fix.md` in the ticket directory, else the one openspec change
-    directory named for the ticket. None when there is no plan."""
-    tdir = ticket_dir(tid, repos_root, tickets_root)
+    directory named for the ticket, in the root that holds the ticket
+    directory (bash resolves both under "."). None when there is no
+    plan."""
+    tdir, root = tw.locate(tid, tickets_root, repos_root)
     if tdir is None:
         return None
     if os.path.isfile(os.path.join(tdir, cid.SIMPLE_FIX_FILE)):
         return cid.PlanSources(tdir, cid.PLAN_SIMPLE)
-    found = openspec_changes(tid, repos_root, tickets_root)
+    found = openspec_changes(tid, root)
     if len(found) != 1:
         return None
     return cid.PlanSources(tdir, cid.PLAN_OPENSPEC, str(found[0]))
 
 
-def _openspec_changes_under(tid, root_dir):
-    if not root_dir:
-        return []
-    changes = Path(root_dir) / 'openspec' / 'changes'
+def openspec_changes(tid, repos_root):
+    """The openspec change directories named for the ticket."""
+    changes = Path(repos_root) / 'openspec' / 'changes'
     low = tid.lower()
     try:
         return [d for d in changes.iterdir()
@@ -2519,26 +2499,14 @@ def _openspec_changes_under(tid, root_dir):
         return []
 
 
-def openspec_changes(tid, repos_root, tickets_root=''):
-    """The openspec change directories named for the ticket: under the
-    tickets root when it holds any (the worker's working directory), else
-    under `repos_root`."""
-    if tickets_root:
-        found = _openspec_changes_under(tid, tickets_root)
-        if found:
-            return found
-    return _openspec_changes_under(tid, repos_root)
-
-
 def several_changes(tid, repos_root, tickets_root=''):
     """A detail for a plan that cannot be told: the first two openspec
     changes of a ticket that has more than one and no `simple-fix.md`."""
-    tdir = ticket_dir(tid, repos_root, tickets_root)
+    tdir, root = tw.locate(tid, tickets_root, repos_root)
     if tdir is None or os.path.isfile(os.path.join(tdir,
                                                    cid.SIMPLE_FIX_FILE)):
         return ''
-    names = sorted(d.name for d in openspec_changes(tid, repos_root,
-                                                    tickets_root))
+    names = sorted(d.name for d in openspec_changes(tid, root))
     return (enforce.SEVERAL_CHANGES + '.'.join(
         re.sub(r'[^A-Za-z0-9_-]', '_', redact(name))[:27]
         for name in names[:2])
@@ -2552,8 +2520,8 @@ def other_plan(tid, repos_root, tickets_root=''):
     sources = plan_sources(tid, repos_root, tickets_root)
     if sources is None or sources.plan != cid.PLAN_SIMPLE:
         return ''
-    names = sorted(d.name for d in openspec_changes(tid, repos_root,
-                                                    tickets_root))
+    root = tw.locate(tid, tickets_root, repos_root)[1]
+    names = sorted(d.name for d in openspec_changes(tid, root))
     return ('openspec/changes/' + re.sub(
         r'[^A-Za-z0-9_.-]', '_', redact(names[0]))[:100] if names else '')
 

@@ -344,6 +344,8 @@ class TicketsRoot(unittest.TestCase):
             b'# N\n\n## Complexity\n\n**Score:** complex\n')
         if plan == 'simple':
             (tdir / 'simple-fix.md').write_text('# Fix\n')
+        elif plan == 'none':
+            pass
         else:
             change = where / 'openspec' / 'changes' / f'{TID.lower()}-thing'
             change.mkdir(parents=True)
@@ -367,22 +369,51 @@ class TicketsRoot(unittest.TestCase):
         self.assertEqual(Path(sources.change_dir).parent.parent.parent,
                          self.tickets)
 
+    def test_the_repos_root_calls_are_unchanged(self):
+        # The old two-argument calls, as origin/main has them.
+        tdir = self._workspace(self.repos, plan='openspec')
+        self.assertEqual(f.ticket_dir(TID, str(self.repos)), str(tdir))
+        self.assertIn(b'complex', f.read_notes(TID, str(self.repos)))
+        sources = f.plan_sources(TID, str(self.repos))
+        self.assertEqual(sources.ticket_dir, str(tdir))
+        self.assertEqual(Path(sources.change_dir).parent.parent.parent,
+                         self.repos)
+        self.assertIsNone(f.ticket_dir(TID, str(self.tickets)))
+
     def test_repos_root_only_is_still_found(self):
         tdir = self._workspace(self.repos, plan='openspec')
         self.assertEqual(f.ticket_dir(TID, str(self.repos),
                                       str(self.tickets)), str(tdir))
-        self.assertIsNotNone(f.read_notes(TID, str(self.repos),
-                                          str(self.tickets)))
         sources = f.plan_sources(TID, str(self.repos), str(self.tickets))
         self.assertEqual(sources.ticket_dir, str(tdir))
 
-    def test_equal_folders_and_unknown_tickets_root_are_unchanged(self):
-        tdir = self._workspace(self.repos)
+    def test_equal_folders_and_unknown_tickets_root_match_the_old_call(self):
+        self._workspace(self.repos)
         for tickets in (str(self.repos), ''):
             self.assertEqual(f.ticket_dir(TID, str(self.repos), tickets),
-                             str(tdir))
+                             f.ticket_dir(TID, str(self.repos)))
             self.assertEqual(f.plan_sources(TID, str(self.repos), tickets),
                              f.plan_sources(TID, str(self.repos)))
+
+    def test_the_plan_change_comes_from_the_workspace_root(self):
+        # The workspace under REPOS_ROOT, a change of that name only in the
+        # tickets root: not this workspace's plan.
+        self._workspace(self.repos, plan='none')
+        change = self.tickets / 'openspec' / 'changes' / f'{TID.lower()}-x'
+        change.mkdir(parents=True)
+        self.assertIsNone(f.plan_sources(TID, str(self.repos),
+                                         str(self.tickets)))
+        # The workspace in the tickets root: its change, not REPOS_ROOT's.
+        other = self.repos / 'openspec' / 'changes' / f'{TID.lower()}-y'
+        other.mkdir(parents=True)
+        shutil_dir = self.repos / f'{TID}--thing'
+        for child in shutil_dir.iterdir():
+            child.unlink()
+        shutil_dir.rmdir()
+        tdir = self._workspace(self.tickets, plan='none')
+        sources = f.plan_sources(TID, str(self.repos), str(self.tickets))
+        self.assertEqual((sources.ticket_dir, sources.change_dir),
+                         (str(tdir), str(change)))
 
     def test_several_under_the_tickets_root_is_none(self):
         self._workspace(self.repos)

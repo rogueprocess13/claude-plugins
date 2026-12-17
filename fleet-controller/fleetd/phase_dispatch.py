@@ -47,6 +47,7 @@ from fleetd import helper as _helper
 from fleetd import spawn_backend
 from fleetd import spawn_hold
 from fleetd import spawner_client
+from fleetd import ticket_workspace as _workspace
 from fleetd import worker_file
 
 # ── Paths ───────────────────────────────────────────────────────────────────
@@ -1420,55 +1421,20 @@ def _parse_env_file(env_file):
             for name, value in _ENV_EXPORT_RE.findall(text)}
 
 
-def _ticket_dir_matches(tid, root_dir):
-    """Every directory under `root_dir` (depth <= 2) named
-    `{tid}--[a-z0-9-]+`, sorted; [] for no root or no folder."""
-    if not root_dir:
-        return []
-    root = Path(root_dir)
-    if not root.is_dir():
-        return []
-    pattern = re.compile(rf'^{re.escape(tid)}--[a-z0-9-]+$', re.IGNORECASE)
-    matches = []
-    for depth_glob in ('*', '*/*'):
-        for candidate in root.glob(depth_glob):
-            if candidate.is_dir() and pattern.match(candidate.name):
-                matches.append(candidate)
-    return sorted(set(matches))
-
-
 def _resolve_ticket_dir(tid, repos_root):
-    """Mirrors `lib/ticket-dir.sh`'s `resolve_ticket_dir`: the one directory
-    under `repos_root` (depth <= 2) matching `{tid}--[a-z0-9-]+`.
-
-    None (unresolved) when zero or more-than-one match — a ticket directory
-    is either found uniquely or it isn't; ambiguity is not this caller's to
-    guess at, same as the bash original refusing on `count -eq 2`.
-    """
-    matches = _ticket_dir_matches(tid, repos_root)
-    if len(matches) == 1:
-        return str(matches[0])
-    return None
+    """The one `{tid}--[a-z0-9-]+` folder under `repos_root` (depth <= 2),
+    by `ticket_workspace`'s rule: None for none, several, or a link."""
+    return _workspace.resolve(tid, '', repos_root)
 
 
 def resolve_workspace_dir(tid, tickets_root, repos_root):
-    """The ticket's workspace where the worker made it.
-
-    A worker runs in the tickets root, and `ticket-setup` creates
-    `{tid}--slug` in its working directory, so the tickets root is looked at
-    first. REPOS_ROOT is looked at only when the tickets root is unknown
-    ('') or holds no match, so a deployment where the two folders are the
-    same, or where the tickets root is unknown, finds what it found before.
-    Several matches under the tickets root are unresolved (None), never a
-    reason to look elsewhere.
-    """
-    if tickets_root:
-        matches = _ticket_dir_matches(tid, tickets_root)
-        if len(matches) == 1:
-            return str(matches[0])
-        if matches:
-            return None
-    return _resolve_ticket_dir(tid, repos_root)
+    """The ticket's workspace where the worker made it: the tickets root
+    first, then REPOS_ROOT, by `ticket_workspace`'s rule (the one `facts`
+    uses too). Several names, or a link, under the tickets root end the
+    search with None and never send it on to REPOS_ROOT. With the two
+    folders the same, or the tickets root unknown (''), the answer is the
+    REPOS_ROOT one."""
+    return _workspace.resolve(tid, tickets_root, repos_root)
 
 
 def _resolve_worktrees(tid, repos_root):
@@ -2265,10 +2231,15 @@ def resolve_ticket_complexity(tid, repos_root='', lib_dir=None, timeout=30,
     absent `AUTONOMY` already does — never raises.
 
     The workspace is looked for where `resolve_workspace_dir` looks: the
-    tickets root when it holds a `{tid}--slug` folder, else `repos_root`.
-    The command is the same; only its root argument is chosen here.
+    tickets root when it holds a `{tid}--slug` name (a link or several
+    there: ''), else `repos_root`. The command is the same; only its root
+    argument is chosen here.
     """
-    if tickets_root and _ticket_dir_matches(tid, tickets_root):
+    if tickets_root and _workspace.matches(tid, tickets_root):
+        # The tickets root ends the search (`ticket_workspace`'s rule): a
+        # link or several names there are no class, as for plan review.
+        if _workspace.resolve(tid, tickets_root) is None:
+            return ''
         repos_root = tickets_root
     lib_dir = lib_dir or _helper.script_lib_dir_text()
     try:
@@ -2460,13 +2431,17 @@ def _distinct_reconcile_cycles(log_lines):
 
 
 def run_gate_check(tid, log_file, hb_log_file='', mode='entry', lib_dir=None,
-                   timeout=60):
+                   timeout=60, cwd=None):
     """Run `gate-check.sh` for STEP_2_5/STEP_3 and return its exit code.
 
     Returns `2` (the table's own "structural failure" code) when the script
     cannot even be invoked (missing lib, timeout) — fails toward the gate-stop
     branch rather than toward silent auto-approval, matching every other
     fail-closed resolver in this module.
+
+    `cwd`: the tickets root when known. gate-check.sh resolves the ticket's
+    workspace under its working directory ("."), as on the manual path,
+    where the router runs in the tickets root. None keeps fleetd's own.
     """
     lib = Path(lib_dir) if lib_dir else ticket_auto_lib_dir()
     script = lib / 'gate-check.sh'
@@ -2475,8 +2450,9 @@ def run_gate_check(tid, log_file, hb_log_file='', mode='entry', lib_dir=None,
     args = ['bash', str(script), tid, str(log_file), str(hb_log_file or ''),
             '--mode', mode]
     try:
+        extra = {'cwd': cwd} if cwd else {}
         proc = _helper.run_helper('gate-check', args, capture_output=True,
-                                  text=True, timeout=timeout)
+                                  text=True, timeout=timeout, **extra)
     except (OSError, subprocess.SubprocessError):
         return 2
     return proc.returncode
