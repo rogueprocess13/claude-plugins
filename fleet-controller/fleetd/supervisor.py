@@ -6040,6 +6040,7 @@ class Supervisor:
                 _control_state.path('ledger', state),
                 _control_state.path('ledger-pending', state), facts_dir,
                 repos_root=self._facts_repos_root,
+                tickets_root=self._facts_tickets_root,
                 manifest=self._facts_manifest, worker_seen=worker_seen,
                 position_of=position_of, notify=self._facts_notify,
                 threaded=threaded, latest_generation=latest_generation,
@@ -6165,6 +6166,12 @@ class Supervisor:
         found = _control_state.repos_root()
         return str(found) if found else ''
 
+    def _facts_tickets_root(self, tid):
+        """The folder the ticket's workers run in, where ticket-setup makes
+        its workspace: looked at before REPOS_ROOT for notes.md and the
+        plan. '' when unknown."""
+        return _tickets_root(self._state_dir)
+
     def _facts_manifest(self, tid):
         if _gate_hold_mod is None:
             return None
@@ -6181,7 +6188,8 @@ class Supervisor:
         the preamble's branch fields (slice 4a)."""
         lines = _log_lines(log_file) if log_file else []
         bracket = lines[offset:] if isinstance(offset, int) else None
-        notes = self._facts_mod.read_notes(tid, self._facts_repos_root(tid))
+        notes = self._facts_mod.read_notes(
+            tid, self._facts_repos_root(tid), self._facts_tickets_root(tid))
         return self._facts_mod.gather(
             lines, notes, step=step, bracket=bracket, explicit=explicit,
             preamble_mode=preamble_mode, whole=whole,
@@ -7031,8 +7039,9 @@ class Supervisor:
         """The class notes.md gives now (`get_complexity`'s rule), '' when
         it has none or cannot be read."""
         try:
-            data = self._facts_mod.read_notes(tid,
-                                              self._facts_repos_root(tid))
+            data = self._facts_mod.read_notes(
+                tid, self._facts_repos_root(tid),
+                self._facts_tickets_root(tid))
             return self._facts_mod.class_from_notes(data) if data else ''
         except Exception:  # noqa: BLE001
             return ''
@@ -11444,7 +11453,8 @@ class Supervisor:
                     reason, counters, step_from=step_id)
             if self._deployment.managed:
                 self._facts_mod.add_notes_headings(
-                    tid, self._facts_repos_root(tid))
+                    tid, self._facts_repos_root(tid),
+                    self._facts_tickets_root(tid))
             exit_code = _phase_mod.run_gate_check(
                 tid, log_file, hb_log_file=hb_log_file)
             answer = self._facts_gate(tid, 'entry-gate', exit_code, log_file,
@@ -12555,7 +12565,10 @@ class Supervisor:
                'REPOS_ROOT': repos_root,
                'FLEET_STATE_DIR': str(self._state_dir),
                'FLEET_PIPELINE_LOG_DIR': _resolved_log_dir(self._state_dir),
-               'generation': record.get('generation') or '', 'cwd': cwd}
+               'generation': record.get('generation') or '', 'cwd': cwd,
+               # Where the worker made the ticket's workspace; looked at
+               # before REPOS_ROOT (the class read for the merge rule).
+               'tickets_root': _tickets_root(self._state_dir)}
         ctx['env'] = _orchestration_mod.build_item_env(ctx)
         # Credentials by group; an item gets a group only when it needs it.
         ctx['secret_env'] = _orchestration_mod.secret_env()

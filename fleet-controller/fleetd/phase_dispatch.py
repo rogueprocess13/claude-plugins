@@ -2254,7 +2254,8 @@ def resolve_ticket_type(tid, lib_dir=None, timeout=30):
 # implementation of either.
 
 
-def resolve_ticket_complexity(tid, repos_root='', lib_dir=None, timeout=30):
+def resolve_ticket_complexity(tid, repos_root='', lib_dir=None, timeout=30,
+                              tickets_root=''):
     """The ticket's complexity score (`simple`/`complex`), or `''` if
     unresolvable.
 
@@ -2262,7 +2263,13 @@ def resolve_ticket_complexity(tid, repos_root='', lib_dir=None, timeout=30):
     ineligible, so an unresolvable complexity (no workspace directory found,
     no `notes.md`, no `## Complexity` section) fails closed the same way an
     absent `AUTONOMY` already does — never raises.
+
+    The workspace is looked for where `resolve_workspace_dir` looks: the
+    tickets root when it holds a `{tid}--slug` folder, else `repos_root`.
+    The command is the same; only its root argument is chosen here.
     """
+    if tickets_root and _ticket_dir_matches(tid, tickets_root):
+        repos_root = tickets_root
     lib_dir = lib_dir or _helper.script_lib_dir_text()
     try:
         proc = _helper.run_helper(

@@ -29,6 +29,13 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
   `--ticket-dir` and the observer contract's `{TICKET_DIR}` use it. Where the
   two folders are the same, or the tickets root is unknown, the result is the
   one found before. The stop now names both places.
+- The same order now holds for the other two lookups. With
+  `FLEET_CONTROL_FACTS` on, `facts.py` reads notes.md and the plan (the
+  ticket folder and its openspec change) under the tickets root first; the
+  recorder gets the tickets root from fleetd as a callback, and `facts.py`
+  imports nothing new. The class the merge rule reads
+  (`resolve_ticket_complexity`) is read under the tickets root when it holds
+  the workspace; the command is unchanged.
 - `features.json`: `TICKET_ROUTER_PLAN_REVIEW` no longer says that phase
   dispatch skips the step; it runs STEP_2_2 through plan-review.sh.
 

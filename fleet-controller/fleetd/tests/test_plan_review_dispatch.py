@@ -489,6 +489,43 @@ class TicketsRootTest(_Case):
             str(self.ws.ticket_dir))
 
 
+class FactsTicketsRootTest(_Case):
+    """With control facts on, fleetd reads notes.md where the worker made
+    the workspace, and the merge's class read gets the tickets root."""
+
+    def _roots(self, tickets_root, repos_root):
+        return mock.patch.dict(os.environ, {
+            'FLEETD_WORKSPACE': str(tickets_root),
+            'REPOS_ROOT': str(repos_root)})
+
+    def _notes_class(self, tickets_root, repos_root):
+        from fleetd import facts as facts_mod
+        self.sup._facts_mod = facts_mod
+        with self._roots(tickets_root, repos_root):
+            return self.sup._facts_notes_class(TID)
+
+    def test_notes_under_the_tickets_root(self):
+        self.assertEqual(
+            self._notes_class(self.ws.root, self.ws.root / 'repos'),
+            'complex')
+
+    def test_notes_under_repos_root_only(self):
+        elsewhere = self.ws.root / 'elsewhere'
+        elsewhere.mkdir()
+        self.assertEqual(self._notes_class(elsewhere, self.ws.root),
+                         'complex')
+
+    def test_notes_with_equal_folders(self):
+        self.assertEqual(self._notes_class(self.ws.root, self.ws.root),
+                         'complex')
+
+    def test_the_item_ctx_names_the_tickets_root(self):
+        with self._roots(self.ws.root, self.ws.root / 'repos'):
+            ctx = self.sup._post_dispatch_ctx(TID, {'log_file': self.log})
+        self.assertEqual(ctx['tickets_root'], str(self.ws.root))
+        self.assertNotIn('tickets_root', ctx['env'])
+
+
 class WorkspaceDirTest(unittest.TestCase):
     """`resolve_workspace_dir`: tickets root first, then REPOS_ROOT."""
 

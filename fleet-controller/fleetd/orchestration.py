@@ -832,7 +832,8 @@ def gather_merge_inputs(ctx, lib_dir=None):
         sources['complexity'] = 'ctx'
     else:
         complexity = phase_dispatch.resolve_ticket_complexity(
-            tid, ctx.get('REPOS_ROOT') or '', lib_dir=str(lib))
+            tid, ctx.get('REPOS_ROOT') or '', lib_dir=str(lib),
+            tickets_root=ctx.get('tickets_root') or '')
         sources['complexity'] = 'notes'
     if not complexity:
         sources['complexity'] = 'missing'

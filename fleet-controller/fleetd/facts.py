@@ -2457,15 +2457,14 @@ def person_decision(record, managed=False):
             stage)
 
 
-def ticket_dir(tid, repos_root):
-    """The one directory under `repos_root` (depth <= 2) named
-    `{tid}--[a-z0-9-]+`, as `resolve_ticket_dir` finds it; None for none
-    or more than one."""
-    if not repos_root or not _TICKET.match(tid or ''):
-        return None
-    root = Path(repos_root)
+def _ticket_dirs(tid, root_dir):
+    """Every directory under `root_dir` (depth <= 2) named
+    `{tid}--[a-z0-9-]+`, links left out."""
+    if not root_dir or not _TICKET.match(tid or ''):
+        return set()
+    root = Path(root_dir)
     if not root.is_dir():
-        return None
+        return set()
     pattern = re.compile(rf'{re.escape(tid)}--[a-z0-9-]+\Z', re.IGNORECASE)
     found = set()
     for depth in ('*', '*/*'):
@@ -2473,28 +2472,44 @@ def ticket_dir(tid, repos_root):
             if (pattern.match(candidate.name) and candidate.is_dir()
                     and not candidate.is_symlink()):
                 found.add(candidate)
+    return found
+
+
+def ticket_dir(tid, repos_root, tickets_root=''):
+    """The one directory named `{tid}--[a-z0-9-]+` (depth <= 2), as
+    `resolve_ticket_dir` finds it: under `tickets_root` first (a worker runs
+    there and ticket-setup makes the folder in its working directory), then
+    under `repos_root`. None for none or more than one; several under the
+    tickets root are never a reason to look under `repos_root`. With no
+    tickets root, or the same folder, the answer is the REPOS_ROOT one."""
+    if tickets_root:
+        found = _ticket_dirs(tid, tickets_root)
+        if found:
+            return str(found.pop()) if len(found) == 1 else None
+    found = _ticket_dirs(tid, repos_root)
     return str(found.pop()) if len(found) == 1 else None
 
 
-def plan_sources(tid, repos_root):
+def plan_sources(tid, repos_root, tickets_root=''):
     """The `content_id.PlanSources` of the ticket's plan, as
     `resolve_plan_artifact` finds it without the log's own record:
     `simple-fix.md` in the ticket directory, else the one openspec change
     directory named for the ticket. None when there is no plan."""
-    tdir = ticket_dir(tid, repos_root)
+    tdir = ticket_dir(tid, repos_root, tickets_root)
     if tdir is None:
         return None
     if os.path.isfile(os.path.join(tdir, cid.SIMPLE_FIX_FILE)):
         return cid.PlanSources(tdir, cid.PLAN_SIMPLE)
-    found = openspec_changes(tid, repos_root)
+    found = openspec_changes(tid, repos_root, tickets_root)
     if len(found) != 1:
         return None
     return cid.PlanSources(tdir, cid.PLAN_OPENSPEC, str(found[0]))
 
 
-def openspec_changes(tid, repos_root):
-    """The openspec change directories named for the ticket."""
-    changes = Path(repos_root) / 'openspec' / 'changes'
+def _openspec_changes_under(tid, root_dir):
+    if not root_dir:
+        return []
+    changes = Path(root_dir) / 'openspec' / 'changes'
     low = tid.lower()
     try:
         return [d for d in changes.iterdir()
@@ -2504,36 +2519,49 @@ def openspec_changes(tid, repos_root):
         return []
 
 
-def several_changes(tid, repos_root):
+def openspec_changes(tid, repos_root, tickets_root=''):
+    """The openspec change directories named for the ticket: under the
+    tickets root when it holds any (the worker's working directory), else
+    under `repos_root`."""
+    if tickets_root:
+        found = _openspec_changes_under(tid, tickets_root)
+        if found:
+            return found
+    return _openspec_changes_under(tid, repos_root)
+
+
+def several_changes(tid, repos_root, tickets_root=''):
     """A detail for a plan that cannot be told: the first two openspec
     changes of a ticket that has more than one and no `simple-fix.md`."""
-    tdir = ticket_dir(tid, repos_root)
+    tdir = ticket_dir(tid, repos_root, tickets_root)
     if tdir is None or os.path.isfile(os.path.join(tdir,
                                                    cid.SIMPLE_FIX_FILE)):
         return ''
-    names = sorted(d.name for d in openspec_changes(tid, repos_root))
+    names = sorted(d.name for d in openspec_changes(tid, repos_root,
+                                                    tickets_root))
     return (enforce.SEVERAL_CHANGES + '.'.join(
         re.sub(r'[^A-Za-z0-9_-]', '_', redact(name))[:27]
         for name in names[:2])
         if len(names) > 1 else '')
 
 
-def other_plan(tid, repos_root):
+def other_plan(tid, repos_root, tickets_root=''):
     """What else looks like a plan of a ticket whose plan is
     `simple-fix.md`: the first openspec change named for it, as a cleaned
     path, or ''. A person who is asked about one of two must know it."""
-    sources = plan_sources(tid, repos_root)
+    sources = plan_sources(tid, repos_root, tickets_root)
     if sources is None or sources.plan != cid.PLAN_SIMPLE:
         return ''
-    names = sorted(d.name for d in openspec_changes(tid, repos_root))
+    names = sorted(d.name for d in openspec_changes(tid, repos_root,
+                                                    tickets_root))
     return ('openspec/changes/' + re.sub(
         r'[^A-Za-z0-9_.-]', '_', redact(names[0]))[:100] if names else '')
 
 
-def read_notes(tid, repos_root):
+def read_notes(tid, repos_root, tickets_root=''):
     """notes.md of the ticket as bytes, through the hardened reader, or
     None (no ticket directory, no file, a refused file)."""
-    tdir = ticket_dir(tid, repos_root)
+    tdir = ticket_dir(tid, repos_root, tickets_root)
     if tdir is None:
         return None
     try:
@@ -2560,12 +2588,13 @@ def notes_headings_due(notes):
             else b'') + due
 
 
-def add_notes_headings(tid, repos_root):
+def add_notes_headings(tid, repos_root, tickets_root=''):
     """Append them. Never raises; a ticket without them is asked about once
     more, nothing worse."""
-    due = notes_headings_due(read_notes(tid, repos_root))
+    due = notes_headings_due(read_notes(tid, repos_root, tickets_root))
     if due:
-        wf.append_line_path(os.path.join(ticket_dir(tid, repos_root),
+        wf.append_line_path(os.path.join(ticket_dir(tid, repos_root,
+                                                    tickets_root),
                                          cid.NOTES_FILE), due.decode())
 
 
@@ -3740,6 +3769,8 @@ class Recorder:
 
     Callbacks (each may be None):
       repos_root(tid)        the ticket's REPOS_ROOT (for notes.md, the plan)
+      tickets_root(tid)      the tickets root the workers run in, looked at
+                             first for notes.md and the plan; '' unknown
       manifest(tid)          the ticket's local manifest as a dict, or None
       worker_seen(tid, gen)  whether fleetd's store holds a worker of that
                              ticket and generation (pending-file check)
@@ -3774,7 +3805,7 @@ class Recorder:
                  interval=1.0, latest_generation=None, pr_read=None,
                  worker_running=None, group_alive=None,
                  directive_read=None, assurance=None, managed=False,
-                 untrusted=False):
+                 untrusted=False, tickets_root=None):
         self.root = str(root)
         self._assurance = assurance
         self._managed = managed is True
@@ -3790,6 +3821,9 @@ class Recorder:
         self.pending_path = str(pending_path)
         self.facts_dir = str(facts_dir)
         self._repos_root = repos_root or (lambda tid: None)
+        # The folder the ticket's workers run in, looked at before
+        # REPOS_ROOT for notes.md and the plan; '' for unknown.
+        self._tickets_root = tickets_root or (lambda tid: '')
         self._manifest = manifest or (lambda tid: None)
         self._worker_seen = worker_seen
         self._position_of = position_of
@@ -3987,7 +4021,8 @@ class Recorder:
         """The plan's `plan-v1` computation now, at the boundary (S4), or
         None when there is no readable plan. Never raises."""
         try:
-            sources = plan_sources(tid, self._repos_root(tid))
+            sources = plan_sources(tid, self._repos_root(tid),
+                                   self._tickets_root(tid))
             if sources is None:
                 return None
             return cid.compute(tid, 'plan-approval', 'plan-v1', sources,
@@ -4181,7 +4216,8 @@ class Recorder:
         # The rule as the drain's `plan-changed` check reads it (the open
         # bullet count from notes.md), so the file and the record agree.
         try:
-            notes = read_notes(tid, self._repos_root(tid))
+            notes = read_notes(tid, self._repos_root(tid),
+                               self._tickets_root(tid))
             count = open_count(notes) if notes is not None else None
         except Exception:  # noqa: BLE001
             count = None
@@ -5328,7 +5364,8 @@ class Recorder:
                 return 'unknown'
             if self.open_keys(tid):
                 return 'some'
-            notes = read_notes(tid, self._repos_root(tid))
+            notes = read_notes(tid, self._repos_root(tid),
+                               self._tickets_root(tid))
             if notes is None:
                 return 'unknown'
             with self._lock:
@@ -5355,7 +5392,8 @@ class Recorder:
     def open_texts(self, tid, asked=()):
         """The texts of the open questions: those on record, then the open
         bullets of notes.md and `asked` that are not on record yet."""
-        notes = read_notes(tid, self._repos_root(tid))
+        notes = read_notes(tid, self._repos_root(tid),
+                           self._tickets_root(tid))
         with self._lock:
             facts = self.index.tickets.get(tid)
             known = dict(facts.questions) if facts is not None else {}
@@ -5420,7 +5458,8 @@ class Recorder:
                         tid, None, VIA_LEDGER, record['seq'], epoch,
                         generation, only={key}):
                     self._write_file(tid)
-            notes = read_notes(tid, self._repos_root(tid))
+            notes = read_notes(tid, self._repos_root(tid),
+                               self._tickets_root(tid))
             obs = {'asked': [[OPEN, self.block_text(tid, block, text)]
                              for text in asked]}
             if notes is not None:
@@ -5496,7 +5535,8 @@ class Recorder:
             had = (old or {}).get('ext') or {}
             if had.get('epoch') == epoch and had.get('key') in opened:
                 return Question('', '', '', old)
-            notes = read_notes(tid, self._repos_root(tid))
+            notes = read_notes(tid, self._repos_root(tid),
+                               self._tickets_root(tid))
             if not opened:
                 return Question('NOTES_UNREADABLE' if notes is None
                                 else 'FACTS_PENDING', '', '', None)
@@ -5807,7 +5847,8 @@ class Recorder:
     def _risks(self, tid):
         """The `risk_versions.Risks` of the ticket now."""
         return rv.of(self._manifest(tid),
-                     read_notes(tid, self._repos_root(tid)))
+                     read_notes(tid, self._repos_root(tid),
+                                self._tickets_root(tid)))
 
     def _risks_shown(self, tid, decision):
         """Whether the request of a person's yes showed every version of the
@@ -5866,7 +5907,8 @@ class Recorder:
     def plan_detail(self, tid):
         """Why its plan cannot be read, when that is known, else ''."""
         try:
-            return several_changes(tid, self._repos_root(tid))
+            return several_changes(tid, self._repos_root(tid),
+                                   self._tickets_root(tid))
         except Exception:  # noqa: BLE001 - only a word for the notice
             return ''
 
@@ -5902,7 +5944,8 @@ class Recorder:
             if found.answer or not may_ask:
                 return Question('', '', found.answer, found.request)
             root = self._repos_root(tid)
-            sources = plan_sources(tid, root)
+            tickets = self._tickets_root(tid)
+            sources = plan_sources(tid, root, tickets)
             plan = (cid.compute(tid, DECISION_TYPE, 'plan-v1', sources)
                     if sources is not None else None)
             if plan is None or not plan.ok:
@@ -5923,7 +5966,7 @@ class Recorder:
                 facts = self.index.tickets.get(tid) or TicketFacts()
                 ext = {'hold': hold, 'epoch': facts.epoch, 'reason': reason,
                        'mode': facts.mode, 'class': facts.cls,
-                       'other_plan': other_plan(tid, root),
+                       'other_plan': other_plan(tid, root, tickets),
                        **rv.ext(risks),
                        # A decision ends the open request, so this stays
                        # right for as long as one is open.
@@ -9375,7 +9418,8 @@ class Recorder:
             # review): a rebuild never adopts a plan the file did not.
             if unreleased:
                 return 'skip'
-            notes = read_notes(tid, self._repos_root(tid))
+            notes = read_notes(tid, self._repos_root(tid),
+                               self._tickets_root(tid))
             count = open_count(notes) if notes is not None else None
             if approval_need(cls, mode, open_human_for_need(
                     cls, mode, count)) != POLICY:

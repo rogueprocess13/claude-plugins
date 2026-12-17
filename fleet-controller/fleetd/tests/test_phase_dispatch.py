@@ -2305,6 +2305,55 @@ class TestResolveTicketComplexity(unittest.TestCase):
                                           lib_dir=tmp), '')
 
 
+class TestResolveTicketComplexityTicketsRoot(unittest.TestCase):
+    """The class is read where the worker made the workspace: the tickets
+    root first, then REPOS_ROOT."""
+
+    def _roots(self, tmp, where):
+        tickets, repos = Path(tmp) / 'project', Path(tmp) / 'repos'
+        tickets.mkdir()
+        repos.mkdir()
+        tdir = (tickets if where == 'tickets' else repos) / 'CRE-9--t'
+        tdir.mkdir()
+        (tdir / 'notes.md').write_text('## Complexity\n**Score:** simple\n')
+        return str(tickets), str(repos)
+
+    def _class(self, tickets, repos):
+        return resolve_ticket_complexity('CRE-9', repos_root=repos,
+                                         lib_dir=str(TICKET_AUTO_LIB),
+                                         tickets_root=tickets)
+
+    def test_two_folders_found_under_the_tickets_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tickets, repos = self._roots(tmp, 'tickets')
+            self.assertEqual(self._class(tickets, repos), 'simple')
+
+    def test_repos_root_only_is_still_found(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tickets, repos = self._roots(tmp, 'repos')
+            self.assertEqual(self._class(tickets, repos), 'simple')
+
+    def test_equal_folders_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, repos = self._roots(tmp, 'repos')
+            self.assertEqual(self._class(repos, repos), 'simple')
+            self.assertEqual(self._class('', repos), 'simple')
+
+    def test_the_merge_inputs_pass_the_tickets_root(self):
+        from fleetd import orchestration
+        with mock.patch.object(orchestration.phase_dispatch,
+                               'resolve_ticket_complexity',
+                               return_value='simple') as res:
+            try:
+                orchestration.gather_merge_inputs(
+                    {'tid': 'CRE-9', 'REPOS_ROOT': '/r',
+                     'tickets_root': '/t'}, lib_dir=str(TICKET_AUTO_LIB))
+            except Exception:  # noqa: BLE001 - only the call is checked
+                pass
+        self.assertEqual(res.call_args.kwargs.get('tickets_root'), '/t')
+        self.assertEqual(res.call_args.args[:2], ('CRE-9', '/r'))
+
+
 class TestNeedsRetro(unittest.TestCase):
     """STEP_6's 5-condition retro auto-trigger, ported from SKILL.md
     (task 10.1.6)."""
