@@ -44,12 +44,21 @@ STAND_INS = {
     'view_scan': 'wz_view_scan() { :; }',
     'view_end': 'wz_view_end() { :; }',
     'on': 'wz_on() { ! _wz_absent 2>/dev/null; }',
+    # Strict: without the library nobody can read what the file says.
+    'managed': 'wz_managed() { ! _wz_absent 2>/dev/null; }',
+    'control_uid': 'wz_control_uid() { return 1; }',
     # Used in a two-user deployment only; 127 is "not started".
     'spawner': 'wz_spawner() { return 127; }',
 }
 #: Scripts with no block: they get the functions through the named library,
 #: whose block therefore has their stand-ins too.
 THROUGH = {
+    'ticket-auto-pipeline/lib/gate-reconcile-prep.sh':
+        'ticket-auto-pipeline/lib/ticket-dir.sh',
+    'ticket-auto-pipeline/lib/gate-reconcile-finish.sh':
+        'ticket-auto-pipeline/lib/ticket-dir.sh',
+    'ticket-auto-pipeline/lib/manifest-backfill.sh':
+        'ticket-auto-pipeline/lib/manifest-write.sh',
     'ticket-auto-pipeline/skills/ticket-flow/flow.sh':
         'ticket-auto-pipeline/lib/manifest-write.sh',
     'ticket-auto-pipeline/lib/board-drivers/linear.sh':
@@ -90,15 +99,15 @@ def render(names):
 # BASH_SOURCE is empty when an agent sources this from zsh: then the synced
 # folder, as in ticket-env.sh. While the file is not there yet (a sync copies
 # it late), or is an older one, the plain commands stand in; with a deployment
-# file they refuse. _wz_take: the newest function of worker-zone.sh.
-if ! declare -f _wz_take >/dev/null 2>&1; then
+# file they refuse. _wz_deployment: the newest function of worker-zone.sh.
+if ! declare -f _wz_deployment >/dev/null 2>&1; then
   _wz_dir="${{BASH_SOURCE[0]:-${{CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}}/.}}"
   case "$_wz_dir" in */*) _wz_dir="${{_wz_dir%/*}}/" ;; *) _wz_dir=./ ;; esac
   if [ -f "${{_wz_dir}}worker-zone.sh" ]; then
     # shellcheck source=worker-zone.sh
     source "${{_wz_dir}}worker-zone.sh"
   fi
-  if ! declare -f _wz_take >/dev/null 2>&1; then
+  if ! declare -f _wz_deployment >/dev/null 2>&1; then
     _wz_absent() {{
       [ -e /etc/fleet-controller/deployment.json ] ||
         [ -L /etc/fleet-controller/deployment.json ] || return 0

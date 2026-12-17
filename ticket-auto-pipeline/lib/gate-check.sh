@@ -11,15 +11,15 @@ set -eo pipefail
 # BASH_SOURCE is empty when an agent sources this from zsh: then the synced
 # folder, as in ticket-env.sh. While the file is not there yet (a sync copies
 # it late), or is an older one, the plain commands stand in; with a deployment
-# file they refuse. _wz_take: the newest function of worker-zone.sh.
-if ! declare -f _wz_take >/dev/null 2>&1; then
+# file they refuse. _wz_deployment: the newest function of worker-zone.sh.
+if ! declare -f _wz_deployment >/dev/null 2>&1; then
   _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
   case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
   if [ -f "${_wz_dir}worker-zone.sh" ]; then
     # shellcheck source=worker-zone.sh
     source "${_wz_dir}worker-zone.sh"
   fi
-  if ! declare -f _wz_take >/dev/null 2>&1; then
+  if ! declare -f _wz_deployment >/dev/null 2>&1; then
     _wz_absent() {
       [ -e /etc/fleet-controller/deployment.json ] ||
         [ -L /etc/fleet-controller/deployment.json ] || return 0
@@ -28,6 +28,7 @@ if ! declare -f _wz_take >/dev/null 2>&1; then
     }
     wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
     wz_on() { ! _wz_absent 2>/dev/null; }
+    wz_managed() { ! _wz_absent 2>/dev/null; }
   fi
   unset _wz_dir
 fi
@@ -139,7 +140,7 @@ _gate_cf_unreleased() {
 # _gate_managed — a managed deployment (control-enforcement E3): a person's
 # decision is in fleetd's ledger only, and fleetd asks it before the worker
 # that implements. The root-owned deployment file says so, so nothing a worker
-# sets can turn this on or off. A worker-zone.sh from before: no.
+# sets can turn this on or off. Without worker-zone.sh: yes when the file is there.
 _gate_managed() {
   declare -f wz_managed >/dev/null 2>&1 && wz_managed
 }

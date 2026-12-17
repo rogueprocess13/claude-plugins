@@ -107,6 +107,33 @@
 # Sourceable: defines functions and CONTROL_FACTS_NAMES only, sets no shell
 # options. Safe under `set -u`.
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_deployment: the newest function of worker-zone.sh.
+if ! declare -f _wz_deployment >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  fi
+  if ! declare -f _wz_deployment >/dev/null 2>&1; then
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_managed() { ! _wz_absent 2>/dev/null; }
+    wz_control_uid() { return 1; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 CONTROL_FACTS_NAMES="CONTROL_FACTS_V CONTROL_FACTS_STATE CONTROL_FACTS_REV
 CONTROL_FACTS_GEN CONTROL_MODE CONTROL_CLASS CONTROL_OPEN_UNRELEASED
 CONTROL_OPEN_KEYS CONTROL_POSITION CONTROL_WORKER_RUNNING CONTROL_APPROVAL
@@ -134,20 +161,6 @@ _control_facts_clear() {
   CONTROL_ENFORCED=""
 }
 
-# _control_facts_managed — is this a managed deployment? worker-zone.sh
-# answers. Without it: no, as before it existed.
-_control_facts_managed() {
-  local lib
-  if ! declare -f wz_managed >/dev/null 2>&1; then
-    lib="$(_control_facts_lib_dir)"
-    [ -n "$lib" ] && [ -f "$lib/worker-zone.sh" ] || return 1
-    # shellcheck source=worker-zone.sh
-    source "$lib/worker-zone.sh"
-    declare -f wz_managed >/dev/null 2>&1 || return 1
-  fi
-  wz_managed
-}
-
 # _control_owns f|d <path> — a real file or folder (no link) of control's
 # user that no other user can write.
 _control_owns() {
@@ -164,7 +177,7 @@ _control_placed() {
   local dir="${FLEET_CONTROL_FACTS_DIR:-}"
   [ -n "$dir" ] || return 1
   [[ "$2" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || return 1
-  _control_facts_managed && _control_owns "$1" "${dir%/}/$3" || return 1
+  wz_managed && _control_owns "$1" "${dir%/}/$3" || return 1
   printf '%s\n' "${dir%/}/$3"
 }
 
@@ -235,7 +248,7 @@ control_facts_load() {
   [ -z "$CONTROL_OPEN_UNRELEASED" ] || CONTROL_OPEN_UNRELEASED=$((10#$CONTROL_OPEN_UNRELEASED))
   [[ "${CONTROL_OPEN_KEYS:-}" =~ ^([0-9a-f]{12}(,[0-9a-f]{12})*)?$ ]] || CONTROL_OPEN_KEYS=""
   _control_facts_directive_check
-  if [ "${CONTROL_ENFORCED:-}" != 1 ] || ! _control_facts_managed ||
+  if [ "${CONTROL_ENFORCED:-}" != 1 ] || ! wz_managed ||
     ! _control_owns f "$file"; then
     CONTROL_ENFORCED=""
   fi

@@ -440,6 +440,14 @@ c' "$(cat "$f")"
   done
   ok "one line" 1 "$(alone 'wz_append f x' 2>&1 | wc -l)"
   ok "on" 0 "$(rc alone wz_on)"
+  ok "managed" 0 "$(rc alone wz_managed)"
+  ok "control's user id" 1 "$(rc alone wz_control_uid)"
+  rm -f "$TOP/etc/deployment.json"
+  ln -s /nowhere "$TOP/etc/deployment.json"
+  ok "managed, a dangling link" 0 "$(rc alone wz_managed)"
+  rm -f "$TOP/etc/deployment.json"
+  ok "not managed without a file" 1 "$(rc alone wz_managed)"
+  deployment 4242
   ok "nothing changed" "f keep" "$(cd "$TOP/zone/logs" && { ls && cat f; } | xargs)"
   ok "a manifest is refused, not absent" 2 "$(
     mkdir -p "$REPOS_ROOT/.ticket-auto/initiatives/E-1/epic"

@@ -410,5 +410,38 @@ is "one id" "${ids[0]}" "${ids[1]}"
 # fleetd's copy is the same file.
 cmp -s "$PLUGIN/lib/worker-zone.sh" "$PLUGIN/../fleet-controller/lib/worker-zone.sh" && ok || bad "worker-zone.sh differs"
 
+# ── worker-zone.sh is not there (a sync copies it late) ──────────────────────
+# Nobody can read the deployment file then. With one: managed, every refusal
+# stands and the gate lets nothing through. Without one: as before.
+grep -rlF /etc/fleet-controller/deployment.json "$W/p" --include=*.sh | grep -v /tests/ |
+  xargs sed -i "s#/etc/fleet-controller/deployment.json#$W/deployment.json#g"
+mv "$L/worker-zone.sh" "$W/worker-zone.kept"
+deployment ""
+trace | norm >"$W/now.txt"
+if diff -u "$FIXTURE" "$W/now.txt" >"$W/diff.txt"; then ok; else
+  bad "no worker-zone.sh, no deployment file: another output"
+  head -40 "$W/diff.txt"
+fi
+for d in "$MANAGED" "$ONE_USER"; do # the second cannot be told from the first
+  deployment "$d"
+  refuses "no worker-zone.sh: approve.sh" 4 "$S/ticket-approve/approve.sh" TST-1
+  refuses "no worker-zone.sh: reject.sh" 4 "$S/ticket-reject/reject.sh" TST-1
+  refuses "no worker-zone.sh: regression-ack.sh" 4 "$L/regression-ack.sh" TST-1
+  refuses "no worker-zone.sh: flow.sh" 15 "$S/ticket-flow/flow.sh" TST-1 human-approve
+  for mode in entry reapprove implement; do
+    root_new
+    jq -c '.stage = "Ready" | .approved = true | .approval_provenance = "human"' "$MF" >"$R/m" && mv "$R/m" "$MF"
+    X="$R/exchange/TST-1"
+    mkdir -p "$X/TST-1.plan"
+    cp "$TD/simple-fix.md" "$X/TST-1.plan/"
+    printf 'CONTROL_FACTS_V=1\nCONTROL_FACTS_STATE=ok\nCONTROL_ENFORCED=1\n' >"$X/TST-1.facts"
+    chmod -R go-w "$X"
+    out=$(in_worker bash "$L/gate-check.sh" TST-1 "$LOG" "" --mode "$mode" </dev/null)
+    is "no worker-zone.sh: gate $mode" "$(($? > 0))" 1
+    hasnt "no worker-zone.sh: gate $mode" "$out" "IMPLEMENT_AUTH=approved"
+  done
+done
+mv "$W/worker-zone.kept" "$L/worker-zone.sh"
+
 echo "test-managed-deployment: $PASSED passed, $FAILED failed"
 [ "$FAILED" -eq 0 ]

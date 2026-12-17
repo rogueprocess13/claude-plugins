@@ -42,6 +42,32 @@
 #
 # No `set -e` here: this file is sourced by scripts with their own options.
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_deployment: the newest function of worker-zone.sh.
+if ! declare -f _wz_deployment >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  fi
+  if ! declare -f _wz_deployment >/dev/null 2>&1; then
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_managed() { ! _wz_absent 2>/dev/null; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 human_terminal_agent_context() {
   [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] || [ -n "${FLEET_WORKER_PID:-}" ] || [ -n "${FLEET_GENERATION:-}" ]
 }
@@ -88,20 +114,7 @@ managed_where() {
 
 # managed_here — 0 in a managed deployment, or when that cannot be told.
 managed_here() {
-  local lib
-  if ! declare -f wz_managed >/dev/null 2>&1; then
-    lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || lib=""
-    if [ -n "$lib" ] && [ -f "$lib/worker-zone.sh" ]; then
-      # shellcheck source=worker-zone.sh
-      source "$lib/worker-zone.sh"
-    fi
-  fi
-  if declare -f wz_managed >/dev/null 2>&1; then
-    wz_managed
-  else
-    [ -e /etc/fleet-controller/deployment.json ] ||
-      [ -L /etc/fleet-controller/deployment.json ]
-  fi
+  wz_managed
 }
 
 managed_refuse() {
