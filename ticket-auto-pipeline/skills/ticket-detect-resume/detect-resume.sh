@@ -736,6 +736,8 @@ fi
 # ── GATE_HELD handling ──────────────────────────────────────────────────────
 
 if [ "$RESUME_STEP" = "GATE_HELD" ]; then
+  _gh_again="run approve.sh again"
+  ! { declare -f wz_managed >/dev/null 2>&1 && wz_managed; } || _gh_again="a person decides in the dashboard"
   # tracker-approval-by-script: the manifest is the sole approval decision
   # read — no tracker fetch, so the old fetch-failure branch (issue #362,
   # LINEAR_GET_ISSUE_NULL_CONTINUES) no longer applies: there is no fetch
@@ -775,7 +777,7 @@ if [ "$RESUME_STEP" = "GATE_HELD" ]; then
         grep -qF -- "|META|plan-binding|warn|$_gh_plan_msg" "$LOG_VIEW" 2>/dev/null ||
           _plog "$LOG_FILE" "META" "plan-binding" "warn" "$_gh_plan_msg"
       else
-        _plog "$LOG_FILE" "META" "plan-binding" "warn" "PLAN_CHANGED_SINCE_APPROVAL — lib/plan-binding.sh not found; reinstall the plugin, then run approve.sh again"
+        _plog "$LOG_FILE" "META" "plan-binding" "warn" "PLAN_CHANGED_SINCE_APPROVAL — lib/plan-binding.sh not found; reinstall the plugin, then $_gh_again"
       fi
     fi
   fi
@@ -844,7 +846,7 @@ if [ "$RESUME_STEP" = "GATE_HELD" ]; then
         _plog "$LOG_FILE" "META" "manifest" "warn" "MANIFEST_MISSING — no local manifest for $TICKET_ID at resume"
       fi
       if [ "$GATE_HELD_PLAN" = "changed" ]; then
-        hb_gate "resume-point" "fail" "gate still held — PLAN_CHANGED_SINCE_APPROVAL: run approve.sh again"
+        hb_gate "resume-point" "fail" "gate still held — PLAN_CHANGED_SINCE_APPROVAL: $_gh_again"
       else
         hb_gate "resume-point" "fail" "gate still held — requires approval"
       fi

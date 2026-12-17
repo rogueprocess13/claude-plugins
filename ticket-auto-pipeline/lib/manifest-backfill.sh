@@ -207,7 +207,9 @@ if $DRY_RUN; then
   echo "manifest-backfill (dry-run) field coverage: $dry_type_count would gain type, $dry_init_count would gain initiative, $dry_blocked_count would gain blocked_by, $dry_flags_count would gain flags"
 else
   echo "manifest-backfill: $seeded seeded, $skipped already complete, $failed failed"
-  if [ "$label_approved" -gt 0 ]; then
+  if [ "$label_approved" -gt 0 ] && declare -f wz_managed >/dev/null 2>&1 && wz_managed; then
+    echo "manifest-backfill: $label_approved approval(s) came from the tracker's approved label and are recorded as policy. They count for nothing in this deployment: a person decides in the dashboard, under Decisions."
+  elif [ "$label_approved" -gt 0 ]; then
     echo "manifest-backfill: $label_approved approval(s) came from the tracker's approved label and are recorded as policy, not as a person's. A complex or manual-mode ticket among them stays held until a person runs, in their own terminal from the tickets root: bash ~/.claude/skills/ticket-approve/approve.sh <ID>"
   fi
 fi

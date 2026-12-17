@@ -117,6 +117,13 @@ while [ $# -gt 0 ]; do
 done
 [[ "$tid" =~ ^[A-Z]+-[0-9]+$ ]] || usage
 
+# A managed deployment: the dashboard is the one place, and the risk is in
+# the plan shown there.
+# shellcheck source=human-terminal.sh
+source "$_RA_DIR/human-terminal.sh" 2>/dev/null || true
+! declare -f managed_refuse >/dev/null 2>&1 ||
+  managed_refuse "$tid" "The risk is part of the plan you approve." || exit 4
+
 if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] || [ -n "${FLEET_WORKER_PID:-}" ] || [ -n "${FLEET_GENERATION:-}" ]; then
   die 4 "refusing to run in an agent or fleetd-worker context (CLAUDE_CODE_SESSION_ID/FLEET_WORKER_PID/FLEET_GENERATION set). A person acknowledges a regression risk; run it in a terminal."
 fi

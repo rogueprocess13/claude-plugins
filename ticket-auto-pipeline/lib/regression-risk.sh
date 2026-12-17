@@ -687,6 +687,21 @@ _rr_mode() {
   fi
 }
 
+# _rr_managed — a managed deployment: a person's decision is in fleetd's
+# ledger, and no command acknowledges a risk.
+_rr_managed() {
+  declare -f wz_managed >/dev/null 2>&1 && wz_managed
+}
+
+# _rr_approved <TID> — managed only: control placed its copy of the approved
+# plan for this worker. The approval covers the risk, which is in notes.md.
+_rr_approved() {
+  _rr_managed || return 1
+  declare -f control_plan_copy >/dev/null 2>&1 ||
+    source "$_RR_LIB_DIR/control-facts.sh" 2>/dev/null || return 1
+  control_plan_copy "$1" >/dev/null 2>&1
+}
+
 # _rr_check <TID> [<notes.md>] [<log-file>]
 _rr_check() {
   local tid="$1" notes cur record_failed=false log="${3:-}"
@@ -756,9 +771,14 @@ _rr_check() {
   # reasons that are about the acknowledgement; the four that say the record
   # cannot be trusted hold below, in every mode. Nothing here writes an
   # acknowledgement: the manifest keeps every version as unacknowledged.
+  # A managed deployment does the same under an approved plan, in every mode.
+  local said="recorded, not gated (auto)" said_why="(auto mode)"
   case "$reason" in
   unacknowledged | risk-changed | earlier-risk)
-    if [ "$(_rr_mode "$log")" != "auto" ]; then
+    if _rr_approved "$tid"; then
+      said="recorded, part of the approved plan" said_why="(it is part of the approved plan)"
+    fi
+    if [ "$said_why" = "(auto mode)" ] && [ "$(_rr_mode "$log")" != "auto" ]; then
       :
     elif regression_risk_hand_edited "$notes"; then
       # notes.md claims an acknowledgement the manifest does not hold. In the
@@ -767,7 +787,7 @@ _rr_check() {
       reason="hand-edit"
     else
       bash "$_RR_LIB_DIR/plog.sh" --log-file "$log" IMPLEMENT regression-risk done \
-        "recorded, not gated (auto): risk=${id}" 2>/dev/null || true
+        "${said}: risk=${id}" 2>/dev/null || true
       # One record per risk version still waiting (the idem key), fail-soft.
       local r
       while IFS= read -r r; do
@@ -780,7 +800,7 @@ _rr_check() {
       done <<<"$outstanding"
       echo "REGRESSION_RISK_GATE=recorded"
       echo "REGRESSION_RISK_REASON=$reason"
-      echo "Regression risk ${id} is recorded and not gated (auto mode). It stays in the Regression Risk section of notes.md."
+      echo "Regression risk ${id} is recorded and not gated ${said_why}. It stays in the Regression Risk section of notes.md."
       return 0
     fi
     ;;
@@ -798,6 +818,17 @@ _rr_check() {
 
   echo "REGRESSION_RISK_GATE=hold"
   echo "REGRESSION_RISK_REASON=$reason"
+  if _rr_managed; then
+    cat <<EOF
+
+Implementation blocked — the regression risk on record is not settled (${reason}).
+
+Open ${tid} in the dashboard. No command acknowledges a risk in this
+deployment: it is part of the plan that a person approves there. Editing or
+removing the "Regression Risk" section of notes.md does not settle it.
+EOF
+    return 1
+  fi
   cat <<EOF
 
 Implementation blocked — unacknowledged regression risk (${reason}).

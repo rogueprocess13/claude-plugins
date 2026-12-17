@@ -195,7 +195,12 @@ regression_guard_write() {
       printf '\n## ⚠️ Regression Risk\n\n'
       printf '| Plan file | Prior art | Verdict | Detail |\n|-----------|-----------|---------|--------|\n'
       printf '%s' "$gated"
-      printf '\n→ A person acknowledges this from a terminal: `bash ~/.claude/skills/lib/regression-ack.sh %s`. An edit here does not.\n' "$tid"
+      # Managed: the risk is in the plan a person approves in the dashboard.
+      declare -f managed_here >/dev/null 2>&1 ||
+        source "$_RG_LIB_DIR/human-terminal.sh" 2>/dev/null || true
+      if ! declare -f managed_here >/dev/null 2>&1 || ! managed_here; then
+        printf '\n→ A person acknowledges this from a terminal: `bash ~/.claude/skills/lib/regression-ack.sh %s`. An edit here does not.\n' "$tid"
+      fi
     fi
     if [ "$n_noted" -gt 0 ]; then
       printf '\n## Regression Notes\n\n'

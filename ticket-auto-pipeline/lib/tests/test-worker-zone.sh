@@ -47,7 +47,7 @@ sys.exit(zone_io.main(deployment=assurance.load(
     '$TOP/etc/deployment.json', owner_uid=$ID, top='$TOP/etc')))
 PY
 deployment() { # <worker uid>
-  printf '{"version": 1, "two_user": true, "managed": true, "worker_uid": %s, "control_uid": %s, "workspace_gid": %s}\n' \
+  printf '{"version": 1, "two_user": true, "managed": false, "worker_uid": %s, "control_uid": %s, "workspace_gid": %s}\n' \
     "$1" "$ID" "$(id -g)" >"$TOP/etc/deployment.json"
   chmod 644 "$TOP/etc/deployment.json"
 }
@@ -57,7 +57,10 @@ chmod 755 "$TOP/etc"
 mkdir -p "$TOP/plugin/skills"
 cp -R "$LIB" "$TOP/plugin/lib"
 cp -R "$LIB/../skills/ticket-flow" "$TOP/plugin/skills/ticket-flow"
-sed -i "s|^_WZ_DEPLOYMENT=.*|_WZ_DEPLOYMENT=$TOP/etc/deployment.json|" "$TOP/plugin/lib/worker-zone.sh"
+# It is this user's, and so trusted: a file that is not trusted counts as a
+# managed deployment too (test-managed-deployment.sh).
+sed -i "s|^_WZ_DEPLOYMENT=.*|_WZ_DEPLOYMENT=$TOP/etc/deployment.json|
+s|^_WZ_ROOT_UID=0\$|_WZ_ROOT_UID=$ID|" "$TOP/plugin/lib/worker-zone.sh"
 ZLIB="$TOP/plugin/lib"
 
 SECRET='control only'
@@ -132,7 +135,9 @@ test_who_asks() {
   ok "a file that says nothing" zone "$(z 'wz_on && echo zone || echo plain')"
   ok "adds to nothing" 4 "$(rc z 'wz_append logs/T-1-pipeline.log x')"
   printf '{"version": 1, "two_user": false, "managed": false}\n' >"$TOP/etc/deployment.json"
-  ok "one user, but not root's word" zone "$(z 'wz_on && echo zone || echo plain')"
+  ok "one user, root's word" plain "$(z 'wz_on && echo zone || echo plain')"
+  chmod 664 "$TOP/etc/deployment.json"
+  ok "one user, but others can write it" zone "$(z 'wz_on && echo zone || echo plain')"
   rm -f "$TOP/etc/deployment.json"
   ln -s nowhere "$TOP/etc/deployment.json"
   ok "a dangling link is a file" zone "$(z 'wz_on && echo zone || echo plain')"

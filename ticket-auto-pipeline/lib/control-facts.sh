@@ -40,6 +40,18 @@
 #                              uses today's values. Never a refusal (the
 #                              same file is read by approve.sh, the gates
 #                              and detect-resume.sh).
+#                              CONTROL_ENFORCED is 1 only in a managed
+#                              deployment, from a file that control owns
+#                              (control-enforcement E3): fleetd's ledger
+#                              decides who must approve, and a gate checks
+#                              the content only. Empty otherwise.
+#   control_plan_copy <TID>    prints the folder of the approved plan's copy,
+#                              which control places beside the facts file
+#                              before the implementer starts:
+#                              `<facts dir>/<TID>.plan`. rc 1 when there is
+#                              none, or it is not control's own. Managed only.
+#   control_answers_file <TID> the same for `<facts dir>/answers.json`, what
+#                              persons answered.
 #   control_facts_control_root <repos-root>
 #                              prints fleetd's control directory as a
 #                              person's shell finds it (design D5):
@@ -83,6 +95,11 @@
 # The file is read as text with kv_read (lib/ticket-tmp.sh): only the names
 # listed below are set and nothing in the file runs.
 #
+# A worker in a managed deployment reads a copy in its own exchange folder,
+# as it was when the worker started. It can point the variable elsewhere or
+# ignore the copy: what it then reads must still be control's own file, and
+# fleetd's judge asks none of this.
+#
 # Not a security boundary: fleetd and its workers are one Linux user. A
 # worker that deletes or rewrites the file, or unsets the variable, gets
 # today's behaviour or a looser file, and that is not detected.
@@ -96,6 +113,9 @@ CONTROL_OPEN_KEYS CONTROL_POSITION CONTROL_WORKER_RUNNING CONTROL_APPROVAL
 CONTROL_APPROVAL_CONTENT_ID CONTROL_OUTCOMES CONTROL_PRS
 CONTROL_DIRECTIVE_STATE CONTROL_MERGE_POLICY CONTROL_UAT_POLICY
 CONTROL_INTEGRATION_BRANCH CONTROL_DIRECTIVE_CONFIRMED CONTROL_DIRECTIVE_EPIC"
+
+# CONTROL_ENFORCED is not in the list above, which is the facts file of every
+# deployment: fleetd writes that line in a managed one only.
 
 # The tickets this process already said something about (one line each).
 _CONTROL_FACTS_TOLD=""
@@ -111,7 +131,46 @@ _control_facts_clear() {
   for _cf_n in $CONTROL_FACTS_NAMES; do
     printf -v "$_cf_n" '%s' ""
   done
+  CONTROL_ENFORCED=""
 }
+
+# _control_facts_managed — is this a managed deployment? worker-zone.sh
+# answers. Without it: no, as before it existed.
+_control_facts_managed() {
+  local lib
+  if ! declare -f wz_managed >/dev/null 2>&1; then
+    lib="$(_control_facts_lib_dir)"
+    [ -n "$lib" ] && [ -f "$lib/worker-zone.sh" ] || return 1
+    # shellcheck source=worker-zone.sh
+    source "$lib/worker-zone.sh"
+    declare -f wz_managed >/dev/null 2>&1 || return 1
+  fi
+  wz_managed
+}
+
+# _control_owns f|d <path> — a real file or folder (no link) of control's
+# user that no other user can write.
+_control_owns() {
+  local uid
+  uid=$(wz_control_uid) || return 1
+  [ ! -L "$2" ] || return 1
+  if [ "$1" = d ]; then [ -d "$2" ]; else [ -f "$2" ]; fi || return 1
+  [[ "$(stat -c '%u %A' -- "$2" 2>/dev/null)" =~ ^${uid}\ .....-..-.$ ]]
+}
+
+# _control_placed f|d <TID> <name> — prints <facts dir>/<name> when control
+# put it there.
+_control_placed() {
+  local dir="${FLEET_CONTROL_FACTS_DIR:-}"
+  [ -n "$dir" ] || return 1
+  [[ "$2" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || return 1
+  _control_facts_managed && _control_owns "$1" "${dir%/}/$3" || return 1
+  printf '%s\n' "${dir%/}/$3"
+}
+
+control_plan_copy() { _control_placed d "${1:-}" "${1:-}.plan"; }
+
+control_answers_file() { _control_placed f "${1:-}" answers.json; }
 
 _control_facts_say() {
   local tid="$1" why="$2"
@@ -144,7 +203,7 @@ control_facts_load() {
     return 1
   fi
   # shellcheck disable=SC2086 # the list of names, split on purpose
-  kv_read $CONTROL_FACTS_NAMES <"$file" 2>/dev/null || true
+  kv_read $CONTROL_FACTS_NAMES CONTROL_ENFORCED <"$file" 2>/dev/null || true
   case " ${KV_READ_SEEN:-} " in
   *" CONTROL_FACTS_V "*) ;;
   *)
@@ -176,6 +235,10 @@ control_facts_load() {
   [ -z "$CONTROL_OPEN_UNRELEASED" ] || CONTROL_OPEN_UNRELEASED=$((10#$CONTROL_OPEN_UNRELEASED))
   [[ "${CONTROL_OPEN_KEYS:-}" =~ ^([0-9a-f]{12}(,[0-9a-f]{12})*)?$ ]] || CONTROL_OPEN_KEYS=""
   _control_facts_directive_check
+  if [ "${CONTROL_ENFORCED:-}" != 1 ] || ! _control_facts_managed ||
+    ! _control_owns f "$file"; then
+    CONTROL_ENFORCED=""
+  fi
   return 0
 }
 

@@ -31,6 +31,11 @@
 #   wz_spawner ARGUMENT... fleet-controller's bin/spawner-run, found beside
 #                          the tool; 127 when it is not found, as from a
 #                          shell. In a two-user deployment only
+#   wz_managed             0 when only fleetd's ledger holds a person's
+#                          decisions: the file says `managed`, or it is there
+#                          and cannot be trusted
+#   wz_control_uid         prints control's user id from a trusted file; rc 1
+#                          when there is none
 #
 # Who asks. The deployment file says which user the worker is. The worker's
 # own process (its user id is `worker_uid`) uses the plain commands: the
@@ -46,6 +51,7 @@
 
 # Set here and nowhere else, on every load: never taken from the environment.
 _WZ_DEPLOYMENT=/etc/fleet-controller/deployment.json
+_WZ_ROOT_UID=0
 _WZ_MODE=""
 _WZ_TOOL=""
 _WZ_PATH=""
@@ -77,7 +83,7 @@ _wz_judge() {
   if [ -n "$uid" ] && [ "$uid" = "$EUID" ]; then
     _WZ_MODE=plain
   elif [[ "$text" =~ \"two_user\"[[:space:]]*:[[:space:]]*false ]] &&
-    [[ "$(stat -c '%u %A' -- "$_WZ_DEPLOYMENT" 2>/dev/null)" =~ ^0\ -....-..-.$ ]]; then
+    [[ "$(stat -c '%u %A' -- "$_WZ_DEPLOYMENT" 2>/dev/null)" =~ ^${_WZ_ROOT_UID}\ -....-..-.$ ]]; then
     # One user, said by a file only root can write.
     _WZ_MODE=plain
   fi
@@ -93,6 +99,34 @@ wz_on() {
     fi
   fi
   [ "$_WZ_MODE" = zone ]
+}
+
+# _wz_deployment_text — _WZ_TEXT is the deployment file's text. rc 1 when the
+# file cannot be trusted (not a regular file of root that only root writes)
+# or not read.
+_wz_deployment_text() {
+  _WZ_TEXT=""
+  [[ "$(stat -c '%u %A' -- "$_WZ_DEPLOYMENT" 2>/dev/null)" =~ ^${_WZ_ROOT_UID}\ -....-..-.$ ]] || return 1
+  { IFS= read -r -d '' _WZ_TEXT <"$_WZ_DEPLOYMENT"; } 2>/dev/null || :
+  [ -n "$_WZ_TEXT" ]
+}
+
+# No environment variable is asked: a worker can set those. Not kept between
+# calls, so nothing a caller's shell holds can stand in for the answer.
+wz_managed() {
+  local said='"managed"[[:space:]]*:[[:space:]]*'
+  [ -e "$_WZ_DEPLOYMENT" ] || [ -L "$_WZ_DEPLOYMENT" ] || return 1
+  _wz_deployment_text || return 0
+  if [[ "$_WZ_TEXT" =~ ${said}false ]] && ! [[ "$_WZ_TEXT" =~ ${said}true ]]; then
+    return 1
+  fi
+  [[ "$_WZ_TEXT" == *'"managed"'* ]]
+}
+
+wz_control_uid() {
+  _wz_deployment_text || return 1
+  [[ "$_WZ_TEXT" =~ \"control_uid\"[[:space:]]*:[[:space:]]*([0-9]+) ]] || return 1
+  printf '%s\n' "${BASH_REMATCH[1]:-${match[1]:-}}"
 }
 
 # _wz_tool — set _WZ_TOOL; rc 1 and one line when there is none.

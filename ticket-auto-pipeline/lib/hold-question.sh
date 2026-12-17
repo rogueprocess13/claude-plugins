@@ -237,6 +237,10 @@ hold_question_router() {
     question=$(hold_question_text "$tid" "$reason" "$log")
     [ -z "$question" ] || out="$out $question"
   fi
+  if declare -f wz_managed >/dev/null 2>&1 && wz_managed; then
+    printf '%s Questions and plans are decided in the dashboard: open %s there, then Decisions.\n' "$out" "$tid"
+    return 0
+  fi
   printf '%s Answer the Open Questions in Linear first (approving first re-holds it), then run in your own terminal, from the tickets root: bash ~/.claude/skills/ticket-approve/approve.sh %s\n' \
     "$out" "$tid"
   return 0

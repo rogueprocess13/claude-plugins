@@ -244,6 +244,11 @@ resolve_artifact_type() {
 # that reads them with kv_read (ticket-tmp.sh) instead of `eval`. A path that
 # holds a newline cannot be one line: it is refused with exit 65 and nothing
 # on stdout.
+# Managed deployment, with control's copy of the approved plan in place
+# (control_plan_copy, lib/control-facts.sh): PLAN_PATH and CHANGE_DIR name the
+# copy, which is read only, and one more line PLAN_WORK=<path> names the file
+# in the workspace for ticks and for blocks that are appended (empty when there
+# is none). The log names nothing then.
 # Exit 0 found, 12 none, 2 ambiguous (several change dirs or ticket dirs —
 # all listed on stderr), 64 usage.
 # _rpa_emit <plain 0|1> <mode> <plan path> [<change dir>]
@@ -264,6 +269,47 @@ _rpa_emit() {
   printf 'PLAN_MODE=%s\nPLAN_PATH=%s\n' "$mode" "$path"
   [ -z "$cdir" ] || printf 'CHANGE_DIR=%s\n' "$cdir"
   return 0
+}
+
+# _rpa_copy <ticket id> — set _RPA_COPY to the folder of control's copy; rc 1
+# when there is none. Only a worker of fleetd has the facts folder's name.
+_rpa_copy() {
+  _RPA_COPY=""
+  [ -n "${FLEET_CONTROL_FACTS_DIR:-}" ] || return 1
+  if ! declare -f control_plan_copy >/dev/null 2>&1; then
+    [ -f "$_TICKET_DIR_DIR/control-facts.sh" ] || return 1
+    # shellcheck source=control-facts.sh
+    source "$_TICKET_DIR_DIR/control-facts.sh"
+    declare -f control_plan_copy >/dev/null 2>&1 || return 1
+  fi
+  _RPA_COPY=$(control_plan_copy "$1") && [ -n "$_RPA_COPY" ]
+}
+
+# _rpa_from_copy <plain> <ticket id> <root> <ticket dir> <want>
+_rpa_from_copy() {
+  local plain="$1" mode path cdir="" work="" line
+  if [ -f "$_RPA_COPY/simple-fix.md" ]; then
+    mode=simple-fix path="$_RPA_COPY/simple-fix.md"
+  elif [ -f "$_RPA_COPY/change/tasks.md" ]; then
+    mode=openspec path="$_RPA_COPY/change/tasks.md" cdir="$_RPA_COPY/change/"
+  else
+    echo "ERROR [12]: the copy of the approved plan of $2 is not whole" >&2
+    return 12
+  fi
+  if [ -n "$5" ] && [ "$5" != "$mode" ]; then
+    echo "ERROR [12]: no plan artifact found for $2 (type $5)" >&2
+    return 12
+  fi
+  line=$(_rpa_workspace 1 "$2" "$3" "$4" "$mode" 2>/dev/null) || line=""
+  while IFS= read -r line; do
+    case "$line" in PLAN_PATH=*) work="${line#PLAN_PATH=}" ;; esac
+  done <<<"$line"
+  _rpa_emit "$plain" "$mode" "$path" "$cdir" || return $?
+  if [ "$plain" = 1 ]; then
+    printf 'PLAN_WORK=%s\n' "$work"
+  else
+    printf 'PLAN_WORK=%q\n' "$work"
+  fi
 }
 
 resolve_plan_artifact() {
@@ -313,6 +359,11 @@ resolve_plan_artifact() {
     ;;
   esac
 
+  if _rpa_copy "$ticket_id"; then
+    _rpa_from_copy "$plain" "$ticket_id" "$root" "$ticket_dir" "$want"
+    return $?
+  fi
+
   # 1. The log's own record of the artifact it wrote.
   local logged="" cand mode
   if ! wz_view "$log_file"; then
@@ -337,8 +388,13 @@ resolve_plan_artifact() {
       return $?
     done
   fi
+  _rpa_workspace "$plain" "$ticket_id" "$root" "$ticket_dir" "$want"
+}
 
-  local rc
+# _rpa_workspace <plain> <ticket id> <root> <ticket dir> <want> — steps 2 and
+# 3 of resolve_plan_artifact: the plan as it lies in the workspace.
+_rpa_workspace() {
+  local plain="$1" ticket_id="$2" root="$3" ticket_dir="$4" want="$5" rc
   # 2. simple-fix.md in this ticket's workspace dir.
   if [ "$want" != openspec ]; then
     if [ -z "$ticket_dir" ]; then

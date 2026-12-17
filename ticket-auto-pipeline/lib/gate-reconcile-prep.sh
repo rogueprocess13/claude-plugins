@@ -19,6 +19,9 @@
 # 5. Comments: F when given (an operator-saved comments JSON, interactive
 #    runs only), else get_comments with LINEAR_API_KEY; neither -> exit 4
 #    (no Linear MCP fallback since #838: an agent stops and reports it).
+#    Managed deployment: no comment is read. What persons decided in the
+#    dashboard comes from the answers.json that control placed for this
+#    worker, in the form of comments; without it, exit 4.
 #    Normalized, then run through reconcile-comments.sh. With
 #    LINEAR_API_KEY the tracker description is written to
 #    <ticket-dir>/artifacts/tracker-description.md for Step 8.
@@ -111,7 +114,34 @@ RECONCILE_N=$(grep -o '^[^|]*|GATE|reconcile|done|cycle#[0-9]*' "$TAP_LOG" 2>/de
   sed 's/.*cycle#//' | sort -u | wc -l | tr -d ' ')
 RECONCILE_N=$((${RECONCILE_N:-0} + 1))
 
-if [ -n "$_comments_file" ]; then
+# _gr_answers <answers.json> <last done> — the answers and a refusal as
+# comments. A reconcile that is done read what came before it, so it stands as
+# the pipeline's own comment at its time, which ends the part that was read.
+_gr_answers() {
+  jq -c --arg done "$2" '
+    def comment($at; $body): {createdAt: $at, user: {name: "dashboard"}, body: $body};
+    [(.answers[] | comment(.at;
+        "Answer of a person to the question \"" + .question + "\": " + .answer
+        + (if (.text // "") == "" then "" else " — " + .text end)
+        + " (decision " + (.decision | tostring) + ")")),
+     (.rejection // empty | comment(.at;
+        "A person said no to this plan"
+        + (if (.text // "") == "" then ", without a reason" else ": " + .text end)
+        + " (decision " + (.decision | tostring) + ")"))]
+    + (if $done == "" then [] else [comment($done; "<!-- ticket-auto:amendment -->")] end)
+  ' "$1"
+}
+
+if declare -f wz_managed >/dev/null 2>&1 && wz_managed; then
+  # shellcheck source=control-facts.sh
+  source "$_GR_DIR/control-facts.sh"
+  _gr_done=$(grep '^[^|]*|GATE|reconcile|done|' "$TAP_LOG" 2>/dev/null | tail -1 | cut -d'|' -f1)
+  if ! _gr_file=$(control_answers_file "$TID") ||
+    ! COMMENTS_JSON=$(_gr_answers "$_gr_file" "$_gr_done" 2>/dev/null); then
+    echo "gate-reconcile-prep: no readable answers.json from fleetd — what persons decided is not known (exit 4). Stop and report it; only a worker that fleetd started can reconcile in this deployment" >&2
+    exit 4
+  fi
+elif [ -n "$_comments_file" ]; then
   COMMENTS_JSON=$(cat "$_comments_file" 2>/dev/null) || COMMENTS_JSON=""
 elif [ -n "${LINEAR_API_KEY:-}" ]; then
   COMMENTS_JSON=$(bash -c 'source "$1/linear-api.sh"; get_comments "$2"' _ "$_GR_DIR" "$TID")

@@ -136,6 +136,34 @@ _gate_cf_unreleased() {
   printf '%s' "$n"
 }
 
+# _gate_managed — a managed deployment (control-enforcement E3): a person's
+# decision is in fleetd's ledger only, and fleetd asks it before the worker
+# that implements. The root-owned deployment file says so, so nothing a worker
+# sets can turn this on or off. A worker-zone.sh from before: no.
+_gate_managed() {
+  declare -f wz_managed >/dev/null 2>&1 && wz_managed
+}
+
+# _gate_managed_end <gate|reapprove> — the end of the entry and the reapprove
+# gate in a managed deployment, after the content checks. Nobody is asked and
+# no approval is read or written here, so a plan is put to a person once.
+# Without CONTROL_ENFORCED from fleetd's facts the gate holds.
+_gate_managed_end() {
+  local step="$1" hb_name="entry-gate"
+  [ "$step" = "gate" ] || hb_name="${step}-gate"
+  _gate_cf_init
+  if [ "$_GC_FACTS_OK" = 1 ] && [ "${CONTROL_ENFORCED:-}" = 1 ]; then
+    _plog "$LOG_FILE" "GATE" "$step" "done" "content checked; fleetd's ledger says who must approve"
+    hb_gate "$hb_name" "ok" "content checked" "{\"enforced\":true}" || true
+    _write_gate_verdict PASS
+    return 0
+  fi
+  _plog "$LOG_FILE" "GATE" "$step" "fail" "held: fleetd's facts for this ticket could not be read, so it is not known who must approve. Open $TICKET_ID in the dashboard; its self-check says what is wrong."
+  hb_gate "$hb_name" "fail" "held: control facts not read" "{}" || true
+  _gate_emit_held "default-fallback"
+  return 1
+}
+
 # _gate_cf_plan_id — prints the plan's plan-v1 content id as fleetd computes
 # it (fleet-controller's fleetd/terminal_decision.py plan-id, found through
 # plugin_root fleet-controller; its output read with kv_read, never run).
@@ -1403,6 +1431,11 @@ _gate_entry() {
   # edited between the two, and this is the authoritative gate.
   _gate_planned_checks "$issue_json" "$complexity" || return $?
 
+  if _gate_managed; then
+    _gate_managed_end gate
+    return $?
+  fi
+
   # Control facts (slice 4b, design D3): fleetd's count of open
   # [needs-human] questions no person has released holds the ticket for a
   # person in every mode, also over a person's approval in the manifest.
@@ -1714,6 +1747,10 @@ _gate_reapprove() {
   # gate-stop semantics, now meaning "the manifest records no approval at
   # reapprove time" — reachable only via re-claim or reject.sh.
   _gate_refused_stop "reapprove-gate" || return $?
+  if _gate_managed; then
+    _gate_managed_end reapprove
+    return $?
+  fi
   local _reapprove_verdict
   _reapprove_verdict=$(_gate_manifest_approved "$TICKET_ID" "Ready")
   if [ "$_reapprove_verdict" = "hold-missing-manifest" ]; then
@@ -1846,6 +1883,18 @@ _gate_reapprove() {
 # environment, else the ticket's env file; no log reads as manual mode.
 _gate_implement() {
   local complexity autonomy open_human=0 td="" need verdict refused_file
+  # Managed: control places a copy of the approved plan before the worker that
+  # implements, and only then. Nothing else says that the work may start.
+  if _gate_managed; then
+    _gate_cf_init
+    if declare -f control_plan_copy >/dev/null 2>&1 && control_plan_copy "$TICKET_ID" >/dev/null; then
+      echo "IMPLEMENT_AUTH=approved"
+      return 0
+    fi
+    echo "IMPLEMENT_AUTH=none"
+    echo "REASON=PLAN_COPY_MISSING — fleetd placed no copy of an approved plan for this worker. Only a step that fleetd started may implement; a person decides in the dashboard: open $TICKET_ID there, then Decisions."
+    return 1
+  fi
   if refused_file=$(_gate_refused_file); then
     echo "IMPLEMENT_AUTH=none"
     echo "REASON=$(_gate_refused_text "$refused_file")"

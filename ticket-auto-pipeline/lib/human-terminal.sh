@@ -21,6 +21,15 @@
 #                                    from it (never stdin), and returns 0 only
 #                                    when the answer equals <expected>; 4 with
 #                                    no terminal, 6 on any other answer
+#   managed_refuse <id> [more]       call it first. In a managed deployment a
+#                                    person decides in the dashboard and the
+#                                    ledger alone counts: prints that on
+#                                    stderr and returns 4. 0 elsewhere. The
+#                                    root-owned deployment file says which; a
+#                                    file that cannot be trusted, or no
+#                                    worker-zone.sh to read it, refuses
+#   managed_here                     0 in such a deployment, says nothing
+#   managed_where <id>               prints the sentence that names the place
 #
 # There is no flag and no variable that skips a check. A Claude Code Bash
 # call and a fleetd worker have no controlling terminal, so an unattended
@@ -71,4 +80,32 @@ human_terminal_confirm() {
   answer=$(printf '%s' "$answer" | tr -d '[:space:]') || answer=""
   [ -n "$expected" ] && [ "$answer" = "$expected" ] || return 6
   return 0
+}
+
+managed_where() {
+  printf 'This Dexter records decisions in its dashboard. Open %s there, then Decisions.' "${1:-the ticket}"
+}
+
+# managed_here — 0 in a managed deployment, or when that cannot be told.
+managed_here() {
+  local lib
+  if ! declare -f wz_managed >/dev/null 2>&1; then
+    lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || lib=""
+    if [ -n "$lib" ] && [ -f "$lib/worker-zone.sh" ]; then
+      # shellcheck source=worker-zone.sh
+      source "$lib/worker-zone.sh"
+    fi
+  fi
+  if declare -f wz_managed >/dev/null 2>&1; then
+    wz_managed
+  else
+    [ -e /etc/fleet-controller/deployment.json ] ||
+      [ -L /etc/fleet-controller/deployment.json ]
+  fi
+}
+
+managed_refuse() {
+  managed_here || return 0
+  echo "$(managed_where "${1:-}") Nothing was recorded.${2:+ $2}" >&2
+  return 4
 }

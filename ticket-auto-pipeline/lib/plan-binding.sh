@@ -517,6 +517,11 @@ plan_binding_matches_exactly() {
 # plan_binding_hold_message <TID> — the operator text, after a
 # plan_binding_check that did not pass (uses PB_DETAIL).
 plan_binding_hold_message() {
+  if declare -f wz_managed >/dev/null 2>&1 && wz_managed; then
+    printf '%s — %s. A person decides in the dashboard: open %s there, then Decisions.' \
+      "$PB_HOLD_CODE" "${PB_DETAIL:-the plan could not be checked}" "$1"
+    return
+  fi
   printf '%s — %s. Read the plan, then a person runs, in their own terminal from the tickets root: bash ~/.claude/skills/ticket-approve/approve.sh %s' \
     "$PB_HOLD_CODE" "${PB_DETAIL:-the plan could not be checked}" "$1"
 }

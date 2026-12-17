@@ -311,7 +311,14 @@ done < <(echo "$def" | jq -r '.requires_data[]? // empty')
 # is logged: the ticket's log may already end with its outcome.
 case "$TRIGGER" in
 human-approve | pr-iterate)
-  case "$PROVENANCE" in
+  # `ledger`: fleetd names a person's decision from its ledger, for the stage
+  # and the reports (managed deployment). A label: nothing trusts it.
+  _prov="$PROVENANCE"
+  if [ "$_prov" = ledger ] && [ "$TRIGGER" = human-approve ] &&
+    declare -f managed_here >/dev/null 2>&1 && managed_here; then
+    _prov=policy
+  fi
+  case "$_prov" in
   human | policy) ;;
   *)
     echo "flow.sh: invalid --provenance '${PROVENANCE}' (expected human|policy)" >&2
@@ -332,6 +339,7 @@ if $_person_only; then
     echo "flow.sh: '${TRIGGER}' not applied for ${TICKET_ID} — lib/human-terminal.sh not found, so a person cannot be confirmed. Reinstall the plugin." >&2
     exit 15
   fi
+  ! declare -f managed_refuse >/dev/null 2>&1 || managed_refuse "$TICKET_ID" || exit 15
   human_terminal_require "flow.sh" "record a person's decision ('${TRIGGER}' for ${TICKET_ID})" || exit 15
 fi
 

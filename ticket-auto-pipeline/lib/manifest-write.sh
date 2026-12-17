@@ -565,6 +565,14 @@ set_ticket_approval() {
   if [ "$approved" = "true" ]; then
     case "$provenance" in
     human | policy) ;;
+    ledger)
+      # fleetd's label for a person's decision in its ledger (flow.sh,
+      # managed deployment only). No reader takes it for a person's.
+      declare -f wz_managed >/dev/null 2>&1 && wz_managed || {
+        echo "manifest-write: invalid provenance '$provenance' (expected human|policy)" >&2
+        return 3
+      }
+      ;;
     *)
       echo "manifest-write: invalid provenance '$provenance' (expected human|policy)" >&2
       return 3
