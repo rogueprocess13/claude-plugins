@@ -219,8 +219,8 @@ def left_text(texts):
 
 #: Why a run ended before anything was built on a person's decision.
 UNREAD_TEXT = (
-    'a person\'s answer or rejection was not worked into the plan: the '
-    'reconcile worker did not finish, twice. Nothing was built after it. '
+    'a person\'s answer or rejection was not worked into the plan: fleetd '
+    'did not see a reconcile worker finish, twice. Nothing was built after it. '
     'The decision is kept. Look at the end of the ticket\'s log, then start '
     'the ticket again in the dashboard: the decision is given to a new '
     'worker')

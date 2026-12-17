@@ -145,7 +145,7 @@ Control enforcement, slices E2c and E2d (fleet-controller 0.136.0 and 0.137.0). 
 | Step | Needs | When it is missing |
 |---|---|---|
 | `STEP_1`, `STEP_1_5`, `STEP_2`, `STEP_2_2` | nothing more | - |
-| `STEP_3_5` and every later one | no decision of a person that a reconcile worker of this run was started for and none has worked through (0.138.0) | back to `STEP_3_5` for one more worker; after that the run ends with `RECONCILE_NOT_FINISHED` |
+| `STEP_3_5` and every later one | no decision of a person that a reconcile worker of this run was started for and none has worked through, and before the run's first `STEP_4` no such answer at all (0.138.0) | back to `STEP_3_5` for one more worker; after that the run ends with `RECONCILE_NOT_FINISHED` |
 | `STEP_4` | an approval that counts for the plan as it is now: the policy's in mode `auto` and for class `simple` in mode `semi-auto`, a person's otherwise, and a person's in every case after a rejection | fleetd writes the policy's. Else a hold of the kind `decision` |
 | `STEP_4_5`, `STEP_4_6`, `PR_ITERATE`, `STEP_5`, `STEP_5_5`, `STEP_6` | a `STEP_4` spawn record of this run | back to `STEP_3`; to `STEP_3_5` when a person said no after that record |
 

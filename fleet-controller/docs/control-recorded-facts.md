@@ -2692,7 +2692,8 @@ and the folder has the sticky bit:
   (`enforce.judge`, input `unread`) is asked before every worker from
   `STEP_3_5` on, and once more at the fork. While a decision that a reconcile
   worker of the run was started for is not worked through, each later step
-  goes back to `STEP_3_5`. One more worker may try. When that one does not
+  goes back to `STEP_3_5`. Until the run's first `STEP_4` that holds for every
+  new answer, also one that no reconcile was started for. One more worker may try. When that one does not
   finish either, the run ends with `RECONCILE_NOT_FINISHED` (a gate-stop code
   that only fleetd writes, only when managed) and the person is told. It is an end and not a hold, because nothing waits for a decision.
   - The tries are the spawn records in the ledger, so a restart of fleetd

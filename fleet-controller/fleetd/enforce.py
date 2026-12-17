@@ -93,7 +93,8 @@ Inputs = namedtuple('Inputs', [
                      # latest person decision
     'unread',        # 'none' | 'again' | 'over'   a STEP_3_5 worker of this
                      # run was started for a decision that no worker which
-                     # fleetd saw finish has worked through; 'over': as many
+                     # fleetd saw finish has worked through, or before the
+                     # first STEP_4 there is such an answer; 'over': as many
                      # as may try did
 ])
 

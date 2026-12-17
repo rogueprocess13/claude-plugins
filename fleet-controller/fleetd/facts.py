@@ -5657,19 +5657,28 @@ class Recorder:
         decisions, since the last one that got any further and since a
         person started the ticket: a later decision, some progress and a new
         start each give all tries again. `generation` is the one a worker
-        would get now: a record that has it already was never forked."""
+        would get now: a record that has it already was never forked.
+
+        Until the run's first STEP_4 a new answer counts also when no
+        reconcile was started for it: the ticket's place, which sends it
+        there, can be lost. (A "no" needs that not: it is a hold.) Later on an
+        answer may belong to the step that asked (design 5.3), and only a
+        started reconcile tells."""
         with self._lock:
             done = self.index.reconciled.get(tid, 0)
             begun = self.index.starts.get(tid, {}).get('seq', 0)
             given = self.index.reconciles_of_run(tid)
+            built = self.index.step_of_run(tid, 'STEP_4') is not None
         known = max((row[2] for row in given), default=0)
-        if known <= done:
+        if built and known <= done:
             return 'none'
         found = dc.answers(self.ledger, tid, epoch)
         if found.code != dc.OK:
             return None
         new = new_decisions(found, done)
-        if not any(seq <= known for seq in new):
+        if not any(seq <= known for seq in new) and (
+                built or not any(answer['seq'] > done
+                                 for answer, _ in found.by_key.values())):
             return 'none'
         tries = sum(gen < generation and seq > begun and then == done
                     and had >= max(new) for gen, seq, had, then in given)

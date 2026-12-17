@@ -817,6 +817,22 @@ class New(_Case):
                          ('JUDGE_AGAIN', 'STEP_3_5'))
         self.assertEqual(self.spawned(h), ['STEP_3_5'])
 
+    def test_a_lost_place_before_the_first_build(self):
+        """The answer is there and no reconcile was ever started for it:
+        the ticket's place was lost, and the gate leads to STEP_4."""
+        h = self.auto()
+        self.ask(h, 'Which one?')
+        self.answer(h, text='The left one.')
+        self.assertIsNotNone(sup_mod._store_release_hold(
+            h.sup._state_dir, TID, h.hold()['hold_id']))
+        dispatch(h, 'STEP_4')
+        self.assertEqual(self.spawned(h), ['STEP_3_5'])
+        (line,) = self.told_now(h)
+        self.assertIn('The left one.', line)
+        h.worker(self.DONE, 'PASS')
+        h.passes(2)
+        self.assertEqual(self.spawned(h), ['STEP_3_5', 'STEP_4'])
+
     def test_a_start_that_was_refused_is_no_try(self):
         """The spawner does not answer: the record is there, no worker."""
         h = self.reconciling()
