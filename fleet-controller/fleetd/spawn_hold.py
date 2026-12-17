@@ -17,7 +17,8 @@ The tickets whose queue entry was dropped (`enforce.start_rule`, managed) are
 kept here as well: they wait for a person, not for a try, so they have a list
 of their own (`dropped`). A ticket leaves it at its next start record. And
 the codes of a ticket that waits for another one (`blockers.PERSON_TEXT`) a
-person was told of, as long as it is queued (`blocked_told`).
+person was told of, as long as it is queued (`blocked_told`). And, per ticket
+held for a decision, the request a person was told of (`asked_told`).
 
 A row goes away when a start succeeds or the ticket no longer waits in the
 queue. fleetd writes the rows to `<control root>/fleetd-spawn-hold.json`
@@ -52,6 +53,7 @@ _FILE_LIMIT = 262144
 _TID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z')
 _CODE = re.compile(r'[A-Z][A-Z0-9_]{0,63}\Z')
 _DETAIL = re.compile(r'[A-Za-z0-9_.-]{1,64}\Z')
+_REQUEST = re.compile(r'[0-9a-f]{32}\Z')
 
 
 def _iso(when):
@@ -141,6 +143,32 @@ _DROPPED_TEXT = {
 }
 
 
+#: Why a person is asked about a plan, per `enforce.HOLD_REASONS`.
+_ASK_TEXT = {
+    'approval-missing': 'its plan needs a person\'s approval',
+    'approval-stale': 'its plan changed after a person approved it, so that '
+                      'approval does not count any more',
+    'approval-rejected': 'a person rejected its plan, and it needs a new '
+                         'decision',
+    'approval-unclear': 'the last decision on its plan does not fit its '
+                        'request, so it does not count',
+}
+
+
+def ask_text(tid, request):
+    """The notice of one request for a decision on a plan."""
+    ext = request.get('ext') or {}
+    other = str(ext.get('other_plan') or '')
+    return (f':question: {tid} waits for a decision: '
+            + _ASK_TEXT.get(ext.get('reason'), 'its plan needs a decision')
+            + '. Read the plan on the dashboard and approve or reject it '
+              'there. Nothing runs for the ticket before that.'
+            + (f' There are two plans: you are asked about `simple-fix.md`, '
+               f'and `{other}` is not used.' if other else '')
+            + (' It replaces an earlier request, which counts no more.'
+               if request.get('supersedes') else ''))
+
+
 def dropped_text(tid, code=DROPPED_CODE):
     return ':warning: ' + _DROPPED_TEXT[code].format(tid)
 
@@ -209,6 +237,7 @@ class SpawnHolds:
         # tid -> {'at', 'told', 'code', 'entry'}, the oldest first
         self._dropped = {}
         self._blocked_told = {}  # tid -> codes
+        self._asked_told = {}    # tid -> request id
         self._clicks = set()     # (tid, code, entry) still in the queue
         self._saved = None
         if not trusted:
@@ -235,8 +264,13 @@ class SpawnHolds:
                     if _TID.match(tid):
                         self._blocked_told[tid] = [
                             c for c in codes if _CODE.match(c)]
+                for tid, request in (got.data.get('asked_told')
+                                     or {}).items():
+                    if _TID.match(tid) and _REQUEST.match(request):
+                        self._asked_told[tid] = request
         except Exception:  # noqa: BLE001 - no marks: a notice may repeat
             self._rows, self._dropped, self._blocked_told = {}, {}, {}
+            self._asked_told = {}
 
     def refused(self, tid, code, detail=''):
         """A start for `tid` failed with this code."""
@@ -340,6 +374,22 @@ class SpawnHolds:
     def any_blocked(self):
         return bool(self._blocked_told)
 
+    def asked_notices(self, asks):
+        """[(tid, request id, text)] not told yet, at most
+        NOTICES_PER_CYCLE. `asks`: tid -> its open request."""
+        return [(tid, request['request'], ask_text(tid, request))
+                for tid, request in asks.items()
+                if self._asked_told.get(tid) != request['request']
+                ][:NOTICES_PER_CYCLE]
+
+    def asked_told(self, tid, request):
+        self._asked_told[tid] = request
+
+    def asked_keep(self, held):
+        """Drop the marks of the tickets that are asked about no more."""
+        for tid in set(self._asked_told) - set(held):
+            del self._asked_told[tid]
+
     def any(self):
         return bool(self._rows)
 
@@ -400,10 +450,13 @@ class SpawnHolds:
                                for tid, row in self._dropped.items()]
         if self._blocked_told:
             data['blocked_told'] = self._blocked_told
+        if self._asked_told:
+            data['asked_told'] = self._asked_told
         text = json.dumps(data, sort_keys=True) + '\n'
         if text == self._saved or (
                 self._saved is None and not self._rows
                 and not self._dropped and not self._blocked_told
+                and not self._asked_told
                 and not os.path.exists(self._path)):
             return True
         if not worker_file.write_atomic_path(str(self._path), text,

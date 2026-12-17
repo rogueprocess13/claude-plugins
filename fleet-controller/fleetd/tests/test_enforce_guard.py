@@ -116,6 +116,8 @@ class EveryPath(_Case):
     def forked(self, h):
         """The paths of `every_path` that reach `spawn_worker`."""
         real, found = sup_mod.spawn_worker, []
+        # The guard alone: the judge before it lets every step through.
+        h.sup._judged_locked = lambda *a, **kw: None
         for name, call in every_path(h):
             h.sup._spawn_retry.clear()
             with mock.patch.object(
@@ -288,7 +290,9 @@ class Waiting(_Case):
         self.assertEqual(len(h.forks), 1)
         # The next step is judged: in manual mode it waits for a person.
         h.add('META|autonomy|info|manual')
-        self.assertFalse(dispatch(h, 'STEP_4'))
+        h.observe()
+        self.assertTrue(dispatch(h, 'STEP_4'))
+        self.assertEqual(h.hold()['hold_reason'], 'approval-missing')
         self.assertEqual(len(h.forks), 1)
 
     def test_the_mode_is_not_in_the_way_of_auto(self):
@@ -304,8 +308,10 @@ class Waiting(_Case):
         self.assertEqual(h.waits(), '')
 
     def test_another_answer_than_spawn_waits_and_is_asked_each_cycle(self):
+        """The guard, when the judge before it gave another answer."""
         h = self.harness(seed=('META|autonomy|info|manual',))
         h.begin()
+        h.sup._judged_locked = lambda *a, **kw: None
         self.assertFalse(dispatch(h, 'STEP_4'))
         self.assertEqual((h.waits(), h.queued()),
                          ('JUDGE_AGAIN', ['enforce-resume']))

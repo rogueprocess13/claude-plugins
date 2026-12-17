@@ -80,6 +80,12 @@ _MIGRATIONS = {
     ]},
 }
 
+#: The kind of a hold that asks a person for a decision (managed only), and
+#: what its first one changes in the `tickets` table.
+DECISION_HOLD = 'decision'
+_HOLD_CHECK = "CHECK (hold_kind IN ('', 'gate', 'human'))"
+_DECISION_CHECK = "CHECK (hold_kind IN ('', 'gate', 'human', 'decision'))"
+
 DEFAULT_DB_NAME = 'fleet-state.db'
 SCHEMA_FILE = Path(__file__).with_name('schema.sql')
 
@@ -402,17 +408,65 @@ class FleetStore:
         or another thread) and the caller does nothing further. A hold is a
         row rather than a live process because that is what lets an
         indefinite wait for a human survive a fleetd restart.
+
+        `hold_attempts` counts the gate's tries. A hold that asks a person
+        (`decision`) is not one.
         """
+        if kind == DECISION_HOLD:
+            self._allow_decision_holds()
         self._ensure_ticket(tid)
         now = _now_iso()
         cur = self.conn.execute(
             'UPDATE tickets SET held = 1, hold_kind = ?, hold_id = ?, '
             'hold_reason = ?, held_at = ?, hold_generation = ?, '
-            'hold_attempts = hold_attempts + 1, updated_at = ? '
+            'hold_attempts = hold_attempts + ?, updated_at = ? '
             'WHERE tid = ? AND held = 0',
-            (kind, hold_id, reason or '', now, int(generation), now, tid))
+            (kind, hold_id, reason or '', now, int(generation),
+             int(kind != DECISION_HOLD), now, tid))
         self.conn.commit()
         return cur.rowcount
+
+    def _allow_decision_holds(self):
+        """Widen the CHECK of `hold_kind` for `decision`, once per store.
+
+        No schema version: only a managed fleetd ever comes here, every
+        column stays, and an older fleetd must still open the store after a
+        rollback (a newer version number it refuses). The table is built
+        again in one transaction, so a failure leaves it as it was."""
+        sql = self.conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'tickets'").fetchone()['sql']
+        if _DECISION_CHECK in sql:
+            return
+        wide = sql.replace(_HOLD_CHECK, _DECISION_CHECK, 1)
+        head, body = wide.split('(', 1)
+        if wide == sql or 'tickets' not in head:
+            raise sqlite3.DatabaseError('the tickets table is not as expected')
+        indexes = [row['sql'] for row in self.conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'index' "
+            "AND tbl_name = 'tickets' AND sql IS NOT NULL")]
+        self.conn.commit()
+        # The driver's own commits before a DDL statement are off here, as
+        # in `_migrate_forward`.
+        saved, self.conn.isolation_level = self.conn.isolation_level, None
+        try:
+            self.conn.execute('BEGIN IMMEDIATE')
+            try:
+                self.conn.execute('DROP TABLE IF EXISTS tickets_wide')
+                self.conn.execute(f'CREATE TABLE tickets_wide ({body}')
+                self.conn.execute(
+                    'INSERT INTO tickets_wide SELECT * FROM tickets')
+                self.conn.execute('DROP TABLE tickets')
+                self.conn.execute(
+                    'ALTER TABLE tickets_wide RENAME TO tickets')
+                for statement in indexes:
+                    self.conn.execute(statement)
+                self.conn.execute('COMMIT')
+            except BaseException:
+                self.conn.rollback()
+                raise
+        finally:
+            self.conn.isolation_level = saved
 
     def release_hold(self, tid, hold_id):
         """Clear a hold, but only the one named by `hold_id`.

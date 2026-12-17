@@ -195,7 +195,7 @@ def _computed(compute, ticket, type_, scheme):
 
 def create_request(ledger, ticket, type_, compute, question, options,
                    ttl=DEFAULT_TTL_SECS, generation=None, plan_id=None,
-                   position=None, ext=None):
+                   position=None, ext=None, repeat_ext=()):
     """Ask for one decision. Returns an `Outcome` whose record is the
     request.
 
@@ -208,6 +208,7 @@ def create_request(ledger, ticket, type_, compute, question, options,
     in `supersedes`. A call with the same ticket, type, scheme, content
     id and generation as the open, unexpired request writes nothing and
     returns that request with `duplicate`, also when its `ext` differs.
+    For a name in `repeat_ext` the value in `ext` must agree too.
 
     `ext` is the caller's extra data; the list of stored copies is added
     to it.
@@ -235,7 +236,8 @@ def create_request(ledger, ticket, type_, compute, question, options,
         before = ledger.index.open_request(ticket, type_)
         if (before is not None and not _expired(before, when)
                 and (before['scheme'], before['content_id'],
-                     before['generation']) == (scheme, identity, generation)):
+                     before['generation']) == (scheme, identity, generation)
+                and _ext_agrees(before, ext, repeat_ext)):
             return Outcome(OK, before, duplicate=True)
         try:
             expires = lf.format_ts(when + ttl)
@@ -298,6 +300,12 @@ def void(ledger, request_id, reason):
 def _ext(record):
     ext = record.get('ext')
     return ext if isinstance(ext, dict) else {}
+
+
+def _ext_agrees(record, ext, names):
+    """Whether `record` has the values of `ext` for every one of `names`."""
+    return all(_ext(record).get(name) == (ext or {}).get(name)
+               for name in names)
 
 
 def _operator_ok(operator):
@@ -423,7 +431,7 @@ def _latest_policy(index, ticket, type_):
 
 def record_policy(ledger, ticket, type_, compute, rule, answer='allow',
                   generation=None, position=None, ext=None,
-                  repeat_by=POLICY_REPEAT_FIELDS):
+                  repeat_by=POLICY_REPEAT_FIELDS, repeat_ext=()):
     """Record a decision no person made: a `policy` record. Returns an
     `Outcome` whose record is the policy record.
 
@@ -441,7 +449,10 @@ def record_policy(ledger, ticket, type_, compute, rule, answer='allow',
     the same values for every name in `repeat_by` (by default scheme,
     content id, answer, rule, generation and position), nothing is
     written and that record is returned with `duplicate`. Pass a shorter
-    `repeat_by` for "one record per content id".
+    `repeat_by` for "one record per content id". For a name in
+    `repeat_ext` the value in `ext` must agree too, and a record that was
+    revoked is then no repeat: for a caller that needs a record which counts
+    now, such as the approval of one run.
 
     Never a person's decision: `find_decision` passes it over unless the
     caller asks with `require_person=False`.
@@ -479,8 +490,11 @@ def record_policy(ledger, ticket, type_, compute, rule, answer='allow',
 
     def action():
         before = _latest_policy(ledger.index, ticket, type_)
-        if before is not None and all(before[name] == fields[name]
-                                      for name in repeat_by):
+        if (before is not None
+                and all(before[name] == fields[name] for name in repeat_by)
+                and _ext_agrees(before, ext, repeat_ext)
+                and not (repeat_ext
+                         and before['seq'] in ledger.index.revoked)):
             return Outcome(OK, before, duplicate=True)
         return _from_result(ledger.append_locked('policy', fields, extra))
 
@@ -793,3 +807,38 @@ def standing(ledger, ticket, epoch, content_id, type_='plan-approval'):
         return result
     return Standing(lg.LEDGER_BUSY if result.code == lg.LEDGER_BUSY
                     else LEDGER_UNAVAILABLE, '', '', '', '', None)
+
+
+#: `answer` and `seq`: of the decision that names the hold, '' and None
+#: without one. `request`: the pair's open, unexpired request, or None.
+Asked = namedtuple('Asked', 'code answer seq request')
+
+
+def asked(ledger, ticket, hold, type_='plan-approval'):
+    """What became of the question a hold asks, in one read: the latest
+    decision of the ticket that names `hold`, in its own `ext.hold` or its
+    request's, and the request that is open now.
+
+    `code` is as for `standing`. A decision that does not agree with its
+    request names no hold. Whether the decision counts for the step is not
+    said here: the caller asks `standing` after the release."""
+    def names(index, record):
+        return hold in (_ext(record).get('hold'), _ext(
+            index.requests.get(record['request'], {})).get('hold'))
+
+    def action():
+        index = ledger.index
+        found = next((r for r in _of_pair(index, ticket, type_)
+                      if r['kind'] == 'decision' and _tied(index, r)
+                      and names(index, r)), None)
+        request = index.open_request(ticket, type_)
+        if request is not None and _expired(request, effective_time(ledger)):
+            request = None
+        return Asked(OK, found['answer'] if found else '',
+                     found['seq'] if found else None, request)
+
+    result = _locked(ledger, action)
+    if isinstance(result, Asked):
+        return result
+    return Asked(lg.LEDGER_BUSY if result.code == lg.LEDGER_BUSY
+                 else LEDGER_UNAVAILABLE, '', None, None)

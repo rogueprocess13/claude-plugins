@@ -12,8 +12,9 @@ file that is not managed, fleetd asks nothing here.
 
 The guard in the supervisor's `spawn_phase` and `spawn_router_aux` asks
 `judge` and `judge_aux` before every fork and accepts `SPAWN` only. fleetd's
-merge asks `merge_code`, and everything asks `ready` (slice E2a). The judge
-that writes a policy decision, holds or goes a step back comes with E2c.
+merge asks `merge_code`, and everything asks `ready` (slice E2a). The
+supervisor asks `judge` before that too (`_judge_locked`, slice E2c), and
+there it writes the policy decision, holds or goes a step back.
 
 The whole table is a fixture, `tests/fixtures/enforce-table.tsv`; a row
 changes there and here together.
