@@ -387,7 +387,10 @@ merge. The hold is of the kind `decision` too, with the `hold_reason`
   merge-poll sweep also reads the verified pull requests of a ticket that
   waits for an answer or for readable notes at `STEP_4_6` or later. So a
   person can merge instead of answering. They share the limit of given-up
-  pairs (`MERGE_POLL_GIVEN_UP_PER_SWEEP`, default 2 in a sweep).
+  pairs (`MERGE_POLL_GIVEN_UP_PER_SWEEP`, default 2 in a sweep). When managed
+  fleetd chooses which ones are read, the one not read for the longest time
+  first. One whose read failed (it is gone, or GitHub gave no answer) waits 10
+  minutes, then twice as long each time, at most an hour.
 - **Not merged.** The run ends only when fleetd knows that no question is
   open. Notes that cannot be read, or a ledger that is busy, make it wait with
   a code (`NOTES_UNREADABLE`, `FACTS_PENDING`). The same is asked after the
@@ -395,7 +398,11 @@ merge. The hold is of the kind `decision` too, with the `hold_reason`
 - **Every stop is told.** The notice of a stop names the run and the
   generation, since a notice goes out once per code and text. A stop with no
   code of its own is told as `RUN_STOPPED`. The text is on disk before the run
-  ends, so a kill does not lose it.
+  ends, so a kill does not lose it. It stays in the list `over` of
+  `fleetd-spawn-hold.json`, like a question left open, until the notifier ran,
+  did not fail and Slack took the message. No later code and no new start
+  removes it (at most 100; past that the oldest goes, with a log line). After
+  a timeout a person can be told twice.
 
 **The last step.** `STEP_6` is asked about only for open questions (above) and
 when a retro worker would start. When that worker may not start, or its start is refused for good, the
