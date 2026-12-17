@@ -268,7 +268,7 @@ wait in memory; more are dropped and counted the same way.
 ## Enforcement
 
 Managed deployments only: a trusted deployment file with `managed: true`
-(openspec change `control-enforcement`, slice E2a, fleet-controller 0.134.0).
+(openspec change `control-enforcement`, slices E2a and E2b, fleet-controller 0.134.0 and 0.135.0).
 Everywhere else nothing in this section happens. **A managed fleetd starts no
 worker yet**: the self-check item `enforcement` fails
 (`ENFORCEMENT_INCOMPLETE`) until the last slice is merged.
@@ -286,6 +286,102 @@ fork: is there a start record of the ticket's run, and does the rule
 to the ledger. Only after that does the worker start. An inspector or a
 prescan passes a smaller check and gets no record.
 
+**Who starts a run.** Only a person. Each pass over the queue asks for an
+entry, after the waiting list and before the held check:
+
+| The ticket in this ledger | The entry | Then |
+|---|---|---|
+| its run has begun and is not over | a person's new click | a new start record in the same run; the place stays and the loop limits begin again |
+| the same | any other | the run goes on |
+| never started, or its run is over | a person's new click | run number plus one, at the entry gate (`STEP_3`) at the latest |
+| its run is over | `merge-waits`, `reap-resume` | it finishes that run |
+| its run is over | any other | dropped, with a line in fleetd's output |
+| never started | any other | dropped, and the ticket is in `dropped` |
+| any | a person's, not new and not the one of the last start | dropped, and the ticket is in `dropped` |
+
+A person's entry says `by: person`. It is "new" when its `timestamp`
+(`YYYY-MM-DDTHH:MM:SSZ`) is later than the entry of the last start record, and
+not older than the ledger or than the end of the last run. The pipeline log is
+not asked: a worker can write it, so no line in it ends a run, removes an entry
+or keeps a click from being a start (`override_terminal` means nothing here).
+One reader is left, the reconcile: it does not queue a ticket whose log says it
+is finished. Such a ticket is told (`RUN_LEFT_ALONE`, below). The start record (a `ticket-start` note) is written before the preamble, so three
+failed preambles are one start. A run begins nowhere else: a worker, a restart
+and a reconcile cannot begin one.
+
+**Dropped.** `GET /health` has `dropped`: `[{tid, code, since}]`, at most 200,
+kept in `fleetd-spawn-hold.json`. A person gets one notice per ticket and code,
+and one for each click of a person that is dropped. Only the very click that
+the last start used is removed without a word. The row goes at the next start
+record.
+
+| Code | Why |
+|---|---|
+| `NO_START_RECORD` | the ledger was set aside while the store or the queue was kept: `<ticket> was started under another ledger. Start it again.` A merge that still waited is given up |
+| `START_NOT_ACCEPTED` | a person's entry whose time is not new or cannot be read: click again, or check the clock of the dashboard's host |
+| `TICKET_CANCELLED` | the manifest says `Canceled`. A worker can write the manifest, so it is told. The manifest is read again directly before an entry is dropped |
+| `RUN_LEFT_ALONE` | after a reconcile: the ledger does not say that the run is over, and the ticket has no worker, queue entry, hold or stop. The log says it is finished, automatic restarts are off, or the run was stopped. Also when it truly ended and fleetd was killed before the ledger had it: start it again, and fleetd finishes it. The row also goes when the ticket runs, ends, is held or is cancelled |
+
+The mark is on the disk before the entry is removed. When it cannot be written
+the entry stays, so a restart or a full disk loses no ticket. A hold row of a
+ticket with no start record is cleared in the same way, before fleetd asks
+anybody about it, and no new one is made.
+
+**Waiting for other tickets.** An entry with `wait_for_blockers: true` (a click
+on an initiative) gets its start record only when every ticket of `blocked_by`
+in its manifest is done. Done is fleetd's own record: the run ended with
+`done`, and its verified pull requests were seen merged in that run. One that
+was closed does not count when another one was merged. The merge poll looks at
+each of them, not only at the one the worker named last. A blocker that is in
+the queue or in `dropped` has not started, so it is not done. Any other one
+with no start in this ledger is asked about with
+`ticket_pipeline_merge_state`, at most once a minute. Without the mark nothing
+is checked: a person may start a blocked ticket. `GET /health` `blocked` is
+`[{tid, blockers: [{tid, code}]}]`:
+
+| Code | Meaning |
+|---|---|
+| `NOT_DONE` | its run goes on |
+| `NOT_MERGED` | its run is over, the merge was not seen |
+| `CANCELLED` | it will never be done: start the waiting ticket itself, cancel it, or plan again |
+| `PR_CLOSED`, `PR_OTHER_BASE` | its pull request was closed, or went to another branch |
+| `EPIC_STOPPED` | the ticket's epic (`tid`) is stopped; it starts when the stop is lifted |
+| `WAIT_CIRCLE` | the tickets wait for each other, or one for itself |
+| `NOT_KNOWN` | the script gave no answer |
+| `BLOCKERS_UNREADABLE` | the waiting ticket's own list cannot be read |
+| `NOT_LOOKED_AT` | this pass had no time left; the next one looks |
+
+`CANCELLED`, `PR_CLOSED`, `PR_OTHER_BASE`, `BLOCKERS_UNREADABLE`,
+`EPIC_STOPPED` and `WAIT_CIRCLE` end only when a person does something. They get
+one notice per ticket and code (one per circle), also over a restart, that says
+what to do.
+
+A worker can make a ticket start early: `blocked_by` is in a file it can write,
+and so is the log the script reads of a blocker that this ledger does not know.
+A blocker whose worker never names its pull request counts as one that has
+none. The ticket still needs a person's click, and every other rule holds. The
+other way round, a ticket of another ledger that is in `dropped` is not done
+even when it was merged: start the waiting ticket itself.
+
+**Initiatives** are started in the dashboard, which queues the tickets it has
+shown. `POST /dispatch` answers 409 `USE_DASHBOARD`, and
+`fleet_dispatch_initiative` returns 4; neither writes anything. Both could also
+lift the stop of an epic (`--resume`). Until the dashboard can, a person
+removes `stop-<epic>.json` from the state directory.
+
+**`python3 -m fleetd.clear_holds <state-dir> [--dry-run]`** clears every hold
+row of a stopped fleetd and prints the ticket ids. Use it on the way into a
+managed deployment and on the way back to a version that does not know a kind
+of hold. Nothing but the hold columns changes. Exit 3: a fleetd runs, or that
+is not known. Exit 4: there is no store in that directory. Run it as the owner
+of the state directory, and do not start fleetd meanwhile: it would find its
+lock taken and stop.
+
+**The ledger is kept and the state directory is lost.** A worker's generation
+goes on from the highest one in the ledger. Each ticket waits for a person's
+click, unless the ledger has its run as not over; then the ticket is started
+again by any entry, at `STEP_3` at the latest.
+
 **A step that waits** keeps its place in the queue and is in the list of held
 starts (`GET /health`, the dashboard, the monitor). A person gets one notice
 per ticket and code. The hold clears by itself. Codes marked "brief" are tried
@@ -300,7 +396,7 @@ every 15 minutes.
 | `STEP_NOT_STORED` (brief) | fleetd could not write down where the ticket goes on, or could not finish the step before, and keeps it in memory (below) |
 | `JUDGE_AGAIN` (brief) | the rule gave another answer than "start" at the guard. Until the judge is merged this is also the answer for a step that needs a decision |
 | `NO_START_RECORD` | no person started this run |
-| `SPAWN_NOT_RECORDED` | the spawn record could not be written: a locked ledger or a full disk |
+| `SPAWN_NOT_RECORDED` | the start or spawn record could not be written: a locked ledger or a full disk |
 | `DECISION_NOT_RECORDED` | the same for a decision (no writer yet) |
 | `NOTES_UNREADABLE`, `PLAN_UNREADABLE` | the file cannot be read |
 | `PLAN_NOT_SHOWABLE` | the plan is too large to show to the person who must decide |

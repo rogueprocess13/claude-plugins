@@ -295,6 +295,23 @@ test_queue_consume_override_terminal_bypasses_drop() {
   return 0
 }
 
+# Managed: a worker can write the log, so the monitor removes nothing because
+# of it (control-enforcement E2b). Not managed: the test below.
+test_queue_consume_managed_keeps_the_entry() {
+  local ws queue_file
+  ws=$(_setup_workspace)
+  queue_file=$(_setup_queue "$ws" "test-managed")
+  echo '{"tid":"CRE-MAN","reason":"dispatched","by":"person","timestamp":"2026-07-07T10:00:00Z"}' >"$queue_file"
+  echo "2026-07-07T10:00:00Z|META|outcome|info|completed: ok" >"${ws}/CRE-MAN-pipeline.log"
+  bash -c "
+    FLEET_STATE_DIR='$ws' FLEET_INSTANCE_ID=test-managed FLEET_LOG_FILE='$ws/monitor.log' CLAUDE_CODE_SESSION_ID=dummy
+    source '$LIB_DIR/fleet-monitor.sh' 2>/dev/null
+    _FLEET_DEPLOYMENT_FILE='$queue_file' _FLEET_MANAGED=1
+    _spawn_queue_consume '$ws' 0
+  " >/dev/null 2>&1 || true
+  grep -q '"tid":"CRE-MAN"' "$queue_file" 2>/dev/null
+}
+
 # Same dead-letter log as above, but WITHOUT override_terminal: must still
 # be dropped exactly as before — the bypass must not leak to entries that
 # don't carry it.
@@ -364,6 +381,7 @@ _run "queue_consume_malformed_skipped" test_queue_consume_malformed_skipped
 _run "queue_write_creates_entry" test_queue_write_creates_entry
 _run "monitor_cycle_leaves_queue_for_fleetd" test_monitor_cycle_leaves_queue_for_fleetd
 _run "queue_consume_drops_terminal_entry" test_queue_consume_drops_terminal_entry
+_run "queue_consume_managed_keeps_the_entry" test_queue_consume_managed_keeps_the_entry
 _run "queue_consume_override_terminal_bypasses_drop" test_queue_consume_override_terminal_bypasses_drop
 _run "queue_consume_dead_letter_dropped_without_override" test_queue_consume_dead_letter_dropped_without_override
 _run "monitor_flags_not_leaked" test_monitor_flags_not_leaked

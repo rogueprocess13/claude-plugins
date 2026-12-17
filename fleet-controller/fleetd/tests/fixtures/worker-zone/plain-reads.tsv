@@ -10,6 +10,12 @@
 # Columns (tab-separated): module.py:function, count, word: what is read.
 __main__.py:_run_startup_env_check	1	control: whether a script or file of a plugin is there
 assurance.py:load	1	checked: the deployment file, O_NOFOLLOW, owner judged on the open file
+# allow-growth: the new command of a person asks whether a fleetd holds a pidfile's lock and reads no content
+clear_holds.py:take	1	checked: a pidfile's lock, O_NOFOLLOW, no content
+# allow-growth: the same command; the state directory a person named
+clear_holds.py:_clear	1	control: whether there is a store
+# allow-growth: the same command; the state directory's owner, for the default pidfile
+clear_holds.py:pidfiles	1	control: the owner of the state directory
 content_id.py:_walk	1	checked: no link followed, by descriptor
 content_id.py:read_blob	1	control: the ledger's folder
 content_id.py:store_blobs	1	control: the ledger's folder
@@ -42,6 +48,8 @@ gate_hold.py:hold_question	1	control: whether a script or file of a plugin is th
 gate_hold.py:post_gate_hold_comment	1	control: whether a script or file of a plugin is there
 gate_hold.py:post_human_hold_comment	2	control: whether a script or file of a plugin is there
 gate_hold.py:probe_human_answer	1	control: whether a script or file of a plugin is there
+# allow-growth: the script that says whether a blocker of another ledger is done (managed only)
+gate_hold.py:read_merge_state	1	control: whether a script or file of a plugin is there
 helper.py:read_table	1	control: a file of a plugin
 helper.py:script_root_problem	1	control: the script root or an installed plugin
 ledger.py:_blob_state	1	control: the ledger's folder
@@ -123,7 +131,8 @@ store.py:ingest_workspace	1	one-user: with two users the reader judges the open 
 store.py:open	1	control: the store's own file
 supervisor.py:_boot_time_epoch	1	control: /proc
 supervisor.py:_cmdline_contains	1	control: /proc
-supervisor.py:_collect_stop_pinned_tids	1	control: files of the state directory (queue, run, fence, exit and stop records, kill requests)
+# allow-growth: the same read in a renamed function; _collect_stop_pinned_tids calls it and has no row now
+supervisor.py:_collect_stop_pins	1	control: files of the state directory (queue, run, fence, exit and stop records, kill requests)
 supervisor.py:_emit_verify_failed_retrying	1	control: whether a script or file of a plugin is there
 supervisor.py:_fenced_generation	2	control: files of the state directory (queue, run, fence, exit and stop records, kill requests)
 supervisor.py:_fleet_plugin_version	1	control: plugin.json

@@ -206,23 +206,37 @@ def timestamp_ok(text):
                     for char, form in zip(text, _TS_FORM)))
 
 
-def start_rule(by, entry_ts, start, epoch, done, ledger_ts):
+#: Reasons of fleetd's own entries that only finish what the run began: a
+#: merge that waits, the rest of a reap. They may come after the run's
+#: `done` and are never dropped for want of a person.
+CONTINUE_REASONS = ('merge-waits', 'reap-resume')
+
+
+def start_rule(by, entry_ts, start, epoch, done, ledger_ts, done_ts=''):
     """What a queue entry may do: only a person begins a run or goes on
-    with one again, and one entry does it once. An entry that is not
-    later than the one of the latest start record was used or passed over.
+    with one again, and one entry does it once.
+
+    'record': write a start record first. 'go': go on with the run. 'drop':
+    nobody started it. 'refuse': a person's entry that is not the one of the
+    latest start record and cannot be a start either: the person is told.
 
     `by`: the entry's value ('person' or ''). `entry_ts`: its timestamp.
     `start`: the ticket's latest start record (`{'epoch', 'entry'}`) or
     None. `epoch`: the facts' run number. `done`: that run is done.
     `ledger_ts`: the time of the ledger's first record: an older entry is
-    a click made for another ledger."""
+    a click made for another ledger. `done_ts`: when the run was done, or
+    '': an older entry was meant for that run, not for a new one."""
     fresh = (by == PERSON and timestamp_ok(entry_ts)
              and timestamp_ok(ledger_ts) and entry_ts >= ledger_ts
-             and not (start and entry_ts <= start.get('entry', '')))
-    if start and not done:
-        return Start('record' if fresh else 'go', epoch)
+             and not (start and entry_ts <= start.get('entry', ''))
+             and not (done and timestamp_ok(done_ts) and entry_ts < done_ts))
     if fresh:
-        return Start('record', epoch + 1)
+        return Start('record', epoch if start and not done else epoch + 1)
+    if by == PERSON and (not timestamp_ok(entry_ts)
+                         or start and entry_ts != start.get('entry')):
+        return Start('refuse', epoch)
+    if start and not done:
+        return Start('go', epoch)
     return Start('drop', epoch)
 
 

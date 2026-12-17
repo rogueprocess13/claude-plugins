@@ -65,6 +65,7 @@ fi
 _FLEET_DEPLOYMENT_FILE=/etc/fleet-controller/deployment.json
 _FLEET_SPAWNER_RUN="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/bin/spawner-run"
 _FLEET_TWO_USER=""
+_FLEET_MANAGED=""
 _FLEET_WORKERS=""
 
 # The one call point, so that a test can put its own in place.
@@ -83,6 +84,20 @@ fleet_two_user() {
     esac
   fi
   [ "$_FLEET_TWO_USER" = 1 ]
+}
+
+# fleet_managed — 0 in a managed deployment: only a person's start from the
+# dashboard begins a run (control-enforcement). Asked as `fleet_two_user`
+# asks. No answer counts as managed: what it refuses is then refused.
+fleet_managed() {
+  [ -e "$_FLEET_DEPLOYMENT_FILE" ] || [ -L "$_FLEET_DEPLOYMENT_FILE" ] || return 1
+  if [ -z "$_FLEET_MANAGED" ]; then
+    case "$(_fleet_spawner_run mode 2>/dev/null || true)" in
+    *managed=0*) _FLEET_MANAGED=0 ;;
+    *) _FLEET_MANAGED=1 ;;
+    esac
+  fi
+  [ "$_FLEET_MANAGED" = 1 ]
 }
 
 # fleet_worker_alive <tid> — two users only: 1 when the spawner says that no

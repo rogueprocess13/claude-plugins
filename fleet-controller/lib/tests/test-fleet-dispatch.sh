@@ -829,6 +829,66 @@ test_requeue_dead_letter_stamps_override_terminal() {
   return 0
 }
 
+# _as_deployment <answer of `spawner-run mode`, '' for none> <bash text> —
+# run the text with fleet-dispatch.sh sourced on a host that has a
+# deployment file.
+_as_deployment() {
+  bash -c "
+    source '$LIB_DIR/fleet-dispatch.sh'
+    _FLEET_DEPLOYMENT_FILE=/dev/null
+    _fleet_spawner_run() { [ -n '$1' ] && echo '$1'; }
+    $2
+  "
+}
+
+# Managed: the epic's manifest can name children no person has seen, so the
+# initiative is refused, also as a dry run, and nothing is written. No answer
+# of the launcher counts as managed.
+test_managed_refuses_an_initiative() {
+  local ws mode args rc out
+  ws=$(_setup_workspace)
+  for mode in 'two_user=1 managed=1 code=-' ''; do
+    for args in '' --dry-run --resume; do
+      rc=0
+      out=$(_as_deployment "$mode" \
+        "fleet_dispatch_initiative INIT-42 '$ws' $args" 2>&1) || rc=$?
+      if [ "$rc" != 4 ] || [ "$out" != "Start the initiative in the dashboard." ] ||
+        [ -n "$(ls -A "$ws")" ]; then
+        echo "mode='$mode' args='$args': rc=$rc out=$out" >&2
+        rm -rf "$ws"
+        return 1
+      fi
+    done
+  done
+  rc=0
+  out=$(_as_deployment 'two_user=1 managed=0 code=-' \
+    "fleet_dispatch_initiative INIT-42 '$ws' --dry-run" 2>&1) || rc=$?
+  rm -rf "$ws"
+  [ "$rc" != 4 ] && ! grep -q 'in the dashboard' <<<"$out"
+}
+
+# A person's requeue begins a run when managed: it says who, and when.
+# Without it the entry is, byte for byte, what it always was.
+test_requeue_says_by_person_only_when_managed() {
+  local ws mode entry plain='{"tid":"CRE-200","timestamp":"2026-01-01T00:00:00Z","override_terminal":true}'
+  ws=$(_setup_workspace)
+  entry='{"tid":"CRE-200","timestamp":"2026-01-01T00:00:00Z"}'
+  bash -c "source '$LIB_DIR/fleet-dispatch.sh'
+    _FLEET_DEPLOYMENT_FILE=/nonexistent
+    fleet_requeue_dead_letter '$entry' '$ws/none'" >/dev/null 2>&1
+  _as_deployment 'two_user=1 managed=0 code=-' \
+    "fleet_requeue_dead_letter '$entry' '$ws/two'" >/dev/null 2>&1
+  _as_deployment 'two_user=1 managed=1 code=-' \
+    "fleet_requeue_dead_letter '$entry' '$ws/managed'" >/dev/null 2>&1
+  local ok=0
+  [ "$(cat "$ws/none")" = "$plain" ] && [ "$(cat "$ws/two")" = "$plain" ] &&
+    jq -e '.by == "person" and .override_terminal and
+      (.timestamp | fromdateiso8601) > (now - 60)' "$ws/managed" >/dev/null || ok=1
+  [ "$ok" = 0 ] || tail -n +1 "$ws"/* >&2
+  rm -rf "$ws"
+  return "$ok"
+}
+
 # A malformed entry must not be silently swallowed — refuse and report,
 # rather than appending garbage with a bypass field stamped onto it.
 test_requeue_dead_letter_rejects_malformed_entry() {
@@ -1856,6 +1916,8 @@ _run "queue_entry_has_generation" test_queue_entry_has_generation_field
 _run "queue_entry_survives_restart" test_queue_entry_survives_simulated_restart
 _run "dead_letter_on_exhausted_retries" test_dead_letter_on_exhausted_retries
 _run "requeue_dead_letter_stamps_override_terminal" test_requeue_dead_letter_stamps_override_terminal
+_run "managed_refuses_an_initiative" test_managed_refuses_an_initiative
+_run "requeue_says_by_person_only_when_managed" test_requeue_says_by_person_only_when_managed
 _run "requeue_dead_letter_rejects_malformed_entry" test_requeue_dead_letter_rejects_malformed_entry
 _run "contended_append_retried_then_dead_lettered" test_contended_append_retried_then_dead_lettered
 _run "contended_append_retried_and_lands" test_contended_append_retried_and_lands

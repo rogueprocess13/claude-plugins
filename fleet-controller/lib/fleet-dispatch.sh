@@ -463,14 +463,21 @@ _fleet_queue_append() {
 # whole purpose: distinguishing a stale leftover entry for a genuinely
 # finished ticket from an intentional requeue.
 #
+# In a managed deployment the entry also says `by: person` and gets the time
+# of this call: fleetd starts a ticket only for a person, and an entry's time
+# is what tells a new start from a used one. Elsewhere neither is written.
+#
 # Exit codes and dead-letter behavior are identical to _fleet_queue_append
 # (0 = appended, 1 = re-dead-lettered — queue contention, not resolved by the
 # override).
 fleet_requeue_dead_letter() {
   local entry="$1"
   local queue_file="$2"
-  local stamped
-  stamped=$(echo "$entry" | jq -c '. + {override_terminal: true}' 2>/dev/null)
+  local stamped add='{override_terminal: true}'
+  if fleet_managed; then
+    add='{override_terminal: true, by: "person", timestamp: (now | strftime("%Y-%m-%dT%H:%M:%SZ"))}'
+  fi
+  stamped=$(echo "$entry" | jq -c ". + $add" 2>/dev/null)
   if [ -z "$stamped" ]; then
     echo "fleet_requeue_dead_letter: malformed entry JSON, refusing to requeue" >&2
     return 1
@@ -546,7 +553,15 @@ _fleet_stop_pinned_tids() {
 # check-then-append sequence is atomic across processes (skill session,
 # fleetd HTTP handler, auto-sweep). --resume clears the epic's stop-file
 # before scanning; without it a stopped epic early-exits with a message.
+#
+# Exit 4, before anything is written, in a managed deployment: the children
+# are named by a manifest a worker can write, so a person would start more
+# than was on the screen. The dashboard queues the tickets it has shown.
 fleet_dispatch_initiative() {
+  if fleet_managed; then
+    echo "Start the initiative in the dashboard." >&2
+    return 4
+  fi
   local initiative_id="$1"
   local workspace="$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")"
   local resume=false

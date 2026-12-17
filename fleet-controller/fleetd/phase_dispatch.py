@@ -2324,7 +2324,8 @@ def _verify_attempt_count(log_lines, ctl_lines=None):
     return n
 
 
-def resolve_loop_counters(log_lines, ctl_lines=None, noted_lines=None):
+def resolve_loop_counters(log_lines, ctl_lines=None, noted_lines=None,
+                          since_line=0, since_ts=''):
     """The four loop-cap counters `evaluate_loop` reads, derived from the log.
 
     Ports `detect-resume.sh`'s four counters exactly — ITERATION,
@@ -2335,7 +2336,18 @@ def resolve_loop_counters(log_lines, ctl_lines=None, noted_lines=None):
     Python reimplementation cannot silently diverge from the bash one. `''`
     (no matching lines) resolves to `0`, matching `detect-resume.sh`'s own
     `${VAR:-0}` fallback after an empty grep.
+
+    `since_line`, `since_ts` (managed deployments, control-enforcement
+    E2b): where a person last started the ticket. The first `since_line`
+    lines of the log and the `noted_lines` before `since_ts` do not count.
+    A log that is shorter was replaced: all of it counts.
     """
+    if 0 < since_line <= len(log_lines):
+        # Emptied, not cut: `ctl_lines` names lines by their number.
+        log_lines = [''] * since_line + list(log_lines[since_line:])
+    if since_ts and noted_lines is not None:
+        noted_lines = [line for line in noted_lines
+                       if line.split('|', 1)[0] >= since_ts]
     counters = {
         name: sum(1 for line in log_lines if _retro_anchored(line, literal))
         for name, literal in _LOOP_COUNTER_PATTERNS.items()

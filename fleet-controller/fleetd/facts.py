@@ -2454,6 +2454,9 @@ class TicketFacts:
         # one: a spawn at or below it belongs to an earlier epoch (D7's
         # adoption lowering counts only this epoch's spawns).
         self.floor_gen = floor_gen
+        # The `branch` record of the run before, kept for the notice at this
+        # run's first dispatch (managed: a start record began the run).
+        self.branch_before = None
         self.mode = ''
         self.cls = ''
         self.questions = {}        # key -> {'text', 'state'}
@@ -2494,6 +2497,7 @@ class TicketFacts:
         self.prs_bracket = set()
         self.policy_plan = None    # content id of the latest policy approval
         self.terminal_gen = None   # generation of the epoch's `done`
+        self.done_at = ''          # when that was, '' when not known
         # Generation of the epoch's latest `stopped` terminal (review of
         # 6b-B2, B2-S3: a stopped held ticket out of scope is released).
         self.stopped_gen = None
@@ -2697,7 +2701,7 @@ class FactsIndex:
                     self.apply_fact(ext)
             elif topic == TOPIC_TERMINAL:
                 if terminal_ext_ok(ext):
-                    self.apply_terminal(ext)
+                    self.apply_terminal(ext, record.get('ts'))
                     if ext.get('outcome') == OUTCOME_DONE and _int_ok(seq):
                         self.done_seq[ext['ticket']] = seq
                 else:
@@ -2884,8 +2888,10 @@ class FactsIndex:
     def _epoch(self, tid, epoch):
         facts = self.ticket(tid)
         if epoch > facts.epoch:
+            before = facts.branch
             facts = self.tickets[tid] = TicketFacts(epoch,
                                                     facts.spawn_floor())
+            facts.branch_before = dict(before) if before else None
         return facts if epoch == facts.epoch else None
 
     def apply_approval_baseline(self, ext):
@@ -3223,7 +3229,7 @@ class FactsIndex:
             out['state'] = DIRECTIVE_UNVERIFIED
         return out
 
-    def apply_terminal(self, ext):
+    def apply_terminal(self, ext, ts=''):
         """Only a `done` terminal ends the epoch (D3a); a `stopped` one is
         a record and nothing more."""
         if ext.get('outcome') == OUTCOME_STOPPED:
@@ -3236,6 +3242,7 @@ class FactsIndex:
         facts = self._epoch(ext['ticket'], ext['epoch'])
         if facts is not None:
             facts.terminal_gen = ext['generation']
+            facts.done_at = ts
 
 
 # ── The facts file ──────────────────────────────────────────────────────────
@@ -4820,11 +4827,62 @@ class Recorder:
             found = self.index.starts.get(tid)
             return dict(found) if found is not None else None
 
+    def started(self):
+        """The tickets this ledger has a start record of."""
+        with self._lock:
+            return set(self.index.starts)
+
     def run_done(self, tid):
         """Whether the ticket's current run ended with `done`."""
         with self._lock:
             facts = self.index.tickets.get(tid)
             return facts is not None and facts.terminal_gen is not None
+
+    def done_at(self, tid):
+        """When the ticket's current run ended with `done`, or ''."""
+        with self._lock:
+            facts = self.index.tickets.get(tid)
+            return facts.done_at if facts is not None else ''
+
+    def last_generation(self, tid):
+        """The highest generation the ledger has a worker or the end of a
+        run for, 0 for none. A later worker must be above it: one at or
+        below the end of the last run would not count as this run's."""
+        with self._lock:
+            facts = self.index.tickets.get(tid)
+            return max(self.index.last_spawn_gen.get(tid, 0),
+                       (facts.spawn_floor() or 0) if facts else 0)
+
+    def done_of(self, tid, observations):
+        """Whether a blocker is done, by fleetd's own records (design 3.5):
+        'done', 'not-done', 'closed', or 'no-record' for a ticket this
+        ledger has no start of. Done: the current run ended with fleetd's
+        `done`, and it has no pull request or its verified ones were merged
+        in this run. A closed one does not count when another was merged;
+        'closed': each of them is closed. One that was seen and that fleetd
+        could not verify is not merged. `observations`: the rows of the
+        merge poll's control file, the oldest first."""
+        with self._lock:
+            if tid not in self.index.starts:
+                return 'no-record'
+            facts = self.index.tickets[tid]
+            if facts.terminal_gen is None:
+                return 'not-done'
+            seen = facts.prs_seen or facts.prs_seen_over
+            wanted, since = set(facts.prs_verified), facts.since
+        if not seen and not wanted:
+            return 'done'
+        seen_as = {}  # pair -> its last state; a merge is the last one
+        for row in observations:
+            pair = (row.get('repo'), row.get('pr'))
+            if (row.get('kind') == 'merge' and row.get('tid') == tid
+                    and since and str(row.get('observed_at')) >= since
+                    and pair in wanted and seen_as.get(pair) != 'merged'):
+                seen_as[pair] = row.get('state')
+        states = {seen_as.get(pair) for pair in wanted}
+        if not wanted or not states <= {'merged', 'closed'}:
+            return 'not-done'
+        return 'done' if 'merged' in states else 'closed'
 
     def spawn_recorded(self, tid, step, generation):
         """`FactsIndex.spawn_recorded`: is there a record from before the
@@ -5536,7 +5594,10 @@ class Recorder:
         previous = None
         with self._lock:
             facts = self.index.ticket(tid)
-            if (facts.terminal_gen is not None and _int_ok(generation)
+            if self._managed:
+                # Only a person's start record begins a run (`record_start`).
+                previous = facts.branch_before
+            elif (facts.terminal_gen is not None and _int_ok(generation)
                     and generation > facts.terminal_gen):
                 # A dispatch after fleetd's own `done` record: a new
                 # epoch. A worker writes neither the store row nor the
@@ -5869,6 +5930,8 @@ class Recorder:
                 # Only `done` ends the epoch (D3a). A failure or a
                 # gate-stop keeps the facts as strict as they are.
                 facts.terminal_gen = generation
+                facts.done_at = time.strftime(
+                    '%Y-%m-%dT%H:%M:%SZ', time.gmtime(self._clock()))
             else:
                 facts.stopped_gen = generation
             epoch = facts.epoch

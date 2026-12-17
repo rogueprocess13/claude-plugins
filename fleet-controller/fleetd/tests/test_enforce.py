@@ -221,10 +221,22 @@ class StartRule(unittest.TestCase):
         self.check(('record', 1), 'person', LATER, start, 1)
         self.check(('record', 2), 'person', LATER, start, 1, done=True)
 
-    def test_an_entry_older_than_the_start_record_is_used_up(self):
-        start = {'epoch': 1, 'entry': LATER}
+    def test_the_entry_of_the_start_record_is_used_up(self):
+        start = {'epoch': 1, 'entry': CLICK}
         self.check(('go', 1), 'person', CLICK, start, 1)
         self.check(('drop', 1), 'person', CLICK, start, 1, done=True)
+
+    def test_an_older_one_is_refused(self):
+        start = {'epoch': 1, 'entry': LATER}
+        for done in (False, True):
+            self.check(('refuse', 1), 'person', CLICK, start, 1, done=done)
+
+    def test_one_from_before_the_end_of_the_run_is_refused(self):
+        start = {'epoch': 1, 'entry': LEDGER}
+        for ended, want in ((LATER, ('refuse', 1)), (CLICK, ('record', 2)),
+                            ('', ('record', 2))):
+            self.assertEqual(tuple(e.start_rule(
+                'person', CLICK, start, 1, True, LEDGER, ended)), want)
 
     def test_an_entry_nobody_made(self):
         start = {'epoch': 1, 'entry': CLICK}
@@ -238,9 +250,9 @@ class StartRule(unittest.TestCase):
                     '2026-12-10T10:00:00.5Z', '2026-12-10 10:00:00Z',
                     '2026-12-10T10:00:00+00:00'):
             with self.subTest(bad=bad):
-                self.check(('drop', 0), 'person', bad)
-                self.check(('go', 1), 'person', bad, start, 1)
-                self.check(('drop', 1), 'person', bad, start, 1, done=True)
+                self.check(('refuse', 0), 'person', bad)
+                self.check(('refuse', 1), 'person', bad, start, 1)
+                self.check(('refuse', 1), 'person', bad, start, 1, done=True)
 
 
 class Level(unittest.TestCase):
