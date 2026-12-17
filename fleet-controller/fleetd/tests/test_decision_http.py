@@ -704,6 +704,48 @@ class ABadMoment(_Case):
             self.assertEqual(self.decisions(h), [])
             self.assertEqual(click()[0], 200)
 
+    def test_an_unsure_write_then_a_busy_one(self):
+        """The first try may be in the ledger; the next one runs its write
+        but meets a busy ledger, so the repeat rule never looked: still not
+        known, never "not recorded" (review-code-E4 R1)."""
+        for h, page, click in self.both():
+            real, calls = h.rec.decide, []
+
+            def decide(tid, write, timeout=5.0):
+                calls.append(1)
+                if len(calls) > 1:
+                    with mock.patch.object(h.rec.ledger, 'run_locked',
+                                           lambda action: lg.Result(
+                                               lg.LEDGER_BUSY)):
+                        write()
+                    time.sleep(0.2)
+                    return lg.LEDGER_BUSY
+                with mock.patch.object(
+                        h.rec.ledger, 'append_locked', lambda *a, **k: (
+                            lg.Result(lg.LEDGER_OUTCOME_UNKNOWN))):
+                    return real(tid, write, timeout=timeout)
+            with mock.patch.object(h.rec, 'decide', decide), \
+                    mock.patch.object(dh, 'CALL_SECS', 1.5):
+                status, answer = click()
+            self.assertGreater(len(calls), 1)
+            self.assertEqual((status, answer['code'], answer['recorded']),
+                             (503, 'LEDGER_OUTCOME_UNKNOWN', None))
+            self.assertEqual(click()[0], 200)
+
+    def test_a_new_run_between_search_and_write(self):
+        """A Withdraw whose run changed after the click records nothing
+        (review-code-E4 R2)."""
+        h, page = self.plan_held()
+        real, calls = h.rec.epoch_of, []
+
+        def epoch_of(tid):
+            calls.append(1)
+            return real(tid) + (1 if len(calls) > 1 else 0)
+        with mock.patch.object(h.rec, 'epoch_of', epoch_of):
+            self.refused(page.withdraw(), 409, 'CLIENT_STALE')
+        self.assertEqual(self.decisions(h), [])
+        self.assertEqual(page.withdraw()[0], 200)
+
     def test_a_full_disk(self):
         for h, page, click in self.both():
             def full(*args, **kwargs):

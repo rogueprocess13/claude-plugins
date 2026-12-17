@@ -600,11 +600,13 @@ def _written(supervisor, recorder, ticket, write):
             # In the ledger, whatever came after.
             supervisor.decided()
             return got[-1]
-        if got:
-            # A write that ran: the repeat rule has found or not found the
-            # one before, so its code is the answer.
-            unsure = code == lg.LEDGER_OUTCOME_UNKNOWN
-        if not unsure and code != lg.LEDGER_BUSY or left() <= 0.05:
+        if lg.LEDGER_OUTCOME_UNKNOWN in (code, got[-1].code if got else ''):
+            # A write that may be in the ledger. Only a later try that is
+            # written settles it (the repeat rule then finds the one before);
+            # a busy ledger or any other answer leaves it not known.
+            unsure = True
+        if code not in (lg.LEDGER_BUSY, lg.LEDGER_OUTCOME_UNKNOWN) or (
+                left() <= 0.05):
             break
     raise Refused('LEDGER_OUTCOME_UNKNOWN' if unsure
                   else _ledger_code(code))
@@ -741,6 +743,10 @@ def _withdraw(supervisor, _request_id, body):
                                         epoch)
         if code != dc.OK:
             return dc.Outcome(code)
+        if recorder.epoch_of(ticket) != epoch:
+            # A new run began since the click: the "no" was for the one
+            # before, and would hold nothing now.
+            return dc.Outcome('CLIENT_STALE')
         if before is not None:
             if (before['answer'], (before.get('ext') or {}).get('text')) == (
                     'reject', text):

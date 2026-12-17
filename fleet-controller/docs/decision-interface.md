@@ -253,7 +253,9 @@ counts).
 click could be known; it is compared within the ticket's current run, so the
 same reference in a later run records a new "no"). A "no" to a plan that nobody is asked about: one that
 was approved, or that of a ticket in mode `auto`. The answer is that of a
-decision, with the request it made.
+decision, with the request it made. When a new run of the ticket began
+between the click and the write, nothing is recorded (`CLIENT_STALE`): the
+"no" was for the run before. Reload the page.
 
 No new step starts on the plan after it. The running worker is not stopped;
 for that there is Stop. The ticket goes back to the step that works the text
