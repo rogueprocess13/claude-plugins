@@ -301,7 +301,10 @@ gets a fresh policy approval and no wait.
 **The request.** The pass over the holds writes one request per hold to the
 ledger (type `plan-approval`, options `approve` and `reject`, scheme
 `plan-v1`). Its `ext` has `hold`, `epoch`, `reason`, `mode`, `class` and
-`other_plan`: the name of a second plan of the ticket, which is not used. Then
+`other_plan`: the name of a second plan of the ticket, which is not used. And
+`same_as_rejected`: the plan is one that a person rejected, because the
+reconcile changed nothing or failed, or it was changed back; the notice says
+so. Then
 a person gets one notice, also over a restart. There is no limit on how long or
 how often a person is asked. A new request, with a notice, takes the place of
 the open one when
@@ -331,8 +334,20 @@ the class.
 
 While a hold waits, the codes `PLAN_UNREADABLE`, `PLAN_NOT_SHOWABLE`,
 `DECISION_NOT_RECORDED` and `FACTS_PENDING` (below) say why nobody was asked yet.
-An answer is looked for in every cycle. A ticket that the manifest calls
+An answer is looked for in every cycle. On a slow ledger the pass over the
+queue and the pass over these holds take turns, and a hold that was not reached
+gets `FACTS_PENDING`. A ticket that the manifest calls
 cancelled is not asked about, is told once and keeps its hold.
+
+**The last step.** `STEP_6` is asked about only when a retro worker would
+start. When that worker may not start, or its start is refused for good, the
+run ends as `done` without it, with one log line (`META|retro|skip`). Only what
+goes away by itself is waited for: a spawner with no room or no answer, or a
+fleetd that is not ready.
+
+**The detectors** (`lib/fleet-detect.sh`) ask fleetd's store, read only, which
+tickets are held, because a decision hold writes no line in the log. A store
+that gives no answer holds nothing.
 
 **The other holds.** The gate intake, which made a hold from an event of the
 outbox, does not run: a worker can write that event. A `gate` or `human` hold
@@ -452,11 +467,11 @@ every 15 minutes.
 | `FACTS_PENDING` (brief) | the recorder is busy, or the ledger is locked |
 | `HOLD_STATE_UNKNOWN` (brief) | fleetd's store does not say whether the ticket is held |
 | `STEP_NOT_STORED` (brief) | fleetd could not write down where the ticket goes on, or could not finish the step before, and keeps it in memory (below) |
-| `JUDGE_AGAIN` (brief) | the rule gave another answer than "start" at the guard. Also while a question of the ticket is open |
+| `JUDGE_AGAIN` (brief) | the rule gave another answer than "start" at the guard. Also while a question of the ticket is open (`question-open`): then tried after 1, 5, then every 15 minutes |
 | `NO_START_RECORD` | no person started this run |
 | `SPAWN_NOT_RECORDED` | the start or spawn record could not be written: a locked ledger or a full disk |
 | `DECISION_NOT_RECORDED` | the same for a policy approval or a request |
-| `NOTES_UNREADABLE`, `PLAN_UNREADABLE` | the file cannot be read |
+| `NOTES_UNREADABLE`, `PLAN_UNREADABLE` | the file cannot be read. With a detail `changes.<a>.<b>` the ticket has several openspec changes and no `simple-fix.md` |
 | `PLAN_NOT_SHOWABLE` | the plan is too large to show to the person who must decide |
 | `JUDGE_INPUT` | a fact has a value the rule does not know |
 | `FILES_NOT_PLACED` | a file for the worker could not be placed (no writer yet) |

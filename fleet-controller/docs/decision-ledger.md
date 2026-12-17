@@ -660,7 +660,8 @@ For the `fetch` schemes the display is the canonical JSON of the facts.
   `enforce` with `repeat_ext=('epoch',)`, so each run gets its own.
 - `asked(ledger, ticket, hold, type_='plan-approval')` (0.136.0): the
   latest decision that names a hold, in its own `ext.hold` or in its
-  request's, and the open request of the ticket and type. It finds the
+  request's, the open request of the ticket and type, and `rejected`: the
+  content ids whose latest decision of a person is a "reject". It finds the
   answer; whether that answer counts is `standing`'s.
 - `request_and_decide(ledger, ticket, type, compute, question, options,
   answer, operator, channel, authorise, …)` writes a request and a

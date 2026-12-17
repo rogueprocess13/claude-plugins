@@ -28,6 +28,9 @@ Fourth slice (E2c) of control enforcement. Managed deployments only, and those s
 - **A changed plan or an expired request** gets a new request, for a changed plan at most every five minutes. The request names a second plan when the ticket has one.
 - **What cannot go on says so**: a plan that cannot be read or shown, a ledger that does not answer and a full disk are in the list of held starts, with a notice. A `gate` or `human` hold that is released puts its ticket back in the queue.
 - **The store** takes the new kind without a new schema version. The table is widened at the first such hold. Before an older version runs on that store, clear the holds with `python3 -m fleetd.clear_holds`.
+- **A rejected plan that comes back unchanged is named as such** in the request and its notice.
+- **A retro never keeps a finished ticket from its end**: one that may not start is left out, with one log line.
+- **The detectors ask the store which tickets are held**, so a ticket that waits for a person is no dead pipeline.
 - The gate intake does not run: a worker can write the event it reads.
 
 ## fleet-controller 0.135.0 (2026-12-17) — only a person starts a run
