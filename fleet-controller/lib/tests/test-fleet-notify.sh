@@ -607,6 +607,32 @@ test_gate_stop_regression_comment_failure_retries_and_keeps_slack() (
   grep -q "^TST-44" "$comments" && [ ! -f "$capture" ]
 )
 
+# control-enforcement E3: in a managed deployment each reason names what ends
+# the stop, in the words the script itself prints; no command, and "approve it
+# again" only where that is what follows.
+test_gate_stop_regression_managed_names_the_repair() (
+  local state_dir bindir comments capture reason says lib
+  lib="$SCRIPT_DIR/../../../ticket-auto-pipeline/lib"
+  bindir=$(_with_stub_path)
+  fleet_managed() { return 0; }
+  for reason in unacknowledged risk-changed earlier-risk section-removed hand-edit provenance record-failed; do
+    state_dir=$(_mktemp_test_dir)
+    comments="$state_dir/.comments"
+    capture="$state_dir/.capture"
+    _stub_save_comment "$comments"
+    SLACK_BOT_TOKEN="xoxb-test" SLACK_CHANNEL="#alerts" FAKE_CURL_CAPTURE="$capture" \
+      PATH="$bindir:$PATH" fleet_notify_gate_stop "TST-46" "$state_dir" \
+      "REGRESSION_RISK_UNACKNOWLEDGED" "reason=${reason}; risk=a1" >/dev/null 2>&1
+    says=$(source "$lib/regression-risk.sh" && regression_risk_repair TST-46 "$reason")
+    [ -n "$says" ] && [ "$says" = "$(_fleet_risk_repair TST-46 "$reason")" ] || return 1
+    grep -qF -- "$says" "$comments" || return 1
+    # JSON in the capture: up to the first quote or backslash.
+    grep -qF -- "${says%%\"*}" "$capture" || return 1
+    ! grep -q 'regression-ack.sh\|fleet-dispatch.sh\|then Decisions' "$comments" "$capture" || return 1
+  done
+  [[ "$(_fleet_risk_reason 'reason=do-this-now; risk=x')" == "" ]]
+)
+
 test_gate_stop_other_codes_post_no_comment() (
   local state_dir comments
   state_dir=$(_mktemp_test_dir)
@@ -1248,6 +1274,7 @@ for fn in \
   test_gate_stop_other_codes_keep_generic_resume \
   test_gate_stop_regression_posts_tracker_comment \
   test_gate_stop_regression_comment_posted_once \
+  test_gate_stop_regression_managed_names_the_repair \
   test_gate_stop_regression_comment_failure_retries_and_keeps_slack \
   test_gate_stop_other_codes_post_no_comment \
   test_split_hold_notified_once_whatever_the_callers_directory \

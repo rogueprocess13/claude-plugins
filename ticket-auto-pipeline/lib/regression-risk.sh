@@ -693,20 +693,37 @@ _rr_managed() {
   declare -f wz_managed >/dev/null 2>&1 && wz_managed
 }
 
-# _rr_approved <TID> — managed only: control placed its copy of the approved
-# plan for this worker. The approval covers the risk, which is in notes.md.
+# regression_risk_repair <TID> <reason> — managed only: what ends a stop, one
+# paragraph. fleet-notify.sh's _fleet_risk_repair says the same in Slack and
+# on the tracker (lib/tests/test-fleet-notify.sh holds the two equal).
+regression_risk_repair() {
+  local again="Then start $1 again in the dashboard."
+  case "$2" in
+  section-removed) echo "Put the Regression Risk section back into the ticket's notes.md; its text is in the ticket's manifest, under regression_risks. $again It is a change of the plan, so the plan is approved again, with the risk in it." ;;
+  hand-edit) echo "Delete the line \"**Status:** ACKNOWLEDGED\" from the ticket's notes.md: nobody acknowledged the risk there. $again It is a change of the plan, so the plan is approved again, with the risk in it." ;;
+  provenance) echo "Delete the entries of regression_acks from the ticket's manifest: they are not a person's. $again" ;;
+  record-failed) echo "Make the ticket's manifest file writable again (permissions, disk). $again" ;;
+  *) echo "Start $1 in the dashboard: fleetd gives its worker the approved plan, and the risk is part of that plan." ;;
+  esac
+}
+
+# _rr_approved <TID> — managed only: prints the folder of control's copy of
+# the approved plan for this worker. The approval covers the risk, which is in
+# the notes.md of that copy.
 _rr_approved() {
   _rr_managed || return 1
   declare -f control_plan_copy >/dev/null 2>&1 ||
     source "$_RR_LIB_DIR/control-facts.sh" 2>/dev/null || return 1
-  control_plan_copy "$1" >/dev/null 2>&1
+  control_plan_copy "$1" 2>/dev/null
 }
 
 # _rr_check <TID> [<notes.md>] [<log-file>]
 _rr_check() {
-  local tid="$1" notes cur record_failed=false log="${3:-}"
+  local tid="$1" notes cur record_failed=false log="${3:-}" approved
   _rr_resolve "$1" "${2:-}" || return 2
   notes="$RR_NOTES"
+  # Judged as it was approved, not as it is in the workspace now.
+  approved=$(_rr_approved "$tid") && notes="$approved/notes.md"
   _rr_section "$notes" || return 2
   cur="$RR_SHA"
   if [ -n "$cur" ]; then
@@ -716,6 +733,8 @@ _rr_check() {
   local recorded outstanding
   recorded=$(regression_risk_recorded "$tid") || return 2
   outstanding=$(regression_risk_outstanding "$tid") || return 2
+  # No command acknowledges a risk there: such an entry counts for nothing.
+  ! _rr_managed || outstanding="$recorded"
   if [ -z "$cur" ] && [ -z "$recorded" ]; then
     echo "REGRESSION_RISK_GATE=clear"
     return 0
@@ -775,7 +794,7 @@ _rr_check() {
   local said="recorded, not gated (auto)" said_why="(auto mode)"
   case "$reason" in
   unacknowledged | risk-changed | earlier-risk)
-    if _rr_approved "$tid"; then
+    if [ -n "$approved" ]; then
       said="recorded, part of the approved plan" said_why="(it is part of the approved plan)"
     fi
     if [ "$said_why" = "(auto mode)" ] && [ "$(_rr_mode "$log")" != "auto" ]; then
@@ -823,9 +842,7 @@ _rr_check() {
 
 Implementation blocked — the regression risk on record is not settled (${reason}).
 
-Open ${tid} in the dashboard. No command acknowledges a risk in this
-deployment: it is part of the plan that a person approves there. Editing or
-removing the "Regression Risk" section of notes.md does not settle it.
+$(regression_risk_repair "$tid" "$reason")
 EOF
     return 1
   fi

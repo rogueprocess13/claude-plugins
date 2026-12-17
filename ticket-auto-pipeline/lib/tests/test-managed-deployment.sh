@@ -42,7 +42,8 @@ copy_plugin() {
   mkdir -p "$W/p" "$W/home/.claude/skills"
   cp -r "$1/lib" "$1/skills" "$1/.claude-plugin" "$W/p/"
   sed -i "s#^_WZ_DEPLOYMENT=.*#_WZ_DEPLOYMENT=$W/deployment.json#
-s#^_WZ_ROOT_UID=0\$#_WZ_ROOT_UID=$EUID#" "$W/p/lib/worker-zone.sh"
+s#^_WZ_ROOT_UID=0\$#_WZ_ROOT_UID=$EUID#
+s#^_WZ_TOP=.*#_WZ_TOP=$W#" "$W/p/lib/worker-zone.sh"
   ln -s "$W/p/lib" "$W/home/.claude/skills/lib"
   ln -s "$W/p/skills/ticket-flow" "$W/home/.claude/skills/ticket-flow"
   L="$W/p/lib"
@@ -54,7 +55,8 @@ deployment() { # <json>, or nothing for no file
   printf '%s\n' "$1" >"$W/deployment.json"
   chmod 644 "$W/deployment.json" # whatever the umask: others may not write
 }
-MANAGED="{\"two_user\": false, \"managed\": true, \"control_uid\": $EUID}"
+MANAGED="{\"version\": 1, \"two_user\": true, \"managed\": true, \"worker_uid\": $EUID, \"control_uid\": $EUID}"
+ONE_USER='{"version": 1, "two_user": false, "managed": false}'
 
 # root_new — a fresh tickets root in $R with one ticket held for a person.
 # Always the same path, so that two runs print the same.
@@ -160,7 +162,7 @@ fi
 
 # ── Not managed: as before E3 ────────────────────────────────────────────────
 copy_plugin "$PLUGIN"
-for d in "" "{\"two_user\": false, \"managed\": false}"; do
+for d in "" "$ONE_USER"; do
   deployment "$d"
   trace | norm >"$W/now.txt"
   if diff -u "$FIXTURE" "$W/now.txt" >"$W/diff.txt"; then ok; else
@@ -172,16 +174,17 @@ done
 # ── Who says that it is managed ──────────────────────────────────────────────
 managed() { (source "$L/worker-zone.sh" && wz_managed); }
 root_new
-for d in "$MANAGED" '{"managed":true}' '{"managed" : 1}' '{"managed": false, "managed": true}' 'not json "managed"'; do
+# Every form of the text: fleetd/tests/test_assurance.py, with fleetd's rule.
+for d in "$MANAGED" '{"two_user": true}' '{"managed": false}' '"managed": false' "${ONE_USER%\}}"; do
   deployment "$d"
   managed && ok || bad "managed: $d"
 done
-for d in "" '{"two_user": true}' '{"managed": false}'; do
+for d in "" "$ONE_USER" "${MANAGED/\"managed\": true/\"managed\": false}"; do
   deployment "$d"
   managed && bad "not managed: $d" || ok
 done
 # A file that cannot be trusted refuses: writable by others, a link, empty.
-deployment '{"managed": false}'
+deployment "$ONE_USER"
 chmod 666 "$W/deployment.json"
 managed && ok || bad "a file others can write"
 mv "$W/deployment.json" "$W/real.json"
@@ -224,7 +227,7 @@ refuses() { # <name> <rc> <cmd...>
 S="$W/p/skills"
 for d in "$MANAGED" ""; do
   if [ -n "$d" ]; then deployment "$d"; else
-    deployment '{"managed": false}' # one that cannot be trusted
+    deployment "$ONE_USER" # one that cannot be trusted
     chmod 666 "$W/deployment.json"
   fi
   refuses "approve.sh" 4 "$S/ticket-approve/approve.sh" TST-1
@@ -292,7 +295,7 @@ mkdir -m 755 "$X/answers.json"
 is "a folder for a file" "$(facts)" "$(expect answers.json)"
 rmdir "$X/answers.json"
 mv "$X/moved" "$X/answers.json"
-deployment "{\"managed\": true, \"control_uid\": 54321}"
+deployment "${MANAGED/\"control_uid\": $EUID/\"control_uid\": 54321}"
 is "files of another user than control" "$(facts)" "no no no"
 deployment ""
 is "not managed" "$(facts)" "no no no"
@@ -316,17 +319,67 @@ echo '- [ ] 1.1 x' >"$X/TST-1.plan/change/tasks.md"
 out=$(in_worker bash "$L/ticket-dir.sh" plan TST-1)
 has "an openspec copy" "$out" "CHANGE_DIR=$X/TST-1.plan/change/"
 
+# ── The regression risk: what was approved, and the way out of each stop ─────
+# risk_new — a ticket whose risk is on record and in the approved copy.
+risk_new() {
+  root_new
+  X="$R/exchange/TST-1"
+  mkdir -p "$X/TST-1.plan"
+  cp "$TD/notes.md" "$TD/simple-fix.md" "$X/TST-1.plan/"
+  chmod -R go-w "$X"
+  run bash "$L/regression-risk.sh" record TST-1 "$TD/notes.md" >/dev/null 2>&1
+}
+risk_check() { # sets $out
+  out=$(in_worker bash "$L/regression-risk.sh" check TST-1 "$TD/notes.md" --log-file "$LOG")
+}
+set_manifest() { jq -c "$1" "$MF" >"$R/m" && cat "$R/m" >"$MF"; }
+# risk_stop <reason> <break> <repair> <words of the text>: the stop, its text,
+# and that what the text names ends it.
+risk_stop() {
+  risk_new
+  eval "$2" # trust-ok: this file's own words
+  risk_check && bad "$1: no stop" || ok
+  has "$1: reason" "$out" "REGRESSION_RISK_REASON=$1"
+  has "$1: the repair" "$out" "$4"
+  hasnt "$1: no command" "$out" "regression-ack"
+  risk_check && bad "$1: ends by itself" || ok
+  eval "$3" # trust-ok: this file's own words
+  risk_check && ok || bad "$1: the repair did not end it: $out"
+}
+risk_new
+risk_check && ok || bad "the approved risk: $out"
+cat "$TD/context.md" >"$TD/notes.md"
+risk_check && ok || bad "the working notes.md does not count: $out"
+COPY='$X/TST-1.plan/notes.md'
+risk_stop section-removed "cp \"$COPY\" \"\$R/was\"; echo '# T' >\"$COPY\"" "cat \"\$R/was\" >\"$COPY\"" "Put the Regression Risk section back"
+risk_stop section-removed "echo '# T' >\"$COPY\"; set_manifest '.regression_acks = [.regression_risks[] | {risk, provenance: \"human\"}]'" \
+  "jq -r '.regression_risks[-1].body | \"## Regression Risk\\n\\n\" + .' \"\$MF\" >\"$COPY\"" "under regression_risks"
+risk_stop hand-edit "echo '**Status:** ACKNOWLEDGED' >>\"$COPY\"" "sed -i '/Status:/d' \"$COPY\"" 'Delete the line "**Status:** ACKNOWLEDGED"'
+risk_stop provenance "set_manifest '.regression_acks = [.regression_risks[] | {risk, provenance: \"policy\"}]'" "set_manifest 'del(.regression_acks)'" "Delete the entries of regression_acks"
+if [ "$EUID" -ne 0 ]; then
+  risk_stop record-failed "set_manifest 'del(.regression_risks)'; chmod 444 \"\$MF\"; chmod 555 \"\$(dirname \"\$MF\")\"" \
+    "chmod 755 \"\$(dirname \"\$MF\")\"; chmod 644 \"\$MF\"" "Make the ticket's manifest file writable again"
+fi
+risk_stop unacknowledged "mv \"\$X/TST-1.plan\" \"\$R/gone\"" "mv \"\$R/gone\" \"\$X/TST-1.plan\"" "fleetd gives its worker the approved plan"
+
 # ── Reconcile reads the answers, never a comment (4.8) ───────────────────────
+root_new
+X="$R/exchange/TST-1"
+mkdir -p "$X"
 cat >"$X/answers.json" <<'J'
-{"answers":[{"question":"Which one?","answer":"answered","text":"The left.","at":"2026-02-01T00:00:00Z","decision":7,"key":"k"}],
- "rejection":{"text":"Too wide.","at":"2026-02-01T00:00:01Z","decision":8}}
+{"answers":[{"question":"Which one?","answer":"answered","text":"The left.","at":"2026-02-01T00:00:00Z","decision":7,"key":"k","new":true},
+ {"question":"Old?","answer":"answered","text":"Read.","at":"2026-01-01T00:00:00Z","decision":3,"key":"o","new":false}],
+ "left_out":0,"earlier_rejections":[],
+ "rejection":{"text":"Too wide.","at":"2026-02-01T00:00:01Z","decision":8,"new":true}}
 J
+chmod -R go-w "$X"
 out=$(in_worker bash "$L/gate-reconcile-prep.sh" TST-1)
 has "an answer" "$out" 'Answer of a person to the question "Which one?": answered — The left. (decision 7)'
 has "a no" "$out" "A person said no to this plan: Too wide. (decision 8)"
 echo '2026-03-01T00:00:00Z|GATE|reconcile|done|clean — answers recorded' >>"$LOG"
 out=$(in_worker bash "$L/gate-reconcile-prep.sh" TST-1)
-hasnt "what a reconcile has read is not new" "$out" "The left."
+has "a line of a worker hides nothing" "$out" "The left."
+hasnt "what fleetd does not mark as new" "$out" "Read."
 echo 'no json' >"$X/answers.json"
 out=$(in_worker bash "$L/gate-reconcile-prep.sh" TST-1)
 is "answers that cannot be read" "$?" 4

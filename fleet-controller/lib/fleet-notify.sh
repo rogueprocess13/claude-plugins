@@ -452,6 +452,30 @@ _fleet_answer_where() {
   fi
 }
 
+# _fleet_risk_repair <tid> <reason> — managed: what ends a regression-risk
+# stop. The words of regression_risk_repair (regression-risk.sh).
+_fleet_risk_repair() {
+  local again="Then start $1 again in the dashboard."
+  case "$2" in
+  section-removed) printf '%s\n' "Put the Regression Risk section back into the ticket's notes.md; its text is in the ticket's manifest, under regression_risks. $again It is a change of the plan, so the plan is approved again, with the risk in it." ;;
+  hand-edit) printf '%s\n' "Delete the line \"**Status:** ACKNOWLEDGED\" from the ticket's notes.md: nobody acknowledged the risk there. $again It is a change of the plan, so the plan is approved again, with the risk in it." ;;
+  provenance) printf '%s\n' "Delete the entries of regression_acks from the ticket's manifest: they are not a person's. $again" ;;
+  record-failed) printf '%s\n' "Make the ticket's manifest file writable again (permissions, disk). $again" ;;
+  *) printf '%s\n' "Start $1 in the dashboard: fleetd gives its worker the approved plan, and the risk is part of that plan." ;;
+  esac
+}
+
+# _fleet_risk_reason <detail> — `reason=` of a regression-risk stop, when it
+# is one that regression-risk.sh writes. Nothing else of the log's text.
+_fleet_risk_reason() {
+  [[ "${1:-}" =~ reason=([a-z-]+) ]] || return 0
+  case "${BASH_REMATCH[1]}" in
+  unacknowledged | record-failed | section-removed | earlier-risk | provenance | risk-changed | hand-edit)
+    printf '%s\n' "${BASH_REMATCH[1]}"
+    ;;
+  esac
+}
+
 # _fleet_gate_stop_next_step <tid> <gate_stop_code> [detail]
 #
 # What a person does next, by gate-stop code. A code whose release is a
@@ -468,7 +492,7 @@ _fleet_gate_stop_next_step() {
   case "$code" in
   REGRESSION_RISK_UNACKNOWLEDGED)
     if _fleet_dashboard_decides; then
-      printf '%s\n' "The regression risk on record is not settled. It is part of the plan a person approves: open ${tid} in the dashboard, then Decisions."
+      printf '%s\n' "The regression risk on record is not settled. $(_fleet_risk_repair "$tid" "$(_fleet_risk_reason "$detail")")"
       return 0
     fi
     if [[ "$detail" == *"reason=record-failed"* ]]; then
@@ -515,14 +539,8 @@ _fleet_gate_stop_comment() {
   fi
   [ "$sidecar_key" = "$content_key" ] && return 0
 
-  local reason="" why
-  if [[ "$detail" =~ reason=([a-z-]+) ]]; then
-    case "${BASH_REMATCH[1]}" in
-    unacknowledged | record-failed | section-removed | earlier-risk | provenance | risk-changed | hand-edit)
-      reason="${BASH_REMATCH[1]}"
-      ;;
-    esac
-  fi
+  local reason why
+  reason=$(_fleet_risk_reason "$detail")
   case "$reason" in
   record-failed) why="The regression risk could not be recorded in the ticket manifest. Fix the manifest file first (permissions, disk)." ;;
   risk-changed) why="The Regression Risk section changed after it was acknowledged." ;;
@@ -534,12 +552,19 @@ _fleet_gate_stop_comment() {
 
   local body
   if _fleet_dashboard_decides; then
+    case "$reason" in
+    record-failed) why="The regression risk could not be recorded in the ticket manifest." ;;
+    section-removed) why="The plan was approved without the Regression Risk section that is on record, so nobody was shown the risk." ;;
+    hand-edit) why="The approved notes.md says that the risk was acknowledged. Nobody did that." ;;
+    provenance) why="The ticket manifest holds an acknowledgement that is not a person's." ;;
+    *) why="The worker that reached the implement step had no approved plan from fleetd." ;;
+    esac
     body=$(printf '%s\n' \
       '⚠️ **Pipeline stopped — the regression risk is not settled**' \
       '' \
       "**Why:** ${why}" \
       '' \
-      "The risk is part of the plan that a person approves. Open ${tid} in the dashboard, then Decisions.")
+      "$(_fleet_risk_repair "$tid" "$reason")")
   else
     body=$(printf '%s\n' \
       '⚠️ **Pipeline stopped — regression risk needs a person'"'"'s acknowledgement**' \
