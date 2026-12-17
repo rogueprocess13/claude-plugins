@@ -83,7 +83,7 @@ Inputs = namedtuple('Inputs', [
     'step4',         # a STEP_4 spawn record in this run
     'no_after',      # the latest person decision is a "no" and later than
                      # the latest STEP_4 record of this run
-    'reconciled',    # a STEP_3_5 spawn record in this run later than the
+    'reconciled',    # a STEP_3_5 worker of this run was given the
                      # latest person decision
 ])
 

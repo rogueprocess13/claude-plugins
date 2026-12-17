@@ -128,6 +128,9 @@ TOPIC_GATE_SEEN = 'gate-seen'
 # control-enforcement E1: a person began or went on with a run of the ticket
 # (managed deployments only; `Recorder.record_start` is the one writer).
 TOPIC_START = 'ticket-start'
+# control-enforcement E3: fleetd saw a reconcile worker finish. `seen` is the
+# highest decision that worker was given (`Recorder.reconcile_finished`).
+TOPIC_RECONCILED = 'reconcile-finished'
 NOTE_TOPICS = (TOPIC, TOPIC_TERMINAL, TOPIC_RULE_MISMATCH,
                TOPIC_PLAN_UNREADABLE, TOPIC_GAP, TOPIC_FILE_MISSING,
                TOPIC_LINE, TOPIC_LINES_START, TOPIC_APPROVAL_OBSERVED,
@@ -140,7 +143,8 @@ NOTE_TOPICS = (TOPIC, TOPIC_TERMINAL, TOPIC_RULE_MISMATCH,
                TOPIC_CLASS_LOOSEN_SEEN, TOPIC_DIRECTIVE,
                TOPIC_DIRECTIVE_EFFECTIVE, TOPIC_DIRECTIVE_HOLD,
                TOPIC_DIRECTIVE_MALFORMED, TOPIC_DIRECTIVE_PARENT,
-               TOPIC_DIRECTIVE_HOLD_TOLD, TOPIC_GATE_SEEN, TOPIC_START)
+               TOPIC_DIRECTIVE_HOLD_TOLD, TOPIC_GATE_SEEN, TOPIC_START,
+               TOPIC_RECONCILED)
 # The timed codes of `control_hold.CODES`, that is `CODES` minus
 # `PERSON_CODES` (a test holds the two equal; this module does not import
 # control_hold). `DIRECTIVE_CHANGED` (slice 6b) is a person code and no
@@ -2239,6 +2243,13 @@ def start_ext_ok(ext):
             and _int_ok(ext['log_lines']))
 
 
+def reconciled_ext_ok(ext):
+    """A `reconcile-finished` note (managed only)."""
+    return (isinstance(ext, dict)
+            and _ext_keys_ok(ext, ('ticket', 'epoch', 'generation', 'seen'))
+            and _ticket_epoch_ok(ext) and _int_ok(ext['seen']))
+
+
 def reap_mark_ext_ok(ext):
     """A `reap-mark` note (slice 4b, revision 10): the ledger seq fleetd
     had read when it reaped a worker of the ticket."""
@@ -2370,6 +2381,7 @@ NOTE_CHECKS = {
     TOPIC_DIRECTIVE_PARENT: directive_parent_ext_ok,
     # Written by `Recorder.record_start` only, never queued.
     TOPIC_START: start_ext_ok,
+    TOPIC_RECONCILED: reconciled_ext_ok,
 }
 # The steps whose latest spawn record `FactsIndex.step_seq` keeps.
 START_STEPS = ('STEP_3_5', 'STEP_4')
@@ -2747,10 +2759,14 @@ class FactsIndex:
         self.tickets = {}
         self.spawns = {}           # tid -> {(position, generation): plan_id}
         # control-enforcement E1. tid -> its latest start record (the note's
-        # keys plus `seq` and `ts`); (tid, step) -> (seq, generation) of the
-        # latest spawn record of STEP_4 and STEP_3_5.
+        # keys plus `seq` and `ts`); (tid, step) -> (seq, generation, seen)
+        # of the latest spawn record of STEP_4 and STEP_3_5; `seen` is the
+        # highest decision its worker was given, None when it does not say.
         self.starts = {}
         self.step_seq = {}
+        # tid -> the highest decision that a reconcile worker was given
+        # which fleetd saw finish. A later one is new for the next.
+        self.reconciled = {}
         self.late = {}             # tid -> {(position, generation)} written
                                    # after the fact
         self.last_spawn_gen = {}   # tid -> generation
@@ -2870,6 +2886,11 @@ class FactsIndex:
                     self.apply_ticket_start(ext, seq, record.get('ts'))
                 else:
                     self.skipped += 1
+            elif topic == TOPIC_RECONCILED:
+                if reconciled_ext_ok(ext):
+                    self.apply_reconciled(ext)
+                else:
+                    self.skipped += 1
             elif topic == TOPIC_REAP_MARK:
                 if reap_mark_ext_ok(ext) and _int_ok(seq):
                     self.reap_marks[ext['ticket']] = (seq, ext['reap_seq'])
@@ -2957,8 +2978,9 @@ class FactsIndex:
         step = (record.get('content') or {}).get('position')
         if (step in START_STEPS and _int_ok(record.get('generation'))
                 and not (isinstance(ext, dict) and ext.get('late'))):
+            seen = ext.get('seen') if isinstance(ext, dict) else None
             self.step_seq[(record['ticket'], step)] = (
-                seq, record['generation'])
+                seq, record['generation'], seen if _int_ok(seen) else None)
 
     def spawn_recorded(self, tid, step, generation):
         """Whether a spawn of this step (or one of its sub-steps) at this
@@ -2976,6 +2998,20 @@ class FactsIndex:
         late = self.late.get(tid, ())
         return any((floor is None or gen > floor) and (pos, gen) not in late
                    for pos, gen in self.spawns.get(tid, {}))
+
+    def apply_reconciled(self, ext):
+        tid = ext['ticket']
+        self.reconciled[tid] = max(ext['seen'], self.reconciled.get(tid, 0))
+
+    def step_seen(self, tid, step, seq):
+        """Whether the run's latest worker of `step` was started with
+        decision `seq` known. A decision can come between what is placed for
+        a worker and the record of its start, so the record's own seq does
+        not tell."""
+        if self.step_of_run(tid, step) is None:
+            return False
+        at, _generation, seen = self.step_seq[(tid, step)]
+        return (at if seen is None else seen) >= seq
 
     def step_of_run(self, tid, step):
         """The seq of the latest spawn record of `step` in the ticket's
@@ -3506,29 +3542,56 @@ def _told(text):
     return redact(text if isinstance(text, str) else '')[:ANSWER_TEXT_LIMIT]
 
 
-def answers_json(tid, found, rejection=None):
-    """What persons answered in this run, for the worker (design 7), the
-    latest answer last. `rejection`: the decision that says no to the plan
-    and still stands, or None. Data, never instructions of fleetd's: the
-    worker's prompt says so."""
-    kept, size = [], 0
-    pairs = sorted(found.by_key.items(), key=lambda p: -p[1][0]['seq'])
-    for key, (record, request) in pairs:
-        item = {'question': _told((request.get('ext') or {}).get('text')),
-                'answer': _told(record['answer']),
-                'text': _told((record.get('ext') or {}).get('text')),
-                'at': record['ts'], 'decision': record['seq'], 'key': key}
-        size += len(json.dumps(item))
-        if size > ANSWERS_LIMIT:
-            break
-        kept.insert(0, item)
+def answers_json(tid, found, done=0):
+    """What persons decided, for the worker (design 7), as `(text, seen)`.
+
+    `answers`: the answers of this run, the latest last. `rejection`: the no
+    to the plan that still stands, or None. `earlier_rejections`: the ones
+    before it that no reconcile has worked through. An item is `new` when
+    its decision is later than `done`, the last one given to a reconcile
+    worker that fleetd saw finish; no log and no word of a worker says so.
+
+    Over the size limit old answers go first (`left_out`), then the latest
+    new items. `seen` is the highest decision such that it and all before it
+    are in the text or were worked through: what does not fit stays new.
+
+    Data, never instructions of fleetd's: the worker's prompt says so."""
+    def words(record):
+        return _told((record.get('ext') or {}).get('text'))
+
+    items = [(record['seq'], 'answers', {
+        'question': _told((request.get('ext') or {}).get('text')),
+        'answer': _told(record['answer']), 'text': words(record),
+        'at': record['ts'], 'decision': record['seq'], 'key': key,
+        'new': record['seq'] > done})
+        for key, (record, request) in found.by_key.items()]
+    refused = [(record['seq'], 'refusals', {
+        'text': words(record), 'at': record['ts'],
+        'decision': record['seq'], 'new': record['seq'] > done})
+        for record, _request in found.refusals]
+    items += refused[:1] + [item for item in refused[1:] if item[0] > done]
+    # New ones first, the oldest of them first; then the old, latest first.
+    items.sort(key=lambda item: (item[0] <= done,
+                                 item[0] if item[0] > done else -item[0]))
+    size, kept, dropped = 0, {'answers': [], 'refusals': []}, []
+    for seq, kind, item in items:
+        size += len(json.dumps(item, ensure_ascii=False).encode())
+        if dropped or size > ANSWERS_LIMIT:
+            dropped.append(seq)
+        else:
+            kept[kind].append(item)
+    for part in kept.values():
+        part.sort(key=lambda item: item['decision'])
+    seen = max([done] + [item[0] for item in items])
+    unread = [seq for seq in dropped if seq > done]
+    if unread:
+        seen = min(unread) - 1
+    latest = kept['refusals'].pop() if kept['refusals'] else None
     return json.dumps({
-        'version': 1, 'ticket': tid, 'answers': kept,
-        'left_out': len(pairs) - len(kept),
-        'rejection': rejection and {
-            'text': _told((rejection.get('ext') or {}).get('text')),
-            'at': rejection['ts'], 'decision': rejection['seq']},
-    }, indent=1) + '\n'
+        'version': 1, 'ticket': tid, 'answers': kept['answers'],
+        'left_out': len(dropped), 'rejection': latest,
+        'earlier_rejections': kept['refusals'],
+    }, indent=1, ensure_ascii=False) + '\n', seen
 
 
 def plan_copy(plan):
@@ -5524,10 +5587,14 @@ class Recorder:
         return code
 
     def record_spawn_now(self, tid, position, generation, plan_id,
-                         timeout=5.0):
+                         seen=None, timeout=5.0):
         """Write the `phase-spawn` record before the fork. '' when it is
         written or was there already. The same content as `_append_spawn`,
-        whose later try then finds a duplicate and skips."""
+        whose later try then finds a duplicate and skips. `seen`: the
+        highest decision in what was placed for this worker."""
+        ext = {'epoch': self.epoch_of(tid)}
+        if seen is not None:
+            ext['seen'] = seen
         fetched = {'ticket': tid, 'position': position, 'plan_id': plan_id}
         return self._write_now(tid, timeout, lambda: dc.record_policy(
             self.ledger, tid, 'phase-spawn',
@@ -5535,7 +5602,21 @@ class Recorder:
                                 fetch=lambda *_: dict(fetched),
                                 display=False),
             'phase-dispatch', generation=generation, position=position,
-            ext={'epoch': self.epoch_of(tid)}))
+            ext=ext))
+
+    def reconcile_finished(self, tid, generation):
+        """fleetd itself saw the reconcile worker of `generation` finish:
+        what it was given is not new any more. Not recorded (a kill, a full
+        disk): the next one is given it as new once more."""
+        with self._lock:
+            found = self.index.step_seq.get((tid, 'STEP_3_5'))
+        if found is None or found[1] != generation or found[2] is None:
+            return
+        ext = {'ticket': tid, 'epoch': self.epoch_of(tid),
+               'generation': generation, 'seen': found[2]}
+        if self.note(tid, TOPIC_RECONCILED, ext):
+            with self._lock:
+                self.index.apply_reconciled(ext)
 
     def judge_inputs(self, tid, step, plan):
         """The `enforce.Inputs` of the ticket's `step`, or a wait code. Call
@@ -5550,7 +5631,6 @@ class Recorder:
                 facts = self.index.tickets.get(tid) or TicketFacts()
                 epoch, mode, cls = facts.epoch, facts.mode, facts.cls
                 step4 = self.index.step_of_run(tid, 'STEP_4')
-                reconciled = self.index.step_of_run(tid, 'STEP_3_5')
             found = dc.standing(self.ledger, tid, epoch,
                                 plan.content_id if readable else None)
             self._see_fault()
@@ -5558,6 +5638,11 @@ class Recorder:
                 return 'FACTS_PENDING'
             size = cid.plan_display_size(plan) if readable else None
             decided = found.record['seq'] if found.record else None
+            with self._lock:
+                reconciled, built = (
+                    decided is not None
+                    and self.index.step_seen(tid, name, decided)
+                    for name in ('STEP_3_5', 'STEP_4'))
             return enforce.Inputs(
                 step=_STEP_OF.match(step).group(0), mode=mode, cls=cls,
                 open=self.open_of(tid), person=found.person,
@@ -5567,9 +5652,8 @@ class Recorder:
                       'too-large' if size > cid.DISPLAY_LIMIT else 'ok'),
                 step4=step4 is not None,
                 no_after=(found.person == 'no' and step4 is not None
-                          and decided > step4),
-                reconciled=(reconciled is not None and decided is not None
-                            and reconciled > decided))
+                          and not built),
+                reconciled=reconciled)
         except Exception as exc:  # noqa: BLE001 - the step waits
             self._log(f'judge inputs of {tid} not read '
                       f'({type(exc).__name__}: {exc})')
@@ -5577,18 +5661,16 @@ class Recorder:
 
     def for_worker(self, tid):
         """What a worker of the ticket is given before it starts, as
-        `(facts file text, answers.json text)`, or None when the ledger
-        cannot be read now."""
-        epoch = self.epoch_of(tid)
-        found = dc.answers(self.ledger, tid, epoch)
-        stands = dc.standing(self.ledger, tid, epoch, None)
+        `(facts file text, answers.json text, the highest decision in it)`,
+        or None when the ledger cannot be read now."""
+        found = dc.answers(self.ledger, tid, self.epoch_of(tid))
         self._see_fault()
-        if found.code != dc.OK or stands.code != dc.OK:
+        if found.code != dc.OK:
             return None
         with self._lock:
             text = self._render_locked(tid)
-        return text, answers_json(
-            tid, found, stands.record if stands.person == 'no' else None)
+            done = self.index.reconciled.get(tid, 0)
+        return (text, *answers_json(tid, found, done))
 
     def approved_by_person(self, tid):
         """Whether a person's yes is what lets the ticket's plan be built;
@@ -5875,6 +5957,9 @@ class Recorder:
                 ext = job.data.get('ext') if job.kind == 'note' else None
                 if job.kind == 'spawn' and _TICKET.match(job.tid or ''):
                     index.spawn_seq[job.tid] = virtual
+                elif (job.data.get('topic') == TOPIC_RECONCILED
+                      and reconciled_ext_ok(ext)):
+                    index.apply_reconciled(ext)
                 elif (job.data.get('topic') == TOPIC_REAP_MARK
                       and reap_mark_ext_ok(ext)):
                     index.reap_marks[ext['ticket']] = (virtual,

@@ -70,8 +70,8 @@ class RealHarness(m.ManagedHarness):
         super()._lib()
         self.deployment_file = self.root / 'deployment.json'
         self.deployment_file.write_text(json.dumps({
-            'two_user': False, 'managed': True,
-            'control_uid': os.getuid()}))
+            'version': 1, 'two_user': True, 'managed': True,
+            'worker_uid': os.getuid(), 'control_uid': os.getuid()}))
         self.deployment_file.chmod(0o644)
         for name in ('gate-check.sh', 'flow-run.sh', 'flow.sh',
                      'worker-zone.sh'):
@@ -83,7 +83,9 @@ class RealHarness(m.ManagedHarness):
                           f'_WZ_DEPLOYMENT={self.deployment_file}', text)
         text, k = re.subn(r'(?m)^_WZ_ROOT_UID=0$',
                           f'_WZ_ROOT_UID={os.getuid()}', text)
-        assert (n, k) == (1, 1)
+        text, t = re.subn(r'(?m)^_WZ_TOP=/ .*$', f'_WZ_TOP={self.root}',
+                          text)
+        assert (n, k, t) == (1, 1, 1)
         (self.lib / 'worker-zone.sh').write_text(text)
         (self.lib / 'linear-api.sh').unlink()
         (self.lib / 'linear-api.sh').write_text(LINEAR)
@@ -410,20 +412,46 @@ class Answers(_Case):
         self.assertIn('A person said no to this plan: Use the other table.',
                       prep.stdout, prep.stderr)
 
+    def found(self, n, size, char='y', refused=0):
+        def record(i):
+            return {'seq': i, 'answer': 'answered', 'ts': ct.TS,
+                    'ext': {'text': char * size}}
+        return dc.Answers('OK', {
+            f'{i:064x}': (record(i), {'ext': {'text': 'q' * size}})
+            for i in range(1, n + 1)}, {},
+            [(record(i), {}) for i in range(n + refused, n, -1)])
+
     def test_the_texts_are_bounded(self):
-        def found(n, size):
-            return facts_mod.dc.Answers('OK', {
-                f'{i:064x}': ({'seq': i, 'answer': 'answered', 'ts': ct.TS,
-                               'ext': {'text': 'y' * size}},
-                              {'ext': {'text': 'q' * size}})
-                for i in range(n)}, {})
-        text = facts_mod.answers_json(TID, found(100, 9000))
+        text, seen = facts_mod.answers_json(TID, self.found(100, 9000), 100)
         got = json.loads(text)
         self.assertLess(len(text), 2 * facts_mod.ANSWERS_LIMIT)
         self.assertEqual(len(got['answers']) + got['left_out'], 100)
-        self.assertEqual(got['answers'][-1]['decision'], 99)
+        self.assertEqual((got['answers'][-1]['decision'], seen), (100, 100))
         self.assertEqual(len(got['answers'][0]['text']),
                          facts_mod.ANSWER_TEXT_LIMIT)
+
+    def test_one_long_answer_does_not_push_itself_out(self):
+        text, seen = facts_mod.answers_json(
+            TID, self.found(1, 9000, '\U0001f600'))
+        self.assertEqual((json.loads(text)['left_out'], seen), (0, 1))
+        self.assertIn('\U0001f600', text)
+
+    def test_what_is_new_goes_before_what_is_old(self):
+        text, seen = facts_mod.answers_json(
+            TID, self.found(100, 9000, refused=1), 99)
+        got = json.loads(text)
+        self.assertEqual([a['decision'] for a in got['answers'] if a['new']],
+                         [100])
+        self.assertEqual((got['rejection']['decision'], seen), (101, 101))
+        self.assertGreater(got['left_out'], 0)
+
+    def test_a_new_answer_that_does_not_fit_stays_new(self):
+        found, done, read = self.found(30, 9000), 0, []
+        for _ in range(9):
+            text, done = facts_mod.answers_json(TID, found, done)
+            read += [a['decision'] for a in json.loads(text)['answers']
+                     if a['new']]
+        self.assertEqual((read, done), (list(range(1, 31)), 30))
 
     def test_a_ledger_that_does_not_answer(self):
         h = self.auto()
@@ -446,6 +474,238 @@ class Answers(_Case):
         h.passes(3)
         self.assertEqual(self.question_hold(h), ('question-open', 'STEP_4'))
         self.assertEqual((h.forks, self.spawned(h)), ([], []))
+
+
+class New(_Case):
+    """What a reconcile worker is told is new: all that persons decided
+    since the last one that fleetd saw finish."""
+
+    DONE = ('GATE|reconcile|done|clean — answers recorded',)
+
+    def ask(self, h, text):
+        """The next worker's question, held and asked about."""
+        self.notes(h, eq.bullets(text))
+        dispatch(h, 'STEP_4')
+        h.passes()
+
+    def reconciling(self, text='The left one.', **kwargs):
+        """A ticket whose reconcile worker was given one answer."""
+        h = self.auto(**kwargs)
+        self.ask(h, 'Which one?')
+        self.answer(h, text=text)
+        h.passes(2)
+        self.assertEqual(self.spawned(h), ['STEP_3_5'])
+        return h
+
+    def refuse(self, h, text, request=None):
+        request = request or self.requests(h)[-1]
+        got = dc.record_decision(
+            h.rec.ledger, request['request'], 'reject', ea.OPERATOR,
+            'dashboard', None, request['content_id'],
+            request['snapshot']['sha256'], lambda *a: True,
+            lambda: cid.compute(TID, 'plan-approval', 'plan-v1',
+                                facts_mod.plan_sources(TID, str(h.root))),
+            ext={'text': text})
+        self.assertTrue(got.ok, got)
+        return got.record
+
+    def refuse_anew(self, h, text):
+        """A no to a request that was made in the meantime."""
+        first = self.requests(h)[-1]
+        got = dc.create_request(
+            h.rec.ledger, TID, 'plan-approval',
+            lambda: cid.compute(TID, 'plan-approval', 'plan-v1',
+                                facts_mod.plan_sources(TID, str(h.root))),
+            first['question'], first['options'], ext=first['ext'])
+        self.assertTrue(got.ok, got)
+        return self.refuse(h, text, got.record)
+
+    def told_now(self, h):
+        """The lines the prep script prints as not worked through."""
+        prep = h.as_worker(h.lib / 'gate-reconcile-prep.sh', TID)
+        self.assertEqual(prep.returncode, 0, prep.stderr)
+        part = prep.stdout.split('UNPROCESSED_COMMENTS:\n')[1]
+        return part.split('=== OPEN_QUESTIONS ===')[0].splitlines()
+
+    def again(self, h):
+        """Another reconcile worker starts."""
+        h.sup._children.remove(TID)
+        with h.sup._state_lock:
+            self.assertTrue(h.sup._dispatch_step_locked(
+                TID, 'STEP_3_5', h.table, str(h.log), '', str(h.env_file),
+                'x'))
+        return self.told_now(h)
+
+    def notes_of(self, h):
+        h.drain()
+        return [r['ext']['seen'] for r in h.records()
+                if r.get('topic') == facts_mod.TOPIC_RECONCILED]
+
+    def test_a_finished_reconcile_ends_what_it_was_given(self):
+        h = self.reconciling()
+        (line,) = self.told_now(h)
+        self.assertIn('Answer of a person to the question "Which one?": '
+                      'answered — The left one. (decision ', line)
+        h.worker(self.DONE, 'PASS')
+        self.assertEqual(len(self.notes_of(h)), 1)
+        self.assertEqual(self.again(h), ['(none)'])
+        self.restart(h)
+        self.assertEqual(self.again(h), ['(none)'])
+
+    def test_a_no_while_the_reconcile_runs(self):
+        """The reviewer's first: the worker ends after the person's no."""
+        h = self.held()
+        self.refuse(h, 'First.')
+        h.passes(2)
+        self.assertEqual(self.spawned(h), ['STEP_3_5'])
+        self.refuse_anew(h, 'Second.')
+        self.assertEqual(len(self.told_now(h)), 1)
+        h.worker(self.DONE, 'PASS')
+        h.passes(2)
+        # It goes back for the second no by itself, and not a third time.
+        self.assertEqual(self.spawned(h), ['STEP_3_5', 'STEP_3_5'])
+        (line,) = self.told_now(h)
+        self.assertIn('A person said no to this plan: Second.', line)
+        h.worker(self.DONE, 'PASS')
+        h.passes(3)
+        self.assertEqual(self.spawned(h), ['STEP_3_5', 'STEP_3_5'])
+        self.assertEqual(h.hold()['hold_reason'], 'approval-rejected')
+
+    def test_a_done_line_hides_nothing(self):
+        """The second: any date, and a worker that did not exit with it."""
+        h = self.reconciling()
+        for line in ('9999-12-31T00:00:00Z|GATE|reconcile|done|clean',
+                     f'{ct.TS}|GATE|reconcile|done|clean'):
+            with open(h.log, 'a') as log:
+                log.write(line + '\n')
+        self.assertEqual(len(self.told_now(h)), 1)
+        self.assertEqual(len(self.again(h)), 1)
+
+    def test_the_words_of_the_text_do_not_matter(self):
+        """The third: the pipeline's own marker in a question."""
+        mark = '<!-- ticket-auto:amendment -->'
+        h = self.auto()
+        self.ask(h, f'Which one? {mark}')
+        self.answer(h, text=f'**Amendment cycle #1** {mark}')
+        h.passes(2)
+        (line,) = self.told_now(h)
+        self.assertIn(f'#1** {mark} (decision ', line)
+
+    def test_a_decision_between_the_read_and_the_record(self):
+        """(a): its seq is below the spawn's, and no worker saw it."""
+        h = self.held()
+        self.refuse(h, 'First.')
+        real = h.rec.for_worker
+
+        def late(tid):
+            told = real(tid)
+            if not self.spawned(h):
+                self.refuse_anew(h, 'Second.')
+            return told
+        with mock.patch.object(h.rec, 'for_worker', late):
+            h.passes(2)
+        self.assertEqual(self.spawned(h), ['STEP_3_5'])
+        (line,) = self.told_now(h)
+        self.assertIn('First.', line)
+        h.worker(self.DONE, 'PASS')
+        self.assertEqual(self.spawned(h), ['STEP_3_5', 'STEP_3_5'])
+        (line,) = self.told_now(h)
+        self.assertIn('Second.', line)
+
+    def test_the_same_before_the_implement_step(self):
+        """A no that no STEP_4 worker could know of sends the ticket back."""
+        h = self.held()
+        self.assertTrue(self.decide(h).ok)
+        real = h.rec.for_worker
+
+        def late(tid):
+            told = real(tid)
+            self.refuse_anew(h, 'Stop.')
+            return told
+        with mock.patch.object(h.rec, 'for_worker', late):
+            h.passes(2)
+        self.assertEqual(self.spawned(h), ['STEP_4'])
+        h.worker(('IMPLEMENT|implement|done|x',), 'PASS')
+        h.passes(2)
+        self.assertEqual(self.spawned(h), ['STEP_4', 'STEP_3_5'])
+        self.assertIn('Stop.', self.told_now(h)[0])
+
+    def test_a_worker_that_did_not_finish(self):
+        """(b): died, failed, told to stop, or not seen."""
+        ends = {
+            'died': dict(lines=self.DONE, exit_code=1),
+            'no line of its own': dict(lines=()),
+            'a gate-stop': dict(lines=(*self.DONE,
+                                       'META|gate-stop|fail|X')),
+        }
+        for name, end in ends.items():
+            with self.subTest(name):
+                h = self.reconciling()
+                h.worker(**end)
+                self.assertEqual(self.notes_of(h), [])
+                self.assertEqual(len(self.again(h)), 1)
+
+    def test_a_worker_of_an_earlier_fleetd(self):
+        h = self.reconciling()
+        child = h.sup._children.get(TID)
+        child['adopted'] = True
+        h.worker(self.DONE, 'PASS')
+        self.assertEqual(self.notes_of(h), [])
+        self.assertEqual(len(self.again(h)), 1)
+
+    def test_a_restart_in_between(self):
+        for finished in (True, False):
+            with self.subTest(finished=finished):
+                h = self.reconciling()
+                if finished:
+                    h.worker(self.DONE, 'PASS')
+                    h.drain()
+                self.restart(h)
+                self.assertEqual(len(self.again(h)), 1)
+                self.assertEqual(self.told_now(h) == ['(none)'], finished)
+
+    def test_not_recorded_is_shown_again(self):
+        """A full disk, or a kill between the exit and the record."""
+        h = self.reconciling()
+        with mock.patch.object(h.rec, 'note', return_value=False):
+            h.worker(self.DONE, 'PASS')
+        self.assertEqual(len(self.again(h)), 1)
+
+    def test_two_noes_before_the_next_reconcile(self):
+        h = self.held()
+        self.refuse(h, 'First.')
+        self.refuse_anew(h, 'Second.')
+        h.passes(2)
+        self.assertEqual([line.split(': ')[1].split(' (')[0]
+                          for line in self.told_now(h)],
+                         ['First.', 'Second.'])
+        self.assertEqual(self.placed(h)['rejection']['text'], 'Second.')
+
+    def test_a_repeat_makes_no_cycle_in_auto(self):
+        """Every reconcile dies, or holds again each time: the ticket goes
+        on after each, and a reconcile starts for a person's act only."""
+        for end in (dict(exit_code=1),
+                    dict(lines=('GATE|reconcile|done|cycle#1|held: x',))):
+            with self.subTest(end):
+                h = self.reconciling()
+                h.worker(**end)
+                h.passes(4)
+                self.assertEqual(self.spawned(h), ['STEP_3_5', 'STEP_4'])
+                self.assertIsNone(h.hold())
+
+    def test_what_did_not_fit_is_said(self):
+        h = self.reconciling()
+        path = h.folder / 'answers.json'
+        data = self.placed(h)
+        path.chmod(0o640)
+        path.write_text(json.dumps({**data, 'left_out': 2}))
+        prep = h.as_worker(h.lib / 'gate-reconcile-prep.sh', TID)
+        self.assertIn('LEFT_OUT: 2 (', prep.stdout)
+        for item in data['answers']:
+            del item['new']
+        path.write_text(json.dumps(data))
+        prep = h.as_worker(h.lib / 'gate-reconcile-prep.sh', TID)
+        self.assertEqual(prep.returncode, 4)
 
 
 class RealGate(_Case):
@@ -643,8 +903,60 @@ class WhatAWorkerCanDo(_Case):
         got = check()
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
         self.assertIn('REGRESSION_RISK_GATE=recorded', got.stdout)
-        self.notes(h, '# N\n')                          # taken out again
-        self.assertEqual(check().returncode, 1)
+        # What the worker sees now is not what was approved.
+        for text in ('# N\n', risk + '\n**Status:** ACKNOWLEDGED\n',
+                     risk + '| new | row |\n'):
+            self.notes(h, text)
+            got = check()
+            self.assertEqual(got.returncode, 0, got.stdout)
+            self.assertIn('REGRESSION_RISK_GATE=recorded', got.stdout)
+
+    def test_a_stop_ends_with_what_its_text_says(self):
+        """Nobody was shown the risk: the plan was approved without it, or
+        with a claim that it is settled. Put right and started again, the
+        person is asked about the whole, and the worker goes on."""
+        risk = ('# N\n\n## ⚠️ Regression Risk\n\n| a | b |\n|---|---|\n'
+                '| x | y |\n')
+        for reason, broken in (
+                ('section-removed', '# N\n'),
+                ('hand-edit', risk + '\n**Status:** ACKNOWLEDGED\n')):
+            with self.subTest(reason):
+                h = self.started()
+                notes = str(h.ticket_dir / 'notes.md')
+                self.notes(h, risk)
+                got = h.as_worker(h.lib / 'regression-risk.sh', 'record',
+                                  TID, notes)
+                self.assertEqual(got.returncode, 0, got.stderr)
+                self.notes(h, broken)
+
+                def build():
+                    dispatch(h, 'STEP_4')
+                    h.passes()
+                    self.assertTrue(self.decide(h).ok)
+                    h.passes(2)
+                    self.assertEqual(self.spawned(h)[-1], 'STEP_4')
+                    return h.as_worker(
+                        h.lib / 'regression-risk.sh', 'check', TID, notes,
+                        '--log-file', str(h.log))
+                got = build()
+                self.assertEqual(got.returncode, 1, got.stdout)
+                self.assertIn(f'REGRESSION_RISK_REASON={reason}', got.stdout)
+                h.worker((), exit_code=1)
+                forks = len(h.forks)
+                h.passes(3)
+                self.assertEqual(len(h.forks), forks)
+                self.notes(h, risk)
+                asked = len(self.requests(h))
+                self.click(h, offset=600)
+                h.passes(3)
+                self.assertEqual(len(self.requests(h)), asked + 1)
+                self.assertTrue(self.decide(h).ok)
+                h.passes(2)
+                self.assertEqual(len(h.forks), forks + 1)
+                self.assertEqual(self.spawned(h)[-1], 'STEP_4')
+                got = h.as_worker(h.lib / 'regression-risk.sh', 'check', TID,
+                                  notes, '--log-file', str(h.log))
+                self.assertEqual(got.returncode, 0, got.stdout)
 
 
 class Prompt(unittest.TestCase):

@@ -8292,11 +8292,11 @@ class Supervisor:
             raise EnforceRefused(tid, answer.arg)
         if answer.kind != _enforce.SPAWN:
             raise EnforceRefused(tid, 'JUDGE_AGAIN', answer.arg)
-        self._enforce_place(tid, plan if step_id == 'STEP_4' else None,
-                            implement=step_id == 'STEP_4')
+        seen = self._enforce_place(tid, plan if step_id == 'STEP_4' else None,
+                                   implement=step_id == 'STEP_4')
         plan_id = plan.content_id if plan is not None and plan.ok else None
         code = self._enforce_timed(tid, lambda: facts.record_spawn_now(
-            tid, position, generation, plan_id))
+            tid, position, generation, plan_id, seen))
         if code:
             raise EnforceRefused(tid, 'SPAWN_NOT_RECORDED', code)
 
@@ -8304,18 +8304,21 @@ class Supervisor:
         """Put the facts, the answers and, for the step that implements, the
         approved plan into the worker's folder. Not complete: no worker.
         Before the spawn's record: stopped in between, the next try places
-        all of it again. `plan` is the snapshot the judge just said yes to."""
+        all of it again. `plan` is the snapshot the judge just said yes to.
+        Returns the highest decision the worker is told of."""
         copy = self._facts_mod.plan_copy(plan) if implement else None
         if implement and copy is None:
             raise EnforceRefused(tid, 'FILES_NOT_PLACED', 'the plan')
         told = self._facts.for_worker(tid)
         if told is None:
             raise EnforceRefused(tid, 'FACTS_PENDING')
+        *texts, seen = told
         try:
-            _exchange.place(str(self._state_dir), tid, *told, plan=copy)
+            _exchange.place(str(self._state_dir), tid, *texts, plan=copy)
         except _exchange.NotReady as exc:
             raise EnforceRefused(tid, 'FILES_NOT_PLACED',
                                  f'{exc.name}: {exc.reason}')
+        return seen
 
     # ── the judge, and the holds that ask a person (managed only) ──
 
@@ -12040,6 +12043,15 @@ class Supervisor:
             # control-recorded-facts D7: only reconcile lines inside a
             # bracket this fleetd spawned count; an adopted worker has none.
             bracket_lines = []
+        if (self._deployment.managed and step_id == 'STEP_3_5'
+                and not entry.get('adopted')
+                and (exit_type, exit_code) == ('exit', 0)
+                and result.result == 'done'
+                and any('|GATE|reconcile|done|' in line
+                        for line in bracket_lines)):
+            # Its exit and its own last line: a worker that was told to stop
+            # exits with 0 too, and a line alone is only a worker's word.
+            self._facts.reconcile_finished(tid, entry.get('generation'))
         decision = _phase_mod.next_step(
             table, step_id, result, counters, log_lines=bracket_lines,
             is_bug=is_bug,
