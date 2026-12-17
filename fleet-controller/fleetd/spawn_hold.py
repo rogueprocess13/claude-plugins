@@ -328,6 +328,7 @@ class SpawnHolds:
         # tid -> {'at', 'told', 'code', 'entry', 'before'}, the oldest first
         self._dropped = {}
         self._over = []          # [tid, code, more], the oldest first
+        self._over_fails, self._over_again = 0, 0
         self._blocked_told = {}  # tid -> codes
         self._asked_told = {}    # tid -> request id
         self._clicks = set()     # (tid, code, entry) still in the queue
@@ -447,11 +448,21 @@ class SpawnHolds:
 
     def over_notices(self):
         """[(tid, text)] of `over`, the oldest first, at most
-        NOTICES_PER_CYCLE."""
+        NOTICES_PER_CYCLE; nothing while the wait after a failure lasts."""
+        if self._now() < self._over_again:
+            return []
         return self._in_turn('over', [(row[0], dropped_text(*row))
                                       for row in self._over])
 
+    def over_failed(self):
+        """One was not sent. The next try waits as a refused start does: a
+        chat that takes nothing must not be asked in every cycle."""
+        self._over_fails += 1
+        self._over_again = self._now() + RETRY_SECS[
+            min(self._over_fails, len(RETRY_SECS)) - 1]
+
     def over_told(self, text):
+        self._over_fails = 0
         self._over = [row for row in self._over if dropped_text(*row) != text]
 
     def removed(self, tid):

@@ -43,7 +43,8 @@ _VALUE_MIN = 8
 def _named(found):
     value = found.group(2)
     if (len(value) <= _WORDS_LIMIT and _WORDS.match(value)
-            and '=' not in found.group(1)):  # an assignment is no question
+            # An assignment is no question, and a password can be a word.
+            and not re.search('=|password', found.group(1), re.I)):
         return found.group(0)
     return found.group(1) + MASK
 
@@ -54,7 +55,8 @@ def redact(text):
     text = ''.join(c if c.isprintable() else ' ' for c in str(text))
     text = observer._redact(text, sorted(
         {value for name, value in os.environ.items()
-         if len(value) >= _VALUE_MIN and _VALUE_NAME.search(name)}, key=len, reverse=True))
+         if len(value) >= _VALUE_MIN and _VALUE_NAME.search(name)},
+        key=len, reverse=True))
     for pattern in _PATTERNS:
         text = pattern.sub(MASK, text)
     return _NAMED.sub(_named, text)

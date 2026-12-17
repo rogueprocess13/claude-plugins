@@ -9021,10 +9021,12 @@ class Supervisor:
             for tid, text in over:
                 # Nothing else will say it: a message that Slack refused was
                 # not told either.
-                if self._notify_control(tid, text) not in (
-                        False, NOTICE_REFUSED):
-                    with self._state_lock:
-                        holds.over_told(text)
+                sent = self._notify_control(tid, text)
+                with self._state_lock:
+                    if sent in (False, NOTICE_REFUSED):
+                        holds.over_failed()
+                        break
+                    holds.over_told(text)
             for tid, code, text in blocked:
                 if self._notify_control(tid, text) is not False:
                     with self._state_lock:

@@ -1668,9 +1668,23 @@ class TooOften(_Case):
         seen = []
         h.sup._notify_control = lambda tid, text: (
             seen.append(text), answers.pop(0))[1]
-        h.sup._spawn_holds.over(TID, spawn_hold.RUN_STOPPED, 'x')
-        h.passes(5)
-        self.assertEqual((len(seen), answers), (3, []))
+        holds, now = h.sup._spawn_holds, [time.time()]
+        holds._now = lambda: now[0]
+        holds.over(TID, spawn_hold.RUN_STOPPED, 'x')
+        # It is not sent in every cycle while the chat takes nothing.
+        for wait, tries in ((0, 1), (59, 1), (1, 2), (299, 2), (1, 3),
+                            (9999, 3)):
+            now[0] += wait
+            h.passes(3)
+            self.assertEqual(len(seen), tries, (wait, tries))
+        self.assertEqual(answers, [])
+        # A success ends the wait times: the next failure starts at one minute.
+        answers += [False, True]
+        holds.over(TID, spawn_hold.RUN_STOPPED, 'y')
+        h.passes(1)
+        now[0] += 60
+        h.passes(1)
+        self.assertEqual((len(seen), answers), (5, []))
 
     def test_what_the_notifier_says(self):
         h = self.auto()
@@ -1847,6 +1861,7 @@ class Secrets(_Case):
                      'x ghs_' + 'a' * 30, 'https://me:pass@host/x',
                      'token: a1b2c3', 'secret: aBcDeFgH', 'password: p@sswo',
                      'token: ' + 'a' * 21, 'password=swordfish',
+                     'password: swordfish', 'PASSWORD: "correct"',
                      'aws_secret_access_key = ' + 'aB3/' * 10,
                      'Authorization: Basic dXNlcjpwYXNz',
                      '"authorization": "Bearer abcdefgh"'):
@@ -1854,7 +1869,7 @@ class Secrets(_Case):
             self.assertNotIn(text.split()[-1].strip('"'), redact.redact(text))
         for text in ('Which token: left or right?', 'Is the key=3 right?',
                      'Which one?', 'The token: production or staging?',
-                     'The password: (reset/keep) it?',
+                     'The credential: (reset/keep) it?',
                      'Which secret: API_TOKEN, "rotate"?',
                      'Authorization: Basic or Digest?'):
             self.assertEqual(redact.redact(text), text)
