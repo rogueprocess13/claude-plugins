@@ -60,7 +60,8 @@ cp -R "$LIB/../skills/ticket-flow" "$TOP/plugin/skills/ticket-flow"
 # It is this user's, and so trusted: a file that is not trusted counts as a
 # managed deployment too (test-managed-deployment.sh).
 sed -i "s|^_WZ_DEPLOYMENT=.*|_WZ_DEPLOYMENT=$TOP/etc/deployment.json|
-s|^_WZ_ROOT_UID=0\$|_WZ_ROOT_UID=$ID|" "$TOP/plugin/lib/worker-zone.sh"
+s|^_WZ_ROOT_UID=0\$|_WZ_ROOT_UID=$ID|
+s|^_WZ_TOP=.*|_WZ_TOP=$TOP/etc|" "$TOP/plugin/lib/worker-zone.sh"
 ZLIB="$TOP/plugin/lib"
 
 SECRET='control only'

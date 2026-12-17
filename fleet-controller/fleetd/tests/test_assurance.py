@@ -8,7 +8,9 @@ owner_uid=..., top=...)`), so a deployment file on the host is never read.
 
 import json
 import os
+import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -60,6 +62,151 @@ class _Files(unittest.TestCase):
 
     def load(self, owner=UID):
         return a.load(self.path, owner_uid=owner, top=self.root)
+
+
+GOOD = json.dumps(good())
+LISTS = {
+    'worker_gids': [5, 6], 'workspace_gid': 7, 'spawner_socket': '/run/s',
+    'probe': '/opt/p', 'control_path': ['/a b', '/usr/bin'],
+    'control_paths': ['/etc/x'], 'secret_paths': [], 'sockets': ['/run/y'],
+    'control_ports': [1, 65535], 'capture_dir': '/var/c'}
+ONE_USER = json.dumps({'version': 1, 'two_user': False, 'managed': False})
+
+#: name -> (text, mode, what both rules say: None for "not managed", else
+#: strict). The first nine are the ones where the two once differed.
+FILES = {
+    'no managed key': (GOOD.replace('"managed": false, ', ''), 0o644, 1),
+    'cut off': ('{"version": 1, "two_user": true, "managed": false, '
+                '"worker_uid"', 0o644, 1),
+    'not json': ('"managed": false', 0o644, 1),
+    'no closing brace': (GOOD[:-1], 0o644, 1),
+    'unknown key': (json.dumps(good(managd=True)), 0o644, 1),
+    'wrong version': (json.dumps(good(version=2)), 0o644, 1),
+    'no worker uid': (GOOD.replace('worker_uid', 'workspace_gid'), 0o644, 1),
+    'escaped key': (GOOD[:-1] + ', "\\u006danaged": true}', 0o644, 1),
+    'parent others can write': (GOOD, 0o644, 1),
+
+    'two users': (GOOD, 0o644, None),
+    'one user': (ONE_USER, 0o644, None),
+    'every key': (json.dumps(good(**LISTS)), 0o644, None),
+    'spaces': (json.dumps(good(**LISTS), indent=4) + '\n\t ', 0o600, None),
+    'the last of two counts': (
+        ONE_USER.replace('{', '{"managed": true, '), 0o644, None),
+    'managed': (json.dumps(good(managed=True)), 0o644, 1),
+    'managed last': (ONE_USER[:-1] + ', "managed": true}', 0o644, 1),
+    'managed, one user': (
+        json.dumps(good(managed=True, two_user=False)), 0o644, 1),
+    'only managed': ('{"managed": false}', 0o644, 1),
+    'empty': ('', 0o644, 1),
+    'a list': ('[]', 0o644, 1),
+    'two values': (ONE_USER + ONE_USER, 0o644, 1),
+    'trailing comma': (ONE_USER[:-1] + ',}', 0o644, 1),
+    'managed is a word': (
+        ONE_USER.replace('"managed": false', '"managed": "false"'),
+        0o644, 1),
+    'managed is 0': (
+        ONE_USER.replace('"managed": false', '"managed": 0'), 0o644, 1),
+    'version 1.0': (ONE_USER.replace('1', '1.0'), 0o644, 1),
+    'version 01': (ONE_USER.replace('1', '01'), 0o644, 1),
+    'version 1e0': (ONE_USER.replace('1', '1e0'), 0o644, 1),
+    'uid too large': (json.dumps(good(worker_uid=2 ** 31 + 1)), 0o644, 1),
+    'uid negative': (json.dumps(good(worker_uid=-1)), 0o644, 1),
+    'uid NaN': (json.dumps(good(worker_uid=float('nan'))), 0o644, 1),
+    'uid a word': (json.dumps(good(worker_uid='7')), 0o644, 1),
+    'a null': (json.dumps(good(probe=None)), 0o644, 1),
+    'a relative path': (json.dumps(good(probe='x')), 0o644, 1),
+    'a path with a NUL': (json.dumps(good(probe='/x\0')), 0o644, 1),
+    'a raw line end': (
+        ONE_USER[:-1] + ', "probe": "/x\n"}', 0o644, 1),
+    'a colon in a PATH entry': (
+        json.dumps(good(control_path=['/a:b'])), 0o644, 1),
+    'a port 0': (json.dumps(good(control_ports=[0])), 0o644, 1),
+    'a long list': (json.dumps(good(worker_gids=[1] * 257)), 0o644, 1),
+    'a long path': (json.dumps(good(probe='/' + 'x' * 4096)), 0o644, 1),
+    'another dashboard_auth': (
+        json.dumps(good(dashboard_auth='off')), 0o644, 1),
+    'too large': (ONE_USER + ' ' * a.MAX_BYTES, 0o644, 1),
+    'not utf-8': (ONE_USER[:-1].encode() + b', "probe": "/\xff"}', 0o644, 1),
+    'a BOM': ('\ufeff' + ONE_USER, 0o644, 1),
+    'group can write': (GOOD, 0o664, 1),
+    'others can write': (GOOD, 0o646, 1),
+}
+
+
+class BothRules(_Files):
+    """The pipeline's scripts ask `wz_managed` (lib/worker-zone.sh, the same
+    file in both plugins); it must never say "not managed" for a file by
+    which fleetd is strict."""
+
+    def setUp(self):
+        super().setUp()
+        repo = Path(__file__).resolve().parents[3]
+        text = (repo / 'ticket-auto-pipeline/lib/worker-zone.sh').read_text()
+        self.assertEqual(
+            text, (repo / 'fleet-controller/lib/worker-zone.sh').read_text())
+        for name, value in (('_WZ_DEPLOYMENT', self.path),
+                            ('_WZ_ROOT_UID', UID), ('_WZ_TOP', self.root)):
+            text, n = re.subn(rf'(?m)^{name}=.*$', f'{name}={value}', text)
+            self.assertEqual(n, 1, name)
+        self.lib = self.root / 'worker-zone.sh'
+        self.lib.write_text(text)
+
+    def bash(self, env=None):
+        got = subprocess.run(
+            ['bash', '-c', 'source "$1"; wz_managed; echo "$?"; '
+             'wz_control_uid', '_', str(self.lib)],
+            capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(got.stderr, '')
+        said, *uid = got.stdout.split()
+        return said == '0', uid
+
+    def python(self):
+        found = self.load()
+        return found.managed or found.state == a.BAD
+
+    def test_one_table(self):
+        for name, (text, mode, strict) in FILES.items():
+            with self.subTest(name):
+                if isinstance(text, bytes):
+                    self.path.write_bytes(text)
+                    self.path.chmod(mode)
+                else:
+                    self.write(text, mode)
+                self.etc.chmod(0o777 if name.startswith('parent') else 0o755)
+                self.assertEqual(self.python(), strict is not None)
+                managed, uid = self.bash()
+                self.assertEqual(managed, strict is not None)
+                found = self.load()
+                self.assertEqual(uid, [str(found.data['control_uid'])]
+                                 if 'control_uid' in found.data else [])
+
+    def test_what_is_not_a_file(self):
+        self.assertEqual((self.python(), self.bash()[0]), (False, False))
+        self.path.mkdir()
+        self.assertEqual((self.python(), self.bash()[0]), (True, True))
+        self.path.rmdir()
+        real = self.root / 'real.json'
+        real.write_text(GOOD)
+        for target in (real, '/nowhere'):
+            self.path.symlink_to(target)
+            self.assertEqual((self.python(), self.bash()[0]), (True, True))
+            self.path.unlink()
+        self.write(GOOD)
+        moved = self.root / 'moved'
+        self.etc.rename(moved)
+        self.etc.symlink_to(moved)
+        self.assertEqual((self.python(), self.bash()[0]), (True, True))
+
+    def test_without_jq_it_is_strict(self):
+        self.write(GOOD)
+        tools = self.root / 'bin'
+        tools.mkdir()
+        for name in ('bash', 'stat', 'grep'):
+            (tools / name).symlink_to(shutil.which(name))
+        self.assertEqual(self.bash({'PATH': str(tools)}), (True, []))
+
+    def test_every_key_is_known_to_both(self):
+        self.assertEqual(set(good(**LISTS)), set(a.KEYS))
 
 
 class LoadTest(_Files):

@@ -33,7 +33,7 @@
 #                          shell. In a two-user deployment only
 #   wz_managed             0 when only fleetd's ledger holds a person's
 #                          decisions: the file says `managed`, or it is there
-#                          and cannot be trusted
+#                          and cannot be trusted or is not valid as a whole
 #   wz_control_uid         prints control's user id from a trusted file; rc 1
 #                          when there is none
 #
@@ -52,6 +52,7 @@
 # Set here and nowhere else, on every load: never taken from the environment.
 _WZ_DEPLOYMENT=/etc/fleet-controller/deployment.json
 _WZ_ROOT_UID=0
+_WZ_TOP=/ # the last folder above it that is looked at
 _WZ_MODE=""
 _WZ_TOOL=""
 _WZ_PATH=""
@@ -101,32 +102,66 @@ wz_on() {
   [ "$_WZ_MODE" = zone ]
 }
 
-# _wz_deployment_text — _WZ_TEXT is the deployment file's text. rc 1 when the
-# file cannot be trusted (not a regular file of root that only root writes)
-# or not read.
-_wz_deployment_text() {
-  _WZ_TEXT=""
+# _wz_deployment — the deployment file by the same rule as
+# `fleetd/assurance.py`, which fleetd itself starts by: prints `<managed>
+# <control's user id, or ->`. rc 1 when that rule would call the file bad, or
+# when it cannot be judged here (no jq): a regular file that only root can
+# write, in folders that only root can write, with the whole text valid.
+# fleetd/tests/test_assurance.py runs one table of files through both.
+_wz_deployment() {
+  local at="${_WZ_DEPLOYMENT%/*}"
   [[ "$(stat -c '%u %A' -- "$_WZ_DEPLOYMENT" 2>/dev/null)" =~ ^${_WZ_ROOT_UID}\ -....-..-.$ ]] || return 1
-  { IFS= read -r -d '' _WZ_TEXT <"$_WZ_DEPLOYMENT"; } 2>/dev/null || :
-  [ -n "$_WZ_TEXT" ]
+  while :; do
+    [[ "$(stat -c '%u %A' -- "${at:-/}" 2>/dev/null)" =~ ^${_WZ_ROOT_UID}\ d....-..-.$ ]] || return 1
+    [ "${at:-/}" != "$_WZ_TOP" ] || break
+    at="${at%/*}"
+  done
+  # `$bare` is the text without its strings: jq takes number forms, names and
+  # control characters that Python refuses, so those are looked for there.
+  jq -Rsr '
+    def int: type == "number" and . <= 2147483648;
+    def path: type == "string" and startswith("/") and length <= 4096
+      and (explode | index(0)) == null;
+    def list(check): type == "array" and length <= 256 and all(.[]; check);
+    . as $raw
+    | gsub("\"([^\"\\\\\u0000-\u001f]|\\\\.)*\""; "\"") as $bare
+    | if ($raw | utf8bytelength) <= 65536
+        and ($raw | contains("�") | not)
+        and ($bare | test("\\A([]\\[{}:,\" \\t\\r\\n]|true|false|0|[1-9][0-9]*)*\\z"))
+        and ($bare | test("[0-9][0-9]*[ \\t\\r\\n]+[0-9]|(^|[^0-9])0[0-9]") | not)
+      then $raw | fromjson else empty end
+    | select(type == "object"
+        and all(to_entries[]; .key as $k | .value |
+          if ["version", "worker_uid", "control_uid", "workspace_gid"] | index($k) then int
+          elif ["two_user", "managed"] | index($k) then type == "boolean"
+          elif ["spawner_socket", "probe", "capture_dir"] | index($k) then path
+          elif ["control_paths", "secret_paths", "sockets"] | index($k) then list(path)
+          elif $k == "control_path" then list(path and (contains(":") | not))
+          elif $k == "worker_gids" then list(int)
+          elif $k == "control_ports" then list(int and . >= 1 and . <= 65535)
+          elif $k == "dashboard_auth" then . == "required"
+          else false end)
+        and .version == 1 and has("two_user") and has("managed")
+        and (.two_user or (.managed | not))
+        and ((.two_user | not) or (has("worker_uid") and has("control_uid"))))
+    | "\(.managed) \(.control_uid // "-")"
+  ' -- "$_WZ_DEPLOYMENT" 2>/dev/null | grep .
 }
 
-# No environment variable is asked: a worker can set those. Not kept between
-# calls, so nothing a caller's shell holds can stand in for the answer.
+# Not managed only when the whole file is valid and says so. No environment
+# variable is asked: a worker can set those. Not kept between calls, so
+# nothing a caller's shell holds can stand in for the answer.
 wz_managed() {
-  local said='"managed"[[:space:]]*:[[:space:]]*'
+  local said
   [ -e "$_WZ_DEPLOYMENT" ] || [ -L "$_WZ_DEPLOYMENT" ] || return 1
-  _wz_deployment_text || return 0
-  if [[ "$_WZ_TEXT" =~ ${said}false ]] && ! [[ "$_WZ_TEXT" =~ ${said}true ]]; then
-    return 1
-  fi
-  [[ "$_WZ_TEXT" == *'"managed"'* ]]
+  said="$(_wz_deployment)" || return 0
+  [ "${said%% *}" != false ]
 }
 
 wz_control_uid() {
-  _wz_deployment_text || return 1
-  [[ "$_WZ_TEXT" =~ \"control_uid\"[[:space:]]*:[[:space:]]*([0-9]+) ]] || return 1
-  printf '%s\n' "${BASH_REMATCH[1]:-${match[1]:-}}"
+  local said
+  said="$(_wz_deployment)" && [ "${said#* }" != - ] || return 1
+  printf '%s\n' "${said#* }"
 }
 
 # _wz_tool — set _WZ_TOOL; rc 1 and one line when there is none.
