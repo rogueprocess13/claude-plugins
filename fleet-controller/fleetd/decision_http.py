@@ -220,11 +220,18 @@ def _admit(handler, post):
     if code in ('TOKEN_INVALID', 'CROSS_ORIGIN', 'SOCKET_ONLY') and not (
             getattr(handler, 'asked_by_check', False)):  # enforce_check
         _tell_refused(code, handler.path)
-    if post:  # or the client sees a broken connection and not the answer
-        length = _length(handler)
-        if length is not None and length <= BODY_LIMIT:
-            handler.rfile.read(length)
+    if post:
+        _drop_body(handler)
     raise Refused(code)
+
+
+def _drop_body(handler):
+    """Take a body that is not used, up to a limit, or the client sees a
+    broken connection and not the answer."""
+    left = min(_length(handler) or 0, 16 * BODY_LIMIT)
+    while left > 0:
+        got = len(handler.rfile.read(min(left, BODY_LIMIT)))
+        left = left - got if got else 0
 
 
 def _tell_refused(code, path):
@@ -255,6 +262,7 @@ def _body(handler):
     if length is None:
         raise Refused('BODY_INVALID')
     if length > BODY_LIMIT:
+        _drop_body(handler)
         raise Refused('BODY_TOO_LARGE')
     data = handler.rfile.read(length)
     try:
@@ -374,14 +382,19 @@ def parts_of(display):
 
 
 def _parts(recorder, request):
+    """The parts, and whether the page can make the whole shown text again
+    from them: nothing is hidden in a text or a name."""
     blob = cid.read_blob(recorder.ledger.root,
                          (request['snapshot'] or {}).get('sha256'))
     parts = parts_of(blob) if blob is not None else None
     if not parts:
         raise Refused('CONTENT_UNREADABLE')
-    return [{'name': _one_line(name), 'missing': True} if data is None
-            else {'name': _one_line(name), **_quote(data)}
-            for name, data in parts]
+    out = [{'name': _one_line(name), 'missing': True} if data is None
+           else {'name': _one_line(name), **_quote(data)}
+           for name, data in parts]
+    return out, all(
+        shown['name'] == name and shown.get('exact', True)
+        for shown, (name, _data) in zip(out, parts))
 
 
 def _options(request):
@@ -512,7 +525,7 @@ def _show(supervisor, request_id, _body_):
         return out
     out['snapshot_sha256'] = request['snapshot']['sha256'] if request[
         'snapshot'] else None
-    out['parts'] = _parts(recorder, request)
+    out['parts'], out['snapshot_exact'] = _parts(recorder, request)
     if request['type'] == QUESTION:
         out['question'] = _one_line(ext.get('text') or '')
         out['answered_before'] = (_one_line(ext.get('answered_before') or '?')
@@ -578,6 +591,18 @@ def _recorded(outcome, request_id):
             **_decision(outcome.record)}
 
 
+def _again(supervisor, record, answer, text, request_id):
+    """The answer when the decision `record` is there already: the same one
+    is a repeat (the rule of `decisions.record_decision`)."""
+    if (record['operator'], record['answer'],
+            (record.get('ext') or {}).get('text', '')) == (
+                OPERATOR, answer, text):
+        supervisor.decided()
+        return _recorded(dc.Outcome(dc.OK, record, duplicate=True),
+                         request_id)
+    raise Refused('REQUEST_USED', decided=_decision(record))
+
+
 def _decide(supervisor, request_id, body):
     auth, text, ref, answer, content_id, snapshot, change = _checked(
         body, ('answer', 'content_id', 'snapshot_sha256', 'change'))
@@ -589,10 +614,15 @@ def _decide(supervisor, request_id, body):
         if value is not None and not (isinstance(value, str)
                                       and _HEX64.match(value)):
             raise Refused('BODY_INVALID', field=name)
-    _must_be_ready(supervisor)
     recorder = _recorder(supervisor)
     view = _find(recorder, request_id)
     request = view.request
+    if view.decision is not None:
+        # Before any other check: the caller may ask again because the first
+        # answer was lost, and "not recorded" would be wrong.
+        return _again(supervisor, view.decision, answer, text,
+                      request_id)
+    _must_be_ready(supervisor)
     if _text_needed(request['type'], answer) and not text:
         raise Refused('TEXT_NEEDED')
     if request['type'] == DIRECTIVE and change is None:
@@ -661,8 +691,13 @@ def _withdraw(supervisor, _request_id, body):
         raise Refused('BODY_INVALID', field='client_ref')
     if not text:
         raise Refused('TEXT_NEEDED')
-    _must_be_ready(supervisor)
     recorder = _recorder(supervisor)
+    before = _read(recorder, lambda ledger: dc.by_client_ref(
+        ledger, ticket, PLAN, ref))
+    if before is not None:
+        return _again(supervisor, before, answer, text,
+                      before['request'])
+    _must_be_ready(supervisor)
     if recorder.start_of(ticket) is None:
         raise Refused('TICKET_UNKNOWN')
     ext = {'auth': auth, 'text': text}

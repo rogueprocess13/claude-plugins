@@ -268,7 +268,7 @@ class WhoMayDecide(_Case):
             with self.subTest(text):
                 self.refused(page.click(shown, 'reject', text), 400,
                              'TEXT_INVALID')
-        self.refused(page.post(url, {**good, 'text': 'x' * 70000}), 413,
+        self.refused(page.post(url, {**good, 'text': 'x' * 900000}), 413,
                      'BODY_TOO_LARGE')
         for text in (None, '', ' \n\t'):
             self.refused(page.click(shown, 'reject', text), 400,
@@ -349,6 +349,7 @@ class WhatIsShown(_Case):
         h = self.held()
         page = self.page(h)
         shown = page.open()
+        self.assertTrue(shown['snapshot_exact'])
         made = b''
         for part in shown['parts']:
             if part.get('missing'):
@@ -368,6 +369,7 @@ class WhatIsShown(_Case):
         h.passes()
         shown = self.page(h).open()
         self.assertNotIn(SECRET, json.dumps(shown))
+        self.assertFalse(shown['snapshot_exact'])
         (part,) = [p for p in shown['parts'] if 'simple-fix' in p['name']]
         self.assertEqual(
             (part['exact'], part['hidden'], part['text']),
@@ -554,6 +556,39 @@ class OneClick(_Case):
                          'ANSWER_INVALID')
         self.refused(page.click({**shown, 'request': 'a' * 32}, 'approve'),
                      404, 'REQUEST_UNKNOWN')
+
+    def test_the_same_click_is_answered_whatever_came_after(self):
+        """The first answer was lost. fleetd is not ready any more and
+        another request took the place: still "recorded"."""
+        h, page = self.plan_held()
+        shown = page.open()
+        self.assertEqual(page.click(shown, 'approve')[0], 200)
+        self.assertEqual(page.withdraw('No.', 'c9')[0], 200)
+        h.sup._self_check = m.self_check(False)
+        before = len(h.records())
+        for got in (page.click(shown, 'approve'), page.withdraw('No.', 'c9')):
+            self.assertEqual((got[0], got[1]['recorded'],
+                              got[1]['duplicate']), (200, True, True))
+        for got in (page.click(shown, 'reject', 'No.'),
+                    page.withdraw('Other.', 'c9')):
+            self.refused(got, 409, 'REQUEST_USED')
+            self.assertIn('decision', got[1]['decided'])
+        self.assertEqual(len(h.records()), before)
+
+    def test_t86_a_ledger_that_was_set_aside(self):
+        """After a restore the ledger is set aside. The old requests and
+        clicks are unknown to the new one, so none counts again."""
+        h, page = self.plan_held()
+        shown = page.open()
+        self.assertEqual(page.click(shown, 'approve')[0], 200)
+        page.server.shutdown()
+        self.restart(h, ledger=False)
+        page = self.page(h)
+        self.refused(page.click(shown, 'approve'), 404, 'REQUEST_UNKNOWN')
+        self.refused(page.withdraw(), 409, 'TICKET_UNKNOWN')
+        self.assertEqual(page.get('/decisions')[1]['requests'], [])
+        self.assertEqual(self.decisions(h), [])
+        self.assertFalse(h.rec.approved_by_person(m.TID))
 
     def test_not_ready(self):
         h, page = self.plan_held()
