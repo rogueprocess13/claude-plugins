@@ -17,6 +17,19 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.222.0 / fleet-controller 0.138.0 (2026-12-17) — what a worker is given, and where a person decides
+
+Sixth slice (E3) of control enforcement. Managed deployments only, and those still start no worker (`ENFORCEMENT_INCOMPLETE`). With no deployment file, and with a trusted one that does not say `managed`, nothing changes; recordings of the version before hold that for fleetd and for each script. Not a security boundary while fleetd and its workers are one Linux user.
+
+- **The implementer works from control's copy of the approved plan**, read only, with the bytes that were approved. The file in the workspace is for ticks. The copy, the facts and the answers are written before each worker; when one cannot be written, no worker starts (`FILES_NOT_PLACED`).
+- **A worker that runs again sees what persons answered**, and the text of a refusal (`answers.json`, secrets taken out, bounded). The reconcile step reads them there and no tracker comment.
+- **The entry gate asks nobody.** It checks the content, and fleetd's ledger says who must approve. So a complex ticket in mode `semi-auto` and an open question are each put to a person once, and mode `auto` waits only for a question or an earlier refusal.
+- **Every command that records a person's decision refuses** and names the dashboard: `approve.sh`, `reject.sh`, `regression-ack.sh`, `fleet-directive-confirm.sh`, `terminal_decision.py` and the person-only triggers of `flow.sh`. A deployment file that cannot be trusted refuses too.
+- **Messages name the dashboard**: hold comments, Slack messages, gate and reconcile texts. The skill texts are unchanged; the worker's prompt says what holds.
+- **The regression risk is part of the approved plan** there and needs no acknowledgement of its own.
+- **The stage follows the decision**: fleetd moves the ticket to `Ready` with the label `ledger` or `policy` before the implementer starts. Nothing decides by the label.
+- **`notes.md` gets its two working sections before the first gate**, so a first line in them does not change the approved plan.
+
 ## fleet-controller 0.137.0 (2026-12-17) — who answers a question
 
 Fifth slice (E2d) of control enforcement. Managed deployments only, and those still start no worker (`ENFORCEMENT_INCOMPLETE`). With no deployment file, and with a trusted one that does not say `managed`, nothing changes; a recording of the version before holds that.

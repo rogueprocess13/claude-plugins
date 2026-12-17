@@ -158,6 +158,18 @@ case "$out" in
 *) fail "directive: a foreign epic is not printed; mixed codes" "$out" ;;
 esac
 
+# Managed (control-enforcement E3): the dashboard decides, no command.
+printf '{"pid": %s, "state": "ok", "control_holds": [{"tid": "TST-1", "code": "DIRECTIVE_CHANGED", "remaining_secs": null, "epic": "EP-4"}], "control_holds_total": 1}\n' "$$" >"$F"
+out=$(
+  fleet_managed() { return 0; }
+  hold
+)
+case "$out" in
+*fleet-directive-confirm* | *terminal*) fail "directive: managed names no command" "$out" ;;
+"1 ticket(s) paused by a control hold: TST-1 (DIRECTIVE_CHANGED, waits for a person: open EP-4 in the dashboard, then Decisions)."*"a person confirms it in the dashboard, or"*) pass "directive: managed names no command" ;;
+*) fail "directive: managed names no command" "$out" ;;
+esac
+
 # Follow-up FU-N2: a dotted ticket id is shown (the recorder's rule); one
 # that starts with a dot is not.
 printf '{"pid": %s, "state": "ok", "control_holds": [{"tid": "A.1", "code": "DIRECTIVE_CHANGED", "remaining_secs": null, "epic": "EP.4"}, {"tid": ".A", "code": "PR_UNKNOWN", "remaining_secs": 3}], "control_holds_total": 2}\n' "$$" >"$F"

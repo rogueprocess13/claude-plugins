@@ -226,6 +226,13 @@ def fence_flags(lines):
     return flags
 
 
+def fence_open(data):
+    """Whether a code fence in `data` is never closed: what is appended
+    would be inside it."""
+    # A line of its own after the text is in the fence only then.
+    return fence_flags(data.split(b'\n') + [b''])[-1]
+
+
 def _untick(line):
     return _TICKED.sub(rb'\1 \2', line, count=1)
 

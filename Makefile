@@ -550,6 +550,7 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_enforce_start.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_enforce_approvals.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_enforce_questions.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_enforce_worker_side.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_facts.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_facts_supervisor.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_generation_resolve.py -v

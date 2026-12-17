@@ -1107,14 +1107,22 @@ def hold_question(tid, reason, log_file, lib_dir=None,
     return out
 
 
-def gate_hold_comment_body(tid, hold_id, reason, question=''):
+def gate_hold_comment_body(tid, hold_id, reason, question='', managed=False):
     """The tracker comment for a newly created approval-type gate hold.
 
     Built only from the ticket id, fleetd's own minted `hold_id`, a fixed
     sentence chosen by `reason` and, when given, `question` (the output of
     `hold_question`: fixed sentences, allow-listed axis names and integers)
     — no log text, no environment value, so nothing secret can reach it.
+    `managed`: such a hold waits for the gate's next run there, and a person
+    decides in the dashboard (control-enforcement E3).
     """
+    if managed:
+        return '\n'.join([
+            f'🔒 **Pipeline held before the implementation** · `{hold_id}`',
+            '', f'Open {tid} in the dashboard: it says what is missing, and '
+            f'what there is to decide. No command and no comment releases '
+            f'it.'])
     lines = [
         f'🔒 **Pipeline held — waiting for approval** · `{hold_id}`',
         '',
@@ -1137,7 +1145,7 @@ def gate_hold_comment_body(tid, hold_id, reason, question=''):
 
 
 def post_gate_hold_comment(tid, hold_id, reason, lib_dir=None, timeout=30,
-                           question=''):
+                           question='', managed=False):
     """Post fleetd's one tracker comment for a newly created approval-type
     gate hold. Same transport as `post_human_hold_comment` (`linear-api.sh`
     `save_comment`), but no label: approval is a manifest fact recorded by
@@ -1153,7 +1161,8 @@ def post_gate_hold_comment(tid, hold_id, reason, lib_dir=None, timeout=30,
               f'{linear_api}; hold comment for {tid} not posted',
               file=sys.stderr)
         return False
-    body = gate_hold_comment_body(tid, hold_id, reason, question=question)
+    body = gate_hold_comment_body(tid, hold_id, reason, question=question,
+                                  managed=managed)
     try:
         proc = _helper.run_helper(
             'tracker-comment',

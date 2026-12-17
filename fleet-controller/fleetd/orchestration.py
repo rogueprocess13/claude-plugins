@@ -409,6 +409,8 @@ def run_flow_trigger(item, ctx, lib_dir=None, timeout=180):
     args += [ctx['tid'], trigger]
     if ctx.get('generation'):
         args += ['--generation', str(ctx['generation'])]
+    if item.get('provenance'):
+        args += ['--provenance', str(item['provenance'])]
     if ctx.get('FLEET_STATE_DIR'):
         # The fence marker's directory, named and not left to a fallback.
         args += ['--state-dir', str(ctx['FLEET_STATE_DIR'])]

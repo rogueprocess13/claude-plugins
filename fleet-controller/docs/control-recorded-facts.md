@@ -268,7 +268,8 @@ wait in memory; more are dropped and counted the same way.
 ## Enforcement
 
 Managed deployments only: a trusted deployment file with `managed: true`
-(openspec change `control-enforcement`, slices E2a to E2d, fleet-controller 0.134.0 to 0.137.0).
+(openspec change `control-enforcement`, slices E2a to E3, fleet-controller 0.134.0 to 0.138.0,
+pipeline 0.222.0).
 Everywhere else nothing in this section happens. **A managed fleetd starts no
 worker yet**: the self-check item `enforcement` fails
 (`ENFORCEMENT_INCOMPLETE`) until the last slice is merged.
@@ -2659,6 +2660,57 @@ table item A-N2).
   ticket is active is written again with a `facts-file-missing` note.
 - A file of an older epoch, or one renamed from another ticket, is read as
   it stands until then ("Known limits of slice 3").
+
+## What a worker is given (managed, 0.138.0)
+
+Before each worker, after the last judgement and before the spawn's record,
+fleetd writes into the ticket's folder in the exchange directory
+(`exchange.place`). Control owns each entry, the worker's group can read it,
+and the folder has the sticky bit:
+
+| Name | What |
+|---|---|
+| `<tid>.facts` | the facts as they are now, with the line `CONTROL_ENFORCED=1` |
+| `answers.json` | what persons answered in this run, and the text of a refusal that still stands. Secrets are taken out, a text is cut at 4000 characters, the oldest answers are left out above 64 KiB (`left_out`) |
+| `<tid>.plan/` | for `STEP_4` only: the approved plan, `simple-fix.md` or `change/`, and the approved sections of `notes.md`. The bytes are the ones whose id the judge just compared |
+
+- **All or no worker.** A name that cannot be written refuses the spawn with
+  `FILES_NOT_PLACED`, facts that cannot be read with `FACTS_PENDING`. The step
+  stays queued. Nothing was recorded, so the next try places all of it again.
+- **The old copy goes first**, before every worker, so no step but `STEP_4`
+  has one and a stop in between leaves none. The new one is made under a
+  generated name and renamed. Whatever had the name is moved aside, a link is
+  never followed.
+- **Both sections that are not approved content** (`Review Notes`,
+  `Session Log`) are added to `notes.md` before the first gate. Else a worker
+  that writes the first heading changes the approved plan.
+
+**The pipeline's scripts.** `lib/worker-zone.sh` reads the root-owned
+deployment file (`wz_managed`); no environment variable is asked. A file that
+is there and cannot be trusted counts as managed. Then:
+
+- `gate-check.sh` checks the content only (entry and reapprove), and holds when
+  it has no `CONTROL_ENFORCED`. `--mode implement` says `PLAN_COPY_MISSING`
+  without control's copy, and reads no manifest.
+- `resolve_plan_artifact` prints the copy as `PLAN_PATH`, and `PLAN_WORK`, the
+  file in the workspace, for ticks. `regression-risk.sh check` says `recorded`
+  under the copy. `gate-reconcile-prep.sh` prints the answers where it printed
+  tracker comments, and stops when there is no `answers.json`.
+- `approve.sh`, `reject.sh`, `regression-ack.sh`, `fleet-directive-confirm.sh`,
+  `terminal_decision.py` (exit 4) and the person-only triggers of `flow.sh`
+  (exit 15) refuse, as root too, and name the dashboard. They write nothing.
+
+**What a worker can still do.** It can ignore its copy and build something
+else, point `FLEET_CONTROL_FACTS_DIR` elsewhere (what it then reads must still
+be control's own file), or run other code than these scripts. With one Linux
+user it can also change the copy; the next spawn writes it again. None of this
+starts a worker, approves a plan, releases a question or merges: the judge, the
+guard and the merge rule read the ledger and the plan in the workspace, never
+these files. The facts and answers are as of the start of the worker. The files in the control
+directory are closed to it, the fence included, so `fence-check.sh` answers
+"unfenced" in a worker; `lib/tests/container-two-user-worker.sh` measures this
+in a container. The skill texts still name `approve.sh`; the worker's prompt
+(`phase_dispatch.managed_words`) says what holds instead.
 
 ## Not a security boundary
 

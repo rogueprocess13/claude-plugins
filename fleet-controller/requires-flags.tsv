@@ -45,4 +45,7 @@ FLEET_CONTROL_FACTS	ticket-auto-pipeline	0.212.0
 # lib/worker-zone.sh (two-user-split P3c).
 # 0.221.0: control never starts the recorder board driver's browser code,
 # which is in a folder a worker can write (two-user-split P9).
-two-user-deployment	ticket-auto-pipeline	0.221.0
+# 0.222.0: in a managed deployment the gates leave the approval to fleetd's
+# ledger, the implementer reads control's copy of the plan, and the commands
+# that record a person's decision refuse (control-enforcement E3).
+two-user-deployment	ticket-auto-pipeline	0.222.0

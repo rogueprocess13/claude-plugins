@@ -263,7 +263,9 @@ class Fragments(unittest.TestCase):
 
     def test_the_uncounted_patterns_are_the_known_few(self):
         # A pattern with no fragment is not counted; keep the list short.
-        self.assertLessEqual(len(self.bare), 12, self.bare)
+        # 13: `<ticket>.facts` and `<ticket>.plan` in a worker's exchange
+        # folder, which only `exchange.place` writes.
+        self.assertLessEqual(len(self.bare), 13, self.bare)
         self.assertFalse(GENERIC & self.every)
 
     def test_the_worker_zone_has_fragments(self):

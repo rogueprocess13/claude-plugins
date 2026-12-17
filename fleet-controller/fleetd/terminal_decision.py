@@ -772,7 +772,18 @@ def _directive_change(args, out):
     return 0
 
 
-def main(argv=None, out=None):
+#: The commands that record a person's decision.
+RECORDING = ('plan-approval', 'plan-rejection', 'directive-change')
+
+
+def managed_refusal(subject):
+    """What a person reads instead, in a managed deployment
+    (control-enforcement 8.3; bash twin: `managed_refuse`)."""
+    return (f'This Dexter records decisions in its dashboard. Open {subject} '
+            f'there, then Decisions. Nothing was recorded.')
+
+
+def main(argv=None, out=None, deployment=None):
     out = out or sys.stdout
     parser = argparse.ArgumentParser(prog='terminal_decision.py')
     sub = parser.add_subparsers(dest='command', required=True)
@@ -820,6 +831,15 @@ def main(argv=None, out=None):
         args = parser.parse_args(argv)
     except SystemExit as exc:
         return 2 if exc.code else 0
+    if args.command in RECORDING and deployment is not None:
+        from fleetd import enforce
+        if enforce.strict(deployment):
+            # The ledger there is fleetd's own: a record of this process
+            # would be a `cooperative` one, and fleetd would refuse to run
+            # on that ledger.
+            print(managed_refusal(getattr(args, 'ticket', None)
+                                  or args.epic), file=sys.stderr)
+            return NO_TERMINAL
     if args.command == 'directive-change':
         # Never silent: a person ran it on purpose (plan-6b 3.5).
         return _directive_change(args, out)
@@ -836,14 +856,16 @@ def main(argv=None, out=None):
 
 
 def _open_zones(deployment_file):
-    """Two-user deployment: the plan, `notes.md` and the manifest are in a
-    worker's folder, so they are reached by descriptor with no link followed
-    (two-user-split, slice P3). With no deployment file nothing is set up."""
+    """The deployment, with what it asks for set up. Two-user deployment:
+    the plan, `notes.md` and the manifest are in a worker's folder, so they
+    are reached by descriptor with no link followed (two-user-split, slice
+    P3). With no deployment file nothing is set up."""
     from fleetd import assurance
-    cs.open_worker_zones(assurance.load(deployment_file), state_dir())
+    deployment = assurance.load(deployment_file)
+    cs.open_worker_zones(deployment, state_dir())
+    return deployment
 
 
 if __name__ == '__main__':
     from fleetd.assurance import DEPLOYMENT_FILE
-    _open_zones(DEPLOYMENT_FILE)
-    sys.exit(main())
+    sys.exit(main(deployment=_open_zones(DEPLOYMENT_FILE)))

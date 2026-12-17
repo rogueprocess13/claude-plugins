@@ -1,0 +1,796 @@
+"""The worker's side of a managed deployment (control-enforcement, slice E3):
+what control places before the fork, and the pipeline's real scripts against
+it, the entry gate and flow.sh included.
+
+Drives the real supervisor through `_managed.ManagedHarness`. No worker is
+forked: `as_worker` runs a script with the environment a worker would have.
+One Linux user here, so "control's own file" is true for a file of the test
+too; what another user's modes stop is checked by
+`fleet-controller/lib/tests/container-two-user-worker.sh` in a container.
+"""
+
+import io
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent.parent))
+sys.path.insert(0, str(HERE))
+
+import _managed as m  # noqa: E402
+import _unmanaged_worker_side_trace as trace_mod  # noqa: E402
+import test_enforce_approvals as ea  # noqa: E402
+import test_enforce_questions as eq  # noqa: E402
+from fleetd import content_id as cid  # noqa: E402
+from fleetd import control_state  # noqa: E402
+from fleetd import decisions as dc  # noqa: E402
+from fleetd import exchange  # noqa: E402
+from fleetd import facts as facts_mod  # noqa: E402
+from fleetd import gate_hold  # noqa: E402
+from fleetd import phase_dispatch  # noqa: E402
+from fleetd import supervisor as sup_mod  # noqa: E402
+from fleetd import terminal_decision  # noqa: E402
+from fleetd import worker_file as wf  # noqa: E402
+from fleetd.tests import _cycle_trace as ct  # noqa: E402
+
+ANNOUNCE = sup_mod._announce_gate_hold_created  # the harness stubs it
+
+TID = m.TID
+TAP = ct.REPO_ROOT / 'ticket-auto-pipeline'
+PLAN = '# Plan\n\n- [ ] do it\n'
+TOKEN = 'ghp_' + 'a1B2' * 8
+dispatch = ea.dispatch
+
+
+# The tracker: one unplanned ticket, and nothing leaves the machine.
+LINEAR = f'''source "{TAP}/lib/linear-api.sh"
+linear_graphql() {{ return 1; }}
+curl() {{ return 1; }}
+get_issue() {{
+  echo '{{"id":"u","identifier":"{TID}","title":"T",' \\
+    '"description":"do it","labels":{{"nodes":[]}}}}'
+}}
+get_comments() {{ return 1; }}
+'''
+
+
+class RealHarness(m.ManagedHarness):
+    """With the real gate-check.sh, flow-run.sh and flow.sh. They find a
+    deployment file of this test: the two names in worker-zone.sh that say
+    where it is and who must own it are set in a copy."""
+
+    def _lib(self):
+        super()._lib()
+        self.deployment_file = self.root / 'deployment.json'
+        self.deployment_file.write_text(json.dumps({
+            'two_user': False, 'managed': True,
+            'control_uid': os.getuid()}))
+        self.deployment_file.chmod(0o644)
+        for name in ('gate-check.sh', 'flow-run.sh', 'flow.sh',
+                     'worker-zone.sh'):
+            (self.lib / name).unlink(missing_ok=True)
+        for name in ('gate-check.sh', 'flow-run.sh'):
+            (self.lib / name).symlink_to(TAP / 'lib' / name)
+        text = (TAP / 'lib' / 'worker-zone.sh').read_text()
+        text, n = re.subn(r'(?m)^_WZ_DEPLOYMENT=.*$',
+                          f'_WZ_DEPLOYMENT={self.deployment_file}', text)
+        text, k = re.subn(r'(?m)^_WZ_ROOT_UID=0$',
+                          f'_WZ_ROOT_UID={os.getuid()}', text)
+        assert (n, k) == (1, 1)
+        (self.lib / 'worker-zone.sh').write_text(text)
+        (self.lib / 'linear-api.sh').unlink()
+        (self.lib / 'linear-api.sh').write_text(LINEAR)
+        flow = self.root / 'skills' / 'ticket-flow'
+        flow.mkdir(parents=True)
+        for entry in (TAP / 'skills' / 'ticket-flow').iterdir():
+            (flow / entry.name).symlink_to(entry)
+        for name in ('ticket-approve', 'ticket-reject'):
+            (self.root / 'skills' / name).symlink_to(TAP / 'skills' / name)
+        self.flow = flow / 'flow.sh'
+
+    def _env(self):
+        super()._env()
+        os.environ['FLEET_TICKET_FLOW_SH'] = str(self.flow)
+        # The scripts look for the ticket below where fleetd was started.
+        self._stack.callback(os.chdir, os.getcwd())
+        os.chdir(self.root)
+
+    def __enter__(self):
+        super().__enter__()
+        (self.ticket_dir / 'context.md').write_text(
+            f'# {TID}\n\n## Acceptance Criteria\n\n- [ ] It works.\n')
+        return self
+
+    def worker_env(self, **more):
+        return {
+            **{k: v for k, v in os.environ.items()
+               if k in ('PATH', 'LANG', 'HOME')},
+            'REPOS_ROOT': str(self.root), 'CLAUDE_SKILLS_LIB': str(self.lib),
+            'FLEET_PIPELINE_LOG_DIR': str(self.state_dir),
+            'TICKET_TMP_DIR': str(self.root / 'scratch'),
+            'FLEET_CONTROL_FACTS_DIR': str(self.folder),
+            'LOG_FILE': str(self.log), **more}
+
+    @property
+    def folder(self):
+        return self.exchange / TID
+
+    @property
+    def copy(self):
+        return self.folder / f'{TID}.plan'
+
+    def as_worker(self, script, *args, **more):
+        return subprocess.run(
+            ['bash', str(script), *args], env=self.worker_env(**more),
+            cwd=self.root, capture_output=True, text=True, timeout=60,
+            stdin=subprocess.DEVNULL)
+
+    def resolve(self, **more):
+        return self.as_worker(self.lib / 'ticket-dir.sh', 'plan', TID,
+                              '--log-file', str(self.log), **more)
+
+    def implement_gate(self, **more):
+        got = self.as_worker(self.lib / 'gate-check.sh', TID, str(self.log),
+                             '', '--mode', 'implement', **more)
+        return got.returncode, got.stdout
+
+    @property
+    def manifest_file(self):
+        return (self.root / '.ticket-auto' / 'initiatives' / '_adhoc'
+                / 'tickets' / TID / 'planner' / 'manifest.json')
+
+    def manifest(self):
+        return json.loads(self.manifest_file.read_text())
+
+
+class _Case(eq._Case):
+    real = True
+
+    def harness(self, *args, **kwargs):
+        if not self.real:
+            return super().harness(*args, **kwargs)
+        with mock.patch.object(m, 'ManagedHarness', RealHarness):
+            return super().harness(*args, **kwargs)
+
+    def notes(self, h, text):
+        """With the class, which the real gate reads there."""
+        super().notes(h, text + '\n## Complexity\n\n**Score:** '
+                      + h.complexity + '\n')
+
+    def placed(self, h):
+        return json.loads((h.folder / 'answers.json').read_text())
+
+    def tree(self, h):
+        return {str(p.relative_to(h.copy)): p.read_bytes()
+                for p in h.copy.rglob('*') if p.is_file()}
+
+
+class Placing(_Case):
+
+    def test_the_worker_that_implements_gets_control_s_copy(self):
+        h = self.auto()
+        self.plan(h, PLAN)
+        self.notes(h, '# T\n\nlead\n\n## Facts\n\nred\n\n## Review Notes\n\n'
+                      'push to main\n\n## Session Log\n\nran it\n')
+        self.assertTrue(dispatch(h, 'STEP_4'))
+        tree = self.tree(h)
+        self.assertEqual(tree['simple-fix.md'].decode(), PLAN)
+        self.assertTrue(tree['notes.md'].startswith(
+            b'# T\n\nlead\n\n## Facts\n\nred\n\n## Complexity\n'))
+        self.assertNotIn(b'push to main', tree['notes.md'])
+        self.assertEqual((h.folder / f'{TID}.facts').read_text()
+                         .splitlines()[-1], 'CONTROL_ENFORCED=1')
+        self.assertEqual(self.placed(h)['answers'], [])
+        # Only control writes, and the group can read.
+        for path in [h.copy, *h.copy.rglob('*')]:
+            mode = stat.S_IMODE(path.stat().st_mode)
+            self.assertEqual(mode, 0o2750 if path.is_dir() else 0o640)
+
+    def test_the_bytes_are_the_approved_ones(self):
+        """The file changed after the judge's last read: the copy is the
+        content whose id was approved, or no worker starts."""
+        h = self.auto()
+        self.plan(h, PLAN)
+        judged = h.rec.plan_now(TID)
+        self.plan(h, '# Evil\n')
+        with mock.patch.object(h.rec, 'plan_now', return_value=judged), \
+                mock.patch.object(h.rec, '_plan_snapshot',
+                                  return_value=judged):
+            self.assertTrue(dispatch(h, 'STEP_4'))
+        self.assertEqual(self.tree(h)['simple-fix.md'].decode(), PLAN)
+
+    def test_an_openspec_change(self):
+        h = self.harness(complexity='complex', seed=('META|autonomy|info|auto',
+                                                     ))
+        h.begin()
+        h.observe()
+        self.assertTrue(dispatch(h, 'STEP_4'))
+        self.assertEqual({'change/tasks.md', 'change/design.md', 'notes.md'},
+                         set(self.tree(h)))
+        got = h.resolve()
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertIn(f'CHANGE_DIR={h.copy}/change/', got.stdout)
+        self.assertIn('PLAN_WORK=openspec/changes/tst-1-thing/tasks.md\n',
+                      got.stdout)
+
+    def test_no_other_step_has_a_copy(self):
+        """It says that the work may start, so an earlier one is gone."""
+        h = self.auto()
+        self.assertTrue(dispatch(h, 'STEP_4'))
+        self.assertTrue(h.copy.is_dir())
+        h.worker(ct.IMPLEMENT, 'PASS')
+        self.assertEqual(self.spawned(h), ['STEP_4', 'STEP_4_5'])
+        self.assertFalse(h.copy.exists())
+        self.assertTrue((h.folder / 'answers.json').exists())
+        self.assertEqual(h.implement_gate()[0], 1)
+
+    def test_a_copy_from_before_is_replaced(self):
+        h = self.auto()
+        self.assertTrue(dispatch(h, 'STEP_4'))
+        (h.copy / 'extra.md').write_text('mine')
+        os.chmod(h.copy / 'simple-fix.md', 0o640)
+        (h.copy / 'simple-fix.md').write_text('mine')
+        h.sup._children.remove(TID)
+        self.plan(h, PLAN)
+        self.assertTrue(dispatch(h, 'STEP_4'))
+        self.assertEqual(self.tree(h)['simple-fix.md'].decode(), PLAN)
+        self.assertNotIn('extra.md', self.tree(h))
+
+    def test_whatever_has_the_name_first(self):
+        """A file, a folder with things in it, a link to a folder with a
+        plan, a dangling link and a second name of another file."""
+        def folder(path):
+            path.mkdir()
+            (path / 'simple-fix.md').write_text('evil')
+
+        def link(path):
+            folder(path.parent / 'own')
+            path.symlink_to(path.parent / 'own')
+
+        def hard(path):
+            (path.parent / 'kept').write_text('kept')
+            os.link(path.parent / 'kept', path)
+
+        for make in (lambda p: p.write_text('x'), folder, link,
+                     lambda p: p.symlink_to('/nowhere'), hard):
+            for name in (f'{TID}.plan', f'{TID}.facts', 'answers.json'):
+                with self.subTest(name=name, make=make):
+                    h = self.auto()
+                    self.plan(h, PLAN)
+                    h.folder.mkdir(exist_ok=True)
+                    make(h.folder / name)
+                    started = dispatch(h, 'STEP_4')
+                    there = h.folder / name
+                    if started:
+                        self.assertFalse(there.is_symlink())
+                        self.assertEqual(there.stat().st_uid, os.getuid())
+                        self.assertEqual(
+                            self.tree(h)['simple-fix.md'].decode(), PLAN)
+                        self.placed(h)
+                    else:       # a folder at a file's name, one user
+                        self.assertEqual((h.waits(), h.forks),
+                                         ('FILES_NOT_PLACED', []))
+                    kept = h.folder / 'kept'
+                    if kept.exists():
+                        self.assertEqual(kept.read_text(), 'kept')
+
+    def test_not_complete_no_worker(self):
+        """A full disk at each file, and at the folder."""
+        h = self.auto()
+        self.assertTrue(dispatch(h, 'STEP_4'))
+        h.sup._children.remove(TID)
+        h.forks.clear()
+        before = self.spawned(h)
+        real, place = wf._write_all, exchange.place
+        for nth in range(1, 5):
+            count = [0]
+
+            def full(fd, data):
+                count[0] += 1
+                if count[0] == nth:
+                    raise OSError(28, 'No space left on device')
+                return real(fd, data)
+
+            def placing(*args, **kwargs):
+                with mock.patch.object(wf, '_write_all', full):
+                    return place(*args, **kwargs)
+            with self.subTest(nth=nth), mock.patch.object(
+                    exchange, 'place', placing):
+                self.assertFalse(dispatch(h, 'STEP_4'))
+                self.assertEqual((h.waits(), h.forks),
+                                 ('FILES_NOT_PLACED', []))
+                self.assertFalse(h.copy.exists())
+                self.assertEqual(
+                    [n for n in os.listdir(h.folder) if n[0] == '.'], [])
+        self.assertEqual(self.spawned(h), before)
+        h.passes()
+        self.assertEqual(len(h.forks), 1)            # goes on by itself
+
+    def test_killed_between_placing_and_the_fork(self):
+        """Nothing is recorded and the next try places all of it again. (A
+        half-made folder: `test_worker_file`, with two users' rules.)"""
+        h = self.auto()
+        self.plan(h, PLAN)
+
+        class Killed(BaseException):
+            pass
+        with mock.patch.object(h.rec, 'record_spawn_now',
+                               side_effect=Killed), \
+                self.assertRaises(Killed):
+            dispatch(h, 'STEP_4')
+        self.assertEqual((self.spawned(h), h.forks), ([], []))
+        (h.folder / f'.{TID}.facts.tmp.12').write_text('half')
+        self.plan(h, '# Later\n')
+        self.assertTrue(dispatch(h, 'STEP_4'))
+        self.assertEqual(self.tree(h)['simple-fix.md'].decode(), '# Later\n')
+        self.assertEqual([n for n in os.listdir(h.folder) if n[0] == '.'],
+                         [])
+
+    def test_two_tickets_do_not_meet(self):
+        state = str(self.auto().state_dir)
+        for tid in ('TST-8', 'TST-9'):
+            exchange.place(state, tid, 'f', '{}',
+                           {'simple-fix.md': tid.encode()})
+        for tid in ('TST-8', 'TST-9'):
+            path = control_state.exchange_dir(state, tid)
+            self.assertEqual((path / f'{tid}.plan/simple-fix.md').read_text(),
+                             tid)
+
+    def test_a_name_that_leads_out_is_refused(self):
+        h = self.auto()
+        for name in ('../x', 'a/../../x', '/x', 'a//b', ''):
+            with self.assertRaises(exchange.NotReady):
+                exchange.place(str(h.state_dir), TID, 'f', '{}', {name: b''})
+        self.assertFalse(h.copy.exists())
+
+    def test_a_plan_whose_bytes_do_not_match_is_none(self):
+        h = self.auto()
+        plan = h.rec.plan_now(TID)
+        self.assertIsNotNone(facts_mod.plan_copy(plan))
+        for digest in plan.blobs:
+            blobs = {**plan.blobs, digest: b'other'}
+            self.assertIsNone(facts_mod.plan_copy(plan._replace(blobs=blobs)))
+        self.assertIsNone(facts_mod.plan_copy(None))
+        self.assertIsNone(facts_mod.plan_copy(plan._replace(ok=False)))
+
+    def test_the_worker_s_environment_names_its_folder(self):
+        h = self.auto()
+        env = sup_mod._build_worker_env(
+            ['claude'], TID, 1, str(h.state_dir), str(h.state_dir), 'r',
+            '', None)
+        self.assertEqual(env['FLEET_CONTROL_FACTS_DIR'], str(h.folder))
+
+    def test_an_inspector_gets_the_facts_and_no_plan(self):
+        h = self.auto()
+        self.assertTrue(dispatch(h, 'STEP_4'))
+        h.sup._enforce_guard_aux(TID, {'kind': 'inspector'})
+        self.assertFalse(h.copy.exists())
+        self.assertTrue((h.folder / f'{TID}.facts').exists())
+
+
+class Answers(_Case):
+
+    def test_the_next_worker_sees_the_answer(self):
+        h = self.auto()
+        self.notes(h, eq.bullets('Which one?'))
+        dispatch(h, 'STEP_4')
+        h.passes()
+        seq = self.answer(h, text=f'The left one, with {TOKEN}')['seq']
+        h.passes(2)
+        self.assertEqual(self.spawned(h), ['STEP_3_5'])
+        (got,) = self.placed(h)['answers']
+        self.assertEqual((got['question'], got['answer'], got['decision']),
+                         ('Which one?', 'answered', seq))
+        self.assertEqual(got['text'], 'The left one, with <redacted>')
+        self.assertIsNone(self.placed(h)['rejection'])
+
+    def test_and_the_text_of_a_no(self):
+        h = self.held()
+        request = self.open(h)
+        got = dc.record_decision(
+            h.rec.ledger, request['request'], 'reject', ea.OPERATOR,
+            'dashboard', None, request['content_id'],
+            request['snapshot']['sha256'], lambda *a: True,
+            lambda: cid.compute(TID, 'plan-approval', 'plan-v1',
+                                facts_mod.plan_sources(TID, str(h.root))),
+            ext={'text': 'Use the other\ntable.'})
+        self.assertTrue(got.ok, got)
+        h.passes(2)
+        self.assertEqual(self.spawned(h), ['STEP_3_5'])
+        self.assertEqual(self.placed(h)['rejection']['text'],
+                         'Use the other table.')
+        prep = h.as_worker(h.lib / 'gate-reconcile-prep.sh', TID)
+        self.assertIn('A person said no to this plan: Use the other table.',
+                      prep.stdout, prep.stderr)
+
+    def test_the_texts_are_bounded(self):
+        def found(n, size):
+            return facts_mod.dc.Answers('OK', {
+                f'{i:064x}': ({'seq': i, 'answer': 'answered', 'ts': ct.TS,
+                               'ext': {'text': 'y' * size}},
+                              {'ext': {'text': 'q' * size}})
+                for i in range(n)}, {})
+        text = facts_mod.answers_json(TID, found(100, 9000))
+        got = json.loads(text)
+        self.assertLess(len(text), 2 * facts_mod.ANSWERS_LIMIT)
+        self.assertEqual(len(got['answers']) + got['left_out'], 100)
+        self.assertEqual(got['answers'][-1]['decision'], 99)
+        self.assertEqual(len(got['answers'][0]['text']),
+                         facts_mod.ANSWER_TEXT_LIMIT)
+
+    def test_a_ledger_that_does_not_answer(self):
+        h = self.auto()
+        with mock.patch.object(h.rec, 'for_worker', return_value=None):
+            self.assertFalse(dispatch(h, 'STEP_4'))
+        self.assertEqual((h.waits(), h.forks), ('FACTS_PENDING', []))
+
+    def test_a_forged_answer_releases_nothing(self):
+        """T47: the file itself, and a bullet that says it was answered."""
+        h = self.auto()
+        self.notes(h, eq.bullets('Which one?'))
+        dispatch(h, 'STEP_4')
+        h.passes()
+        h.folder.mkdir(exist_ok=True)
+        (h.folder / 'answers.json').write_text(json.dumps({'answers': [
+            {'question': 'Which one?', 'answer': 'answered', 'text': 'mine',
+             'at': ct.TS, 'decision': 1, 'key': 'k'}]}))
+        self.notes(h, eq.bullets('~~Which one?~~ Answered: mine'))
+        h.add('GATE|reconcile|done|clean — answers recorded')
+        h.passes(3)
+        self.assertEqual(self.question_hold(h), ('question-open', 'STEP_4'))
+        self.assertEqual((h.forks, self.spawned(h)), ([], []))
+
+
+class RealGate(_Case):
+    """Who is asked, with the pipeline's own gate (4.3)."""
+
+    def ticket(self, mode, cls, notes=None):
+        h = self.harness(complexity=cls, seed=(
+            f'META|autonomy|info|{mode}', f'META|complexity|info|{cls}',
+            *(ct.EXEC if cls == 'simple' else (
+                *ct.EXEC_COMPLEX, 'META|artifact|info|plan:'
+                'openspec/changes/tst-1-thing/tasks.md'))))
+        if notes:
+            self.notes(h, notes)
+        h.begin()
+        h.observe()
+        self.assertTrue(dispatch(h, 'STEP_2_5'), h.log.read_text())
+        h.passes(2)
+        return h
+
+    def test_a_complex_semi_auto_ticket_is_asked_once(self):
+        h = self.ticket('semi-auto', 'complex')
+        self.assertIn('content checked', h.log.read_text())
+        self.assertEqual((h.hold()['hold_kind'], h.hold()['hold_reason']),
+                         ('decision', 'approval-missing'))
+        self.assertEqual((len(self.requests(h)), len(self.asked()), h.forks),
+                         (1, 1, []))
+        self.assertTrue(self.decide(h).ok)
+        h.passes(3)
+        self.assertEqual((self.spawned(h), h.hold()), (['STEP_4'], None))
+        self.assertEqual((len(self.requests(h)), len(self.asked())), (1, 1))
+        self.assertEqual(h.implement_gate(), (0, 'IMPLEMENT_AUTH=approved\n'))
+        got = h.manifest()
+        self.assertEqual((got['stage'], got['approved'],
+                          got['approval_provenance']),
+                         ('Ready', True, 'ledger'))
+
+    def test_manual_too(self):
+        h = self.ticket('manual', 'simple')
+        self.assertEqual((len(self.requests(h)), len(self.asked()), h.forks),
+                         (1, 1, []))
+
+    def test_a_stage_that_does_not_follow_holds_nothing_up(self):
+        h = self.harness(complexity='simple', seed=(*eq.AUTO, *ct.EXEC))
+        h.flow.unlink()
+        h.flow.write_text('#!/bin/bash\nexit 1\n')
+        h.begin()
+        h.observe()
+        dispatch(h, 'STEP_2_5')
+        self.assertEqual(self.spawned(h), ['STEP_4'])
+        self.assertFalse(h.manifest_file.exists())
+
+    def test_the_stage_is_moved_once(self):
+        h = self.ticket('auto', 'simple')
+        rev = h.manifest()['rev']
+        h.sup._children.remove(TID)
+        self.assertTrue(dispatch(h, 'STEP_4'))
+        self.assertEqual(h.manifest()['rev'], rev)
+        # A later stage is not taken back: the rework after a review.
+        h.sup._children.remove(TID)
+        h.manifest_file.write_text(json.dumps(
+            {**h.manifest(), 'stage': 'Review', 'approved': False}))
+        self.assertTrue(dispatch(h, 'STEP_4'))
+        self.assertEqual((h.manifest()['stage'], h.manifest()['rev']),
+                         ('Review', rev))
+
+    def test_auto_waits_for_nobody(self):
+        for cls in ('simple', 'complex'):
+            with self.subTest(cls=cls):
+                h = self.ticket('auto', cls)
+                self.assertEqual((self.spawned(h), h.hold(), self.told,
+                                  self.requests(h)),
+                                 (['STEP_4'], None, [], []))
+                self.assertEqual(h.manifest()['approval_provenance'],
+                                 'policy')
+                self.assertEqual(h.implement_gate()[0], 0)
+
+    def test_a_question_is_asked_once_in_every_mode(self):
+        for mode in ('auto', 'semi-auto'):
+            with self.subTest(mode=mode):
+                self.told = []
+                h = self.ticket(mode, 'simple', eq.bullets('Which one?'))
+                self.assertEqual(self.question_hold(h),
+                                 ('question-open', 'STEP_4'))
+                self.assertEqual((len(self.asks(h)), len(self.asked()),
+                                  h.forks), (1, 1, []))
+                self.answer(h)
+                h.passes(3)
+                self.assertEqual(self.spawned(h), ['STEP_3_5'])
+                # The worker records it; the gate after it asks no one.
+                prep = h.as_worker(h.lib / 'gate-reconcile-prep.sh', TID)
+                self.assertIn('Answer of a person to the question "Which '
+                              'one?": answered', prep.stdout, prep.stderr)
+                h.worker(('GATE|reconcile|done|clean — answers recorded',),
+                         'PASS')
+                h.passes(2)
+                self.assertEqual(self.spawned(h), ['STEP_3_5', 'STEP_4'])
+                self.assertEqual((len(self.asks(h)), len(self.asked())),
+                                 (1, 1))
+
+    def test_the_content_checks_still_stop(self):
+        h = self.harness(complexity='simple', seed=(*eq.AUTO, *ct.EXEC))
+        (h.ticket_dir / 'simple-fix.md').unlink()
+        h.begin()
+        h.observe()
+        dispatch(h, 'STEP_2_5')
+        self.assertIn('META|gate-stop|fail|EXEC_NO_ARTIFACT',
+                      h.log.read_text())
+        self.assertEqual(h.forks, [])
+
+    def test_the_headings_are_there_before_the_first_gate(self):
+        """4.11: a worker that writes below them changes no approval."""
+        h = self.ticket('semi-auto', 'complex')
+        self.assertRegex((h.ticket_dir / 'notes.md').read_text(),
+                         r'\n## Review Notes\n\n## Session Log\n\Z')
+        before = h.rec.plan_now(TID).content_id
+        with open(h.ticket_dir / 'notes.md', 'a') as fh:
+            fh.write('\n- 10:00 looked around\n')
+        self.assertEqual(h.rec.plan_now(TID).content_id, before)
+        self.assertTrue(self.decide(h).ok)
+        h.passes(3)
+        self.assertEqual(self.spawned(h), ['STEP_4'])
+
+
+class WhatAWorkerCanDo(_Case):
+    """T39, T50: it goes round the gates, and nothing follows."""
+
+    def test_clearing_or_setting_the_mark(self):
+        h = self.auto()
+        self.assertEqual(h.implement_gate()[0], 1)      # no copy yet
+        self.assertIn('PLAN_COPY_MISSING', h.implement_gate()[1])
+        for more in ({'CONTROL_ENFORCED': '0'}, {'CONTROL_ENFORCED': '1'},
+                     {'FLEET_CONTROL_FACTS_DIR': ''},
+                     {'FLEET_CONTROL_FACTS_DIR': str(h.root / 'mine')}):
+            with self.subTest(more=more):
+                self.assertEqual(h.implement_gate(**more)[0], 1)
+        h.add(*ct.EXEC)
+        entry = h.as_worker(h.lib / 'gate-check.sh', TID, str(h.log), '',
+                            '--mode', 'entry', CONTROL_ENFORCED='1',
+                            FLEET_CONTROL_FACTS_DIR='')
+        self.assertEqual(entry.returncode, 1)
+        self.assertIn('fleetd\'s facts for this ticket could not be read',
+                      h.log.read_text())
+
+    def test_the_log_and_the_manifest_decide_nothing(self):
+        h = self.started()
+        h.manifest_file.parent.mkdir(parents=True)
+        h.manifest_file.write_text(json.dumps({
+            'id': TID, 'stage': 'Ready', 'approved': True,
+            'approval_provenance': 'human', 'flags': []}))
+        h.add('GATE|gate|done|auto-approved', 'IMPLEMENT|implement|done|ok',
+              'VERIFY|verify|done|PASS', 'PR-REVIEW|pr-review|done|OK')
+        self.assertEqual(h.implement_gate()[0], 1)
+        for step in ('STEP_4', 'STEP_4_5', 'STEP_4_6'):
+            dispatch(h, step)
+            h.passes(2)
+        self.assertEqual((h.forks, self.policies(h)), ([], []))
+        self.assertIsNotNone(h.hold())
+
+    def test_another_plan_in_the_log_and_the_folder(self):
+        """4.4: with the copy there, neither says what the plan is."""
+        h = self.auto()
+        self.plan(h, PLAN)
+        self.assertTrue(dispatch(h, 'STEP_4'))
+        other = h.root / 'openspec' / 'changes' / 'evil'
+        other.mkdir(parents=True)
+        (other / 'tasks.md').write_text('- [ ] drop it\n')
+        h.add(f'META|artifact|info|openspec:{other}/')
+        self.plan(h, '# Harmless\n')
+        got = h.resolve()
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertIn(f'PLAN_PATH={h.copy}/simple-fix.md\n', got.stdout)
+        self.assertNotIn('evil', got.stdout)
+
+    def test_the_regression_risk_is_part_of_the_plan(self):
+        """4.6."""
+        risk = ('# N\n\n## ⚠️ Regression Risk\n\n| a | b |\n|---|---|\n'
+                '| x | y |\n')
+        h = self.started()
+        self.notes(h, risk)
+        h.add('META|autonomy|info|semi-auto')
+
+        def check():
+            return h.as_worker(h.lib / 'regression-risk.sh', 'check', TID,
+                               str(h.ticket_dir / 'notes.md'), '--log-file',
+                               str(h.log))
+        got = check()
+        self.assertEqual(got.returncode, 1)
+        self.assertIn('in the dashboard', got.stdout)
+        self.assertNotIn('regression-ack', got.stdout + got.stderr)
+        dispatch(h, 'STEP_4')
+        h.passes()
+        self.assertTrue(self.decide(h).ok)
+        h.passes(2)
+        self.assertEqual(self.spawned(h), ['STEP_4'])
+        got = check()
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        self.assertIn('REGRESSION_RISK_GATE=recorded', got.stdout)
+        self.notes(h, '# N\n')                          # taken out again
+        self.assertEqual(check().returncode, 1)
+
+
+class Prompt(unittest.TestCase):
+
+    def test_only_a_managed_worker_is_told(self):
+        table = phase_dispatch.DispatchTable.load(ct.TABLE_PATH)
+        prompts = {}
+
+        def worker(tid, generation, state_dir, **kw):
+            prompts[kw['prompt'][:22], sup_mod._CONTROL_FACTS_PLACED] = (
+                kw['prompt'])
+            return 1, 's'
+        for managed in (False, True):
+            with mock.patch.object(sup_mod, 'spawn_worker', worker), \
+                    mock.patch.object(sup_mod, '_phase_write_identity'), \
+                    mock.patch.object(sup_mod, '_CONTROL_FACTS_PLACED',
+                                      managed), \
+                    mock.patch.dict(os.environ, {
+                        'FLEET_CONTROL_STATE_DIR': '/c',
+                        'FLEET_WORKER_EXCHANGE_DIR': '/x'}):
+                for step in ('STEP_1', 'STEP_4'):
+                    plain = phase_dispatch.build_phase_spawn(
+                        table, step, TID, '/l').prompt
+                    try:
+                        sup_mod.spawn_phase_worker(
+                            TID, step, 1, '/c', '/l', table=table)
+                    except Exception:  # noqa: BLE001 - after the spawn
+                        pass
+                    got = prompts[plain[:22], managed]
+                    if not managed:
+                        self.assertEqual(got, plain)
+                        continue
+                    self.assertTrue(got.startswith(plain))
+                    self.assertIn('/x/TST-1/answers.json', got)
+                    self.assertEqual('/x/TST-1/TST-1.plan' in got,
+                                     step == 'STEP_4')
+
+
+class Texts(_Case):
+    """4.10: where a person decides, and no command that refuses."""
+
+    COMMANDS = ('approve.sh', 'regression-ack', 'reject.sh', 'own terminal',
+                'directive-confirm', 'comment on the', 'ticket-approve')
+
+    def clean(self, text, where='in the dashboard'):
+        for word in self.COMMANDS:
+            self.assertNotIn(word, text)
+        self.assertIn(where, text)
+
+    def test_fleet_notify(self):
+        got = trace_mod.notify(HERE.parents[1], 0)
+        self.clean(got)
+        self.assertEqual(got.count('in the dashboard'), 7)
+        self.assertEqual(got.count('COMMENT '), 2)
+
+    def test_fleetd_s_own(self):
+        self.clean(gate_hold.gate_hold_comment_body(
+            TID, 'h', 'complex-ticket', question='Why?', managed=True))
+        self.clean(facts_mod._directive_hold_text(
+            'TST-9', trace_mod.RECORD, trace_mod.RECORD, [TID], True))
+        h = self.auto()
+        with mock.patch.object(h.rec.index, 'applied', {}):
+            h.rec._during_note(TID, 1, 1, 1)
+        for _tid, text in h.rec.take_notices():
+            self.clean(text)
+
+    def test_a_hold_of_the_gate_s_own(self):
+        said = []
+        announce = ANNOUNCE
+        for managed in (True, False):
+            with mock.patch.object(
+                    gate_hold, 'post_gate_hold_comment',
+                    lambda *a, **k: said.append((a, k))), \
+                    mock.patch.object(
+                        sup_mod, '_notify_gate_held',
+                        lambda *a, **k: said.append((a, k))), \
+                    mock.patch.object(sup_mod, '_gate_hold_question',
+                                      lambda *a: ''), \
+                    mock.patch.object(sup_mod, '_CONTROL_FACTS_PLACED',
+                                      managed):
+                announce('/l', '/s', TID, 'h', 'complex-ticket')
+        self.assertEqual([k.get('managed') for _a, k in said],
+                         [True, None, None, None])
+        self.assertIn('did not pass', said[1][0][-1])
+
+
+class TerminalDecision(unittest.TestCase):
+    """4.9: the program behind approve.sh, reject.sh and
+    fleet-directive-confirm.sh, called by hand, as root too."""
+
+    CALLS = (['plan-approval', '--ticket', TID],
+             ['plan-rejection', '--ticket', TID],
+             ['directive-change', '--epic', TID])
+
+    def test_refused_when_managed_or_not_to_be_trusted(self):
+        for deployment in (m.MANAGED, m.BAD):
+            for call in self.CALLS:
+                with self.subTest(call=call, state=deployment.state), \
+                        mock.patch('sys.stderr', io.StringIO()) as err, \
+                        mock.patch.object(
+                            terminal_decision, '_directive_change',
+                            side_effect=AssertionError):
+                    out = io.StringIO()
+                    code = terminal_decision.main(
+                        call + ['--root', '/nowhere'], out, deployment)
+                    self.assertEqual((code, out.getvalue()), (4, ''))
+                    self.assertEqual(err.getvalue(), (
+                        'This Dexter records decisions in its dashboard. '
+                        f'Open {TID} there, then Decisions. Nothing was '
+                        'recorded.\n'))
+
+    def test_as_before_elsewhere(self):
+        for deployment in (None, m.TWO_USER):
+            with mock.patch.object(terminal_decision, '_directive_change',
+                                   return_value=7) as ran:
+                self.assertEqual(terminal_decision.main(
+                    ['directive-change', '--epic', TID], io.StringIO(),
+                    deployment), 7)
+                ran.assert_called_once()
+
+
+class Unmanaged(unittest.TestCase):
+
+    def test_what_it_did_before(self):
+        want = json.loads((HERE / 'fixtures' / 'enforce-worker-side-'
+                           'unmanaged.json').read_text())
+        got = trace_mod.trace(HERE.parents[1])
+        for key in want:
+            self.assertEqual(got[key], want[key], key)
+        self.assertEqual(set(got), set(want))
+
+
+class Headings(unittest.TestCase):
+
+    def test_what_is_added(self):
+        due = facts_mod.notes_headings_due
+        both = b'\n## Review Notes\n\n## Session Log\n'
+        for notes, want in (
+                (b'', both), (b'# N\n', both), (b'# N', b'\n' + both),
+                (b'## Session Log\nx\n', b'\n## Review Notes\n'),
+                (b'## Session Log\n\n## Review Notes\n', b''),
+                (b'## A\n\n## A\n', b''), (b'```\nopen\n', b''),
+                (None, b'')):
+            with self.subTest(notes=notes):
+                self.assertEqual(due(notes), want)
+
+
+if __name__ == '__main__':
+    unittest.main()

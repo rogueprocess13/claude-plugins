@@ -204,6 +204,10 @@ except ImportError:  # pragma: no cover - pusher unavailable
 # tells its workers about, set by `Supervisor.control_facts_start` with the
 # flag on only. None with the flag off: a worker gets no such name from here.
 _CONTROL_FACTS_DIR = None
+# Managed deployment: a worker gets its own exchange folder under that name
+# instead, where fleetd put its copy (`_enforce_place`). fleetd's own folder
+# is closed to it.
+_CONTROL_FACTS_PLACED = False
 CONTROL_FACTS_DIR_SETTING = 'FLEET_CONTROL_FACTS_DIR'
 # `Recorder.gate` answers on which a passing gate is held for a person
 # (slice 3). `hold` (the ledger not read yet) is not one: the gate runs
@@ -2991,6 +2995,15 @@ def _announce_gate_hold_created(fleet_lib_dir, state_dir, tid, hold_id,
     """
     if _gate_hold_mod is None or not gate_hold_notify_enabled():
         return
+    if _CONTROL_FACTS_PLACED:
+        # Managed: the gate held for what it found, never for an approval.
+        _gate_hold_mod.post_gate_hold_comment(tid, hold_id, reason,
+                                              managed=True)
+        _notify_gate_held(
+            fleet_lib_dir, state_dir, tid, hold_id,
+            'A check before the implementation did not pass. It runs again '
+            'by itself.')
+        return
     why = _gate_hold_mod.gate_hold_reason_text(reason)
     question = _gate_hold_question(state_dir, tid, reason)
     if not question:
@@ -4136,7 +4149,9 @@ def _build_worker_env(cmd, tid, generation, state_dir, worker_log_dir,
     # control-recorded-facts D7: with FLEET_CONTROL_FACTS on, where the facts
     # files are. Flag off: nothing is set here.
     if kind == _spawn_backend.KIND_WORKER and _CONTROL_FACTS_DIR:
-        fleet_values[CONTROL_FACTS_DIR_SETTING] = _CONTROL_FACTS_DIR
+        fleet_values[CONTROL_FACTS_DIR_SETTING] = (
+            str(_control_state.exchange_dir(state_dir, tid))
+            if _CONTROL_FACTS_PLACED else _CONTROL_FACTS_DIR)
     if run_id:
         fleet_values['TICKET_RUN_ID'] = run_id
     # Worker telemetry env (WE1-WE5) — best-effort, never blocks a spawn.
@@ -4419,6 +4434,9 @@ def spawn_phase_worker(tid, step_id, generation, state_dir, log_file,
             attempt=attempt, counters=counters, env_file=env_file,
             extra_env=extra_env, instructions=instructions,
         )
+    if _CONTROL_FACTS_PLACED:
+        spawn = spawn._replace(prompt=spawn.prompt + _phase_mod.managed_words(
+            step_id, tid, _control_state.exchange_dir(state_dir, tid)))
     # Identity before exec (D15). Both files are written by the router's
     # `spawn_agent_pre`/`SubagentStart` on the manual path; neither of those
     # runs here, and every hook that resolves "which ticket and phase am I"
@@ -5243,8 +5261,9 @@ class Supervisor:
         # service unit or the shell would reach every helper through
         # fleetd's environment and tighten bash decisions from leftover
         # files with the flag off, so it is dropped here, whatever the flag.
-        global _CONTROL_FACTS_DIR
+        global _CONTROL_FACTS_DIR, _CONTROL_FACTS_PLACED
         _CONTROL_FACTS_DIR = None
+        _CONTROL_FACTS_PLACED = False
         os.environ.pop(CONTROL_FACTS_DIR_SETTING, None)
         # The merge-poll control set and file (slice 5, D12) likewise:
         # fleetd builds them for its own merge-poll helper on each sweep
@@ -5941,7 +5960,7 @@ class Supervisor:
         """Flag on only: make the recorder, set `FLEET_CONTROL_FACTS_DIR`
         for helpers and workers, start its thread and hand it the start
         baseline of every active ticket. Returns the recorder or None."""
-        global _CONTROL_FACTS_DIR
+        global _CONTROL_FACTS_DIR, _CONTROL_FACTS_PLACED
         if not self._control_facts or self._facts is not None:
             return self._facts
         try:
@@ -5982,6 +6001,7 @@ class Supervisor:
                 untrusted=self._deployment.state == _assurance.BAD)
             self._facts_mod = facts_mod
             _CONTROL_FACTS_DIR = facts_dir
+            _CONTROL_FACTS_PLACED = self._deployment.managed
             os.environ[CONTROL_FACTS_DIR_SETTING] = facts_dir
             self._facts.start()
             self._facts_brackets_start()
@@ -8272,11 +8292,30 @@ class Supervisor:
             raise EnforceRefused(tid, answer.arg)
         if answer.kind != _enforce.SPAWN:
             raise EnforceRefused(tid, 'JUDGE_AGAIN', answer.arg)
+        self._enforce_place(tid, plan if step_id == 'STEP_4' else None,
+                            implement=step_id == 'STEP_4')
         plan_id = plan.content_id if plan is not None and plan.ok else None
         code = self._enforce_timed(tid, lambda: facts.record_spawn_now(
             tid, position, generation, plan_id))
         if code:
             raise EnforceRefused(tid, 'SPAWN_NOT_RECORDED', code)
+
+    def _enforce_place(self, tid, plan=None, implement=False):
+        """Put the facts, the answers and, for the step that implements, the
+        approved plan into the worker's folder. Not complete: no worker.
+        Before the spawn's record: stopped in between, the next try places
+        all of it again. `plan` is the snapshot the judge just said yes to."""
+        copy = self._facts_mod.plan_copy(plan) if implement else None
+        if implement and copy is None:
+            raise EnforceRefused(tid, 'FILES_NOT_PLACED', 'the plan')
+        told = self._facts.for_worker(tid)
+        if told is None:
+            raise EnforceRefused(tid, 'FACTS_PENDING')
+        try:
+            _exchange.place(str(self._state_dir), tid, *told, plan=copy)
+        except _exchange.NotReady as exc:
+            raise EnforceRefused(tid, 'FILES_NOT_PLACED',
+                                 f'{exc.name}: {exc.reason}')
 
     # ── the judge, and the holds that ask a person (managed only) ──
 
@@ -8325,6 +8364,8 @@ class Supervisor:
         answer is to wait."""
         kind, arg, detail = self._judge_locked(tid, step_id)
         if kind == _enforce.SPAWN:
+            if step_id == 'STEP_4':
+                self._stage_follows(tid, log_file, hb_log_file, env_file)
             return None
         print(f"fleetd[{os.getpid()}]: {tid}: no worker for {step_id}: "
               f"{kind} {arg}{f' ({detail})' if detail else ''}",
@@ -8360,6 +8401,31 @@ class Supervisor:
         self._park_step_locked(tid, step_id, sequence_index,
                                'enforce-resume', arg)
         return False
+
+    def _stage_follows(self, tid, log_file, hb_log_file, env_file):
+        """Managed: after the decision the ticket's stage goes to Ready, as
+        approve.sh or the gate do it elsewhere, for the board and for the
+        triggers that come after. The label says where the decision is, and
+        nothing decides by it. Not applied: a log line, the worker starts."""
+        person = self._facts.approved_by_person(tid)
+        manifest = self._facts_manifest(tid) or {}  # flow.sh makes one
+        stage = manifest.get('stage') or ''
+        label = 'ledger' if person else 'policy'
+        if (person is None or stage not in (*self._facts_mod.STAGES_BEFORE_GATE,
+                                 '', 'Ready')
+                or stage == 'Ready' and manifest.get('approved') is True
+                and manifest.get('approval_provenance') == label):
+            return
+        result = _orchestration_mod.run_flow_trigger(
+            {'kind': 'flow_trigger', 'trigger': 'human-approve',
+             'provenance': label},
+            self._post_dispatch_ctx(tid, {
+                'log_file': log_file, 'hb_log_file': hb_log_file,
+                'env_file': env_file,
+                'generation': self._resolve_generation(tid)}))
+        if result.status != _orchestration_mod.OK:
+            print(f"fleetd[{os.getpid()}]: {tid}: the stage did not follow "
+                  f"the decision ({result.detail})", file=sys.stderr)
 
     def _go_back_locked(self, tid, step_id, table, log_file, hb_log_file,
                         env_file, reason):
@@ -8759,6 +8825,7 @@ class Supervisor:
             facts.spawned_in_run(tid))
         if answer.kind != _enforce.SPAWN:
             raise EnforceRefused(tid, answer.arg)
+        self._enforce_place(tid)
 
     def _enforce_merge(self, tid, mode=None):
         """Why fleetd must not merge this ticket's pull request now, or ''.
@@ -11171,6 +11238,9 @@ class Supervisor:
                 return self._act_on_next_step_locked(
                     tid, decision, table, log_file, hb_log_file, env_file,
                     reason, counters, step_from=step_id)
+            if self._deployment.managed:
+                self._facts_mod.add_notes_headings(
+                    tid, self._facts_repos_root(tid))
             exit_code = _phase_mod.run_gate_check(
                 tid, log_file, hb_log_file=hb_log_file)
             answer = self._facts_gate(tid, 'entry-gate', exit_code, log_file,
@@ -12941,9 +13011,13 @@ class Supervisor:
                      f"merge of this ticket's pull request waiting for "
                      f"{hours}h, because epic {epic}'s Branch Directive "
                      f"change (episode {episode}) waits for a person. A "
-                     f"person confirms or rejects it in their own terminal: "
-                     f"bash <fleet-controller>/bin/fleet-directive-confirm.sh"
-                     f" {epic}. Or put the directive back in the tracker. "
+                     f"person "
+                     + (self._facts_mod.directive_decide(epic, True)
+                        if self._deployment.managed else
+                        f"confirms or rejects it in their own terminal: bash "
+                        f"<fleet-controller>/bin/fleet-directive-confirm.sh "
+                        f"{epic}")
+                     + f". Or put the directive back in the tracker. "
                      f"fleetd keeps the merge and tries it again once the "
                      f"change is settled."):
             return False

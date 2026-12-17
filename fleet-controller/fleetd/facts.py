@@ -1165,7 +1165,17 @@ def _directive_words(record):
             f'UAT Policy {uat}')
 
 
-def _directive_hold_text(epic, old, new, tids):
+def directive_decide(epic, managed):
+    """How a person decides on a directive change, as the rest of a
+    sentence that starts with "A person"."""
+    if managed:
+        return (f'decides in the dashboard: open {epic} there, then '
+                f'Decisions')
+    return (f'confirms in their own terminal: bash '
+            f'<fleet-controller>/bin/fleet-directive-confirm.sh {epic}')
+
+
+def _directive_hold_text(epic, old, new, tids, managed=False):
     """The notice of a hold (decision 3.6): one per epic and episode."""
     shown = ', '.join(tids[:DIRECTIVE_NOTICE_TICKETS])
     more = len(tids) - DIRECTIVE_NOTICE_TICKETS
@@ -1179,8 +1189,7 @@ def _directive_hold_text(epic, old, new, tids):
     return (f'DIRECTIVE_CHANGED: epic {epic}\'s Branch Directive changed '
             f'({_directive_words(old)} to {_directive_words(new)}), which '
             f'loosens it. {len(tids)} child tickets are held: {shown}. A '
-            f'person confirms in their own terminal: bash '
-            f'<fleet-controller>/bin/fleet-directive-confirm.sh {epic}. Or '
+            f'person {directive_decide(epic, managed)}. Or '
             f'put the directive back in the tracker.{added}')
 
 
@@ -2493,6 +2502,32 @@ def read_notes(tid, repos_root):
     return read.data if read.ok else None
 
 
+def notes_headings_due(notes):
+    """What to append to notes.md so that it has both sections a person does
+    not approve (`content_id.NOTES_EXCLUDED`): a heading that is first
+    written after the approval would change the approved content. b'' when
+    there is nothing to add, or the file's sections cannot be told."""
+    if notes is None:
+        return b''
+    found = cid.split_sections(notes)
+    if not found.ok or cid.fence_open(notes):
+        return b''
+    have = {name for name, _ in found.sections}
+    due = b''.join(f'\n## {name}\n'.encode() for name in
+                   reversed(cid.NOTES_EXCLUDED) if name not in have)
+    return (b'\n' if due and notes and not notes.endswith(b'\n')
+            else b'') + due
+
+
+def add_notes_headings(tid, repos_root):
+    """Append them. Never raises; a ticket without them is asked about once
+    more, nothing worse."""
+    due = notes_headings_due(read_notes(tid, repos_root))
+    if due:
+        wf.append_line_path(os.path.join(ticket_dir(tid, repos_root),
+                                         cid.NOTES_FILE), due.decode())
+
+
 def gather(log_lines=None, notes=None, step='', bracket=None, explicit='',
            preamble_mode='', whole=False, preamble_branch=None,
            exact=False):
@@ -3371,6 +3406,9 @@ FILE_NAMES = (
     'CONTROL_DIRECTIVE_CONFIRMED', 'CONTROL_DIRECTIVE_EPIC')
 
 
+ENFORCED_LINE = 'CONTROL_ENFORCED=1\n'
+
+
 def _one_line(value):
     text = '' if value is None else str(value)
     return re.sub(r'[^\x21-\x7e]', '', text)[:FILE_VALUE_LIMIT]
@@ -3392,11 +3430,13 @@ def _join_whole(items):
 
 
 def render(facts=None, state=STATE_OK, rev=0, generation=None,
-           position='', running=False, directive=None):
+           position='', running=False, directive=None, enforced=False):
     """The text of one facts file (design D7): `NAME=value` lines in a
     fixed order, `CONTROL_FACTS_V=1` first, values of one printable word
     (nothing else survives), read by `kv_read` from slice 3 on. With
-    `facts` None every fact is empty ("no control value yet")."""
+    `facts` None every fact is empty ("no control value yet"). `enforced`
+    (a managed deployment): one more line, which tells the bash gates that
+    fleetd's ledger decides who must approve."""
     values = dict.fromkeys(FILE_NAMES, '')
     values.update({
         'CONTROL_FACTS_V': FACTS_VERSION, 'CONTROL_FACTS_STATE': state,
@@ -3451,7 +3491,79 @@ def render(facts=None, state=STATE_OK, rev=0, generation=None,
             values['CONTROL_APPROVAL'] = approval[0]
             values['CONTROL_APPROVAL_CONTENT_ID'] = approval[1] or ''
     return ''.join(f'{name}={_one_line(values[name])}\n'
-                   for name in FILE_NAMES)
+                   for name in FILE_NAMES) + (
+                       ENFORCED_LINE if enforced else '')
+
+
+#: `answers.json`: a text is cut there, and the oldest answers are left out
+#: above the total. The ledger holds each text whole.
+ANSWER_TEXT_LIMIT = 4000
+ANSWERS_LIMIT = 64 * 1024
+
+
+def _told(text):
+    """A person's or a worker's words for an agent: no secret, one line."""
+    return redact(text if isinstance(text, str) else '')[:ANSWER_TEXT_LIMIT]
+
+
+def answers_json(tid, found, rejection=None):
+    """What persons answered in this run, for the worker (design 7), the
+    latest answer last. `rejection`: the decision that says no to the plan
+    and still stands, or None. Data, never instructions of fleetd's: the
+    worker's prompt says so."""
+    kept, size = [], 0
+    pairs = sorted(found.by_key.items(), key=lambda p: -p[1][0]['seq'])
+    for key, (record, request) in pairs:
+        item = {'question': _told((request.get('ext') or {}).get('text')),
+                'answer': _told(record['answer']),
+                'text': _told((record.get('ext') or {}).get('text')),
+                'at': record['ts'], 'decision': record['seq'], 'key': key}
+        size += len(json.dumps(item))
+        if size > ANSWERS_LIMIT:
+            break
+        kept.insert(0, item)
+    return json.dumps({
+        'version': 1, 'ticket': tid, 'answers': kept,
+        'left_out': len(pairs) - len(kept),
+        'rejection': rejection and {
+            'text': _told((rejection.get('ext') or {}).get('text')),
+            'at': rejection['ts'], 'decision': rejection['seq']},
+    }, indent=1) + '\n'
+
+
+def plan_copy(plan):
+    """{path: bytes} of the approved plan for the worker that implements,
+    from the computation whose id was approved: the bytes are the ones the
+    ledger keeps under that id. None when they are not whole.
+
+    `simple-fix.md`, or the change below `change/`; and `notes.md` with the
+    sections that are approved content. The two that are not are left out."""
+    if plan is None or not plan.ok:
+        return None
+    files, notes = {}, b''
+    try:
+        for item in plan.content['files']:
+            data = plan.blobs[item['sha256']]
+            name = item['path']
+            files[name if name == cid.SIMPLE_FIX_FILE
+                  and len(plan.content['files']) == 1
+                  else f'change/{name}'] = (item['sha256'], data)
+        for item in plan.content['notes']:
+            if item.get('missing') or item.get('excluded'):
+                continue
+            data = plan.blobs[item['sha256']]
+            if hashlib.sha256(data).hexdigest() != item['sha256']:
+                return None
+            notes += data
+    except KeyError:
+        return None
+    if any(hashlib.sha256(data).hexdigest() != digest
+           for digest, data in files.values()):
+        return None
+    if not {cid.SIMPLE_FIX_FILE, f'change/{cid.TASKS_FILE}'} & set(files):
+        return None  # nothing the implementer could work through
+    return {**{name: data for name, (_, data) in files.items()},
+            cid.NOTES_FILE: notes}
 
 
 # ── The recorder ────────────────────────────────────────────────────────────
@@ -4368,8 +4480,11 @@ class Recorder:
             self.counts['approval_during_run'] += 1
             self._notices.append((tid, (
                 f'control facts: an approval of {tid} made while a worker '
-                'of it ran does not release a question; run approve.sh '
-                f'{tid} again after the worker finishes.')))
+                'of it ran does not release a question; '
+                + (f'approve {tid} in the dashboard again after the worker '
+                   'finishes.' if self._managed else
+                   f'run approve.sh {tid} again after the worker '
+                   'finishes.'))))
         self._queue_job(Job('note', tid, {
             'topic': TOPIC_APPROVAL_DURING_RUN,
             'ext': {'ticket': tid, 'epoch': epoch, 'generation': gen,
@@ -5460,6 +5575,33 @@ class Recorder:
                       f'({type(exc).__name__}: {exc})')
             return 'FACTS_PENDING'
 
+    def for_worker(self, tid):
+        """What a worker of the ticket is given before it starts, as
+        `(facts file text, answers.json text)`, or None when the ledger
+        cannot be read now."""
+        epoch = self.epoch_of(tid)
+        found = dc.answers(self.ledger, tid, epoch)
+        stands = dc.standing(self.ledger, tid, epoch, None)
+        self._see_fault()
+        if found.code != dc.OK or stands.code != dc.OK:
+            return None
+        with self._lock:
+            text = self._render_locked(tid)
+        return text, answers_json(
+            tid, found, stands.record if stands.person == 'no' else None)
+
+    def approved_by_person(self, tid):
+        """Whether a person's yes is what lets the ticket's plan be built;
+        None when the ledger cannot be read now."""
+        plan = self.plan_now(tid)
+        found = dc.standing(
+            self.ledger, tid, self.epoch_of(tid),
+            plan.content_id if plan is not None and plan.ok else None)
+        if found.code != dc.OK:
+            return None
+        return (found.person, found.run, found.plan) == ('yes', 'this',
+                                                         'same')
+
     def plan_now(self, tid):
         """The plan as `judge_inputs` takes it."""
         return self._plan_snapshot(tid)
@@ -5862,8 +6004,10 @@ class Recorder:
                 self._notices.append((tid, (
                     f'control facts: a decision on {tid} recorded while '
                     'fleetd could not tell whether a worker of it ran is '
-                    f'not counted; run {script} {tid} again if it still '
-                    'applies.')))
+                    'not counted; ' + (
+                        f'decide on {tid} in the dashboard again'
+                        if self._managed else f'run {script} {tid} again')
+                    + ' if it still applies.')))
 
     def _ledger_log(self, line):
         self._log(f'ledger: {line}')
@@ -6419,8 +6563,10 @@ class Recorder:
                         f'{tid}: the gate passed on a policy approval, '
                         f'fleetd\'s rule over its own facts (mode '
                         f'{mode or "-"}, class {cls or "-"}) needs a '
-                        'person. The ticket is held for a person: run '
-                        f'approve.sh {tid} in your own terminal.')))
+                        'person. The ticket is held for a person: '
+                        + (f'open {tid} in the dashboard, then Decisions.'
+                           if self._managed else
+                           f'run approve.sh {tid} in your own terminal.'))))
 
     def _apply_terminal(self, tid, intent):
         generation = intent.get('gen')
@@ -8030,7 +8176,7 @@ class Recorder:
                         # The hold note above does not count as told.
                         text = _directive_hold_text(
                             epic, entry['effective'], pending['record'],
-                            tids)
+                            tids, self._managed)
                         if state.get('still'):
                             text = 'Still held after a fleetd restart: ' + text
                         # Review M1 of #1015: the told note waits for the
@@ -8052,7 +8198,7 @@ class Recorder:
                         self._directive_notice_locked(
                             epic, 'Reminder: ' + _directive_hold_text(
                                 epic, entry['effective'], pending['record'],
-                                tids), now)
+                                tids, self._managed), now)
             for job in jobs:
                 self._queue_job(job)
             if jobs:
@@ -8984,21 +9130,24 @@ class Recorder:
                 self._log(f'facts directory not usable ({problem})')
             return False
 
+    def _render_locked(self, tid):
+        facts = self.index.tickets.get(tid)
+        return render(
+            facts, STATE_OK if self._loaded_once else STATE_UNAVAILABLE,
+            rev=self._rev.get(tid, 0), generation=self._generation.get(tid),
+            position=self._position.get(tid, ''),
+            running=self._running.get(tid, False),
+            directive=self.index.directive_values(facts),
+            enforced=self._managed)
+
     def _write_file(self, tid):
         """Rewrite the facts file of an active ticket. A file that was
         missing although the ticket is active is noted once (F1)."""
         with self._lock:
             if tid not in self._active:
                 return
-            facts = self.index.tickets.get(tid)
             self._rev[tid] = self._rev.get(tid, 0) + 1
-            text = render(
-                facts,
-                STATE_OK if self._loaded_once else STATE_UNAVAILABLE,
-                rev=self._rev[tid], generation=self._generation.get(tid),
-                position=self._position.get(tid, ''),
-                running=self._running.get(tid, False),
-                directive=self.index.directive_values(facts))
+            text = self._render_locked(tid)
         path = self._facts_path(tid)
         with self._file_lock:
             if not self._facts_dir_ok():

@@ -552,6 +552,113 @@ class Planted(_Base):
         self.assertEqual((outside / 'keep').read_text(), 'k')
 
 
+# ── What control places for a worker (control-enforcement E3) ───────────────
+
+class Placed(_Base):
+    """`exchange.place` with a two-user deployment's folders: the copy of the
+    approved plan, the facts and the answers."""
+
+    PLAN = {'change/tasks.md': b'- [ ] 1', 'change/specs/a/spec.md': b's',
+            'notes.md': b'n'}
+
+    def setUp(self):
+        super().setUp()
+        self.zones(exchange_root=str(self.xroot))
+        exchange.prepare(str(self.control), TID, 1, strict=True)
+        self.folder = self.xroot / TID
+
+    def place(self, plan=PLAN, facts='f'):
+        return self.quiet(lambda: exchange.place(
+            str(self.control), TID, facts, 'a', plan))
+
+    def files(self):
+        return {str(p.relative_to(self.folder)): p.read_bytes()
+                for p in self.folder.rglob('*')
+                if p.is_file() and not p.is_symlink()}
+
+    def whole(self):
+        return {f'{TID}.facts': b'f', 'answers.json': b'a',
+                **{f'{TID}.plan/{k}': v for k, v in self.PLAN.items()}}
+
+    def test_the_worker_s_group_reads_and_nobody_else_writes(self):
+        old = os.umask(0o077)
+        self.addCleanup(os.umask, old)
+        self.place()
+        self.assertEqual(self.files(), self.whole())
+        copy = self.folder / f'{TID}.plan'
+        for path in (copy, *copy.rglob('*')):
+            self.assertEqual(mode_of(path),
+                             0o2750 if path.is_dir() else 0o640)
+            self.assertEqual(os.lstat(path).st_gid, GID)
+        for name in (f'{TID}.facts', 'answers.json'):
+            self.assertEqual(mode_of(self.folder / name), 0o640)
+        # The sticky bit: the worker cannot rename or remove control's entry.
+        self.assertTrue(mode_of(self.folder) & stat.S_ISVTX)
+
+    @unittest.skipUnless(OTHER_GIDS, 'the test user has one group')
+    def test_the_workspace_group_or_nothing(self):
+        wf.zones_close()
+        self.zones(exchange_root=str(self.xroot),
+                   workspace_gid=OTHER_GIDS[0])
+        fd = os.open(self.folder, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        got, _ = self.quiet(lambda: wf.place_tree(fd, 'x.plan', self.PLAN))
+        self.assertEqual((got.ok, got.reason), (False, wf.BAD_OWNER))
+        self.assertEqual(self.files(), {})
+
+    def test_what_a_stopped_fleetd_left_is_swept(self):
+        # Killed inside `place_tree`: a half folder under a generated name,
+        # and inside `write_atomic`: a temporary file.
+        with mock.patch.object(wf.os, 'rename', side_effect=KeyboardInterrupt):
+            fd = os.open(self.folder, os.O_RDONLY | os.O_DIRECTORY)
+            self.addCleanup(os.close, fd)
+            with mock.patch.object(wf, 'remove_tree',
+                                   return_value=wf._ok()), \
+                    self.assertRaises(KeyboardInterrupt):
+                wf.place_tree(fd, f'{TID}.plan', self.PLAN)
+        (self.folder / f'.{TID}.facts.tmp.1').write_text('half')
+        self.assertFalse((self.folder / f'{TID}.plan').exists())
+        self.assertEqual(len(os.listdir(self.folder)), 2)
+        self.place(plan=None)
+        self.assertEqual(sorted(os.listdir(self.folder)),
+                         [f'{TID}.facts', 'answers.json'])
+
+    def test_every_name_taken_by_a_folder_with_links(self):
+        outside = self.top / 'outside'
+        outside.mkdir()
+        (outside / 'keep').write_text('k')
+        for name in (f'{TID}.plan', f'{TID}.facts', 'answers.json'):
+            (self.folder / name / 'in').mkdir(parents=True)
+            os.symlink(outside, self.folder / name / 'in' / 'l')
+        self.place()
+        self.assertEqual(self.files(), self.whole())
+        self.assertEqual((outside / 'keep').read_text(), 'k')
+
+    def test_place_tree_itself_replaces_what_is_there(self):
+        fd = os.open(self.folder, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        for files in (self.PLAN, {'simple-fix.md': b'x'}):
+            self.assertTrue(wf.place_tree(fd, 'p', files).ok)
+            self.assertEqual(self.files(),
+                             {f'p/{k}': v for k, v in files.items()})
+
+    def test_a_folder_control_does_not_own_gets_nothing(self):
+        with mock.patch.object(wf, '_own_folder', return_value=False), \
+                self.assertRaises(exchange.NotReady):
+            self.place()
+        self.assertEqual(self.files(), {})
+
+    def test_no_path_leads_out(self):
+        fd = os.open(self.folder, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        for path in ('../x', '/x', 'a//b', '.', 'a/../../x', ''):
+            got = wf.place_tree(fd, 'p', {'ok.md': b'1', path: b'2'})
+            self.assertEqual((path, got.ok), (path, False))
+        self.assertFalse(wf.remove_tree(fd, '../control').ok)
+        self.assertTrue(self.control.is_dir())
+        self.assertEqual(os.listdir(self.folder), [])
+
+
 # ── One function makes a ticket's folder ────────────────────────────────────
 
 class OneMaker(_Base):
