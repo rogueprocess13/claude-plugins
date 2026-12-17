@@ -468,8 +468,8 @@ class OneClick(_Case):
         (record,) = self.decisions(h)
         self.assertEqual((status, got), (200, {
             'recorded': True, 'code': 'OK', 'request': shown['request'],
-            'duplicate': False, 'durable': True, 'decision': record['seq'],
-            'answer': 'approve', 'at': record['ts'], 'channel': 'dashboard',
+            'duplicate': False, 'durable': True, 'state': 'counts',
+            'decision': record['seq'], 'answer': 'approve', 'at': record['ts'], 'channel': 'dashboard',
             'client_ref': REF}))
         self.assertTrue(h.sup._decided_event.is_set())
         h.passes(2)
@@ -505,6 +505,21 @@ class OneClick(_Case):
             self.assertEqual(got[1]['decided']['decision'],
                              first['decision'])
         self.assertEqual(len(self.decisions(h)), 1)
+
+    def test_a_revoked_decision_is_not_a_repeat(self):
+        """It was recorded; the answer says that it does not count now."""
+        h, page = self.plan_held()
+        shown = page.open()
+        first = page.click(shown, 'approve')[1]
+        got = h.rec.ledger.append('revoke', {
+            'decision_seq': first['decision'], 'reason': 'mistake',
+            'operator': dict(dh.OPERATOR), 'channel': 'dashboard'})
+        self.assertTrue(got.ok, got)
+        h.sup._decided_event.clear()
+        status, again = page.click(shown, 'approve')
+        self.assertEqual((status, again), (200, {
+            **first, 'duplicate': False, 'state': 'revoked'}))
+        self.assertFalse(h.sup._decided_event.is_set())
 
     def test_the_plan_changes_between(self):
         """T07."""
@@ -620,16 +635,72 @@ class ABadMoment(_Case):
     def test_a_busy_ledger(self):
         for h, page, click in self.both():
             real = h.rec.decide
-            with mock.patch.object(h.rec, 'decide', lambda tid, write: real(
+            with mock.patch.object(h.rec, 'decide', lambda tid, write, **_: real(
                     tid, write, timeout=0.2)), h.rec._drain_lock:
                 self.refused(click(), 503, 'LEDGER_BUSY')
-            with mock.patch.object(h.rec, 'decide', lambda tid, write: real(
+            with mock.patch.object(h.rec, 'decide', lambda tid, write, **_: real(
                     tid, write, timeout=0.2)), mock.patch.object(
                     h.rec.ledger, 'run_locked',
                     lambda action: lg.Result(lg.LEDGER_BUSY)), \
                     mock.patch.object(dh, '_find', lambda *a: dc.View(
                         self.requests(h)[0], 'open', None, False)):
                 self.refused(click(), 503, 'LEDGER_BUSY')
+            self.assertEqual(self.decisions(h), [])
+            self.assertEqual(click()[0], 200)
+
+    def test_one_deadline_and_health_answers(self):
+        """The ledger's lock is held by another process. The click ends
+        within its one deadline, not recorded, and `/health`, asked at the
+        same time, is answered within `fleetd-http.sh`'s 10 seconds."""
+        import fcntl
+        for h, page, click in self.both():
+            fd = os.open(os.path.join(h.rec.ledger.root, lg.LOCK_NAME),
+                         os.O_RDWR | os.O_CREAT, 0o600)
+            self.addCleanup(os.close, fd)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            got, health = [], []
+            begun = time.monotonic()
+            worker = threading.Thread(target=lambda: got.append(click()))
+            worker.start()
+            time.sleep(0.2)
+            health.append(page.raw('GET', '/health')[0])
+            health.append(time.monotonic() - begun)
+            worker.join(15)
+            took = time.monotonic() - begun
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            self.refused(got[0], 503, 'LEDGER_BUSY')
+            self.assertLessEqual(took, dh.CALL_SECS + 1)
+            self.assertEqual(health[0], 200)
+            self.assertLess(health[1], 8)
+            self.assertEqual(self.decisions(h), [])
+            # The writer's own lock: the write waits for what is left.
+            with h.rec._drain_lock, mock.patch.object(dh, 'CALL_SECS', 1):
+                begun = time.monotonic()
+                self.refused(click(), 503, 'LEDGER_BUSY')
+                self.assertLess(time.monotonic() - begun, 2)
+            self.assertEqual(click()[0], 200)
+
+    def test_a_begun_write_is_not_known_at_the_deadline(self):
+        for h, page, click in self.both():
+            real, calls = h.rec.decide, []
+
+            def decide(tid, write, timeout=5.0):
+                calls.append(1)
+                if len(calls) > 1:
+                    time.sleep(0.2)
+                    return lg.LEDGER_BUSY   # the write did not run
+                with mock.patch.object(
+                        h.rec.ledger, 'append_locked', lambda *a, **k: (
+                            lg.Result(lg.LEDGER_OUTCOME_UNKNOWN))):
+                    return real(tid, write, timeout=timeout)
+            begun = time.monotonic()
+            with mock.patch.object(h.rec, 'decide', decide), \
+                    mock.patch.object(dh, 'CALL_SECS', 1.5):
+                status, answer = click()
+            self.assertLessEqual(time.monotonic() - begun, 2.5)
+            self.assertGreater(len(calls), 1)
+            self.assertEqual((status, answer['code'], answer['recorded']),
+                             (503, 'LEDGER_OUTCOME_UNKNOWN', None))
             self.assertEqual(self.decisions(h), [])
             self.assertEqual(click()[0], 200)
 
@@ -810,6 +881,11 @@ class Withdraw(_Case):
         # Another click is another "no".
         self.assertFalse(page.withdraw(ref='click-2')[1]['duplicate'])
         self.assertEqual(len(self.decisions(h)), 2)
+        # A reference counts in its run only (review S4).
+        h.begin(epoch=2)
+        got = page.withdraw()[1]
+        self.assertEqual((got['recorded'], got['duplicate']), (True, False))
+        self.assertEqual(len(self.decisions(h)), 3)
 
     def test_what_it_does_not_take(self):
         h, page = self.plan_held()
@@ -892,14 +968,35 @@ class Resume(_Case):
             self.assertEqual(self.resume(page), (200, {
                 'epic': 'INIT-1', 'resumed': True, 'tickets': [TID,
                                                                'TST-2']}))
+        h.drain()
         self.assertEqual((gone.exists(), stays.exists(), h.queued(),
-                          h.records(), h.forks),
+                          h.records()[:len(records)], h.forks),
                          (False, True, queue, records, []))
+        # One note: who let which epic go on, and what its stop held.
+        note, = h.records()[len(records):]
+        self.assertEqual((note['kind'], note['topic'], note['ext']['ticket'],
+                          note['ext']['by'], note['ext']['tickets']),
+                         ('note', 'epic-resumed', 'INIT-1', 'dashboard',
+                          [TID, 'TST-2']))
         self.assertTrue(h.sup._decided_event.is_set())
         # A second call, and no such stop.
         for epic in ('INIT-1', 'INIT-3'):
             self.assertEqual(self.resume(page, epic), (200, {
                 'epic': epic, 'resumed': False, 'tickets': []}))
+
+    def test_the_note_comes_after_and_undoes_nothing(self):
+        h = self.harness()
+        page = self.page(h)
+        path = self.stop(h)
+        seen = []
+        with mock.patch.object(h.rec, 'note', lambda *a: seen.append(
+                path.exists()) or False):
+            self.assertTrue(self.resume(page)[1]['resumed'])
+        self.assertEqual(seen, [False])
+        self.stop(h)
+        with mock.patch.object(h.rec, 'resumed', side_effect=OSError('x')):
+            self.assertTrue(self.resume(page)[1]['resumed'])
+        self.assertFalse(path.exists())
 
     def test_a_stop_that_cannot_be_read(self):
         h = self.harness()
@@ -978,6 +1075,33 @@ class TheMainLoop(unittest.TestCase):
             got.append(sup.wait())
         self.assertIn('due', got)
         self.assertIn('woken', got)
+
+    def test_a_wake_counts_no_cycle(self):
+        """100 wakes in one interval: the dispatch and decision passes run
+        each time; nothing counted or timed by cycles moves (review S1)."""
+        work = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, work, True)
+        sup = sup_mod.Supervisor(state_dir=str(work), pidfile=str(
+            work / 'test.pid'), port=_find_free_port(), cycle_interval=60)
+        calls = []
+        for name in ('scan_workers', 'reconcile_orphaned_tickets',
+                     'run_detection_cycle', 'lib_sync_cycle',
+                     'poll_adopted_workers', '_merge_poll_sweep',
+                     '_score_export_sweep', '_ledger_passes',
+                     '_spawn_hold_pass', 'version_check_cycle'):
+            setattr(sup, name, lambda *a, n=name, **k: calls.append(n))
+        waits = ['woken'] * 100 + ['stop']
+        sup._cycle_wait = lambda: waits.pop(0)
+        with mock.patch.object(sup_mod, 'FLEET_MERGE_POLL_CYCLES', 1):
+            sup.run_observe()
+        count = {name: calls.count(name) for name in set(calls)}
+        self.assertEqual(count['_ledger_passes'], 101)
+        self.assertEqual(count['_spawn_hold_pass'], 101)
+        for name in ('poll_adopted_workers', 'run_detection_cycle',
+                     'lib_sync_cycle', 'version_check_cycle'):
+            self.assertLessEqual(count.get(name, 0), 1, name)
+        for name in ('_merge_poll_sweep', '_score_export_sweep'):
+            self.assertEqual(count.get(name, 0), 1, name)
 
     def test_unmanaged_it_waits_as_before(self):
         sup = self.sup(False, 7)

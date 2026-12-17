@@ -384,7 +384,9 @@ possible.
 
 **A stopped initiative (0.139.0)** goes on with `POST /resume`: it removes the
 stop file of exactly that epic, under the epic's dispatch lock, and starts
-nothing.
+nothing. Then one note (topic `epic-resumed`: the epic, `by: dashboard`, the
+tickets the stop held) goes to the ledger. A note that cannot be written is
+logged and does not undo the resume.
 
 **Open questions (0.137.0).** From `STEP_3_5` on an open question holds the
 ticket in every mode, before each worker, at `STEP_6` and before fleetd's

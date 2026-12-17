@@ -99,16 +99,27 @@ class Directive(_Release):
             f'/decisions/{shown["request"]}')[1]['directive'])
 
     def test_reject_keeps_the_hold_and_a_person_can_still_confirm(self):
-        self.assertEqual(self.click(self.shown(), 'reject')[0], 200)
+        shown = self.shown()
+        self.assertFalse(shown['rejected_before'])
+        self.assertEqual(self.click(shown, 'reject')[0], 200)
         for _ in range(3):
             self.step()
         self.assertTrue(self.held())
+        # The page can say that a "no" was given and the tickets wait.
+        self.assertTrue(self.shown()['rejected_before'])
         self.assertEqual(self.confirmed_notes(), [])
         # There is no command that asks, so fleetd itself asks once more.
         self.assertEqual(len(self.requests()), 2)
         self.assertEqual(self.click(self.shown(), 'confirm')[0], 200)
         self.step()
         self.assertFalse(self.sup._control_holds.is_held(TID))
+
+    def test_held_tickets_not_known_are_null(self):
+        shown = self.shown()
+        self.sup._control_holds = None
+        got = self.page.get(f'/decisions/{shown["request"]}')[1]
+        self.assertIsNone(got['directive']['held'])
+        self.assertIsNone(self.page.get('/decisions')[1]['held'])
 
     def test_a_request_past_its_time_is_made_again(self):
         late = self.rec.ledger.now() + f.DIRECTIVE_REQUEST_TTL + 1

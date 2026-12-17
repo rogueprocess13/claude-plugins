@@ -32,7 +32,7 @@ store	fleet-state.db	control-readable	state	fleetd	-	SQLite, write-ahead mode; t
 store	fleet-state.db-*	control-readable	state	fleetd	-	the two write-ahead side files
 spawn-queue	fleet-*-spawn-queue.jsonl	control	state	fleetd,fleet-script,person	-	-
 spawn-queue-lock	fleet-*-spawn-queue.jsonl.lock	control	state	fleetd,fleet-script	-	-
-spawn-queue-lock	fleet-*-spawn-queue.jsonl.*.dispatch.lock	control	state	fleet-script	-	one per epic
+spawn-queue-lock	fleet-*-spawn-queue.jsonl.*.dispatch.lock	control	state	fleet-script,fleetd	-	one per epic; fleetd takes it to lift a stop (POST /resume, managed)
 kill-request	kill-requests	control	state	fleetd,person	-	the directory
 kill-request	kill-requests/*.json	control	state	fleetd,person	-	request and result files; a person's session writes the request
 epic-stop	stop-*.json	control	state	fleet-script,person,fleetd	-	stop pin for one epic; fleetd only removes it (POST /resume, managed)

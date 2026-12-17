@@ -195,7 +195,8 @@
         "duplicate": false,
         "durable": true,
         "recorded": true,
-        "request": "00000000000000000000000000000001"
+        "request": "00000000000000000000000000000001",
+        "state": "counts"
       }
     },
     {
@@ -222,7 +223,8 @@
         "duplicate": true,
         "durable": true,
         "recorded": true,
-        "request": "00000000000000000000000000000001"
+        "request": "00000000000000000000000000000001",
+        "state": "counts"
       }
     },
     {
@@ -357,7 +359,8 @@
         "duplicate": false,
         "durable": true,
         "recorded": true,
-        "request": "00000000000000000000000000000002"
+        "request": "00000000000000000000000000000002",
+        "state": "counts"
       }
     },
     {
@@ -493,7 +496,8 @@
         "duplicate": false,
         "durable": true,
         "recorded": true,
-        "request": "00000000000000000000000000000001"
+        "request": "00000000000000000000000000000001",
+        "state": "counts"
       }
     },
     {
@@ -581,7 +585,8 @@
         "duplicate": false,
         "durable": true,
         "recorded": true,
-        "request": "00000000000000000000000000000001"
+        "request": "00000000000000000000000000000001",
+        "state": "counts"
       }
     },
     {
@@ -609,7 +614,8 @@
         "duplicate": false,
         "durable": true,
         "recorded": true,
-        "request": "00000000000000000000000000000001"
+        "request": "00000000000000000000000000000001",
+        "state": "counts"
       }
     },
     {
@@ -665,6 +671,7 @@
           }
         ],
         "reason": "directive-changed",
+        "rejected_before": false,
         "request": "00000000000000000000000000000001",
         "size": null,
         "snapshot_sha256": null,
@@ -695,10 +702,10 @@
       }
     },
     {
-      "name": "directive: confirm",
+      "name": "directive: reject",
       "request": {
         "body": {
-          "answer": "confirm",
+          "answer": "reject",
           "auth": "session",
           "change": "00b328eaca3ceaa58fc6327b9acdb14cf20e0084c65bcb1d1cf7e5cb6858fbc1",
           "client_ref": "click-1",
@@ -710,7 +717,7 @@
       },
       "status": 200,
       "answer": {
-        "answer": "confirm",
+        "answer": "reject",
         "at": "2026-01-01T00:00:00Z",
         "channel": "dashboard",
         "client_ref": "click-1",
@@ -719,7 +726,100 @@
         "duplicate": false,
         "durable": true,
         "recorded": true,
-        "request": "00000000000000000000000000000001"
+        "request": "00000000000000000000000000000001",
+        "state": "counts"
+      }
+    },
+    {
+      "name": "directive: show, after a no",
+      "request": {
+        "method": "GET",
+        "path": "/decisions/00000000000000000000000000000002"
+      },
+      "status": 200,
+      "answer": {
+        "content_id": "29d797a5c93a75ea9fee2baacf1f5f4f53a9da364b318ed48ae474bc2ce31ed0",
+        "created": "2026-01-01T00:00:00Z",
+        "directive": {
+          "change": "00b328eaca3ceaa58fc6327b9acdb14cf20e0084c65bcb1d1cf7e5cb6858fbc1",
+          "epic": "E-1",
+          "fields": [
+            {
+              "looser": false,
+              "name": "branch",
+              "new": "epic/e-1",
+              "old": "epic/e-1"
+            },
+            {
+              "looser": true,
+              "name": "merge_policy",
+              "new": "on-all-children-done",
+              "old": "manual"
+            },
+            {
+              "looser": false,
+              "name": "uat_policy",
+              "new": "per-ticket",
+              "old": "per-ticket"
+            }
+          ],
+          "held": [
+            "TST-7"
+          ],
+          "new_present": true,
+          "old_present": true
+        },
+        "expires": "2026-01-01T00:00:00Z",
+        "options": [
+          {
+            "by": "fleetd",
+            "text_needed": false,
+            "value": "confirm"
+          },
+          {
+            "by": "fleetd",
+            "text_needed": false,
+            "value": "reject"
+          }
+        ],
+        "reason": "directive-changed",
+        "rejected_before": true,
+        "request": "00000000000000000000000000000002",
+        "size": null,
+        "snapshot_sha256": null,
+        "state": "open",
+        "ticket": "E-1",
+        "type": "directive-change",
+        "version": 1
+      }
+    },
+    {
+      "name": "directive: confirm after all",
+      "request": {
+        "body": {
+          "answer": "confirm",
+          "auth": "session",
+          "change": "00b328eaca3ceaa58fc6327b9acdb14cf20e0084c65bcb1d1cf7e5cb6858fbc1",
+          "client_ref": "click-2",
+          "content_id": "29d797a5c93a75ea9fee2baacf1f5f4f53a9da364b318ed48ae474bc2ce31ed0",
+          "snapshot_sha256": null
+        },
+        "method": "POST",
+        "path": "/decisions/00000000000000000000000000000002"
+      },
+      "status": 200,
+      "answer": {
+        "answer": "confirm",
+        "at": "2026-01-01T00:00:00Z",
+        "channel": "dashboard",
+        "client_ref": "click-2",
+        "code": "OK",
+        "decision": 11,
+        "duplicate": false,
+        "durable": true,
+        "recorded": true,
+        "request": "00000000000000000000000000000002",
+        "state": "counts"
       }
     }
   ]

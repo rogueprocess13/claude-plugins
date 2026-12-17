@@ -133,6 +133,9 @@ TOPIC_START = 'ticket-start'
 # control-enforcement E3: fleetd saw a reconcile worker finish. `seen` is the
 # highest decision that worker was given (`Recorder.reconcile_finished`).
 TOPIC_RECONCILED = 'reconcile-finished'
+# control-enforcement E4: a person lifted the stop of an epic on the
+# dashboard (`POST /resume`). Nothing is rebuilt from it; it says who and when.
+TOPIC_RESUMED = 'epic-resumed'
 NOTE_TOPICS = (TOPIC, TOPIC_TERMINAL, TOPIC_RULE_MISMATCH,
                TOPIC_PLAN_UNREADABLE, TOPIC_GAP, TOPIC_FILE_MISSING,
                TOPIC_LINE, TOPIC_LINES_START, TOPIC_APPROVAL_OBSERVED,
@@ -146,7 +149,7 @@ NOTE_TOPICS = (TOPIC, TOPIC_TERMINAL, TOPIC_RULE_MISMATCH,
                TOPIC_DIRECTIVE_EFFECTIVE, TOPIC_DIRECTIVE_HOLD,
                TOPIC_DIRECTIVE_MALFORMED, TOPIC_DIRECTIVE_PARENT,
                TOPIC_DIRECTIVE_HOLD_TOLD, TOPIC_GATE_SEEN, TOPIC_START,
-               TOPIC_RECONCILED)
+               TOPIC_RECONCILED, TOPIC_RESUMED)
 # The timed codes of `control_hold.CODES`, that is `CODES` minus
 # `PERSON_CODES` (a test holds the two equal; this module does not import
 # control_hold). `DIRECTIVE_CHANGED` (slice 6b) is a person code and no
@@ -2252,6 +2255,19 @@ def reconciled_ext_ok(ext):
             and _ticket_epoch_ok(ext) and _int_ok(ext['seen']))
 
 
+def resumed_ext_ok(ext):
+    """An `epic-resumed` note: the epic as `ticket`, who, and the tickets
+    its stop held (None: they could not be read)."""
+    tickets = ext.get('tickets') if isinstance(ext, dict) else None
+    return (isinstance(ext, dict) and _ext_keys_ok(ext, ('ticket', 'by',
+                                                         'tickets'))
+            and isinstance(ext['ticket'], str)
+            and _TICKET.match(ext['ticket']) is not None
+            and ext['by'] == 'dashboard'
+            and (tickets is None or isinstance(tickets, list) and all(
+                isinstance(t, str) and _TICKET.match(t) for t in tickets)))
+
+
 def reap_mark_ext_ok(ext):
     """A `reap-mark` note (slice 4b, revision 10): the ledger seq fleetd
     had read when it reaped a worker of the ticket."""
@@ -2384,6 +2400,7 @@ NOTE_CHECKS = {
     # Written by `Recorder.record_start` only, never queued.
     TOPIC_START: start_ext_ok,
     TOPIC_RECONCILED: reconciled_ext_ok,
+    TOPIC_RESUMED: resumed_ext_ok,
 }
 # The steps whose latest spawn record `FactsIndex.step_seq` keeps.
 START_STEPS = ('STEP_3_5', 'STEP_4')
@@ -5675,6 +5692,13 @@ class Recorder:
         if self.note(tid, TOPIC_RECONCILED, ext):
             with self._lock:
                 self.index.apply_reconciled(ext)
+
+    def resumed(self, epic, tickets):
+        """One note that a person lifted the stop of `epic`, queued after
+        the stop file is gone. Not recorded: logged, the resume stands."""
+        if not self.note(epic, TOPIC_RESUMED, {
+                'ticket': epic, 'by': 'dashboard', 'tickets': tickets}):
+            self._log(f'the resume of {epic} is not in the ledger')
 
     def _unread(self, tid, epoch, generation):
         """`enforce.Inputs.unread`, or None when the ledger cannot be read

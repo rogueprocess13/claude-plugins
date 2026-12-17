@@ -967,11 +967,30 @@ def open_requests(ledger, types):
     return (result.code, []) if isinstance(result, Outcome) else result
 
 
-def by_client_ref(ledger, ticket, type_, client_ref):
-    """(code, a person's decision of this pair with this `client_ref`, or
-    None): the same click once more."""
+def state_of(ledger, decision, request_id):
+    """(code, 'revoked', 'superseded' or 'counts') of a decision that is in
+    the ledger: a revoke names it, or a newer request or a void took the
+    place of its request."""
+    def action():
+        index = ledger.index
+        return OK, ('revoked' if decision['seq'] in index.revoked else
+                    'superseded' if request_id in index.superseded
+                    or request_id in index.voids else 'counts')
+
+    result = _locked(ledger, action)
+    return (result.code, None) if isinstance(result, Outcome) else result
+
+
+def by_client_ref(ledger, ticket, type_, client_ref, epoch):
+    """(code, a person's decision of this pair with this `client_ref` in run
+    `epoch` (its request's `ext.epoch`), or None): the same click once
+    more."""
+    def epoch_of(record):
+        request = ledger.index.requests.get(record['request']) or {}
+        return (request.get('ext') or {}).get('epoch')
+
     result = _locked(ledger, lambda: (OK, next(
         (r for r in _of_pair(ledger.index, ticket, type_)
-         if r['kind'] == 'decision' and r['client_ref'] == client_ref),
-        None)))
+         if r['kind'] == 'decision' and r['client_ref'] == client_ref
+         and epoch_of(r) == epoch), None)))
     return (result.code, None) if isinstance(result, Outcome) else result

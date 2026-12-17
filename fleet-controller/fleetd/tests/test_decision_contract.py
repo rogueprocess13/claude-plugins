@@ -151,9 +151,17 @@ class Examples(th.Question):
         tape('directive: show').get(f'/decisions/{shown["request"]}')
         tape('directive: another change').click(
             shown, 'confirm', change='a' * 64)
-        tape('directive: confirm').click(
-            shown, 'confirm', change=shown['directive']['change'],
+        tape('directive: reject').click(
+            shown, 'reject', change=shown['directive']['change'],
             client_ref='click-1')
+        for _ in range(3):
+            case.step()
+        shown = case.shown()
+        tape('directive: show, after a no').get(
+            f'/decisions/{shown["request"]}')
+        tape('directive: confirm after all').click(
+            shown, 'confirm', change=shown['directive']['change'],
+            client_ref='click-2')
         return tape.out
 
     def test_each_one_is_what_fleetd_answers(self):

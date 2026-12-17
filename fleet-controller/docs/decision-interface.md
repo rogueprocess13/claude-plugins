@@ -68,7 +68,7 @@ lost under a wrong name.
 | Field | |
 |---|---|
 | `version` | 1 |
-| `ready` | `ok`: fleetd takes decisions now. When false, `code` says why (`SELF_CHECK_FAILED`, `LEDGER_NOT_USABLE`, `RECORDER_MISSING`, `DEPLOYMENT_NOT_TRUSTED`, `CONTROL_HOLDS_UNREADABLE`) and each POST that decides gets `NOT_READY`. Show that at the top and switch the buttons off |
+| `ready` | `ok`: fleetd takes decisions now. When false, `code` says why (`SELF_CHECK_FAILED`, `LEDGER_NOT_USABLE`, `RECORDER_MISSING`, `DEPLOYMENT_NOT_TRUSTED`, `CONTROL_HOLDS_UNREADABLE`, and `NOT_READY` when fleetd could not tell) and each POST that decides gets `NOT_READY`. Show that at the top and switch the buttons off |
 | `requests` | what waits for a person, or **null: not known now**. Never show null as "nothing waits" |
 | `held` | every held ticket, or null for "not known" |
 | `waiting` | tickets whose worker cannot start now |
@@ -111,7 +111,7 @@ shown as it is.
 | `snapshot_exact` | plan, question | the page can make the whole stored text again from the parts |
 | `mode`, `class` | plan | `auto`, `semi-auto`, `manual`; `simple`, `complex`; empty when not known |
 | `other_plan` | plan | the name of a second plan in the ticket that is **not** used, else empty |
-| `rejected_before` | plan | a person said no to this plan, and it is the same again. Say so |
+| `rejected_before` | plan, directive | a person said no to this plan, or to this very change of a directive, and it is asked again. Say so; for a directive see below |
 | `risks` | plan | earlier wordings of the regression risk, or null: they could not be read |
 | `risk_aside` | plan | the ticket says something about its risk outside the approved plan. Say that the plan does not have it |
 | `question` | question | the question on one line. The whole of it is in `parts` |
@@ -207,7 +207,9 @@ an epic was made looser, and its tickets are held. Options `confirm` and
 - `confirm`: the new values hold, and the tickets go on.
 - `reject`: the "no" is recorded. The tickets stay held, until somebody puts
   the old values back in the tracker, or `confirm` is given after all: fleetd
-  then asks again. Tell the person that a "no" alone lets nothing go on.
+  then asks again at once. That new request has `rejected_before: true`. Show
+  it as: "You said no to this change. Its tickets stay held until the old
+  values are back in the tracker, or until you confirm after all."
 - `directive` null, or `CHANGE_MOVED`: the epic has another change now, or
   none. Go back to the list.
 
@@ -222,13 +224,17 @@ an epic was made looser, and its tickets are held. Options `confirm` and
 | `content_id`, `snapshot_sha256` | as they came (`snapshot_sha256` null for a directive) |
 | `change` | for a directive: as it came |
 | `text` | the person's words, at most 4000 characters, no control characters but line break and tab. Needed where `text_needed` is true |
-| `client_ref` | 1 to 128 characters of `A-Z a-z 0-9 . _ : -`, new for each click. Recommended |
+| `client_ref` | 1 to 128 characters of `A-Z a-z 0-9 . _ : -`, new for each click: the page makes one per click and never sends one again for another click. It is compared within the ticket's current run only. Recommended |
 
 A decision that is in the ledger answers 200 with `recorded: true` and
 `code`, `request`, `decision`, `answer`, `at`, `channel`, `client_ref`, and:
 
 - `duplicate`: the same decision was there already, and this is it. The
   fields are those of the first one.
+- `state`: `counts`; or, for a click that was recorded before, `revoked` (a
+  revoke names it) or `superseded` (a newer request took the place of its
+  request). Then `duplicate` is false: it was recorded, and it does not count
+  now. Show that and reload.
 - `durable`: false means that it is written but the disk did not confirm it
   (`code` is then `LEDGER_WRITTEN_UNSYNCED`). It counts; only a power cut in
   this moment can lose it.
@@ -244,7 +250,8 @@ counts).
 
 `POST /decisions` with `ticket`, `answer` (only `reject`), `text` (needed),
 `auth` and `client_ref` (**needed**: there is no request by which a second
-click could be known). A "no" to a plan that nobody is asked about: one that
+click could be known; it is compared within the ticket's current run, so the
+same reference in a later run records a new "no"). A "no" to a plan that nobody is asked about: one that
 was approved, or that of a ticket in mode `auto`. The answer is that of a
 decision, with the request it made.
 
@@ -259,9 +266,12 @@ ticket has an open `plan-approval` request, use `reject` there.
 answer has `epic`, `resumed` (false: it was not stopped) and `tickets`: those
 the stop had held, or null when its file could not be read. It starts
 nothing. What waits in the queue goes on; another ticket of the list is
-started by a person, one by one. It is no decision and is not in the ledger:
-a success has no `recorded`, a refusal has `recorded: false`. Sending it
-twice does no harm.
+started by a person, one by one. It is no decision: a success has no
+`recorded`, a refusal has `recorded: false`. After the stop is gone fleetd
+writes one note in the ledger (topic `epic-resumed`: the epic, `by:
+dashboard`, the tickets the stop held; its time is the record's). A note that
+cannot be written is logged and does not bring the stop back. Sending it twice
+does no harm.
 
 ## Codes
 
@@ -333,9 +343,12 @@ known yet" so long, not its sentence. For a request the list helps too:
 - **A request expires** 3 days after it was made (a directive: 30 days). A new
   one comes by itself.
 - **The ledger is slow or its disk is full**: `LEDGER_BUSY`,
-  `LEDGER_UNAVAILABLE` and `LEDGER_WRITE_FAILED` mean not recorded. fleetd
-  waits for the ledger for up to 5 seconds and tries an unsure write again, so
-  an answer can take about 20 seconds. Give the call 30.
+  `LEDGER_UNAVAILABLE` and `LEDGER_WRITE_FAILED` mean not recorded. One call
+  takes at most about 5 seconds, all its tries together; after that it ends
+  with `LEDGER_BUSY` (nothing was written) or `LEDGER_OUTCOME_UNKNOWN` (a
+  write was begun: send the same again). fleetd's server has one thread, so
+  `GET /health` waits behind a call for at most that long. Give the call 10
+  seconds.
 
 ## The example file and later versions
 
@@ -358,8 +371,11 @@ you do not know, show an unknown code by its `message`, and show an unknown
   with which kind of login, and not which person.
 - The page is trusted for the login. Who has fleetd's token and its Linux
   user can decide.
-- The sha256 and the size of a part with something hidden go out. For a short
-  text with a weak secret somebody who sees them can try out guesses.
+- The sha256 and the size of a part with something hidden go out, and so does
+  `snapshot_sha256`, whose text holds each part's header. Somebody who knows
+  everything but a weak secret can guess it against either. Only the holder of
+  the token on the socket sees them. A keyed binding (an HMAC with a control
+  key) in place of the bare hash is for a later version.
 - `redact` finds what looks like a secret. Another one is shown.
 - Earlier wordings of a risk come from the ticket's manifest, which a worker
   can write. One that a worker never recorded, or took out, is not in `risks`.

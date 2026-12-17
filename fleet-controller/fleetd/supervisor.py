@@ -10366,7 +10366,9 @@ class Supervisor:
 
     def directive_held(self, epic):
         """The tickets that wait for the change of this epic's Branch
-        Directive."""
+        Directive, or None when the control holds are not known."""
+        if self._control_holds is None:
+            return None
         return sorted(tid for tid, (_code, ref) in self._paused().items()
                       if ref == epic)
 
@@ -10374,8 +10376,9 @@ class Supervisor:
         """`held` of `GET /decisions`: every held ticket and why, in
         control's words only. None when it is not known."""
         rows = self.held_rows()
-        if rows is None:
-            return None
+        if rows is None or (self._deployment.managed
+                            and self._control_holds is None):
+            return None  # a part of the list is not known
         return [{'ticket': row['tid'], 'kind': row['hold_kind'] or '',
                  'reason': row['hold_reason'] if _HOLD_WORD.match(
                      str(row['hold_reason'] or '')) else '',
@@ -10389,15 +10392,18 @@ class Supervisor:
     def epic_id_ok(epic):
         return bool(_ID_RE.match(epic))
 
-    def resume_epic(self, epic):
+    def resume_epic(self, epic, wait=None):
         """Take the stop of one epic away: exactly its stop file, under the
         lock that `fleet_stop_initiative` holds. (code, whether there was
         one, the ticket ids it held). It queues nothing and reads no
-        manifest, so a person starts what is not in the queue."""
+        manifest, so a person starts what is not in the queue. `wait`: how
+        long the lock may be waited for (at most `RESUME_LOCK_SECS`). After
+        the stop is gone one ledger note says who lifted it."""
         path = Path(self._state_dir) / f'stop-{epic}.json'
         lock = Path(
             f'{_queue_file_path(self._state_dir)}.{epic}.dispatch.lock')
-        until = time.monotonic() + RESUME_LOCK_SECS
+        until = time.monotonic() + min(
+            RESUME_LOCK_SECS, RESUME_LOCK_SECS if wait is None else wait)
         try:
             with open(lock, 'a') as held:
                 while True:
@@ -10422,6 +10428,13 @@ class Supervisor:
                   f"removed: {exc}", file=sys.stderr)
             return 'STOP_NOT_REMOVED', False, []
         print(f"fleetd[{os.getpid()}]: a person let {epic} go on")
+        try:
+            if self._facts is not None:
+                self._facts.resumed(epic, tickets)
+        except Exception as exc:  # noqa: BLE001 - the resume stands
+            print(f"fleetd[{os.getpid()}]: the resume of {epic} is not in "
+                  f"the ledger ({type(exc).__name__}: {exc})",
+                  file=sys.stderr)
         self.decided()
         return '', True, tickets
 
@@ -15893,6 +15906,10 @@ class Supervisor:
             leave = self.version_check_cycle() == 'exit'
 
             cycle_num = 0
+            # A person's decision wakes the loop (managed only): such a pass
+            # runs the dispatch and decision passes, and nothing that is
+            # counted or timed by cycles.
+            woken = False
             while not leave and not shutdown_event.is_set():
                 # One directory open per cycle for the hardened reads
                 # (worker_file.dir_pass_begin): the log directory is
@@ -15915,18 +15932,19 @@ class Supervisor:
                 self._process_kill_requests()
 
                 # 3. Poll adopted workers (every 3rd cycle).
-                cycle_num += 1
-                if cycle_num % 3 == 0:
+                if not woken:
+                    cycle_num += 1
+                if not woken and cycle_num % 3 == 0:
                     self.poll_adopted_workers()
 
                 # 3b. Periodic merge-poll sweep (fleet-merge-poll-cadence).
-                if cycle_num % FLEET_MERGE_POLL_CYCLES == 0:
+                if not woken and cycle_num % FLEET_MERGE_POLL_CYCLES == 0:
                     self._merge_poll_sweep()
 
                 # 3c. Periodic run-score-export sweep, the same cadence as
                 # the merge-poll sweep above (task 11.9) — both are
                 # runs.jsonl-driven, low-frequency, evidence-only passes.
-                if cycle_num % FLEET_MERGE_POLL_CYCLES == 0:
+                if not woken and cycle_num % FLEET_MERGE_POLL_CYCLES == 0:
                     self._score_export_sweep()
 
                 # 4. Consume spawn queue (no-op when spawn is disabled).
@@ -16001,7 +16019,8 @@ class Supervisor:
                 waited = self._cycle_wait()
                 if waited == 'stop':
                     break
-                if waited == 'woken':
+                woken = waited == 'woken'
+                if woken:
                     continue
 
                 # 5. Shared scripts at the installed version, then detection.

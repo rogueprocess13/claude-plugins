@@ -23,6 +23,7 @@ import hashlib
 import json
 import re
 import sys
+import threading
 import time
 
 try:
@@ -56,9 +57,10 @@ AUTH = ('session', 'bearer')
 
 BODY_LIMIT = 64 * 1024
 TEXT_LIMIT = 4000
-#: Tries after `LEDGER_OUTCOME_UNKNOWN`: the repeat rule of the ledger finds
-#: the record of the try before.
-UNSURE_TRIES = 3
+#: How long one call may take, all its tries together. The server has one
+#: thread: `GET /health` waits behind it, and `fleetd-http.sh` gives up after
+#: 10 seconds.
+CALL_SECS = 4.5
 
 #: code -> (HTTP status, the sentence for a person).
 CODES = {
@@ -135,6 +137,13 @@ _PART = re.compile(rb'=== ([^\n]*?)(?: bytes=(0|[1-9][0-9]*) '
                    rb'sha256=([0-9a-f]{64})|(: missing)) ===\n')
 
 _refused_told = {'at': None, 'count': 0}
+#: `until`: the monotonic time the call of this thread must end by.
+_call = threading.local()
+
+
+def left():
+    """Seconds left of the call now served (never below 0)."""
+    return max(0.0, getattr(_call, 'until', 0.0) - time.monotonic())
 
 
 class Refused(Exception):
@@ -170,6 +179,7 @@ def serve(handler, supervisor, method):
         return False
     action, request_id = found
     post = method == 'POST'
+    _call.until = time.monotonic() + CALL_SECS
     try:
         _admit(handler, post)
         body = _body(handler) if post else None
@@ -324,11 +334,11 @@ def _ledger_code(code):
 
 
 def _read(recorder, ask):
-    """`ask(ledger)` -> (code, value), tried again for a moment while the
-    ledger is busy."""
-    for _ in range(3):
+    """`ask(ledger)` -> (code, value), tried again while the ledger is busy
+    and the call has time left."""
+    while True:
         code, value = ask(recorder.ledger)
-        if code != lg.LEDGER_BUSY:
+        if code != lg.LEDGER_BUSY or left() <= lg.LOCK_TIMEOUT_SECS:
             break
     if code != dc.OK:
         raise Refused(_ledger_code(code))
@@ -521,6 +531,9 @@ def _show(supervisor, request_id, _body_):
     if request['type'] == DIRECTIVE:
         out['directive'] = _directive(supervisor, recorder, request)
         out['snapshot_sha256'] = None
+        # A "no" to this very change keeps its tickets held, and the
+        # question is asked again: the page says so.
+        out['rejected_before'] = bool(view.rejected and view.state == dc.OPEN)
         return out
     out['snapshot_sha256'] = request['snapshot']['sha256'] if request[
         'snapshot'] else None
@@ -566,8 +579,11 @@ def _must_be_ready(supervisor):
 
 def _written(supervisor, recorder, ticket, write):
     """Run `write()`, which gives an `Outcome`, until it is known what
-    became of it. The outcome; `Refused` when nothing was recorded."""
-    for _ in range(UNSURE_TRIES):
+    became of it or the call has no time left. The outcome; `Refused` when
+    nothing was recorded, or with `LEDGER_OUTCOME_UNKNOWN` when a write
+    that was begun may be in the ledger."""
+    unsure = False
+    while True:
         got, broke = [], []
 
         def once(into=got, failed=broke):
@@ -577,35 +593,46 @@ def _written(supervisor, recorder, ticket, write):
                 failed.append(True)
                 raise
             return into[-1]
-        code = recorder.decide(ticket, once)
+        code = recorder.decide(ticket, once, timeout=left())
         if broke:
             raise Refused('INTERNAL')  # before or after the append: not known
         if got and got[-1].ok:
             # In the ledger, whatever came after.
             supervisor.decided()
             return got[-1]
-        if code != lg.LEDGER_OUTCOME_UNKNOWN:
+        if got:
+            # A write that ran: the repeat rule has found or not found the
+            # one before, so its code is the answer.
+            unsure = code == lg.LEDGER_OUTCOME_UNKNOWN
+        if not unsure and code != lg.LEDGER_BUSY or left() <= 0.05:
             break
-    raise Refused(_ledger_code(code))
+    raise Refused('LEDGER_OUTCOME_UNKNOWN' if unsure
+                  else _ledger_code(code))
 
 
 def _recorded(outcome, request_id):
     """The answer to a decision that is in the ledger."""
     return {'recorded': True, 'code': outcome.code, 'request': request_id,
             'duplicate': outcome.duplicate, 'durable': outcome.durable,
-            **_decision(outcome.record)}
+            'state': 'counts', **_decision(outcome.record)}
 
 
-def _again(supervisor, record, answer, text, request_id):
+def _again(supervisor, recorder, record, answer, text, request_id):
     """The answer when the decision `record` is there already: the same one
-    is a repeat (the rule of `decisions.record_decision`)."""
+    is a repeat (the rule of `decisions.record_decision`). One that was
+    revoked, or whose request a newer one took the place of, was recorded
+    and is answered with that `state`, not as a repeat."""
     if (record['operator'], record['answer'],
-            (record.get('ext') or {}).get('text', '')) == (
+            (record.get('ext') or {}).get('text', '')) != (
                 OPERATOR, answer, text):
+        raise Refused('REQUEST_USED', decided=_decision(record))
+    state = _read(recorder, lambda ledger: dc.state_of(
+        ledger, record, request_id))
+    if state == 'counts':
         supervisor.decided()
-        return _recorded(dc.Outcome(dc.OK, record, duplicate=True),
-                         request_id)
-    raise Refused('REQUEST_USED', decided=_decision(record))
+    return {**_recorded(dc.Outcome(dc.OK, record,
+                                   duplicate=state == 'counts'), request_id),
+            'state': state}
 
 
 def _decide(supervisor, request_id, body):
@@ -625,7 +652,7 @@ def _decide(supervisor, request_id, body):
     if view.decision is not None:
         # Before any other check: the caller may ask again because the first
         # answer was lost, and "not recorded" would be wrong.
-        return _again(supervisor, view.decision, answer, text,
+        return _again(supervisor, recorder, view.decision, answer, text,
                       request_id)
     _must_be_ready(supervisor)
     if _text_needed(request['type'], answer) and not text:
@@ -697,10 +724,12 @@ def _withdraw(supervisor, _request_id, body):
     if not text:
         raise Refused('TEXT_NEEDED')
     recorder = _recorder(supervisor)
+    # A `client_ref` counts in this run only: the page makes one per click.
+    epoch = recorder.epoch_of(ticket)
     before = _read(recorder, lambda ledger: dc.by_client_ref(
-        ledger, ticket, PLAN, ref))
+        ledger, ticket, PLAN, ref, epoch))
     if before is not None:
-        return _again(supervisor, before, answer, text,
+        return _again(supervisor, recorder, before, answer, text,
                       before['request'])
     _must_be_ready(supervisor)
     if recorder.start_of(ticket) is None:
@@ -708,7 +737,8 @@ def _withdraw(supervisor, _request_id, body):
     ext = {'auth': auth, 'text': text}
 
     def write():
-        code, before = dc.by_client_ref(recorder.ledger, ticket, PLAN, ref)
+        code, before = dc.by_client_ref(recorder.ledger, ticket, PLAN, ref,
+                                        epoch)
         if code != dc.OK:
             return dc.Outcome(code)
         if before is not None:
@@ -719,7 +749,7 @@ def _withdraw(supervisor, _request_id, body):
         rows = supervisor.held_rows()
         if rows is None:
             return dc.Outcome('STORE_UNAVAILABLE')
-        ext['epoch'] = recorder.epoch_of(ticket)
+        ext['epoch'] = epoch
         # The hold that waits for a decision on the plan ends with this one.
         ext['hold'] = next((
             row['hold_id'] for row in rows if row['tid'] == ticket
@@ -747,7 +777,7 @@ def _resume(supervisor, _request_id, body):
     (epic,) = _fields(body, ('epic_id',))
     if not isinstance(epic, str) or not supervisor.epic_id_ok(epic):
         raise Refused('BODY_INVALID', field='epic_id')
-    code, resumed, tickets = supervisor.resume_epic(epic)
+    code, resumed, tickets = supervisor.resume_epic(epic, wait=left())
     if code:
         raise Refused(code)
     return {'epic': epic, 'resumed': resumed, 'tickets': tickets}
