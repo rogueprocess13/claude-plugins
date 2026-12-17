@@ -248,6 +248,72 @@ class PlanRejection(_Base):
         self.assertEqual(self.decisions(), [])
 
 
+class TwoFolders(_Base):
+    """The workspace is in the tickets root (where approve.sh runs) and not
+    under REPOS_ROOT. Every command finds it there first, so the person's
+    listing and plan-approval's check of it read one notes.md; before, the
+    listing read REPOS_ROOT only, and a new bullet made every release
+    fail its key check (stuck)."""
+
+    def setUp(self):
+        super().setUp()
+        self.repos = os.path.join(self.tmp, 'repos')
+        os.mkdir(self.repos)
+        self.away = os.path.join(self.tmp, 'away')
+        os.mkdir(self.away)
+
+    def in_dir(self, folder, argv):
+        here = os.getcwd()
+        os.chdir(folder)
+        try:
+            return self.main(argv)
+        finally:
+            os.chdir(here)
+
+    def keys(self, out):
+        return [line for line in out.splitlines() if line.startswith('KEYS=')]
+
+    def listing(self, *extra):
+        return ['questions', '--ticket', TICKET, '--repos-root', self.repos,
+                '--facts-dir', self.facts_dir, *extra]
+
+    def test_the_listing_reads_the_working_directory(self):
+        self.write_facts([f.key_prefix(_key(Q_OPEN))])
+        code, out, _ = self.in_dir(self.tmp, self.listing())
+        _, checked, _ = self.in_dir(
+            self.tmp, self.listing('--ticket-dir', self.ticket_dir))
+        self.assertEqual(code, 0)
+        self.assertTrue(out.startswith('QUESTIONS=2\n'))
+        self.assertEqual(self.keys(out), self.keys(checked))
+
+    def test_the_tickets_root_option(self):
+        code, out, _ = self.in_dir(
+            self.away, self.listing('--tickets-root', self.tmp))
+        self.assertEqual(code, 0)
+        self.assertTrue(out.startswith('QUESTIONS=2\n'))
+
+    def test_plan_id_reads_the_working_directory(self):
+        code, out, _ = self.in_dir(self.tmp, [
+            'plan-id', '--ticket', TICKET, '--repos-root', self.repos])
+        _, given, _ = self.in_dir(self.tmp, [
+            'plan-id', '--ticket', TICKET, '--ticket-dir', self.ticket_dir,
+            '--plan', 'simple-fix'])
+        self.assertEqual(code, 0)
+        self.assertEqual(out, given)
+
+    def test_a_workspace_under_repos_root_is_unchanged(self):
+        # Old call, old layout: found under --repos-root from anywhere.
+        moved = os.path.join(self.repos, f'{TICKET}--work')
+        os.rename(self.ticket_dir, moved)
+        code, out, _ = self.in_dir(self.away, self.listing())
+        self.assertEqual(code, 0)
+        self.assertTrue(out.startswith('QUESTIONS=2\n'))
+        code, out, _ = self.in_dir(self.away, [
+            'plan-id', '--ticket', TICKET, '--repos-root', self.repos])
+        self.assertEqual(code, 0)
+        self.assertIn('CONTENT_ID=', out)
+
+
 class Docstring(unittest.TestCase):
 
     def test_the_reject_usage_keeps_its_line_breaks(self):

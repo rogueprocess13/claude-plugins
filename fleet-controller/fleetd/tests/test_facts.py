@@ -324,6 +324,119 @@ class Ext(unittest.TestCase):
 
 # ── The recorder ────────────────────────────────────────────────────────────
 
+class TicketsRoot(unittest.TestCase):
+    """notes.md and the plan are found where the worker made the workspace:
+    under the tickets root first, then under REPOS_ROOT."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.tickets = self.root / 'project'
+        self.repos = self.root / 'repos'
+        self.tickets.mkdir()
+        self.repos.mkdir()
+
+    def _workspace(self, where, plan='simple'):
+        tdir = where / f'{TID}--thing'
+        tdir.mkdir()
+        (tdir / 'notes.md').write_bytes(
+            b'# N\n\n## Complexity\n\n**Score:** complex\n')
+        if plan == 'simple':
+            (tdir / 'simple-fix.md').write_text('# Fix\n')
+        elif plan == 'none':
+            pass
+        else:
+            change = where / 'openspec' / 'changes' / f'{TID.lower()}-thing'
+            change.mkdir(parents=True)
+            (change / 'tasks.md').write_text('- [ ] 1.1 do it\n')
+        return tdir
+
+    def test_two_folders_found_under_the_tickets_root(self):
+        tdir = self._workspace(self.tickets)
+        self.assertEqual(f.ticket_dir(TID, str(self.repos),
+                                      str(self.tickets)), str(tdir))
+        self.assertIn(b'complex', f.read_notes(TID, str(self.repos),
+                                               str(self.tickets)))
+        sources = f.plan_sources(TID, str(self.repos), str(self.tickets))
+        self.assertEqual((sources.ticket_dir, sources.plan),
+                         (str(tdir), 'simple-fix'))
+
+    def test_two_folders_openspec_plan_under_the_tickets_root(self):
+        tdir = self._workspace(self.tickets, plan='openspec')
+        sources = f.plan_sources(TID, str(self.repos), str(self.tickets))
+        self.assertEqual(sources.ticket_dir, str(tdir))
+        self.assertEqual(Path(sources.change_dir).parent.parent.parent,
+                         self.tickets)
+
+    def test_the_repos_root_calls_are_unchanged(self):
+        # The old two-argument calls, as origin/main has them.
+        tdir = self._workspace(self.repos, plan='openspec')
+        self.assertEqual(f.ticket_dir(TID, str(self.repos)), str(tdir))
+        self.assertIn(b'complex', f.read_notes(TID, str(self.repos)))
+        sources = f.plan_sources(TID, str(self.repos))
+        self.assertEqual(sources.ticket_dir, str(tdir))
+        self.assertEqual(Path(sources.change_dir).parent.parent.parent,
+                         self.repos)
+        self.assertIsNone(f.ticket_dir(TID, str(self.tickets)))
+
+    def test_repos_root_only_is_still_found(self):
+        tdir = self._workspace(self.repos, plan='openspec')
+        self.assertEqual(f.ticket_dir(TID, str(self.repos),
+                                      str(self.tickets)), str(tdir))
+        sources = f.plan_sources(TID, str(self.repos), str(self.tickets))
+        self.assertEqual(sources.ticket_dir, str(tdir))
+
+    def test_equal_folders_and_unknown_tickets_root_match_the_old_call(self):
+        self._workspace(self.repos)
+        for tickets in (str(self.repos), ''):
+            self.assertEqual(f.ticket_dir(TID, str(self.repos), tickets),
+                             f.ticket_dir(TID, str(self.repos)))
+            self.assertEqual(f.plan_sources(TID, str(self.repos), tickets),
+                             f.plan_sources(TID, str(self.repos)))
+
+    def test_the_plan_change_comes_from_the_workspace_root(self):
+        # The workspace under REPOS_ROOT, a change of that name only in the
+        # tickets root: not this workspace's plan.
+        self._workspace(self.repos, plan='none')
+        change = self.tickets / 'openspec' / 'changes' / f'{TID.lower()}-x'
+        change.mkdir(parents=True)
+        self.assertIsNone(f.plan_sources(TID, str(self.repos),
+                                         str(self.tickets)))
+        # The workspace in the tickets root: its change, not REPOS_ROOT's.
+        other = self.repos / 'openspec' / 'changes' / f'{TID.lower()}-y'
+        other.mkdir(parents=True)
+        shutil_dir = self.repos / f'{TID}--thing'
+        for child in shutil_dir.iterdir():
+            child.unlink()
+        shutil_dir.rmdir()
+        tdir = self._workspace(self.tickets, plan='none')
+        sources = f.plan_sources(TID, str(self.repos), str(self.tickets))
+        self.assertEqual((sources.ticket_dir, sources.change_dir),
+                         (str(tdir), str(change)))
+
+    def test_several_under_the_tickets_root_is_none(self):
+        self._workspace(self.repos)
+        (self.tickets / f'{TID}--a').mkdir()
+        (self.tickets / f'{TID}--b').mkdir()
+        self.assertIsNone(f.ticket_dir(TID, str(self.repos),
+                                       str(self.tickets)))
+
+    def test_the_recorder_reads_the_plan_under_the_tickets_root(self):
+        self._workspace(self.tickets)
+        rec = f.Recorder(self.root / 'ledger', self.root / 'pending',
+                         self.root / 'facts',
+                         repos_root=lambda tid: str(self.repos),
+                         tickets_root=lambda tid: str(self.tickets),
+                         threaded=False)
+        self.assertIsNotNone(rec._plan_snapshot(TID))
+        bare = f.Recorder(self.root / 'ledger', self.root / 'pending',
+                          self.root / 'facts',
+                          repos_root=lambda tid: str(self.repos),
+                          threaded=False)
+        self.assertIsNone(bare._plan_snapshot(TID))
+
+
 class _Env:
     """A scratch control root, tickets root and a recorder over them."""
 

@@ -24,7 +24,10 @@ Command line (`approve.sh` calls it from slice 3 of the change, only when
     state directory of `state_dir`), from the environment and
     `--repos-root`. Without `--ticket-dir` the plan is found the way
     fleetd's facts find it (`facts.plan_sources`), so both compute the
-    same `plan-v1` id.
+    same `plan-v1` id: under the tickets root first (`--tickets-root`,
+    else the working directory, which is the tickets root `approve.sh`
+    runs in), then under `--repos-root`. The same holds for notes.md in
+    every command.
 
     `--expect-content-id ID` binds the decision to the plan the person was
     shown: when the plan's `plan-v1` id now differs, nothing is recorded
@@ -293,7 +296,8 @@ def _plan_sources(args, out):
         from . import facts as _facts
     except ImportError:  # run as a plain script
         from fleetd import facts as _facts
-    sources = _facts.plan_sources(args.ticket, args.repos_root or '')
+    sources = _facts.plan_sources(args.ticket, args.repos_root or '',
+                                  _tickets_root(args))
     if sources is None:
         out.write('TERMINAL_DECISION=failed\nCODE=NO_PLAN\n')
     return sources
@@ -346,7 +350,7 @@ def _shown_keys(args):
             'facts', repos_root=args.repos_root)
         prefixes = _open_keys(args.ticket, facts_dir)
         notes = _notes(args.ticket, args.repos_root,
-                       getattr(args, 'ticket_dir', None))
+                       getattr(args, 'ticket_dir', None), _tickets_root(args))
         bullets = _facts_module().read_questions(notes) if notes else []
         stored = _stored_texts(args.ticket, getattr(args, 'root', None),
                                args.repos_root)
@@ -459,9 +463,23 @@ def _open_keys(tid, facts_dir):
     return []
 
 
-def _notes(tid, repos_root, ticket_dir=None):
+def _tickets_root(args):
+    """`--tickets-root`, else the working directory: `approve.sh` runs in
+    the tickets root, where ticket-setup made the workspace. '' when
+    neither can be read."""
+    given = getattr(args, 'tickets_root', None)
+    if given:
+        return given
+    try:
+        return os.getcwd()
+    except OSError:
+        return ''
+
+
+def _notes(tid, repos_root, ticket_dir=None, tickets_root=''):
     """notes.md through the hardened reader: of `ticket_dir` when given,
-    else of the ticket's directory under the tickets root."""
+    else of the ticket's directory under the tickets root, then under
+    REPOS_ROOT."""
     if ticket_dir:
         try:
             from . import worker_file as _wf
@@ -470,7 +488,7 @@ def _notes(tid, repos_root, ticket_dir=None):
         read = _wf.read_one_shot_path(os.path.join(ticket_dir,
                                                    cid.NOTES_FILE))
         return read.data if read.ok else None
-    return _facts_module().read_notes(tid, repos_root or '')
+    return _facts_module().read_notes(tid, repos_root or '', tickets_root)
 
 
 def _stored_texts(tid, root, repos_root):
@@ -497,7 +515,8 @@ def _questions(args, out):
                                                repos_root=args.repos_root)
     try:
         prefixes = _open_keys(args.ticket, facts_dir)
-        notes = _notes(args.ticket, args.repos_root, args.ticket_dir)
+        notes = _notes(args.ticket, args.repos_root, args.ticket_dir,
+                       _tickets_root(args))
         facts = _facts_module()
         bullets = facts.read_questions(notes) if notes else []
         stored = _stored_texts(args.ticket, args.root, args.repos_root)
@@ -791,6 +810,7 @@ def main(argv=None, out=None, deployment=None):
     plan.add_argument('--ticket', required=True)
     plan.add_argument('--root')
     plan.add_argument('--repos-root')
+    plan.add_argument('--tickets-root')
     plan.add_argument('--ticket-dir')
     plan.add_argument('--plan',
                       choices=(cid.PLAN_SIMPLE, cid.PLAN_OPENSPEC))
@@ -804,6 +824,7 @@ def main(argv=None, out=None, deployment=None):
     reject.add_argument('--ticket', required=True)
     reject.add_argument('--root')
     reject.add_argument('--repos-root')
+    reject.add_argument('--tickets-root')
     reject.add_argument('--ticket-dir')
     reject.add_argument('--plan',
                         choices=(cid.PLAN_SIMPLE, cid.PLAN_OPENSPEC))
@@ -812,12 +833,14 @@ def main(argv=None, out=None, deployment=None):
     listing = sub.add_parser('questions')
     listing.add_argument('--ticket', required=True)
     listing.add_argument('--repos-root')
+    listing.add_argument('--tickets-root')
     listing.add_argument('--facts-dir')
     listing.add_argument('--root')
     listing.add_argument('--ticket-dir')
     ident = sub.add_parser('plan-id')
     ident.add_argument('--ticket', required=True)
     ident.add_argument('--repos-root')
+    ident.add_argument('--tickets-root')
     ident.add_argument('--ticket-dir')
     ident.add_argument('--plan',
                        choices=(cid.PLAN_SIMPLE, cid.PLAN_OPENSPEC))

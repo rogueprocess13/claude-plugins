@@ -1858,6 +1858,31 @@ class TestPhaseContract(unittest.TestCase):
         self.assertIsNone(c['allowed_paths'])
         self.assertIn('REPOS_ROOT', c['allowed_paths_disabled_reason'])
 
+    def test_allowed_paths_finds_ticket_dir_under_the_tickets_root(self):
+        # Two folders (Dexter): the worker made the workspace in the
+        # tickets root, and REPOS_ROOT holds only the repositories.
+        tickets = self.root / 'project'
+        (tickets / 'CRE-9--fix-thing').mkdir(parents=True)
+        self._write_env(REPOS_ROOT=str(self.repos_root))
+        c = phase_dispatch.build_phase_contract(
+            self.table, 'STEP_1', 'CRE-9', env_file=str(self.env_file),
+            ticket_auto_root=self.root, tickets_root=str(tickets))
+        self.assertEqual(c['allowed_paths'],
+                         [str(tickets / 'CRE-9--fix-thing')])
+        self.assertIsNone(c['allowed_paths_disabled_reason'])
+
+    def test_allowed_paths_unresolved_names_both_folders(self):
+        tickets = self.root / 'project'
+        tickets.mkdir()
+        self._write_env(REPOS_ROOT=str(self.repos_root))
+        c = phase_dispatch.build_phase_contract(
+            self.table, 'STEP_1', 'CRE-9', env_file=str(self.env_file),
+            ticket_auto_root=self.root, tickets_root=str(tickets))
+        self.assertIsNone(c['allowed_paths'])
+        self.assertIn(str(tickets), c['allowed_paths_disabled_reason'])
+        self.assertIn(str(self.repos_root),
+                      c['allowed_paths_disabled_reason'])
+
     def test_allowed_paths_disabled_when_ticket_dir_is_ambiguous(self):
         self._ticket_dir('CRE-9', slug='fix-thing')
         self._ticket_dir('CRE-9', slug='alt-slug')
@@ -2278,6 +2303,68 @@ class TestResolveTicketComplexity(unittest.TestCase):
             self.assertEqual(
                 resolve_ticket_complexity('CRE-9', repos_root=tmp,
                                           lib_dir=tmp), '')
+
+
+class TestResolveTicketComplexityTicketsRoot(unittest.TestCase):
+    """The class is read where the worker made the workspace: the tickets
+    root first, then REPOS_ROOT."""
+
+    def _roots(self, tmp, where):
+        tickets, repos = Path(tmp) / 'project', Path(tmp) / 'repos'
+        tickets.mkdir()
+        repos.mkdir()
+        tdir = (tickets if where == 'tickets' else repos) / 'CRE-9--t'
+        tdir.mkdir()
+        (tdir / 'notes.md').write_text('## Complexity\n**Score:** simple\n')
+        return str(tickets), str(repos)
+
+    def _class(self, tickets, repos):
+        return resolve_ticket_complexity('CRE-9', repos_root=repos,
+                                         lib_dir=str(TICKET_AUTO_LIB),
+                                         tickets_root=tickets)
+
+    def test_two_folders_found_under_the_tickets_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tickets, repos = self._roots(tmp, 'tickets')
+            self.assertEqual(self._class(tickets, repos), 'simple')
+
+    def test_the_old_call_is_unchanged(self):
+        # The call origin/main makes: REPOS_ROOT alone.
+        with tempfile.TemporaryDirectory() as tmp:
+            tickets, repos = self._roots(tmp, 'repos')
+            self.assertEqual(resolve_ticket_complexity(
+                'CRE-9', repos_root=repos, lib_dir=str(TICKET_AUTO_LIB)),
+                'simple')
+            self.assertEqual(resolve_ticket_complexity(
+                'CRE-9', repos_root=tickets, lib_dir=str(TICKET_AUTO_LIB)),
+                '')
+
+    def test_repos_root_only_is_still_found(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tickets, repos = self._roots(tmp, 'repos')
+            self.assertEqual(self._class(tickets, repos), 'simple')
+
+    def test_equal_folders_match_the_old_call(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, repos = self._roots(tmp, 'repos')
+            old = resolve_ticket_complexity(
+                'CRE-9', repos_root=repos, lib_dir=str(TICKET_AUTO_LIB))
+            self.assertEqual(self._class(repos, repos), old)
+            self.assertEqual(self._class('', repos), old)
+
+    def test_the_merge_inputs_pass_the_tickets_root(self):
+        from fleetd import orchestration
+        with mock.patch.object(orchestration.phase_dispatch,
+                               'resolve_ticket_complexity',
+                               return_value='simple') as res:
+            try:
+                orchestration.gather_merge_inputs(
+                    {'tid': 'CRE-9', 'REPOS_ROOT': '/r',
+                     'tickets_root': '/t'}, lib_dir=str(TICKET_AUTO_LIB))
+            except Exception:  # noqa: BLE001 - only the call is checked
+                pass
+        self.assertEqual(res.call_args.kwargs.get('tickets_root'), '/t')
+        self.assertEqual(res.call_args.args[:2], ('CRE-9', '/r'))
 
 
 class TestNeedsRetro(unittest.TestCase):

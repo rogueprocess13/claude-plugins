@@ -646,7 +646,7 @@
       "summary": "The ticket-auto router reviews a ticket's plan itself, after EXEC, with a fresh read-only agent (STEP_2_2) that did not write the plan; ticket-appraise-exec then skips its inline adversarial review. complex (the default) reviews complex tickets only, true every ticket, false none (Step 3.6 self-review, logged ADVERSARIAL_SELF_REVIEW). Any other value counts as complex, with a warning. A blocker sends the plan back to EXEC once, then stops with ADVERSARIAL_BLOCKED.",
       "requires": [],
       "recommend": "on",
-      "why": "Leave at complex: one extra read-only agent spawn per review round on a complex ticket (and at most one EXEC re-run) buys a review by a context that did not write the plan. true adds that cost to simple tickets too; false falls back to the inline self-review. Decided per ticket when its preamble first runs. fleetd phase dispatch does not run the step and keeps the inline review.",
+      "why": "Leave at complex: one extra read-only agent spawn per review round on a complex ticket (and at most one EXEC re-run) buys a review by a context that did not write the plan. true adds that cost to simple tickets too; false falls back to the inline self-review. Decided per ticket when its preamble first runs. fleetd phase dispatch runs the same step (STEP_2_2) through plan-review.sh.",
       "docs": "ticket-auto-pipeline/docs/plan-review.md"
     },
     {

@@ -4474,8 +4474,9 @@ def spawn_phase_worker(tid, step_id, generation, state_dir, log_file,
         # Goals). Fail-soft: a contract write failure costs this
         # generation's observer rule coverage, never the spawn itself.
         try:
-            _phase_mod.write_phase_contract(state_dir, table, step_id, tid,
-                                            env_file=env_file)
+            _phase_mod.write_phase_contract(
+                state_dir, table, step_id, tid, env_file=env_file,
+                tickets_root=_tickets_root(state_dir))
         except Exception as exc:
             print(f"fleetd[{os.getpid()}]: phase contract write failed for "
                   f"{tid}/{spawn.phase}: {exc}", file=sys.stderr)
@@ -6039,6 +6040,7 @@ class Supervisor:
                 _control_state.path('ledger', state),
                 _control_state.path('ledger-pending', state), facts_dir,
                 repos_root=self._facts_repos_root,
+                tickets_root=self._facts_tickets_root,
                 manifest=self._facts_manifest, worker_seen=worker_seen,
                 position_of=position_of, notify=self._facts_notify,
                 threaded=threaded, latest_generation=latest_generation,
@@ -6164,6 +6166,12 @@ class Supervisor:
         found = _control_state.repos_root()
         return str(found) if found else ''
 
+    def _facts_tickets_root(self, tid):
+        """The folder the ticket's workers run in, where ticket-setup makes
+        its workspace: looked at before REPOS_ROOT for notes.md and the
+        plan. '' when unknown."""
+        return _tickets_root(self._state_dir)
+
     def _facts_manifest(self, tid):
         if _gate_hold_mod is None:
             return None
@@ -6180,7 +6188,8 @@ class Supervisor:
         the preamble's branch fields (slice 4a)."""
         lines = _log_lines(log_file) if log_file else []
         bracket = lines[offset:] if isinstance(offset, int) else None
-        notes = self._facts_mod.read_notes(tid, self._facts_repos_root(tid))
+        notes = self._facts_mod.read_notes(
+            tid, self._facts_repos_root(tid), self._facts_tickets_root(tid))
         return self._facts_mod.gather(
             lines, notes, step=step, bracket=bracket, explicit=explicit,
             preamble_mode=preamble_mode, whole=whole,
@@ -7030,8 +7039,9 @@ class Supervisor:
         """The class notes.md gives now (`get_complexity`'s rule), '' when
         it has none or cannot be read."""
         try:
-            data = self._facts_mod.read_notes(tid,
-                                              self._facts_repos_root(tid))
+            data = self._facts_mod.read_notes(
+                tid, self._facts_repos_root(tid),
+                self._facts_tickets_root(tid))
             return self._facts_mod.class_from_notes(data) if data else ''
         except Exception:  # noqa: BLE001
             return ''
@@ -11443,9 +11453,13 @@ class Supervisor:
                     reason, counters, step_from=step_id)
             if self._deployment.managed:
                 self._facts_mod.add_notes_headings(
-                    tid, self._facts_repos_root(tid))
+                    tid, self._facts_repos_root(tid),
+                    self._facts_tickets_root(tid))
+            # In the tickets root, as the manual router runs it:
+            # gate-check.sh finds the workspace under ".".
             exit_code = _phase_mod.run_gate_check(
-                tid, log_file, hb_log_file=hb_log_file)
+                tid, log_file, hb_log_file=hb_log_file,
+                cwd=_tickets_root(self._state_dir) or None)
             answer = self._facts_gate(tid, 'entry-gate', exit_code, log_file,
                                       step_id)
             if answer == _FACTS_GATE_RETRY:
@@ -11560,17 +11574,24 @@ class Supervisor:
         # The ticket's workspace, resolved here and passed to every
         # plan-review.sh call: the script's own lookup is under its cwd,
         # and with no workspace it reads a complex ticket as not complex.
-        ctx['ticket_dir'] = _phase_mod._resolve_ticket_dir(
-            tid, ctx['REPOS_ROOT']) or ''
+        ctx['ticket_dir'] = self._ticket_workspace(tid, ctx['REPOS_ROOT'])
         return ctx
+
+    def _ticket_workspace(self, tid, repos_root):
+        """The ticket's `{tid}--slug` folder where the worker made it: under
+        the tickets root first (a worker runs there and ticket-setup
+        creates the folder in its working directory), then under
+        REPOS_ROOT. '' when neither holds exactly one."""
+        return _phase_mod.resolve_workspace_dir(
+            tid, _tickets_root(self._state_dir), repos_root) or ''
 
     def _plan_review_no_workspace(self, tid, log_file):
         """The stop for a ticket whose workspace cannot be found: the plan
         was not reviewed, so it never goes on to the gate."""
         self._plan_review_note(
             tid, log_file, 'fail',
-            'ticket workspace not resolved under REPOS_ROOT; the plan was '
-            'not reviewed')
+            'ticket workspace not resolved under the tickets root or '
+            'REPOS_ROOT; the plan was not reviewed')
         return _phase_mod.route_plan_review('')
 
     def _plan_review_note(self, tid, log_file, status, msg):
@@ -12231,7 +12252,8 @@ class Supervisor:
             # The reapprove gate, run the way the entry gate is: the amended
             # plan holds for a person's approval (exit 1) or stops (exit 2).
             reapprove_exit = _phase_mod.run_gate_check(
-                tid, log_file, hb_log_file=hb_log_file, mode='reapprove')
+                tid, log_file, hb_log_file=hb_log_file, mode='reapprove',
+                cwd=_tickets_root(self._state_dir) or None)
             # `hold` cannot be answered here: a reap waits for the first
             # ledger read (`_facts_wait_reaps`), and once that read is done
             # it is never undone (`Recorder.loading` stays False).
@@ -12547,7 +12569,10 @@ class Supervisor:
                'REPOS_ROOT': repos_root,
                'FLEET_STATE_DIR': str(self._state_dir),
                'FLEET_PIPELINE_LOG_DIR': _resolved_log_dir(self._state_dir),
-               'generation': record.get('generation') or '', 'cwd': cwd}
+               'generation': record.get('generation') or '', 'cwd': cwd,
+               # Where the worker made the ticket's workspace; looked at
+               # before REPOS_ROOT (the class read for the merge rule).
+               'tickets_root': _tickets_root(self._state_dir)}
         ctx['env'] = _orchestration_mod.build_item_env(ctx)
         # Credentials by group; an item gets a group only when it needs it.
         ctx['secret_env'] = _orchestration_mod.secret_env()
@@ -14137,7 +14162,7 @@ class Supervisor:
         elif phase == 'PR-REVIEW':
             attempt = int((counters or {}).get('ITERATION', 0)) + 1
         repos_root = _phase_mod._parse_env_file(env_file).get('REPOS_ROOT', '')
-        ticket_dir = _phase_mod._resolve_ticket_dir(tid, repos_root) or ''
+        ticket_dir = self._ticket_workspace(tid, repos_root)
         return _router_step_mod.post_spawn(
             phase, tid, log_file, text, attempt=attempt,
             ticket_dir=ticket_dir, repos_root=repos_root)

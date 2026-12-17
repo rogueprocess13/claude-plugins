@@ -253,7 +253,9 @@ class DispatchTest(_Case):
     def _no_workspace(self):
         empty = self.ws.root / 'elsewhere'
         empty.mkdir(exist_ok=True)
-        return mock.patch.dict(os.environ, {'REPOS_ROOT': str(empty)})
+        # Neither folder fleetd looks in holds the workspace.
+        return mock.patch.dict(os.environ, {'REPOS_ROOT': str(empty),
+                                            'FLEETD_WORKSPACE': str(empty)})
 
     def _stopped_unreviewed(self):
         self.assertTrue(self.ws.has(
@@ -402,6 +404,263 @@ class ExecTerminalTest(_Case):
         self.assertEqual(len(self.finalized), 1)
         self.assertTrue(self.ws.has(
             '|META|plan-review|fail|EXEC terminal line not written'))
+
+
+class TicketsRootTest(_Case):
+    """The workspace is found where the worker made it: under the tickets
+    root (`FLEETD_WORKSPACE`), then under REPOS_ROOT. A deployment where the
+    two differ (tickets root `project`, REPOS_ROOT `repos`) used to stop
+    every ticket after EXEC with PLAN_REVIEW_NO_VERDICT."""
+
+    def _roots(self, tickets_root, repos_root):
+        return mock.patch.dict(os.environ, {
+            'FLEETD_WORKSPACE': str(tickets_root),
+            'REPOS_ROOT': str(repos_root)})
+
+    def _reviewed(self):
+        self.assertEqual(self.steps(), ['STEP_2_2'])
+        self.assertIn(str(self.ws.ticket_dir / 'plan-review.md'),
+                      self.spawned[0][1]['instructions'])
+        self.assertFalse(self.ws.has('ticket workspace not resolved'))
+        self.assertEqual(self.finalized, [])
+
+    def test_workspace_only_under_the_tickets_root_is_reviewed(self):
+        self.ws.exec_done()
+        repos = self.ws.root / 'repos'   # holds `app`, no workspace
+        with self._roots(self.ws.root, repos):
+            self.assertTrue(self.dispatch('STEP_2_2'))
+        self._reviewed()
+
+    def test_workspace_only_under_repos_root_is_still_found(self):
+        self.ws.exec_done()
+        elsewhere = self.ws.root / 'elsewhere'
+        elsewhere.mkdir()
+        with self._roots(elsewhere, self.ws.root):
+            self.assertTrue(self.dispatch('STEP_2_2'))
+        self._reviewed()
+
+    def test_equal_folders_are_unchanged(self):
+        self.ws.exec_done()
+        with self._roots(self.ws.root, self.ws.root):
+            self.assertTrue(self.dispatch('STEP_2_2'))
+        self._reviewed()
+
+    def test_the_stop_names_both_folders(self):
+        self.ws.exec_done()
+        with self._no_workspace_both():
+            self.dispatch('STEP_2_2')
+        self.assertTrue(self.ws.has(
+            '|META|plan-review|fail|ticket workspace not resolved under '
+            'the tickets root or REPOS_ROOT'))
+
+    def _no_workspace_both(self):
+        empty = self.ws.root / 'elsewhere'
+        empty.mkdir(exist_ok=True)
+        return self._roots(empty, empty)
+
+    def _post_spawn_ticket_dir(self, tickets_root, repos_root):
+        env_file = self.ws.root / 'ticket.env'
+        env_file.write_text(f'export REPOS_ROOT="{repos_root}"\n')
+        entry = {'generation': 1}
+        with self._roots(tickets_root, 'unused'), \
+                mock.patch.object(router_step, 'post_spawn') as post:
+            self.sup._router_step_post_spawn_locked(
+                TID, entry, 'implement', self.log, str(env_file), {})
+        kwargs = post.call_args.kwargs
+        # REPOS_ROOT still goes to post_spawn as before.
+        self.assertEqual(kwargs['repos_root'], str(repos_root))
+        return kwargs['ticket_dir']
+
+    def test_post_spawn_gets_the_workspace_under_the_tickets_root(self):
+        repos = self.ws.root / 'repos'
+        self.assertEqual(self._post_spawn_ticket_dir(self.ws.root, repos),
+                         str(self.ws.ticket_dir))
+
+    def test_post_spawn_still_finds_the_workspace_under_repos_root(self):
+        elsewhere = self.ws.root / 'elsewhere'
+        elsewhere.mkdir()
+        self.assertEqual(
+            self._post_spawn_ticket_dir(elsewhere, self.ws.root),
+            str(self.ws.ticket_dir))
+
+    def test_post_spawn_with_equal_folders_is_unchanged(self):
+        self.assertEqual(
+            self._post_spawn_ticket_dir(self.ws.root, self.ws.root),
+            str(self.ws.ticket_dir))
+
+
+class FactsTicketsRootTest(_Case):
+    """With control facts on, fleetd reads notes.md where the worker made
+    the workspace, and the merge's class read gets the tickets root."""
+
+    def _roots(self, tickets_root, repos_root):
+        return mock.patch.dict(os.environ, {
+            'FLEETD_WORKSPACE': str(tickets_root),
+            'REPOS_ROOT': str(repos_root)})
+
+    def _notes_class(self, tickets_root, repos_root):
+        from fleetd import facts as facts_mod
+        self.sup._facts_mod = facts_mod
+        with self._roots(tickets_root, repos_root):
+            return self.sup._facts_notes_class(TID)
+
+    def test_notes_under_the_tickets_root(self):
+        self.assertEqual(
+            self._notes_class(self.ws.root, self.ws.root / 'repos'),
+            'complex')
+
+    def test_notes_under_repos_root_only(self):
+        elsewhere = self.ws.root / 'elsewhere'
+        elsewhere.mkdir()
+        self.assertEqual(self._notes_class(elsewhere, self.ws.root),
+                         'complex')
+
+    def test_notes_with_equal_folders(self):
+        self.assertEqual(self._notes_class(self.ws.root, self.ws.root),
+                         'complex')
+
+    def test_the_item_ctx_names_the_tickets_root(self):
+        with self._roots(self.ws.root, self.ws.root / 'repos'):
+            ctx = self.sup._post_dispatch_ctx(TID, {'log_file': self.log})
+        self.assertEqual(ctx['tickets_root'], str(self.ws.root))
+        self.assertNotIn('tickets_root', ctx['env'])
+
+
+class WorkspaceDirTest(unittest.TestCase):
+    """`resolve_workspace_dir`: tickets root first, then REPOS_ROOT."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.tickets = self.root / 'project'
+        self.repos = self.root / 'repos'
+        self.tickets.mkdir()
+        self.repos.mkdir()
+
+    def _make(self, where, slug='thing'):
+        path = where / f'{TID}--{slug}'
+        path.mkdir()
+        return str(path)
+
+    def test_the_repos_root_lookup_is_unchanged(self):
+        # The old call (origin/main has it): one folder found, two not.
+        found = self._make(self.repos)
+        self.assertEqual(phase_mod._resolve_ticket_dir(TID, str(self.repos)),
+                         found)
+        self._make(self.repos, 'other')
+        self.assertIsNone(phase_mod._resolve_ticket_dir(TID,
+                                                        str(self.repos)))
+
+    def test_unknown_tickets_root_is_repos_root_alone(self):
+        found = self._make(self.repos)
+        self.assertEqual(
+            phase_mod.resolve_workspace_dir(TID, '', str(self.repos)), found)
+
+    def test_tickets_root_wins_over_repos_root(self):
+        found = self._make(self.tickets)
+        self._make(self.repos)
+        self.assertEqual(phase_mod.resolve_workspace_dir(
+            TID, str(self.tickets), str(self.repos)), found)
+
+    def test_several_under_the_tickets_root_is_unresolved(self):
+        self._make(self.tickets, 'a')
+        self._make(self.tickets, 'b')
+        self._make(self.repos)
+        self.assertIsNone(phase_mod.resolve_workspace_dir(
+            TID, str(self.tickets), str(self.repos)))
+
+
+class OneRuleTest(unittest.TestCase):
+    """Phase dispatch and the facts recorder find a workspace by one rule
+    (`ticket_workspace`), so they never read two different folders. A link
+    named for the ticket in the tickets root ends the search with None."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.tickets = self.root / 'project'
+        self.repos = self.root / 'repos'
+        self.elsewhere = self.root / 'elsewhere'
+        for d in (self.tickets, self.repos, self.elsewhere):
+            d.mkdir()
+        (self.elsewhere / 'notes.md').write_text(
+            '## Complexity\n**Score:** simple\n')
+
+    def _real(self, where, slug='real'):
+        path = where / f'{TID}--{slug}'
+        path.mkdir()
+        (path / 'notes.md').write_text('## Complexity\n**Score:** simple\n')
+        return str(path)
+
+    def _link(self, where, slug='link'):
+        (where / f'{TID}--{slug}').symlink_to(self.elsewhere)
+
+    def _answers(self):
+        from fleetd import facts as facts_mod
+        t, r = str(self.tickets), str(self.repos)
+        return (phase_mod.resolve_workspace_dir(TID, t, r),
+                facts_mod.ticket_dir(TID, r, t),
+                phase_mod.resolve_ticket_complexity(
+                    TID, repos_root=r, lib_dir=str(LIB), tickets_root=t))
+
+    def test_a_link_in_the_tickets_root_ends_the_search(self):
+        self._link(self.tickets)
+        self._real(self.repos)
+        self.assertEqual(self._answers(), (None, None, ''))
+
+    def test_a_link_and_a_folder_in_the_tickets_root_are_none(self):
+        self._link(self.tickets)
+        self._real(self.tickets)
+        self._real(self.repos)
+        self.assertEqual(self._answers(), (None, None, ''))
+
+    def test_a_link_under_repos_root_is_none(self):
+        self._link(self.repos)
+        self.assertEqual(self._answers(), (None, None, ''))
+
+    def test_a_link_inside_a_linked_folder_is_not_entered(self):
+        inner = self.elsewhere / 'sub'
+        inner.mkdir()
+        (inner / f'{TID}--deep').mkdir()
+        (self.tickets / 'linked').symlink_to(inner)
+        found = self._real(self.repos)
+        self.assertEqual(self._answers()[:2], (found, found))
+
+    def test_a_plain_file_of_that_name_is_not_counted(self):
+        (self.tickets / f'{TID}--file').write_text('x')
+        found = self._real(self.repos)
+        self.assertEqual(self._answers(), (found, found, 'simple'))
+
+    def test_one_real_folder_in_the_tickets_root(self):
+        found = self._real(self.tickets)
+        self._real(self.repos)
+        self.assertEqual(self._answers(), (found, found, 'simple'))
+
+
+class GateCheckCwdTest(_Case):
+    """gate-check.sh runs in the tickets root, as the manual router runs
+    it, so its `resolve_ticket_dir "$TID" "."` finds the workspace."""
+
+    def test_run_gate_check_runs_in_the_given_folder(self):
+        lib = self.ws.root / 'stublib'
+        lib.mkdir()
+        out = self.ws.root / 'gate-cwd'
+        (lib / 'gate-check.sh').write_text(f'pwd -P >"{out}"\nexit 0\n')
+        self.assertEqual(phase_mod.run_gate_check(
+            TID, self.log, lib_dir=str(lib), cwd=str(self.ws.ticket_dir)), 0)
+        self.assertEqual(out.read_text().strip(),
+                         str(self.ws.ticket_dir.resolve()))
+
+    def test_the_entry_gate_gets_the_tickets_root(self):
+        self.ws.exec_done()
+        with mock.patch.dict(os.environ,
+                             {'FLEETD_WORKSPACE': str(self.ws.root)}), \
+                mock.patch.object(phase_mod, 'run_gate_check',
+                                  return_value=2) as gate:
+            self.dispatch('STEP_2_5')
+        self.assertEqual(gate.call_args.kwargs.get('cwd'), str(self.ws.root))
 
 
 class SkipDecisionTest(unittest.TestCase):

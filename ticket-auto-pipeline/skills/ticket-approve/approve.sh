@@ -566,8 +566,13 @@ _cf_questions_list() {
   CF_Q_N=0
   CF_Q_SHOWN=()
   [ -n "$CF_TD" ] || return 1
+  # The workspace here, in the tickets root, as plan-approval's own check
+  # of the listed keys reads it (`--ticket-dir`): both read one notes.md.
+  local tdir="" tdir_args=()
+  tdir=$(resolve_ticket_dir "$TICKET_ID" . 2>/dev/null) || tdir=""
+  [ -z "$tdir" ] || tdir_args=(--ticket-dir "$tdir")
   out=$(python3 "$CF_TD" questions --ticket "$TICKET_ID" --repos-root "${REPOS_ROOT:-}" \
-    --facts-dir "$CF_ROOT/$CF_FACTS_KIND_DIR" 2>/dev/null) || return 1
+    "${tdir_args[@]}" --facts-dir "$CF_ROOT/$CF_FACTS_KIND_DIR" 2>/dev/null) || return 1
   kv_read QUESTIONS KEYS <<<"$out" || true
   [[ "$QUESTIONS" =~ ^[0-9]{1,6}$ ]] || return 1
   [[ "$KEYS" =~ ^([0-9a-f]{12}(,[0-9a-f]{12})*)?$ ]] || return 1

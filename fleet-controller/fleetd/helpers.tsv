@@ -27,7 +27,7 @@ spawn-capture	spawn-helper.sh spawn_capture	control	none	CPR_* CLAUDE_SKILLS_LIB
 detect-resume	detect-resume.sh	control	tracker github	CLAUDE_SKILLS_LIB	project	60	pipeline log; manifest	-
 ticket-type	manifest-read.sh get_ticket_manifest_field	control	none	-	inherit	30	manifest	-
 ticket-complexity	ticket-dir.sh; notes-parse.sh get_complexity	control	none	-	inherit	30	notes.md	-
-gate-check	gate-check.sh	control	tracker	-	inherit	60-120	pipeline log; manifest; notes.md; plan	pipeline log; manifest; outbox
+gate-check	gate-check.sh	control	tracker	-	project	60-120	pipeline log; manifest; notes.md; plan	pipeline log; manifest; outbox
 fleet-env-check	fleet-env-check.sh	control	tracker github slack worker-command	FLEET_ENV_CHECK_LOG_DIR FLEET_WORKER_ENV_ALLOW	inherit	none	anchor; CLAUDE.md	-
 lib-sync-check	lib-sync-check.sh entry	control	none	-	inherit	10	install record	synced script folder
 router-step	router-step.sh	control	github verify-login	CLAUDE_SKILLS_LIB TICKET_RUN_TRIGGER	project	30-90	pipeline log; return text	pipeline log; agent log

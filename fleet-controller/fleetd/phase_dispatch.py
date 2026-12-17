@@ -47,6 +47,7 @@ from fleetd import helper as _helper
 from fleetd import spawn_backend
 from fleetd import spawn_hold
 from fleetd import spawner_client
+from fleetd import ticket_workspace as _workspace
 from fleetd import worker_file
 
 # ── Paths ───────────────────────────────────────────────────────────────────
@@ -1421,28 +1422,19 @@ def _parse_env_file(env_file):
 
 
 def _resolve_ticket_dir(tid, repos_root):
-    """Mirrors `lib/ticket-dir.sh`'s `resolve_ticket_dir`: the one directory
-    under `repos_root` (depth <= 2) matching `{tid}--[a-z0-9-]+`.
+    """The one `{tid}--[a-z0-9-]+` folder under `repos_root` (depth <= 2),
+    by `ticket_workspace`'s rule: None for none, several, or a link."""
+    return _workspace.resolve(tid, '', repos_root)
 
-    None (unresolved) when zero or more-than-one match — a ticket directory
-    is either found uniquely or it isn't; ambiguity is not this caller's to
-    guess at, same as the bash original refusing on `count -eq 2`.
-    """
-    if not repos_root:
-        return None
-    root = Path(repos_root)
-    if not root.is_dir():
-        return None
-    pattern = re.compile(rf'^{re.escape(tid)}--[a-z0-9-]+$', re.IGNORECASE)
-    matches = []
-    for depth_glob in ('*', '*/*'):
-        for candidate in root.glob(depth_glob):
-            if candidate.is_dir() and pattern.match(candidate.name):
-                matches.append(candidate)
-    matches = sorted(set(matches))
-    if len(matches) == 1:
-        return str(matches[0])
-    return None
+
+def resolve_workspace_dir(tid, tickets_root, repos_root):
+    """The ticket's workspace where the worker made it: the tickets root
+    first, then REPOS_ROOT, by `ticket_workspace`'s rule (the one `facts`
+    uses too). Several names, or a link, under the tickets root end the
+    search with None and never send it on to REPOS_ROOT. With the two
+    folders the same, or the tickets root unknown (''), the answer is the
+    REPOS_ROOT one."""
+    return _workspace.resolve(tid, tickets_root, repos_root)
 
 
 def _resolve_worktrees(tid, repos_root):
@@ -1464,7 +1456,7 @@ def _resolve_worktrees(tid, repos_root):
     return sorted(str(p) for p in base.iterdir() if p.is_dir())
 
 
-def _resolve_allowed_paths(templates, tid, env_vars):
+def _resolve_allowed_paths(templates, tid, env_vars, tickets_root=''):
     """Resolve each `{TEMPLATE}` in `templates` against `env_vars`.
 
     Returns `(resolved_paths, disabled_reason)` — exactly one is truthy.
@@ -1482,9 +1474,12 @@ def _resolve_allowed_paths(templates, tid, env_vars):
     resolved = []
     for template in templates:
         if template == '{TICKET_DIR}':
-            path = _resolve_ticket_dir(tid, repos_root)
+            path = resolve_workspace_dir(tid, tickets_root, repos_root)
             if path is None:
-                return [], f'{{TICKET_DIR}} unresolved for {tid!r} under {repos_root!r}'
+                where = (f'{tickets_root!r} or {repos_root!r}'
+                         if tickets_root and tickets_root != repos_root
+                         else repr(repos_root))
+                return [], f'{{TICKET_DIR}} unresolved for {tid!r} under {where}'
             resolved.append(path)
         elif template == '{WORKTREE}':
             paths = _resolve_worktrees(tid, repos_root)
@@ -1522,7 +1517,8 @@ def _claim_predicates(phase, env_vars):
     return predicates
 
 
-def build_phase_contract(table, step_id, tid, env_file=None, ticket_auto_root=None):
+def build_phase_contract(table, step_id, tid, env_file=None, ticket_auto_root=None,
+                         tickets_root=''):
     """The phase contract observer.py's deterministic rules compare against.
 
     Assembled entirely from sources that already exist — `dispatch-table.json`
@@ -1549,7 +1545,7 @@ def build_phase_contract(table, step_id, tid, env_file=None, ticket_auto_root=No
               if phase in LOOP_BEARING_PHASES else [])
 
     allowed_paths, disabled_reason = _resolve_allowed_paths(
-        spawn.get('allowed_paths'), tid, env_vars)
+        spawn.get('allowed_paths'), tid, env_vars, tickets_root=tickets_root)
 
     return {
         'tid': tid,
@@ -1575,12 +1571,13 @@ def contract_path(state_dir, tid, phase):
 
 
 def write_phase_contract(state_dir, table, step_id, tid, env_file=None,
-                         ticket_auto_root=None):
+                         ticket_auto_root=None, tickets_root=''):
     """Write the phase contract at spawn. Never raises — a write failure
     costs the observer's contract-dependent rules for this generation, not
     the spawn itself (same fail-soft posture as `_phase_write_identity`)."""
     contract = build_phase_contract(table, step_id, tid, env_file=env_file,
-                                    ticket_auto_root=ticket_auto_root)
+                                    ticket_auto_root=ticket_auto_root,
+                                    tickets_root=tickets_root)
     try:
         contract_path(state_dir, tid, contract['phase']).write_text(
             json.dumps(contract))
@@ -2223,7 +2220,8 @@ def resolve_ticket_type(tid, lib_dir=None, timeout=30):
 # implementation of either.
 
 
-def resolve_ticket_complexity(tid, repos_root='', lib_dir=None, timeout=30):
+def resolve_ticket_complexity(tid, repos_root='', lib_dir=None, timeout=30,
+                              tickets_root=''):
     """The ticket's complexity score (`simple`/`complex`), or `''` if
     unresolvable.
 
@@ -2231,7 +2229,18 @@ def resolve_ticket_complexity(tid, repos_root='', lib_dir=None, timeout=30):
     ineligible, so an unresolvable complexity (no workspace directory found,
     no `notes.md`, no `## Complexity` section) fails closed the same way an
     absent `AUTONOMY` already does — never raises.
+
+    The workspace is looked for where `resolve_workspace_dir` looks: the
+    tickets root when it holds a `{tid}--slug` name (a link or several
+    there: ''), else `repos_root`. The command is the same; only its root
+    argument is chosen here.
     """
+    if tickets_root and _workspace.matches(tid, tickets_root):
+        # The tickets root ends the search (`ticket_workspace`'s rule): a
+        # link or several names there are no class, as for plan review.
+        if _workspace.resolve(tid, tickets_root) is None:
+            return ''
+        repos_root = tickets_root
     lib_dir = lib_dir or _helper.script_lib_dir_text()
     try:
         proc = _helper.run_helper(
@@ -2422,13 +2431,17 @@ def _distinct_reconcile_cycles(log_lines):
 
 
 def run_gate_check(tid, log_file, hb_log_file='', mode='entry', lib_dir=None,
-                   timeout=60):
+                   timeout=60, cwd=None):
     """Run `gate-check.sh` for STEP_2_5/STEP_3 and return its exit code.
 
     Returns `2` (the table's own "structural failure" code) when the script
     cannot even be invoked (missing lib, timeout) — fails toward the gate-stop
     branch rather than toward silent auto-approval, matching every other
     fail-closed resolver in this module.
+
+    `cwd`: the tickets root when known. gate-check.sh resolves the ticket's
+    workspace under its working directory ("."), as on the manual path,
+    where the router runs in the tickets root. None keeps fleetd's own.
     """
     lib = Path(lib_dir) if lib_dir else ticket_auto_lib_dir()
     script = lib / 'gate-check.sh'
@@ -2437,8 +2450,9 @@ def run_gate_check(tid, log_file, hb_log_file='', mode='entry', lib_dir=None,
     args = ['bash', str(script), tid, str(log_file), str(hb_log_file or ''),
             '--mode', mode]
     try:
+        extra = {'cwd': cwd} if cwd else {}
         proc = _helper.run_helper('gate-check', args, capture_output=True,
-                                  text=True, timeout=timeout)
+                                  text=True, timeout=timeout, **extra)
     except (OSError, subprocess.SubprocessError):
         return 2
     return proc.returncode
