@@ -88,8 +88,10 @@ Three more items, only with a trusted file that says `managed`
     ledger           the decision ledger has no fault and holds no decision
                      below the level `enforced`. "Not read yet" is no
                      failure of this item (a start would send a notice)
-    enforcement      fails with `ENFORCEMENT_INCOMPLETE` until every part
-                     of the enforcement is built (`enforce.COMPLETE`)
+    enforcement      fails with `ENFORCEMENT_INCOMPLETE_<PART>` when the
+                     rule, the guard, the judge, the decision routes or the
+                     spawner is not in place in the running process
+                     (`enforce_check.missing`)
 
 This is structure, not a security boundary, until the split is on and the
 self-check passes on the built image.

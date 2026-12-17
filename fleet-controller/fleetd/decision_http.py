@@ -217,7 +217,8 @@ def _admit(handler, post):
                     415: 'CONTENT_TYPE'}.get(status, 'TOKEN_UNAVAILABLE')
     if not code:
         return
-    if code in ('TOKEN_INVALID', 'CROSS_ORIGIN', 'SOCKET_ONLY'):
+    if code in ('TOKEN_INVALID', 'CROSS_ORIGIN', 'SOCKET_ONLY') and not (
+            getattr(handler, 'asked_by_check', False)):  # enforce_check
         _tell_refused(code, handler.path)
     if post:  # or the client sees a broken connection and not the answer
         length = _length(handler)

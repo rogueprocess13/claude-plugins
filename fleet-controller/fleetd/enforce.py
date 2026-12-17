@@ -28,11 +28,6 @@ from collections import namedtuple
 
 from fleetd import assurance
 
-#: False until every reader and writer of the rule is in place (slice E4).
-#: While it is False a managed deployment fails its self-check
-#: (`ENFORCEMENT_INCOMPLETE`), so a half-built version starts nothing.
-COMPLETE = False
-
 # ── Words ───────────────────────────────────────────────────────────────────
 
 SPAWN, POLICY, HOLD, BACK, WAIT = 'spawn', 'policy', 'hold', 'back', 'wait'

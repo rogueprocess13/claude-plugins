@@ -8050,9 +8050,10 @@ class Supervisor:
         except Exception:  # noqa: BLE001 - an unchecked folder fails
             return 'WORKER_DIRS_UNCHECKED'
 
-    def _self_check_managed(self):
+    def _self_check_managed(self, spawner=''):
         """The `control-facts`, `ledger` and `enforcement` items as three
-        codes, '' for a pass. Not managed: nothing is asked."""
+        codes, '' for a pass. `spawner`: the code of that item. Not
+        managed: nothing is asked."""
         if not self._deployment.managed:
             return '', '', ''
         recorder = self._facts
@@ -8063,8 +8064,21 @@ class Supervisor:
                        or self._control_holds_problem()) if recorder else '')
         except Exception:  # noqa: BLE001 - an unchecked ledger fails
             ledger = 'LEDGER_UNCHECKED'
-        return facts, ledger, ('' if _enforce.COMPLETE is True
-                               else 'ENFORCEMENT_INCOMPLETE')
+        return facts, ledger, self._self_check_enforcement(spawner)
+
+    def _self_check_enforcement(self, spawner):
+        """'' when every part of the enforcement is in place here
+        (`enforce_check.missing`), else the code that says which is not."""
+        try:
+            try:
+                from fleetd import enforce_check
+            except ImportError:  # pragma: no cover - run as a script
+                import enforce_check
+            return enforce_check.missing(self, spawner)
+        except Exception as exc:  # noqa: BLE001 - not known is incomplete
+            print(f"fleetd[{os.getpid()}]: enforcement check failed "
+                  f"({type(exc).__name__}: {exc})", file=sys.stderr)
+            return 'ENFORCEMENT_INCOMPLETE'
 
     def _self_check_facts(self):
         try:
@@ -8072,7 +8086,8 @@ class Supervisor:
         except Exception:  # noqa: BLE001
             mode = ('', False)
         spawner, probe = self._self_check_spawner()
-        control_facts, ledger, enforcement = self._self_check_managed()
+        control_facts, ledger, enforcement = self._self_check_managed(
+            spawner)
         return _assurance.Facts(
             euid=os.geteuid(),
             phase_dispatch=FLEET_PHASE_DISPATCH_ENABLE is True,
