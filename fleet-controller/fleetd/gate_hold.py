@@ -1059,17 +1059,17 @@ _AGAIN = 'run `/ticket-critique {tid} --from-appraise` again'
 MANAGED_HOLD_TEXT = {
     'critique-score-below-threshold':
         'The readiness check gave the ticket a score below 40. Put right '
-        'what it found (`## Readiness Critique` in the ticket\'s notes.md), '
+        'what it found (`## Readiness Critique` in the ticket\'s notes), '
         f'then {_AGAIN}.',
     'verification-prerequisites-missing':
         'The plan does not say enough about how the work is checked. '
         'Complete the table of `## Verification Plan` in the ticket\'s '
-        'notes.md; for a ticket that is only built, name the build command '
+        'notes; for a ticket that is only built, name the build command '
         'and its expected result in the plan.',
     'critique-cross-validation-failed':
         'The readiness check found a gap that the plan does not close. No '
         'path to the screen or no test user: add it to the table of '
-        '`## Verification Plan` in the ticket\'s notes.md. No steps to '
+        '`## Verification Plan` in the ticket\'s notes. No steps to '
         f'reproduce: add them to the ticket, then {_AGAIN}.',
 }
 #: These two end without a person, when what could not be read can be read.

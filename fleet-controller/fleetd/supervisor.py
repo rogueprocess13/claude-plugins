@@ -4986,14 +4986,17 @@ _GATE_HOLD_APPROVAL_REASONS = frozenset(
      'open-human-questions'})
 
 
+def _outbox_path(state_dir, tid):
+    return Path(_resolved_log_dir(state_dir)) / f'{tid}-outbox.jsonl'
+
+
 def _last_gate_held_reason(state_dir, tid):
     """Managed: the reason of the last `gate-held` record in the ticket's
     outbox, '' for none or a later release. A worker can write there, so it
     only chooses one of fleetd's own sentences (`managed_hold_text`)."""
     reason = ''
-    log = _worker_file.LogLines(
-        Path(_resolved_log_dir(state_dir)) / f'{tid}-outbox.jsonl',
-        what='outbox read')
+    log = _worker_file.LogLines(_outbox_path(state_dir, tid),
+                                what='outbox read')
     for line in log:
         rec = _worker_file.json_object(line.strip())
         if rec is None:
@@ -5045,12 +5048,10 @@ def _find_unreleased_gate_hold(state_dir, tid):
     reason cannot be read (`data` is no object, or the reason no text) is a
     hold: it is returned with the reason `''`.
     """
-    log_dir = _resolved_log_dir(state_dir)
-    outbox = Path(log_dir) / f'{tid}-outbox.jsonl'
-
     latest_held = None
     released_after_latest = False
-    log = _worker_file.LogLines(outbox, what='outbox read')
+    log = _worker_file.LogLines(_outbox_path(state_dir, tid),
+                                what='outbox read')
     for line in log:
         line = line.strip()
         if not line:
