@@ -12071,13 +12071,13 @@ class Supervisor:
             # bracket this fleetd spawned count; an adopted worker has none.
             bracket_lines = []
         if (self._deployment.managed and step_id == 'STEP_3_5'
-                and not entry.get('adopted')
                 and (exit_type, exit_code) == ('exit', 0)
                 and result.result == 'done'
                 and any('|GATE|reconcile|done|' in line
                         for line in bracket_lines)):
-            # Its exit and its own last line: a worker that was told to stop
-            # exits with 0 too, and a line alone is only a worker's word.
+            # Its exit and its own last line (an adopted worker has none): a
+            # worker that was told to stop exits with 0 too, and a line alone
+            # is only a worker's word.
             self._facts.reconcile_finished(tid, entry.get('generation'))
         decision = _phase_mod.next_step(
             table, step_id, result, counters, log_lines=bracket_lines,

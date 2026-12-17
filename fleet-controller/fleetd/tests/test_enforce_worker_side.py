@@ -644,6 +644,10 @@ class New(_Case):
         """(b): died, failed, told to stop, or not seen."""
         ends = {
             'died': dict(lines=self.DONE, exit_code=1),
+            'died, and claims that it passed': dict(lines=(
+                *self.DONE, 'META|phase-result|info|' + json.dumps(
+                    {'parse_status': 'ok', 'claimed_verdict': 'PASS'})),
+                exit_code=1),
             'no line of its own': dict(lines=()),
             'a gate-stop': dict(lines=(*self.DONE,
                                        'META|gate-stop|fail|X')),
@@ -659,6 +663,7 @@ class New(_Case):
         h = self.reconciling()
         child = h.sup._children.get(TID)
         child['adopted'] = True
+        h.rec.reconcile_finished(TID, child['generation'] - 1)  # not it
         h.worker(self.DONE, 'PASS')
         self.assertEqual(self.notes_of(h), [])
         self.assertEqual(len(self.again(h)), 1)
@@ -770,6 +775,8 @@ class RealGate(_Case):
     def test_no_board_is_called_under_the_lock(self):
         h = self.harness(complexity='simple', seed=(*eq.AUTO, *ct.EXEC))
         ran = h.root / 'drained'
+        h.flow.unlink()  # a copy: fleetd resolves a link to the real folder
+        shutil.copy(TAP / 'skills' / 'ticket-flow' / 'flow.sh', h.flow)
         drain = h.flow.parent / 'outbox-drain.sh'
         drain.unlink()
         drain.write_text(f'echo "$1" >>"{ran}"\n')
