@@ -64,6 +64,7 @@ try:
     from . import enforce
     from . import ledger as lg
     from . import worker_file as wf
+    from .redact import redact
 except ImportError:  # run as a plain script
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     from fleetd import content_id as cid
@@ -72,6 +73,7 @@ except ImportError:  # run as a plain script
     from fleetd import enforce
     from fleetd import ledger as lg
     from fleetd import worker_file as wf
+    from fleetd.redact import redact
 
 # ── Words ───────────────────────────────────────────────────────────────────
 
@@ -288,6 +290,11 @@ BRANCH_WAITING_LIMIT = 256
 # (orchestration.run_auto_merge), as recorded (no timestamp).
 MERGED_LINES = ('META|pr-auto-merge|done|',
                 'META|auto-merge|info|observed:')
+# The line of a merge fleetd read on GitHub itself right at the merge
+# (managed): the pull request as `<owner>/<repo>#<number>`.
+MERGE_SEEN = re.compile(r'META\|auto-merge\|info\|observed: merged by '
+                        r'(?:fleetd|worker) '
+                        r'([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)#([0-9]{1,9})\Z')
 # The helper row (`fleetd/helpers.tsv`) of the read.
 PR_VERIFY_HELPER = 'pr-verify'
 PR_JSON_FIELDS = 'headRefName,baseRefName,state,isCrossRepository'
@@ -385,6 +392,10 @@ DEPLOYMENT_NOT_TRUSTED = 'DEPLOYMENT_NOT_TRUSTED'
 VALUE_LIMIT = 16 * 1024           # bytes of one fact's `value` (D2)
 FILE_VALUE_LIMIT = 512            # characters of one facts-file value
 QUESTION_TEXT_LIMIT = 1024        # characters of one stored question
+# A worker's answer to its own question that the ledger can hold, and how
+# many of them are offered beside `answered`.
+_OPTION = re.compile(r'[a-z0-9-]{1,32}\Z')
+OPTION_LIMIT = 15
 QUESTION_MIN = 12                 # a prefix match needs this many characters
 OUTCOME_LIMIT = 64                # distinct outcome labels kept
 LABEL_LIMIT = 64                  # characters of one outcome label
@@ -1667,24 +1678,79 @@ def question_state(line):
 def normalise_question(line):
     """The text a question key is made of: no list marker, checkbox,
     strike or bold marks and no tag; white space collapsed; case kept."""
+    return _question_text(line)[:QUESTION_TEXT_LIMIT]
+
+
+def _question_text(line):
     if isinstance(line, bytes):
         line = line.decode('utf-8', 'replace')
     text = _MARKER_TEXT.sub('', line)
     text = text.replace('~~', '').replace('**', '').lstrip(' \t')
     text = _BOX_TEXT.sub('', text)
     text = _TAG_TEXT.sub('', text)
-    return ' '.join(text.split())[:QUESTION_TEXT_LIMIT]
+    return ' '.join(text.split())
 
 
-def read_questions(data):
+def exact_question(line, place):
+    """`normalise_question` for a managed deployment, where an answer holds
+    for exactly one question. What the text alone does not tell apart gets a
+    short hash: of the whole text when it is cut, and of `place` (bytes that
+    say where it stands) when there is none."""
+    text = _question_text(line).encode('utf-8', 'replace').decode('utf-8')
+    if text and len(text) <= QUESTION_TEXT_LIMIT:
+        return text
+    mark = hashlib.sha256(text.encode('utf-8', 'replace') if text
+                          else place).hexdigest()[:KEY_PREFIX]
+    return (f'{text[:QUESTION_TEXT_LIMIT - 20]}... ({mark})' if text
+            else f'{EMPTY_QUESTION} ({mark})')
+
+
+def read_questions(data, exact=False):
     """`[(state, normalised text)]` of every open or answered
-    `[needs-human]` bullet of notes.md, in file order."""
-    found = []
+    `[needs-human]` bullet of notes.md, in file order. `exact`: the texts
+    of `exact_question`."""
+    found, before = [], []
     for line in question_lines(data):
         state = question_state(line)
         if state != NONE:
-            found.append((state, normalise_question(line)))
+            found.append((state, exact_question(line, b'\n'.join(before))
+                          if exact else normalise_question(line)))
+        before.append(line)
     return found
+
+
+def block_questions(record):
+    """`[(text, options)]` of a worker's hold block, the parsed
+    `META|human-hold` record: the exact text of each question, and the
+    answers its worker offers that the ledger can hold, without a secret and
+    without the two that would look like a decision on a plan. A block that
+    names no question still asks one."""
+    asked = record.get('questions')
+    asked = [q for q in (asked if isinstance(asked, list) else [])
+             if isinstance(q, dict)] or [{'text': record.get('reason')}]
+    found = []
+    for item in asked:
+        text, options = item.get('text'), item.get('options')
+        kept = []
+        for option in options if isinstance(options, list) else []:
+            if (isinstance(option, str) and _OPTION.match(option)
+                    and redact(option) == option
+                    and option not in (ANSWERED, ANSWER_APPROVE,
+                                       ANSWER_REJECT, *kept)):
+                kept.append(option)
+        place = json.dumps(item, sort_keys=True).encode('utf-8', 'replace')
+        found.append((exact_question(text if isinstance(text, str) else '',
+                                     place), kept[:OPTION_LIMIT]))
+    return found
+
+
+def asked_again(text, block):
+    """The text of a question that a worker stops with again after its
+    answer: another question, the same one for each read of the same hold
+    block."""
+    mark = hashlib.sha256(f'{block}\n{text}'.encode()).hexdigest()
+    return (f'{text[:QUESTION_TEXT_LIMIT - 40]} '
+            f'(asked again, {mark[:KEY_PREFIX]})')
 
 
 def open_count(data):
@@ -1712,7 +1778,7 @@ def _prefix_len(stored, bullet):
     return len(shorter) if _boundary(shorter, longer) else 0
 
 
-def match_questions(keys, bullets, keep_empty=False):
+def match_questions(keys, bullets, exact=False):
     """Match the bullets of notes.md to the stored keys (design D3,
     "Identity and matching").
 
@@ -1725,26 +1791,25 @@ def match_questions(keys, bullets, keep_empty=False):
     bullets first, then answered ones, each in file order. An open bullet
     that matches nothing is a new key; an answered one is nothing.
 
-    A bullet with no text is passed over. With `keep_empty` (a managed
-    deployment) an open one reads as EMPTY_QUESTION and so gets one key."""
+    A bullet with no text is passed over. With `exact` (a managed
+    deployment) a changed text is another question: the key a person is
+    asked about keeps the text the person reads."""
     taken = set()
     changes = []
     texts = {key: entry['text'] for key, entry in keys.items()}
     order = ([b for b in bullets if b[0] == OPEN]
              + [b for b in bullets if b[0] != OPEN])
     for state, text in order:
-        if not text and keep_empty and state == OPEN:
-            text = EMPTY_QUESTION
         if not text:
             continue
-        exact = [key for key, stored in texts.items()
-                 if stored == text and key not in taken]
-        if exact:
-            taken.add(exact[0])
+        same = [key for key, stored in texts.items()
+                if stored == text and key not in taken]
+        if same:
+            taken.add(same[0])
             continue
         best, best_len, tie = None, 0, False
         for key, stored in texts.items():
-            if key in taken or keys[key]['state'] != OPEN:
+            if exact or key in taken or keys[key]['state'] != OPEN:
                 continue
             length = _prefix_len(stored, text)
             if length > best_len:
@@ -1772,7 +1837,7 @@ def match_questions(keys, bullets, keep_empty=False):
 
 KEY_PREFIX = 12                   # characters of a key a person sees
 _PREFIX = re.compile(r'[0-9a-f]{12}\Z')
-# What an open bullet with no text reads as (`match_questions`, keep_empty).
+# What an open bullet with no text reads as (`exact_question`).
 EMPTY_QUESTION = 'The worker left a question without a text'
 SHOWN_LIMIT = 200                 # characters of one displayed question
 # Marks of a listed question (`list_questions`): the open bullet that
@@ -2305,8 +2370,12 @@ DIRECTIVE_TOPICS = (TOPIC_DIRECTIVE, TOPIC_DIRECTIVE_EFFECTIVE,
                     TOPIC_DIRECTIVE_HOLD_TOLD)
 
 
-#: The `question` of a request for a decision on a plan.
+#: The `question` of a request for a decision on a plan, and for the answer
+#: to an open question. That one's last option stands for the free text in
+#: the decision's `ext.text`.
 QUESTION_PLAN = 'approve-plan'
+QUESTION_OPEN = 'answer-question'
+QUESTION_TYPE = 'open-question-answer'
 #: `code`: why there is no request that stands, '' when there is one or an
 #: `answer`; `detail`: the ledger's code. `request`: the open request.
 Question = collections.namedtuple('Question',
@@ -2394,7 +2463,8 @@ def several_changes(tid, repos_root):
         return ''
     names = sorted(d.name for d in openspec_changes(tid, repos_root))
     return (enforce.SEVERAL_CHANGES + '.'.join(
-        re.sub(r'[^A-Za-z0-9_-]', '_', name)[:27] for name in names[:2])
+        re.sub(r'[^A-Za-z0-9_-]', '_', redact(name))[:27]
+        for name in names[:2])
         if len(names) > 1 else '')
 
 
@@ -2406,8 +2476,8 @@ def other_plan(tid, repos_root):
     if sources is None or sources.plan != cid.PLAN_SIMPLE:
         return ''
     names = sorted(d.name for d in openspec_changes(tid, repos_root))
-    return ('openspec/changes/' + re.sub(r'[^A-Za-z0-9_.-]', '_', names[0])[
-        :100] if names else '')
+    return ('openspec/changes/' + re.sub(
+        r'[^A-Za-z0-9_.-]', '_', redact(names[0]))[:100] if names else '')
 
 
 def read_notes(tid, repos_root):
@@ -2424,7 +2494,8 @@ def read_notes(tid, repos_root):
 
 
 def gather(log_lines=None, notes=None, step='', bracket=None, explicit='',
-           preamble_mode='', whole=False, preamble_branch=None):
+           preamble_mode='', whole=False, preamble_branch=None,
+           exact=False):
     """What one boundary saw, as an observation dict (only the keys it
     could read). `log_lines` is the whole log, `bracket` the lines of the
     reaped worker's bracket, `notes` notes.md as bytes. `whole` also reads
@@ -2475,7 +2546,7 @@ def gather(log_lines=None, notes=None, step='', bracket=None, explicit='',
         value = class_from_notes(notes)
         if value:
             obs['class'] = value
-        obs['questions'] = [list(q) for q in read_questions(notes)]
+        obs['questions'] = [list(q) for q in read_questions(notes, exact)]
         obs['open_count'] = sum(1 for s, _ in obs['questions'] if s == OPEN)
     return obs
 
@@ -2974,7 +3045,11 @@ class FactsIndex:
             # one (F18e): a gate whose only note is its class keeps both.
             facts.class_gate_seen = True
             facts.questions_gate_seen = True
-        elif fact == FACT_QUESTIONS:
+        elif (fact == FACT_QUESTIONS
+              and _STEP_OF.match(ext.get('position') or '').group(0)
+              not in PRE_GATE):
+            # (From a plan step it is a worker's hold block, which no gate
+            # was needed for.)
             facts.questions_gate_seen = True
         if fact == FACT_MODE:
             facts.mode = stricter_mode(facts.mode, value)
@@ -3513,6 +3588,8 @@ class Recorder:
         self.ledger = None
         self.state = 'closed'
         self._loaded_once = False
+        self._answers = {}   # tid -> dc.Answers, by `see_questions`
+        self._again = {}     # key of a question asked again -> its first key
         # When the first open found the ledger busy (OPEN_BUSY_FAULT_SECS).
         self._busy_since = None
         self._pending_read = False
@@ -4243,10 +4320,11 @@ class Recorder:
             facts = self.index.ticket(tid)
             epoch = facts.epoch
             gen = self._generation.get(tid)
-            if self._managed and answer == ANSWER_REJECT:
-                # The "no" itself holds the ticket, at any time and for any
+            if self._managed:
+                # A "no" itself holds the ticket, at any time and for any
                 # content (`decisions.standing`). It resets no class: that
-                # would let the ticket classify itself again.
+                # would let the ticket classify itself again. A "yes" to a
+                # plan answers no question (`see_questions`).
                 self.index.applied.setdefault(tid, set()).add(seq)
                 return False
         in_table = self._running_now(tid)
@@ -4918,6 +4996,15 @@ class Recorder:
             wanted, since = set(facts.prs_verified), facts.since
         if not seen and not wanted:
             return 'done'
+        states = self._pr_states(tid, wanted, since, observations)
+        if not wanted or not states <= {'merged', 'closed'}:
+            return 'not-done'
+        return 'done' if 'merged' in states else 'closed'
+
+    @staticmethod
+    def _pr_states(tid, wanted, since, observations):
+        """The last observed state in this run of each pair of `wanted`, as
+        a set; None in it for one that was not observed."""
         seen_as = {}  # pair -> its last state; a merge is the last one
         for row in observations:
             pair = (row.get('repo'), row.get('pr'))
@@ -4925,10 +5012,47 @@ class Recorder:
                     and since and str(row.get('observed_at')) >= since
                     and pair in wanted and seen_as.get(pair) != 'merged'):
                 seen_as[pair] = row.get('state')
-        states = {seen_as.get(pair) for pair in wanted}
-        if not wanted or not states <= {'merged', 'closed'}:
-            return 'not-done'
-        return 'done' if 'merged' in states else 'closed'
+        return {seen_as.get(pair) for pair in wanted}
+
+    def merged(self, tid, observations):
+        """Whether control itself saw the pull requests of the ticket's
+        current run merged: it verified every one that was seen, and each is
+        merged, or closed next to a merged one. From the merge poll's rows
+        and from fleetd's own recorded reads right at the merge
+        (`MERGE_SEEN`), since the poll comes after the run. Never from a
+        worker's line or the manifest."""
+        with self._lock:
+            facts = self.index.tickets.get(tid)
+            if facts is None or facts.prs_seen_over:
+                return False
+            wanted, since = set(facts.prs_verified), facts.since
+            floor = facts.spawn_floor()
+            rows = []
+            for entry in self.index.lines.get(tid, []) + self._lines.get(
+                    tid, []):
+                found = MERGE_SEEN.match(entry.get('line') or '')
+                gen = entry.get('generation')
+                if (found and entry.get('kind') == cl.MERGE_ATTEMPT
+                        and _int_ok(gen) and (floor is None or gen > floor)):
+                    rows.append({'kind': 'merge', 'tid': tid,
+                                 'repo': found.group(1),
+                                 'pr': int(found.group(2)),
+                                 'state': 'merged',
+                                 'observed_at': entry.get('at')})
+            if not set(facts.prs_seen) <= wanted:
+                return False
+        states = self._pr_states(tid, wanted, since,
+                                 list(observations) + rows)
+        return 'merged' in states and states <= {'merged', 'closed'}
+
+    def unverified_pairs(self, tid):
+        """The pull requests that were seen and neither verified nor
+        judged."""
+        with self._lock:
+            facts = self.index.tickets.get(tid)
+            return [pair for pair in (facts.prs_seen if facts else ())
+                    if pair not in facts.prs_verified
+                    and pair not in facts.pr_settled]
 
     def spawn_recorded(self, tid, step, generation):
         """`FactsIndex.spawn_recorded`: is there a record from before the
@@ -4940,29 +5064,262 @@ class Recorder:
         with self._lock:
             return self.index.spawned_in_run(tid)
 
+    def _spawns_of_run(self, tid):
+        """[(generation, position)] of the workers of the current run
+        (caller holds the lock)."""
+        facts = self.index.tickets.get(tid)
+        floor = facts.spawn_floor() if facts is not None else None
+        late = self.index.late.get(tid, ())
+        return [(gen, pos) for pos, gen in self.index.spawns.get(tid, {})
+                if (floor is None or gen > floor) and (pos, gen) not in late]
+
+    def ran_in_run(self, tid, position):
+        with self._lock:
+            return any(pos == position
+                       for _gen, pos in self._spawns_of_run(tid))
+
     def open_of(self, tid):
         """'none', 'some' or 'unknown': is a question of the ticket open?
         Reads notes.md now and records nothing. `unknown` when the file or
         the ledger cannot be read."""
         try:
+            if not self._loaded_once:
+                return 'unknown'
+            if self.open_keys(tid):
+                return 'some'
             notes = read_notes(tid, self._repos_root(tid))
-            if notes is None or not self._loaded_once:
+            if notes is None:
                 return 'unknown'
             with self._lock:
                 facts = self.index.tickets.get(tid)
-                entries = (list(facts.questions.values())
-                           if facts is not None else [])
-            if any(entry['state'] == OPEN for entry in entries):
-                return 'some'
-            # A released key matches its exact text only (match_questions).
-            released = {entry['text'] for entry in entries}
-            return ('some' if any((text or EMPTY_QUESTION) not in released
-                                  for state, text in read_questions(notes)
+                released = set(facts.questions) if facts is not None else ()
+            return ('some' if any(question_key(text) not in released
+                                  for state, text in read_questions(
+                                      notes, exact=True)
                                   if state == OPEN) else 'none')
         except Exception as exc:  # noqa: BLE001 - unknown starts nothing
             self._log(f'questions of {tid} not read '
                       f'({type(exc).__name__}: {exc})')
             return 'unknown'
+
+    def open_keys(self, tid, state=OPEN):
+        """The open question keys of the run, in the order of the record;
+        with RELEASED the answered ones."""
+        with self._lock:
+            facts = self.index.tickets.get(tid)
+            return [key for key, entry in (facts.questions.items()
+                                           if facts is not None else ())
+                    if entry['state'] == state]
+
+    def open_texts(self, tid, asked=()):
+        """The texts of the open questions: those on record, then the open
+        bullets of notes.md and `asked` that are not on record yet."""
+        notes = read_notes(tid, self._repos_root(tid))
+        with self._lock:
+            facts = self.index.tickets.get(tid)
+            known = dict(facts.questions) if facts is not None else {}
+        found = {key: entry['text'] for key, entry in known.items()
+                 if entry['state'] == OPEN}
+        for text in [text for state, text in read_questions(
+                notes or b'', exact=True) if state == OPEN] + list(asked):
+            if question_key(text) not in known:
+                found[question_key(text)] = text
+        return list(found.values())
+
+    def _answers_of(self, tid):
+        """What `see_questions` last read of the answers."""
+        return self._answers.get(tid) or dc.Answers('', {}, {})
+
+    def block_text(self, tid, block, text):
+        """The text a question of the worker's hold block `block` is on
+        record with. A block is a new act of the worker: with a question
+        that is answered already, it is asked again, except by the block
+        that the answer was for. (A bullet stays in the file after its
+        answer, so it is never asked again.)"""
+        key = question_key(text)
+        if key not in self.open_keys(tid, RELEASED):
+            return text
+        _record, request = self._answers_of(tid).by_key.get(key, (None, {}))
+        if ((request or {}).get('ext') or {}).get('block') == block:
+            return text
+        again = asked_again(text, block)
+        self._again[question_key(again)] = key
+        return again
+
+    def blocks_asked(self, tid, besides):
+        """How many hold blocks a person was asked about since the ticket's
+        latest start (a run can have several), the one named `besides` not
+        counted."""
+        since = (self.start_of(tid) or {}).get('seq', 0)
+        return sum(seq > since and block != besides for block, seq in
+                   self._answers_of(tid).blocks.items())
+
+    def see_questions(self, tid, asked, position, generation, block=''):
+        """Take in what persons answered and what is asked now: the open
+        bullets of notes.md and `asked`, the texts of the worker's hold
+        block `block`. '' or a wait code. Managed, main thread; call `settle`
+        after it: what it records is in memory first, and both the answers
+        and the questions are still there after a kill.
+
+        An answer releases the key its request names, and nothing else does.
+        It is looked up by the run and not by a hold, so none is lost with
+        the store."""
+        try:
+            if not self.usable():
+                return 'FACTS_PENDING'
+            epoch = self.epoch_of(tid)
+            found = dc.answers(self.ledger, tid, epoch)
+            self._see_fault()
+            if found.code != dc.OK:
+                return 'FACTS_PENDING'
+            self._answers[tid] = found
+            opened = self.open_keys(tid)
+            for key, (record, _request) in found.by_key.items():
+                if key in opened and self._release_keys(
+                        tid, None, VIA_LEDGER, record['seq'], epoch,
+                        generation, only={key}):
+                    self._write_file(tid)
+            notes = read_notes(tid, self._repos_root(tid))
+            obs = {'asked': [[OPEN, self.block_text(tid, block, text)]
+                             for text in asked]}
+            if notes is not None:
+                obs['questions'] = [list(q) for q in read_questions(
+                    notes, exact=True)]
+            with self._lock:
+                facts = self.index.ticket(tid)
+                known = set(facts.questions) | facts.released_early
+            if any(state == OPEN and question_key(text) not in known
+                   for state, text in obs.get('questions', [])
+                   + obs['asked']):
+                self._submit({'k': 'questions', 'tid': tid, 'pos': position,
+                              'gen': generation, 'obs': obs})
+            return ''
+        except Exception as exc:  # noqa: BLE001 - the step waits
+            self._log(f'questions of {tid} not taken in '
+                      f'({type(exc).__name__}: {exc})')
+            return 'FACTS_PENDING'
+
+    def asked_at(self, tid, step):
+        """Where a question that stops `step` came from: the position of the
+        run's latest worker, once the implement step ran or while the plan
+        is still written, else ''."""
+        with self._lock:
+            if (step not in PRE_GATE
+                    and self.index.step_of_run(tid, 'STEP_4') is None):
+                return ''
+            found = self._spawns_of_run(tid)
+            return max(found)[1] if found else ''
+
+    def answered_place(self, tid, position):
+        """Where the ticket goes on after its last answer (design 5.3):
+        `position`, the step that asked, when the question was asked after
+        the implement step and the plan is the request's, or when there is
+        no plan yet; else the reconcile step. '' when the ledger does not
+        say it now."""
+        if _STEP_OF.match(position or '').group(0) in PRE_GATE:
+            return position
+        found = dc.answers(self.ledger, tid, self.epoch_of(tid))
+        if found.code != dc.OK:
+            return ''
+        _record, request = max(found.by_key.values(), default=(None, None),
+                               key=lambda pair: pair[0]['seq'])
+        plan = self.plan_now(tid)
+        with self._lock:
+            step4 = self.index.step_of_run(tid, 'STEP_4')
+        if (position and request and step4 is not None
+                and request['seq'] > step4 and plan is not None and plan.ok
+                and plan.content_id == request['plan_id']):
+            return position
+        return 'STEP_3_5'
+
+    def ask_question(self, tid, hold, generation, position, offered=None,
+                     may_ask=True, timeout=5.0, block=''):
+        """The open request for one open question of the ticket, made when
+        there is none (design 7). `offered`: {key: answers} of the worker's
+        hold block `block`. Call `see_questions` and `settle` first.
+
+        The first open bullet of notes.md comes first, then what else is
+        open. The person reads control's own copy of the question and of the
+        section it stands in, so a changed file changes nothing. One request
+        per run and question, however often the section or the hold
+        changes."""
+        offered = offered or {}
+        try:
+            opened = self.open_keys(tid)
+            found = dc.asked(self.ledger, tid, hold, QUESTION_TYPE)
+            self._see_fault()
+            if found.code != dc.OK:
+                return Question('FACTS_PENDING', '', '', None)
+            old = found.request
+            epoch = self.epoch_of(tid)
+            had = (old or {}).get('ext') or {}
+            if had.get('epoch') == epoch and had.get('key') in opened:
+                return Question('', '', '', old)
+            notes = read_notes(tid, self._repos_root(tid))
+            if not opened:
+                return Question('NOTES_UNREADABLE' if notes is None
+                                else 'FACTS_PENDING', '', '', None)
+            if not may_ask:
+                return Question('', '', '', None)
+            order = [question_key(text) for state, text in read_questions(
+                notes or b'', exact=True) if state == OPEN]
+            key = next((k for k in order if k in opened), opened[0])
+            with self._lock:
+                text = self.index.tickets[tid].questions[key]['text']
+            plan = self.plan_now(tid)
+            data = text.encode('utf-8', 'replace')
+
+            def compute(section=b'\n'.join(question_lines(notes or b''))):
+                source = cid.QuestionSource(
+                    None, hashlib.sha256(data).hexdigest(), text=data,
+                    section=section)
+                return cid.compute(tid, QUESTION_TYPE, 'question-v1', source)
+
+            content = compute()
+            if not content.ok:  # too long to show, or no text at all
+                content = compute(data)
+            ext = {'hold': hold, 'epoch': epoch, 'reason': 'question-open',
+                   'key': key, 'text': shown_text(redact(text)),
+                   'block': block if key in offered else ''}
+            first = self._again.get(key)
+            if key in offered and first:
+                # Which question it is, and what the last answer to it was.
+                ext['again_of'] = first
+                _seq, ext['answered_before'] = max((
+                    (r['seq'], shown_text(redact(
+                        (r.get('ext') or {}).get('text') or r['answer'])))
+                    for k, (r, made) in self._answers_of(tid).by_key.items()
+                    if first in (k, made['ext'].get('again_of'))),
+                    default=(0, '?'))
+            if offered.get(key):
+                ext['options_by'] = 'worker'
+            got = []
+
+            def write():
+                got.append(dc.create_request(
+                    self.ledger, tid, QUESTION_TYPE, lambda: content,
+                    QUESTION_OPEN, [*offered.get(key, ()), ANSWERED],
+                    generation=generation,
+                    plan_id=(plan.content_id if plan is not None and plan.ok
+                             else None),
+                    position=position, ext=ext,
+                    repeat_ext=('epoch', 'key')))
+                return got[-1]
+
+            code = self._write_now(tid, timeout, write)
+            if code:
+                return Question('DECISION_NOT_RECORDED', code, '', old)
+            return Question('', '', '', got[-1].record)
+        except Exception as exc:  # noqa: BLE001 - the hold stays
+            self._log(f'question of {tid} not asked '
+                      f'({type(exc).__name__}: {exc})')
+            return Question('FACTS_PENDING', '', '', None)
+
+    def drop_question(self, tid, request, timeout=5.0):
+        """Nobody needs the answer any more. A request that could not be
+        voided expires; its answer would change nothing."""
+        self._write_now(tid, timeout, lambda: dc.void(
+            self.ledger, request['request'], 'cancelled'))
 
     def _write_now(self, tid, timeout, write):
         """Append one record of `tid` on this thread. '' when it is written,
@@ -5669,6 +6026,7 @@ class Recorder:
         handler = {'dispatch': self._apply_dispatch,
                    'spawn': self._apply_spawn,
                    'reap': self._apply_reap,
+                   'questions': self._apply_questions,
                    'gate': self._apply_gate,
                    'terminal': self._apply_terminal,
                    'start': self._apply_start,
@@ -5691,6 +6049,10 @@ class Recorder:
         if reap_mark_ext_ok(ext) and ext['ticket'] == tid:
             self._queue_job(Job('note', tid, {'topic': TOPIC_REAP_MARK,
                                               'ext': dict(ext)}))
+
+    def _apply_questions(self, tid, intent):
+        self._observe(tid, intent.get('obs') or {}, 'boundary',
+                      intent.get('gen'), intent.get('pos'))
 
     def _apply_note(self, tid, intent):
         """A slice 4c note (`note`), checked again here."""
@@ -6142,13 +6504,16 @@ class Recorder:
                     notes.append((FACT_CLASS, new, facts.cls or None, src))
                     facts.cls = new
             bullets = obs.get('questions') if gated_q else None
+            if obs.get('asked'):
+                # A worker's hold block (managed) asks at any step.
+                bullets = (bullets or []) + obs['asked']
             if isinstance(bullets, list):
                 clean = [(s, t) for s, t in (tuple(b) for b in bullets
                                              if isinstance(b, (list, tuple))
                                              and len(b) == 2)
                          if s in (OPEN, ANSWERED) and isinstance(t, str)]
                 changes, present = match_questions(
-                    facts.questions, clean, keep_empty=self._managed)
+                    facts.questions, clean, exact=self._managed)
                 # Open keys no bullet matched (the bullet was deleted or
                 # reworded past matching): still open, counted on health.
                 facts.question_unmatched = sum(

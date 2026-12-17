@@ -1,0 +1,727 @@
+{
+"human": [
+[
+0,
+"not_answered",
+[],
+[
+[
+"tracker-comment",
+"source \"$LINEAR_API\"; save_comment \"$TID\" \"$BODY\"",
+"\ud83d\udd12 **Pipeline held \u2014 waiting on you** \u00b7 `hold:TST-1:g0:a1`\n\n**Blocks:** all\n\n1. Which one?\n2. When?\n\nReply in a comment **quoting `hold:TST-1:g0:a1`** to release the pipeline.\nAnswer by number; unanswered questions will be asked again."
+],
+[
+"flow-needs-info",
+"needs-info",
+""
+],
+[
+"fleet-notify",
+[
+"bash",
+"@REPO@/fleet-controller/lib/fleet-notify.sh",
+"TST-1",
+"@DIR@/logs",
+"created"
+],
+""
+]
+],
+[
+"STEP_4",
+1,
+"human",
+"hold:TST-1:g0:a1",
+"stuck | here",
+1
+],
+[]
+],
+[
+0,
+"unavailable",
+[],
+[],
+[
+"STEP_4",
+1,
+"human",
+"hold:TST-1:g0:a1",
+"stuck | here",
+1
+],
+[]
+],
+[
+0,
+"answered",
+[],
+[
+[
+"hold-released-emit",
+"TST-1",
+""
+]
+],
+[
+"STEP_4",
+0,
+"",
+"",
+"stuck | here",
+1
+],
+[]
+],
+[
+"|META|human-hold|waiting|{\"parse_status\": \"ok\", \"reason\": \"stuck | here\", \"blocks\": \"all\", \"questions\": [{\"id\": 1, \"text\": \"Which one?\"}, {\"id\": 2, \"text\": \"When?\", \"options\": [\"now\"]}]}",
+"|META|human-hold-released|info|hold:TST-1:g0:a1"
+],
+[
+1,
+"not_answered",
+[],
+[
+[
+"tracker-comment",
+"source \"$LINEAR_API\"; save_comment \"$TID\" \"$BODY\"",
+"\ud83d\udd12 **Pipeline held \u2014 waiting on you** \u00b7 `hold:TST-1:g0:a2`\n\n**Blocks:** all\n\n1. Which one?\n2. When?\n\nReply in a comment **quoting `hold:TST-1:g0:a2`** to release the pipeline.\nAnswer by number; unanswered questions will be asked again."
+],
+[
+"flow-needs-info",
+"needs-info",
+""
+],
+[
+"fleet-notify",
+[
+"bash",
+"@REPO@/fleet-controller/lib/fleet-notify.sh",
+"TST-1",
+"@DIR@/logs",
+"created"
+],
+""
+]
+],
+[
+"STEP_4",
+1,
+"human",
+"hold:TST-1:g0:a2",
+"stuck | here",
+2
+],
+[]
+],
+[
+1,
+"unavailable",
+[],
+[],
+[
+"STEP_4",
+1,
+"human",
+"hold:TST-1:g0:a2",
+"stuck | here",
+2
+],
+[]
+],
+[
+1,
+"answered",
+[],
+[
+[
+"hold-released-emit",
+"TST-1",
+""
+]
+],
+[
+"STEP_4",
+0,
+"",
+"",
+"stuck | here",
+2
+],
+[]
+],
+[
+"|META|human-hold|waiting|{\"parse_status\": \"ok\", \"reason\": \"stuck | here\", \"blocks\": \"all\", \"questions\": [{\"id\": 1, \"text\": \"Which one?\"}, {\"id\": 2, \"text\": \"When?\", \"options\": [\"now\"]}]}",
+"|META|human-hold-released|info|hold:TST-1:g0:a2"
+],
+[
+2,
+"not_answered",
+[],
+[
+[
+"tracker-comment",
+"source \"$LINEAR_API\"; save_comment \"$TID\" \"$BODY\"",
+"\ud83d\udd12 **Pipeline held \u2014 waiting on you** \u00b7 `hold:TST-1:g0:a3`\n\n**Blocks:** all\n\n1. Which one?\n2. When?\n\nReply in a comment **quoting `hold:TST-1:g0:a3`** to release the pipeline.\nAnswer by number; unanswered questions will be asked again."
+],
+[
+"flow-needs-info",
+"needs-info",
+""
+],
+[
+"fleet-notify",
+[
+"bash",
+"@REPO@/fleet-controller/lib/fleet-notify.sh",
+"TST-1",
+"@DIR@/logs",
+"created"
+],
+""
+]
+],
+[
+"STEP_4",
+1,
+"human",
+"hold:TST-1:g0:a3",
+"stuck | here",
+3
+],
+[]
+],
+[
+2,
+"unavailable",
+[],
+[],
+[
+"STEP_4",
+1,
+"human",
+"hold:TST-1:g0:a3",
+"stuck | here",
+3
+],
+[]
+],
+[
+2,
+"answered",
+[],
+[
+[
+"hold-released-emit",
+"TST-1",
+""
+]
+],
+[
+"STEP_4",
+0,
+"",
+"",
+"stuck | here",
+3
+],
+[]
+],
+[
+"|META|human-hold|waiting|{\"parse_status\": \"ok\", \"reason\": \"stuck | here\", \"blocks\": \"all\", \"questions\": [{\"id\": 1, \"text\": \"Which one?\"}, {\"id\": 2, \"text\": \"When?\", \"options\": [\"now\"]}]}",
+"|META|human-hold-released|info|hold:TST-1:g0:a3"
+],
+[
+3,
+"not_answered",
+[
+{
+"notify_gate_stop": [
+"TST-1",
+"HUMAN_HOLD_EXHAUSTED"
+]
+}
+],
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"stuck | here",
+3
+],
+[]
+],
+[
+3,
+"unavailable",
+[],
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"stuck | here",
+3
+],
+[]
+],
+[
+3,
+"answered",
+[],
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"stuck | here",
+3
+],
+[]
+],
+[
+"|META|human-hold|waiting|{\"parse_status\": \"ok\", \"reason\": \"stuck | here\", \"blocks\": \"all\", \"questions\": [{\"id\": 1, \"text\": \"Which one?\"}, {\"id\": 2, \"text\": \"When?\", \"options\": [\"now\"]}]}",
+"|META|gate-stop|fail|HUMAN_HOLD_EXHAUSTED",
+"|META|human-hold-released|info|retired: HUMAN_HOLD_EXHAUSTED"
+],
+[
+4,
+"not_answered",
+[
+{
+"notify_gate_stop": [
+"TST-1",
+"HUMAN_HOLD_EXHAUSTED"
+]
+}
+],
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"stuck | here",
+3
+],
+[]
+],
+[
+4,
+"unavailable",
+[],
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"stuck | here",
+3
+],
+[]
+],
+[
+4,
+"answered",
+[],
+[],
+[
+"STEP_4",
+0,
+"",
+"",
+"stuck | here",
+3
+],
+[]
+],
+[
+"|META|human-hold|waiting|{\"parse_status\": \"ok\", \"reason\": \"stuck | here\", \"blocks\": \"all\", \"questions\": [{\"id\": 1, \"text\": \"Which one?\"}, {\"id\": 2, \"text\": \"When?\", \"options\": [\"now\"]}]}",
+"|META|gate-stop|fail|HUMAN_HOLD_EXHAUSTED",
+"|META|human-hold-released|info|retired: HUMAN_HOLD_EXHAUSTED"
+]
+],
+"questions": [
+[
+[
+[
+"open",
+"Which one is it?"
+],
+[
+"open",
+""
+],
+[
+"open",
+"Why `x`?"
+],
+[
+"answered",
+"Done?"
+],
+[
+"open",
+"long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long"
+]
+],
+[
+[
+"24d2a5b34e2aa03e68a4cbcb53bb34d5e162159f4e5008892d9ca33beed3a4e3",
+"Which one is it?",
+"open",
+true
+],
+[
+"e61d6362302f8b6d3ae09a74a33e4eca229d3b8e3b53aa187717e06c40f8a625",
+"Why `x`?",
+"open",
+true
+],
+[
+"5ec231d9f7d1eb5a7cad438f0206840aab5033ab3d7c26be69702417230114c9",
+"long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long",
+"open",
+true
+]
+],
+[
+"24d2a5b34e2aa03e68a4cbcb53bb34d5e162159f4e5008892d9ca33beed3a4e3",
+"5ec231d9f7d1eb5a7cad438f0206840aab5033ab3d7c26be69702417230114c9",
+"e61d6362302f8b6d3ae09a74a33e4eca229d3b8e3b53aa187717e06c40f8a625"
+],
+[
+[
+"open",
+"Which one is it?"
+],
+[
+"open",
+""
+],
+[
+"open",
+"Why `x`?"
+],
+[
+"answered",
+"Done?"
+],
+[
+"open",
+"long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long"
+]
+]
+],
+[],
+[
+[
+[
+"open",
+"Which one is it?"
+],
+[
+"open",
+""
+],
+[
+"open",
+"Why `x`?"
+],
+[
+"answered",
+"Done?"
+],
+[
+"open",
+"long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long"
+]
+],
+[
+[
+"24d2a5b34e2aa03e68a4cbcb53bb34d5e162159f4e5008892d9ca33beed3a4e3",
+"Which one is it?",
+"open",
+true
+],
+[
+"e61d6362302f8b6d3ae09a74a33e4eca229d3b8e3b53aa187717e06c40f8a625",
+"Why `x`?",
+"open",
+true
+],
+[
+"5ec231d9f7d1eb5a7cad438f0206840aab5033ab3d7c26be69702417230114c9",
+"long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long",
+"open",
+true
+]
+],
+[
+"24d2a5b34e2aa03e68a4cbcb53bb34d5e162159f4e5008892d9ca33beed3a4e3",
+"5ec231d9f7d1eb5a7cad438f0206840aab5033ab3d7c26be69702417230114c9",
+"e61d6362302f8b6d3ae09a74a33e4eca229d3b8e3b53aa187717e06c40f8a625"
+],
+[
+[
+"open",
+"Which one is it?"
+],
+[
+"open",
+""
+],
+[
+"open",
+"Why `x`?"
+],
+[
+"answered",
+"Done?"
+],
+[
+"open",
+"long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long"
+]
+]
+],
+[
+[
+"24d2a5b34e2aa03e68a4cbcb53bb34d5e162159f4e5008892d9ca33beed3a4e3",
+"Which one is it?",
+"open"
+],
+[
+"e61d6362302f8b6d3ae09a74a33e4eca229d3b8e3b53aa187717e06c40f8a625",
+"Why `x`?",
+"open"
+],
+[
+"5ec231d9f7d1eb5a7cad438f0206840aab5033ab3d7c26be69702417230114c9",
+"long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long",
+"open"
+]
+],
+[
+[
+[
+"open",
+"Which one is it? The left one?"
+],
+[
+"answered",
+"Why `x`?"
+]
+],
+[
+[
+"482d17ada535094ef7ba8225d6a1499c40a22cb4af34ed14fab9f94aa6d79a4f",
+"Which one is it? The left one?",
+"open",
+true
+]
+],
+[
+"482d17ada535094ef7ba8225d6a1499c40a22cb4af34ed14fab9f94aa6d79a4f"
+],
+[
+[
+"open",
+"Which one is it? The left one?"
+],
+[
+"answered",
+"Why `x`?"
+]
+]
+],
+[
+[
+"24d2a5b34e2aa03e68a4cbcb53bb34d5e162159f4e5008892d9ca33beed3a4e3",
+"Which one is it? The left one?",
+"open"
+],
+[
+"e61d6362302f8b6d3ae09a74a33e4eca229d3b8e3b53aa187717e06c40f8a625",
+"Why `x`?",
+"open"
+],
+[
+"5ec231d9f7d1eb5a7cad438f0206840aab5033ab3d7c26be69702417230114c9",
+"long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long",
+"open"
+]
+],
+[
+[],
+[],
+[],
+[]
+],
+[
+[
+"24d2a5b34e2aa03e68a4cbcb53bb34d5e162159f4e5008892d9ca33beed3a4e3",
+"Which one is it? The left one?",
+"open"
+],
+[
+"e61d6362302f8b6d3ae09a74a33e4eca229d3b8e3b53aa187717e06c40f8a625",
+"Why `x`?",
+"open"
+],
+[
+"5ec231d9f7d1eb5a7cad438f0206840aab5033ab3d7c26be69702417230114c9",
+"long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long",
+"open"
+]
+],
+[
+[
+"fleetd-lines-start",
+{
+"intent": "@ID@"
+}
+],
+[
+"gate-seen",
+{
+"epoch": 0,
+"generation": 1,
+"intent": "@ID@",
+"position": "STEP_2_5",
+"ticket": "TST-1"
+}
+],
+[
+"ticket-fact",
+{
+"epoch": 0,
+"fact": "questions",
+"from": null,
+"generation": 1,
+"intent": "@ID@",
+"position": "STEP_2_5",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": {
+"key": "24d2a5b34e2aa03e68a4cbcb53bb34d5e162159f4e5008892d9ca33beed3a4e3",
+"state": "open",
+"text": "Which one is it?"
+}
+}
+],
+[
+"ticket-fact",
+{
+"epoch": 0,
+"fact": "questions",
+"from": null,
+"generation": 1,
+"intent": "@ID@",
+"position": "STEP_2_5",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": {
+"key": "e61d6362302f8b6d3ae09a74a33e4eca229d3b8e3b53aa187717e06c40f8a625",
+"state": "open",
+"text": "Why `x`?"
+}
+}
+],
+[
+"ticket-fact",
+{
+"epoch": 0,
+"fact": "questions",
+"from": null,
+"generation": 1,
+"intent": "@ID@",
+"position": "STEP_2_5",
+"source": "first-sight",
+"ticket": "TST-1",
+"value": {
+"key": "5ec231d9f7d1eb5a7cad438f0206840aab5033ab3d7c26be69702417230114c9",
+"state": "open",
+"text": "long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long"
+}
+}
+],
+[
+"approval-cleared",
+{
+"epoch": 0,
+"generation": 1,
+"intent": "@ID@",
+"reason": "mismatch",
+"ticket": "TST-1"
+}
+],
+[
+"ticket-fact",
+{
+"epoch": 0,
+"fact": "questions",
+"from": {
+"key": "24d2a5b34e2aa03e68a4cbcb53bb34d5e162159f4e5008892d9ca33beed3a4e3",
+"state": "open",
+"text": "Which one is it?"
+},
+"generation": 1,
+"intent": "@ID@",
+"position": "STEP_4",
+"source": "boundary",
+"ticket": "TST-1",
+"value": {
+"key": "24d2a5b34e2aa03e68a4cbcb53bb34d5e162159f4e5008892d9ca33beed3a4e3",
+"state": "open",
+"text": "Which one is it? The left one?"
+}
+}
+],
+[
+"reap-mark",
+{
+"epoch": 0,
+"generation": 1,
+"intent": "@ID@",
+"reap_seq": 7,
+"ticket": "TST-1"
+}
+],
+[
+"reap-mark",
+{
+"epoch": 0,
+"generation": 1,
+"intent": "@ID@",
+"reap_seq": 10,
+"ticket": "TST-1"
+}
+]
+],
+[
+{
+"24d2a5b34e2aa03e68a4cbcb53bb34d5e162159f4e5008892d9ca33beed3a4e3": {
+"state": "open",
+"text": "Which one is it? The left one?"
+},
+"5ec231d9f7d1eb5a7cad438f0206840aab5033ab3d7c26be69702417230114c9": {
+"state": "open",
+"text": "long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long"
+},
+"e61d6362302f8b6d3ae09a74a33e4eca229d3b8e3b53aa187717e06c40f8a625": {
+"state": "open",
+"text": "Why `x`?"
+}
+},
+true,
+true
+]
+],
+"two-user": "the same"
+}

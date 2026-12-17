@@ -139,7 +139,7 @@ Since fleet-controller 0.107.0 (slice 7) fleetd also records, at the same bounda
 
 ## 7. What each transition needs in a managed deployment
 
-Control enforcement, slice E2c (fleet-controller 0.136.0). A managed fleetd asks `enforce.judge` before each worker (`_judged_locked`) and the same rule once more directly before the fork (`_enforce_guard`). Every step below also needs a person's start record of the run and settled facts, and from `STEP_3_5` on no open question. The gate steps (`STEP_2_5`, `STEP_3`) are not judged, and `STEP_6` only before a retro worker: when that one may not start, the run ends as `done` without it. Elsewhere this section does not apply.
+Control enforcement, slices E2c and E2d (fleet-controller 0.136.0 and 0.137.0). A managed fleetd asks `enforce.judge` before each worker (`_judged_locked`) and the same rule once more directly before the fork (`_enforce_guard`). Every step below also needs a person's start record of the run and settled facts, and from `STEP_3_5` on no open question. The gate steps (`STEP_2_5`, `STEP_3`) are not judged, and `STEP_6` only for an open question and before a retro worker: when that one may not start, the run ends as `done` without it. A ticket whose pull requests control itself saw merged is not held by a question: the rest of `STEP_5` is left out and the run ends. Any other run ends only when fleetd knows that no question is open, also after the retro worker. Elsewhere this section does not apply.
 
 | Step | Needs | When it is missing |
 |---|---|---|
@@ -147,4 +147,4 @@ Control enforcement, slice E2c (fleet-controller 0.136.0). A managed fleetd asks
 | `STEP_4` | an approval that counts for the plan as it is now: the policy's in mode `auto` and for class `simple` in mode `semi-auto`, a person's otherwise, and a person's in every case after a rejection | fleetd writes the policy's. Else a hold of the kind `decision` |
 | `STEP_4_5`, `STEP_4_6`, `PR_ITERATE`, `STEP_5`, `STEP_5_5`, `STEP_6` | a `STEP_4` spawn record of this run | back to `STEP_3`; to `STEP_3_5` when a person said no after that record |
 
-A decision hold ends on a person's decision that names it: `approve` goes to `STEP_4`, `reject` to `STEP_3_5`. A gate reconcile that ends "held again" goes to `STEP_4`, where the rule asks the person. The entry and reapprove gates still run and can still hold with the kind `gate`. Details: `docs/control-recorded-facts.md`, "Who approves".
+A decision hold ends on a person's decision that names it: `approve` goes to `STEP_4`, `reject` to `STEP_3_5`. The answer to an open question goes to the step that asked when it was asked after `STEP_4` and the plan is the same, else to `STEP_3_5`. A gate reconcile that ends "held again" goes to `STEP_4`, where the rule asks the person. The entry and reapprove gates still run and can still hold with the kind `gate`. Details: `docs/control-recorded-facts.md`, "Who approves".

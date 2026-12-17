@@ -268,7 +268,7 @@ wait in memory; more are dropped and counted the same way.
 ## Enforcement
 
 Managed deployments only: a trusted deployment file with `managed: true`
-(openspec change `control-enforcement`, slices E2a to E2c, fleet-controller 0.134.0 to 0.136.0).
+(openspec change `control-enforcement`, slices E2a to E2d, fleet-controller 0.134.0 to 0.137.0).
 Everywhere else nothing in this section happens. **A managed fleetd starts no
 worker yet**: the self-check item `enforcement` fails
 (`ENFORCEMENT_INCOMPLETE`) until the last slice is merged.
@@ -339,8 +339,73 @@ queue and the pass over these holds take turns, and a hold that was not reached
 gets `FACTS_PENDING`. A ticket that the manifest calls
 cancelled is not asked about, is told once and keeps its hold.
 
-**The last step.** `STEP_6` is asked about only when a retro worker would
-start. When that worker may not start, or its start is refused for good, the
+**Open questions (0.137.0).** From `STEP_3_5` on an open question holds the
+ticket in every mode, before each worker, at `STEP_6` and before fleetd's
+merge. The hold is of the kind `decision` too, with the `hold_reason`
+`question-open`. Questions come first, then the plan.
+
+- **What is a question.** An open `[needs-human]` bullet, and each question of
+  a worker's hold block (`META|human-hold`); a block that names none asks its
+  reason. They become keys of the fact `questions`. A key is the hash of the
+  exact text: an edited bullet is another question and the first one stays
+  open. A bullet with no text gets a name of its own. While the plan is
+  written (`STEP_1` to `STEP_2_2`) only a hold block holds.
+- **The same block question again.** A worker that stops with a question that
+  was answered is asked about again, under a key of its own (`ext.again_of`,
+  `ext.answered_before`), and the notice names the answer from before. The
+  same block read twice is one question. A bullet stays in the file after its
+  answer, so it is never asked again.
+- **The request.** Type `open-question-answer`, scheme `question-v1` over
+  control's own copy of the text and the section, one at a time: the first
+  bullet of the file, then the others. `ext` has `hold`, `epoch`, `reason`,
+  `key`, `text` (secrets taken out, cut and cleaned), `block` (the name of the
+  hold block, or ''), and `options_by: worker` when the options before the
+  last one are the worker's (never `approve` or `reject`). The last option is always
+  `answered`; the person's text is in the decision's `ext.text`. A request
+  expires after 72 hours and gets a successor with a notice, with no limit.
+- **The answer.** An `enforced`, not revoked decision on a request of this
+  run releases the key that the request names (`decisions.answers`). Nothing
+  else does: not a deleted or ticked bullet, an approval of the plan, or a
+  tracker comment. It is looked for in every cycle and by the run, so one
+  given while fleetd was down, or before the store was lost, counts.
+- **Where it leads.** When no question is open: to the step that asked, if
+  the question was asked after `STEP_4` ran and the plan is the one the
+  request names; else to `STEP_3_5`. A step that writes the plan runs again.
+- **A hold block counts**, from the ledger, since the last start by a person.
+  One more than `FLEET_HOLD_MAX_ATTEMPTS` ends the run with
+  `HUMAN_HOLD_EXHAUSTED`; the notice has the question. A new start in the same
+  run asks it. A new run asks it only when the worker does. When
+  all its questions are answered fleetd clears `needs-info` and writes
+  `META|human-hold-released`, at the release or at the next intake. The intake
+  runs before the queue pass.
+- **Merged.** When control itself saw every pull request of the run merged
+  (the merge poll, or fleetd's own read right at the merge, recorded as
+  `observed: merged by <who> <owner>/<repo>#<n>`), a later question or notes
+  that cannot be read no longer hold. The rest of `STEP_5` is left out with
+  one log line, the run ends as `done`, and a person is told once what is
+  open. A worker's line, or fleetd's merge call alone, is no such proof. The
+  merge-poll sweep also reads the verified pull requests of a ticket that
+  waits for an answer or for readable notes at `STEP_4_6` or later. So a
+  person can merge instead of answering. They share the limit of given-up
+  pairs (`MERGE_POLL_GIVEN_UP_PER_SWEEP`, default 2 in a sweep). When managed
+  fleetd chooses which ones are read, the one not read for the longest time
+  first. One whose read failed (it is gone, or GitHub gave no answer) waits 10
+  minutes, then twice as long each time, at most an hour.
+- **Not merged.** The run ends only when fleetd knows that no question is
+  open. Notes that cannot be read, or a ledger that is busy, make it wait with
+  a code (`NOTES_UNREADABLE`, `FACTS_PENDING`). The same is asked after the
+  retro worker.
+- **Every stop is told.** The notice of a stop names the run and the
+  generation, since a notice goes out once per code and text. A stop with no
+  code of its own is told as `RUN_STOPPED`. The text is on disk before the run
+  ends, so a kill does not lose it. It stays in the list `over` of
+  `fleetd-spawn-hold.json`, like a question left open, until the notifier ran,
+  did not fail and Slack took the message. No later code and no new start
+  removes it (at most 100; past that the oldest goes, with a log line). After
+  a timeout a person can be told twice.
+
+**The last step.** `STEP_6` is asked about only for open questions (above) and
+when a retro worker would start. When that worker may not start, or its start is refused for good, the
 run ends as `done` without it, with one log line (`META|retro|skip`). Only what
 goes away by itself is waited for: a spawner with no room or no answer, or a
 fleetd that is not ready.
@@ -467,7 +532,7 @@ every 15 minutes.
 | `FACTS_PENDING` (brief) | the recorder is busy, or the ledger is locked |
 | `HOLD_STATE_UNKNOWN` (brief) | fleetd's store does not say whether the ticket is held |
 | `STEP_NOT_STORED` (brief) | fleetd could not write down where the ticket goes on, or could not finish the step before, and keeps it in memory (below) |
-| `JUDGE_AGAIN` (brief) | the rule gave another answer than "start" at the guard. Also while a question of the ticket is open (`question-open`): then tried after 1, 5, then every 15 minutes |
+| `JUDGE_AGAIN` (brief) | the rule gave another answer than "start" at the guard. |
 | `NO_START_RECORD` | no person started this run |
 | `SPAWN_NOT_RECORDED` | the start or spawn record could not be written: a locked ledger or a full disk |
 | `DECISION_NOT_RECORDED` | the same for a policy approval or a request |
@@ -501,7 +566,7 @@ the merge call:
 | Code | Meaning | Then |
 |---|---|---|
 | `NOT_READY` | fleetd is not ready, or the recorder is busy | the merge waits |
-| `QUESTION_OPEN` | a question of the ticket is open, or `notes.md` cannot be read | the merge waits |
+| `QUESTION_OPEN` | a question of the ticket is open, or `notes.md` cannot be read | the merge waits; an open question holds the ticket at its next step (above), and the review runs again after the answer |
 | `PERSON_MERGES` | the ticket is not in mode `auto` | a person merges |
 
 The two waits have no age limit: the merge is made when the cause is gone,
@@ -2568,6 +2633,9 @@ Set `FLEET_CONTROL_FACTS=false` and restart fleetd (design, "Rollback").
 - The ledger, the facts files, the hold file and the pending file stay on
   disk and are not read. The switch file `control-facts.on` names a fleetd
   that no longer runs, so `approve.sh` does nothing with it.
+- An older fleetd does not know the list of stops and open questions that
+  were not told yet (`over` in `fleetd-spawn-hold.json`) and drops it at its
+  first write. Look at the file before a rollback to one before 0.137.0.
 - Every pipeline-log line was written throughout, so no reader sees a gap.
 - Turning the setting on again takes a baseline of each ticket
   ("Epochs and baselines").

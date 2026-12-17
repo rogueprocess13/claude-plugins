@@ -292,7 +292,8 @@ class ControlLiveRead(_Base):
         self.assertEqual(gh.merges(), [])
         # fleetd's verify read carries no merge time: read again for it.
         self.assertEqual(len(gh.views()), 1)
-        self.assertIn('|META|auto-merge|info|observed: merged by worker',
+        # Managed only, the line names the pull request too.
+        self.assertIn('|META|auto-merge|info|observed: merged by worker\n',
                       self.text())
 
     def test_s2_merged_before_the_epoch_or_at_an_unknown_time_skips(self):

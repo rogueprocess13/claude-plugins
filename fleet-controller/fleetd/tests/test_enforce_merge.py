@@ -153,6 +153,42 @@ class _Managed(am._Base):
             yield said
 
 
+class AfterTheCall(_Managed):
+    """E2d: GitHub can take the call and merge later, so fleetd looks."""
+
+    def _lines(self):
+        return [line.split('|', 1)[1] for line in self._log().splitlines()
+                if '|observed: merged by' in line]
+
+    def test_merged_at_once_is_recorded(self):
+        real = orchestration.read_pr_live
+        for state, lines in (
+                ('MERGED', ['META|auto-merge|info|observed: merged by '
+                            'fleetd acme/web#12']), ('OPEN', []), ('', [])):
+            with self.subTest(state=state):
+                self.setUp()
+
+                def read(*args):
+                    live = real(*args)
+                    return ({**live, 'state': state, 'merged_at':
+                             '2099-01-01T00:00:00Z'} if self._merges()
+                            else live)
+                with mock.patch.object(orchestration,
+                                       'read_pr_live', read):
+                    self._reap()
+                self.assertEqual(self._merges(), [MERGE])
+                self.assertEqual(self._lines(), lines)
+
+    def test_merged_by_someone_else_names_the_pull_request(self):
+        live = json.loads(self.pr_json.read_text())
+        self.pr_json.write_text(json.dumps(
+            {**live, 'state': 'MERGED', 'mergedAt': '2099-01-01T00:00:00Z'}))
+        self._reap()
+        self.assertEqual(self._merges(), [])
+        self.assertEqual(self._lines(), [
+            'META|auto-merge|info|observed: merged by worker acme/web#12'])
+
+
 class NotReady(_Managed):
     """M4, the first half: the self-check fails at the merge."""
 

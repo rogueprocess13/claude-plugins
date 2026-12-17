@@ -18,7 +18,9 @@ kept here as well: they wait for a person, not for a try, so they have a list
 of their own (`dropped`). A ticket leaves it at its next start record. And
 the codes of a ticket that waits for another one (`blockers.PERSON_TEXT`) a
 person was told of, as long as it is queued (`blocked_told`). And, per ticket
-held for a decision, the request a person was told of (`asked_told`).
+held for a decision, the request a person was told of (`asked_told`). What a
+person must hear of a run that is over is a notice and no state: it has a list
+of its own (`over`) and stays there until it was told.
 
 A row goes away when a start succeeds or the ticket no longer waits in the
 queue. fleetd writes the rows to `<control root>/fleetd-spawn-hold.json`
@@ -26,16 +28,18 @@ queue. fleetd writes the rows to `<control root>/fleetd-spawn-hold.json`
 read back at start only when it is in the control directory: anywhere else a
 worker could write it to keep a notice quiet.
 
-Stdlib, `worker_file`, `spawner_client` and `enforce` only. Not thread-safe: the
-supervisor calls it under its lock.
+Stdlib, `worker_file`, `spawner_client`, `enforce` and `redact` only. Not
+thread-safe: the supervisor calls it under its lock.
 """
 
 import json
 import os
 import re
+import sys
 import time
 
 from fleetd import enforce, spawner_client, worker_file
+from fleetd.redact import redact
 
 #: Seconds before the second, the third and every later try.
 RETRY_SECS = (60, 300, 900)
@@ -49,10 +53,19 @@ NOTICES_PER_CYCLE = 3
 #: The most tickets in `dropped`; the oldest one a person was told of goes.
 DROPPED_LIMIT = 200
 
-_FILE_LIMIT = 262144
+#: The most notices in `over`; past it the oldest one goes, with a log line.
+OVER_LIMIT = 100
+
+#: Holds both full lists, also when each character is written as an escape.
+_FILE_LIMIT = 1048576
 _TID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z')
 _CODE = re.compile(r'[A-Z][A-Z0-9_]{0,63}\Z')
 _DETAIL = re.compile(r'[A-Za-z0-9_.-]{1,64}\Z')
+#: The characters of a worker's question a message shows, and what would be
+#: a mark in Slack or in the tracker.
+SHOWN_LIMIT = 200
+MORE_LIMIT = 600
+_NO_MARKS = str.maketrans({'`': "'", '<': '(', '>': ')'})
 _REQUEST = re.compile(r'[0-9a-f]{32}\Z')
 
 
@@ -121,16 +134,8 @@ _ENFORCE_TEXT = {
 }
 
 
-#: `JUDGE_AGAIN` with this detail: a person must answer first. It is tried
-#: on the times of the other codes a person puts right.
-QUESTION_OPEN = 'question-open'
-
-
 def _enforce_text(row):
     code, detail = row['code'], row['detail']
-    if code == 'JUDGE_AGAIN' and detail == QUESTION_OPEN:
-        return ('a question in the `Open Questions` of its notes is not '
-                'answered')
     if code == 'PLAN_UNREADABLE' and detail.startswith(
             enforce.SEVERAL_CHANGES):
         return ('it has no `simple-fix.md` and more than one openspec change, '
@@ -139,15 +144,23 @@ def _enforce_text(row):
     return _ENFORCE_TEXT[code]
 
 
-def _every_cycle(code, detail):
-    return code in TEMPORARY and detail != QUESTION_OPEN
-
-
 #: Why a ticket was dropped, and what its person reads.
 DROPPED_CODE = 'NO_START_RECORD'
 NOT_ACCEPTED = 'START_NOT_ACCEPTED'
 CANCELLED = 'TICKET_CANCELLED'
 LEFT_ALONE = 'RUN_LEFT_ALONE'
+#: Not dropped but over: the codes of the list `over`.
+QUESTION_LEFT = 'QUESTION_LEFT_OPEN'
+RUN_STOPPED = 'RUN_STOPPED'
+_OVER = (QUESTION_LEFT, RUN_STOPPED)
+#: What a later code makes untrue or of no use. An untold code that still
+#: holds is told together with the later one.
+_ENDED_BY = {
+    DROPPED_CODE: (LEFT_ALONE, CANCELLED),
+    NOT_ACCEPTED: (CANCELLED,),
+    CANCELLED: (NOT_ACCEPTED, LEFT_ALONE),
+    LEFT_ALONE: (DROPPED_CODE, CANCELLED),
+}
 _DROPPED_TEXT = {
     DROPPED_CODE: '{} was started under another ledger. Start it again.',
     NOT_ACCEPTED: '{} was not started: the time of the click is not later '
@@ -162,6 +175,11 @@ _DROPPED_TEXT = {
                 'it is not in the queue and it is not held. fleetd does not '
                 'go on with it by itself. Start it again, also when its work '
                 'is done, or cancel it.',
+    QUESTION_LEFT: 'the pull request of {} is merged, so its run ends and '
+                   'nothing waits for an answer, but {}. Look whether the '
+                   'merged work is right without it.',
+    RUN_STOPPED: '{} is stopped and needs a person. {}. Start it again when '
+                 'it can go on.',
 }
 
 
@@ -177,9 +195,55 @@ _ASK_TEXT = {
 }
 
 
+def quoted(text):
+    """A worker's words for a message: one bounded line of printable
+    characters as a code span, so that nothing in it is a mention, a link or
+    a mark. Secrets are taken out."""
+    text = ' '.join(redact(text).translate(_NO_MARKS).split())
+    return f'`{text[:SHOWN_LIMIT - 3]}...`' if len(
+        text) > SHOWN_LIMIT else f'`{text or "?"}`'
+
+
+def left_text(texts):
+    """What stays open when the run of a merged ticket ends. `texts`: the
+    questions fleetd knows of; none when the notes cannot be read."""
+    if not texts:
+        return ('its notes cannot be read, so fleetd cannot see whether a '
+                'question is open')
+    if len(texts) == 1:
+        return (f'a question is still open. The worker asked: '
+                f'{quoted(texts[0])}')
+    return (f'{len(texts)} questions are still open; they are in its notes '
+            f'or in its log. The first: {quoted(texts[0])}')
+
+
+def too_often_text(text):
+    """Why a run ended whose worker asked once too often."""
+    return (f'a worker stopped to ask more often than '
+            f'FLEET_HOLD_MAX_ATTEMPTS allows. Its last question is asked '
+            f'when you start the ticket again: {quoted(text)}')
+
+
+def asked_before(ext):
+    """That a question is one a person answered already, or ''."""
+    return ('' if 'answered_before' not in ext else
+            f' The same question was answered before in this run, with '
+            f'{quoted(ext["answered_before"])}, and the worker stopped with '
+            f'it again.')
+
+
 def ask_text(tid, request):
-    """The notice of one request for a decision on a plan."""
+    """The notice of one request for a decision on a plan, or for the answer
+    to an open question."""
     ext = request.get('ext') or {}
+    if ext.get('reason') == 'question-open':
+        return (f':question: {tid} waits for an answer. The worker asks: '
+                f'{quoted(ext.get("text"))}.{asked_before(ext)} '
+                f'Answer it on the dashboard; '
+                f'nothing runs for the ticket before that. An answer in the '
+                f'tracker, the notes or the chat does not count.'
+                + (' It replaces an earlier request, which counts no more.'
+                   if request.get('supersedes') else ''))
     other = str(ext.get('other_plan') or '')
     return (f':question: {tid} waits for a decision: '
             + _ASK_TEXT.get(ext.get('reason'), 'its plan needs a decision')
@@ -194,8 +258,10 @@ def ask_text(tid, request):
                if request.get('supersedes') else ''))
 
 
-def dropped_text(tid, code=DROPPED_CODE):
-    return ':warning: ' + _DROPPED_TEXT[code].format(tid)
+def dropped_text(tid, code=DROPPED_CODE, more='', before=()):
+    """`before`: the codes of earlier notices that nobody was told."""
+    return ':warning: ' + ' '.join(
+        _DROPPED_TEXT[c].format(tid, more) for c in (*before, code))
 
 
 def detail_of(name):
@@ -227,7 +293,7 @@ def notice_text(tid, row):
                 f'15 minutes; the hold clears by itself when a worker '
                 f'starts.')
     if row['code'] in _ENFORCE_TEXT:
-        again = ('every cycle' if _every_cycle(row['code'], row['detail'])
+        again = ('every cycle' if row['code'] in TEMPORARY
                  else 'after 1, 5, then every 15 minutes')
         return (f':warning: {tid} waits: {_enforce_text(row)}. '
                 f'Code: {code}. The step keeps its place and fleetd tries '
@@ -259,8 +325,10 @@ class SpawnHolds:
         self._path = path
         self._now = now or time.time
         self._rows = {}
-        # tid -> {'at', 'told', 'code', 'entry'}, the oldest first
+        # tid -> {'at', 'told', 'code', 'entry', 'before'}, the oldest first
         self._dropped = {}
+        self._over = []          # [tid, code, more], the oldest first
+        self._over_fails, self._over_again = 0, 0
         self._blocked_told = {}  # tid -> codes
         self._asked_told = {}    # tid -> request id
         self._clicks = set()     # (tid, code, entry) still in the queue
@@ -280,11 +348,20 @@ class SpawnHolds:
                     at, code = raw['at'], raw.get('code', DROPPED_CODE)
                     if (_TID.match(raw['tid']) and type(at) is int
                             and 0 <= at <= now + 60
-                            and code in _DROPPED_TEXT):
+                            and code in _ENDED_BY):
                         self._dropped[raw['tid']] = {
                             'at': at, 'told': raw.get('told') is True,
                             'code': code,
                             'entry': str(raw.get('entry', ''))[:40]}
+                        before = [c for c in raw.get('before') or ()
+                                  if c in _ENDED_BY]
+                        if before:
+                            self._dropped[raw['tid']]['before'] = before
+                for tid, code, more in (
+                        got.data.get('over') or [])[:OVER_LIMIT]:
+                    if _TID.match(tid) and code in _OVER:
+                        self._over.append([tid, code,
+                                           str(more)[:MORE_LIMIT]])
                 for tid, codes in (got.data.get('blocked_told')
                                    or {}).items():
                     if _TID.match(tid):
@@ -296,18 +373,23 @@ class SpawnHolds:
                         self._asked_told[tid] = request
         except Exception:  # noqa: BLE001 - no marks: a notice may repeat
             self._rows, self._dropped, self._blocked_told = {}, {}, {}
-            self._asked_told = {}
+            self._asked_told, self._over = {}, []
 
     def refused(self, tid, code, detail=''):
         """A start for `tid` failed with this code."""
         now = int(self._now())
         code = code if _CODE.match(str(code)) else 'SPAWNER_BAD_REPLY'
+        detail = detail if _DETAIL.match(str(detail)) else ''
         row = self._rows.setdefault(
-            tid, {'code': code, 'tries': 0, 'since': now, 'told': []})
-        row['tries'] = row['tries'] + 1 if row['code'] == code else 1
-        row['code'] = code
-        row['detail'] = detail if _DETAIL.match(str(detail)) else ''
-        row['again'] = now if _every_cycle(code, row['detail']) else (
+            tid, {'code': code, 'tries': 0, 'since': now, 'told': [],
+                  'detail': detail})
+        # A code of a managed deployment has another cause with another
+        # detail; the spawner's codes count on as they always did.
+        same = row['code'] == code and (row['detail'] == detail
+                                        or code not in _ENFORCE_TEXT)
+        row['tries'] = row['tries'] + 1 if same else 1
+        row['code'], row['detail'] = code, detail
+        row['again'] = now if code in TEMPORARY else (
             now + RETRY_SECS[min(row['tries'], len(RETRY_SECS)) - 1])
 
     def waits(self, tid):
@@ -317,6 +399,11 @@ class SpawnHolds:
 
     def code(self, tid):
         return (self._rows.get(tid) or {}).get('code', '')
+
+    def waiting(self, code):
+        """The tickets that wait with this code."""
+        return [tid for tid, row in self._rows.items()
+                if row['code'] == code]
 
     def drop(self, tid, code=DROPPED_CODE, entry=''):
         """The entry of `tid` starts nothing. `entry`: the time of a
@@ -332,13 +419,53 @@ class SpawnHolds:
         if entry:
             self._clicks.add(click)
         self._dropped.pop(tid, None)
+        before = [c for c in (*row.get('before', ()), row['code'])
+                  if c != code and code not in _ENDED_BY[c]
+                  ] if row and not row['told'] else []
         if len(self._dropped) >= DROPPED_LIMIT:
             old = next((t for t, row in self._dropped.items()
                         if row['told']), next(iter(self._dropped)))
             del self._dropped[old]
         self._dropped[tid] = {'at': int(self._now()), 'told': False,
                               'code': code, 'entry': entry}
+        if before:
+            self._dropped[tid]['before'] = before
         return True
+
+    def over(self, tid, code, more):
+        """The run of `tid` ends, and a person must hear `more`. Returns the
+        notice. `save` before the end, or a kill after it loses that. Only
+        `over_told` takes it away: no later code and no new start."""
+        row = [tid, code, more[:MORE_LIMIT]]
+        if row not in self._over:
+            if len(self._over) >= OVER_LIMIT:
+                old = self._over.pop(0)
+                print(f'fleetd[{os.getpid()}]: {old[0]}: its notice '
+                      f'{old[1]} was not told: {OVER_LIMIT} others wait',
+                      file=sys.stderr)
+            self._over.append(row)
+        return dropped_text(*row)
+
+    def over_notices(self):
+        """[(tid, text)] of `over`, the oldest first, at most
+        NOTICES_PER_CYCLE; nothing while the wait after a failure lasts."""
+        if self._now() < self._over_again:
+            return []
+        return self._in_turn('over', [(row[0], dropped_text(*row))
+                                      for row in self._over])
+
+    def over_failed(self, tid, text):
+        """This one was not sent. The next try waits as a refused start
+        does: a chat that takes nothing must not be asked in every cycle. It
+        goes on after this one, which may be the only one refused."""
+        self._turns['over'] = (tid, text)
+        self._over_fails += 1
+        self._over_again = self._now() + RETRY_SECS[
+            min(self._over_fails, len(RETRY_SECS)) - 1]
+
+    def over_told(self, text):
+        self._over_fails = 0
+        self._over = [row for row in self._over if dropped_text(*row) != text]
 
     def removed(self, tid):
         """The ticket's entries are out of the queue: what comes now is
@@ -349,12 +476,24 @@ class SpawnHolds:
 
     def left_alone(self):
         return {tid for tid, row in self._dropped.items()
-                if row['code'] == LEFT_ALONE}
+                if LEFT_ALONE in (row['code'], *row.get('before', ()))}
 
     def taken_up(self, tid):
         """The ticket stands still no more."""
         if tid in self.left_alone():
+            self._no_more(tid, LEFT_ALONE)
+
+    def _no_more(self, tid, code):
+        """`code` is not true of the ticket any more; another one that
+        nobody was told of is."""
+        row = self._dropped[tid]
+        left = [c for c in (*row.pop('before', ()), row['code']) if c != code]
+        if not left:
             del self._dropped[tid]
+            return
+        row['code'] = left.pop()
+        if left:
+            row['before'] = left
 
     def room(self):
         """Whether one more drops no row that nobody was told of."""
@@ -373,8 +512,9 @@ class SpawnHolds:
 
     def not_cancelled(self, tid):
         """The ticket's stage was put right."""
-        if (self._dropped.get(tid) or {}).get('code') == CANCELLED:
-            del self._dropped[tid]
+        row = self._dropped.get(tid) or {}
+        if CANCELLED in (row.get('code'), *row.get('before', ())):
+            self._no_more(tid, CANCELLED)
 
     def _in_turn(self, kind, notices):
         """At most NOTICES_PER_CYCLE of them, going on after the last one
@@ -390,12 +530,14 @@ class SpawnHolds:
     def dropped_notices(self):
         """[(tid, text)] not told yet, at most NOTICES_PER_CYCLE."""
         return self._in_turn('dropped', [
-            (tid, dropped_text(tid, row['code']))
+            (tid, dropped_text(tid, row['code'],
+                               before=row.get('before', ())))
             for tid, row in self._dropped.items() if not row['told']])
 
     def dropped_told(self, tid):
         if tid in self._dropped:
             self._dropped[tid]['told'] = True
+            self._dropped[tid].pop('before', None)
 
     def blocked_notices(self, waits):
         """[(tid, code, text)] not told yet, at most NOTICES_PER_CYCLE.
@@ -490,6 +632,8 @@ class SpawnHolds:
         if self._dropped:
             data['dropped'] = [dict(row, tid=tid)
                                for tid, row in self._dropped.items()]
+        if self._over:
+            data['over'] = self._over
         if self._blocked_told:
             data['blocked_told'] = self._blocked_told
         if self._asked_told:
@@ -497,7 +641,8 @@ class SpawnHolds:
         text = json.dumps(data, sort_keys=True) + '\n'
         if text == self._saved or (
                 self._saved is None and not self._rows
-                and not self._dropped and not self._blocked_told
+                and not self._dropped and not self._over
+                and not self._blocked_told
                 and not self._asked_told
                 and not os.path.exists(self._path)):
             return True

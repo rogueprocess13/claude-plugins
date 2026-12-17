@@ -1245,6 +1245,11 @@ def _repo_args(inputs):
     return ['--repo', inputs.repo] if inputs.repo else []
 
 
+def _pr_name(inputs):
+    """As `facts.MERGE_SEEN` reads it."""
+    return '%s#%s' % (inputs.repo, inputs.pr_raw)
+
+
 # The extra fields the live read asks for with FLEET_CONTROL_FACTS on.
 _CONTROL_LIVE_FIELDS = 'baseRefName,isCrossRepository,mergedAt'
 
@@ -1423,7 +1428,9 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
         _control_pr_contradiction(ctx, inputs, decision)
         return _merge_skipped(ctx, decision, log_file, inputs.tid)
     if decision.action == MERGE_OBSERVED:
-        _append(log_file, '|META|auto-merge|info|observed: merged by worker',
+        _append(log_file, '|META|auto-merge|info|observed: merged by worker'
+                + (f' {_pr_name(inputs)}'
+                   if (ctx or {}).get('enforce_merge') else ''),
                 note=_control_lines.MERGE_ATTEMPT, tid=inputs.tid, **noted)
         return StepResult('auto_merge', OK,
                           f'{decision.reason} already merged', False, 0)
@@ -1444,6 +1451,17 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
                           f'gh pr merge {inputs.pr_raw} failed', False, None)
     _append(log_file, f'|META|pr-auto-merge|done|{inputs.pr_raw}',
             note=_control_lines.MERGE_ATTEMPT, tid=inputs.tid, **noted)
+    if (ctx or {}).get('enforce_merge') and inputs.control is not None:
+        # GitHub can also have taken the call and merge later. A question
+        # that comes now holds the ticket unless it is merged already, so
+        # fleetd looks (`facts.MERGE_SEEN`).
+        seen = inputs._replace(live=read_pr_live(inputs, ctx, timeout))
+        if (seen.live.get('state', '').upper() == 'MERGED'
+                and _control_merged_skip(seen) is None):
+            _append(log_file, f'|META|auto-merge|info|observed: merged by '
+                              f'fleetd {_pr_name(inputs)}',
+                    note=_control_lines.MERGE_ATTEMPT, tid=inputs.tid,
+                    **noted)
     return StepResult('auto_merge', OK, f'merged {inputs.pr_raw}', False, 0)
 
 

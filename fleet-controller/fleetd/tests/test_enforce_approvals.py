@@ -349,15 +349,16 @@ class AskAPerson(_Case):
                          ('decision', 'STEP_4'))
 
     def test_a_question_comes_first(self):
-        """Its own hold is the next slice's; nothing starts and nobody is
-        asked about the plan."""
+        """Nobody is asked about the plan yet."""
         for mode in ((), SEMI):
             h = self.started(seed=mode)
             self.notes(h, QUESTION)
-            self.assertFalse(dispatch(h, 'STEP_4'))
+            self.assertTrue(dispatch(h, 'STEP_4'))
             h.passes()
-            self.assertEqual((h.waits(), h.hold(), h.forks, self.requests(h)),
-                             ('JUDGE_AGAIN', None, [], []))
+            self.assertEqual(
+                (h.waits(), h.hold()['hold_reason'], h.forks,
+                 [r['type'] for r in self.requests(h)]),
+                ('', 'question-open', [], ['open-question-answer']))
 
     def test_no_place_in_the_request_names_a_terminal_command(self):
         for reason in enforce.HOLD_REASONS[1:]:
@@ -409,10 +410,13 @@ class AskAPerson(_Case):
         dispatch(h, 'STEP_4')
         h.sup._children.remove(TID)
         self.assertTrue(dispatch(h, 'STEP_5'))
-        with mock.patch.object(h.rec, 'open_of', return_value='some'):
-            h.worker(('MAINTENANCE|document|done|ok',), 'PASS')
+        notes = (h.ticket_dir / 'notes.md')
+        before = notes.read_bytes()
+        notes.unlink()
+        h.worker(('MAINTENANCE|document|done|ok',), 'PASS')
         self.assertEqual((self.spawned(h)[-1], h.waits(), h.position()),
-                         ('STEP_5#0', 'JUDGE_AGAIN', 'STEP_5#1'))
+                         ('STEP_5#0', 'NOTES_UNREADABLE', 'STEP_5#1'))
+        notes.write_bytes(before)
         h.passes()
         self.assertEqual(self.spawned(h)[-1], 'STEP_5#1')
 
@@ -820,12 +824,13 @@ class LastStep(_Case):
         self.assertNotIn(TID, h.sup._spawn_retry)
 
     def test_nobody_is_asked_when_there_is_no_retro(self):
-        for spoil in ('gone', 'question'):
+        for spoil in ('gone', 'slow'):
             h = self.last(False, seed=())
+            h.merge_seen()  # else the ticket waits, for its question
             if spoil == 'gone':
                 (h.ticket_dir / 'notes.md').unlink()
             else:
-                self.notes(h, QUESTION)
+                h.sup._enforce_busy_until = time.monotonic() + 60
             with mock.patch.object(h.sup, '_judge_locked') as judge:
                 self.assertTrue(dispatch(h, 'STEP_6'))
             judge.assert_not_called()
@@ -833,13 +838,11 @@ class LastStep(_Case):
 
     def test_a_retro_that_may_not_run_is_left_out(self):
         for spoil, why in (('gone', 'NOTES_UNREADABLE'),
-                           ('question', 'question-open'),
                            ('never', 'STEP_3'), ('slow', 'FACTS_PENDING')):
             h = self.last(True, seed=())
+            h.merge_seen()
             if spoil == 'gone':
                 (h.ticket_dir / 'notes.md').unlink()
-            elif spoil == 'question':
-                self.notes(h, QUESTION)
             elif spoil == 'slow':
                 h.sup._enforce_busy_until = time.monotonic() + 60
             if spoil != 'never':
@@ -856,6 +859,7 @@ class LastStep(_Case):
 
     def failing(self, exc):
         h = self.last(True, seed=())
+        h.merge_seen()
         h.rec.record_spawn_now(TID, 'STEP_4', 1, None)
         self.fail_with(h, exc)
         return h
@@ -877,7 +881,7 @@ class LastStep(_Case):
         """What goes away by itself is waited for; a fleetd that is not
         ready closes nothing either."""
         for again, why in ((sup_mod.EnforceRefused(TID, 'JUDGE_AGAIN'),
-                            'JUDGE_AGAIN'), (None, 'question-open')):
+                            'JUDGE_AGAIN'), (None, 'NOTES_UNREADABLE')):
             for first in (sup_mod.EnforceRefused(TID, 'NOT_READY'),
                           spawner_client.SpawnerError('LIMIT_REACHED'),
                           spawner_client.SpawnerError('X', unknown=True)):
@@ -889,7 +893,7 @@ class LastStep(_Case):
                 if again:
                     self.fail_with(h, again)
                 else:
-                    self.notes(h, QUESTION)
+                    (h.ticket_dir / 'notes.md').unlink()
                 h.passes()
                 self.ended(h, why)
                 self.assertEqual(h.queued(), [])
@@ -1010,21 +1014,19 @@ class SameAsRejected(_Case):
 
 class SmallThings(_Case):
 
-    def test_an_open_question_is_named_and_not_asked_each_cycle(self):
-        h = self.started(seed=())
-        self.notes(h, QUESTION)
-        dispatch(h, 'STEP_4')
-        tried = []
-        with mock.patch.object(h.sup, '_dispatch_phase_locked',
-                               lambda *a: tried.append(a) or False):
-            for _ in range(6):
-                h.clock[0] -= 990                # ten seconds a cycle
-                h.passes()
-        self.assertEqual(len(tried), 1)          # after one minute
-        h.passes(3)
-        [(_tid, text)] = self.told
-        self.assertIn('a question in the `Open Questions`', text)
-        self.assertIn('after 1, 5, then every 15 minutes', text)
+    def test_tries_are_counted_by_code_and_detail(self):
+        """R4: what came before under the same code is another reason."""
+        now = [1000]
+        holds = spawn_hold.SpawnHolds(None, False, now=lambda: now[0])
+        waits = []
+        for detail in ('a', 'a', 'a', 'b', 'b'):
+            holds.refused(TID, 'PLAN_UNREADABLE', detail)
+            waits.append(holds._rows[TID]['again'] - now[0])
+        self.assertEqual(waits, [60, 300, 900, 60, 300])
+        # The spawner's codes, managed or not, are as they were.
+        for detail in ('a', 'b', 'c'):
+            holds.refused(TID, spawn_hold.EXCHANGE_NAME_TAKEN, detail)
+        self.assertEqual(holds._rows[TID]['tries'], 3)
 
     def test_notices_in_turn(self):
         holds = spawn_hold.SpawnHolds(None, False)

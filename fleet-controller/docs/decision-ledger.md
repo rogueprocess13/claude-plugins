@@ -663,6 +663,11 @@ For the `fetch` schemes the display is the canonical JSON of the facts.
   request's, the open request of the ticket and type, and `rejected`: the
   content ids whose latest decision of a person is a "reject". It finds the
   answer; whether that answer counts is `standing`'s.
+- `answers(ledger, ticket, epoch)` (0.137.0): question key -> the latest
+  `enforced`, not revoked `open-question-answer` decision whose request
+  names that key and that run in its `ext`, with that request. The
+  decision's own `ext` is not asked which question it answers. `blocks`:
+  each worker's hold block (`ext.block`) a request of the run was made for.
 - `request_and_decide(ledger, ticket, type, compute, question, options,
   answer, operator, channel, authorise, …)` writes a request and a
   person's decision on it under one hold of the writer's lock, so
