@@ -31,8 +31,8 @@ _TICKET = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
 
 
 def matches(tid, root_dir):
-    """Every path under `root_dir` (depth 1 or 2, links not entered, names
-    starting with '.' left out as `Path.glob('*')` leaves them out) named
+    """Every path under `root_dir` (depth 1 or 2, links not entered,
+    hidden names included, as bash `find` includes them) named
     `{tid}--[a-z0-9-]+` that is a folder or a link, sorted. A plain file
     of that name is not counted, as `find -type d` does not count it."""
     if not root_dir or not _TICKET.match(tid or ''):
@@ -43,8 +43,7 @@ def matches(tid, root_dir):
     def entries(folder):
         try:
             with os.scandir(folder) as it:
-                return sorted((e for e in it if not e.name.startswith('.')),
-                              key=lambda e: e.name)
+                return sorted(it, key=lambda e: e.name)
         except OSError:
             return []
 
