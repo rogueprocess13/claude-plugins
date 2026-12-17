@@ -4827,6 +4827,11 @@ class Recorder:
             found = self.index.starts.get(tid)
             return dict(found) if found is not None else None
 
+    def started(self):
+        """The tickets this ledger has a start record of."""
+        with self._lock:
+            return set(self.index.starts)
+
     def run_done(self, tid):
         """Whether the ticket's current run ended with `done`."""
         with self._lock:

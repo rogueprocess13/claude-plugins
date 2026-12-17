@@ -123,6 +123,7 @@ _ENFORCE_TEXT = {
 DROPPED_CODE = 'NO_START_RECORD'
 NOT_ACCEPTED = 'START_NOT_ACCEPTED'
 CANCELLED = 'TICKET_CANCELLED'
+LEFT_ALONE = 'RUN_LEFT_ALONE'
 _DROPPED_TEXT = {
     DROPPED_CODE: '{} was started under another ledger. Start it again.',
     NOT_ACCEPTED: '{} was not started: the time of the click is not later '
@@ -132,6 +133,11 @@ _DROPPED_TEXT = {
                   'dashboard\'s host.',
     CANCELLED: '{} is cancelled, so nothing more runs for it. If that is '
                'wrong, put its stage right and start it again.',
+    LEFT_ALONE: '{} stands still: fleetd\'s ledger does not say that its '
+                'run is finished, and nothing works on it. No worker runs, '
+                'it is not in the queue and it is not held. fleetd does not '
+                'go on with it by itself. Start it again, also when its work '
+                'is done, or cancel it.',
 }
 
 
@@ -203,6 +209,7 @@ class SpawnHolds:
         # tid -> {'at', 'told', 'code', 'entry'}, the oldest first
         self._dropped = {}
         self._blocked_told = {}  # tid -> codes
+        self._clicks = set()     # (tid, code, entry) still in the queue
         self._saved = None
         if not trusted:
             return
@@ -252,13 +259,18 @@ class SpawnHolds:
         return (self._rows.get(tid) or {}).get('code', '')
 
     def drop(self, tid, code=DROPPED_CODE, entry=''):
-        """The entry of `tid` starts nothing. `entry`: its time, when each
-        such entry is to be told. True when that is new. `save` before the
-        entry or the hold row goes, or a restart forgets the ticket."""
+        """The entry of `tid` starts nothing. `entry`: the time of a
+        person's click, which is told each time; '' for anything else, told
+        once. True when that is new. `save` before the entry or the hold row
+        goes, or a restart forgets the ticket."""
         entry = str(entry)[:40]
         row = self._dropped.get(tid)
-        if row and (row['code'], row['entry']) == (code, entry):
+        click = (tid, code, entry)
+        if row and row['code'] == code and (
+                not entry or row['entry'] == entry or click in self._clicks):
             return False
+        if entry:
+            self._clicks.add(click)
         self._dropped.pop(tid, None)
         if len(self._dropped) >= DROPPED_LIMIT:
             old = next((t for t, row in self._dropped.items()
@@ -267,6 +279,27 @@ class SpawnHolds:
         self._dropped[tid] = {'at': int(self._now()), 'told': False,
                               'code': code, 'entry': entry}
         return True
+
+    def removed(self, tid):
+        """The ticket's entries are out of the queue: what comes now is
+        another click, also one with the same time or with none."""
+        self._clicks = {c for c in self._clicks if c[0] != tid}
+        if tid in self._dropped:
+            self._dropped[tid]['entry'] = ''
+
+    def left_alone(self):
+        return {tid for tid, row in self._dropped.items()
+                if row['code'] == LEFT_ALONE}
+
+    def taken_up(self, tid):
+        """The ticket stands still no more."""
+        if tid in self.left_alone():
+            del self._dropped[tid]
+
+    def room(self):
+        """Whether one more drops no row that nobody was told of."""
+        return (len(self._dropped) < DROPPED_LIMIT
+                or any(row['told'] for row in self._dropped.values()))
 
     def begun(self, tid):
         """The ticket has its start record now."""

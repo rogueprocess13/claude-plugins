@@ -515,6 +515,23 @@ class Dropped(_Case):
         self.assertEqual(self.told, [(TID, spawn_hold.dropped_text(
             TID, 'START_NOT_ACCEPTED'))])
 
+    def test_no_second_click_is_removed_in_silence(self):
+        """For each code a click can be dropped with, also when two clicks
+        have the same time or none."""
+        old = stamp(-9000)
+        for entry, code in (
+                ({'timestamp': old}, 'NO_START_RECORD'),
+                ({'timestamp': None}, 'START_NOT_ACCEPTED'),
+                ({}, 'START_NOT_ACCEPTED')):
+            h = self.harness()
+            del self.told[:]
+            for n in (1, 2, 3):
+                self.put(h, {'tid': TID, 'by': 'person', **entry})
+                h.passes(2)
+                self.assertEqual(self.queued(h), [])
+                self.assertEqual(self.told, n * [
+                    (TID, spawn_hold.dropped_text(TID, code))])
+
     def test_a_click_in_the_run_that_ended_since(self):
         """It was for that run: not a second one after it."""
         h = self.harness()
@@ -894,6 +911,22 @@ class Blockers(_Case):
         self.assertEqual(h.sup._merge_poll_other_pairs(), [
             f'{TID}:{pair}:2026-01-01T00:00:00Z' for pair in
             ('o/r:7', 'o/s:8')])
+        # 14 days after the end, however late it was looked at.
+        for days, pairs in ((13, 2), (15, 0)):
+            with h.rec._lock:
+                h.rec.index.ticket(TID).done_at = stamp(-days * 86400)
+            self.assertEqual(len(h.sup._merge_poll_other_pairs()), pairs)
+        with h.rec._lock:                    # a run that goes on: its start
+            h.rec.index.ticket(TID).done_at = ''
+        for days, pairs in ((13, 2), (15, 0)):
+            with h.rec._lock:
+                h.rec.index.starts[TID]['ts'] = stamp(-days * 86400)
+            self.assertEqual(len(h.sup._merge_poll_other_pairs()), pairs)
+        h.sup._blocked = {'T-2': [(TID, 'NOT_MERGED')]}  # somebody waits
+        self.assertEqual(len(h.sup._merge_poll_other_pairs()), 2)
+        h.sup._blocked = {}
+        with h.rec._lock:
+            h.rec.index.ticket(TID).done_at = stamp()
         self.merged[0]['observed_at'] = stamp(-20 * 86400)
         self.assertEqual(h.sup._merge_poll_other_pairs(), [])
         h.sup._facts = None
@@ -934,6 +967,56 @@ class Blockers(_Case):
         sup_mod._queue_file_path(h.state_dir).unlink()   # nobody waits now
         self.run_pass(h)
         self.assertEqual(h.sup._spawn_holds._blocked_told, {})
+
+    def test_tickets_that_wait_for_each_other(self):
+        for ring in (['T-1'], ['T-1', 'T-2'], ['T-1', 'T-2', 'T-3']):
+            on = {tid: [ring[i - 1]] for i, tid in enumerate(ring)}
+            h = self.harness({**on, 'T-9': ['T-1']})
+            del self.told[:]
+            for tid in (*ring, 'T-9'):
+                self.click(h, tid, wait_for_blockers=True)
+            for _ in range(3):
+                self.assertEqual(self.run_pass(h), [])
+            self.assertEqual(h.sup._health_state['blocked'], [
+                *({'tid': tid, 'blockers': [
+                    {'tid': on[tid][0], 'code': 'WAIT_CIRCLE'}]}
+                  for tid in ring),
+                # Not in the circle: it only waits for one that is.
+                {'tid': 'T-9', 'blockers': [
+                    {'tid': 'T-1', 'code': 'NOT_DONE'}]}])
+            (tid, text), = self.told
+            self.assertEqual(tid, 'T-1')
+            self.assertIn(', '.join(ring), text)
+            self.assertIn('WAIT_CIRCLE', text)
+            # A person starts one itself: the others follow.
+            sup_mod._queue_file_path(h.state_dir).unlink()
+            for tid in ring[1:]:
+                self.click(h, tid, wait_for_blockers=True)
+            self.click(h, 'T-1')
+            self.assertEqual(self.run_pass(h), ['T-1'])
+            self.run_pass(h)
+            self.assertNotIn('WAIT_CIRCLE',
+                             str(h.sup._health_state['blocked']))
+
+    def test_what_is_a_circle(self):
+        no, gone = 'NOT_DONE', 'CANCELLED'
+        for blocked, codes, told in (
+                # One of the circle also waits for a ticket outside it.
+                ({'A': [('B', no), ('X', no)], 'B': [('A', no)],
+                  'X': [('Y', no)]},
+                 {'A': ['WAIT_CIRCLE', no], 'B': ['WAIT_CIRCLE'],
+                  'X': [no]}, ['A']),
+                # The way back is another kind of wait: it can end.
+                ({'A': [('B', gone)], 'B': [('A', no)]},
+                 {'A': [gone], 'B': [no]}, ['A']),
+                # Two circles.
+                ({'A': [('A', no)], 'C': [('D', no)], 'D': [('C', no)]},
+                 {t: ['WAIT_CIRCLE'] for t in 'ACD'}, ['A', 'C'])):
+            shown, notices = blockers.circles(blocked)
+            self.assertEqual({t: [c for _, c in found]
+                              for t, found in shown.items()}, codes)
+            self.assertEqual([t for t in sorted(notices) if notices[t]],
+                             told)
 
     def test_a_notice_that_is_not_sent_is_due_again(self):
         h = self.harness({'T-2': 'x'})
@@ -1065,11 +1148,48 @@ class LogIsNotAsked(_Case):
             self.put(h, {'tid': TID})
             h.passes()
             self.assertEqual((h.forks, self.queued(h)), ([], []))
+            self.assertEqual(len(self.told), 1)  # fleetd's own: once
+            for offset in (5, 6, 6, 7):          # a person's: each click
+                self.click(h, offset=offset)
+                h.passes(2)
+                self.assertEqual((h.forks, self.queued(h)), ([], []))
+            self.put(h, {'tid': TID})
+            h.passes()
+        self.assertEqual(self.told, 5 * [
+            (TID, spawn_hold.dropped_text(TID, 'TICKET_CANCELLED'))])
+
+    def test_the_stage_is_put_right_and_clicked_at_once(self):
+        """The answer of the last minute drops no click."""
+        h = self.harness()
+        stage = {'stage': 'Canceled'}
+        with mock.patch.object(h.sup, '_facts_manifest', lambda tid: stage):
+            h.sup._blockers = blockers.Blockers(h.sup._facts_manifest, None)
             self.click(h)
             h.passes()
-            self.assertEqual((h.forks, self.queued(h)), ([], []))
-        self.assertEqual(self.told, [
-            (TID, spawn_hold.dropped_text(TID, 'TICKET_CANCELLED'))])
+            self.assertEqual((h.forks, len(self.told)), ([], 1))
+            stage['stage'] = 'Ready'
+            self.click(h, offset=20)
+            h.passes()
+        self.assertEqual((len(h.forks), len(self.starts(h))), (1, 1))
+        self.assertEqual((len(self.told), h.sup._spawn_holds.dropped()),
+                         (1, []))
+
+    def test_an_entry_that_cannot_be_removed_is_told_once(self):
+        h = self.harness()
+        with mock.patch.object(h.sup, '_facts_manifest',
+                               lambda tid: {'stage': 'Canceled'}):
+            h.sup._blockers = blockers.Blockers(h.sup._facts_manifest, None)
+            self.click(h, offset=5)
+            self.click(h, offset=6)
+            with mock.patch.object(sup_mod, '_remove_consumed_entries',
+                                   side_effect=OSError):
+                h.passes()
+                told = len(self.told)
+                h.passes(3)
+                h.sup._ticket_over_locked(TID)  # fleetd's own word for it
+                h.passes()
+            self.assertEqual(len(self.told), told)
+            self.assertEqual(len(self.queued(h)), 2)
 
     def test_not_managed_the_log_decides(self):
         h = self.harness(deployment=m.TWO_USER)
@@ -1079,6 +1199,221 @@ class LogIsNotAsked(_Case):
         h.queue()
         h.passes()
         self.assertEqual((h.forks, self.queued(h)), ([], []))
+
+
+class LeftAlone(_Case):
+    """A reconcile reads the log. What it does not take up is told."""
+    DONE = 'META|outcome|info|completed: ok'
+
+    def stands(self, *lines, begin=True):
+        """A run at STEP_4 whose worker is gone."""
+        h = self.harness()
+        if begin:
+            h.begin()
+        h.observe()
+        sup_mod._store_record_position(str(h.state_dir), TID, 'STEP_4')
+        h.add(*lines)
+        return h
+
+    def reconcile(self, h, auto='true', scope=None):
+        with mock.patch.dict(os.environ, {
+                'FLEET_AUTO_RESTART': auto,
+                'FLEET_PIPELINE_LOG_DIR': str(h.log.parent)}):
+            h.sup.reconcile_orphaned_tickets(scope)
+
+    def cycle(self, h, n=1):
+        for _ in range(n):
+            h.passes()
+            h.sup._merge_deferred_pass()
+            h.sup._left_alone_pass()
+        h.sup._spawn_hold_pass()
+
+    def codes(self, h):
+        return [row['code'] for row in h.sup._spawn_holds.dropped()]
+
+    def test_a_forged_end_and_two_restarts(self):
+        for line in (self.DONE, 'META|dead-letter|warn|reason=x',
+                     'META|outcome|info|stopped: exit 1'):
+            h = self.stands(line)
+            del self.told[:]
+            for _ in range(2):
+                self.restart(h)
+                self.reconcile(h)
+                self.cycle(h, 2)
+                self.assertEqual(self.queued(h), [], line)
+                self.assertEqual(self.codes(h), ['RUN_LEFT_ALONE'], line)
+                self.assertEqual(h.sup._health_state['dropped'][0]['tid'],
+                                 TID)
+                self.assertEqual(self.told, [(TID, spawn_hold.dropped_text(
+                    TID, 'RUN_LEFT_ALONE'))], line)
+            self.click(h)
+            self.cycle(h)
+            # Off the list, with a new start in the same run. The step itself
+            # waits for a decision, which a later slice asks for.
+            self.assertEqual([s['epoch'] for s in self.starts(h)], [1, 1])
+            self.assertEqual((self.codes(h), h.waits()),
+                             ([], 'JUDGE_AGAIN'))
+            self.assertEqual(len(self.told), 1)
+
+    def test_an_honest_log_is_queued_and_not_told(self):
+        h = self.stands()
+        self.restart(h)
+        self.reconcile(h)
+        self.assertEqual(self.queued(h), [TID])
+        self.cycle(h, 2)
+        self.assertEqual((self.codes(h), self.told), ([], []))
+
+    def test_no_automatic_restart(self):
+        """The default with two users: an honest ticket is left too."""
+        h = self.stands()
+        self.restart(h)
+        self.reconcile(h, auto='false')
+        self.cycle(h)
+        self.assertEqual((self.codes(h), len(self.told)),
+                         (['RUN_LEFT_ALONE'], 1))
+
+    def test_after_the_reconcile_of_one_ticket(self):
+        h = self.stands(self.DONE)
+        self.cycle(h)
+        self.assertEqual(self.codes(h), [])  # no reconcile, no question
+        self.reconcile(h, scope=[TID, 'T-77'])
+        self.cycle(h)
+        self.assertEqual(self.codes(h), ['RUN_LEFT_ALONE'])
+        self.assertEqual(h.sup._left_due, set())
+
+    def test_a_true_end(self):
+        """In the ledger: nothing to tell. Lost between the log and the
+        ledger: told, for nobody can know it. Still to be written: not
+        told, it is looked at again."""
+        h = self.stands(self.DONE)
+        self.finish(h)
+        self.reconcile(h)
+        self.cycle(h)
+        self.assertEqual(self.codes(h), [])
+
+        h = self.stands(self.DONE)
+        self.restart(h)                      # killed before the ledger's
+        self.reconcile(h)
+        with mock.patch.object(h.rec, 'settle', lambda *a, **k: False):
+            self.cycle(h)
+            self.assertEqual(self.codes(h), [])
+        with mock.patch.object(h.sup, '_enforce_ready',
+                               lambda: enforce.Ready(False, 'NOT_READY')):
+            self.cycle(h)
+            self.assertEqual(self.codes(h), [])
+        self.cycle(h)
+        self.assertEqual(self.codes(h), ['RUN_LEFT_ALONE'])
+        self.finish(h)
+        self.cycle(h)
+        self.assertEqual(self.codes(h), [])
+
+        h = self.stands(self.DONE)           # the settle finds it
+        self.reconcile(h)
+        h.rec.terminal(TID, 9, 'done')
+        h.sup._merge_deferred_rebuilt = True
+        h.sup._left_alone_pass()
+        self.assertEqual(self.codes(h), [])
+
+    def test_what_still_goes_on_is_not_left_alone(self):
+        h = self.stands(self.DONE)
+        sup = h.sup
+        stop = h.state_dir / 'stop-EP-9.json'
+        row = mock.Mock(return_value={'tid': TID})
+        for name, on, off in (
+                ('stop', lambda: stop.write_text(
+                    json.dumps({'tickets': [TID]})), stop.unlink),
+                *((name, lambda box=box: box.__setitem__(TID, 1),
+                   lambda box=box: box.pop(TID))
+                  for name, box in (
+                      ('park', sup._park_pending), ('reap', sup._reap_pending),
+                      ('mark', sup._merge_mark_pending),
+                      ('wait', sup._facts_wait_reaps),
+                      ('gate', sup._facts_gate_retry),
+                      ('merge', sup._merge_deferred),
+                      ('redrive', sup._control_hold_redrive))),
+                *((name, lambda box=box: box.add(TID),
+                   lambda box=box: box.discard(TID))
+                  for name, box in (('off', sup._offlock_busy),
+                                    ('again', sup._reconcile_unanswered)))):
+            sup._left_due = {TID}
+            sup._merge_deferred_rebuilt = False
+            sup._left_alone_pass()           # the waiting merges not known
+            self.assertEqual((self.codes(h), sup._left_due), ([], {TID}))
+            sup._merge_deferred_rebuilt = True
+            on()
+            sup._left_alone_pass()
+            self.assertEqual((self.codes(h), sup._left_due), ([], {TID}),
+                             name)
+            off()
+        for name, value in (
+                ('_control_held_locked', 'X'), ('_log_hold_reason_locked',
+                                                'link')):
+            with mock.patch.object(sup, name, lambda tid, v=value: v):
+                sup._left_alone_pass()
+            self.assertEqual((self.codes(h), sup._left_due), ([], {TID}))
+        for name, value in (('_store_ticket_hold_state', None),
+                            ('_find_unreleased_human_hold', {}),
+                            ('_find_unreleased_gate_hold', {})):
+            with mock.patch.object(sup_mod, name, lambda *a, v=value: v):
+                sup._left_alone_pass()
+            self.assertEqual((self.codes(h), sup._left_due), ([], {TID}),
+                             name)
+        sup._left_alone_pass()
+        self.assertEqual(self.codes(h), ['RUN_LEFT_ALONE'])
+
+    def test_it_leaves_the_list(self):
+        for how in ('held', 'queued', 'worker', 'cancelled'):
+            h = self.stands(self.DONE)
+            self.reconcile(h)
+            self.cycle(h)
+            self.assertEqual(self.codes(h), ['RUN_LEFT_ALONE'])
+            stage = {}
+            if how == 'held':
+                sup_mod._store_set_hold(str(h.state_dir), TID, 'human', 'h',
+                                        'r', 1)
+            elif how == 'queued':
+                self.put(h, {'tid': TID})
+            elif how == 'worker':
+                h.sup._children.add(TID, 4242, generation=1)
+            else:
+                stage = {'stage': 'Canceled'}
+            with mock.patch.object(h.sup, '_facts_manifest',
+                                   lambda tid, s=stage: s):
+                h.sup._left_alone_pass()
+            self.assertEqual(self.codes(h), [], how)
+
+    def test_an_adopted_worker_is_watched_to_its_end(self):
+        h = self.stands(self.DONE)
+        h.sup._children.add(TID, 4242, generation=1)
+        h.sup._children.get(TID)['adopted'] = True
+        self.reconcile(h)
+        h.sup._merge_deferred_rebuilt = True
+        h.sup._left_alone_pass()
+        self.assertEqual(self.codes(h), [])
+        h.sup._children.remove(TID)          # no reconcile comes after it
+        h.sup._left_alone_pass()
+        self.assertEqual(self.codes(h), ['RUN_LEFT_ALONE'])
+
+    def test_a_full_list_drops_nobody(self):
+        h = self.stands(self.DONE)
+        holds = h.sup._spawn_holds
+        for n in range(spawn_hold.DROPPED_LIMIT):
+            holds.drop(f'O-{n}')
+        self.reconcile(h)
+        h.sup._merge_deferred_rebuilt = True
+        h.sup._left_alone_pass()
+        self.assertNotIn('RUN_LEFT_ALONE', self.codes(h))
+        holds.dropped_told('O-5')
+        h.sup._left_alone_pass()
+        self.assertIn('RUN_LEFT_ALONE', self.codes(h))
+        self.assertNotIn('O-5', [r['tid'] for r in holds.dropped()])
+
+    def test_not_managed_nothing_is_looked_at(self):
+        h = self.harness(deployment=m.TWO_USER)
+        h.add(self.DONE)
+        self.reconcile(h)
+        self.cycle(h)
+        self.assertEqual((self.codes(h), self.told), ([], []))
 
 
 class Holds(_Case):

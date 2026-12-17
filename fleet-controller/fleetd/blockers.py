@@ -42,6 +42,8 @@ PR_CLOSED = 'PR_CLOSED'
 PR_OTHER_BASE = 'PR_OTHER_BASE'
 #: Not a ticket but the epic is in the way: it is stopped.
 EPIC_STOPPED = 'EPIC_STOPPED'
+#: The tickets wait for each other, or one for itself.
+CIRCLE = 'WAIT_CIRCLE'
 #: The words of `ticket_pipeline_merge_state` for a ticket that is not done.
 _WORDS = {'cancelled': CANCELLED, 'not-complete': NOT_DONE,
           'open': NOT_MERGED, 'closed': PR_CLOSED,
@@ -62,6 +64,9 @@ PERSON_TEXT = {
                 + _ANYWAY,
     EPIC_STOPPED: 'its epic {names} is stopped. It starts when the stop is '
                   'lifted',
+    CIRCLE: 'the list of tickets to wait for goes in a circle ({names}), so '
+            'none of them can start. Start one of them itself without '
+            'waiting, or put `blocked_by` in the manifests right',
 }
 
 
@@ -75,6 +80,34 @@ def person_notices(tid, found):
             out.append((code, f':warning: {tid} waits: ' + text.format(
                 tid=tid, names=', '.join(names[:5])) + f'. Code: {code}.'))
     return out
+
+
+def circles(blocked):
+    """`blocked` (tid -> [(blocker, code)]) with `CIRCLE` for a `NOT_DONE`
+    that can never end, and what a person is told: tid -> [(code, text)],
+    once per circle, with its first ticket."""
+    def reach(tid):
+        seen, todo = set(), [tid]
+        while todo:
+            for blocker, code in blocked.get(todo.pop(), ()):
+                if code == NOT_DONE and blocker not in seen:
+                    seen.add(blocker)
+                    todo.append(blocker)
+        return seen
+
+    reached = {tid: reach(tid) for tid in blocked}
+    shown, notices = {}, {}
+    for tid, found in blocked.items():
+        ring = sorted(other for other in reached[tid]
+                      if tid in reached.get(other, ()))
+        shown[tid] = [(blocker, CIRCLE if code == NOT_DONE and blocker in ring
+                       else code) for blocker, code in found]
+        notices[tid] = person_notices(tid, [
+            row for row in shown[tid] if row[1] != CIRCLE])
+        if ring and tid == ring[0]:
+            notices[tid] += person_notices(tid, [(t, CIRCLE) for t in ring])
+    return shown, notices
+
 
 _TID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z')
 
@@ -139,9 +172,11 @@ class Blockers:
             return PR_CLOSED
         return NOT_MERGED if recorder.run_done(blocker) else NOT_DONE
 
-    def cancelled(self, tid):
-        """Whether the ticket's manifest says so, asked once a minute. None:
-        the pass has no time left to ask."""
+    def cancelled(self, tid, fresh=False):
+        """Whether the ticket's manifest says so, asked once a minute or,
+        `fresh`, now. None: the pass has no time left to ask."""
+        if fresh:
+            self._asked.pop((tid, '_cancelled'), None)
         if (self._now() >= self._until
                 and (tid, '_cancelled') not in self._asked):
             return None

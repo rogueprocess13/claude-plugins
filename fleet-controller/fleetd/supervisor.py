@@ -5623,6 +5623,10 @@ class Supervisor:
         daemon startup or the reap loop (matching the
         sync-failure-does-not-block-dispatch pattern).
         """
+        if scope_tids is None or self._left_due is None:
+            self._left_due = None
+        else:
+            self._left_due |= set(scope_tids)
         reconcile_script = self._fleet_lib_dir / 'fleet-reconcile.sh'
         if not reconcile_script.is_file():
             print(
@@ -7672,6 +7676,8 @@ class Supervisor:
         # tid -> [(blocker, code)].
         self._ledger_gens = {}
         self._blocked = {}
+        # Tickets to look at after a reconcile, `None`: all that started.
+        self._left_due = set()
         self._blockers = _blockers_mod.Blockers(
             self._facts_manifest,
             lambda tid, timeout: _gate_hold_mod.read_merge_state(
@@ -8037,8 +8043,8 @@ class Supervisor:
         stays as it is for the next cycle."""
         holds = self._spawn_holds
         if not code or holds.drop(
-                tid, code, entry.get('timestamp')
-                if code == _spawn_hold.NOT_ACCEPTED else ''):
+                tid, code, entry.get('timestamp') or 'none'
+                if entry.get('by') == _enforce.PERSON else ''):
             print(f"fleetd[{os.getpid()}]: {tid}: queue entry "
                   f"({entry.get('reason', '')}) starts nothing: "
                   f"{code or 'its run is done'}", file=sys.stderr)
@@ -8422,9 +8428,8 @@ class Supervisor:
                 dropped, blocked = holds.dropped_notices(), []
                 if self._deployment.managed:
                     self._blocked_health_locked()
-                    blocked = holds.blocked_notices({
-                        tid: _blockers_mod.person_notices(tid, found)
-                        for tid, found in self._blocked.items()})
+                    blocked = holds.blocked_notices(
+                        _blockers_mod.circles(self._blocked)[1])
             for tid, code, text in due:  # the network, with no lock held
                 if self._notify_control(tid, text) is not False:
                     with self._state_lock:
@@ -8453,8 +8458,81 @@ class Supervisor:
         self._health_state['blocked'] = [
             {'tid': tid, 'blockers': [{'tid': blocker, 'code': code}
                                       for blocker, code in found]}
-            for tid, found in sorted(self._blocked.items())]
+            for tid, found in sorted(
+                _blockers_mod.circles(self._blocked)[0].items())]
         self._health_state['dropped'] = self._spawn_holds.dropped()
+
+    def _left_alone_pass(self):
+        """Managed, once per cycle: the tickets a reconcile did not take up
+        although the ledger does not say that their run is over. It reads
+        the log, which a worker can write and which can be ahead of the
+        ledger after a kill. They go in `dropped`; `_spawn_hold_pass` saves
+        that and tells a person. Killed before: the start-up reconcile finds
+        them again. Never raises."""
+        holds = self._spawn_holds
+        try:
+            if (not self._deployment.managed or not self._spawn_enabled
+                    or self._version_drain
+                    or self._left_due == set() and not holds.left_alone()
+                    or not self._enforce_ready().ok
+                    or not self._merge_deferred_rebuilt):
+                return
+            with self._state_lock:
+                started = self._facts.started()
+                due = (started if self._left_due is None
+                       else self._left_due & started)
+                queued = {e['tid'] for e in _read_queue_entries(
+                    self._state_dir)}
+                pins = _collect_stop_pins(self._state_dir)
+                for tid in holds.left_alone():
+                    if (tid in queued or self._children.get(tid) is not None
+                            or _store_ticket_is_held(self._state_dir, tid)
+                            or self._run_over(tid) or self._cancelled(tid)):
+                        holds.taken_up(tid)
+                self._left_due = set(due)
+                for tid in sorted(due):
+                    if not holds.room():
+                        break  # the next cycle goes on here
+                    found = self._left_alone_locked(tid, queued, pins)
+                    if found:
+                        holds.drop(tid, _spawn_hold.LEFT_ALONE)
+                    if found is not None:
+                        self._left_due.discard(tid)
+        except Exception as exc:  # noqa: BLE001 - never into the cycle
+            print(f"fleetd[{os.getpid()}]: left-alone pass failed: "
+                  f"{type(exc).__name__}", file=sys.stderr)
+
+    def _left_alone_locked(self, tid, queued, pins):
+        """Whether nothing goes on with a started ticket whose run is not
+        over. None: not known yet, or something of fleetd's still has to
+        happen: it is asked again in the next cycle."""
+        if self._ticket_over_locked(tid) or tid in queued:
+            return False
+        worker = self._children.get(tid)
+        if worker is not None:
+            # An adopted one can end with nobody to go on after it.
+            return None if worker.get('adopted') else False
+        if (tid in pins or tid in self._in_memory()
+                or tid in self._offlock_busy
+                or tid in self._facts_wait_reaps
+                or tid in self._facts_gate_retry
+                or tid in self._merge_deferred
+                or tid in self._control_hold_redrive
+                or tid in self._reconcile_unanswered
+                or self._control_held_locked(tid)
+                or self._log_hold_reason_locked(tid)):
+            return None
+        held = _store_ticket_hold_state(self._state_dir, tid)
+        if held is not False:
+            return False if held else None
+        # The intake makes the hold from such a line.
+        if (_find_unreleased_human_hold(self._state_dir, tid) is not None
+                or _find_unreleased_gate_hold(
+                    str(self._state_dir), tid) is not None):
+            return None
+        if not self._enforce_settled(tid):
+            return None
+        return not self._facts.run_done(tid)
 
     def _unread_exit_pass(self):
         """Once per cycle: a worker whose requests the spawner answers with
@@ -10000,6 +10078,9 @@ class Supervisor:
             override_terminal = bool(entry.get('override_terminal'))
             if managed:
                 cancelled = self._blockers.cancelled(tid)
+                if cancelled:
+                    # The stage may be right again since that was asked.
+                    cancelled = self._blockers.cancelled(tid, fresh=True)
                 if cancelled and self._drop_entry_locked(
                         tid, entry, _spawn_hold.CANCELLED):
                     gone.append(entry)
@@ -10162,6 +10243,8 @@ class Supervisor:
                 # By entry: a click that replaced one meanwhile stays.
                 try:
                     _remove_consumed_entries(self._state_dir, (), gone)
+                    for entry in gone:
+                        self._spawn_holds.removed(entry['tid'])
                 except OSError as exc:
                     # They stay. One that was used starts nothing again.
                     print(f"fleetd[{os.getpid()}]: queue entries not removed "
@@ -13866,6 +13949,13 @@ class Supervisor:
                     if _merge_poll_tid_ok(ev.get('tid'))
                     and str(ev.get('observed_at')) >= since}
             for tid in sorted(blocking | seen):
+                # From the end of the run, or its start: each look makes a
+                # new observation, which would be "lately" for ever.
+                if tid not in blocking and (
+                        self._facts.done_at(tid)
+                        or (self._facts.start_of(tid) or {}).get('ts', '')
+                        ) < since:
+                    continue
                 facts = self._facts.merge_facts(tid) or {}
                 pairs = facts.get('prs_verified') or []
                 epoch = _merge_poll_epoch_since(facts)
@@ -14703,6 +14793,10 @@ class Supervisor:
                         self._gate_hold_intake_last_run):
                     self._gate_hold_intake_pass()
                     self._gate_hold_intake_last_run = time.time()
+
+                # 4a-2c. Started tickets that nothing goes on with (managed
+                # only), after everything above that may take one up.
+                self._left_alone_pass()
 
                 # 4a-3. Board pusher pass (tracker-event-board-pusher, Phase
                 # B2) — its own cadence, gated behind
