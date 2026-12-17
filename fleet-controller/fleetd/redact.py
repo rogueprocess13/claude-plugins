@@ -53,10 +53,27 @@ def _named(found):
     return found.group(1) + MASK
 
 
+def redact_lines(text):
+    """(text, hidden) for a text of several lines. With no secret in it the
+    text comes back as it is, control characters too, and `hidden` is 0: it
+    has the hash of the original. Else the masked text, in which a character
+    that cannot be printed is a space, and how many masks it has got."""
+    text = str(text)
+    plain = ''.join(c if c.isprintable() or c in '\n\t' else ' '
+                    for c in text)
+    masked = _mask(plain)
+    if masked == plain:
+        return text, 0
+    return masked, max(1, masked.count(MASK) - plain.count(MASK))
+
+
 def redact(text):
-    """`text` with `MASK` for each secret found. Give it the whole text: a
-    secret that was cut is not found."""
-    text = ''.join(c if c.isprintable() else ' ' for c in str(text))
+    """`text` with `MASK` for each secret found, on one line. Give it the
+    whole text: a secret that was cut is not found."""
+    return _mask(''.join(c if c.isprintable() else ' ' for c in str(text)))
+
+
+def _mask(text):
     text = observer._redact(text, sorted(
         {value for name, value in os.environ.items()
          if len(value) >= _VALUE_MIN and _VALUE_NAME.search(name)},

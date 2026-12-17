@@ -1472,6 +1472,9 @@ class HealthHandler(http.server.BaseHTTPRequestHandler):
     POST /dispatch      — on-demand scoped dispatch of one epic
     POST /stop          — epic-scoped stop (purge + kill + stop-file)
 
+    A managed deployment has five more (decision_http.py): GET /decisions,
+    GET and POST /decisions/<request>, POST /decisions, POST /resume.
+
     All other paths → 404. The handler stays a thin delegator — business
     logic lives in the Supervisor, which the server attaches at start.
 
@@ -1510,7 +1513,7 @@ class HealthHandler(http.server.BaseHTTPRequestHandler):
             self._handle_queue()
         elif self.path == '/epics':
             self._handle_epics()
-        else:
+        elif not self._decisions('GET'):
             self.send_error(404)
 
     def do_HEAD(self):
@@ -1523,7 +1526,8 @@ class HealthHandler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         if self.path not in ('/dispatch', '/stop'):
-            self.send_error(404)
+            if not self._decisions('POST'):
+                self.send_error(404)
             return
         if not self._authorize_post():
             return
@@ -1531,6 +1535,18 @@ class HealthHandler(http.server.BaseHTTPRequestHandler):
             self._handle_dispatch()
         else:
             self._handle_stop()
+
+    def _decisions(self, method):
+        """The routes by which a person decides (decision_http.py). False
+        for any other path, and for all of them when not managed."""
+        if self.supervisor is None or not (
+                self.supervisor._deployment.managed):
+            return False
+        try:
+            from fleetd import decision_http
+        except ImportError:  # pragma: no cover - run as a script
+            import decision_http
+        return decision_http.serve(self, self.supervisor, method)
 
     def _authorize_post(self):
         """CSRF/auth gate for state-changing routes. Sends the error itself."""
@@ -1633,7 +1649,11 @@ class HealthHandler(http.server.BaseHTTPRequestHandler):
                 'path': getattr(self.server, 'listen_path', ''),
                 'peer_refused': refused,
             }
-        # Only in a managed deployment: the tickets that wait, and why.
+        # Only in a managed deployment: that it is one, and the tickets
+        # that wait, and why.
+        if self.supervisor is not None and (
+                self.supervisor._deployment.managed):
+            payload['managed'] = True
         if state.get('dropped') is not None:
             for key in ('spawn_held', 'blocked', 'dropped'):
                 payload[key] = state.get(key) or []
@@ -4069,6 +4089,12 @@ ENFORCE_BUSY_SECS = 15
 #: A plan that keeps changing while a person is asked about it gets a new
 #: request, and the person a new notice, this often at most.
 ASK_AGAIN_SECS = 300
+#: How soon the main loop sees a person's decision, and how long a resume
+#: waits for the lock of a dispatch or a stop (as `fleet-dispatch.sh`).
+DECIDED_POLL_SECS = 0.5
+RESUME_LOCK_SECS = 5
+#: A hold's reason as control writes it; a worker's text is not shown.
+_HOLD_WORD = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z')
 
 
 def _open_worker_output(path):
@@ -5345,6 +5371,8 @@ class Supervisor:
         # is taken inside a check). Order: `_state_lock`, then this, then
         # the recorder's own locks.
         self._facts_bracket_lock = threading.RLock()
+        self._decided_event = threading.Event()
+        self._cycle_due = None  # when the next whole cycle is due
         # The status file's last text: written only when it changes.
         self._facts_status_last = None
         self._facts_table = None
@@ -10277,6 +10305,110 @@ class Supervisor:
             'queued': queued, 'resumed': resumed, 'blocked': blocked,
             'spawned': spawned, 'message': message, 'gate_stop': gate_stop,
         }
+
+    # ── the decision interface (decision_http.py; its own thread) ─────────
+
+    def decided(self):
+        """A person decided: the main loop need not wait for its time."""
+        self._decided_event.set()
+
+    def _cycle_wait(self):
+        """Wait between two cycles: 'stop', 'due' (go on with a whole cycle)
+        or 'woken'. Managed only: after a person's decision the passes run
+        at once; the detection that ends a cycle keeps its time, however
+        many decisions come."""
+        if not self._deployment.managed:
+            return ('stop' if self._shutdown_event.wait(
+                timeout=self._cycle_interval) else 'due')
+        if self._cycle_due is None:
+            self._cycle_due = time.monotonic() + self._cycle_interval
+        while True:
+            left = self._cycle_due - time.monotonic()
+            if self._shutdown_event.is_set():
+                return 'stop'
+            if left <= 0:
+                self._cycle_due = None
+                return 'due'
+            if self._decided_event.is_set():
+                self._decided_event.clear()
+                return 'woken'
+            self._shutdown_event.wait(min(left, DECIDED_POLL_SECS))
+
+    def held_rows(self):
+        """The store's rows of the held tickets, or None when they cannot be
+        read."""
+        return _store_do(str(self._state_dir), lambda st: st.held_tickets(),
+                         'held tickets')
+
+    def _paused(self):
+        """{ticket: (code, what it is for)} of the control holds."""
+        holds = self._control_holds
+        if holds is None:
+            return {}
+        with self._facts_bracket_lock:
+            return {tid: (holds.pause_code(tid), holds.pause_ref(tid))
+                    for tid in holds.held_tids()}
+
+    def directive_held(self, epic):
+        """The tickets that wait for the change of this epic's Branch
+        Directive."""
+        return sorted(tid for tid, (_code, ref) in self._paused().items()
+                      if ref == epic)
+
+    def held_list(self):
+        """`held` of `GET /decisions`: every held ticket and why, in
+        control's words only. None when it is not known."""
+        rows = self.held_rows()
+        if rows is None:
+            return None
+        return [{'ticket': row['tid'], 'kind': row['hold_kind'] or '',
+                 'reason': row['hold_reason'] if _HOLD_WORD.match(
+                     str(row['hold_reason'] or '')) else '',
+                 'hold': row['hold_id'] or '', 'epic': ''}
+                for row in rows] + [
+            {'ticket': tid, 'kind': 'control', 'reason': code, 'hold': '',
+             'epic': ref} for tid, (code, ref) in sorted(
+                 self._paused().items())]
+
+    @staticmethod
+    def epic_id_ok(epic):
+        return bool(_ID_RE.match(epic))
+
+    def resume_epic(self, epic):
+        """Take the stop of one epic away: exactly its stop file, under the
+        lock that `fleet_stop_initiative` holds. (code, whether there was
+        one, the ticket ids it held). It queues nothing and reads no
+        manifest, so a person starts what is not in the queue."""
+        path = Path(self._state_dir) / f'stop-{epic}.json'
+        lock = Path(
+            f'{_queue_file_path(self._state_dir)}.{epic}.dispatch.lock')
+        until = time.monotonic() + RESUME_LOCK_SECS
+        try:
+            with open(lock, 'a') as held:
+                while True:
+                    try:
+                        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= until:
+                            return 'LOCK_BUSY', False, []
+                        time.sleep(0.05)
+                try:
+                    found = json.loads(path.read_text()).get('tickets')
+                    tickets = [tid for tid in found
+                               if isinstance(tid, str) and _ID_RE.match(tid)]
+                except FileNotFoundError:
+                    return '', False, []
+                except (ValueError, AttributeError, TypeError):
+                    tickets = None  # it stopped the epic all the same
+                path.unlink()
+        except OSError as exc:
+            print(f"fleetd[{os.getpid()}]: the stop of {epic} was not "
+                  f"removed: {exc}", file=sys.stderr)
+            return 'STOP_NOT_REMOVED', False, []
+        print(f"fleetd[{os.getpid()}]: a person let {epic} go on")
+        self.decided()
+        return '', True, tickets
 
     def stop_epic(self, epic_id, reason=''):
         """Stop one epic per the fleet-epic-stop contract.
@@ -15851,8 +15983,11 @@ class Supervisor:
                 self.maybe_spawn_observer()
 
                 # 4. Wait for next interval or shutdown.
-                if shutdown_event.wait(timeout=self._cycle_interval):
+                waited = self._cycle_wait()
+                if waited == 'stop':
                     break
+                if waited == 'woken':
+                    continue
 
                 # 5. Shared scripts at the installed version, then detection.
                 self.lib_sync_cycle()
