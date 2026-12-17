@@ -500,6 +500,8 @@ class NothingImportsTheLedger(unittest.TestCase):
     ALLOWED = {'fleet-controller/fleetd/facts.py',
                'fleet-controller/fleetd/control_hold.py',
                'fleet-controller/fleetd/terminal_decision.py',
+               'fleet-controller/fleetd/decision_http.py',
+               'fleet-controller/fleetd/risk_versions.py',
                'fleet-controller/fleetd/supervisor.py'}
     PLUGINS = ('fleet-controller', 'ticket-auto-pipeline', 'ticket-planner',
                'grill-me')

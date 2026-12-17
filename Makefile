@@ -549,6 +549,11 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_enforce_merge.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_enforce_start.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_enforce_approvals.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_risk_versions.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_decision_contract.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_enforce_check.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_decision_http.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_decision_directive.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_enforce_questions.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_enforce_worker_side.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_facts.py -v

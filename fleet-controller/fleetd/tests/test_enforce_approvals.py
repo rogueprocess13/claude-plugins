@@ -250,7 +250,8 @@ class AskAPerson(_Case):
             {k: v for k, v in request['ext'].items() if k != 'blobs'},
             {'hold': row['hold_id'], 'epoch': 1, 'other_plan': '',
              'reason': 'approval-missing', 'mode': 'semi-auto',
-             'class': 'complex', 'same_as_rejected': False})
+             'class': 'complex', 'same_as_rejected': False,
+             'risks': None, 'risk_aside': False})
         self.assertEqual(
             (request['question'], request['options'], request['generation'],
              request['position'], request['scheme'], request['plan_id']),

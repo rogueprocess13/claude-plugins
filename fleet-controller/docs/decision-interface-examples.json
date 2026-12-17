@@ -1,0 +1,826 @@
+{
+  "version": 1,
+  "examples": [
+    {
+      "name": "list",
+      "request": {
+        "method": "GET",
+        "path": "/decisions"
+      },
+      "status": 200,
+      "answer": {
+        "blocked": [],
+        "dropped": [],
+        "held": [
+          {
+            "epic": "",
+            "hold": "hold:TST-1:g1:a3",
+            "kind": "decision",
+            "reason": "approval-missing",
+            "ticket": "TST-1"
+          }
+        ],
+        "ready": {
+          "code": "",
+          "ok": true
+        },
+        "requests": [
+          {
+            "content_id": "6a7bd5a831111f337d7ee6e4bce32512cb0ddfda3a034ed8b5ce4979df2fbcfc",
+            "created": "2026-01-01T00:00:00Z",
+            "expires": "2026-01-01T00:00:00Z",
+            "reason": "approval-missing",
+            "request": "00000000000000000000000000000001",
+            "size": 311,
+            "ticket": "TST-1",
+            "type": "plan-approval"
+          }
+        ],
+        "version": 1,
+        "waiting": []
+      }
+    },
+    {
+      "name": "plan: show",
+      "request": {
+        "method": "GET",
+        "path": "/decisions/00000000000000000000000000000001"
+      },
+      "status": 200,
+      "answer": {
+        "class": "",
+        "content_id": "6a7bd5a831111f337d7ee6e4bce32512cb0ddfda3a034ed8b5ce4979df2fbcfc",
+        "created": "2026-01-01T00:00:00Z",
+        "expires": "2026-01-01T00:00:00Z",
+        "mode": "semi-auto",
+        "options": [
+          {
+            "by": "fleetd",
+            "text_needed": false,
+            "value": "approve"
+          },
+          {
+            "by": "fleetd",
+            "text_needed": true,
+            "value": "reject"
+          }
+        ],
+        "other_plan": "",
+        "parts": [
+          {
+            "by": "worker",
+            "exact": false,
+            "hidden": 1,
+            "name": "plan file 'simple-fix.md'",
+            "sha256": "b8f302a1ba69f8e0698a00d2cb1c5ee92acb0a38312a4cc8ffb8f4a566d297ee",
+            "size": 54,
+            "text": "# Plan\n\nUse <redacted>.\n"
+          },
+          {
+            "by": "worker",
+            "exact": true,
+            "hidden": 0,
+            "name": "notes.md before the first section",
+            "sha256": "f0c5cb84f371e6e75c290b1eb8e80298ba245945b558c93dec78e29fc04987d6",
+            "size": 19,
+            "text": "# Notes\n\nOne line.\n"
+          }
+        ],
+        "reason": "approval-missing",
+        "rejected_before": false,
+        "request": "00000000000000000000000000000001",
+        "risk_aside": false,
+        "risks": [
+          {
+            "by": "worker",
+            "exact": true,
+            "hidden": 0,
+            "sha256": "2638dc7b4417a761c24e692fe5a2b1960cbbc34c78d7720a29653cbc6faca29e",
+            "size": 35,
+            "text": "| orders | every order is deleted |"
+          },
+          {
+            "missing": true,
+            "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        ],
+        "size": 311,
+        "snapshot_exact": false,
+        "snapshot_sha256": "84d2e6accdd56204e723eb241e57e2f52690db8765d0987ac58086116cab709b",
+        "state": "open",
+        "ticket": "TST-1",
+        "type": "plan-approval",
+        "version": 1
+      }
+    },
+    {
+      "name": "plan: fleetd is not ready",
+      "request": {
+        "body": {
+          "answer": "approve",
+          "auth": "session",
+          "content_id": "6a7bd5a831111f337d7ee6e4bce32512cb0ddfda3a034ed8b5ce4979df2fbcfc",
+          "snapshot_sha256": "84d2e6accdd56204e723eb241e57e2f52690db8765d0987ac58086116cab709b"
+        },
+        "method": "POST",
+        "path": "/decisions/00000000000000000000000000000001"
+      },
+      "status": 503,
+      "answer": {
+        "code": "NOT_READY",
+        "message": "fleetd takes no decision now, because a check of its own state does not pass. Nothing was recorded. Try again later.",
+        "recorded": false,
+        "why": "SELF_CHECK_FAILED"
+      }
+    },
+    {
+      "name": "plan: a refusal needs a text",
+      "request": {
+        "body": {
+          "answer": "reject",
+          "auth": "session",
+          "content_id": "6a7bd5a831111f337d7ee6e4bce32512cb0ddfda3a034ed8b5ce4979df2fbcfc",
+          "snapshot_sha256": "84d2e6accdd56204e723eb241e57e2f52690db8765d0987ac58086116cab709b"
+        },
+        "method": "POST",
+        "path": "/decisions/00000000000000000000000000000001"
+      },
+      "status": 400,
+      "answer": {
+        "code": "TEXT_NEEDED",
+        "message": "Write a text too. It is what the worker goes by.",
+        "recorded": false
+      }
+    },
+    {
+      "name": "plan: it changed",
+      "request": {
+        "body": {
+          "answer": "approve",
+          "auth": "session",
+          "content_id": "6a7bd5a831111f337d7ee6e4bce32512cb0ddfda3a034ed8b5ce4979df2fbcfc",
+          "snapshot_sha256": "84d2e6accdd56204e723eb241e57e2f52690db8765d0987ac58086116cab709b"
+        },
+        "method": "POST",
+        "path": "/decisions/00000000000000000000000000000001"
+      },
+      "status": 409,
+      "answer": {
+        "code": "CONTENT_CHANGED",
+        "message": "The plan changed. A new request comes within five minutes.",
+        "recorded": false
+      }
+    },
+    {
+      "name": "plan: approve",
+      "request": {
+        "body": {
+          "answer": "approve",
+          "auth": "session",
+          "client_ref": "click-1",
+          "content_id": "6a7bd5a831111f337d7ee6e4bce32512cb0ddfda3a034ed8b5ce4979df2fbcfc",
+          "snapshot_sha256": "84d2e6accdd56204e723eb241e57e2f52690db8765d0987ac58086116cab709b"
+        },
+        "method": "POST",
+        "path": "/decisions/00000000000000000000000000000001"
+      },
+      "status": 200,
+      "answer": {
+        "answer": "approve",
+        "at": "2026-01-01T00:00:00Z",
+        "channel": "dashboard",
+        "client_ref": "click-1",
+        "code": "OK",
+        "decision": 5,
+        "duplicate": false,
+        "durable": true,
+        "recorded": true,
+        "request": "00000000000000000000000000000001",
+        "state": "counts"
+      }
+    },
+    {
+      "name": "plan: the same click again",
+      "request": {
+        "body": {
+          "answer": "approve",
+          "auth": "session",
+          "client_ref": "click-1",
+          "content_id": "6a7bd5a831111f337d7ee6e4bce32512cb0ddfda3a034ed8b5ce4979df2fbcfc",
+          "snapshot_sha256": "84d2e6accdd56204e723eb241e57e2f52690db8765d0987ac58086116cab709b"
+        },
+        "method": "POST",
+        "path": "/decisions/00000000000000000000000000000001"
+      },
+      "status": 200,
+      "answer": {
+        "answer": "approve",
+        "at": "2026-01-01T00:00:00Z",
+        "channel": "dashboard",
+        "client_ref": "click-1",
+        "code": "OK",
+        "decision": 5,
+        "duplicate": true,
+        "durable": true,
+        "recorded": true,
+        "request": "00000000000000000000000000000001",
+        "state": "counts"
+      }
+    },
+    {
+      "name": "plan: another answer after it",
+      "request": {
+        "body": {
+          "answer": "reject",
+          "auth": "session",
+          "client_ref": "click-2",
+          "content_id": "6a7bd5a831111f337d7ee6e4bce32512cb0ddfda3a034ed8b5ce4979df2fbcfc",
+          "snapshot_sha256": "84d2e6accdd56204e723eb241e57e2f52690db8765d0987ac58086116cab709b",
+          "text": "Too wide."
+        },
+        "method": "POST",
+        "path": "/decisions/00000000000000000000000000000001"
+      },
+      "status": 409,
+      "answer": {
+        "code": "REQUEST_USED",
+        "decided": {
+          "answer": "approve",
+          "at": "2026-01-01T00:00:00Z",
+          "channel": "dashboard",
+          "client_ref": "click-1",
+          "decision": 5
+        },
+        "message": "This request was decided already, with another answer or another text. That one counts, and yours was not recorded.",
+        "recorded": false
+      }
+    },
+    {
+      "name": "plan: show, decided",
+      "request": {
+        "method": "GET",
+        "path": "/decisions/00000000000000000000000000000001"
+      },
+      "status": 200,
+      "answer": {
+        "class": "",
+        "content_id": "6a7bd5a831111f337d7ee6e4bce32512cb0ddfda3a034ed8b5ce4979df2fbcfc",
+        "created": "2026-01-01T00:00:00Z",
+        "decided": {
+          "answer": "approve",
+          "at": "2026-01-01T00:00:00Z",
+          "channel": "dashboard",
+          "client_ref": "click-1",
+          "decision": 5
+        },
+        "expires": "2026-01-01T00:00:00Z",
+        "mode": "semi-auto",
+        "options": [
+          {
+            "by": "fleetd",
+            "text_needed": false,
+            "value": "approve"
+          },
+          {
+            "by": "fleetd",
+            "text_needed": true,
+            "value": "reject"
+          }
+        ],
+        "other_plan": "",
+        "parts": [
+          {
+            "by": "worker",
+            "exact": false,
+            "hidden": 1,
+            "name": "plan file 'simple-fix.md'",
+            "sha256": "b8f302a1ba69f8e0698a00d2cb1c5ee92acb0a38312a4cc8ffb8f4a566d297ee",
+            "size": 54,
+            "text": "# Plan\n\nUse <redacted>.\n"
+          },
+          {
+            "by": "worker",
+            "exact": true,
+            "hidden": 0,
+            "name": "notes.md before the first section",
+            "sha256": "f0c5cb84f371e6e75c290b1eb8e80298ba245945b558c93dec78e29fc04987d6",
+            "size": 19,
+            "text": "# Notes\n\nOne line.\n"
+          }
+        ],
+        "reason": "approval-missing",
+        "rejected_before": false,
+        "request": "00000000000000000000000000000001",
+        "risk_aside": false,
+        "risks": [
+          {
+            "by": "worker",
+            "exact": true,
+            "hidden": 0,
+            "sha256": "2638dc7b4417a761c24e692fe5a2b1960cbbc34c78d7720a29653cbc6faca29e",
+            "size": 35,
+            "text": "| orders | every order is deleted |"
+          },
+          {
+            "missing": true,
+            "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        ],
+        "size": 311,
+        "snapshot_exact": false,
+        "snapshot_sha256": "84d2e6accdd56204e723eb241e57e2f52690db8765d0987ac58086116cab709b",
+        "state": "decided",
+        "ticket": "TST-1",
+        "type": "plan-approval",
+        "version": 1
+      }
+    },
+    {
+      "name": "withdraw",
+      "request": {
+        "body": {
+          "answer": "reject",
+          "auth": "session",
+          "client_ref": "click-3",
+          "text": "Not like this.",
+          "ticket": "TST-1"
+        },
+        "method": "POST",
+        "path": "/decisions"
+      },
+      "status": 200,
+      "answer": {
+        "answer": "reject",
+        "at": "2026-01-01T00:00:00Z",
+        "channel": "dashboard",
+        "client_ref": "click-3",
+        "code": "OK",
+        "decision": 7,
+        "duplicate": false,
+        "durable": true,
+        "recorded": true,
+        "request": "00000000000000000000000000000002",
+        "state": "counts"
+      }
+    },
+    {
+      "name": "no token",
+      "request": {
+        "method": "GET",
+        "path": "/decisions"
+      },
+      "status": 401,
+      "answer": {
+        "code": "TOKEN_INVALID",
+        "message": "This program may not decide here: its token is missing or wrong."
+      }
+    },
+    {
+      "name": "list: tickets that wait",
+      "request": {
+        "method": "GET",
+        "path": "/decisions"
+      },
+      "status": 200,
+      "answer": {
+        "blocked": [
+          {
+            "blockers": [
+              {
+                "code": "EPIC_STOPPED",
+                "tid": "INIT-1"
+              }
+            ],
+            "tid": "TST-2"
+          },
+          {
+            "blockers": [
+              {
+                "code": "NOT_DONE",
+                "tid": "TST-4"
+              }
+            ],
+            "tid": "TST-6"
+          }
+        ],
+        "dropped": [
+          {
+            "code": "NO_START_RECORD",
+            "since": "2026-01-01T00:00:00Z",
+            "tid": "TST-5"
+          }
+        ],
+        "held": [
+          {
+            "epic": "",
+            "hold": "hold:TST-1:g1:a3",
+            "kind": "decision",
+            "reason": "approval-missing",
+            "ticket": "TST-1"
+          }
+        ],
+        "ready": {
+          "code": "",
+          "ok": true
+        },
+        "requests": [],
+        "version": 1,
+        "waiting": [
+          {
+            "code": "PLAN_NOT_SHOWABLE",
+            "detail": "",
+            "next_try": "2026-01-01T00:00:00Z",
+            "since": "2026-01-01T00:00:00Z",
+            "tid": "TST-4"
+          }
+        ]
+      }
+    },
+    {
+      "name": "resume",
+      "request": {
+        "body": {
+          "epic_id": "INIT-1"
+        },
+        "method": "POST",
+        "path": "/resume"
+      },
+      "status": 200,
+      "answer": {
+        "epic": "INIT-1",
+        "resumed": true,
+        "tickets": [
+          "TST-2",
+          "TST-3"
+        ]
+      }
+    },
+    {
+      "name": "resume: nothing is stopped",
+      "request": {
+        "body": {
+          "epic_id": "INIT-1"
+        },
+        "method": "POST",
+        "path": "/resume"
+      },
+      "status": 200,
+      "answer": {
+        "epic": "INIT-1",
+        "resumed": false,
+        "tickets": []
+      }
+    },
+    {
+      "name": "plan: reject",
+      "request": {
+        "body": {
+          "answer": "reject",
+          "auth": "session",
+          "client_ref": "click-1",
+          "content_id": "b143d561678f261426c311c24a315696cea0554ee520366da9526107ee885ef4",
+          "snapshot_sha256": "55c1193403d523b21f5104656ac3ea100e57dda8cccbce765ac04c93184de30f",
+          "text": "Too wide."
+        },
+        "method": "POST",
+        "path": "/decisions/00000000000000000000000000000001"
+      },
+      "status": 200,
+      "answer": {
+        "answer": "reject",
+        "at": "2026-01-01T00:00:00Z",
+        "channel": "dashboard",
+        "client_ref": "click-1",
+        "code": "OK",
+        "decision": 5,
+        "duplicate": false,
+        "durable": true,
+        "recorded": true,
+        "request": "00000000000000000000000000000001",
+        "state": "counts"
+      }
+    },
+    {
+      "name": "question: show, with options",
+      "request": {
+        "method": "GET",
+        "path": "/decisions/00000000000000000000000000000001"
+      },
+      "status": 200,
+      "answer": {
+        "answered_before": null,
+        "content_id": "4ff31d5c2c8b9aa269c8e8196ba185e036124ca4921151c0aefbfa9c8ff3288b",
+        "created": "2026-01-01T00:00:00Z",
+        "expires": "2026-01-01T00:00:00Z",
+        "options": [
+          {
+            "by": "worker",
+            "text_needed": false,
+            "value": "left"
+          },
+          {
+            "by": "worker",
+            "text_needed": false,
+            "value": "right"
+          },
+          {
+            "by": "fleetd",
+            "text_needed": true,
+            "value": "answered"
+          }
+        ],
+        "parts": [
+          {
+            "by": "worker",
+            "exact": true,
+            "hidden": 0,
+            "name": "question",
+            "sha256": "31de73d75280fb06af3cdba7767a3d9d86f72378d6edc4b44f8ad9404c052c94",
+            "size": 10,
+            "text": "Which one?"
+          },
+          {
+            "by": "worker",
+            "exact": true,
+            "hidden": 0,
+            "name": "notes.md section 'Open Questions'",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "size": 0,
+            "text": ""
+          }
+        ],
+        "question": "Which one?",
+        "reason": "question-open",
+        "request": "00000000000000000000000000000001",
+        "size": 232,
+        "snapshot_exact": true,
+        "snapshot_sha256": "83f122c3bcfb28eff15993f20dceb09324b5be7f5ac40ef30070cc3ac8f805f0",
+        "state": "open",
+        "ticket": "TST-1",
+        "type": "open-question-answer",
+        "version": 1
+      }
+    },
+    {
+      "name": "question: an option",
+      "request": {
+        "body": {
+          "answer": "right",
+          "auth": "session",
+          "client_ref": "click-1",
+          "content_id": "4ff31d5c2c8b9aa269c8e8196ba185e036124ca4921151c0aefbfa9c8ff3288b",
+          "snapshot_sha256": "83f122c3bcfb28eff15993f20dceb09324b5be7f5ac40ef30070cc3ac8f805f0"
+        },
+        "method": "POST",
+        "path": "/decisions/00000000000000000000000000000001"
+      },
+      "status": 200,
+      "answer": {
+        "answer": "right",
+        "at": "2026-01-01T00:00:00Z",
+        "channel": "dashboard",
+        "client_ref": "click-1",
+        "code": "OK",
+        "decision": 10,
+        "duplicate": false,
+        "durable": true,
+        "recorded": true,
+        "request": "00000000000000000000000000000001",
+        "state": "counts"
+      }
+    },
+    {
+      "name": "question: a text",
+      "request": {
+        "body": {
+          "answer": "answered",
+          "auth": "session",
+          "client_ref": "click-1",
+          "content_id": "828bd3f9455b28e41650a9fd16683f3765292f9994b85075d88e368b72404ca1",
+          "snapshot_sha256": "9f07802622b3064805bf6825bb41020f52c795b833b2387a0a61028c0c23c87b",
+          "text": "The left one."
+        },
+        "method": "POST",
+        "path": "/decisions/00000000000000000000000000000001"
+      },
+      "status": 200,
+      "answer": {
+        "answer": "answered",
+        "at": "2026-01-01T00:00:00Z",
+        "channel": "dashboard",
+        "client_ref": "click-1",
+        "code": "OK",
+        "decision": 7,
+        "duplicate": false,
+        "durable": true,
+        "recorded": true,
+        "request": "00000000000000000000000000000001",
+        "state": "counts"
+      }
+    },
+    {
+      "name": "directive: show",
+      "request": {
+        "method": "GET",
+        "path": "/decisions/00000000000000000000000000000001"
+      },
+      "status": 200,
+      "answer": {
+        "content_id": "29d797a5c93a75ea9fee2baacf1f5f4f53a9da364b318ed48ae474bc2ce31ed0",
+        "created": "2026-01-01T00:00:00Z",
+        "directive": {
+          "change": "00b328eaca3ceaa58fc6327b9acdb14cf20e0084c65bcb1d1cf7e5cb6858fbc1",
+          "epic": "E-1",
+          "fields": [
+            {
+              "looser": false,
+              "name": "branch",
+              "new": "epic/e-1",
+              "old": "epic/e-1"
+            },
+            {
+              "looser": true,
+              "name": "merge_policy",
+              "new": "on-all-children-done",
+              "old": "manual"
+            },
+            {
+              "looser": false,
+              "name": "uat_policy",
+              "new": "per-ticket",
+              "old": "per-ticket"
+            }
+          ],
+          "held": [
+            "TST-7"
+          ],
+          "new_present": true,
+          "old_present": true
+        },
+        "expires": "2026-01-01T00:00:00Z",
+        "options": [
+          {
+            "by": "fleetd",
+            "text_needed": false,
+            "value": "confirm"
+          },
+          {
+            "by": "fleetd",
+            "text_needed": false,
+            "value": "reject"
+          }
+        ],
+        "reason": "directive-changed",
+        "rejected_before": false,
+        "request": "00000000000000000000000000000001",
+        "size": null,
+        "snapshot_sha256": null,
+        "state": "open",
+        "ticket": "E-1",
+        "type": "directive-change",
+        "version": 1
+      }
+    },
+    {
+      "name": "directive: another change",
+      "request": {
+        "body": {
+          "answer": "confirm",
+          "auth": "session",
+          "change": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "content_id": "29d797a5c93a75ea9fee2baacf1f5f4f53a9da364b318ed48ae474bc2ce31ed0",
+          "snapshot_sha256": null
+        },
+        "method": "POST",
+        "path": "/decisions/00000000000000000000000000000001"
+      },
+      "status": 409,
+      "answer": {
+        "code": "CHANGE_MOVED",
+        "message": "The Branch Directive changed again, or it was put back. Go back to the list.",
+        "recorded": false
+      }
+    },
+    {
+      "name": "directive: reject",
+      "request": {
+        "body": {
+          "answer": "reject",
+          "auth": "session",
+          "change": "00b328eaca3ceaa58fc6327b9acdb14cf20e0084c65bcb1d1cf7e5cb6858fbc1",
+          "client_ref": "click-1",
+          "content_id": "29d797a5c93a75ea9fee2baacf1f5f4f53a9da364b318ed48ae474bc2ce31ed0",
+          "snapshot_sha256": null
+        },
+        "method": "POST",
+        "path": "/decisions/00000000000000000000000000000001"
+      },
+      "status": 200,
+      "answer": {
+        "answer": "reject",
+        "at": "2026-01-01T00:00:00Z",
+        "channel": "dashboard",
+        "client_ref": "click-1",
+        "code": "OK",
+        "decision": 9,
+        "duplicate": false,
+        "durable": true,
+        "recorded": true,
+        "request": "00000000000000000000000000000001",
+        "state": "counts"
+      }
+    },
+    {
+      "name": "directive: show, after a no",
+      "request": {
+        "method": "GET",
+        "path": "/decisions/00000000000000000000000000000002"
+      },
+      "status": 200,
+      "answer": {
+        "content_id": "29d797a5c93a75ea9fee2baacf1f5f4f53a9da364b318ed48ae474bc2ce31ed0",
+        "created": "2026-01-01T00:00:00Z",
+        "directive": {
+          "change": "00b328eaca3ceaa58fc6327b9acdb14cf20e0084c65bcb1d1cf7e5cb6858fbc1",
+          "epic": "E-1",
+          "fields": [
+            {
+              "looser": false,
+              "name": "branch",
+              "new": "epic/e-1",
+              "old": "epic/e-1"
+            },
+            {
+              "looser": true,
+              "name": "merge_policy",
+              "new": "on-all-children-done",
+              "old": "manual"
+            },
+            {
+              "looser": false,
+              "name": "uat_policy",
+              "new": "per-ticket",
+              "old": "per-ticket"
+            }
+          ],
+          "held": [
+            "TST-7"
+          ],
+          "new_present": true,
+          "old_present": true
+        },
+        "expires": "2026-01-01T00:00:00Z",
+        "options": [
+          {
+            "by": "fleetd",
+            "text_needed": false,
+            "value": "confirm"
+          },
+          {
+            "by": "fleetd",
+            "text_needed": false,
+            "value": "reject"
+          }
+        ],
+        "reason": "directive-changed",
+        "rejected_before": true,
+        "request": "00000000000000000000000000000002",
+        "size": null,
+        "snapshot_sha256": null,
+        "state": "open",
+        "ticket": "E-1",
+        "type": "directive-change",
+        "version": 1
+      }
+    },
+    {
+      "name": "directive: confirm after all",
+      "request": {
+        "body": {
+          "answer": "confirm",
+          "auth": "session",
+          "change": "00b328eaca3ceaa58fc6327b9acdb14cf20e0084c65bcb1d1cf7e5cb6858fbc1",
+          "client_ref": "click-2",
+          "content_id": "29d797a5c93a75ea9fee2baacf1f5f4f53a9da364b318ed48ae474bc2ce31ed0",
+          "snapshot_sha256": null
+        },
+        "method": "POST",
+        "path": "/decisions/00000000000000000000000000000002"
+      },
+      "status": 200,
+      "answer": {
+        "answer": "confirm",
+        "at": "2026-01-01T00:00:00Z",
+        "channel": "dashboard",
+        "client_ref": "click-2",
+        "code": "OK",
+        "decision": 11,
+        "duplicate": false,
+        "durable": true,
+        "recorded": true,
+        "request": "00000000000000000000000000000002",
+        "state": "counts"
+      }
+    }
+  ]
+}

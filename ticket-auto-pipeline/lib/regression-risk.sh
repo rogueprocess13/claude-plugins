@@ -718,6 +718,18 @@ _rr_approved() {
   control_plan_copy "$1" 2>/dev/null
 }
 
+# _rr_approved_all <copy> <sha of the copy's own risk> <TID> — true when every
+# version on record was shown to the person who approved the plan, or when the
+# approval was the pipeline's own. Control writes the list next to the copy
+# (`approved-risks`); without it no earlier version was shown.
+_rr_approved_all() {
+  local list="$1/approved-risks" r
+  [ -f "$list" ] && grep -qxF 'by=policy' "$list" && return 0
+  while IFS= read -r r; do
+    [ -z "$r" ] || [ "$r" = "$2" ] || grep -qxF "$r" "$list" 2>/dev/null || return 1
+  done < <(regression_risk_recorded "$3")
+}
+
 # _rr_check <TID> [<notes.md>] [<log-file>]
 _rr_check() {
   local tid="$1" notes cur record_failed=false log="${3:-}" approved
@@ -801,7 +813,7 @@ _rr_check() {
   local said="recorded, not gated (auto)" said_why="(auto mode)"
   case "$reason" in
   unacknowledged | risk-changed | earlier-risk)
-    if [ -n "$approved" ]; then
+    if [ -n "$approved" ] && _rr_approved_all "$approved" "$cur" "$tid"; then
       said="recorded, part of the approved plan" said_why="(it is part of the approved plan)"
     fi
     if [ "$said_why" = "(auto mode)" ] && [ "$(_rr_mode "$log")" != "auto" ]; then

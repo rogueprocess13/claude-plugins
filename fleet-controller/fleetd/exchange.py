@@ -188,6 +188,11 @@ def _prepare(state_dir, tid, generation, environ, strict=False):
     return True
 
 
+#: In the folder of the approved plan: who approved it, and the earlier
+#: versions of its regression risk that a person saw (`regression-risk.sh`).
+APPROVED_RISKS = 'approved-risks'
+
+
 def plan_copy_name(tid):
     return f'{tid}.plan'
 

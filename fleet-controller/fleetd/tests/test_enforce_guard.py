@@ -644,11 +644,10 @@ class EverythingStops(_Case):
         """A managed deployment without the whole of it: the item fails, so
         nothing starts, and no record is written at a lower level."""
         h = self.ready()
-        with mock.patch.object(enforce, 'COMPLETE', False):
-            self.assertEqual(h.sup._self_check_managed(),
-                             ('', '', 'ENFORCEMENT_INCOMPLETE'))
-        with mock.patch.object(enforce, 'COMPLETE', True):
-            self.assertEqual(h.sup._self_check_managed(), ('', '', ''))
+        # No server runs here and the workers are fleetd's own children
+        # (`test_enforce_check.py` has the whole of it).
+        self.assertEqual(h.sup._self_check_managed(), (
+            '', '', 'ENFORCEMENT_INCOMPLETE_ROUTES_SPAWNER'))
         _broken(h, 'self-check failed')       # what that item does
         self.pass_(h)
         h.drain()

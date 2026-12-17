@@ -27,6 +27,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 from fleetd import assurance as a  # noqa: E402
+from fleetd import enforce_check  # noqa: E402
 from fleetd import helper  # noqa: E402
 from fleetd import worker_dirs  # noqa: E402
 from fleetd import spawn_backend as sb  # noqa: E402
@@ -333,8 +334,10 @@ class ManagedTest(_Base):
     def test_the_codes(self):
         self.passing()
         sup = self.sup(self.deployment(managed=True))
-        self.assertEqual(self.codes(sup),
-                         ('CONTROL_FACTS_OFF', '', 'ENFORCEMENT_INCOMPLETE'))
+        # No recorder, no server: both guards and the routes cannot be asked.
+        self.assertEqual(self.codes(sup), (
+            'CONTROL_FACTS_OFF', '',
+            'ENFORCEMENT_INCOMPLETE_GUARD_JUDGE_ROUTES'))
         sup._control_facts = True
         self.assertEqual(self.codes(sup)[:2], ('RECORDER_MISSING', ''))
         sup._facts = mock.Mock()
@@ -349,8 +352,11 @@ class ManagedTest(_Base):
         sup._facts.ledger_problem.side_effect = RuntimeError('x')
         self.assertEqual(self.codes(sup)[1], 'LEDGER_UNCHECKED')
         sup._facts.ledger_problem = lambda: ''
-        with mock.patch.object(sup_mod._enforce, 'COMPLETE', True):
+        with mock.patch.object(enforce_check, 'missing', lambda *a: ''):
             self.assertEqual(self.codes(sup), ('', '', ''))
+        with mock.patch.object(enforce_check, 'missing',
+                               side_effect=RuntimeError('x')):
+            self.assertEqual(self.codes(sup)[2], 'ENFORCEMENT_INCOMPLETE')
 
     def test_not_managed_measures_nothing(self):
         self.passing()
@@ -360,8 +366,8 @@ class ManagedTest(_Base):
         self.assertEqual(self.codes(sup), ('', '', ''))
         sup._facts.ledger_problem.assert_not_called()
 
-    def test_a_managed_fleetd_starts_nothing_yet(self):
-        """`enforce.COMPLETE` is False until the last slice."""
+    def test_a_managed_fleetd_with_a_part_missing_starts_nothing(self):
+        """This one has no recorder and no server (`enforce_check`)."""
         self.passing()
         sup = self.sup(self.deployment(managed=True))
         self.enqueue()

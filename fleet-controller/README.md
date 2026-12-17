@@ -272,7 +272,7 @@ It finds fleetd from the settings fleetd itself reads (`FLEETD_LISTEN`, else `FL
 
 This matters when workers run as a second Linux user: a worker can reach a loopback TCP port, and can bind it while fleetd is down. In a two-user deployment the self-check item `fleetd-socket` fails until fleetd is on a socket inside the control directory.
 
-Seven endpoints:
+Seven endpoints. A managed deployment has five more, by which a person decides: [docs/decision-interface.md](docs/decision-interface.md). They need the Unix socket and the token, also for a GET.
 
 | Endpoint | Method | Purpose |
 |----------|--------|---------|

@@ -260,6 +260,9 @@ def ask_text(tid, request):
               'there. Nothing runs for the ticket before that.'
             + (f' There are two plans: you are asked about `simple-fix.md`, '
                f'and `{other}` is not used.' if other else '')
+            + (f' Its regression risk was recorded in {len(risks)} other '
+               f'wording{"s" if len(risks) > 1 else ""} before: read that '
+               f'too.' if (risks := ext.get('risks')) else '')
             + (' This plan is the same as one that a person rejected: it was '
                'not changed since, or it was changed back.'
                if ext.get('same_as_rejected') else '')

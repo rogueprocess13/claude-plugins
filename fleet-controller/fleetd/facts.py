@@ -63,6 +63,7 @@ try:
     from . import decisions as dc
     from . import enforce
     from . import ledger as lg
+    from . import risk_versions as rv
     from . import worker_file as wf
     from .redact import redact
 except ImportError:  # run as a plain script
@@ -72,6 +73,7 @@ except ImportError:  # run as a plain script
     from fleetd import decisions as dc
     from fleetd import enforce
     from fleetd import ledger as lg
+    from fleetd import risk_versions as rv
     from fleetd import worker_file as wf
     from fleetd.redact import redact
 
@@ -131,6 +133,9 @@ TOPIC_START = 'ticket-start'
 # control-enforcement E3: fleetd saw a reconcile worker finish. `seen` is the
 # highest decision that worker was given (`Recorder.reconcile_finished`).
 TOPIC_RECONCILED = 'reconcile-finished'
+# control-enforcement E4: a person lifted the stop of an epic on the
+# dashboard (`POST /resume`). Nothing is rebuilt from it; it says who and when.
+TOPIC_RESUMED = 'epic-resumed'
 NOTE_TOPICS = (TOPIC, TOPIC_TERMINAL, TOPIC_RULE_MISMATCH,
                TOPIC_PLAN_UNREADABLE, TOPIC_GAP, TOPIC_FILE_MISSING,
                TOPIC_LINE, TOPIC_LINES_START, TOPIC_APPROVAL_OBSERVED,
@@ -144,7 +149,7 @@ NOTE_TOPICS = (TOPIC, TOPIC_TERMINAL, TOPIC_RULE_MISMATCH,
                TOPIC_DIRECTIVE_EFFECTIVE, TOPIC_DIRECTIVE_HOLD,
                TOPIC_DIRECTIVE_MALFORMED, TOPIC_DIRECTIVE_PARENT,
                TOPIC_DIRECTIVE_HOLD_TOLD, TOPIC_GATE_SEEN, TOPIC_START,
-               TOPIC_RECONCILED)
+               TOPIC_RECONCILED, TOPIC_RESUMED)
 # The timed codes of `control_hold.CODES`, that is `CODES` minus
 # `PERSON_CODES` (a test holds the two equal; this module does not import
 # control_hold). `DIRECTIVE_CHANGED` (slice 6b) is a person code and no
@@ -2250,6 +2255,19 @@ def reconciled_ext_ok(ext):
             and _ticket_epoch_ok(ext) and _int_ok(ext['seen']))
 
 
+def resumed_ext_ok(ext):
+    """An `epic-resumed` note: the epic as `ticket`, who, and the tickets
+    its stop held (None: they could not be read)."""
+    tickets = ext.get('tickets') if isinstance(ext, dict) else None
+    return (isinstance(ext, dict) and _ext_keys_ok(ext, ('ticket', 'by',
+                                                         'tickets'))
+            and isinstance(ext['ticket'], str)
+            and _TICKET.match(ext['ticket']) is not None
+            and ext['by'] == 'dashboard'
+            and (tickets is None or isinstance(tickets, list) and all(
+                isinstance(t, str) and _TICKET.match(t) for t in tickets)))
+
+
 def reap_mark_ext_ok(ext):
     """A `reap-mark` note (slice 4b, revision 10): the ledger seq fleetd
     had read when it reaped a worker of the ticket."""
@@ -2382,6 +2400,7 @@ NOTE_CHECKS = {
     # Written by `Recorder.record_start` only, never queued.
     TOPIC_START: start_ext_ok,
     TOPIC_RECONCILED: reconciled_ext_ok,
+    TOPIC_RESUMED: resumed_ext_ok,
 }
 # The steps whose latest spawn record `FactsIndex.step_seq` keeps.
 START_STEPS = ('STEP_3_5', 'STEP_4')
@@ -2395,6 +2414,9 @@ DIRECTIVE_TOPICS = (TOPIC_DIRECTIVE, TOPIC_DIRECTIVE_EFFECTIVE,
 #: to an open question. That one's last option stands for the free text in
 #: the decision's `ext.text`.
 QUESTION_PLAN = 'approve-plan'
+#: What a request for a plan shows besides the plan: another value makes
+#: another request.
+SHOWN_EXT = ('other_plan', 'risks', 'risk_aside')
 QUESTION_OPEN = 'answer-question'
 QUESTION_TYPE = 'open-question-answer'
 #: `code`: why there is no request that stands, '' when there is one or an
@@ -2403,16 +2425,23 @@ Question = collections.namedtuple('Question',
                                   'code detail answer request')
 
 
-def person_decision(record):
-    """`(tid, answer, prefixes, stage)` of a person's terminal decision
-    that the release rules read (type `plan-approval`, channel `terminal`,
-    answer `approve` or `reject`), else None. `prefixes` is the decision's
+def person_channel(managed):
+    """The one channel a person decides on: the dashboard in a managed
+    deployment, where every command refuses, else the terminal. By the
+    deployment, never by what a record says of itself."""
+    return dc.DASHBOARD_CHANNEL if managed else dc.TERMINAL_CHANNEL
+
+
+def person_decision(record, managed=False):
+    """`(tid, answer, prefixes, stage)` of a person's decision that the
+    release rules read (type `plan-approval`, the channel of
+    `person_channel`, answer `approve` or `reject`), else None. `prefixes` is the decision's
     `ext.questions` (a decision without it, such as one slice 3's
     approve.sh wrote, releases no key). `stage` is a rejection's
     `ext.stage` (the stage reject.sh read before the reject), else None."""
     if (not isinstance(record, dict) or record.get('kind') != 'decision'
             or record.get('type') != DECISION_TYPE
-            or record.get('channel') != dc.TERMINAL_CHANNEL
+            or record.get('channel') != person_channel(managed)
             or record.get('answer') not in (ANSWER_APPROVE, ANSWER_REJECT)
             or not _int_ok(record.get('seq'))):
         return None
@@ -2755,7 +2784,8 @@ class FactsIndex:
     and kept up to date by the writer. Notes whose `ext` fails
     `fact_ext_ok` are skipped and counted (D2)."""
 
-    def __init__(self):
+    def __init__(self, managed=False):
+        self.managed = managed
         self.tickets = {}
         self.spawns = {}           # tid -> {(position, generation): plan_id}
         # control-enforcement E1. tid -> its latest start record (the note's
@@ -2850,7 +2880,7 @@ class FactsIndex:
                 self.spawn_seq[record['ticket']] = seq
                 self._step_spawn(record, ext, seq)
         elif kind == 'decision':
-            found = person_decision(record)
+            found = person_decision(record, self.managed)
             if found is not None:
                 self.decisions.append((seq,) + found)
         elif kind == 'note':
@@ -3694,6 +3724,12 @@ class Job:
                           sort_keys=True)
 
 
+def _yes_for_this(standing):
+    """A person's "yes" for this run and for the plan as it is now."""
+    return (standing.person, standing.run, standing.plan) == (
+        'yes', 'this', 'same')
+
+
 class Recorder:
     """Applies intents to the facts and appends records, off the main loop.
 
@@ -3785,7 +3821,7 @@ class Recorder:
         self._thread = None
         self._intents = collections.deque()
         self._jobs = collections.deque()
-        self.index = FactsIndex()
+        self.index = FactsIndex(self._managed)
         self.ledger = None
         self.state = 'closed'
         self._loaded_once = False
@@ -4461,7 +4497,7 @@ class Recorder:
                 if not _int_ok(seq) or seq <= known:
                     continue
                 last = max(last, seq)
-                decision = person_decision(record)
+                decision = person_decision(record, self._managed)
                 if decision is not None:
                     found.append((seq,) + decision)
             if scan.error is None:
@@ -5526,7 +5562,14 @@ class Recorder:
         self._write_now(tid, timeout, lambda: dc.void(
             self.ledger, request['request'], 'cancelled'))
 
-    def _write_now(self, tid, timeout, write):
+    def decide(self, tid, write, timeout=5.0):
+        """Append a person's decision with `write()`, from the thread of the
+        decision interface: '' or a code, as `_write_now`. The record is not
+        taken in here. The main thread finds it in the ledger, as one that
+        another process wrote."""
+        return self._write_now(tid, timeout, write, own=False)
+
+    def _write_now(self, tid, timeout, write, own=True):
         """Append one record of `tid` on this thread. '' when it is written,
         else the ledger's code. The drain lock keeps the background writer
         out. The record never goes before one of the ticket that waits: the
@@ -5557,6 +5600,8 @@ class Recorder:
             record = got.record
             if record is None:
                 return got.code
+            if not own:
+                return ''
             with self._release_lock:
                 # This process's own: no reason to read the ledger again.
                 self._own_seqs.add(record['seq'])
@@ -5648,6 +5693,13 @@ class Recorder:
             with self._lock:
                 self.index.apply_reconciled(ext)
 
+    def resumed(self, epic, tickets):
+        """One note that a person lifted the stop of `epic`, queued after
+        the stop file is gone. Not recorded: logged, the resume stands."""
+        if not self.note(epic, TOPIC_RESUMED, {
+                'ticket': epic, 'by': 'dashboard', 'tickets': tickets}):
+            self._log(f'the resume of {epic} is not in the ledger')
+
     def _unread(self, tid, epoch, generation):
         """`enforce.Inputs.unread`, or None when the ledger cannot be read
         now. All from the ledger: fleetd's own records of the starts, of the
@@ -5705,6 +5757,14 @@ class Recorder:
             unread = self._unread(tid, epoch, generation)
             if unread is None:
                 return 'FACTS_PENDING'
+            person_plan = found.plan
+            if step.startswith('STEP_4') and _yes_for_this(found):
+                # A person has to see each version of a risk.
+                shown = self._risks_shown(tid, found.record)
+                if shown is None and enforce.need(
+                        mode, cls, found.person) != enforce.POLICY:
+                    return 'FACTS_PENDING'
+                person_plan = 'same' if shown else 'changed'
             size = cid.plan_display_size(plan) if readable else None
             decided = found.record['seq'] if found.record else None
             with self._lock:
@@ -5715,7 +5775,7 @@ class Recorder:
             return enforce.Inputs(
                 step=_STEP_OF.match(step).group(0), mode=mode, cls=cls,
                 open=self.open_of(tid), person=found.person,
-                person_run=found.run, person_plan=found.plan,
+                person_run=found.run, person_plan=person_plan,
                 policy=found.policy,
                 plan=('unreadable' if size is None else
                       'too-large' if size > cid.DISPLAY_LIMIT else 'ok'),
@@ -5743,6 +5803,49 @@ class Recorder:
         answers, seen = answers_json(tid, found, done)
         return text, answers, seen, max(new_decisions(found, done),
                                         default=seen)
+
+    def _risks(self, tid):
+        """The `risk_versions.Risks` of the ticket now."""
+        return rv.of(self._manifest(tid),
+                     read_notes(tid, self._repos_root(tid)))
+
+    def _risks_shown(self, tid, decision):
+        """Whether the request of a person's yes showed every version of the
+        ticket's regression risk that there is now; None when that cannot be
+        told."""
+        return rv.carried(self._request_ext(decision), self._risks(tid))
+
+    def _request_ext(self, decision):
+        code, found = dc.view(self.ledger, decision['request'])
+        if code != dc.OK:
+            raise ValueError(code)
+        return found.request.get('ext') or {}
+
+    def risks_approved(self, tid):
+        """What control tells the worker that implements about the risk:
+        `by=person` and the hash of each earlier version that person saw
+        with the plan, or `by=policy`. None when the ledger cannot be read
+        now."""
+        plan = self.plan_now(tid)
+        try:
+            found = dc.standing(
+                self.ledger, tid, self.epoch_of(tid),
+                plan.content_id if plan is not None and plan.ok else None)
+            if found.code != dc.OK:
+                return None
+            if _yes_for_this(found) and self._risks_shown(tid, found.record):
+                rows = self._request_ext(found.record).get('risks') or ()
+                return 'by=person\n' + ''.join(
+                    row['risk'] + '\n' for row in rows)
+        except Exception as exc:  # noqa: BLE001 - the worker waits
+            self._log(f'regression risks of {tid} not read '
+                      f'({type(exc).__name__}: {exc})')
+            return None
+        with self._lock:
+            facts = self.index.tickets.get(tid) or TicketFacts()
+            need = enforce.need(facts.mode, facts.cls, found.person)
+        # Not the person's approval, so it must be the pipeline's own.
+        return 'by=policy\n' if need == enforce.POLICY else None
 
     def approved_by_person(self, tid):
         """Whether a person's yes is what lets the ticket's plan be built;
@@ -5809,11 +5912,19 @@ class Recorder:
                                 else 'PLAN_UNREADABLE',
                                 '' if large else self.plan_detail(tid), '',
                                 found.request)
+            risks = self._risks(tid)
+            if risks.too_many:
+                return Question('PLAN_NOT_SHOWABLE', 'regression_risks', '',
+                                found.request)
+            texts = {name: text for name, text in risks.versions
+                     if text is not None}
+            plan = plan._replace(blobs={**plan.blobs, **texts})
             with self._lock:
                 facts = self.index.tickets.get(tid) or TicketFacts()
                 ext = {'hold': hold, 'epoch': facts.epoch, 'reason': reason,
                        'mode': facts.mode, 'class': facts.cls,
                        'other_plan': other_plan(tid, root),
+                       **rv.ext(risks),
                        # A decision ends the open request, so this stays
                        # right for as long as one is open.
                        'same_as_rejected':
@@ -5824,7 +5935,7 @@ class Recorder:
                 same = all(had.get(k) == ext[k] for k in ('hold', 'epoch'))
                 if same and (not may_replace or (
                         old['content_id'] == plan.content_id
-                        and had.get('other_plan') == ext['other_plan'])):
+                        and all(had.get(k) == ext[k] for k in SHOWN_EXT))):
                     return Question('', '', '', old)
             got = []
 
@@ -5834,7 +5945,7 @@ class Recorder:
                     QUESTION_PLAN, [ANSWER_APPROVE, ANSWER_REJECT],
                     generation=generation, plan_id=plan.content_id,
                     position=position, ext=ext,
-                    repeat_ext=('hold', 'epoch', 'other_plan')))
+                    repeat_ext=('hold', 'epoch', *SHOWN_EXT)))
                 return got[-1]
 
             code = self._write_now(tid, timeout, write)
@@ -6013,7 +6124,7 @@ class Recorder:
                     'ext': {'count': self.counts['gap_unwritten']}}))
                 self.counts['gap_unwritten'] = 0
             return
-        index = FactsIndex()
+        index = FactsIndex(self._managed)
         for record in found.records:
             index.add(record)
         with self._lock:
@@ -8574,15 +8685,14 @@ class Recorder:
             return False
         return True
 
-    @staticmethod
-    def _dc_counts(record, episode):
+    def _dc_counts(self, record, episode):
         """A decision counts for its episode only (plan-6b 3.7, P18): a
-        person's terminal decision whose seq is above the episode's and
-        whose `ext.episode` is the episode."""
+        person's decision, on the channel of `person_channel`, whose seq is
+        above the episode's and whose `ext.episode` is the episode."""
         ext = record.get('ext') if isinstance(record.get('ext'), dict) else {}
         seq = record.get('seq')
         return (record.get('kind') == 'decision'
-                and record.get('channel') == dc.TERMINAL_CHANNEL
+                and record.get('channel') == person_channel(self._managed)
                 and _int_ok(seq) and seq > episode
                 and ext.get('episode') == episode
                 and not isinstance(ext.get('episode'), bool))
@@ -8626,7 +8736,10 @@ class Recorder:
                     self._dc_own.clear()
                 return None
             head = self._head_seq()
-            if head is None or not self._dc_head_moved(head, wanted):
+            if head is None:
+                return None
+            if not self._dc_head_moved(head, wanted):
+                self._dc_keep_asked(wanted)
                 return None
             reader = lg.open_reader(self.root)
             if reader.fault:
@@ -8653,6 +8766,46 @@ class Recorder:
                       f': {exc})')
             return None
 
+    def _dc_keep_asked(self, wanted):
+        """Managed: every change episode keeps one open request, also after a
+        person's "no" used the last one up or its time ended. There is no
+        command that would make its own."""
+        if not self._managed:
+            return
+        for epic, _episode, sha in wanted:
+            found = dc.asked(self.ledger, epic, '', DIRECTIVE_REQUEST_TYPE)
+            if found.code != dc.OK or (
+                    found.request is not None
+                    and found.request['content'].get('directive_sha256')
+                    == sha):
+                continue
+            with self._lock:
+                waits = any(job.kind == 'request'
+                            and job.data.get('epic') == epic
+                            for job in self._jobs)
+            if not waits:
+                jobs = []
+                self._directive_request_locked(epic, sha, jobs)
+                for job in jobs:
+                    self._queue_job(job)
+                self._wake.set()
+
+    def directive_change(self, epic):
+        """What a person is asked about an epic's change episode (managed):
+        `episode`, the record `old` that fleetd uses and the record `new`
+        that the tracker has, and `marks` (the fields that loosen). None when
+        there is no change, or it is not in the ledger yet."""
+        with self._lock:
+            entry = self.index.directive_entry(epic)
+            pending = entry.get('pending') if entry is not None else None
+            if pending is None or not _int_ok(pending.get('episode_seq')):
+                return None
+            old = entry.get('effective') or absent_directive()
+            new = pending['record']
+            return json.loads(json.dumps({
+                'episode': pending['episode_seq'], 'old': old, 'new': new,
+                'marks': directive_field_marks(old, new)}))
+
     def _dc_one(self, reader, epic, episode, sha, got):
         """One epic's look (`directive_decisions`). False when the ledger
         answered with something else than a decision or none (read again
@@ -8667,7 +8820,9 @@ class Recorder:
         for answer in DIRECTIVE_REQUEST_OPTIONS:
             outcome = dc.find_decision(reader, epic, DIRECTIVE_REQUEST_TYPE,
                                        DIRECTIVE_REQUEST_SCHEME, content,
-                                       answer)
+                                       answer, minimum=(
+                                           'enforced' if self._managed
+                                           else 'cooperative'))
             if not getattr(outcome, 'ok', False):
                 if outcome.code != dc.NO_DECISION:
                     return False

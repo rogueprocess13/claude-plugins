@@ -30,8 +30,8 @@ reordered or cut-off record is found and named.
   deployment file that says `managed` (`enforce.record_level`); every
   other record is `cooperative`. The level comes from the file, not from
   the self-check. Since 0.134.0 a managed fleetd writes the spawn record
-  before the fork (`docs/control-recorded-facts.md`, "Enforcement"). It still
-  fails its self-check (`ENFORCEMENT_INCOMPLETE`) and starts no worker.
+  before the fork (`docs/control-recorded-facts.md`, "Enforcement"), and
+  since 0.139.0 it starts workers when its self-check passes.
   The two never mix: when a managed fleetd finds a ledger whose genesis,
   or any decision or policy record, is not `enforced`, it appends nothing
   to it (`LEDGER_NOT_ENFORCED`). Any other fleetd's recorder appends
@@ -44,9 +44,11 @@ reordered or cut-off record is found and named.
   (`terminal_decision.py` writes `cooperative` records in every deployment
   until it refuses a managed one.)
 - **No operator list.** `record_decision` takes the caller's `authorise`
-  function. Until a later phase supplies a real one, only tests record
-  decisions.
-- **Not yet built:** a decision interface, operator identity, the fetch
+  function. Since 0.139.0 the decision interface of a managed deployment
+  (`docs/decision-interface.md`, `fleetd/decision_http.py`) calls it: one
+  operator `dashboard` for everybody, channel `dashboard`. A decision of the
+  channel `terminal` does not count there.
+- **Not yet built:** operator identity, the fetch
   functions for facts from outside (a pull request's head, an epic
   branch), an outside anchor, repair of a fault, roll-over to a second
   file (later phases).
@@ -993,7 +995,11 @@ parts of the list below and of the plan:
   the `Ledger`) each time, with `minimum='enforced'` and
   `require_person` as the transition's rule says. Never keep a result.
 
-**Phases 11 and 12 (the decision interface and its clients)**
+**Phases 11 and 12 (the decision interface and its clients)**. The interface
+is there since 0.139.0 (`docs/decision-interface.md`), for a managed
+deployment and with one operator. Still open: a credential for each channel,
+the operator list, and the log of refused calls with its `audit-digest` (a
+line on stderr, at most one a minute, stands for it).
 
 - The interface is a unix socket and checks the peer's user id
   (`SO_PEERCRED`). It is not the loopback HTTP port with the shared
@@ -1025,7 +1031,7 @@ ledger.)
 | 8.4 a used request stays used when the file is replaced by an older copy | `test_ledger_chain.py` (T86 first half). **The second half and repair moved to Phase 10** |
 | 8.5 the read-only command | `test_ledger_tools.py` |
 | 8.6 exact content ids, a computation and a test per type | `test_content_id.py` (T59; `Risk`, `Question`, `Adr`, `Outside`) |
-| 8.7 the interface refuses a call with no token | **Moved to Phases 11/12** with T19 |
+| 8.7 the interface refuses a call with no token | `test_decision_http.py` (T19) |
 | 8.8 assurance on every record; one type cannot satisfy another | `test_ledger_format.py`; `test_decisions.py` (T12, `minimum='enforced'`) |
 | T10, T11, T12 | `test_decisions.py` `Find` (also: a later rejection of other content, a revoked rejection, a cooperative rejection against `enforced`) |
 | T13 | `test_decisions.py` `Time` |

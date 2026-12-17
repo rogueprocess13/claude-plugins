@@ -26,6 +26,7 @@ import test_decisions as td  # noqa: E402
 from fleetd import assurance as a  # noqa: E402
 from fleetd import content_id as cid  # noqa: E402
 from fleetd import decisions as dc  # noqa: E402
+from fleetd import risk_versions as rv  # noqa: E402
 from fleetd import enforce  # noqa: E402
 from fleetd import facts as f  # noqa: E402
 from fleetd import ledger as lg  # noqa: E402
@@ -90,11 +91,13 @@ class _Env:
                            display=display)
 
     def decide(self, answer, epoch=1):
-        """A person's decision on the plan as it is now."""
+        """A person's decision on the plan as it is now. The request says
+        what it showed of the regression risk, as fleetd's does (E4)."""
         ledger = self.rec.ledger
         asked = dc.create_request(
             ledger, TID, 'plan-approval', lambda: self.plan(True),
-            'approve-plan', ['approve', 'reject'], ext={'epoch': epoch})
+            'approve-plan', ['approve', 'reject'], ext={
+                'epoch': epoch, **rv.ext(self.rec._risks(TID))})
         assert asked.ok, asked
         got = dc.record_decision(
             ledger, asked.record['request'], answer, dict(td.OPERATOR),
