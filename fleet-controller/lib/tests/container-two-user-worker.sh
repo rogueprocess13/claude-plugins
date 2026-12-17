@@ -7,12 +7,18 @@
 #
 #   docker exec -u 0 <container> env FLEET_CONTROL_STATE_DIR=... \
 #     FLEET_WORKER_EXCHANGE_DIR=... FLEET_PIPELINE_LOG_DIR=... \
+#     PATH=/opt/dexter/fallback:/usr/local/bin:/usr/bin:/bin \
 #     bash <fleet-controller>/lib/tests/container-two-user-worker.sh
 #
+# The PATH needs the folder that holds python3: in the split image that is
+# /opt/dexter/fallback, which `docker exec` does not have by itself.
+#
 # Not a `test-*.sh`, so no test run starts it. It asks nothing of fleetd and
-# starts no worker. It makes one ticket folder in the exchange folder and one
-# fence file in the control folder, both of the ticket `ZZCHECK-<pid>`, and
-# removes them. Exit 0 all as expected, 1 something is not, 2 cannot run here.
+# starts no worker. It makes one ticket folder in the exchange folder and a
+# fence, a run and a contract file in the control folder, all of the ticket
+# `ZZCHECK-<pid>`, and an empty stand-in for each other file of control's that
+# is not there yet; it removes them again. Do not start fleetd meanwhile: it
+# could take an empty stand-in for its own file. Exit 0 all as expected, 1 something is not, 2 cannot run here.
 set -uo pipefail
 
 ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -42,9 +48,12 @@ as() { # <uid> <cmd...> — as that user, with its own groups
 }
 BAD=0
 check() { # <what> <yes|no> <cmd...> — may the worker do this?
-  local what="$1" want="$2" got=no
-  shift 2
-  if as "$WORKER" "$@" >/dev/null 2>&1; then got=yes; fi
+  check_as "$WORKER" "$@"
+}
+check_as() { # <uid> <what> <yes|no> <cmd...>
+  local uid="$1" what="$2" want="$3" got=no
+  shift 3
+  if as "$uid" "$@" >/dev/null 2>&1; then got=yes; fi
   if [ "$got" = "$want" ]; then
     echo "ok   $what: $got"
   else
@@ -57,8 +66,18 @@ X="$FLEET_WORKER_EXCHANGE_DIR/$TID"
 FENCE="$FLEET_CONTROL_STATE_DIR/$TID-fence"
 cleanup() {
   rm -rf "${FLEET_WORKER_EXCHANGE_DIR:?}/${TID:?}"
-  rm -f "${FLEET_CONTROL_STATE_DIR:?}/${TID:?}-fence"
+  rm -f "${FLEET_CONTROL_STATE_DIR:?}/${TID:?}"-{fence,run.json,contract.json}
+  local name
+  for name in "${STANDINS[@]}"; do
+    # Only while it is still the empty one that was made here.
+    if [ -d "${FLEET_CONTROL_STATE_DIR:?}/${name:?}" ]; then
+      rmdir "${FLEET_CONTROL_STATE_DIR:?}/${name:?}"
+    elif [ ! -s "${FLEET_CONTROL_STATE_DIR:?}/${name:?}" ]; then
+      rm -f "${FLEET_CONTROL_STATE_DIR:?}/${name:?}"
+    fi
+  done
 }
+STANDINS=()
 trap cleanup EXIT
 
 # Made by fleetd's own code, as control, with the deployment's own file.
@@ -107,21 +126,44 @@ check "the plan's copy is taken as control's (managed only)" "$managed" \
 
 echo "== Control's own folder: closed. None of these is needed by a worker"
 check "open the control folder" no ls "$FLEET_CONTROL_STATE_DIR"
-check "read the fence" no cat "$FENCE"
-for f in "$FLEET_CONTROL_STATE_DIR"/fleet-state.db "$FLEET_CONTROL_STATE_DIR"/*-run.json \
-  "$FLEET_CONTROL_STATE_DIR"/*-contract.json "$FLEET_CONTROL_STATE_DIR"/control-facts.on \
-  "$FLEET_CONTROL_STATE_DIR"/ticket-facts; do
-  [ ! -e "$f" ] || check "read ${f##*/}" no ls -d "$f"
+# A file that is not there says nothing: it is BAD, never left out. So each
+# one is there, and control itself can open it.
+for name in fleet-state.db control-facts.on ticket-facts "$TID-run.json" "$TID-contract.json"; do
+  f="$FLEET_CONTROL_STATE_DIR/$name"
+  [ ! -e "$f" ] && [ ! -L "$f" ] || continue
+  case "$name" in
+  ticket-facts) as "$CONTROL" mkdir "$f" ;;
+  *) as "$CONTROL" bash -c ': >"$1"' - "$f" ;;
+  esac || stop "control could not make a stand-in for $name"
+  case "$name" in "$TID"*) ;; *) STANDINS+=("$name") && echo "     a stand-in for $name" ;; esac
+done
+# shellcheck disable=SC2016
+open_it=(bash -c 'if [ -d "$1" ]; then ls "$1"; else head -c 1 -- "$1"; fi' -)
+for f in "$FENCE" "$FLEET_CONTROL_STATE_DIR"/{fleet-state.db,control-facts.on,ticket-facts} \
+  "$FLEET_CONTROL_STATE_DIR"/*-run.json "$FLEET_CONTROL_STATE_DIR"/*-contract.json; do
+  check_as "$CONTROL" "control opens ${f##*/}" yes "${open_it[@]}" "$f"
+  check "the worker opens ${f##*/}" no "${open_it[@]}" "$f"
 done
 # A fence the worker cannot read is "unfenced" for its scripts: no error, and
 # a late worker is stopped by fleetd (the spawner), not by this check.
-# shellcheck disable=SC2016
-said=$(as "$WORKER" env FLEET_GENERATION=1 bash -c '
-  source "$1/fence-check.sh" 2>/dev/null
-  check_generation_fence "$2" 1 "$3" >/dev/null 2>&1
-  echo "rc=$? ${FENCE_CHECK_STATUS:-}"' - "$LIB" "$TID" "$FLEET_CONTROL_STATE_DIR")
-echo "     fence-check.sh in a worker: $said"
-[ "$said" = "rc=0 unfenced" ] || BAD=1
+# Control asks the same file, so that "unfenced" is the closed folder's answer
+# and not that of a fence nobody can read.
+fence_as() { # <who> <uid> <expected>
+  local said
+  # shellcheck disable=SC2016
+  said=$(as "$2" env FLEET_GENERATION=1 bash -c '
+    source "$1/fence-check.sh" 2>/dev/null
+    check_generation_fence "$2" 1 "$3" >/dev/null 2>&1
+    echo "rc=$? ${FENCE_CHECK_STATUS:-}"' - "$LIB" "$TID" "$FLEET_CONTROL_STATE_DIR")
+  if [ "$said" = "$3" ]; then
+    echo "ok   fence-check.sh as $1: $said"
+  else
+    echo "BAD  fence-check.sh as $1: $said, expected $3"
+    BAD=1
+  fi
+}
+fence_as control "$CONTROL" "rc=10 superseded"
+fence_as "the worker" "$WORKER" "rc=0 unfenced"
 
 [ "$BAD" = 0 ] && echo "all as expected" || echo "NOT as expected, see BAD above"
 exit "$BAD"
