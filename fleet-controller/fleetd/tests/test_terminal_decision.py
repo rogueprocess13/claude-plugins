@@ -9,10 +9,12 @@ its own pseudo-terminal passes (one Linux user).
 """
 import io
 import os
+import select
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
@@ -50,14 +52,16 @@ class Pty:
     def type(self, text):
         os.write(self.master, text.encode())
 
-    def shown(self):
-        os.set_blocking(self.master, False)
-        try:
-            return os.read(self.master, 65536).decode('utf-8', 'replace')
-        except BlockingIOError:
-            return ''
-        finally:
-            os.set_blocking(self.master, True)
+    def shown(self, text, limit=10):
+        """What the master end gives, read until `text` is there or `limit`
+        seconds are over: the kernel hands it on a moment after the write."""
+        got, until = b'', time.monotonic() + limit
+        while text.encode() not in got:
+            left = until - time.monotonic()
+            if left <= 0 or not select.select([self.master], [], [], left)[0]:
+                break
+            got += os.read(self.master, 65536)
+        return got.decode('utf-8', 'replace')
 
 
 class Checks(unittest.TestCase):
@@ -116,7 +120,7 @@ class Confirm(unittest.TestCase):
         pty.type('  TST-1 \n')
         self.assertEqual(td.confirm('TST-1', ['line one'], pty.opener),
                          td.CONFIRMED)
-        shown = pty.shown()
+        shown = pty.shown('Type TST-1 to confirm')
         self.assertIn('line one', shown)
         self.assertIn('Type TST-1 to confirm', shown)
 
