@@ -72,7 +72,8 @@ class _Env:
 
     def obs(self, *log):
         return f.gather([f'2026-12-08T00:00:00Z|{line}' for line in log],
-                        f.read_notes(TID, str(self.repos)), whole=True)
+                        f.read_notes(TID, str(self.repos)), whole=True,
+                        exact=self.rec._managed)
 
     def records(self):
         found = lg.scan(str(self.root / 'ledger'))
@@ -537,10 +538,12 @@ class EmptyQuestion(unittest.TestCase):
         bullets = [(f.OPEN, ''), (f.RELEASED, '')]
         self.assertEqual(f.match_questions({}, bullets)[0],
                          f.match_questions({}, [])[0])
-        changes, _ = f.match_questions({}, bullets, keep_empty=True)
-        self.assertEqual(len(changes), 1)
-        self.assertIn('The worker left a question without a text',
-                      repr(changes))
+        notes = (b'## Open Questions\n- [needs-human]\n- one\n'
+                 b'- [needs-human] \n')
+        (_, first), (_, second) = f.read_questions(notes, exact=True)
+        self.assertNotEqual(first, second)
+        for text in (first, second):
+            self.assertIn(f.EMPTY_QUESTION, text)
 
     def test_only_a_managed_recorder_keeps_it(self):
         for managed, want in ((True, 1), (False, 0)):

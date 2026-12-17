@@ -1431,7 +1431,7 @@ class Holds(_Case):
     def test_a_hold_of_another_ledger_is_cleared_before_any_probe(self):
         h = self.harness()
         h.begin()
-        for tid, kind in ((TID, 'human'), ('T-2', 'human'),
+        for tid, kind in ((TID, 'gate'), ('T-2', 'human'),
                           ('T-3', 'decision')):
             self.hold(h, tid, kind)
         probed = []

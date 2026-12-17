@@ -53,6 +53,10 @@ _FILE_LIMIT = 262144
 _TID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z')
 _CODE = re.compile(r'[A-Z][A-Z0-9_]{0,63}\Z')
 _DETAIL = re.compile(r'[A-Za-z0-9_.-]{1,64}\Z')
+#: The characters of a worker's question a message shows, and what would be
+#: a mark in Slack or in the tracker.
+SHOWN_LIMIT = 200
+_NO_MARKS = str.maketrans({'`': "'", '<': '(', '>': ')'})
 _REQUEST = re.compile(r'[0-9a-f]{32}\Z')
 
 
@@ -121,16 +125,8 @@ _ENFORCE_TEXT = {
 }
 
 
-#: `JUDGE_AGAIN` with this detail: a person must answer first. It is tried
-#: on the times of the other codes a person puts right.
-QUESTION_OPEN = 'question-open'
-
-
 def _enforce_text(row):
     code, detail = row['code'], row['detail']
-    if code == 'JUDGE_AGAIN' and detail == QUESTION_OPEN:
-        return ('a question in the `Open Questions` of its notes is not '
-                'answered')
     if code == 'PLAN_UNREADABLE' and detail.startswith(
             enforce.SEVERAL_CHANGES):
         return ('it has no `simple-fix.md` and more than one openspec change, '
@@ -139,15 +135,13 @@ def _enforce_text(row):
     return _ENFORCE_TEXT[code]
 
 
-def _every_cycle(code, detail):
-    return code in TEMPORARY and detail != QUESTION_OPEN
-
-
 #: Why a ticket was dropped, and what its person reads.
 DROPPED_CODE = 'NO_START_RECORD'
 NOT_ACCEPTED = 'START_NOT_ACCEPTED'
 CANCELLED = 'TICKET_CANCELLED'
 LEFT_ALONE = 'RUN_LEFT_ALONE'
+#: Not dropped but over: told once, and then its row goes.
+QUESTION_LEFT = 'QUESTION_LEFT_OPEN'
 _DROPPED_TEXT = {
     DROPPED_CODE: '{} was started under another ledger. Start it again.',
     NOT_ACCEPTED: '{} was not started: the time of the click is not later '
@@ -162,6 +156,9 @@ _DROPPED_TEXT = {
                 'it is not in the queue and it is not held. fleetd does not '
                 'go on with it by itself. Start it again, also when its work '
                 'is done, or cancel it.',
+    QUESTION_LEFT: 'the pull request of {} is merged, so its run ends and '
+                   'nothing waits for an answer, but {}. Look whether the '
+                   'merged work is right without it.',
 }
 
 
@@ -177,9 +174,35 @@ _ASK_TEXT = {
 }
 
 
+def quoted(text):
+    """A worker's words for a message: one bounded line of printable
+    characters as a code span, so that nothing in it is a mention, a link or
+    a mark."""
+    text = ''.join(c if c.isprintable() else ' ' for c in str(text))
+    text = ' '.join(text.translate(_NO_MARKS).split())
+    return f'`{text[:SHOWN_LIMIT - 3]}...`' if len(
+        text) > SHOWN_LIMIT else f'`{text or "?"}`'
+
+
+def left_text(text):
+    """What stays open when the run of a merged ticket ends. `text`: the
+    question, or None when the notes cannot be read."""
+    return ('its notes cannot be read, so fleetd cannot see whether a '
+            'question is open' if text is None else
+            f'a question is still open. The worker asked: {quoted(text)}')
+
+
 def ask_text(tid, request):
-    """The notice of one request for a decision on a plan."""
+    """The notice of one request for a decision on a plan, or for the answer
+    to an open question."""
     ext = request.get('ext') or {}
+    if ext.get('reason') == 'question-open':
+        return (f':question: {tid} waits for an answer. The worker asks: '
+                f'{quoted(ext.get("text"))}. Answer it on the dashboard; '
+                f'nothing runs for the ticket before that. An answer in the '
+                f'tracker, the notes or the chat does not count.'
+                + (' It replaces an earlier request, which counts no more.'
+                   if request.get('supersedes') else ''))
     other = str(ext.get('other_plan') or '')
     return (f':question: {tid} waits for a decision: '
             + _ASK_TEXT.get(ext.get('reason'), 'its plan needs a decision')
@@ -194,8 +217,8 @@ def ask_text(tid, request):
                if request.get('supersedes') else ''))
 
 
-def dropped_text(tid, code=DROPPED_CODE):
-    return ':warning: ' + _DROPPED_TEXT[code].format(tid)
+def dropped_text(tid, code=DROPPED_CODE, more=''):
+    return ':warning: ' + _DROPPED_TEXT[code].format(tid, more)
 
 
 def detail_of(name):
@@ -227,7 +250,7 @@ def notice_text(tid, row):
                 f'15 minutes; the hold clears by itself when a worker '
                 f'starts.')
     if row['code'] in _ENFORCE_TEXT:
-        again = ('every cycle' if _every_cycle(row['code'], row['detail'])
+        again = ('every cycle' if row['code'] in TEMPORARY
                  else 'after 1, 5, then every 15 minutes')
         return (f':warning: {tid} waits: {_enforce_text(row)}. '
                 f'Code: {code}. The step keeps its place and fleetd tries '
@@ -285,6 +308,9 @@ class SpawnHolds:
                             'at': at, 'told': raw.get('told') is True,
                             'code': code,
                             'entry': str(raw.get('entry', ''))[:40]}
+                        if raw.get('more'):
+                            self._dropped[raw['tid']]['more'] = str(
+                                raw['more'])[:2 * SHOWN_LIMIT]
                 for tid, codes in (got.data.get('blocked_told')
                                    or {}).items():
                     if _TID.match(tid):
@@ -302,12 +328,17 @@ class SpawnHolds:
         """A start for `tid` failed with this code."""
         now = int(self._now())
         code = code if _CODE.match(str(code)) else 'SPAWNER_BAD_REPLY'
+        detail = detail if _DETAIL.match(str(detail)) else ''
         row = self._rows.setdefault(
-            tid, {'code': code, 'tries': 0, 'since': now, 'told': []})
-        row['tries'] = row['tries'] + 1 if row['code'] == code else 1
-        row['code'] = code
-        row['detail'] = detail if _DETAIL.match(str(detail)) else ''
-        row['again'] = now if _every_cycle(code, row['detail']) else (
+            tid, {'code': code, 'tries': 0, 'since': now, 'told': [],
+                  'detail': detail})
+        # A code of a managed deployment has another cause with another
+        # detail; the spawner's codes count on as they always did.
+        same = row['code'] == code and (row['detail'] == detail
+                                        or code not in _ENFORCE_TEXT)
+        row['tries'] = row['tries'] + 1 if same else 1
+        row['code'], row['detail'] = code, detail
+        row['again'] = now if code in TEMPORARY else (
             now + RETRY_SECS[min(row['tries'], len(RETRY_SECS)) - 1])
 
     def waits(self, tid):
@@ -339,6 +370,11 @@ class SpawnHolds:
         self._dropped[tid] = {'at': int(self._now()), 'told': False,
                               'code': code, 'entry': entry}
         return True
+
+    def left_open(self, tid, text):
+        """The run of a merged ticket ends with a question open."""
+        self.drop(tid, QUESTION_LEFT)
+        self._dropped[tid]['more'] = left_text(text)
 
     def removed(self, tid):
         """The ticket's entries are out of the queue: what comes now is
@@ -390,12 +426,14 @@ class SpawnHolds:
     def dropped_notices(self):
         """[(tid, text)] not told yet, at most NOTICES_PER_CYCLE."""
         return self._in_turn('dropped', [
-            (tid, dropped_text(tid, row['code']))
+            (tid, dropped_text(tid, row['code'], row.get('more', '')))
             for tid, row in self._dropped.items() if not row['told']])
 
     def dropped_told(self, tid):
         if tid in self._dropped:
             self._dropped[tid]['told'] = True
+            if self._dropped[tid]['code'] == QUESTION_LEFT:
+                del self._dropped[tid]  # nothing waits for the person
 
     def blocked_notices(self, waits):
         """[(tid, code, text)] not told yet, at most NOTICES_PER_CYCLE.

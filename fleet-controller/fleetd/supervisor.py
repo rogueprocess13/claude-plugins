@@ -2179,11 +2179,12 @@ def _store_mint_hold_id(state_dir, tid, generation, attempt):
         'mint hold id')
 
 
-def _store_set_hold(state_dir, tid, kind, hold_id, reason='', generation=0):
+def _store_set_hold(state_dir, tid, kind, hold_id, reason='', generation=0,
+                    **more):
     return _store_do(
         state_dir,
         lambda st: st.set_hold(tid, kind, hold_id, reason=reason,
-                              generation=generation),
+                              generation=generation, **more),
         'set hold')
 
 
@@ -6051,7 +6052,8 @@ class Supervisor:
         return self._facts_mod.gather(
             lines, notes, step=step, bracket=bracket, explicit=explicit,
             preamble_mode=preamble_mode, whole=whole,
-            preamble_branch=preamble_branch)
+            preamble_branch=preamble_branch,
+            exact=self._deployment.managed)
 
     def _facts_say(self, what, tid, exc):
         print(f"fleetd[{os.getpid()}]: control facts: {what} for {tid} not "
@@ -8221,6 +8223,9 @@ class Supervisor:
         start = facts.start_of(tid)
         if start is None or start['epoch'] != facts.epoch_of(tid):
             return wait, 'NO_START_RECORD', ''
+        code = self._see_questions(tid, step_id)
+        if code:
+            return wait, code, ''
         plan = facts.plan_now(tid)
         for written in (False, True):
             inputs = facts.judge_inputs(tid, step_id, plan)
@@ -8235,8 +8240,10 @@ class Supervisor:
                 tid, plan, self._resolve_generation(tid), step_id))
             if code:
                 return wait, 'DECISION_NOT_RECORDED', code
-        if answer == (_enforce.HOLD, 'question-open'):
-            return wait, 'JUDGE_AGAIN', _spawn_hold.QUESTION_OPEN
+        if answer.kind == _enforce.SPAWN and self._open_block(tid):
+            # Only a plan step gets here: its worker stopped to ask, and
+            # the plan is not written on without the answer.
+            return _enforce.HOLD, 'question-open', ''
         return (answer.kind, answer.arg, facts.plan_detail(tid)
                 if answer.arg == 'PLAN_UNREADABLE' else '')
 
@@ -8252,6 +8259,22 @@ class Supervisor:
         print(f"fleetd[{os.getpid()}]: {tid}: no worker for {step_id}: "
               f"{kind} {arg}{f' ({detail})' if detail else ''}",
               file=sys.stderr)
+        if (step_id == 'STEP_5' and arg in ('question-open',
+                                            'NOTES_UNREADABLE')
+                and self._merged(tid)):
+            # There is no merge left that the answer could change, and
+            # other tickets wait for the end of this one. STEP_6 tells the
+            # person.
+            self._sequence_note(
+                tid, log_file, 'skip',
+                f'the rest of {step_id} is left out: {arg}, and the pull '
+                f'request is merged')
+            return self._dispatch_sequence_locked(
+                tid, step_id, table, log_file, hb_log_file, env_file,
+                reason, len(_phase_mod.sequence_entries(table, step_id)))
+        if arg == 'question-open' and self._asked_too_often(tid):
+            return self._asks_end_locked(tid, table, log_file, hb_log_file,
+                                         env_file, reason, step_id)
         if kind == _enforce.HOLD:
             return self._ask_person_locked(tid, step_id, sequence_index, arg)
         if kind == _enforce.BACK:
@@ -8281,17 +8304,25 @@ class Supervisor:
         """Hold the ticket at its step for a person's decision. The row
         comes first; `_decision_hold_pass` makes the request and tells a
         person, in this cycle and after a restart. No row: the step waits
-        in the queue and is judged again."""
+        in the queue and is judged again.
+
+        For an open question the place is the step that asked, when there is
+        one to go back to: it runs again with the answer."""
         state = str(self._state_dir)
         position = (_phase_mod.sequence_position(step_id, sequence_index)
                     if sequence_index else step_id)
+        more = {}
+        if reason == 'question-open':
+            position = self._facts.asked_at(tid, step_id) or position
+            if self._open_block(tid):
+                more['counted'] = True
         _store_record_position(state, tid, position, source='dispatch')
         generation = self._resolve_generation(tid)
         hold_id = _store_mint_hold_id(state, tid, generation,
                                       self._facts.next_hold_number())
         made = (_store_set_hold(state, tid, _gate_hold_mod.DECISION_KIND,
                                 hold_id, reason=reason,
-                                generation=generation)
+                                generation=generation, **more)
                 if hold_id and (_store_get_position(state, tid) or {}).get(
                     'position') == position else None)
         if made:
@@ -8303,6 +8334,107 @@ class Supervisor:
         self._park_step_locked(tid, step_id, sequence_index,
                                'enforce-resume', 'no hold was made')
         return False
+
+    # ── open questions (managed only) ──
+
+    def _see_questions(self, tid, position):
+        """What is asked and answered now is in the ledger: '' or a wait
+        code. First the answers of persons, then the questions of notes.md
+        and of a worker's hold block."""
+        record = _find_unreleased_human_hold(self._state_dir, tid)
+        code = self._facts.see_questions(
+            tid, [text for text, _options in
+                  self._facts_mod.block_questions(record)] if record else [],
+            position, self._resolve_generation(tid))
+        return code or ('' if self._enforce_settled(tid)
+                        else 'FACTS_PENDING')
+
+    def _open_block(self, tid):
+        """The questions of a worker's unreleased hold block that nobody
+        answered, as {key: the answers it offers}."""
+        record = _find_unreleased_human_hold(self._state_dir, tid)
+        if record is None:
+            return {}
+        answered = self._facts.open_keys(tid, self._facts_mod.RELEASED)
+        offered = {self._facts_mod.question_key(text): options for
+                   text, options in self._facts_mod.block_questions(record)}
+        return {key: options for key, options in offered.items()
+                if key not in answered}
+
+    def _asked_too_often(self, tid):
+        """Whether a worker's block comes after the last one allowed. A
+        question in the notes alone is not counted."""
+        row = _store_get_ticket(self._state_dir, tid) or {}
+        return bool(self._open_block(tid)
+                    and _gate_hold_mod.human_hold_attempt_exceeds_max(
+                        int(row.get('hold_attempts') or 0)))
+
+    def _asks_end_locked(self, tid, table, log_file, hb_log_file, env_file,
+                         reason, step_id):
+        """The worker stopped to ask too often: a person looks at the
+        ticket. The block is retired first: its questions stay open in the
+        ledger, so the next start asks them."""
+        _append_pipeline_log_line(
+            self._state_dir, tid, 'META', 'human-hold-released', 'info',
+            'retired: HUMAN_HOLD_EXHAUSTED')
+        return self._act_on_next_step_locked(
+            tid, _phase_mod._terminal(
+                1, 'HUMAN_HOLD_EXHAUSTED', 'a worker stopped to ask more '
+                'often than FLEET_HOLD_MAX_ATTEMPTS allows'),
+            table, log_file, hb_log_file, env_file, reason, None,
+            step_from=step_id)
+
+    def _merged(self, tid):
+        return self._facts.merged(tid, self._merge_poll_observations())
+
+    def _last_question_locked(self, tid, table, log_file, hb_log_file,
+                              env_file, reason):
+        """STEP_6: None to go on to the end, else what the dispatch of the
+        step returns. A question of the last worker has no later step that
+        would ask it. Of a merged ticket the person is told and it ends."""
+        if not self._deployment.managed:
+            return None
+        code = self._see_questions(tid, 'STEP_6')
+        found = self._facts.open_of(tid)
+        if self._merged(tid):
+            if found != 'none':
+                self._spawn_holds.left_open(
+                    tid, self._facts.first_question(tid)
+                    if found == 'some' else None)
+                self._spawn_holds.save()  # or a kill after the end loses it
+            return None
+        if found == 'some' and not code:
+            if self._asked_too_often(tid):
+                return self._asks_end_locked(
+                    tid, table, log_file, hb_log_file, env_file, reason,
+                    'STEP_6')
+            return self._ask_person_locked(tid, 'STEP_6', 0, 'question-open')
+        if code and (found == 'some' or _find_unreleased_human_hold(
+                self._state_dir, tid) is not None):
+            # Perhaps answered, perhaps not.
+            self._spawn_holds.refused(tid, code)
+            self._park_step_locked(tid, 'STEP_6', 0, 'enforce-resume', code)
+            return False
+        return None
+
+    def _block_over(self, tid, hold_id):
+        """Every question of the worker's hold block is answered: the flag
+        that stops the ticket at the gate goes, then the block gets its
+        release line, or the intake would find it for ever. In this order,
+        so that a kill in between does both again. No lock held: two
+        scripts."""
+        try:
+            flag = _gate_hold_mod.clear_needs_info_on_release(tid)
+        except Exception as exc:  # noqa: BLE001 - tried again by the intake
+            flag = f'failed: {type(exc).__name__}'
+        if flag.startswith('failed'):
+            print(f"fleetd[{os.getpid()}]: {tid}: needs-info not cleared "
+                  f"after the answer: {flag}", file=sys.stderr)
+            return
+        if _append_pipeline_log_line(
+                self._state_dir, tid, 'META', 'human-hold-released', 'info',
+                hold_id or 'answered'):
+            _gate_hold_mod._emit_human_hold_released(tid)
 
     def _retro_refused_locked(self, tid):
         """Managed: why the retro worker may not start, or ''. It is no
@@ -8371,13 +8503,20 @@ class Supervisor:
                                        row['tid']))
             for row in rows:
                 with self._state_lock:
+                    answered = False
                     if not self._enforce_busy():
-                        self._decision_hold_locked(row)
+                        answered = self._decision_hold_locked(row)
                         self._asks_last = row['tid']
                     elif not self._spawn_holds.code(row['tid']):
                         # Not looked at. Told when it stays that way.
                         self._spawn_holds.refused(row['tid'],
                                                   'FACTS_PENDING')
+                if answered:
+                    if _find_unreleased_human_hold(
+                            self._state_dir, row['tid']) is not None:
+                        self._block_over(row['tid'], row['hold_id'])
+                    with self._state_lock:
+                        self._release_answered_locked(row)
             with self._state_lock:
                 for kept in (self._asks, self._asks_made):
                     for tid in set(kept) - held:
@@ -8388,7 +8527,8 @@ class Supervisor:
                   f"{type(exc).__name__}: {exc}", file=sys.stderr)
 
     def _decision_hold_locked(self, row):
-        """One ticket of `_decision_hold_pass`."""
+        """One ticket of `_decision_hold_pass`. True when its questions are
+        answered and the caller releases it."""
         tid, holds = row['tid'], self._spawn_holds
         self._asks.pop(tid, None)
         if self._cancelled(tid):
@@ -8404,6 +8544,8 @@ class Supervisor:
         # After a code only a person can put right, the request is tried
         # again on its time; an answer is looked for in every cycle.
         may_ask = not holds.waits(tid)
+        if row['hold_reason'] == 'question-open':
+            return self._question_hold_locked(row, may_ask)
         known, since = self._asks_made.get(tid, ('', None))
         found = []
 
@@ -8420,7 +8562,8 @@ class Supervisor:
         decision = _gate_hold_mod.reconcile_hold(
             None, tid, row, '', decision_probe=lambda: got.answer)
         if decision.action == _gate_hold_mod.RELEASE:
-            self._release_decided_locked(tid, decision)
+            self._release_decided_locked(tid, decision.hold_id,
+                                         decision.position)
             return
         if got.code:
             holds.refused(tid, got.code, got.detail)
@@ -8432,17 +8575,66 @@ class Supervisor:
                 self._asks_made[tid] = (got.request['request'],
                                         time.monotonic())
 
-    def _release_decided_locked(self, tid, decision):
+    def _question_hold_locked(self, row, may_ask):
+        """A hold for open questions: one request at a time, and one hold
+        until none is open."""
+        tid, holds, facts = row['tid'], self._spawn_holds, self._facts
+        code = self._see_questions(tid, row['position'])
+        if code:
+            holds.refused(tid, code)
+            return False
+        if (_merge_step(row['position']) in ('STEP_4_6',
+                                             *MERGE_DEFER_POSITIONS)
+                and self._merged(tid)):
+            # A person merged instead of answering. STEP_6 tells what stays
+            # open.
+            request = facts.ask_question(
+                tid, row['hold_id'], 0, '', may_ask=False).request
+            if request is not None:
+                facts.drop_question(tid, request)
+            self._release_decided_locked(tid, row['hold_id'], 'STEP_6')
+            return False
+        # While the plan is written a bullet in the notes is the worker's to
+        # settle, so only what is on record counts there.
+        # (A worker's block is on record: `_see_questions`.)
+        if not (facts.open_keys(tid) if _merge_step(row['position'])
+                in self._facts_mod.PRE_GATE
+                else facts.open_of(tid) != 'none'):
+            return True
+        found = []
+
+        def ask():
+            found.append(facts.ask_question(
+                tid, row['hold_id'], row['hold_generation'],
+                row['position'], self._open_block(tid), may_ask=may_ask))
+            return found[0].code
+
+        self._enforce_timed(tid, ask)
+        got = found[0]
+        if got.code:
+            holds.refused(tid, got.code, got.detail)
+        elif got.request is not None:
+            holds.started(tid)
+        if got.request is not None:
+            self._asks[tid] = got.request
+        return False
+
+    def _release_answered_locked(self, row):
+        tid = row['tid']
+        position = self._facts.answered_place(tid, row['position'])
+        if position:  # else the next pass asks again
+            self._release_decided_locked(tid, row['hold_id'], position)
+
+    def _release_decided_locked(self, tid, hold_id, position):
         """A person decided: the step the answer leads to is stored and
         queued first, then the hold ends. Stopped in between, the next pass
         finds the decision again. True when the ticket is free."""
-        self._park_step_locked(tid, decision.position, 0, 'enforce-resume',
+        self._park_step_locked(tid, position, 0, 'enforce-resume',
                                'a person decided')
         if tid in self._park_pending:
             return False  # written later; released in the pass after that
         self._spawn_holds.started(tid)
-        return bool(_store_release_hold(str(self._state_dir), tid,
-                                        decision.hold_id))
+        return bool(_store_release_hold(str(self._state_dir), tid, hold_id))
 
     def _enforce_guard_aux(self, tid, aux):
         """The same for an inspector or a prescan (`enforce.judge_aux`).
@@ -8467,7 +8659,8 @@ class Supervisor:
             return 'NOT_READY'
         if mode is None or not self._deployment.managed:
             return ''
-        if not self._enforce_settled(tid):
+        if (not self._enforce_settled(tid)
+                or self._see_questions(tid, 'STEP_4_6')):
             return 'NOT_READY'
         return _enforce.merge_code(True, mode, self._facts.open_of(tid))
 
@@ -8636,6 +8829,9 @@ class Supervisor:
                 kwargs.get('reason', 'phase-dispatch'),
                 kwargs.get('counters'))
         if step_id == 'STEP_6':
+            held = self._last_question_locked(*ends[:-1])
+            if held is not None:
+                return held
             refused = self._retro_refused_locked(tid)
             if refused:
                 return self._end_run_locked(*ends, left_out=refused)
@@ -8699,7 +8895,8 @@ class Supervisor:
                 if rows or 'spawn_held' in self._health_state:
                     self._health_state['spawn_held'] = rows
                 dropped, blocked = holds.dropped_notices(), []
-                asked = holds.asked_notices(self._asks)
+                asks = dict(self._asks)
+                asked = holds.asked_notices(asks)
                 if self._deployment.managed:
                     self._blocked_health_locked()
                     blocked = holds.blocked_notices(
@@ -8720,11 +8917,23 @@ class Supervisor:
                 if self._notify_control(tid, text) is not False:
                     with self._state_lock:
                         holds.asked_told(tid, request)
+                    self._block_comment(asks.get(tid))
             with self._state_lock:
                 holds.save()
         except Exception as exc:  # noqa: BLE001 - never into the cycle
             print(f"fleetd[{os.getpid()}]: spawn hold pass failed: "
                   f"{type(exc).__name__}", file=sys.stderr)
+
+    def _block_comment(self, request):
+        """The tracker comment and the `needs-info` flag for a question of
+        a worker's hold block, as for a `human` hold. Best effort: the
+        person was told already."""
+        ext = (request or {}).get('ext') or {}
+        if ext.get('block') is not True:
+            return
+        _gate_hold_mod.post_human_hold_comment(
+            request['ticket'], ext['hold'], request['position'],
+            [(1, _spawn_hold.quoted(ext.get('text')))], dashboard=True)
 
     def _blocked_health_locked(self):
         """`GET /health` `blocked` and `dropped` (managed only)."""
@@ -10870,6 +11079,10 @@ class Supervisor:
                 reason, counters, step_from=step_id)
 
         if action == 'bash_then_optional_agent':
+            held = self._last_question_locked(
+                tid, table, log_file, hb_log_file, env_file, reason)
+            if held is not None:
+                return held
             if _router_step_on():
                 # The router's own check, called with --no-drift-log; a
                 # script failure reads as not needed (retro is advisory).
@@ -12077,6 +12290,8 @@ class Supervisor:
             questions = self._facts.open_of(tid)
             if questions == 'none':
                 return False  # answered: the next try goes on
+            if questions == 'some' and tid in self._asks:
+                return False  # told with its request
             why = ('its notes cannot be read, so fleetd cannot see whether '
                    'a question is open. Make them readable'
                    if questions == 'unknown' else
@@ -14456,6 +14671,12 @@ class Supervisor:
             if not tid or (self._deployment.managed and row.get('hold_kind')
                            == _gate_hold_mod.DECISION_KIND):
                 continue  # `_decision_hold_pass` has those
+            if self._deployment.managed and row.get('hold_kind') == 'human':
+                # From before the mark: no comment releases anything now.
+                # The step is judged and the person asked in the dashboard.
+                if self._requeue_held(tid, row):
+                    _store_release_hold(self._state_dir, tid, row['hold_id'])
+                continue
             log_file = _pipeline_log_path(self._state_dir, tid)
             # A log that cannot be read releases nothing and probes
             # nothing: the gate would be asked about an empty log.
@@ -14577,14 +14798,71 @@ class Supervisor:
         """
         if _gate_hold_mod is None:
             return
+        one = (self._block_intake_one if self._deployment.managed
+               else self._human_hold_intake_one)
         for tid in _pipeline_log_tids(self._state_dir):
             try:
-                self._human_hold_intake_one(tid)
+                one(tid)
             except Exception as exc:  # noqa: BLE001 - this ticket only
                 # No row is released here: what is held stays held, and a
                 # hold not made yet is tried again at the next pass.
                 print(f"fleetd[{os.getpid()}]: human hold intake failed for "
                       f"{tid}: {type(exc).__name__}", file=sys.stderr)
+
+    def _human_hold_intake_due(self):
+        """The intake on its cadence. Managed it goes before the queue pass,
+        so a ticket whose worker asks is held before its next step, and it
+        waits until the ledger can be asked."""
+        if (_gate_hold_mod is None or not _gate_hold_mod.is_due(
+                self._human_hold_intake_last_run)
+                or self._deployment.managed
+                and not self._enforce_ready().ok):
+            return
+        self._human_hold_intake_pass()
+        self._human_hold_intake_last_run = time.time()
+
+    def _block_intake_one(self, tid):
+        """Managed: a worker's hold block of a ticket that nothing else goes
+        on with. While a worker runs, the step after it is judged and makes
+        the hold. A block whose questions are all answered gets its release
+        line here too, or it would hold the ticket again."""
+        if _find_unreleased_human_hold(self._state_dir, tid) is None:
+            return
+        with self._state_lock:
+            if (self._children.get(tid) is not None
+                    or self._not_started(tid) or self._run_over(tid)
+                    or self._cancelled(tid) or self._enforce_busy()
+                    or not self._enforce_settled(tid)):
+                return
+            stored = (_store_get_position(str(self._state_dir), tid)
+                      or {}).get('position') or 'STEP_1'
+            if self._see_questions(tid, stored):
+                return
+            held = _store_ticket_hold_state(self._state_dir, tid)
+            if self._open_block(tid):
+                if (held is not False or tid in self._in_memory()
+                        or tid in self._offlock_busy
+                        or tid in self._facts_wait_reaps
+                        or tid in self._facts_gate_retry
+                        or tid in self._control_hold_redrive
+                        or tid in _collect_stop_pins(self._state_dir)
+                        or self._control_held_locked(tid)
+                        or self._log_hold_reason_locked(tid)):
+                    return
+                step_id, index = _phase_mod.parse_position(stored)
+                if not self._asked_too_often(tid):
+                    self._ask_person_locked(tid, step_id, index,
+                                            'question-open')
+                elif tid not in {e['tid'] for e in _read_queue_entries(
+                        self._state_dir)}:  # else its dispatch ends it
+                    self._asks_end_locked(
+                        tid, _phase_mod.DispatchTable.load(),
+                        str(_pipeline_log_path(self._state_dir, tid)), '',
+                        '', 'human-hold', step_id)
+                return
+            if held is not False:
+                return  # the hold pass does both
+        self._block_over(tid, '')
 
     def _human_hold_intake_one(self, tid):
         """One ticket of `_human_hold_intake_pass`."""
@@ -15081,6 +15359,8 @@ class Supervisor:
                 # The self-check first, when it is due (deployment file
                 # present only; no file: returns at once).
                 self.self_check_cycle()
+                if self._deployment.managed:
+                    self._human_hold_intake_due()
                 self._ledger_passes(cmd_override)
                 self._spawn_hold_pass()
                 self._unread_exit_pass()
@@ -15106,10 +15386,8 @@ class Supervisor:
                 # the same interval today). `post_human_hold_comment` is
                 # itself a Linear round trip per newly-detected hold, so
                 # this belongs beside 4a, not the 30s detection sweep.
-                if _gate_hold_mod is not None and _gate_hold_mod.is_due(
-                        self._human_hold_intake_last_run):
-                    self._human_hold_intake_pass()
-                    self._human_hold_intake_last_run = time.time()
+                if not self._deployment.managed:
+                    self._human_hold_intake_due()
 
                 # 4a-2b. Gate-hold intake pass (tracker-inbound-approval,
                 # Track B Phase B4) — the CREATE half of the `'gate'` hold

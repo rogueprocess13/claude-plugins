@@ -837,6 +837,10 @@ def asked(ledger, ticket, hold, type_='plan-approval'):
             request = None
         latest = {}
         for r in _of_pair(index, ticket, type_):  # the newest first
+            if r['answer'] == 'approve' and (
+                    r['assurance'] != 'enforced'
+                    or r['seq'] in index.revoked):
+                continue  # `standing` passes over it too
             if r['kind'] == 'decision' and _tied(index, r):
                 latest.setdefault(r['content_id'], r['answer'])
         return Asked(OK, found['answer'] if found else '',
@@ -849,3 +853,30 @@ def asked(ledger, ticket, hold, type_='plan-approval'):
         return result
     return Asked(lg.LEDGER_BUSY if result.code == lg.LEDGER_BUSY
                  else LEDGER_UNAVAILABLE, '', None, None, set())
+
+
+#: `by_key`: question key -> the latest decision that answers it.
+Answers = namedtuple('Answers', 'code by_key')
+
+
+def answers(ledger, ticket, epoch):
+    """What persons answered in run `epoch` of the ticket: the decisions of
+    the type `open-question-answer` that agree with their request, are
+    `enforced` and not revoked. The request names the question (`ext.key`)
+    and the run; the decision itself cannot change them."""
+    def action():
+        index, found = ledger.index, {}
+        for r in _of_pair(index, ticket, 'open-question-answer'):
+            asked_by = _ext(index.requests.get(r['request'], {}))
+            if (r['kind'] == 'decision' and _tied(index, r)
+                    and r['assurance'] == 'enforced'
+                    and r['seq'] not in index.revoked
+                    and asked_by.get('epoch') == epoch
+                    and isinstance(asked_by.get('key'), str)):
+                found.setdefault(asked_by['key'], r)
+        return Answers(OK, found)
+
+    result = _locked(ledger, action)
+    if isinstance(result, Answers):
+        return result
+    return Answers(result.code, {})

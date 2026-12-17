@@ -355,7 +355,8 @@ def reconcile_hold(table, tid, ticket_row, log_file, hb_log_file='',
 
 
 #: A hold that asks a person through the decision ledger, and the step each
-#: answer leads to.
+#: answer on a plan leads to. (An answer to an open question leads to
+#: `Recorder.answered_place`.)
 DECISION_KIND = 'decision'
 DECISION_STEPS = {'approve': 'STEP_4', 'reject': 'STEP_3_5'}
 
@@ -940,7 +941,7 @@ def _reconcile_human_hold(table, tid, cycle, position, hold_id,
 
 
 def post_human_hold_comment(tid, hold_id, blocks, questions, lib_dir=None,
-                            timeout=30):
+                            timeout=30, dashboard=False):
     """Post fleetd's one Linear comment for a newly created human hold
     (human-hold-release spec, design.md D8) and apply `needs-info` through
     its existing `workflow.json` trigger — no new label defined.
@@ -951,6 +952,9 @@ def post_human_hold_comment(tid, hold_id, blocks, questions, lib_dir=None,
     this module: a comment or label that could not be applied must not stop
     the hold from existing — the row is what actually protects the ticket
     from respawn, and it exists regardless of whether this call succeeds.
+
+    `dashboard` (managed): only an answer in the dashboard counts, and the
+    comment says so.
 
     Returns `(comment_posted, label_applied)`, both bool, so a caller can
     log exactly what happened rather than one collapsed success flag.
@@ -966,7 +970,8 @@ def post_human_hold_comment(tid, hold_id, blocks, questions, lib_dir=None,
     ]
     for qid, text in questions:
         lines.append(f'{qid}. {text}')
-    lines += [
+    lines += ['', 'Decide in the dashboard. A comment here releases '
+                  'nothing.'] if dashboard else [
         '',
         f'Reply in a comment **quoting `{hold_id}`** to release the pipeline.',
         'Answer by number; unanswered questions will be asked again.',
