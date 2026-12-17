@@ -737,6 +737,12 @@ _rr_check() {
   # No command acknowledges a risk there: such an entry counts for nothing.
   ! _rr_managed || outstanding="$recorded"
   if [ -z "$cur" ] && [ -z "$recorded" ]; then
+    # Managed: the copy leaves out the text of the log sections, so a risk
+    # that stands only there was shown to nobody. Said, not gated.
+    if [ -n "$approved" ] && _rr_section "$RR_NOTES" 2>/dev/null && [ -n "$RR_SHA" ]; then
+      bash "$_RR_LIB_DIR/plog.sh" --log-file "$log" IMPLEMENT regression-risk info \
+        "not in the approved plan: risk=${RR_SHA:0:12} stands only in the workspace's notes.md" 2>/dev/null || true
+    fi
     echo "REGRESSION_RISK_GATE=clear"
     return 0
   fi
