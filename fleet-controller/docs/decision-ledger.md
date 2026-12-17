@@ -645,7 +645,7 @@ For the `fetch` schemes the display is the canonical JSON of the facts.
 **Added in 0.104.0** (no production caller yet):
 
 - `record_policy(ledger, ticket, type, compute, rule, answer='allow',
-  generation, position, ext, repeat_by)` writes a `policy` record: a
+  generation, position, ext, repeat_by, repeat_ext)` writes a `policy` record: a
   decision no person made. `compute` should call `content_id.compute(…,
   display=False)`. Idempotent: when the latest policy record of the
   ticket and type has the same values for every name in `repeat_by`
@@ -655,6 +655,13 @@ For the `fetch` schemes the display is the canonical JSON of the facts.
   `{ticket, position, plan_id}`; a plan approval by policy passes
   `repeat_by=('scheme', 'content_id', 'answer')`. `find_decision` passes a
   policy record over unless asked with `require_person=False`.
+  `repeat_ext` (0.136.0): names in `ext` that must agree as well; with it
+  a revoked record is no repeat. A managed fleetd's approval is rule
+  `enforce` with `repeat_ext=('epoch',)`, so each run gets its own.
+- `asked(ledger, ticket, hold, type_='plan-approval')` (0.136.0): the
+  latest decision that names a hold, in its own `ext.hold` or in its
+  request's, and the open request of the ticket and type. It finds the
+  answer; whether that answer counts is `standing`'s.
 - `request_and_decide(ledger, ticket, type, compute, question, options,
   answer, operator, channel, authorise, …)` writes a request and a
   person's decision on it under one hold of the writer's lock, so
@@ -695,7 +702,7 @@ was written; the record was there) and `durable` (the record is synced;
 false after `LEDGER_WRITTEN_UNSYNCED`).
 
 **`create_request(ledger, ticket, type, compute, question, options,
-ttl, generation, plan_id, position, ext)`**
+ttl, generation, plan_id, position, ext, repeat_ext)`**
 
 - `compute` is a function of no arguments that returns a `Computed`; the
   caller binds the sources. A refusal from it means no request. The rule

@@ -268,7 +268,7 @@ wait in memory; more are dropped and counted the same way.
 ## Enforcement
 
 Managed deployments only: a trusted deployment file with `managed: true`
-(openspec change `control-enforcement`, slices E2a and E2b, fleet-controller 0.134.0 and 0.135.0).
+(openspec change `control-enforcement`, slices E2a to E2c, fleet-controller 0.134.0 to 0.136.0).
 Everywhere else nothing in this section happens. **A managed fleetd starts no
 worker yet**: the self-check item `enforcement` fails
 (`ENFORCEMENT_INCOMPLETE`) until the last slice is merged.
@@ -279,6 +279,64 @@ read the ledger and it has no fault, and `control-holds.json` can be read. A
 deployment file that is there and cannot be trusted counts as "not ready" too.
 A ledger that faults before fleetd has read it once does not bring today's
 inputs back.
+
+**Who approves.** Before a step that starts a worker, before each worker of a
+sequence and before a repeated start, fleetd asks the rule
+(`fleetd/enforce.py`, `judge`):
+
+| Answer | fleetd |
+|---|---|
+| start | goes on to the guard |
+| policy | writes the approval of this plan for this run (rule `enforce`) and asks once more. Not written: the step waits with `DECISION_NOT_RECORDED` |
+| hold | stores the place, then a hold of the kind `decision` |
+| back | stores the earlier step and goes on there. A place past the plan with no record that it was implemented in this run goes back to the gate |
+| wait | the step waits in the queue with its code |
+
+The policy approves in mode `auto`, and in mode `semi-auto` when the class is
+`simple`. Every other plan needs a person.
+A ticket in mode `auto` never holds here for its class, score, outcome or risk.
+It waits for an open question, and for a person who said no. A changed plan
+gets a fresh policy approval and no wait.
+
+**The request.** The pass over the holds writes one request per hold to the
+ledger (type `plan-approval`, options `approve` and `reject`, scheme
+`plan-v1`). Its `ext` has `hold`, `epoch`, `reason`, `mode`, `class` and
+`other_plan`: the name of a second plan of the ticket, which is not used. Then
+a person gets one notice, also over a restart. There is no limit on how long or
+how often a person is asked. A new request, with a notice, takes the place of
+the open one when
+
+- the plan was changed. Not sooner than five minutes after the last one; until
+  then an answer is refused with `CONTENT_CHANGED`;
+- it expired;
+- it names another hold or run.
+
+| `hold_reason` | Why a person is asked |
+|---|---|
+| `approval-missing` | nobody approved a plan in this run |
+| `approval-stale` | the plan is not the one that was approved |
+| `approval-rejected` | the last answer was no |
+| `approval-unclear` | the last decision does not say which plan it was about |
+
+**The answer.** A hold ends only on a decision that names it, in its own `ext`
+or in the request's. The next place is stored and queued first, then the hold
+is cleared. An approval leads to `STEP_4`, a rejection to `STEP_3_5`; after that
+step the rule holds the ticket again, because the rejection still stands, and
+the person is asked about the changed plan. Whether an approval counts is asked
+again before the worker, so a plan changed after the click holds again. Nothing
+else releases: not the manifest's approval fields, not a line in the pipeline
+log, not what the reconcile agent writes. A rejection stands against every
+earlier approval, for any plan, until a later approval, and it does not reset
+the class.
+
+While a hold waits, the codes `PLAN_UNREADABLE`, `PLAN_NOT_SHOWABLE`,
+`DECISION_NOT_RECORDED` and `FACTS_PENDING` (below) say why nobody was asked yet.
+An answer is looked for in every cycle. A ticket that the manifest calls
+cancelled is not asked about, is told once and keeps its hold.
+
+**The other holds.** The gate intake, which made a hold from an event of the
+outbox, does not run: a worker can write that event. A `gate` or `human` hold
+that is released puts its ticket back in the queue first.
 
 **The guard.** Every worker start goes through one check directly before the
 fork: is there a start record of the ticket's run, and does the rule
@@ -394,10 +452,10 @@ every 15 minutes.
 | `FACTS_PENDING` (brief) | the recorder is busy, or the ledger is locked |
 | `HOLD_STATE_UNKNOWN` (brief) | fleetd's store does not say whether the ticket is held |
 | `STEP_NOT_STORED` (brief) | fleetd could not write down where the ticket goes on, or could not finish the step before, and keeps it in memory (below) |
-| `JUDGE_AGAIN` (brief) | the rule gave another answer than "start" at the guard. Until the judge is merged this is also the answer for a step that needs a decision |
+| `JUDGE_AGAIN` (brief) | the rule gave another answer than "start" at the guard. Also while a question of the ticket is open |
 | `NO_START_RECORD` | no person started this run |
 | `SPAWN_NOT_RECORDED` | the start or spawn record could not be written: a locked ledger or a full disk |
-| `DECISION_NOT_RECORDED` | the same for a decision (no writer yet) |
+| `DECISION_NOT_RECORDED` | the same for a policy approval or a request |
 | `NOTES_UNREADABLE`, `PLAN_UNREADABLE` | the file cannot be read |
 | `PLAN_NOT_SHOWABLE` | the plan is too large to show to the person who must decide |
 | `JUDGE_INPUT` | a fact has a value the rule does not know |

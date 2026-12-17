@@ -17,6 +17,19 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## fleet-controller 0.136.0 (2026-12-17) — who approves a plan
+
+Fourth slice (E2c) of control enforcement. Managed deployments only, and those still start no worker (`ENFORCEMENT_INCOMPLETE`). With no deployment file, and with a trusted one that does not say `managed`, nothing changes; a recording of the version before holds that.
+
+- **The rule is asked before every worker**: at a step, at each worker of a sequence and at a repeated start. In mode `auto`, and for a `simple` ticket in `semi-auto`, fleetd writes the policy approval itself, once per run and plan, and the ticket goes on. No class, score, outcome or risk holds an `auto` ticket.
+- **A person is asked only where one must decide**: a hold of the new kind `decision`, one request in the ledger and one notice. An approval leads to the implement step, a rejection to the reconcile step, and after that the person is asked again.
+- **Only the ledger approves.** A decision counts when it names the hold and the plan as it is now. Approval fields in the manifest, a gate line in the log and an answer to an older plan release nothing.
+- **A rejection stands** against every earlier approval, for any plan, also in mode `auto`, and no longer resets the class.
+- **A changed plan or an expired request** gets a new request, for a changed plan at most every five minutes. The request names a second plan when the ticket has one.
+- **What cannot go on says so**: a plan that cannot be read or shown, a ledger that does not answer and a full disk are in the list of held starts, with a notice. A `gate` or `human` hold that is released puts its ticket back in the queue.
+- **The store** takes the new kind without a new schema version. The table is widened at the first such hold. Before an older version runs on that store, clear the holds with `python3 -m fleetd.clear_holds`.
+- The gate intake does not run: a worker can write the event it reads.
+
 ## fleet-controller 0.135.0 (2026-12-17) — only a person starts a run
 
 Third slice (E2b) of control enforcement. Managed deployments only, and those still start no worker (`ENFORCEMENT_INCOMPLETE`). With no deployment file, and with a trusted one that does not say `managed`, nothing changes; a recording of the version before holds that. A deployment file that cannot be trusted now also makes `POST /dispatch` answer 409.
