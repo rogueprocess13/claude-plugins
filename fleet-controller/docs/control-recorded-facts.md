@@ -304,21 +304,23 @@ A person's entry says `by: person`. It is "new" when its `timestamp`
 not older than the ledger or than the end of the last run. The pipeline log is
 not asked: a worker can write it, so no line in it ends a run, removes an entry
 or keeps a click from being a start (`override_terminal` means nothing here).
-One reader is left: the start-up reconcile does not queue a ticket whose log
-says it is finished. When its run is not over, a person's click goes on with
-it. The start record (a `ticket-start` note) is written before the preamble, so three
+One reader is left, the reconcile: it does not queue a ticket whose log says it
+is finished. Such a ticket is told (`RUN_LEFT_ALONE`, below). The start record (a `ticket-start` note) is written before the preamble, so three
 failed preambles are one start. A run begins nowhere else: a worker, a restart
 and a reconcile cannot begin one.
 
 **Dropped.** `GET /health` has `dropped`: `[{tid, code, since}]`, at most 200,
-kept in `fleetd-spawn-hold.json`. A person gets one notice per ticket and code
-(`START_NOT_ACCEPTED`: per click). The row goes at the next start record.
+kept in `fleetd-spawn-hold.json`. A person gets one notice per ticket and code,
+and one for each click of a person that is dropped. Only the very click that
+the last start used is removed without a word. The row goes at the next start
+record.
 
 | Code | Why |
 |---|---|
 | `NO_START_RECORD` | the ledger was set aside while the store or the queue was kept: `<ticket> was started under another ledger. Start it again.` A merge that still waited is given up |
 | `START_NOT_ACCEPTED` | a person's entry whose time is not new or cannot be read: click again, or check the clock of the dashboard's host |
-| `TICKET_CANCELLED` | the manifest says `Canceled`. A worker can write the manifest, so it is told |
+| `TICKET_CANCELLED` | the manifest says `Canceled`. A worker can write the manifest, so it is told. The manifest is read again directly before an entry is dropped |
+| `RUN_LEFT_ALONE` | after a reconcile: the ledger does not say that the run is over, and the ticket has no worker, queue entry, hold or stop. The log says it is finished, automatic restarts are off, or the run was stopped. Also when it truly ended and fleetd was killed before the ledger had it: start it again, and fleetd finishes it. The row also goes when the ticket runs, ends, is held or is cancelled |
 
 The mark is on the disk before the entry is removed. When it cannot be written
 the entry stays, so a restart or a full disk loses no ticket. A hold row of a
@@ -344,13 +346,15 @@ is checked: a person may start a blocked ticket. `GET /health` `blocked` is
 | `CANCELLED` | it will never be done: start the waiting ticket itself, cancel it, or plan again |
 | `PR_CLOSED`, `PR_OTHER_BASE` | its pull request was closed, or went to another branch |
 | `EPIC_STOPPED` | the ticket's epic (`tid`) is stopped; it starts when the stop is lifted |
+| `WAIT_CIRCLE` | the tickets wait for each other, or one for itself |
 | `NOT_KNOWN` | the script gave no answer |
 | `BLOCKERS_UNREADABLE` | the waiting ticket's own list cannot be read |
 | `NOT_LOOKED_AT` | this pass had no time left; the next one looks |
 
-`CANCELLED`, `PR_CLOSED`, `PR_OTHER_BASE`, `BLOCKERS_UNREADABLE` and
-`EPIC_STOPPED` end only when a person does something. They get one notice per
-ticket and code, also over a restart, that says what to do.
+`CANCELLED`, `PR_CLOSED`, `PR_OTHER_BASE`, `BLOCKERS_UNREADABLE`,
+`EPIC_STOPPED` and `WAIT_CIRCLE` end only when a person does something. They get
+one notice per ticket and code (one per circle), also over a restart, that says
+what to do.
 
 A worker can make a ticket start early: `blocked_by` is in a file it can write,
 and so is the log the script reads of a blocker that this ledger does not know.
