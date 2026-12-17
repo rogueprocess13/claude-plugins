@@ -356,6 +356,10 @@ _pipeline_attention_entry() {
 # zombies, loops, ...) would false-positive against it within minutes (no
 # heartbeat, no open bracket — that IS what a clean hold looks like). Only
 # detect_abandoned's held-aware branch should run for these.
+#
+# Managed deployments: fleetd holds a ticket in its store and writes no log
+# line for a hold of the kind `decision`, so the store is asked as well. One
+# that gives no answer holds nothing.
 # Usage: _pipeline_is_held <tid> [workspace]
 _pipeline_is_held() {
   local tid="$1"
@@ -364,8 +368,13 @@ _pipeline_is_held() {
   msg=$(_pipeline_last_outcome_msg "$tid" "$workspace")
   case "$msg" in
   "held: "*) return 0 ;;
-  *) return 1 ;;
   esac
+  declare -f fleet_managed >/dev/null 2>&1 && fleet_managed &&
+    declare -f fleet_held_snapshot >/dev/null 2>&1 || return 1
+  case "${_FLEET_HELD:-$(fleet_held_snapshot "$workspace")}" in
+  *"|${tid}|"*) return 0 ;;
+  esac
+  return 1
 }
 
 # ── Detection functions ─────────────────────────────────────────────────────────
@@ -2872,6 +2881,11 @@ fleet_detect_all() {
   # shell and take the answer from here (fleet-log-dir.sh).
   declare -f fleet_log_scan >/dev/null 2>&1 && fleet_log_scan begin
   declare -f fleet_view_scan >/dev/null 2>&1 && fleet_view_scan "$workspace"
+  local _FLEET_HELD=""
+  if declare -f fleet_held_snapshot >/dev/null 2>&1 &&
+    declare -f fleet_managed >/dev/null 2>&1 && fleet_managed; then
+    _FLEET_HELD=$(fleet_held_snapshot "$workspace")
+  fi
 
   # Find all unique ticket IDs from pipeline logs (exclude completed ones)
   for log_file in "$workspace"/*-pipeline.log; do

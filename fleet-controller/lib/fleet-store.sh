@@ -158,6 +158,25 @@ print("|" + "".join(str(r[0]) + "|" for r in rows))
 ' "$db" 2>/dev/null || echo unknown
 }
 
+# fleet_held_snapshot [workspace]: `|T-1|T-2|`, the tickets fleetd holds in
+# its store, whatever the kind, `|` for none, `unknown` when the store gives
+# no answer. Read only. A caller that asks for many tickets puts it in
+# _FLEET_HELD first, as with _FLEET_STARTED.
+fleet_held_snapshot() {
+  if [ "${FLEET_STORE_ENABLE:-true}" != "true" ]; then
+    echo unknown
+    return 0
+  fi
+  python3 -I -c '
+import sqlite3, sys, urllib.request
+conn = sqlite3.connect(
+    "file:" + urllib.request.pathname2url(sys.argv[1]) + "?mode=ro",
+    uri=True, timeout=2)
+rows = conn.execute("SELECT tid FROM tickets WHERE held = 1").fetchall()
+print("|" + "".join(str(r[0]) + "|" for r in rows))
+' "$(_fleet_store_path "${1:-}")" 2>/dev/null || echo unknown
+}
+
 # fleet_started_before <tid>: 0 fleetd started a worker for the ticket before,
 # 1 it never did, 2 no answer. 2 is neither: the caller leaves the ticket
 # alone this time. A name that is no ticket id is 1: `<tid>-<phase>` would
