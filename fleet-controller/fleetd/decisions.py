@@ -811,7 +811,8 @@ def standing(ledger, ticket, epoch, content_id, type_='plan-approval'):
 
 #: `answer` and `seq`: of the decision that names the hold, '' and None
 #: without one. `request`: the pair's open, unexpired request, or None.
-Asked = namedtuple('Asked', 'code answer seq request')
+#: `rejected`: the content ids whose latest decision is a "reject".
+Asked = namedtuple('Asked', 'code answer seq request rejected')
 
 
 def asked(ledger, ticket, hold, type_='plan-approval'):
@@ -834,11 +835,17 @@ def asked(ledger, ticket, hold, type_='plan-approval'):
         request = index.open_request(ticket, type_)
         if request is not None and _expired(request, effective_time(ledger)):
             request = None
+        latest = {}
+        for r in _of_pair(index, ticket, type_):  # the newest first
+            if r['kind'] == 'decision' and _tied(index, r):
+                latest.setdefault(r['content_id'], r['answer'])
         return Asked(OK, found['answer'] if found else '',
-                     found['seq'] if found else None, request)
+                     found['seq'] if found else None, request,
+                     {c for c, answer in latest.items()
+                      if answer == 'reject'})
 
     result = _locked(ledger, action)
     if isinstance(result, Asked):
         return result
     return Asked(lg.LEDGER_BUSY if result.code == lg.LEDGER_BUSY
-                 else LEDGER_UNAVAILABLE, '', None, None)
+                 else LEDGER_UNAVAILABLE, '', None, None, set())

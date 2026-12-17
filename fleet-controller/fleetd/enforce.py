@@ -50,6 +50,9 @@ WAIT_CODES = ('NOTES_UNREADABLE', 'PLAN_UNREADABLE', 'PLAN_NOT_SHOWABLE',
               'NOT_READY',     # `ready` said no between the pass and the fork
               'STEP_NOT_STORED',  # where it goes on is in memory only
               'JUDGE_AGAIN')   # the guard got another answer than `SPAWN`
+#: A detail of `PLAN_UNREADABLE` that starts with this names two openspec
+#: changes of a ticket that must have one.
+SEVERAL_CHANGES = 'changes.'
 #: The wait codes that go away without a person: tried again every cycle.
 BRIEF_CODES = ('FACTS_PENDING', 'HOLD_STATE_UNKNOWN', 'NOT_READY',
                'STEP_NOT_STORED', 'JUDGE_AGAIN')

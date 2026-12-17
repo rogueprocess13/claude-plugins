@@ -121,6 +121,28 @@ _ENFORCE_TEXT = {
 }
 
 
+#: `JUDGE_AGAIN` with this detail: a person must answer first. It is tried
+#: on the times of the other codes a person puts right.
+QUESTION_OPEN = 'question-open'
+
+
+def _enforce_text(row):
+    code, detail = row['code'], row['detail']
+    if code == 'JUDGE_AGAIN' and detail == QUESTION_OPEN:
+        return ('a question in the `Open Questions` of its notes is not '
+                'answered')
+    if code == 'PLAN_UNREADABLE' and detail.startswith(
+            enforce.SEVERAL_CHANGES):
+        return ('it has no `simple-fix.md` and more than one openspec change, '
+                'so fleetd cannot tell which one is its plan. Remove or '
+                'rename the wrong one')
+    return _ENFORCE_TEXT[code]
+
+
+def _every_cycle(code, detail):
+    return code in TEMPORARY and detail != QUESTION_OPEN
+
+
 #: Why a ticket was dropped, and what its person reads.
 DROPPED_CODE = 'NO_START_RECORD'
 NOT_ACCEPTED = 'START_NOT_ACCEPTED'
@@ -165,6 +187,9 @@ def ask_text(tid, request):
               'there. Nothing runs for the ticket before that.'
             + (f' There are two plans: you are asked about `simple-fix.md`, '
                f'and `{other}` is not used.' if other else '')
+            + (' This plan is the same as one that a person rejected: it was '
+               'not changed since, or it was changed back.'
+               if ext.get('same_as_rejected') else '')
             + (' It replaces an earlier request, which counts no more.'
                if request.get('supersedes') else ''))
 
@@ -202,9 +227,9 @@ def notice_text(tid, row):
                 f'15 minutes; the hold clears by itself when a worker '
                 f'starts.')
     if row['code'] in _ENFORCE_TEXT:
-        again = ('every cycle' if row['code'] in TEMPORARY
+        again = ('every cycle' if _every_cycle(row['code'], row['detail'])
                  else 'after 1, 5, then every 15 minutes')
-        return (f':warning: {tid} waits: {_ENFORCE_TEXT[row["code"]]}. '
+        return (f':warning: {tid} waits: {_enforce_text(row)}. '
                 f'Code: {code}. The step keeps its place and fleetd tries '
                 f'again {again} (fleet-controller '
                 f'docs/control-recorded-facts.md, "Enforcement").')
@@ -239,6 +264,7 @@ class SpawnHolds:
         self._blocked_told = {}  # tid -> codes
         self._asked_told = {}    # tid -> request id
         self._clicks = set()     # (tid, code, entry) still in the queue
+        self._turns = {}         # kind of notice -> the last one tried
         self._saved = None
         if not trusted:
             return
@@ -281,7 +307,7 @@ class SpawnHolds:
         row['tries'] = row['tries'] + 1 if row['code'] == code else 1
         row['code'] = code
         row['detail'] = detail if _DETAIL.match(str(detail)) else ''
-        row['again'] = now if code in TEMPORARY else (
+        row['again'] = now if _every_cycle(code, row['detail']) else (
             now + RETRY_SECS[min(row['tries'], len(RETRY_SECS)) - 1])
 
     def waits(self, tid):
@@ -345,11 +371,27 @@ class SpawnHolds:
         return [{'tid': tid, 'code': row['code'], 'since': _iso(row['at'])}
                 for tid, row in self._dropped.items()]
 
+    def not_cancelled(self, tid):
+        """The ticket's stage was put right."""
+        if (self._dropped.get(tid) or {}).get('code') == CANCELLED:
+            del self._dropped[tid]
+
+    def _in_turn(self, kind, notices):
+        """At most NOTICES_PER_CYCLE of them, going on after the last one
+        tried: some that fail each time must not keep the others back."""
+        last = self._turns.get(kind)
+        at = next((n + 1 for n, notice in enumerate(notices)
+                   if notice[:2] == last), 0)
+        found = (notices[at:] + notices[:at])[:NOTICES_PER_CYCLE]
+        if found:
+            self._turns[kind] = found[-1][:2]
+        return found
+
     def dropped_notices(self):
         """[(tid, text)] not told yet, at most NOTICES_PER_CYCLE."""
-        return [(tid, dropped_text(tid, row['code']))
-                for tid, row in self._dropped.items()
-                if not row['told']][:NOTICES_PER_CYCLE]
+        return self._in_turn('dropped', [
+            (tid, dropped_text(tid, row['code']))
+            for tid, row in self._dropped.items() if not row['told']])
 
     def dropped_told(self, tid):
         if tid in self._dropped:
@@ -358,10 +400,10 @@ class SpawnHolds:
     def blocked_notices(self, waits):
         """[(tid, code, text)] not told yet, at most NOTICES_PER_CYCLE.
         `waits`: tid -> [(code, text)] of what needs a person."""
-        return [(tid, code, text) for tid, found in sorted(waits.items())
-                for code, text in found
-                if code not in self._blocked_told.get(tid, ())
-                ][:NOTICES_PER_CYCLE]
+        return self._in_turn('blocked', [
+            (tid, code, text) for tid, found in sorted(waits.items())
+            for code, text in found
+            if code not in self._blocked_told.get(tid, ())])
 
     def blocked_told(self, tid, code):
         self._blocked_told.setdefault(tid, []).append(code)
@@ -377,10 +419,10 @@ class SpawnHolds:
     def asked_notices(self, asks):
         """[(tid, request id, text)] not told yet, at most
         NOTICES_PER_CYCLE. `asks`: tid -> its open request."""
-        return [(tid, request['request'], ask_text(tid, request))
-                for tid, request in asks.items()
-                if self._asked_told.get(tid) != request['request']
-                ][:NOTICES_PER_CYCLE]
+        return self._in_turn('asked', [
+            (tid, request['request'], ask_text(tid, request))
+            for tid, request in sorted(asks.items())
+            if self._asked_told.get(tid) != request['request']])
 
     def asked_told(self, tid, request):
         self._asked_told[tid] = request

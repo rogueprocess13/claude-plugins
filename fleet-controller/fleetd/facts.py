@@ -2385,6 +2385,19 @@ def openspec_changes(tid, repos_root):
         return []
 
 
+def several_changes(tid, repos_root):
+    """A detail for a plan that cannot be told: the first two openspec
+    changes of a ticket that has more than one and no `simple-fix.md`."""
+    tdir = ticket_dir(tid, repos_root)
+    if tdir is None or os.path.isfile(os.path.join(tdir,
+                                                   cid.SIMPLE_FIX_FILE)):
+        return ''
+    names = sorted(d.name for d in openspec_changes(tid, repos_root))
+    return (enforce.SEVERAL_CHANGES + '.'.join(
+        re.sub(r'[^A-Za-z0-9_-]', '_', name)[:27] for name in names[:2])
+        if len(names) > 1 else '')
+
+
 def other_plan(tid, repos_root):
     """What else looks like a plan of a ticket whose plan is
     `simple-fix.md`: the first openspec change named for it, as a cleaned
@@ -5094,6 +5107,13 @@ class Recorder:
         """The plan as `judge_inputs` takes it."""
         return self._plan_snapshot(tid)
 
+    def plan_detail(self, tid):
+        """Why its plan cannot be read, when that is known, else ''."""
+        try:
+            return several_changes(tid, self._repos_root(tid))
+        except Exception:  # noqa: BLE001 - only a word for the notice
+            return ''
+
     def record_policy_now(self, tid, plan, generation, position,
                           timeout=5.0):
         """Write the policy approval of `plan` for the current run. '' when
@@ -5133,12 +5153,18 @@ class Recorder:
                 large = (plan is not None
                          and plan.code == cid.CONTENT_TOO_LARGE_TO_SHOW)
                 return Question('PLAN_NOT_SHOWABLE' if large
-                                else 'PLAN_UNREADABLE', '', '', found.request)
+                                else 'PLAN_UNREADABLE',
+                                '' if large else self.plan_detail(tid), '',
+                                found.request)
             with self._lock:
                 facts = self.index.tickets.get(tid) or TicketFacts()
                 ext = {'hold': hold, 'epoch': facts.epoch, 'reason': reason,
                        'mode': facts.mode, 'class': facts.cls,
-                       'other_plan': other_plan(tid, root)}
+                       'other_plan': other_plan(tid, root),
+                       # A decision ends the open request, so this stays
+                       # right for as long as one is open.
+                       'same_as_rejected':
+                           plan.content_id in found.rejected}
             old = found.request
             if old is not None:
                 had = old.get('ext') or {}

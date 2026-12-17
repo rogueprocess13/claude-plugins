@@ -7682,6 +7682,8 @@ class Supervisor:
         # Per ticket held for a decision: its open request, and which one
         # that was since when; and the ticket the last pass ended at.
         self._asks, self._asks_made, self._asks_last = {}, {}, ''
+        # Managed: the hold pass goes before the queue pass next time.
+        self._asks_first = False
         # Tickets to look at after a reconcile, `None`: all that started.
         self._left_due = set()
         self._blockers = _blockers_mod.Blockers(
@@ -8234,8 +8236,9 @@ class Supervisor:
             if code:
                 return wait, 'DECISION_NOT_RECORDED', code
         if answer == (_enforce.HOLD, 'question-open'):
-            return wait, 'JUDGE_AGAIN', 'question-open'
-        return answer.kind, answer.arg, ''
+            return wait, 'JUDGE_AGAIN', _spawn_hold.QUESTION_OPEN
+        return (answer.kind, answer.arg, facts.plan_detail(tid)
+                if answer.arg == 'PLAN_UNREADABLE' else '')
 
     def _judged_locked(self, tid, step_id, table, log_file, hb_log_file,
                        env_file, reason, sequence_index=0, retry=None):
@@ -8301,6 +8304,50 @@ class Supervisor:
                                'enforce-resume', 'no hold was made')
         return False
 
+    def _retro_refused_locked(self, tid):
+        """Managed: why the retro worker may not start, or ''. It is no
+        reason to keep a ticket from its end: the caller leaves it out."""
+        if not self._deployment.managed:
+            return ''
+        kind, arg, detail = self._judge_locked(tid, 'STEP_6')
+        return '' if kind == _enforce.SPAWN else detail or arg
+
+    def _retro_failed_locked(self, tid, exc):
+        """The same for a retro worker that did not start. '' as well when
+        that goes away by itself, and when there may be a worker."""
+        code = getattr(exc, 'code', '') or type(exc).__name__
+        if (not self._deployment.managed or code == 'NOT_READY'
+                or getattr(exc, 'unknown', False)
+                or code in _spawner_client.TEMPORARY):
+            return ''
+        self._spawn_retry.pop(tid, None)
+        return code
+
+    def _end_run_locked(self, tid, table, log_file, hb_log_file, env_file,
+                        reason, counters, left_out=''):
+        """STEP_6 with no retro worker: always the ticket's end. `left_out`:
+        why a retro that was due does not run."""
+        if left_out:
+            _append_pipeline_log_line(
+                str(self._state_dir), tid, 'META', 'retro', 'skip',
+                f'retro left out, the run ends without it: {left_out}')
+        return self._act_on_next_step_locked(
+            tid, _phase_mod.next_step(table, 'STEP_6', None, counters),
+            table, log_file, hb_log_file, env_file, reason, counters,
+            step_from='STEP_6')
+
+    def _ledger_passes(self, cmd_override=None):
+        """The queue pass and the pass over the decision holds. The one
+        that found the ledger slow keeps the other from asking, so next
+        time the other one goes first."""
+        passes = [lambda: self._consume_queue(cmd_override=cmd_override),
+                  self._decision_hold_pass]
+        for asks in ((True, False) if self._asks_first else (False, True)):
+            before = self._enforce_busy_until
+            passes[asks]()
+            if self._enforce_busy_until != before:
+                self._asks_first = not asks
+
     def _decision_hold_pass(self):
         """Managed, once per cycle: for every ticket held for a decision,
         release it when a person decided, else see to it that one request is
@@ -8323,11 +8370,14 @@ class Supervisor:
             rows.sort(key=lambda row: (row['tid'] <= self._asks_last,
                                        row['tid']))
             for row in rows:
-                if self._enforce_busy():
-                    break
                 with self._state_lock:
-                    self._decision_hold_locked(row)
-                self._asks_last = row['tid']
+                    if not self._enforce_busy():
+                        self._decision_hold_locked(row)
+                        self._asks_last = row['tid']
+                    elif not self._spawn_holds.code(row['tid']):
+                        # Not looked at. Told when it stays that way.
+                        self._spawn_holds.refused(row['tid'],
+                                                  'FACTS_PENDING')
             with self._state_lock:
                 for kept in (self._asks, self._asks_made):
                     for tid in set(kept) - held:
@@ -8346,6 +8396,8 @@ class Supervisor:
             # is asked about again.
             holds.drop(tid, _spawn_hold.CANCELLED)
             return
+        if (self._facts_manifest(tid) or {}).get('stage'):
+            holds.not_cancelled(tid)  # an unreadable manifest is no answer
         if not self._enforce_settled(tid):
             holds.refused(tid, 'FACTS_PENDING')
             return
@@ -8579,7 +8631,15 @@ class Supervisor:
         if self._control_held_locked(tid):
             self._spawn_retry[tid] = item
             return False
-        if self._deployment.managed and step_id in _enforce.WORKER_STEPS:
+        ends = (tid, item['table'], item['log_file'],
+                kwargs.get('hb_log_file', ''), kwargs.get('env_file', ''),
+                kwargs.get('reason', 'phase-dispatch'),
+                kwargs.get('counters'))
+        if step_id == 'STEP_6':
+            refused = self._retro_refused_locked(tid)
+            if refused:
+                return self._end_run_locked(*ends, left_out=refused)
+        elif self._deployment.managed and step_id in _enforce.WORKER_STEPS:
             done = self._judged_locked(
                 tid, step_id, item['table'], item['log_file'],
                 kwargs.get('hb_log_file', ''), kwargs.get('env_file', ''),
@@ -8596,6 +8656,10 @@ class Supervisor:
             # first try, or SPAWN_RETRY_SECS would never be reached.
             if tid in self._spawn_retry:
                 self._spawn_retry[tid]['at'] = item['at']
+            failed = (self._retro_failed_locked(tid, exc)
+                      if step_id == 'STEP_6' else '')
+            if failed:
+                return self._end_run_locked(*ends, left_out=failed)
             return self._phase_spawn_failed_locked(
                 tid, step_id, exc,
                 sequence_index=kwargs.get('sequence_index') or 0,
@@ -8612,7 +8676,7 @@ class Supervisor:
         try:
             with self._state_lock:
                 self._park_retry_locked()
-                waiting = set()
+                waiting, held = set(), []
                 if holds.any() or self._spawn_retry:
                     waiting = {e['tid'] for e in _read_queue_entries(
                         self._state_dir)
@@ -8620,14 +8684,17 @@ class Supervisor:
                     waiting.update(self._in_memory())
                     if self._deployment.managed:
                         # Its question may wait for something too.
+                        held = _store_do(
+                            self._state_dir, lambda st: st.held_tickets(),
+                            'held tickets')
                         waiting.update(
-                            row['tid'] for row
-                            in _store_held_tickets(self._state_dir)
+                            row['tid'] for row in held or ()
                             if row['hold_kind']
                             == _gate_hold_mod.DECISION_KIND)
-                holds.keep_only(waiting)
-                for tid in set(self._spawn_retry) - waiting:
-                    del self._spawn_retry[tid]
+                if held is not None:  # else it is not known who waits
+                    holds.keep_only(waiting)
+                    for tid in set(self._spawn_retry) - waiting:
+                        del self._spawn_retry[tid]
                 rows, due = holds.health(), holds.due_notices()
                 if rows or 'spawn_held' in self._health_state:
                     self._health_state['spawn_held'] = rows
@@ -10722,8 +10789,10 @@ class Supervisor:
             return False
 
         if (self._deployment.managed and step_id in _enforce.WORKER_STEPS
+                and step_id != 'STEP_6'
                 and not _phase_mod.sequence_entries(table, step_id)):
-            # A sequence step is asked about before each of its workers.
+            # A sequence step is asked about before each of its workers, the
+            # last step only when it has one.
             done = self._judged_locked(tid, step_id, table, log_file,
                                        hb_log_file, env_file, reason)
             if done is not None:
@@ -10814,21 +10883,26 @@ class Supervisor:
                 _append_pipeline_log_line(
                     str(self._state_dir), tid, 'META', 'drift', 'warn',
                     RETRO_DRIFT_MSG)
-            if retro.needed:
+            ends = (tid, table, log_file, hb_log_file, env_file, reason,
+                    counters)
+            refused = self._retro_refused_locked(tid) if retro.needed else ''
+            if retro.needed and not refused:
                 try:
                     self.spawn_phase(
                         tid, step_id, log_file, table=table,
                         hb_log_file=hb_log_file, env_file=env_file,
                         counters=counters, reason=reason)
                 except (OSError, SpawnError, _phase_mod.PhaseSpawnError) as exc:
-                    return self._phase_spawn_failed_locked(tid, step_id, exc)
-                return True
-            # NEEDS_RETRO is false: next_step's STEP_6 case is unconditional
-            # (`result` unused) and always terminal — no agent, no reap.
-            decision = _phase_mod.next_step(table, step_id, None, counters)
-            return self._act_on_next_step_locked(
-                tid, decision, table, log_file, hb_log_file, env_file,
-                reason, counters, step_from=step_id)
+                    refused = self._retro_failed_locked(tid, exc)
+                    if not refused:
+                        return self._phase_spawn_failed_locked(
+                            tid, step_id, exc)
+                else:
+                    return True
+            # NEEDS_RETRO is false, or the retro may not run: next_step's
+            # STEP_6 case is unconditional (`result` unused) and always
+            # terminal — no agent, no reap.
+            return self._end_run_locked(*ends, left_out=refused)
 
         if action == _phase_mod.SEQUENCE_ACTION:
             # STEP_5: one worker per `sequence` entry, in order.
@@ -15007,8 +15081,7 @@ class Supervisor:
                 # The self-check first, when it is due (deployment file
                 # present only; no file: returns at once).
                 self.self_check_cycle()
-                self._consume_queue(cmd_override=cmd_override)
-                self._decision_hold_pass()
+                self._ledger_passes(cmd_override)
                 self._spawn_hold_pass()
                 self._unread_exit_pass()
                 # 4-1. Post-dispatch work a dispatch parked (a record resumed

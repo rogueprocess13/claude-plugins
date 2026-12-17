@@ -128,9 +128,7 @@ class ManagedHarness(FactsHarness):
     def passes(self, n=1):
         for _ in range(n):
             self.clock[0] += 1000
-            with self.sup._state_lock:
-                self.sup._consume_queue_locked()
+            self.sup._ledger_passes()
             self.sup._drain_offlock()
-            self.sup._decision_hold_pass()
             self.sup._spawn_hold_pass()
             self.drain()

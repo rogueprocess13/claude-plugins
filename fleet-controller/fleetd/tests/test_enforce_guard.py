@@ -101,7 +101,6 @@ def every_path(h):
                 for step in enforce.WORKER_STEPS)
     yield 'table step', lambda: dispatch(h, 'STEP_4')
     yield 'plan reviewer', lambda: dispatch(h, 'STEP_2_2')
-    yield 'retro', retro
     yield 'sequence 0', lambda: sequence(0)
     yield 'sequence 1', lambda: sequence(1)
     yield 'pr iterate', iterate
@@ -109,6 +108,7 @@ def every_path(h):
     yield 'inspector', lambda: aux('inspector')
     yield 'prescan', lambda: aux('prescan')
     yield 'another aux', lambda: aux('other')
+    yield 'retro', retro                 # the last one: refused, the run ends
 
 
 class EveryPath(_Case):
@@ -118,6 +118,7 @@ class EveryPath(_Case):
         real, found = sup_mod.spawn_worker, []
         # The guard alone: the judge before it lets every step through.
         h.sup._judged_locked = lambda *a, **kw: None
+        h.sup._retro_refused_locked = lambda tid: ''
         for name, call in every_path(h):
             h.sup._spawn_retry.clear()
             with mock.patch.object(

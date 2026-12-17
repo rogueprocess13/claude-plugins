@@ -30,6 +30,7 @@ from fleetd import enforce  # noqa: E402
 from fleetd import facts as facts_mod  # noqa: E402
 from fleetd import gate_hold  # noqa: E402
 from fleetd import spawn_hold  # noqa: E402
+from fleetd import spawner_client  # noqa: E402
 from fleetd import store  # noqa: E402
 from fleetd import supervisor as sup_mod  # noqa: E402
 from fleetd.tests import _cycle_trace as ct  # noqa: E402
@@ -245,7 +246,7 @@ class AskAPerson(_Case):
             {k: v for k, v in request['ext'].items() if k != 'blobs'},
             {'hold': row['hold_id'], 'epoch': 1, 'other_plan': '',
              'reason': 'approval-missing', 'mode': 'semi-auto',
-             'class': 'complex'})
+             'class': 'complex', 'same_as_rejected': False})
         self.assertEqual(
             (request['question'], request['options'], request['generation'],
              request['position'], request['scheme'], request['plan_id']),
@@ -399,7 +400,7 @@ class AskAPerson(_Case):
         h = self.started()
         with mock.patch.object(sup_mod, '_store_record_position',
                                return_value=None):
-            self.assertFalse(dispatch(h, 'STEP_6'))
+            self.assertFalse(dispatch(h, 'STEP_5_5'))
         self.assertEqual(h.sup._park_pending[TID][0], 'STEP_3')
         self.assertNotIn('gate-check.sh', h.ran.read_text())
 
@@ -667,7 +668,7 @@ class Waiting(_Case):
         """Nothing is done on it. After half an hour a person is told."""
         h = self.held()
         self.decide(h)
-        busy = dc.Asked('LEDGER_BUSY', '', None, None)
+        busy = dc.Asked('LEDGER_BUSY', '', None, None, set())
         with mock.patch.object(dc, 'asked', return_value=busy):
             h.passes()
             self.assertEqual((h.waits(), h.hold()['held'], len(self.told)),
@@ -788,6 +789,301 @@ class Waiting(_Case):
             full.assert_not_called()
             self.assertEqual(self.spawned(h), [] if change else ['STEP_4'])
             self.assertEqual(h.hold() is not None, change)
+
+
+class LastStep(_Case):
+    """STEP_6: the judge is asked for a retro worker only, and a retro is
+    no reason to keep a ticket from its end."""
+
+    def last(self, needed, **kwargs):
+        h = self.started(**kwargs)
+        sup_mod._store_record_position(str(h.state_dir), TID, 'STEP_6')
+        for module, name in ((sup_mod._phase_mod, 'needs_retro'),
+                             (sup_mod._router_step_mod, 'retro_check')):
+            patch = mock.patch.object(
+                module, name, return_value=sup_mod._phase_mod.RetroDecision(
+                    needed, (), False))
+            patch.start()
+            self.addCleanup(patch.stop)
+        return h
+
+    def left_out(self, h):
+        return [line.split('|')[4].split(': ')[1]
+                for line in h.log.read_text().splitlines()
+                if '|META|retro|skip|' in line]
+
+    def ended(self, h, *why):
+        h.drain()
+        self.assertTrue(h.rec.run_done(TID))
+        self.assertEqual((h.forks, h.waits(), h.hold(), self.left_out(h)),
+                         ([], '', None, list(why)))
+        self.assertNotIn(TID, h.sup._spawn_retry)
+
+    def test_nobody_is_asked_when_there_is_no_retro(self):
+        for spoil in ('gone', 'question'):
+            h = self.last(False, seed=())
+            if spoil == 'gone':
+                (h.ticket_dir / 'notes.md').unlink()
+            else:
+                self.notes(h, QUESTION)
+            with mock.patch.object(h.sup, '_judge_locked') as judge:
+                self.assertTrue(dispatch(h, 'STEP_6'))
+            judge.assert_not_called()
+            self.ended(h)
+
+    def test_a_retro_that_may_not_run_is_left_out(self):
+        for spoil, why in (('gone', 'NOTES_UNREADABLE'),
+                           ('question', 'question-open'),
+                           ('never', 'STEP_3'), ('slow', 'FACTS_PENDING')):
+            h = self.last(True, seed=())
+            if spoil == 'gone':
+                (h.ticket_dir / 'notes.md').unlink()
+            elif spoil == 'question':
+                self.notes(h, QUESTION)
+            elif spoil == 'slow':
+                h.sup._enforce_busy_until = time.monotonic() + 60
+            if spoil != 'never':
+                h.rec.record_spawn_now(TID, 'STEP_4', 1, None)
+            self.assertTrue(dispatch(h, 'STEP_6'))
+            self.ended(h, why)
+
+    def test_one_that_may_run_runs(self):
+        h = self.last(True, seed=())
+        h.rec.record_spawn_now(TID, 'STEP_4', 1, None)
+        self.assertTrue(dispatch(h, 'STEP_6'))
+        self.assertEqual((len(h.forks), self.left_out(h)), (1, []))
+        self.assertFalse(h.rec.run_done(TID))
+
+    def failing(self, exc):
+        h = self.last(True, seed=())
+        h.rec.record_spawn_now(TID, 'STEP_4', 1, None)
+        self.fail_with(h, exc)
+        return h
+
+    def fail_with(self, h, exc):
+        h.sup._enforce_guard = mock.Mock(side_effect=exc)
+
+    def test_one_that_does_not_start(self):
+        for exc, why in (
+                (sup_mod.EnforceRefused(TID, 'SPAWN_NOT_RECORDED'),
+                 'SPAWN_NOT_RECORDED'),
+                (spawner_client.SpawnerError('NOT_ALLOWED', ''),
+                 'NOT_ALLOWED'), (OSError(28, 'full'), 'OSError')):
+            h = self.failing(exc)
+            self.assertTrue(dispatch(h, 'STEP_6'))
+            self.ended(h, why)
+
+    def test_one_that_waits_and_then_does_not_start(self):
+        """What goes away by itself is waited for; a fleetd that is not
+        ready closes nothing either."""
+        for again, why in ((sup_mod.EnforceRefused(TID, 'JUDGE_AGAIN'),
+                            'JUDGE_AGAIN'), (None, 'question-open')):
+            for first in (sup_mod.EnforceRefused(TID, 'NOT_READY'),
+                          spawner_client.SpawnerError('LIMIT_REACHED'),
+                          spawner_client.SpawnerError('X', unknown=True)):
+                h = self.failing(first)
+                self.assertFalse(dispatch(h, 'STEP_6'))
+                h.drain()
+                self.assertFalse(h.rec.run_done(TID))
+                self.assertIn(TID, h.sup._spawn_retry)
+                if again:
+                    self.fail_with(h, again)
+                else:
+                    self.notes(h, QUESTION)
+                h.passes()
+                self.ended(h, why)
+                self.assertEqual(h.queued(), [])
+
+    def test_stopped_after_the_line(self):
+        """The next fleetd ends the run."""
+        h = self.last(True, seed=())
+        with mock.patch.object(h.sup, '_act_on_next_step_locked',
+                               side_effect=SystemExit):
+            with self.assertRaises(SystemExit):
+                dispatch(h, 'STEP_6')
+        self.restart(h)
+        self.assertEqual(h.position(), 'STEP_6')
+        self.assertTrue(dispatch(h, 'STEP_6'))
+        self.ended(h, 'STEP_3', 'STEP_3')
+
+
+class SlowLedger(_Case):
+    """Every answer is slow, and the busy time is over before each cycle."""
+
+    def cycles(self, h, n):
+        with mock.patch.object(sup_mod, 'ENFORCE_SLOW_SECS', 0):
+            for _ in range(n):
+                h.sup._enforce_busy_until = 0
+                h.passes()
+
+    def test_the_two_passes_take_turns(self):
+        h = self.started()
+        dispatch(h, 'STEP_4')
+        rec, other = h.rec, 'T-2'
+        rec.record_start(other, 1, m.CLICK, 1, 0)
+        self.put(h, {'tid': other, 'reason': 'dispatched'})
+        asked = []
+        with mock.patch.object(h.sup, '_spawn_retry_locked',
+                               lambda tid: asked.append(tid) or False):
+            self.cycles(h, 4)
+            self.assertEqual(len(self.asked()), 1)
+            self.assertTrue(self.decide(h).ok)
+            self.cycles(h, 2)
+        self.assertIsNone(h.hold())
+        self.assertIn(other, asked)
+
+    def test_one_that_is_not_looked_at_is_told(self):
+        h = self.started()
+        dispatch(h, 'STEP_4')
+        with mock.patch.object(h.sup, '_enforce_busy', return_value=True):
+            h.passes()
+            self.assertEqual((h.waits(), self.told), ('FACTS_PENDING', []))
+            h.passes(2)
+        self.assertEqual(len(self.told), 1)
+        h.passes()
+        self.assertEqual((h.waits(), len(self.asked())), ('', 1))
+
+    def test_another_code_stays(self):
+        h = self.held()
+        h.sup._spawn_holds.refused(TID, 'PLAN_UNREADABLE')
+        with mock.patch.object(h.sup, '_enforce_busy', return_value=True):
+            h.sup._decision_hold_pass()
+        self.assertEqual(h.waits(), 'PLAN_UNREADABLE')
+
+
+class SameAsRejected(_Case):
+
+    def flags(self, h):
+        return [r['ext']['same_as_rejected'] for r in self.requests(h)]
+
+    def test_a_reconcile_that_changed_nothing(self):
+        h = self.held()
+        self.decide(h, 'reject')
+        h.passes(2)
+        h.worker((), None, exit_code=1)
+        self.restart(h)
+        h.passes(2)
+        self.assertEqual(self.flags(h), [False, True])
+        self.assertIn('the same as one that a person rejected',
+                      self.asked()[-1])
+        self.restart(h)
+        h.passes(2)
+        self.assertEqual(self.flags(h), [False, True])
+        self.assertEqual(len(self.told), 2)
+
+    def test_changed_and_changed_back(self):
+        h = self.held()
+        old = (h.ticket_dir / 'simple-fix.md').read_text()
+        self.decide(h, 'reject')
+        h.passes(2)
+        self.plan(h, '# Another plan\n')
+        h.worker((), 'PASS')
+        h.passes()
+        for text, want in ((old, True), ('# Third\n', False)):
+            self.plan(h, text)
+            self.restart(h)                  # the five minutes begin again
+            h.passes()
+            self.assertEqual(self.flags(h)[-1], want)
+            self.assertEqual('rejected:' in self.asked()[-1], want)
+
+    def test_an_earlier_one_of_two(self):
+        h = self.held()
+        old = (h.ticket_dir / 'simple-fix.md').read_text()
+        for text in ('# Another plan\n', old):
+            self.decide(h, 'reject')
+            h.passes(2)
+            self.plan(h, text)
+            h.worker((), 'PASS')
+            h.passes()
+        self.assertEqual(self.flags(h), [False, False, True])
+
+    def test_one_that_was_approved_after_is_not(self):
+        h = self.held()
+        self.decide(h, 'reject')
+        h.passes(2)
+        h.worker((), 'PASS')
+        h.passes()
+        self.decide(h)
+        self.assertEqual(
+            dc.asked(h.rec.ledger, TID, 'x').rejected, set())
+
+
+class SmallThings(_Case):
+
+    def test_an_open_question_is_named_and_not_asked_each_cycle(self):
+        h = self.started(seed=())
+        self.notes(h, QUESTION)
+        dispatch(h, 'STEP_4')
+        tried = []
+        with mock.patch.object(h.sup, '_dispatch_phase_locked',
+                               lambda *a: tried.append(a) or False):
+            for _ in range(6):
+                h.clock[0] -= 990                # ten seconds a cycle
+                h.passes()
+        self.assertEqual(len(tried), 1)          # after one minute
+        h.passes(3)
+        [(_tid, text)] = self.told
+        self.assertIn('a question in the `Open Questions`', text)
+        self.assertIn('after 1, 5, then every 15 minutes', text)
+
+    def test_notices_in_turn(self):
+        holds = spawn_hold.SpawnHolds(None, False)
+        asks = {f'T-{n}': {'request': str(n)} for n in range(1, 6)}
+        seen = [[t for t, _r, _x in holds.asked_notices(asks)]
+                for _ in range(2)]
+        self.assertEqual(seen, [['T-1', 'T-2', 'T-3'],
+                                ['T-4', 'T-5', 'T-1']])
+        holds.asked_told('T-1', '1')
+        self.assertEqual([t for t, _r, _x in holds.asked_notices(asks)],
+                         ['T-2', 'T-3', 'T-4'])
+        for n in range(1, 6):
+            holds.drop(f'T-{n}')
+        seen = [t for _ in range(2) for t, _x in holds.dropped_notices()]
+        self.assertEqual(set(seen), set(asks))
+        waits = {tid: [('CANCELLED', 'x')] for tid in asks}
+        seen = [t for _ in range(2) for t, *_x in holds.blocked_notices(waits)]
+        self.assertEqual(set(seen), set(asks))
+
+    def test_a_store_that_cannot_be_read_loses_no_mark(self):
+        h = self.started()
+        dispatch(h, 'STEP_4')
+        (h.ticket_dir / 'simple-fix.md').unlink()
+        h.passes()
+        real = sup_mod._store_do
+        with mock.patch.object(
+                sup_mod, '_store_do', lambda state, act, what: None
+                if what == 'held tickets' else real(state, act, what)), \
+                mock.patch.object(sup_mod, '_store_held_tickets',
+                                  return_value=[]):
+            h.sup._spawn_hold_pass()
+        h.passes(2)
+        self.assertEqual((h.waits(), len(self.told)), ('PLAN_UNREADABLE', 1))
+
+    def test_a_stage_put_right_takes_the_row_away(self):
+        h = self.started()
+        dispatch(h, 'STEP_4')
+        for stage, rows in (('Canceled', 1), (None, 1), ('Ready', 0)):
+            with mock.patch.object(h.sup, '_facts_manifest',
+                                   lambda tid, s=stage: {'stage': s}):
+                h.passes()
+            self.assertEqual(len(h.sup._spawn_holds.dropped()), rows, stage)
+
+    def test_two_openspec_changes_are_named(self):
+        for mode, held in (((), False), (SEMI, False), (SEMI, True)):
+            h = self.started(seed=mode)
+            if held:
+                dispatch(h, 'STEP_4')
+            (h.ticket_dir / 'simple-fix.md').unlink()
+            for name in ('a', 'b|c' + 'x' * 60):
+                (h.root / 'openspec' / 'changes'
+                 / f'{TID.lower()}-{name}').mkdir(parents=True)
+            if not held:
+                dispatch(h, 'STEP_4')
+            h.passes(2)
+            [(_tid, text)] = self.told
+            self.assertIn('more than one openspec change', text)
+            self.assertIn(f'changes.{TID.lower()}-a.{TID.lower()}-b_cxxx',
+                          text)
 
 
 class OtherHolds(_Case):
