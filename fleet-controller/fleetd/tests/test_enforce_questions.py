@@ -1196,6 +1196,25 @@ class Again(_Case):
         self.assertEqual(self.asks(h)[-1]['ext']['again_of'],
                          first['ext']['key'])
 
+    def test_asked_again_with_a_slow_ledger(self):
+        """Not known which block the answer was for: nothing is asked and no
+        worker starts, also after a restart."""
+        h = self.stopped()
+        with mock.patch.object(ct, 'TS', '2026-12-10T00:00:09Z'):
+            h.worker((block('Which one?'),))
+        self.restart(h)
+        with mock.patch.object(dc, 'answers', lambda *a, **k: dc.Answers(
+                'LEDGER_BUSY', {}, {})):
+            self.intake(h)
+            h.passes(3)
+            self.assertEqual((len(self.asks(h)), h.sup._children.get(TID)),
+                             (1, None))
+        h.drain()
+        self.intake(h)
+        h.passes(3)
+        self.assertEqual((self.question_hold(h)[0], len(self.asks(h))),
+                         ('question-open', 2))
+
     def test_a_worker_that_never_reads_the_answer_comes_to_an_end(self):
         h = self.stopped()
         for _ in range(gate_hold.human_hold_max_attempts() - 1):
@@ -1422,6 +1441,19 @@ class TooOften(_Case):
         self.assertEqual(len([t for _i, t in self.told if '`Two?`' in t
                               and 'is stopped' in t]), 1, self.told)
         self.assertEqual(h.sup._spawn_holds.dropped(), [])
+
+    def test_a_full_disk(self):
+        """The notice is sent all the same, and once."""
+        told = []
+        h = self.auto()
+        with mock.patch.object(sup_mod, '_notify_gate_stop',
+                               lambda *a, **k: told.append(a[3:5])), \
+                mock.patch.object(spawn_hold.worker_file, 'write_atomic_path',
+                                  return_value=mock.Mock(ok=False)):
+            self.stop(h, 1, '', 'x')
+            h.passes(2)
+        self.assertEqual([code for code, _ in told], ['RUN_STOPPED'])
+        self.assertEqual([t for _i, t in self.told if 'is stopped' in t], [])
 
     def test_a_kill_before_the_end(self):
         """The block has its line, the run goes on: asked as a question on
