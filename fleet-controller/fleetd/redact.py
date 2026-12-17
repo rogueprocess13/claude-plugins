@@ -25,11 +25,27 @@ _PATTERNS = (
     re.compile(r'AKIA[0-9A-Z]{16}'),
     re.compile(r'eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}'),
 )
-#: Six characters at least: "Which token: left or right?" is a question.
 _NAMED = re.compile(
-    r'(?i)((?:api[_-]?key|token|secret|password|credential)[\'"]?\s*[:=]\s*)'
-    r'[^\s,;]{6,}')
+    r'(?i)((?:api[_-]?key|access[_-]?key|token|secret|password|credential)'
+    r'[\'"]?\s*[:=]\s*|authorization[\'"]?\s*[:=]\s*[\'"]?'
+    r'(?:basic|bearer)\s+)([^\s,;]{6,})')
+#: "Which token: production or staging?" is a question. Words of one case, or
+#: with a capital in front, and no longer than a word is.
+_WORDS = re.compile(
+    r'[(\'"]*(?:[A-Z]?[a-z]+|[A-Z]+)(?:[-/_.](?:[A-Z]?[a-z]+|[A-Z]+))*'
+    r'[)\'".:?!]*\Z')
+_WORDS_LIMIT = 20
 _VALUE_NAME = re.compile(r'(TOKEN|KEY|SECRET|PASSWORD)$')
+#: A shorter value is a piece of many words.
+_VALUE_MIN = 8
+
+
+def _named(found):
+    value = found.group(2)
+    if (len(value) <= _WORDS_LIMIT and _WORDS.match(value)
+            and '=' not in found.group(1)):  # an assignment is no question
+        return found.group(0)
+    return found.group(1) + MASK
 
 
 def redact(text):
@@ -38,7 +54,7 @@ def redact(text):
     text = ''.join(c if c.isprintable() else ' ' for c in str(text))
     text = observer._redact(text, sorted(
         {value for name, value in os.environ.items()
-         if value and _VALUE_NAME.search(name)}, key=len, reverse=True))
+         if len(value) >= _VALUE_MIN and _VALUE_NAME.search(name)}, key=len, reverse=True))
     for pattern in _PATTERNS:
         text = pattern.sub(MASK, text)
-    return _NAMED.sub(lambda m: m.group(1) + MASK, text)
+    return _NAMED.sub(_named, text)

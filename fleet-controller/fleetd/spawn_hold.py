@@ -18,7 +18,9 @@ kept here as well: they wait for a person, not for a try, so they have a list
 of their own (`dropped`). A ticket leaves it at its next start record. And
 the codes of a ticket that waits for another one (`blockers.PERSON_TEXT`) a
 person was told of, as long as it is queued (`blocked_told`). And, per ticket
-held for a decision, the request a person was told of (`asked_told`).
+held for a decision, the request a person was told of (`asked_told`). What a
+person must hear of a run that is over is a notice and no state: it has a list
+of its own (`over`) and stays there until it was told.
 
 A row goes away when a start succeeds or the ticket no longer waits in the
 queue. fleetd writes the rows to `<control root>/fleetd-spawn-hold.json`
@@ -33,6 +35,7 @@ thread-safe: the supervisor calls it under its lock.
 import json
 import os
 import re
+import sys
 import time
 
 from fleetd import enforce, spawner_client, worker_file
@@ -50,7 +53,11 @@ NOTICES_PER_CYCLE = 3
 #: The most tickets in `dropped`; the oldest one a person was told of goes.
 DROPPED_LIMIT = 200
 
-_FILE_LIMIT = 262144
+#: The most notices in `over`; past it the oldest one goes, with a log line.
+OVER_LIMIT = 100
+
+#: Holds both full lists, also when each character is written as an escape.
+_FILE_LIMIT = 1048576
 _TID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z')
 _CODE = re.compile(r'[A-Z][A-Z0-9_]{0,63}\Z')
 _DETAIL = re.compile(r'[A-Za-z0-9_.-]{1,64}\Z')
@@ -142,10 +149,18 @@ DROPPED_CODE = 'NO_START_RECORD'
 NOT_ACCEPTED = 'START_NOT_ACCEPTED'
 CANCELLED = 'TICKET_CANCELLED'
 LEFT_ALONE = 'RUN_LEFT_ALONE'
-#: Not dropped but over: told once, and then its row goes.
+#: Not dropped but over: the codes of the list `over`.
 QUESTION_LEFT = 'QUESTION_LEFT_OPEN'
 RUN_STOPPED = 'RUN_STOPPED'
 _OVER = (QUESTION_LEFT, RUN_STOPPED)
+#: What a later code makes untrue or of no use. An untold code that still
+#: holds is told together with the later one.
+_ENDED_BY = {
+    DROPPED_CODE: (LEFT_ALONE, CANCELLED),
+    NOT_ACCEPTED: (CANCELLED,),
+    CANCELLED: (NOT_ACCEPTED, LEFT_ALONE),
+    LEFT_ALONE: (DROPPED_CODE, CANCELLED),
+}
 _DROPPED_TEXT = {
     DROPPED_CODE: '{} was started under another ledger. Start it again.',
     NOT_ACCEPTED: '{} was not started: the time of the click is not later '
@@ -243,8 +258,10 @@ def ask_text(tid, request):
                if request.get('supersedes') else ''))
 
 
-def dropped_text(tid, code=DROPPED_CODE, more=''):
-    return ':warning: ' + _DROPPED_TEXT[code].format(tid, more)
+def dropped_text(tid, code=DROPPED_CODE, more='', before=()):
+    """`before`: the codes of earlier notices that nobody was told."""
+    return ':warning: ' + ' '.join(
+        _DROPPED_TEXT[c].format(tid, more) for c in (*before, code))
 
 
 def detail_of(name):
@@ -308,8 +325,9 @@ class SpawnHolds:
         self._path = path
         self._now = now or time.time
         self._rows = {}
-        # tid -> {'at', 'told', 'code', 'entry'}, the oldest first
+        # tid -> {'at', 'told', 'code', 'entry', 'before'}, the oldest first
         self._dropped = {}
+        self._over = []          # [tid, code, more], the oldest first
         self._blocked_told = {}  # tid -> codes
         self._asked_told = {}    # tid -> request id
         self._clicks = set()     # (tid, code, entry) still in the queue
@@ -329,14 +347,20 @@ class SpawnHolds:
                     at, code = raw['at'], raw.get('code', DROPPED_CODE)
                     if (_TID.match(raw['tid']) and type(at) is int
                             and 0 <= at <= now + 60
-                            and code in _DROPPED_TEXT):
+                            and code in _ENDED_BY):
                         self._dropped[raw['tid']] = {
                             'at': at, 'told': raw.get('told') is True,
                             'code': code,
                             'entry': str(raw.get('entry', ''))[:40]}
-                        if raw.get('more'):
-                            self._dropped[raw['tid']]['more'] = str(
-                                raw['more'])[:MORE_LIMIT]
+                        before = [c for c in raw.get('before') or ()
+                                  if c in _ENDED_BY]
+                        if before:
+                            self._dropped[raw['tid']]['before'] = before
+                for tid, code, more in (
+                        got.data.get('over') or [])[:OVER_LIMIT]:
+                    if _TID.match(tid) and code in _OVER:
+                        self._over.append([tid, code,
+                                           str(more)[:MORE_LIMIT]])
                 for tid, codes in (got.data.get('blocked_told')
                                    or {}).items():
                     if _TID.match(tid):
@@ -348,7 +372,7 @@ class SpawnHolds:
                         self._asked_told[tid] = request
         except Exception:  # noqa: BLE001 - no marks: a notice may repeat
             self._rows, self._dropped, self._blocked_told = {}, {}, {}
-            self._asked_told = {}
+            self._asked_told, self._over = {}, []
 
     def refused(self, tid, code, detail=''):
         """A start for `tid` failed with this code."""
@@ -394,19 +418,41 @@ class SpawnHolds:
         if entry:
             self._clicks.add(click)
         self._dropped.pop(tid, None)
+        before = [c for c in (*row.get('before', ()), row['code'])
+                  if c != code and code not in _ENDED_BY[c]
+                  ] if row and not row['told'] else []
         if len(self._dropped) >= DROPPED_LIMIT:
             old = next((t for t, row in self._dropped.items()
                         if row['told']), next(iter(self._dropped)))
             del self._dropped[old]
         self._dropped[tid] = {'at': int(self._now()), 'told': False,
                               'code': code, 'entry': entry}
+        if before:
+            self._dropped[tid]['before'] = before
         return True
 
     def over(self, tid, code, more):
-        """The run of `tid` ends, and a person must hear `more`. `save`
-        before the end, or a kill after it loses that."""
-        self.drop(tid, code)
-        self._dropped[tid]['more'] = more[:MORE_LIMIT]
+        """The run of `tid` ends, and a person must hear `more`. Returns the
+        notice. `save` before the end, or a kill after it loses that. Only
+        `over_told` takes it away: no later code and no new start."""
+        row = [tid, code, more[:MORE_LIMIT]]
+        if row not in self._over:
+            if len(self._over) >= OVER_LIMIT:
+                old = self._over.pop(0)
+                print(f'fleetd[{os.getpid()}]: {old[0]}: its notice '
+                      f'{old[1]} was not told: {OVER_LIMIT} others wait',
+                      file=sys.stderr)
+            self._over.append(row)
+        return dropped_text(*row)
+
+    def over_notices(self):
+        """[(tid, text)] of `over`, the oldest first, at most
+        NOTICES_PER_CYCLE."""
+        return self._in_turn('over', [(row[0], dropped_text(*row))
+                                      for row in self._over])
+
+    def over_told(self, text):
+        self._over = [row for row in self._over if dropped_text(*row) != text]
 
     def removed(self, tid):
         """The ticket's entries are out of the queue: what comes now is
@@ -417,12 +463,24 @@ class SpawnHolds:
 
     def left_alone(self):
         return {tid for tid, row in self._dropped.items()
-                if row['code'] == LEFT_ALONE}
+                if LEFT_ALONE in (row['code'], *row.get('before', ()))}
 
     def taken_up(self, tid):
         """The ticket stands still no more."""
         if tid in self.left_alone():
+            self._no_more(tid, LEFT_ALONE)
+
+    def _no_more(self, tid, code):
+        """`code` is not true of the ticket any more; another one that
+        nobody was told of is."""
+        row = self._dropped[tid]
+        left = [c for c in (*row.pop('before', ()), row['code']) if c != code]
+        if not left:
             del self._dropped[tid]
+            return
+        row['code'] = left.pop()
+        if left:
+            row['before'] = left
 
     def room(self):
         """Whether one more drops no row that nobody was told of."""
@@ -441,8 +499,9 @@ class SpawnHolds:
 
     def not_cancelled(self, tid):
         """The ticket's stage was put right."""
-        if (self._dropped.get(tid) or {}).get('code') == CANCELLED:
-            del self._dropped[tid]
+        row = self._dropped.get(tid) or {}
+        if CANCELLED in (row.get('code'), *row.get('before', ())):
+            self._no_more(tid, CANCELLED)
 
     def _in_turn(self, kind, notices):
         """At most NOTICES_PER_CYCLE of them, going on after the last one
@@ -458,14 +517,14 @@ class SpawnHolds:
     def dropped_notices(self):
         """[(tid, text)] not told yet, at most NOTICES_PER_CYCLE."""
         return self._in_turn('dropped', [
-            (tid, dropped_text(tid, row['code'], row.get('more', '')))
+            (tid, dropped_text(tid, row['code'],
+                               before=row.get('before', ())))
             for tid, row in self._dropped.items() if not row['told']])
 
     def dropped_told(self, tid):
         if tid in self._dropped:
             self._dropped[tid]['told'] = True
-            if self._dropped[tid]['code'] in _OVER:
-                del self._dropped[tid]  # nothing waits for the person
+            self._dropped[tid].pop('before', None)
 
     def blocked_notices(self, waits):
         """[(tid, code, text)] not told yet, at most NOTICES_PER_CYCLE.
@@ -560,6 +619,8 @@ class SpawnHolds:
         if self._dropped:
             data['dropped'] = [dict(row, tid=tid)
                                for tid, row in self._dropped.items()]
+        if self._over:
+            data['over'] = self._over
         if self._blocked_told:
             data['blocked_told'] = self._blocked_told
         if self._asked_told:
@@ -567,7 +628,8 @@ class SpawnHolds:
         text = json.dumps(data, sort_keys=True) + '\n'
         if text == self._saved or (
                 self._saved is None and not self._rows
-                and not self._dropped and not self._blocked_told
+                and not self._dropped and not self._over
+                and not self._blocked_told
                 and not self._asked_told
                 and not os.path.exists(self._path)):
             return True

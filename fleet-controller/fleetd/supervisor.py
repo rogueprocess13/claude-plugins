@@ -591,7 +591,45 @@ def _merge_poll_pair(tid, repo, number):
     return (tid, repo, number)
 
 
+def _merge_poll_key(pair):
+    """(tid, repo, number) of a `<tid>:<repo>:<number>:<since>`."""
+    return tuple(pair.split(':', 3)[:3])
+
+
+def _whole_number(name, default):
+    """An environment number above 0, as merge-poll.sh reads it."""
+    text = os.environ.get(name, '')
+    return int(text) if re.match(r'[1-9][0-9]*\Z', text) else default
+
+
 _MERGE_POLL_TS = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z')
+
+
+class _ReadTurns:
+    """Which pull requests are read next: the one not read for the longest
+    time first, and one whose read failed only after a wait that doubles. In
+    memory: after a restart all are due."""
+
+    FIRST, MOST = 600, 3600
+
+    def __init__(self):
+        self._read = {}  # key -> (when, the wait after a failure, else 0)
+
+    def due(self, keys, now=None):
+        """Those of `keys` that may be read now, in turn. Forgets the keys
+        that are not in `keys`."""
+        now, known = time.time() if now is None else now, set(keys)
+        self._read = {k: v for k, v in self._read.items() if k in known}
+        return sorted(
+            (key for key in keys
+             if now >= sum(self._read.get(key, (0, 0)))),
+            key=lambda key: self._read.get(key, (0, 0))[0])
+
+    def read(self, key, ok, now=None):
+        now = time.time() if now is None else now
+        wait = self._read.get(key, (0, 0))[1]
+        self._read[key] = (now, 0 if ok else min(
+            max(2 * wait, self.FIRST), self.MOST))
 
 
 def _merge_poll_tid_ok(tid):
@@ -2779,9 +2817,28 @@ def _notify_worker_event(fleet_lib_dir, state_dir, tid, event_type, detail=''):
         pass
 
 
+#: What `fleet_slack_post` prints when Slack did not take the message. Its
+#: exit code is 0 all the same. "Not configured" is no failure.
+_SLACK_REFUSED = re.compile(
+    r'^fleet-notify: (?:chat\.postMessage (?:transport failure|rejected)'
+    r'|payload construction failed)', re.MULTILINE)
+#: The answer of `_notify_control` then: the notifier ran, with no success.
+NOTICE_REFUSED = 'refused'
+
+
+def _notice_sent(done):
+    """Whether the notifier's run `done` did not fail and Slack took the
+    message."""
+    out = done.stdout or ''
+    if isinstance(out, bytes):
+        out = out.decode('utf-8', 'replace')
+    return done.returncode == 0 and not _SLACK_REFUSED.search(out)
+
+
 def _notify_gate_stop(fleet_lib_dir, state_dir, tid, gate_stop_code, detail='',
                       env=None):
     """Fire `fleet_notify_gate_stop <tid> <state_dir> <code> [detail]`.
+    False when that did not reach the person (`_notice_sent`).
 
     Same shell-out shape as `_notify_worker_event`/`_notify_hold` above —
     covers the gap those two leave: a terminal `META|gate-stop|fail|<CODE>`
@@ -2793,12 +2850,12 @@ def _notify_gate_stop(fleet_lib_dir, state_dir, tid, gate_stop_code, detail='',
     already happened before this runs.
     """
     if not gate_stop_code:
-        return
+        return True
     notify_script = Path(fleet_lib_dir) / 'fleet-notify.sh'
     if not notify_script.is_file():
-        return
+        return False
     try:
-        _helper.run_helper(
+        return _notice_sent(_helper.run_helper(
             'fleet-notify',
             ['bash', '-c',
              'source "$1" && fleet_notify_gate_stop "$2" "$3" "$4" "$5"',
@@ -2806,9 +2863,9 @@ def _notify_gate_stop(fleet_lib_dir, state_dir, tid, gate_stop_code, detail='',
              str(state_dir), _helper.text_arg(gate_stop_code),
              _helper.text_arg(detail)],
             timeout=15, capture_output=True, env=env,
-        )
+        ))
     except (OSError, subprocess.SubprocessError):
-        pass
+        return False
 
 
 def _emit_verify_failed_retrying(tid, attempt, max_iterations):
@@ -7691,6 +7748,9 @@ class Supervisor:
         # that was since when; and the ticket the last pass ended at.
         self._asks, self._asks_made, self._asks_last = {}, {}, ''
         self._flag_cleared = {}  # tid -> the answered hold block
+        self._merge_turns = _ReadTurns()   # the merge poll's other pairs
+        self._verify_turns = _ReadTurns()  # `_verify_held_pairs`
+        self._merge_closed_at = 0  # `_merge_poll_choice`
         # Managed: the hold pass goes before the queue pass next time.
         self._asks_first = False
         # Tickets to look at after a reconcile, `None`: all that started.
@@ -8943,6 +9003,7 @@ class Supervisor:
                 if rows or 'spawn_held' in self._health_state:
                     self._health_state['spawn_held'] = rows
                 dropped, blocked = holds.dropped_notices(), []
+                over = holds.over_notices()
                 asks = dict(self._asks)
                 asked = holds.asked_notices(asks)
                 if self._deployment.managed:
@@ -8957,6 +9018,13 @@ class Supervisor:
                 if self._notify_control(tid, text) is not False:
                     with self._state_lock:
                         holds.dropped_told(tid)
+            for tid, text in over:
+                # Nothing else will say it: a message that Slack refused was
+                # not told either.
+                if self._notify_control(tid, text) not in (
+                        False, NOTICE_REFUSED):
+                    with self._state_lock:
+                        holds.over_told(text)
             for tid, code, text in blocked:
                 if self._notify_control(tid, text) is not False:
                     with self._state_lock:
@@ -9204,7 +9272,8 @@ class Supervisor:
     def _notify_control(self, thread, text):
         """One Slack message of fleetd's own, in the thread of `thread` (a
         ticket id). False when the notifier was not run (no script, or it
-        could not be started or timed out). Never raises."""
+        could not be started or timed out), NOTICE_REFUSED when it failed or
+        Slack did not take the message. Never raises."""
         return self._notify_version_drift(text, thread=thread)
 
     def _notify_version_drift(self, text, thread='fleetd-version'):
@@ -9216,7 +9285,7 @@ class Supervisor:
         if not notify_script.is_file():
             return False
         try:
-            _helper.run_helper(
+            done = _helper.run_helper(
                 'fleet-notify',
                 ['bash', '-c',
                  'source "$1" && fleet_slack_post "$2" "$3" "$4"',
@@ -9226,7 +9295,7 @@ class Supervisor:
             )
         except (OSError, subprocess.SubprocessError):
             return False
-        return True
+        return True if _notice_sent(done) else NOTICE_REFUSED
 
     def version_check_cycle(self):
         """Compare fleetd's version with the installed one. Returns 'exit'
@@ -10871,12 +10940,11 @@ class Supervisor:
                 self._facts_forget(tid)
                 return False
             words = self._stop_words(tid, result.gate_stop_code, '')
-            self._stop_stored(tid, words)
+            stored = self._stop_stored(tid, words)
             _orchestration_mod.finalize_terminal(table, tid, 1, '', log_file)
             self._facts_terminal(tid, 1)
-            _notify_gate_stop(
-                self._fleet_lib_dir, self._state_dir, tid, *words)
-            self._stop_told(tid)
+            self._stop_told(stored, _notify_gate_stop(
+                self._fleet_lib_dir, self._state_dir, tid, *words))
             print(
                 f"fleetd[{os.getpid()}]: {tid} gate-stopped in preamble "
                 f"({result.gate_stop_code})"
@@ -11622,15 +11690,19 @@ class Supervisor:
 
     def _stop_stored(self, tid, words):
         """Managed: the notice of a stop is on disk before the run ends, for
-        a kill before it is sent. `_stop_told` after it."""
-        if self._deployment.managed:
-            self._spawn_holds.over(tid, _spawn_hold.RUN_STOPPED,
-                                   ': '.join(words))
-            self._spawn_holds.save()
+        a kill before it is sent. Returns it for `_stop_told`."""
+        if not self._deployment.managed:
+            return ''
+        stored = self._spawn_holds.over(tid, _spawn_hold.RUN_STOPPED,
+                                        ': '.join(words))
+        self._spawn_holds.save()
+        return stored
 
-    def _stop_told(self, tid):
-        if self._deployment.managed:
-            self._spawn_holds.dropped_told(tid)
+    def _stop_told(self, stored, sent):
+        """Not sent: it stays, and `_spawn_hold_pass` sends it. Twice after
+        a timeout is better than not at all."""
+        if stored and sent is not False:
+            self._spawn_holds.over_told(stored)
             self._spawn_holds.save()
 
     def _act_on_next_step_locked(self, tid, decision, table, log_file,
@@ -11675,10 +11747,10 @@ class Supervisor:
             if not self._transition_allowed_locked(
                     tid, step_from, _phase_mod.TRANSITION_TERMINAL):
                 return False
-            words = (decision.gate_stop_code, decision.detail)
+            words, stored = (decision.gate_stop_code, decision.detail), ''
             if decision.exit_code != 0:
                 words = self._stop_words(tid, *words)
-                self._stop_stored(tid, words)
+                stored = self._stop_stored(tid, words)
             _orchestration_mod.finalize_terminal(
                 table, tid, decision.exit_code, decision.gate_stop_code,
                 log_file, already_logged=decision.already_logged)
@@ -11686,10 +11758,8 @@ class Supervisor:
                 finalized.append(True)
             self._facts_terminal(tid, decision.exit_code)
             self._control_hold_forget_spawn(tid)
-            _notify_gate_stop(
-                self._fleet_lib_dir, self._state_dir, tid, *words)
-            if decision.exit_code != 0:
-                self._stop_told(tid)
+            self._stop_told(stored, _notify_gate_stop(
+                self._fleet_lib_dir, self._state_dir, tid, *words))
             print(f"fleetd[{os.getpid()}]: {tid} finalized ({decision.detail})")
             return True
 
@@ -14439,7 +14509,7 @@ class Supervisor:
         runs_file = self._merge_poll_runs_file()
         extra = {'MERGE_POLL_SCRIPT': str(script),
                  'RUNS_FILE': str(runs_file)}
-        todays_rule = False
+        todays_rule, reads = False, {}
         if self._facts is not None:
             if self._merge_poll_faulted_unread():
                 # The ledger faulted before fleetd read it once (D4, slice 5
@@ -14454,9 +14524,11 @@ class Supervisor:
                 extra.update(self._merge_poll_control_env(runs_file))
                 if self._deployment.managed:
                     name = 'MERGE_POLL_CONTROL_GIVEN_UP'
-                    extra[name] = ','.join(dict.fromkeys(
+                    merged, reads = self._merge_poll_choice(dict.fromkeys(
                         [pair for pair in extra[name].split(',') if pair]
-                        + self._merge_poll_other_pairs()))
+                        + self._merge_poll_other_pairs()),
+                        extra['MERGE_POLL_CONTROL_PRS'])
+                    extra[name] = ','.join(merged + list(reads))
                     if extra[name]:
                         # With no such file the script looks at nothing, and
                         # before the first end of a run there is none.
@@ -14476,6 +14548,12 @@ class Supervisor:
             )
         except (OSError, subprocess.SubprocessError):
             pass
+        if reads:
+            seen = self._merge_poll_seen()
+            for pair, before in reads.items():
+                # Nothing new on record: it is gone, or GitHub gave no answer.
+                self._merge_turns.read(
+                    pair, seen.get(_merge_poll_key(pair)) != before)
 
     # Reads of not-yet-judged candidates per merge-poll sweep (slice 5). The
     # sweep runs on the main loop; a pair left over is judged at a later
@@ -14594,7 +14672,57 @@ class Supervisor:
             print(f"fleetd[{os.getpid()}]: merge-poll: other pull requests "
                   f"not passed ({type(exc).__name__}: {exc})",
                   file=sys.stderr)
-        return out[:self.MERGE_POLL_CONTROL_LIMIT]
+        return out
+
+    def _merge_poll_seen(self):
+        """(tid, repo, number) -> its merge observations."""
+        seen = {}
+        for ev in self._merge_poll_observations():
+            if ev.get('kind') == 'merge':
+                seen.setdefault((str(ev.get('tid')), str(ev.get('repo')),
+                                 str(ev.get('pr'))), []).append(
+                    (str(ev.get('state')), str(ev.get('observed_at') or '')))
+        return seen
+
+    def _merge_poll_choice(self, pairs, in_set):
+        """Which of `pairs` (`<tid>:<repo>:<number>:<since>`) this sweep
+        passes: `(merged, reads)`. `merged`: the ones on record as merged,
+        which merge-poll.sh closes tickets from, at most
+        MERGE_POLL_CONTROL_LIMIT in turn. `reads`: pair -> its observations
+        so far, for the ones it will read now, no more than it reads in one
+        sweep, so fleetd knows whose read failed. The script chooses by lot,
+        and would take one that is gone again and again. `in_set`: the
+        verified pairs, which it reads by another rule."""
+        taken = {_merge_poll_key(pair) for pair in in_set.split(',')}
+        pairs = [pair for pair in pairs if _merge_poll_key(pair) not in taken]
+        seen, now = self._merge_poll_seen(), time.time()
+        recent = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(
+            now - _whole_number('MERGE_POLL_MIN_INTERVAL_SECS', 600)))
+        merged, others, due = [], [], set()
+        for pair in pairs:
+            found = seen.get(_merge_poll_key(pair), [])
+            since = pair.split(':', 3)[3]
+            if any(state == 'merged' for state, _at in found):
+                merged.append(pair)
+                continue
+            others.append(pair)
+            if not any(at > recent or state == 'closed' and at >= since
+                       for state, at in found):
+                due.add(pair)
+        # After a restart: the one seen the longest ago first.
+        others.sort(key=lambda pair: max(
+            (at for _s, at in seen.get(_merge_poll_key(pair), ())),
+            default=''))
+        limit = self.MERGE_POLL_CONTROL_LIMIT
+        if len(merged) > limit:
+            at = self._merge_closed_at % len(merged)
+            self._merge_closed_at = at + limit
+            merged = (merged[at:] + merged[:at])[:limit]
+        picked = [pair for pair in self._merge_turns.due(others, now)
+                  if pair in due][:_whole_number(
+                      'MERGE_POLL_GIVEN_UP_PER_SWEEP', 2)]
+        return merged, {pair: seen.get(_merge_poll_key(pair))
+                        for pair in picked}
 
     def _merge_would_release(self):
         """The tickets at the review or later that wait for the answer to a
@@ -14612,17 +14740,21 @@ class Supervisor:
                                              *MERGE_DEFER_POSITIONS)}
 
     def _verify_held_pairs(self, held):
-        """One read per sweep for a pull request of `held` that fleetd saw
-        and has not verified yet. A failed read is tried again from memory,
-        or at the next step; after a restart a held ticket has neither."""
-        for tid in sorted(held):
-            for repo, number in self._facts.unverified_pairs(tid):
-                before = _merge_poll_reads_made(self._facts)
-                self._facts.verify_for_use(
-                    tid, repo, number, timeout=self.MERGE_POLL_VERIFY_TIMEOUT,
-                    inactive_ok=True)
-                if _merge_poll_reads_made(self._facts) != before:
-                    return
+        """One read per sweep, in turn, for a pull request of `held` that
+        fleetd saw and has not verified yet. A failed read is tried again
+        from memory, or at the next step; after a restart a held ticket has
+        neither."""
+        for key in self._verify_turns.due(
+                [(tid, *pair) for tid in sorted(held)
+                 for pair in self._facts.unverified_pairs(tid)]):
+            before = _merge_poll_reads_made(self._facts)
+            code, _found = self._facts.verify_for_use(
+                *key, timeout=self.MERGE_POLL_VERIFY_TIMEOUT,
+                inactive_ok=True)
+            if _merge_poll_reads_made(self._facts) != before:
+                self._verify_turns.read(
+                    key, code != self._facts_mod.PR_UNVERIFIED)
+                return
 
     def _waits_at(self, tid):
         """The position a parked ticket goes on from."""

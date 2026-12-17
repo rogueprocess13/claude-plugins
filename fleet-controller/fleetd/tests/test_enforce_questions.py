@@ -8,9 +8,13 @@ takes an answer yet: `answer` calls the ledger's own function.
 """
 
 import hashlib
+import io
 import json
 import os
+import re
+import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -31,6 +35,8 @@ from fleetd import redact  # noqa: E402
 from fleetd import spawn_hold  # noqa: E402
 from fleetd import supervisor as sup_mod  # noqa: E402
 from fleetd.tests import _cycle_trace as ct  # noqa: E402
+
+NOTIFY_STOP = sup_mod._notify_gate_stop  # the harness puts a stub there
 
 TID = m.TID
 TYPE = 'open-question-answer'
@@ -1034,6 +1040,8 @@ class LastStep(_Case):
 class Poll(_Case):
     """S2: a held ticket learns of its merge through the real merge poll."""
 
+    gone = ''
+
     def sweep(self, h, state='MERGED'):
         """One sweep by the real `merge-poll.sh`, GitHub a stub. The calls
         it made."""
@@ -1043,6 +1051,7 @@ class Poll(_Case):
         gh = bin_dir / 'gh'
         gh.write_text(
             f'#!/bin/sh\necho "$*" >>{calls}\n'
+            f'case "$3" in {self.gone or "none"}) exit 1 ;; esac\n'
             f'echo \'{{"state":"{state}","mergedAt":"2099-01-01T00:00:00Z",'
             '"mergeCommit":{"oid":"abc"},"baseRefName":"develop",'
             '"mergedBy":{"login":"x"}}\'\n')
@@ -1127,6 +1136,114 @@ class Poll(_Case):
         self.assertEqual(read, [PR])
         self.sweep(h)                       # that one backs off
         self.assertEqual(read, [PR, ('acme/web', 13)])
+
+    def many(self, h, count, gone=()):
+        """`count` held tickets with a pull request each; GitHub does not
+        answer for those of `gone`."""
+        tids = [f'T-{n:03d}' for n in range(count)]
+        for n, tid in enumerate(tids):
+            with h.rec._lock:
+                facts = h.rec.index.ticket(tid)
+                facts.since = m.CLICK
+                facts.prs_seen = facts.prs_verified = [('acme/web', 100 + n)]
+        self.gone = '|'.join(str(100 + n) for n in gone)
+        return mock.patch.object(h.sup, '_merge_would_release',
+                                 return_value=set(tids))
+
+    def read(self, h, state='OPEN'):
+        return [int(re.search(r'view (\d+)', call).group(1)) - 100
+                for call in self.sweep(h, state)]
+
+    def test_one_that_is_gone_backs_off(self):
+        """R6: it takes one read, then the others have their turn."""
+        h = self.auto()
+        with self.many(h, 6, gone=(0, 1)):
+            got = [self.read(h) for _ in range(4)]
+            self.assertEqual([sorted(g) for g in got],
+                             [[0, 1], [2, 3], [4, 5], []])
+            turns = h.sup._merge_turns
+            waits = []
+            for _ in range(5):
+                for key, (at, wait) in turns._read.items():
+                    turns._read[key] = (at - wait, wait)
+                self.assertEqual(sorted(self.read(h)), [0, 1])
+                waits.append({w for _at, w in turns._read.values() if w})
+            self.assertEqual(waits, [{1200}, {2400}, {3600}, {3600}, {3600}])
+            # Seen again: it has no wait any more.
+            for key, (at, wait) in turns._read.items():
+                turns._read[key] = (at - wait, wait)
+            self.gone = ''
+            self.read(h)
+            self.assertEqual({w for _at, w in turns._read.values()}, {0})
+
+    def test_one_that_is_gone_is_tried_again_among_many(self):
+        """The others are due every ten minutes. It comes behind the one
+        read before it, and before those read after it."""
+        h = self.auto()
+        start = 1_000_000
+        seen = {}
+        pairs = [f'{tid}:o/r:{n}:{m.CLICK}'
+                 for n, tid in enumerate('ABC', 1)]
+
+        def at(after, gone=''):
+            """The one pair this sweep reads."""
+            with mock.patch.object(sup_mod.time, 'time',
+                                   return_value=start + after):
+                _merged, reads = h.sup._merge_poll_choice(pairs, 'X:o/r:9:')
+                for pair in reads:
+                    key = sup_mod._merge_poll_key(pair)
+                    if key[0] != gone:
+                        seen[key] = [('open', time.strftime(
+                            '%Y-%m-%dT%H:%M:%SZ', time.gmtime(start + after)))]
+                    h.sup._merge_turns.read(pair, key[0] != gone)
+            return ''.join(pair[0] for pair in reads)
+        with mock.patch.object(h.sup, '_merge_poll_seen', lambda: seen), \
+                mock.patch.dict(os.environ,
+                                {'MERGE_POLL_GIVEN_UP_PER_SWEEP': '1'}):
+            self.assertEqual([at(0), at(10, 'B'), at(20), at(30)],
+                             ['A', 'B', 'C', ''])
+            # All are due again: in the order of their last read.
+            self.assertEqual([at(1000), at(1010), at(1020)],
+                             ['A', 'B', 'C'])
+            # What fleetd verified itself is read by another rule.
+            self.assertEqual(h.sup._merge_poll_choice(
+                pairs, ','.join(pairs))[1], {})
+
+    def test_more_than_the_limit_take_turns(self):
+        """R7: the last of them are read too, and the merged ones are
+        passed on in turn."""
+        h = self.auto()
+        h.sup.MERGE_POLL_CONTROL_LIMIT = 3
+        with self.many(h, 8):
+            got = [n for _ in range(4) for n in self.read(h)]
+            self.assertEqual(sorted(got), list(range(8)))
+            seen = {(f'T-{n:03d}', 'acme/web', str(100 + n)):
+                    [('merged', m.CLICK)] for n in range(8)}
+            passed = []
+            with mock.patch.object(h.sup, '_merge_poll_seen',
+                                   return_value=seen):
+                for _ in range(3):
+                    merged, reads = h.sup._merge_poll_choice(
+                        h.sup._merge_poll_other_pairs(), '')
+                    self.assertEqual((len(merged), reads), (3, {}))
+                    passed += merged
+            self.assertEqual(len(set(passed)), 8)
+
+    def test_the_ones_to_verify_take_turns(self):
+        """R6: one whose read fails has the same place in the line."""
+        h = self.auto()
+        pairs = {'A': [('o/r', 1)], 'B': [('o/r', 2)], 'C': [('o/r', 3)]}
+        read = []
+
+        def verify(tid, repo, number, **_k):
+            read.append(tid)
+            h.rec.counts['pr_reads'] += 1
+            return facts_mod.PR_UNVERIFIED, None
+        with mock.patch.object(h.rec, 'unverified_pairs', pairs.get), \
+                mock.patch.object(h.rec, 'verify_for_use', verify):
+            for _ in range(5):
+                h.sup._verify_held_pairs(set(pairs))
+        self.assertEqual(read, ['A', 'B', 'C'])
 
     def test_who_is_not_asked_for(self):
         """An earlier step, and a wait that a merge does not end."""
@@ -1440,7 +1557,7 @@ class TooOften(_Case):
         h = self.killed('_notify_gate_stop')
         self.assertEqual(len([t for _i, t in self.told if '`Two?`' in t
                               and 'is stopped' in t]), 1, self.told)
-        self.assertEqual(h.sup._spawn_holds.dropped(), [])
+        self.assertEqual(h.sup._spawn_holds.over_notices(), [])
 
     def test_a_full_disk(self):
         """The notice is sent all the same, and once."""
@@ -1501,7 +1618,183 @@ class TooOften(_Case):
                          ['RUN_STOPPED', 'RUN_STOPPED', redact.MASK, ''])
         self.assertEqual(len(set(told)), 4)
         self.assertEqual(told[-1], ('', 'pipeline complete'))
-        self.assertEqual(h.sup._spawn_holds.dropped(), [])
+        self.assertEqual(h.sup._spawn_holds.over_notices(), [])
+
+    SLACK = 'fleet-notify: chat.postMessage '
+
+    def test_a_stop_that_was_not_sent_is_sent_later(self):
+        """R1: with the real `_notify_gate_stop` and only its process a
+        stub. Slack not set up counts as told, as before."""
+        def ran(code=0, out=b''):
+            return lambda *a, **k: subprocess.CompletedProcess(a, code, out)
+
+        def fails(exc):
+            def run(*a, **k):
+                raise exc
+            return run
+        ok = ran(0, b'fleet-notify: SLACK_BOT_TOKEN/SLACK_CHANNEL not '
+                    b'configured \xe2\x80\x94 log-only: [T] rejected')
+        for name, run, later in (
+                ('sent', ran(), 0), ('not set up', ok, 0),
+                ('no script', None, 1), ('non-zero', ran(1), 1),
+                ('timeout', fails(subprocess.TimeoutExpired('x', 1)), 1),
+                ('no start', fails(OSError(2, 'x')), 1),
+                ('refused', ran(0, (self.SLACK + 'rejected x').encode()), 1),
+                ('no net', ran(0, (
+                    self.SLACK + 'transport failure x').encode()), 1)):
+            for restart in (False, True):
+                with self.subTest(name=name, restart=restart):
+                    h = self.auto()
+                    self.told.clear()
+                    lib = h.root / 'notify'
+                    lib.mkdir()
+                    if run:
+                        (lib / 'fleet-notify.sh').write_text('')
+                    h.sup._fleet_lib_dir = str(lib)
+                    with mock.patch.object(sup_mod._helper, 'run_helper',
+                                           run or ran()), \
+                            mock.patch.object(sup_mod, '_notify_gate_stop',
+                                              NOTIFY_STOP):
+                        self.stop(h, 1, 'SOME_CODE', 'x')
+                    if restart:
+                        self.restart(h)
+                    h.passes(3)
+                    self.assertEqual(len([t for _i, t in self.told
+                                          if 'SOME_CODE' in t]), later)
+
+    def test_the_pass_keeps_what_slack_refuses(self):
+        h = self.auto()
+        answers = [False, sup_mod.NOTICE_REFUSED, True]
+        seen = []
+        h.sup._notify_control = lambda tid, text: (
+            seen.append(text), answers.pop(0))[1]
+        h.sup._spawn_holds.over(TID, spawn_hold.RUN_STOPPED, 'x')
+        h.passes(5)
+        self.assertEqual((len(seen), answers), (3, []))
+
+    def test_what_the_notifier_says(self):
+        h = self.auto()
+        lib = h.root / 'notify'
+        lib.mkdir()
+        (lib / 'fleet-notify.sh').write_text('')
+        h.sup._fleet_lib_dir = str(lib)
+        say = sup_mod.Supervisor._notify_control
+        for code, out, want in ((0, '', True), (3, '', 'refused'),
+                                (0, self.SLACK + 'rejected', 'refused')):
+            with mock.patch.object(
+                    sup_mod._helper, 'run_helper', lambda *a, **k:
+                    subprocess.CompletedProcess(a, code, out)):
+                self.assertEqual(say(h.sup, TID, 'x'), want)
+
+    def test_a_question_and_a_stop_at_once(self):
+        """R2: the stop comes before the question was told."""
+        h = self.auto()
+        h.sup._spawn_holds.over(TID, spawn_hold.QUESTION_LEFT,
+                                spawn_hold.left_text(['Which one?']))
+        with mock.patch.object(sup_mod, '_notify_gate_stop',
+                               return_value=True):
+            self.stop(h, 1, 'SOME_CODE', 'x')
+        h.begin(epoch=2, click='2026-12-12T00:00:00Z')
+        h.sup._spawn_holds.drop(TID, spawn_hold.CANCELLED)
+        h.sup._spawn_holds.begun(TID)
+        h.sup._spawn_holds.save()
+        self.told.clear()
+        self.restart(h)
+        h.passes(2)
+        (text,) = [t for _i, t in self.told]
+        self.assertIn('`Which one?`', text)
+
+
+class OverList(unittest.TestCase):
+    """R2: the notices of runs that are over, and the codes of the one
+    row."""
+
+    def holds(self, path=None):
+        return spawn_hold.SpawnHolds(path, path is not None,
+                                     now=lambda: 1000)
+
+    def test_oldest_first_and_bounded(self):
+        holds = self.holds()
+        for n in range(spawn_hold.OVER_LIMIT):
+            holds.over(f'T-{n}', spawn_hold.RUN_STOPPED, 'x')
+            holds.over(f'T-{n}', spawn_hold.RUN_STOPPED, 'x')  # the same
+        first = holds.over_notices()
+        self.assertEqual([tid for tid, _ in first], ['T-0', 'T-1', 'T-2'])
+        self.assertEqual(holds.over_notices()[0][0], 'T-3')  # in turn
+        with mock.patch('sys.stderr', new_callable=io.StringIO) as err:
+            holds.over('T-new', spawn_hold.RUN_STOPPED, 'x')
+        self.assertIn('T-0: its notice RUN_STOPPED was not told',
+                      err.getvalue())
+        self.assertEqual(len(holds._over), spawn_hold.OVER_LIMIT)
+
+    def test_the_file_holds_both_full_lists(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'hold.json'
+            holds = self.holds(path)
+            for n in range(spawn_hold.DROPPED_LIMIT):
+                holds.drop(f'{n:064d}')
+            for n in range(spawn_hold.OVER_LIMIT):
+                holds.over(f'{n:064d}', spawn_hold.QUESTION_LEFT,
+                           '\U0001f600' * 900)
+            self.assertTrue(holds.save())
+            again = self.holds(path)
+            self.assertEqual(again._over, holds._over)
+            self.assertEqual(len(again.dropped()), spawn_hold.DROPPED_LIMIT)
+
+    def test_a_damaged_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'hold.json'
+            for bad in (['T-1'], [['../x', 'RUN_STOPPED', 'x']],
+                        [['T-1', 'OTHER', 'x']], 'x', [[1, 2, 3]]):
+                path.write_text(json.dumps({'held': [], 'over': bad}))
+                path.chmod(0o600)
+                self.assertEqual(self.holds(path).over_notices(), [], bad)
+
+    def test_an_untold_code_is_lost_only_when_it_is_untrue(self):
+        s = spawn_hold
+        kept = {(s.DROPPED_CODE, s.NOT_ACCEPTED),
+                (s.NOT_ACCEPTED, s.DROPPED_CODE),
+                (s.NOT_ACCEPTED, s.LEFT_ALONE),
+                (s.CANCELLED, s.DROPPED_CODE),
+                (s.LEFT_ALONE, s.NOT_ACCEPTED)}
+        for first in s._ENDED_BY:
+            for then in s._ENDED_BY:
+                if then == first:
+                    continue
+                for told in (False, True):
+                    with self.subTest(first=first, then=then, told=told), \
+                            tempfile.TemporaryDirectory() as tmp:
+                        path = Path(tmp) / 'hold.json'
+                        holds = self.holds(path)
+                        holds.drop('T-1', first)
+                        if told:
+                            holds.dropped_told('T-1')
+                        holds.drop('T-1', then)
+                        holds.save()
+                        ((_tid, text),) = self.holds(
+                            path).dropped_notices()
+                        self.assertIn(s.dropped_text('T-1', then)[11:], text)
+                        self.assertEqual(
+                            s.dropped_text('T-1', first)[11:] in text,
+                            not told and (first, then) in kept)
+
+    def test_a_code_that_is_true_no_more(self):
+        s = spawn_hold
+        holds = self.holds()
+        holds.drop('T-1', s.LEFT_ALONE)
+        holds.drop('T-1', s.NOT_ACCEPTED)
+        self.assertEqual(holds.left_alone(), {'T-1'})
+        holds.taken_up('T-1')
+        self.assertEqual(holds.dropped_notices(),
+                         [('T-1', s.dropped_text('T-1', s.NOT_ACCEPTED))])
+        holds.drop('T-2', s.CANCELLED)
+        holds.drop('T-2')
+        holds.not_cancelled('T-2')
+        self.assertEqual([r['code'] for r in holds.dropped()],
+                         [s.NOT_ACCEPTED, s.DROPPED_CODE])
+        holds.drop('T-3', s.CANCELLED)
+        holds.not_cancelled('T-3')
+        self.assertEqual(len(holds.dropped()), 2)
 
 
 class Secrets(_Case):
@@ -1551,11 +1844,29 @@ class Secrets(_Case):
     def test_redact(self):
         for text in ('ghp_' + 'a' * 30, 'xoxb-1-2-abc', 'sk-' + 'a' * 24,
                      'AKIA' + 'A' * 16, 'password: "hunter22"',
-                     'x ghs_' + 'a' * 30, 'https://me:pass@host/x'):
+                     'x ghs_' + 'a' * 30, 'https://me:pass@host/x',
+                     'token: a1b2c3', 'secret: aBcDeFgH', 'password: p@sswo',
+                     'token: ' + 'a' * 21, 'password=swordfish',
+                     'aws_secret_access_key = ' + 'aB3/' * 10,
+                     'Authorization: Basic dXNlcjpwYXNz',
+                     '"authorization": "Bearer abcdefgh"'):
             self.assertIn(redact.MASK, redact.redact(text), text)
+            self.assertNotIn(text.split()[-1].strip('"'), redact.redact(text))
         for text in ('Which token: left or right?', 'Is the key=3 right?',
-                     'Which one?'):
+                     'Which one?', 'The token: production or staging?',
+                     'The password: (reset/keep) it?',
+                     'Which secret: API_TOKEN, "rotate"?',
+                     'Authorization: Basic or Digest?'):
             self.assertEqual(redact.redact(text), text)
+
+    def test_short_values_of_the_environment(self):
+        text = 'RUN_STOPPED at step 1 a plan'
+        with mock.patch.dict(os.environ, {
+                'MY_KEY': '1', 'XX_TOKEN': 'a', 'A_SECRET': 'STOPPED'}):
+            self.assertEqual(redact.redact(text), text)
+        with mock.patch.dict(os.environ, {'A_SECRET': 'abcd efg'}):
+            self.assertEqual(redact.redact('x abcd efg'),
+                             f'x {redact.MASK}')
 
 
 class NotSilent(_Case):
