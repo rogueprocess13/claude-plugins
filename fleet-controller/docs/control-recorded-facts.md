@@ -2671,7 +2671,7 @@ and the folder has the sticky bit:
 | Name | What |
 |---|---|
 | `<tid>.facts` | the facts as they are now, with the line `CONTROL_ENFORCED=1` |
-| `answers.json` | what persons answered in this run, and the text of a refusal that still stands. Secrets are taken out, a text is cut at 4000 characters, the oldest answers are left out above 64 KiB (`left_out`) |
+| `answers.json` | what persons answered in this run, and the text of a refusal that still stands. Secrets are taken out, a text is cut at 4000 characters, above 64 KiB items are left out, old ones first (`left_out`). `new` marks what no reconcile has worked through, and `earlier_rejections` holds such refusals before the latest |
 | `<tid>.plan/` | for `STEP_4` only: the approved plan, `simple-fix.md` or `change/`, and the approved sections of `notes.md`. The bytes are the ones whose id the judge just compared |
 
 - **All or no worker.** A name that cannot be written refuses the spawn with
@@ -2681,24 +2681,49 @@ and the folder has the sticky bit:
   has one and a stop in between leaves none. The new one is made under a
   generated name and renamed. Whatever had the name is moved aside, a link is
   never followed.
+- **What is new is fleetd's to say.** The spawn's record keeps the highest
+  decision that was really placed (`ext.seen`), so one that a person makes in
+  between stays new. Only a reconcile worker that fleetd itself saw finish
+  (its own child, exit 0, result `done`, its `GATE|reconcile|done` line in its
+  bracket) makes its items old: the note `reconcile-finished`. One that died,
+  was adopted or whose note was not written leaves them new, so an item can be
+  shown twice and is never lost. A repeat starts no reconcile by itself: only
+  a person's act does. After a reconcile that did not finish the ticket goes
+  on as before, and the implementer has the item in `answers.json`.
 - **Both sections that are not approved content** (`Review Notes`,
   `Session Log`) are added to `notes.md` before the first gate. Else a worker
   that writes the first heading changes the approved plan.
 
 **The pipeline's scripts.** `lib/worker-zone.sh` reads the root-owned
-deployment file (`wz_managed`); no environment variable is asked. A file that
-is there and cannot be trusted counts as managed. Then:
+deployment file (`wz_managed`) by the rule fleetd starts by; no environment
+variable is asked. Only a whole file that this rule accepts and that says
+`managed: false` is "not managed": one that is there and cannot be judged
+counts as managed, also when `worker-zone.sh` itself is missing. Then:
 
 - `gate-check.sh` checks the content only (entry and reapprove), and holds when
   it has no `CONTROL_ENFORCED`. `--mode implement` says `PLAN_COPY_MISSING`
   without control's copy, and reads no manifest.
 - `resolve_plan_artifact` prints the copy as `PLAN_PATH`, and `PLAN_WORK`, the
-  file in the workspace, for ticks. `regression-risk.sh check` says `recorded`
-  under the copy. `gate-reconcile-prep.sh` prints the answers where it printed
+  file in the workspace, for ticks. `regression-risk.sh check` judges the
+  section in the approved copy, not the one in the workspace, and counts no
+  acknowledgement of the manifest; each stop that is left names the repair that
+  ends it (`regression_risk_repair`). `gate-reconcile-prep.sh` prints the answers where it printed
   tracker comments, and stops when there is no `answers.json`.
 - `approve.sh`, `reject.sh`, `regression-ack.sh`, `fleet-directive-confirm.sh`,
   `terminal_decision.py` (exit 4) and the person-only triggers of `flow.sh`
   (exit 15) refuse, as root too, and name the dashboard. They write nothing.
+
+**A hold of the gate itself** (kind `gate`) waits for no decision. fleetd asks
+the gate again at each hold pass (`FLEET_GATE_RECONCILE_INTERVAL`, 300
+seconds), whatever the reason, and the ticket goes on when it passes. Two
+reasons end without a person: the tracker could not be read, fleetd's facts
+could not be read. Three do not, because nothing else changes what the gate
+found: a readiness score below 40, a verification plan with gaps, a gap the
+readiness check found and the plan does not close. The notice names the repair
+for each (`gate_hold.managed_hold_text`, fixed sentences; the reason only
+chooses one). When the gate says stop at a later try, the run ends like at a
+first stop: the person is told, the row goes, and the next start begins at the
+gate.
 
 **What a worker can still do.** It can ignore its copy and build something
 else, point `FLEET_CONTROL_FACTS_DIR` elsewhere (what it then reads must still

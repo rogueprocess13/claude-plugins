@@ -836,6 +836,12 @@ exactly `ticket`, `epoch` (1 is the first run), `generation` (or null),
 `YYYY-MM-DDTHH:MM:SSZ`; one entry makes one record) and `log_lines` (the
 complete lines of the ticket's pipeline log at that moment).
 
+**The note topic `reconcile-finished`** (0.138.0, managed deployments only):
+fleetd saw a reconcile worker finish. `ext` has exactly `ticket`, `epoch`,
+`generation` (the worker's) and `seen`, the highest decision `seq` that worker
+was given. A `phase-spawn` record carries the same number as `ext.seen`; one
+without it (an older record) is compared by its own `seq`.
+
 **Time.** Expiry uses the larger of the ledger's clock and the time of
 its last record, so a clock set back after a later record does not open
 an expired request again; the next record then carries

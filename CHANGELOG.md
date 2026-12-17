@@ -22,12 +22,13 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 Sixth slice (E3) of control enforcement. Managed deployments only, and those still start no worker (`ENFORCEMENT_INCOMPLETE`). With no deployment file, and with a trusted one that does not say `managed`, nothing changes; recordings of the version before hold that for fleetd and for each script. Not a security boundary while fleetd and its workers are one Linux user.
 
 - **The implementer works from control's copy of the approved plan**, read only, with the bytes that were approved. The file in the workspace is for ticks. The copy, the facts and the answers are written before each worker; when one cannot be written, no worker starts (`FILES_NOT_PLACED`).
-- **A worker that runs again sees what persons answered**, and the text of a refusal (`answers.json`, secrets taken out, bounded). The reconcile step reads them there and no tracker comment.
+- **A worker that runs again sees what persons answered**, and the text of a refusal (`answers.json`, secrets taken out, bounded). The reconcile step reads them there and no tracker comment. fleetd itself says which are new: an answer stays new until a reconcile worker that had it was seen to finish, so it can be shown twice and is not lost.
 - **The entry gate asks nobody.** It checks the content, and fleetd's ledger says who must approve. So a complex ticket in mode `semi-auto` and an open question are each put to a person once, and mode `auto` waits only for a question or an earlier refusal.
-- **Every command that records a person's decision refuses** and names the dashboard: `approve.sh`, `reject.sh`, `regression-ack.sh`, `fleet-directive-confirm.sh`, `terminal_decision.py` and the person-only triggers of `flow.sh`. A deployment file that cannot be trusted refuses too.
+- **Every command that records a person's decision refuses** and names the dashboard: `approve.sh`, `reject.sh`, `regression-ack.sh`, `fleet-directive-confirm.sh`, `terminal_decision.py` and the person-only triggers of `flow.sh`. A deployment file that cannot be trusted refuses too: the scripts judge the whole file by fleetd's rule, and a missing `worker-zone.sh` counts as managed when there is a file.
 - **Messages name the dashboard**: hold comments, Slack messages, gate and reconcile texts. The skill texts are unchanged; the worker's prompt says what holds.
-- **The regression risk is part of the approved plan** there and needs no acknowledgement of its own.
-- **The stage follows the decision**: fleetd moves the ticket to `Ready` with the label `ledger` or `policy` before the implementer starts. Nothing decides by the label.
+- **The regression risk is part of the approved plan** there and needs no acknowledgement of its own. It is read from the approved copy; a stop that is left names the repair that ends it.
+- **A hold of the entry gate says what it found** and what ends it, and is asked again every five minutes. When a later try says stop, the run ends and the person can start the ticket again; before, the row stayed and kept it waiting.
+- **The stage follows the decision**: fleetd moves the ticket to `Ready` with the label `ledger` or `policy` before the implementer starts. Nothing decides by the label. No tracker is called for it under fleetd's lock (`flow.sh --no-drain`); the pusher sends the event.
 - **`notes.md` gets its two working sections before the first gate**, so a first line in them does not change the approved plan.
 
 ## fleet-controller 0.137.0 (2026-12-17) — who answers a question
