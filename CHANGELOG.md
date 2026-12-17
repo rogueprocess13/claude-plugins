@@ -25,7 +25,11 @@ Fifth slice (E2d) of control enforcement. Managed deployments only, and those st
 - **Only a person's recorded answer to that question releases it.** A worker that deletes, edits, ticks or blanks its question, or the file, releases nothing. A changed text is another question.
 - **After the answer** the step that asked runs again when the plan is still the same. Otherwise the ticket goes to the reconcile step.
 - **A worker's hold block** (`META|human-hold`) is held and answered in the same way. No tracker comment is read; the comment fleetd posts says to decide in the dashboard. When every question of the block is answered, the block gets its release line and `needs-info` is cleared.
-- **A ticket whose pull request control itself saw merged** is not kept from its end by a late question or by notes that cannot be read. The rest of the maintenance step is left out, and the person is told once what is still open.
+- **A ticket whose pull request control itself saw merged** is not kept from its end by a late question or by notes that cannot be read. The rest of the maintenance step is left out, and the person is told once what is still open. The merge poll also reads the pull requests of tickets that wait for an answer, so a person can merge instead.
+- **Every other ticket ends only when fleetd knows that no question is open.** Until then it waits, with `NOTES_UNREADABLE` or the code of the ledger. This includes a question of the retro worker.
+- **A worker that stops with an answered question again** is asked about again, and the notice names the answer from before. `FLEET_HOLD_MAX_ATTEMPTS` counts a worker's stops since the last start by a person, from the ledger.
+- **Every stop of a run is told**, also the same stop in a later run and one with no code of its own (`RUN_STOPPED`).
+- **Secrets are taken out** (`fleetd/redact.py`) of a worker's words before a notice, a tracker comment or the shown text of a request.
 - **After its own merge call fleetd reads the pull request once** and records the merge, because GitHub can also take the call and merge later.
 - **Waiting starts are counted by code and detail**, and a plan is named as rejected again when the approval that came after was revoked.
 

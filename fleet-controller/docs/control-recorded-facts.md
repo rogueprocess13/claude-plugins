@@ -350,11 +350,17 @@ merge. The hold is of the kind `decision` too, with the `hold_reason`
   exact text: an edited bullet is another question and the first one stays
   open. A bullet with no text gets a name of its own. While the plan is
   written (`STEP_1` to `STEP_2_2`) only a hold block holds.
+- **The same block question again.** A worker that stops with a question that
+  was answered is asked about again, under a key of its own (`ext.again_of`,
+  `ext.answered_before`), and the notice names the answer from before. The
+  same block read twice is one question. A bullet stays in the file after its
+  answer, so it is never asked again.
 - **The request.** Type `open-question-answer`, scheme `question-v1` over
   control's own copy of the text and the section, one at a time: the first
   bullet of the file, then the others. `ext` has `hold`, `epoch`, `reason`,
-  `key`, `text` (cut and cleaned), `block`, and `options_by: worker` when the
-  options before the last one are the worker's. The last option is always
+  `key`, `text` (secrets taken out, cut and cleaned), `block` (the name of the
+  hold block, or ''), and `options_by: worker` when the options before the
+  last one are the worker's (never `approve` or `reject`). The last option is always
   `answered`; the person's text is in the decision's `ext.text`. A request
   expires after 72 hours and gets a successor with a notice, with no limit.
 - **The answer.** An `enforced`, not revoked decision on a request of this
@@ -365,8 +371,10 @@ merge. The hold is of the kind `decision` too, with the `hold_reason`
 - **Where it leads.** When no question is open: to the step that asked, if
   the question was asked after `STEP_4` ran and the plan is the one the
   request names; else to `STEP_3_5`. A step that writes the plan runs again.
-- **A hold block** counts in `hold_attempts`; one more than
-  `FLEET_HOLD_MAX_ATTEMPTS` ends the run with `HUMAN_HOLD_EXHAUSTED`. When
+- **A hold block counts**, from the ledger, since the last start by a person.
+  One more than `FLEET_HOLD_MAX_ATTEMPTS` ends the run with
+  `HUMAN_HOLD_EXHAUSTED`; the notice has the question. A new start in the same
+  run asks it. A new run asks it only when the worker does. When
   all its questions are answered fleetd clears `needs-info` and writes
   `META|human-hold-released`, at the release or at the next intake. The intake
   runs before the queue pass.
@@ -375,10 +383,22 @@ merge. The hold is of the kind `decision` too, with the `hold_reason`
   `observed: merged by <who> <owner>/<repo>#<n>`), a later question or notes
   that cannot be read no longer hold. The rest of `STEP_5` is left out with
   one log line, the run ends as `done`, and a person is told once what is
-  open. A worker's line, or fleetd's merge call alone, is no such proof.
+  open. A worker's line, or fleetd's merge call alone, is no such proof. The
+  merge-poll sweep also reads the verified pull requests of a ticket that
+  waits for an answer or for readable notes at `STEP_4_6` or later. So a
+  person can merge instead of answering. They share the limit of given-up
+  pairs (`MERGE_POLL_GIVEN_UP_PER_SWEEP`, default 2 in a sweep).
+- **Not merged.** The run ends only when fleetd knows that no question is
+  open. Notes that cannot be read, or a ledger that is busy, make it wait with
+  a code (`NOTES_UNREADABLE`, `FACTS_PENDING`). The same is asked after the
+  retro worker.
+- **Every stop is told.** The notice of a stop names the run and the
+  generation, since a notice goes out once per code and text. A stop with no
+  code of its own is told as `RUN_STOPPED`. The text is on disk before the run
+  ends, so a kill does not lose it.
 
-**The last step.** `STEP_6` is asked about only for an open question and when
-a retro worker would start. When that worker may not start, or its start is refused for good, the
+**The last step.** `STEP_6` is asked about only for open questions (above) and
+when a retro worker would start. When that worker may not start, or its start is refused for good, the
 run ends as `done` without it, with one log line (`META|retro|skip`). Only what
 goes away by itself is waited for: a spawner with no room or no answer, or a
 fleetd that is not ready.

@@ -139,7 +139,7 @@ Since fleet-controller 0.107.0 (slice 7) fleetd also records, at the same bounda
 
 ## 7. What each transition needs in a managed deployment
 
-Control enforcement, slices E2c and E2d (fleet-controller 0.136.0 and 0.137.0). A managed fleetd asks `enforce.judge` before each worker (`_judged_locked`) and the same rule once more directly before the fork (`_enforce_guard`). Every step below also needs a person's start record of the run and settled facts, and from `STEP_3_5` on no open question. The gate steps (`STEP_2_5`, `STEP_3`) are not judged, and `STEP_6` only for an open question and before a retro worker: when that one may not start, the run ends as `done` without it. A ticket whose pull requests control itself saw merged is not held by a question: the rest of `STEP_5` is left out and the run ends. Elsewhere this section does not apply.
+Control enforcement, slices E2c and E2d (fleet-controller 0.136.0 and 0.137.0). A managed fleetd asks `enforce.judge` before each worker (`_judged_locked`) and the same rule once more directly before the fork (`_enforce_guard`). Every step below also needs a person's start record of the run and settled facts, and from `STEP_3_5` on no open question. The gate steps (`STEP_2_5`, `STEP_3`) are not judged, and `STEP_6` only for an open question and before a retro worker: when that one may not start, the run ends as `done` without it. A ticket whose pull requests control itself saw merged is not held by a question: the rest of `STEP_5` is left out and the run ends. Any other run ends only when fleetd knows that no question is open, also after the retro worker. Elsewhere this section does not apply.
 
 | Step | Needs | When it is missing |
 |---|---|---|
