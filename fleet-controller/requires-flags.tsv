@@ -48,4 +48,6 @@ FLEET_CONTROL_FACTS	ticket-auto-pipeline	0.212.0
 # 0.222.0: in a managed deployment the gates leave the approval to fleetd's
 # ledger, the implementer reads control's copy of the plan, and the commands
 # that record a person's decision refuse (control-enforcement E3).
-two-user-deployment	ticket-auto-pipeline	0.222.0
+# 0.223.0: an earlier version of a regression risk passes there only when the
+# approval showed it (control-enforcement E4).
+two-user-deployment	ticket-auto-pipeline	0.223.0

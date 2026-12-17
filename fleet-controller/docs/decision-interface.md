@@ -122,7 +122,11 @@ shown as it is.
 part's `name`, `question`, `other_plan`, the old and new values of a
 directive, and a `value` whose `by` is `worker`. Show such text as the words
 of a worker, as plain text: no HTML, no Markdown that loads or links
-anything. It can say that it is approved, or that it comes from fleetd.
+anything. It can say that it is approved, or that it comes from fleetd. fleetd
+sends characters that cannot be seen as they are: show control, zero-width and
+direction characters (`U+200B` to `U+200F`, `U+202A` to `U+202E`, `U+2060` to
+`U+2069`, `U+FEFF`) as visible signs, or a person reads another text than the
+worker will.
 
 ## What the person sees is what is bound
 

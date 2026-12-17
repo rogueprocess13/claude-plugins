@@ -17,6 +17,19 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.0 / fleet-controller 0.139.0 (2026-12-17) — a person decides on the dashboard
+
+Seventh slice (E4) of control enforcement. Managed deployments only, and **those now start workers**, when the whole self-check passes. With no deployment file, and with a trusted one that does not say `managed`, nothing changes. Not a security boundary while fleetd and its workers are one Linux user.
+
+- **The decision interface**: `GET /decisions`, `GET /decisions/<request>`, `POST /decisions/<request>`, `POST /decisions` (withdraw an approval) and `POST /resume`. `docs/decision-interface.md` and its example file are the contract for the page. Each route needs the Unix socket and the token, the reading ones too. The route says who decided and by which way, never the body; a customer's login is refused.
+- **What is shown is what is bound**: the text comes from fleetd's own stored copy, hashed again. A worker's words are marked, secrets are hidden, and the answer says where.
+- **No click is in doubt**: every answer says `recorded` true, false or null, and the same click again settles what is not known and counts once. Each code has a sentence for a person.
+- **A changed Branch Directive** is confirmed or refused there, bound to the exact change, with the old and the new values and the held tickets.
+- **Earlier wordings of a regression risk** are shown with the plan. The check before the implementer passes only those that the approval showed; before, a risk that was reworded after it was recorded passed unseen.
+- **A decision is acted on within about a second.**
+- **`enforcement` in the self-check looks at what runs**: the rule, the guards, the judge, the routes and the spawner are asked, and a missing one is named (`ENFORCEMENT_INCOMPLETE_<PART>`).
+- `GET /health` has `managed: true` in a managed deployment.
+
 ## 0.222.0 / fleet-controller 0.138.0 (2026-12-17) — what a worker is given, and where a person decides
 
 Sixth slice (E3) of control enforcement. Managed deployments only, and those still start no worker (`ENFORCEMENT_INCOMPLETE`). With no deployment file, and with a trusted one that does not say `managed`, nothing changes; recordings of the version before hold that for fleetd and for each script. Not a security boundary while fleetd and its workers are one Linux user.

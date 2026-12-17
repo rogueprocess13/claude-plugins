@@ -6,9 +6,9 @@ This module is the rule layer above it: which record may be written
 when. Pure library functions over a `Ledger`.
 
 **Nothing in production imports it with `FLEET_CONTROL_FACTS` off.**
-There is no route and no operator list. `terminal_decision.py` supplies
-the one `authorise` that exists (a person at a terminal); fleetd's
-facts writer calls `record_policy` (control-recorded-facts).
+There is no operator list. `terminal_decision.py` supplies the `authorise`
+of a person at a terminal, `decision_http.py` (managed only) that of the
+dashboard; fleetd's facts writer calls `record_policy` (control-recorded-facts).
 
 **It is not a security boundary.** Every record is `cooperative`
 (`ledger.assurance_level()`): any process of fleetd's user can write

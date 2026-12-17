@@ -138,12 +138,12 @@ def _judge(supervisor):
 
 def _routes(supervisor):
     """The running server's own handler, asked for each route without the
-    token: each one is there and refuses."""
+    token: each one is there and refuses. (On a TCP port the code is another
+    one: no decision is taken there.)"""
     server = supervisor._health_server
     httpd, thread = server._httpd, server._thread
-    if httpd is None or not thread.is_alive() or (
-            server.socket_id() is None):
-        return False  # decisions are taken on the Unix socket only
+    if httpd is None or not thread.is_alive():
+        return False
     kind = httpd.RequestHandlerClass
     if kind.supervisor is not supervisor or not kind.control_token:
         return False

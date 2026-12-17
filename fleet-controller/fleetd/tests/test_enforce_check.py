@@ -62,6 +62,8 @@ class Check(ea._Case):
                 ('judge', None)):
             with mock.patch.object(enforce, name, bad):
                 self.assertIn('_RULE', self.code(), name)
+        with mock.patch.object(enforce_check, '_rule', lambda sup: 'yes'):
+            self.names('RULE')
 
     def test_the_guard(self):
         for name in ('_enforce_guard', '_enforce_guard_aux'):
@@ -99,7 +101,8 @@ class Check(ea._Case):
 
     def test_the_server(self):
         with mock.patch.object(sup_mod.HealthHandler, 'supervisor',
-                               types.SimpleNamespace()):
+                               types.SimpleNamespace(
+                                   _deployment=self.h.sup._deployment)):
             self.names('ROUTES')
         with mock.patch.object(sup_mod.HealthHandler, 'control_token', None):
             self.names('ROUTES')

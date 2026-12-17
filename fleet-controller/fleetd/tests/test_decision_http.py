@@ -684,6 +684,26 @@ class ABadMoment(_Case):
             self.refused(page.withdraw(), 500, 'INTERNAL', None)
         self.assertEqual(page.get('/health')[0], 200)
 
+    def test_an_error_after_the_append(self):
+        """An error in the middle of a write: never "not recorded"."""
+        for h, page, click in self.both():
+            real = dc.Outcome
+
+            def broken(code, record=None, *args, **kwargs):
+                if record is not None and record['kind'] == 'decision' and (
+                        not kwargs.get('duplicate')):
+                    raise RuntimeError('x')
+                return real(code, record, *args, **kwargs)
+            with mock.patch.object(dc, 'Outcome', broken):
+                got = click()
+            self.assertEqual((got[0], got[1]['code'], got[1]['recorded']),
+                             (500, 'INTERNAL', None))
+            # The ledger took the append back or kept it: either way the
+            # same click settles it.
+            got = click()
+            self.assertEqual((got[0], got[1]['recorded']), (200, True))
+            self.assertEqual(len(self.decisions(h)), 1)
+
     def test_killed_at_each_append(self):
         """Killed before an append: the records so far are what there is.
         Nothing of it reads as a decision, and the click again is taken."""

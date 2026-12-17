@@ -268,11 +268,27 @@ wait in memory; more are dropped and counted the same way.
 ## Enforcement
 
 Managed deployments only: a trusted deployment file with `managed: true`
-(openspec change `control-enforcement`, slices E2a to E3, fleet-controller 0.134.0 to 0.138.0,
-pipeline 0.222.0).
-Everywhere else nothing in this section happens. **A managed fleetd starts no
-worker yet**: the self-check item `enforcement` fails
-(`ENFORCEMENT_INCOMPLETE`) until the last slice is merged.
+(openspec change `control-enforcement`, slices E2a to E4, fleet-controller 0.134.0 to 0.139.0,
+pipeline 0.223.0).
+Everywhere else nothing in this section happens.
+
+**Everything in place.** The self-check item `enforcement` asks the running
+process, at start and then with every self-check (`fleetd/enforce_check.py`):
+each part gets a question with a known answer. While one is missing, or cannot
+be asked, nothing starts and the code names it, for example
+`ENFORCEMENT_INCOMPLETE_ROUTES`. `ENFORCEMENT_INCOMPLETE` alone: the check
+itself failed.
+
+| Part | What is asked |
+|---|---|
+| `RULE` | `enforce.judge`, `ready` and `merge_code` give the right answers to a list of cases |
+| `GUARD` | both guards refuse a ticket that nobody started, and the functions that start a worker call them |
+| `JUDGE` | the judge waits for a ticket it knows nothing of, and each way to a phase's worker asks it |
+| `ROUTES` | the running server is on a Unix socket, belongs to this fleetd, and each route of the decision interface is there and refuses a call without the token |
+| `SPAWNER` | workers start through the spawner, and it answers |
+
+It is a check against a build or a start with a part missing, not against
+somebody who changes fleetd's code.
 
 **Ready.** fleetd starts a worker, merges or closes only when all of this is
 true: the deployment file is trusted, the self-check passed, the recorder has
@@ -339,6 +355,36 @@ An answer is looked for in every cycle. On a slow ledger the pass over the
 queue and the pass over these holds take turns, and a hold that was not reached
 gets `FACTS_PENDING`. A ticket that the manifest calls
 cancelled is not asked about, is told once and keeps its hold.
+
+**How a person answers (0.139.0).** On the dashboard, through the routes of
+`docs/decision-interface.md`. That page is the contract: what is shown, what
+is bound and what each refusal says. A decision counts in a managed deployment
+only when it came in there (channel `dashboard`). fleetd begins to act on it
+within about a second. A "no" can also be given without a request
+(Withdraw): it ends an approval, and it ends the hold that waits for a
+decision on the plan.
+
+**Earlier wordings of a risk (0.139.0).** The request for a plan has every
+version of the regression risk in the ticket's manifest that is not the one in
+the plan (`ext.risks`, with the text as a stored copy), and says when the
+ticket has a risk section outside the approved plan (`ext.risk_aside`). A new
+version makes a new request. Before the implement step fleetd writes the
+hashes the approval showed in the exchange folder (`<tid>.plan/approved-risks`),
+and `regression-risk.sh check` passes an earlier version only when it is in
+there. An approval by the policy passes them all, as in `auto` today: they are
+recorded and shown to nobody. The list is one a worker can write: a version
+that it never recorded, or took out, is not seen. At most 50 versions and 256
+KiB; more is `PLAN_NOT_SHOWABLE`.
+
+**A changed Branch Directive (0.139.0)** is decided there too. The answer is
+bound to the exact change (its episode, the old and the new values). `confirm`
+lets the tickets go on; after `reject` they stay held until the old values are
+back in the tracker, and the request is asked again, so `confirm` stays
+possible.
+
+**A stopped initiative (0.139.0)** goes on with `POST /resume`: it removes the
+stop file of exactly that epic, under the epic's dispatch lock, and starts
+nothing.
 
 **Open questions (0.137.0).** From `STEP_3_5` on an open question holds the
 ticket in every mode, before each worker, at `STEP_6` and before fleetd's

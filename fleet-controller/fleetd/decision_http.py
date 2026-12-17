@@ -371,13 +371,12 @@ def parts_of(display):
             continue
         data = display[at:at + int(head.group(2))]
         at += len(data)
-        if hashlib.sha256(data).hexdigest().encode() != head.group(3):
-            return None
         if not data.endswith(b'\n'):
             if display[at:at + 1] != b'\n':
                 return None
             at += 1
         out.append((name, data))
+    # The hashes too: they are in the text that `_display` makes.
     return out if cid._display(out) == display else None
 
 
@@ -569,12 +568,18 @@ def _written(supervisor, recorder, ticket, write):
     """Run `write()`, which gives an `Outcome`, until it is known what
     became of it. The outcome; `Refused` when nothing was recorded."""
     for _ in range(UNSURE_TRIES):
-        got = []
+        got, broke = [], []
 
-        def once(into=got):
-            into.append(write())
+        def once(into=got, failed=broke):
+            try:
+                into.append(write())
+            except Exception:
+                failed.append(True)
+                raise
             return into[-1]
         code = recorder.decide(ticket, once)
+        if broke:
+            raise Refused('INTERNAL')  # before or after the append: not known
         if got and got[-1].ok:
             # In the ledger, whatever came after.
             supervisor.decided()
