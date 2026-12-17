@@ -10408,14 +10408,14 @@ class Supervisor:
                         if time.monotonic() >= until:
                             return 'LOCK_BUSY', False, []
                         time.sleep(0.05)
-                try:
-                    found = json.loads(path.read_text()).get('tickets')
-                    tickets = [tid for tid in found
-                               if isinstance(tid, str) and _ID_RE.match(tid)]
-                except FileNotFoundError:
+                read = _worker_file.read_json_path(path)
+                if read.reason == _worker_file.ABSENT:
                     return '', False, []
-                except (ValueError, AttributeError, TypeError):
-                    tickets = None  # it stopped the epic all the same
+                found = read.data.get('tickets') if read.ok else None
+                # One that cannot be read stopped the epic all the same.
+                tickets = [tid for tid in found if isinstance(tid, str)
+                           and _ID_RE.match(tid)] if isinstance(
+                               found, list) else None
                 path.unlink()
         except OSError as exc:
             print(f"fleetd[{os.getpid()}]: the stop of {epic} was not "
