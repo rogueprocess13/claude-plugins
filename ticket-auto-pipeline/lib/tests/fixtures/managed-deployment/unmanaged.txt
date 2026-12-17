@@ -1,0 +1,513 @@
+== plan rc=0
+PLAN_MODE=simple-fix
+PLAN_PATH=./TST-1--thing/simple-fix.md
+-- notes, plan, stage, log
+# T
+
+## Complexity
+
+**Score:** simple
+
+## ⚠️ Regression Risk
+
+| a | b |
+|---|---|
+| x | y |
+# Plan
+
+## Completion Checklist
+
+- [ ] do it
+["Approve",false,null]
+== plan plain rc=0
+PLAN_MODE=simple-fix
+PLAN_PATH=./TST-1--thing/simple-fix.md
+-- notes, plan, stage, log
+# T
+
+## Complexity
+
+**Score:** simple
+
+## ⚠️ Regression Risk
+
+| a | b |
+|---|---|
+| x | y |
+# Plan
+
+## Completion Checklist
+
+- [ ] do it
+["Approve",false,null]
+== remediation rc=0
+PLAN=@W@/root/TST-1--thing/simple-fix.md
+FAIL_COUNT=0
+SECTION_COUNT=0
+REWORK=false
+REWORK_OPEN=false
+-- notes, plan, stage, log
+# T
+
+## Complexity
+
+**Score:** simple
+
+## ⚠️ Regression Risk
+
+| a | b |
+|---|---|
+| x | y |
+# Plan
+
+## Completion Checklist
+
+- [ ] do it
+["Approve",false,null]
+== risk record rc=0
+REGRESSION_RISK_RECORDED=8a2e294d70b7
+-- notes, plan, stage, log
+# T
+
+## Complexity
+
+**Score:** simple
+
+## ⚠️ Regression Risk
+
+| a | b |
+|---|---|
+| x | y |
+# Plan
+
+## Completion Checklist
+
+- [ ] do it
+["Approve",false,null]
+== risk check rc=1
+REGRESSION_RISK_ID=8a2e294d70b7
+REGRESSION_RISK_GATE=hold
+REGRESSION_RISK_REASON=unacknowledged
+
+Implementation blocked — unacknowledged regression risk (unacknowledged).
+
+The plan for TST-1 touches code a prior fix touched. A person must review the
+"Regression Risk" section of notes.md and acknowledge it, in a terminal:
+
+  bash ~/.claude/skills/lib/regression-ack.sh TST-1
+
+Editing or removing the section does not acknowledge the risk, and the script
+needs a person at a terminal. Re-run /ticket-implement TST-1 after the
+acknowledgement.
+-- notes, plan, stage, log
+# T
+
+## Complexity
+
+**Score:** simple
+
+## ⚠️ Regression Risk
+
+| a | b |
+|---|---|
+| x | y |
+# Plan
+
+## Completion Checklist
+
+- [ ] do it
+["Approve",false,null]
+== risk check auto rc=0
+REGRESSION_RISK_ID=8a2e294d70b7
+REGRESSION_RISK_GATE=recorded
+REGRESSION_RISK_REASON=unacknowledged
+Regression risk 8a2e294d70b7 is recorded and not gated (auto mode). It stays in the Regression Risk section of notes.md.
+-- notes, plan, stage, log
+# T
+
+## Complexity
+
+**Score:** simple
+
+## ⚠️ Regression Risk
+
+| a | b |
+|---|---|
+| x | y |
+# Plan
+
+## Completion Checklist
+
+- [ ] do it
+["Approve",false,null]
+== risk ack rc=4
+regression-ack: no terminal. A person acknowledges a regression risk by typing its id at the prompt; run this in an interactive terminal.
+-- notes, plan, stage, log
+# T
+
+## Complexity
+
+**Score:** simple
+
+## ⚠️ Regression Risk
+
+| a | b |
+|---|---|
+| x | y |
+# Plan
+
+## Completion Checklist
+
+- [ ] do it
+["Approve",false,null]
+== guard rc=0
+REGRESSION_GUARD_GATED=1
+REGRESSION_GUARD_NOTED=0
+REGRESSION_GUARD_WORST=CONFLICT
+REGRESSION_RISK_RECORDED=d84b852cdc5d
+-- notes, plan, stage, log
+# T
+
+## Complexity
+
+**Score:** simple
+
+## ⚠️ Regression Risk
+
+| Plan file | Prior art | Verdict | Detail |
+|-----------|-----------|---------|--------|
+| `src/a.ts` | TST-9 plan | CONFLICT | same file |
+
+→ A person acknowledges this from a terminal: `bash ~/.claude/skills/lib/regression-ack.sh TST-1`. An edit here does not.
+# Plan
+
+## Completion Checklist
+
+- [ ] do it
+["Approve",false,null]
+== hold router rc=0
+Gate held for TST-1. The pipeline runs in manual mode, so every ticket waits for a person's approval. Answer the Open Questions in Linear first (approving first re-holds it), then run in your own terminal, from the tickets root: bash ~/.claude/skills/ticket-approve/approve.sh TST-1
+-- notes, plan, stage, log
+# T
+
+## Complexity
+
+**Score:** simple
+
+## ⚠️ Regression Risk
+
+| a | b |
+|---|---|
+| x | y |
+# Plan
+
+## Completion Checklist
+
+- [ ] do it
+["Approve",false,null]
+== hold text rc=0
+
+-- notes, plan, stage, log
+# T
+
+## Complexity
+
+**Score:** simple
+
+## ⚠️ Regression Risk
+
+| a | b |
+|---|---|
+| x | y |
+# Plan
+
+## Completion Checklist
+
+- [ ] do it
+["Approve",false,null]
+== binding rc=1
+PLAN_BINDING=unbound
+PLAN_BINDING_DETAIL=the approval predates plan binding: no approved plan is recorded for it
+-- notes, plan, stage, log
+# T
+
+## Complexity
+
+**Score:** simple
+
+## ⚠️ Regression Risk
+
+| a | b |
+|---|---|
+| x | y |
+# Plan
+
+## Completion Checklist
+
+- [ ] do it
+["Approve",false,null]
+== implement gate rc=1
+IMPLEMENT_AUTH=none
+REASON=the manifest records no approval at stage Ready
+-- notes, plan, stage, log
+# T
+
+## Complexity
+
+**Score:** simple
+
+## ⚠️ Regression Risk
+
+| a | b |
+|---|---|
+| x | y |
+# Plan
+
+## Completion Checklist
+
+- [ ] do it
+["Approve",false,null]
+== prep rc=4
+gate-reconcile-prep: LINEAR_API_KEY unset and no --comments-file — cannot fetch the ticket comments (exit 4). An agent stops here and reports it. An operator sets LINEAR_API_KEY, or saves the comments JSON to a file and re-runs with --comments-file <file>
+-- notes, plan, stage, log
+# T
+
+## Complexity
+
+**Score:** simple
+
+## ⚠️ Regression Risk
+
+| a | b |
+|---|---|
+| x | y |
+# Plan
+
+## Completion Checklist
+
+- [ ] do it
+["Approve",false,null]
+== prep file rc=0
+TICKET_DIR=./TST-1--thing
+NOTES_PATH=./TST-1--thing/notes.md
+ARTIFACT_TYPE=simple-fix
+ARTIFACT_PATH=./TST-1--thing/simple-fix.md
+COMPLEXITY=simple
+RECONCILE_N=1
+TAP_LOG=@W@/root/logs/TST-1-pipeline.log
+=== RECONCILE_OUTPUT ===
+LAST_RECONCILE_AT: @TS@
+APPRAISAL_COMMENT_AT: @TS@
+UNPROCESSED_COMMENTS:
+@TS@|P|Use the left one.
+=== OPEN_QUESTIONS ===
+-- notes, plan, stage, log
+# T
+
+## Complexity
+
+**Score:** simple
+
+## ⚠️ Regression Risk
+
+| a | b |
+|---|---|
+| x | y |
+# Plan
+
+## Completion Checklist
+
+- [ ] do it
+["Approve",false,null]
+== finish amend rc=0
+PLAN=./TST-1--thing/simple-fix.md
+AMEND=appended
+PLAN_BINDING=unbound
+-- notes, plan, stage, log
+# T
+
+## Complexity
+
+**Score:** simple
+
+## ⚠️ Regression Risk
+
+| a | b |
+|---|---|
+| x | y |
+# Plan
+
+## Completion Checklist
+
+- [ ] do it
+
+## Amendment #1
+
+[{"createdAt":"@TS@","user":{"name":"P"},"body":"Use the left one."}]
+["Approve",false,null]
+@TS@|GATE|reconcile|info|amended #1
+== finish hold rc=0
+{
+  "trigger": "re-claim",
+  "stage": "Approve",
+  "flags": [],
+  "rev": 4,
+  "success": true,
+  "event_emitted": true
+}
+FLOW_TRIGGER=re-claim
+FLOW_RC=0
+FLOW_GATE_BLOCKED=false
+-- notes, plan, stage, log
+# T
+
+## Complexity
+
+**Score:** simple
+
+## ⚠️ Regression Risk
+
+| a | b |
+|---|---|
+| x | y |
+# Plan
+
+## Completion Checklist
+
+- [ ] do it
+["Approve",null,null]
+@TS@|META|trigger-def|info|re-claim:{"from":null,"to":null,"adds":[],"removes":["pre-approved"],"description":"Remove approval label to restart gate hold cycle","precondition":"must_not_be_epic","emits":{"event":"re-claimed","data":{}}}
+@TS@|GATE|reconcile|done|cycle#1 held: unanswered_questions
+== finish clean rc=0
+ac-drift: cannot read ./TST-1--thing/artifacts/tracker-description.md
+-- notes, plan, stage, log
+# T
+
+## Complexity
+
+**Score:** simple
+
+## ⚠️ Regression Risk
+
+| a | b |
+|---|---|
+| x | y |
+# Plan
+
+## Completion Checklist
+
+- [ ] do it
+["Approve",false,null]
+@TS@|GATE|reconcile|done|clean — answers recorded
+== flow human rc=15
+flow.sh: no terminal. A person must record a person's decision ('human-approve' for TST-1) from an interactive terminal.
+-- notes, plan, stage, log
+# T
+
+## Complexity
+
+**Score:** simple
+
+## ⚠️ Regression Risk
+
+| a | b |
+|---|---|
+| x | y |
+# Plan
+
+## Completion Checklist
+
+- [ ] do it
+["Approve",false,null]
+== flow ledger rc=1
+flow.sh: invalid --provenance 'ledger' (expected human|policy)
+-- notes, plan, stage, log
+# T
+
+## Complexity
+
+**Score:** simple
+
+## ⚠️ Regression Risk
+
+| a | b |
+|---|---|
+| x | y |
+# Plan
+
+## Completion Checklist
+
+- [ ] do it
+["Approve",false,null]
+== flow ledger iterate rc=1
+flow.sh: invalid --provenance 'ledger' (expected human|policy)
+-- notes, plan, stage, log
+# T
+
+## Complexity
+
+**Score:** simple
+
+## ⚠️ Regression Risk
+
+| a | b |
+|---|---|
+| x | y |
+# Plan
+
+## Completion Checklist
+
+- [ ] do it
+["Approve",false,null]
+== flow policy rc=0
+{
+  "trigger": "human-approve",
+  "stage": "Ready",
+  "flags": [],
+  "rev": 4,
+  "success": true,
+  "event_emitted": true
+}
+-- notes, plan, stage, log
+# T
+
+## Complexity
+
+**Score:** simple
+
+## ⚠️ Regression Risk
+
+| a | b |
+|---|---|
+| x | y |
+# Plan
+
+## Completion Checklist
+
+- [ ] do it
+["Ready",true,"policy"]
+== flow reject rc=15
+flow.sh: no terminal. A person must record a person's decision ('human-reject' for TST-1) from an interactive terminal.
+-- notes, plan, stage, log
+# T
+
+## Complexity
+
+**Score:** simple
+
+## ⚠️ Regression Risk
+
+| a | b |
+|---|---|
+| x | y |
+# Plan
+
+## Completion Checklist
+
+- [ ] do it
+["Approve",false,null]
+== set_ticket_approval ledger
+manifest-write: invalid provenance 'ledger' (expected human|policy)
+rc=3
+== plan_binding_hold_message
+PLAN_CHANGED_SINCE_APPROVAL — why. Read the plan, then a person runs, in their own terminal from the tickets root: bash ~/.claude/skills/ticket-approve/approve.sh TST-1

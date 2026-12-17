@@ -45,6 +45,8 @@
 #         `changed` (a plan file edited some other way) also writes
 #         META|plan-binding|warn|RECONCILE_PLAN_EDITED — <detail>. The gate
 #         itself is untouched: that plan still needs a person's approval.
+#         Managed deployment: always unbound; a person's approval is in
+#         fleetd's ledger, and the amended plan is put to a person there.
 #         Prints PLAN=<path>, AMEND=appended|already. Exit 1 no plan.
 #
 # Exit codes: 0 done, 2 usage; decide passes reconcile-decide.sh's own code.
@@ -113,6 +115,9 @@ hold)
   bash "$_GF_DIR/flow-run.sh" --log-file "$TAP_LOG" "$TID" re-claim || true
   bash "$_GF_DIR/plog.sh" GATE reconcile done "cycle#${RECONCILE_N} held: ${_reason}"
   _hb decision "reconcile-result" "fired" "held: ${_reason}" "{\"cycle\":\"${RECONCILE_N}\",\"reason\":\"${_reason}\"}"
+  if declare -f wz_managed >/dev/null 2>&1 && wz_managed; then
+    echo "NEXT_STEP=A person decides in the dashboard: open $TID there, then Decisions. Say this as the next step of your report; no command approves here."
+  fi
   ;;
 clean | clean-recorded)
   [ $# -eq 0 ] || _gf_usage
@@ -187,7 +192,9 @@ amend)
   # shellcheck source=plan-binding.sh
   source "$_GF_DIR/plan-binding.sh" 2>/dev/null
   set +eo pipefail
-  if _pb_recorded "$TID" >/dev/null 2>&1; then
+  if declare -f wz_managed >/dev/null 2>&1 && wz_managed; then
+    echo "PLAN_BINDING=unbound"
+  elif _pb_recorded "$TID" >/dev/null 2>&1; then
     plan_binding_check "$TID" --log-file "$TAP_LOG" >/dev/null 2>&1
     echo "PLAN_BINDING=$PB_STATUS"
     if [ "$PB_STATUS" = changed ]; then

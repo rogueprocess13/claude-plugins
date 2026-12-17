@@ -405,8 +405,7 @@ class Answered(_Case):
         self.answer(h)
         h.passes(2)
         self.assertEqual(self.spawned(h), ['STEP_3_5'])
-        h.sup._children.remove(TID)
-        dispatch(h, 'STEP_4')
+        h.worker(ea.RECONCILED, 'PASS')
         h.passes()
         self.assertEqual([r['type'] for r in self.requests(h)],
                          [TYPE, 'plan-approval'])

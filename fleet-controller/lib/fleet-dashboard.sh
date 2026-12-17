@@ -9,15 +9,15 @@
 # BASH_SOURCE is empty when an agent sources this from zsh: then the synced
 # folder, as in ticket-env.sh. While the file is not there yet (a sync copies
 # it late), or is an older one, the plain commands stand in; with a deployment
-# file they refuse. _wz_take: the newest function of worker-zone.sh.
-if ! declare -f _wz_take >/dev/null 2>&1; then
+# file they refuse. _wz_deployment: the newest function of worker-zone.sh.
+if ! declare -f _wz_deployment >/dev/null 2>&1; then
   _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
   case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
   if [ -f "${_wz_dir}worker-zone.sh" ]; then
     # shellcheck source=worker-zone.sh
     source "${_wz_dir}worker-zone.sh"
   fi
-  if ! declare -f _wz_take >/dev/null 2>&1; then
+  if ! declare -f _wz_deployment >/dev/null 2>&1; then
     _wz_absent() {
       [ -e /etc/fleet-controller/deployment.json ] ||
         [ -L /etc/fleet-controller/deployment.json ] || return 0
@@ -574,7 +574,7 @@ fleet_control_facts_line() {
 # first (the confirm command refuses a faulted ledger). Never fails.
 fleet_control_hold_line() {
   local workspace="${1:-.}" file rows="" total tid code secs epic n=0 shown="" more=0
-  local state="" directive=0 other=0 confirm
+  local state="" directive=0 other=0 confirm where="in their own terminal"
   command -v jq >/dev/null 2>&1 || return 0
   file=$(_fleet_control_facts_status_file "$workspace") || file=""
   [ -n "$file" ] || return 0
@@ -600,6 +600,12 @@ fleet_control_hold_line() {
     if [ "$n" -le 5 ]; then
       if [ "$code" = "DIRECTIVE_CHANGED" ]; then
         confirm="fleet-directive-confirm.sh ${epic:-<epic>}"
+        declare -f fleet_managed >/dev/null 2>&1 ||
+          source "$_DASH_DIR/fleet-config.sh" 2>/dev/null || true
+        if declare -f fleet_managed >/dev/null 2>&1 && fleet_managed; then
+          confirm="open ${epic:-the epic} in the dashboard, then Decisions"
+          where="in the dashboard"
+        fi
         if [ "$state" = "fault" ]; then
           shown="${shown}${shown:+, }${tid} (${code}, ledger fault: repair it, then confirm: ${confirm})"
         else
@@ -619,7 +625,7 @@ fleet_control_hold_line() {
     shown="${shown} and ${more} more"
   fi
   if [ "$directive" -gt 0 ] && [ "$other" -eq 0 ]; then
-    echo "${total} ticket(s) paused by a control hold: ${shown}. Their epic's Branch Directive changed to a looser one: a person confirms it in their own terminal, or puts the directive back in the tracker. No step is dispatched and fleetd merges nothing for them until then. A running worker is not stopped."
+    echo "${total} ticket(s) paused by a control hold: ${shown}. Their epic's Branch Directive changed to a looser one: a person confirms it ${where}, or puts the directive back in the tracker. No step is dispatched and fleetd merges nothing for them until then. A running worker is not stopped."
   elif [ "$directive" -gt 0 ]; then
     echo "${total} ticket(s) paused by a control hold: ${shown}. A worker's lines contradict fleetd's control facts, or an epic's Branch Directive changed to a looser one (a person confirms it); no step is dispatched for them until the pause ends. A running worker is not stopped."
   else

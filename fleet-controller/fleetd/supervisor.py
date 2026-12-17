@@ -204,6 +204,10 @@ except ImportError:  # pragma: no cover - pusher unavailable
 # tells its workers about, set by `Supervisor.control_facts_start` with the
 # flag on only. None with the flag off: a worker gets no such name from here.
 _CONTROL_FACTS_DIR = None
+# Managed deployment: a worker gets its own exchange folder under that name
+# instead, where fleetd put its copy (`_enforce_place`). fleetd's own folder
+# is closed to it.
+_CONTROL_FACTS_PLACED = False
 CONTROL_FACTS_DIR_SETTING = 'FLEET_CONTROL_FACTS_DIR'
 # `Recorder.gate` answers on which a passing gate is held for a person
 # (slice 3). `hold` (the ledger not read yet) is not one: the gate runs
@@ -2991,6 +2995,15 @@ def _announce_gate_hold_created(fleet_lib_dir, state_dir, tid, hold_id,
     """
     if _gate_hold_mod is None or not gate_hold_notify_enabled():
         return
+    if _CONTROL_FACTS_PLACED:
+        # Managed: the gate held for what it found, never for an approval.
+        found = _last_gate_held_reason(state_dir, tid)
+        _gate_hold_mod.post_gate_hold_comment(tid, hold_id, found,
+                                              managed=True)
+        _notify_gate_held(
+            fleet_lib_dir, state_dir, tid, hold_id,
+            _gate_hold_mod.managed_hold_text(tid, found))
+        return
     why = _gate_hold_mod.gate_hold_reason_text(reason)
     question = _gate_hold_question(state_dir, tid, reason)
     if not question:
@@ -4136,7 +4149,9 @@ def _build_worker_env(cmd, tid, generation, state_dir, worker_log_dir,
     # control-recorded-facts D7: with FLEET_CONTROL_FACTS on, where the facts
     # files are. Flag off: nothing is set here.
     if kind == _spawn_backend.KIND_WORKER and _CONTROL_FACTS_DIR:
-        fleet_values[CONTROL_FACTS_DIR_SETTING] = _CONTROL_FACTS_DIR
+        fleet_values[CONTROL_FACTS_DIR_SETTING] = (
+            str(_control_state.exchange_dir(state_dir, tid))
+            if _CONTROL_FACTS_PLACED else _CONTROL_FACTS_DIR)
     if run_id:
         fleet_values['TICKET_RUN_ID'] = run_id
     # Worker telemetry env (WE1-WE5) — best-effort, never blocks a spawn.
@@ -4419,6 +4434,9 @@ def spawn_phase_worker(tid, step_id, generation, state_dir, log_file,
             attempt=attempt, counters=counters, env_file=env_file,
             extra_env=extra_env, instructions=instructions,
         )
+    if _CONTROL_FACTS_PLACED:
+        spawn = spawn._replace(prompt=spawn.prompt + _phase_mod.managed_words(
+            step_id, tid, _control_state.exchange_dir(state_dir, tid)))
     # Identity before exec (D15). Both files are written by the router's
     # `spawn_agent_pre`/`SubagentStart` on the manual path; neither of those
     # runs here, and every hook that resolves "which ticket and phase am I"
@@ -4968,6 +4986,29 @@ _GATE_HOLD_APPROVAL_REASONS = frozenset(
      'open-human-questions'})
 
 
+def _outbox_path(state_dir, tid):
+    return Path(_resolved_log_dir(state_dir)) / f'{tid}-outbox.jsonl'
+
+
+def _last_gate_held_reason(state_dir, tid):
+    """Managed: the reason of the last `gate-held` record in the ticket's
+    outbox, '' for none or a later release. A worker can write there, so it
+    only chooses one of fleetd's own sentences (`managed_hold_text`)."""
+    reason = ''
+    log = _worker_file.LogLines(_outbox_path(state_dir, tid),
+                                what='outbox read')
+    for line in log:
+        rec = _worker_file.json_object(line.strip())
+        if rec is None:
+            continue
+        if rec.get('event') == 'gate-held':
+            data = rec.get('data')
+            reason = data.get('reason') if isinstance(data, dict) else ''
+        elif rec.get('event') == 'gate-released':
+            reason = ''
+    return reason if isinstance(reason, str) and not log.reason else ''
+
+
 def _hold_text(value):
     """A worker's text for the hold row and its comment: '' for what is no
     text, so that the hold is still made; a lone surrogate becomes '?'."""
@@ -5007,12 +5048,10 @@ def _find_unreleased_gate_hold(state_dir, tid):
     reason cannot be read (`data` is no object, or the reason no text) is a
     hold: it is returned with the reason `''`.
     """
-    log_dir = _resolved_log_dir(state_dir)
-    outbox = Path(log_dir) / f'{tid}-outbox.jsonl'
-
     latest_held = None
     released_after_latest = False
-    log = _worker_file.LogLines(outbox, what='outbox read')
+    log = _worker_file.LogLines(_outbox_path(state_dir, tid),
+                                what='outbox read')
     for line in log:
         line = line.strip()
         if not line:
@@ -5243,8 +5282,9 @@ class Supervisor:
         # service unit or the shell would reach every helper through
         # fleetd's environment and tighten bash decisions from leftover
         # files with the flag off, so it is dropped here, whatever the flag.
-        global _CONTROL_FACTS_DIR
+        global _CONTROL_FACTS_DIR, _CONTROL_FACTS_PLACED
         _CONTROL_FACTS_DIR = None
+        _CONTROL_FACTS_PLACED = False
         os.environ.pop(CONTROL_FACTS_DIR_SETTING, None)
         # The merge-poll control set and file (slice 5, D12) likewise:
         # fleetd builds them for its own merge-poll helper on each sweep
@@ -5941,7 +5981,7 @@ class Supervisor:
         """Flag on only: make the recorder, set `FLEET_CONTROL_FACTS_DIR`
         for helpers and workers, start its thread and hand it the start
         baseline of every active ticket. Returns the recorder or None."""
-        global _CONTROL_FACTS_DIR
+        global _CONTROL_FACTS_DIR, _CONTROL_FACTS_PLACED
         if not self._control_facts or self._facts is not None:
             return self._facts
         try:
@@ -5982,6 +6022,7 @@ class Supervisor:
                 untrusted=self._deployment.state == _assurance.BAD)
             self._facts_mod = facts_mod
             _CONTROL_FACTS_DIR = facts_dir
+            _CONTROL_FACTS_PLACED = self._deployment.managed
             os.environ[CONTROL_FACTS_DIR_SETTING] = facts_dir
             self._facts.start()
             self._facts_brackets_start()
@@ -8264,7 +8305,7 @@ class Supervisor:
         start = facts.start_of(tid)
         if start is None or start['epoch'] != facts.epoch_of(tid):
             raise EnforceRefused(tid, 'NO_START_RECORD')
-        inputs = facts.judge_inputs(tid, step_id, plan)
+        inputs = facts.judge_inputs(tid, step_id, plan, generation)
         if not isinstance(inputs, _enforce.Inputs):
             raise EnforceRefused(tid, inputs)
         answer = _enforce.judge(inputs)
@@ -8272,11 +8313,34 @@ class Supervisor:
             raise EnforceRefused(tid, answer.arg)
         if answer.kind != _enforce.SPAWN:
             raise EnforceRefused(tid, 'JUDGE_AGAIN', answer.arg)
+        told = self._enforce_place(tid, plan if step_id == 'STEP_4' else None,
+                                   implement=step_id == 'STEP_4')
         plan_id = plan.content_id if plan is not None and plan.ok else None
         code = self._enforce_timed(tid, lambda: facts.record_spawn_now(
-            tid, position, generation, plan_id))
+            tid, position, generation, plan_id, *told))
         if code:
             raise EnforceRefused(tid, 'SPAWN_NOT_RECORDED', code)
+
+    def _enforce_place(self, tid, plan=None, implement=False):
+        """Put the facts, the answers and, for the step that implements, the
+        approved plan into the worker's folder. Not complete: no worker.
+        Before the spawn's record: stopped in between, the next try places
+        all of it again. `plan` is the snapshot the judge just said yes to.
+        Returns the highest decision the worker is told of, and the highest
+        there is."""
+        copy = self._facts_mod.plan_copy(plan) if implement else None
+        if implement and copy is None:
+            raise EnforceRefused(tid, 'FILES_NOT_PLACED', 'the plan')
+        told = self._facts.for_worker(tid)
+        if told is None:
+            raise EnforceRefused(tid, 'FACTS_PENDING')
+        *texts, seen, known = told
+        try:
+            _exchange.place(str(self._state_dir), tid, *texts, plan=copy)
+        except _exchange.NotReady as exc:
+            raise EnforceRefused(tid, 'FILES_NOT_PLACED',
+                                 f'{exc.name}: {exc.reason}')
+        return seen, known
 
     # ── the judge, and the holds that ask a person (managed only) ──
 
@@ -8294,8 +8358,9 @@ class Supervisor:
         if code:
             return wait, code, ''
         plan = facts.plan_now(tid)
+        generation = self._resolve_generation(tid)
         for written in (False, True):
-            inputs = facts.judge_inputs(tid, step_id, plan)
+            inputs = facts.judge_inputs(tid, step_id, plan, generation)
             if not isinstance(inputs, _enforce.Inputs):
                 return wait, inputs, ''
             answer = _enforce.judge(inputs)
@@ -8304,7 +8369,7 @@ class Supervisor:
             if written:
                 return wait, 'DECISION_NOT_RECORDED', 'not-counted'
             code = self._enforce_timed(tid, lambda: facts.record_policy_now(
-                tid, plan, self._resolve_generation(tid), step_id))
+                tid, plan, generation, step_id))
             if code:
                 return wait, 'DECISION_NOT_RECORDED', code
         if answer.kind == _enforce.SPAWN and (
@@ -8325,6 +8390,8 @@ class Supervisor:
         answer is to wait."""
         kind, arg, detail = self._judge_locked(tid, step_id)
         if kind == _enforce.SPAWN:
+            if step_id == 'STEP_4':
+                self._stage_follows(tid, log_file, hb_log_file, env_file)
             return None
         print(f"fleetd[{os.getpid()}]: {tid}: no worker for {step_id}: "
               f"{kind} {arg}{f' ({detail})' if detail else ''}",
@@ -8351,6 +8418,13 @@ class Supervisor:
                                          env_file, reason, step_id)
         if kind == _enforce.HOLD:
             return self._ask_person_locked(tid, step_id, sequence_index, arg)
+        if kind == _enforce.STOP:
+            # Fixed words: nothing of the answer or of the worker's log.
+            self._retire_block(tid, f'retired: {arg}')
+            return self._act_on_next_step_locked(
+                tid, _phase_mod._terminal(1, arg, _spawn_hold.UNREAD_TEXT),
+                table, log_file, hb_log_file, env_file, reason, None,
+                step_from=step_id)
         if kind == _enforce.BACK:
             return self._go_back_locked(tid, arg, table, log_file,
                                         hb_log_file, env_file, reason)
@@ -8360,6 +8434,35 @@ class Supervisor:
         self._park_step_locked(tid, step_id, sequence_index,
                                'enforce-resume', arg)
         return False
+
+    def _stage_follows(self, tid, log_file, hb_log_file, env_file):
+        """Managed: after the decision the ticket's stage goes to Ready, as
+        approve.sh or the gate do it elsewhere, for the board and for the
+        triggers that come after. The label says where the decision is, and
+        nothing decides by it. Not applied: a log line, the worker starts.
+
+        Under the supervisor's lock, so no tracker is called (`no_drain`; the
+        pusher pass projects the event) and the limit is the short one."""
+        person = self._facts.approved_by_person(tid)
+        manifest = self._facts_manifest(tid) or {}  # flow.sh makes one
+        stage = manifest.get('stage') or ''
+        label = 'ledger' if person else 'policy'
+        if (person is None or stage not in (*self._facts_mod.STAGES_BEFORE_GATE,
+                                 '', 'Ready')
+                or stage == 'Ready' and manifest.get('approved') is True
+                and manifest.get('approval_provenance') == label):
+            return
+        result = _orchestration_mod.run_flow_trigger(
+            {'kind': 'flow_trigger', 'trigger': 'human-approve',
+             'provenance': label, 'no_drain': True},
+            self._post_dispatch_ctx(tid, {
+                'log_file': log_file, 'hb_log_file': hb_log_file,
+                'env_file': env_file,
+                'generation': self._resolve_generation(tid)}),
+            timeout=_post_dispatch_mod.short_limit())
+        if result.status != _orchestration_mod.OK:
+            print(f"fleetd[{os.getpid()}]: {tid}: the stage did not follow "
+                  f"the decision ({result.detail})", file=sys.stderr)
 
     def _go_back_locked(self, tid, step_id, table, log_file, hb_log_file,
                         env_file, reason):
@@ -8749,6 +8852,9 @@ class Supervisor:
         They get no record of their own: no step, no generation."""
         if not self._deployment.managed:
             return
+        if self._children.get(tid) is not None:
+            # Before anything is placed: the folder is the live worker's.
+            raise SpawnError(f'{tid}: a worker of it is running')
         facts = self._facts
         if not self._enforce_settled(tid):
             raise EnforceRefused(tid, 'FACTS_PENDING')
@@ -8759,6 +8865,7 @@ class Supervisor:
             facts.spawned_in_run(tid))
         if answer.kind != _enforce.SPAWN:
             raise EnforceRefused(tid, answer.arg)
+        self._enforce_place(tid)
 
     def _enforce_merge(self, tid, mode=None):
         """Why fleetd must not merge this ticket's pull request now, or ''.
@@ -11171,6 +11278,9 @@ class Supervisor:
                 return self._act_on_next_step_locked(
                     tid, decision, table, log_file, hb_log_file, env_file,
                     reason, counters, step_from=step_id)
+            if self._deployment.managed:
+                self._facts_mod.add_notes_headings(
+                    tid, self._facts_repos_root(tid))
             exit_code = _phase_mod.run_gate_check(
                 tid, log_file, hb_log_file=hb_log_file)
             answer = self._facts_gate(tid, 'entry-gate', exit_code, log_file,
@@ -11970,6 +12080,15 @@ class Supervisor:
             # control-recorded-facts D7: only reconcile lines inside a
             # bracket this fleetd spawned count; an adopted worker has none.
             bracket_lines = []
+        if (self._deployment.managed and step_id == 'STEP_3_5'
+                and (exit_type, exit_code) == ('exit', 0)
+                and result.result == 'done'
+                and any('|GATE|reconcile|done|' in line
+                        for line in bracket_lines)):
+            # Its exit and its own last line (an adopted worker has none): a
+            # worker that was told to stop exits with 0 too, and a line alone
+            # is only a worker's word.
+            self._facts.reconcile_finished(tid, entry.get('generation'))
         decision = _phase_mod.next_step(
             table, step_id, result, counters, log_lines=bracket_lines,
             is_bug=is_bug,
@@ -12941,9 +13060,13 @@ class Supervisor:
                      f"merge of this ticket's pull request waiting for "
                      f"{hours}h, because epic {epic}'s Branch Directive "
                      f"change (episode {episode}) waits for a person. A "
-                     f"person confirms or rejects it in their own terminal: "
-                     f"bash <fleet-controller>/bin/fleet-directive-confirm.sh"
-                     f" {epic}. Or put the directive back in the tracker. "
+                     f"person "
+                     + (self._facts_mod.directive_decide(epic, True)
+                        if self._deployment.managed else
+                        f"confirms or rejects it in their own terminal: bash "
+                        f"<fleet-controller>/bin/fleet-directive-confirm.sh "
+                        f"{epic}")
+                     + f". Or put the directive back in the tracker. "
                      f"fleetd keeps the merge and tries it again once the "
                      f"change is settled."):
             return False
@@ -15002,6 +15125,10 @@ class Supervisor:
                         print(f"fleetd[{os.getpid()}]: hold reconcile: "
                               f"needs-info clear for {tid} after release: "
                               f"{ni}", file=sys.stderr)
+            elif (decision.action == _gate_hold_mod.GATE_STOP
+                    and self._deployment.managed):
+                self._gate_hold_stopped(tid, row, decision, table,
+                                        str(log_file))
             elif decision.action == _gate_hold_mod.GATE_STOP:
                 # The marker names the hold so the next pass sees the stop
                 # was already recorded and neither re-probes nor re-appends
@@ -15014,6 +15141,28 @@ class Supervisor:
                         marker):
                     _note_gate_stop(tid, marker, decision.hold_id)
             # HOLD / UNAVAILABLE: the row is deliberately left untouched.
+
+    def _gate_hold_stopped(self, tid, row, decision, table, log_file):
+        """Managed: the gate, asked again, says stop. The run ends as it does
+        when the gate says so the first time: the person is told and can start
+        the ticket again. A row that stayed would keep that start waiting for
+        ever, with nothing left to end it. That start begins at the gate, not
+        behind it. Killed once the row is gone: the start-up reconcile takes
+        the ticket up, or tells the person that it stands still."""
+        with self._state_lock:
+            floor = self._facts_mod.ADOPT_FLOOR
+            _store_record_position(str(self._state_dir), tid, floor)
+            if (_store_get_position(str(self._state_dir), tid) or {}).get(
+                    'position') != floor:
+                return
+            if _store_release_hold(
+                    self._state_dir, tid, row['hold_id']) is None:
+                return
+            self._act_on_next_step_locked(
+                tid, _phase_mod._terminal(
+                    1, decision.gate_stop_code, decision.detail,
+                    already_logged=decision.exit_code is not None),
+                table, log_file, '', '', 'gate-hold', {}, step_from=floor)
 
     def _requeue_held(self, tid, row):
         """Managed: queue a ticket at its step before its hold ends. Nothing

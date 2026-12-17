@@ -107,15 +107,15 @@
 # BASH_SOURCE is empty when an agent sources this from zsh: then the synced
 # folder, as in ticket-env.sh. While the file is not there yet (a sync copies
 # it late), or is an older one, the plain commands stand in; with a deployment
-# file they refuse. _wz_take: the newest function of worker-zone.sh.
-if ! declare -f _wz_take >/dev/null 2>&1; then
+# file they refuse. _wz_deployment: the newest function of worker-zone.sh.
+if ! declare -f _wz_deployment >/dev/null 2>&1; then
   _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
   case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
   if [ -f "${_wz_dir}worker-zone.sh" ]; then
     # shellcheck source=worker-zone.sh
     source "${_wz_dir}worker-zone.sh"
   fi
-  if ! declare -f _wz_take >/dev/null 2>&1; then
+  if ! declare -f _wz_deployment >/dev/null 2>&1; then
     _wz_absent() {
       [ -e /etc/fleet-controller/deployment.json ] ||
         [ -L /etc/fleet-controller/deployment.json ] || return 0
@@ -123,6 +123,7 @@ if ! declare -f _wz_take >/dev/null 2>&1; then
       return 1
     }
     wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
+    wz_managed() { ! _wz_absent 2>/dev/null; }
   fi
   unset _wz_dir
 fi
@@ -687,11 +688,43 @@ _rr_mode() {
   fi
 }
 
+# _rr_managed — a managed deployment: a person's decision is in fleetd's
+# ledger, and no command acknowledges a risk.
+_rr_managed() {
+  declare -f wz_managed >/dev/null 2>&1 && wz_managed
+}
+
+# regression_risk_repair <TID> <reason> — managed only: what ends a stop, one
+# paragraph. fleet-notify.sh's _fleet_risk_repair says the same in Slack and
+# on the tracker (lib/tests/test-fleet-notify.sh holds the two equal).
+regression_risk_repair() {
+  local again="Then start $1 again in the dashboard."
+  case "$2" in
+  section-removed) echo "Put the Regression Risk section back into the ticket's notes.md; its text is in the ticket's manifest, under regression_risks. $again It is a change of the plan, so the plan is approved again, with the risk in it." ;;
+  hand-edit) echo "Delete the line \"**Status:** ACKNOWLEDGED\" from the ticket's notes.md: nobody acknowledged the risk there. $again It is a change of the plan, so the plan is approved again, with the risk in it." ;;
+  provenance) echo "Delete the entries of regression_acks from the ticket's manifest: they are not a person's. $again" ;;
+  record-failed) echo "Make the ticket's manifest file writable again (permissions, disk). $again" ;;
+  *) echo "Start $1 in the dashboard: fleetd gives its worker the approved plan, and the risk is part of that plan." ;;
+  esac
+}
+
+# _rr_approved <TID> — managed only: prints the folder of control's copy of
+# the approved plan for this worker. The approval covers the risk, which is in
+# the notes.md of that copy.
+_rr_approved() {
+  _rr_managed || return 1
+  declare -f control_plan_copy >/dev/null 2>&1 ||
+    source "$_RR_LIB_DIR/control-facts.sh" 2>/dev/null || return 1
+  control_plan_copy "$1" 2>/dev/null
+}
+
 # _rr_check <TID> [<notes.md>] [<log-file>]
 _rr_check() {
-  local tid="$1" notes cur record_failed=false log="${3:-}"
+  local tid="$1" notes cur record_failed=false log="${3:-}" approved
   _rr_resolve "$1" "${2:-}" || return 2
   notes="$RR_NOTES"
+  # Judged as it was approved, not as it is in the workspace now.
+  approved=$(_rr_approved "$tid") && notes="$approved/notes.md"
   _rr_section "$notes" || return 2
   cur="$RR_SHA"
   if [ -n "$cur" ]; then
@@ -701,7 +734,15 @@ _rr_check() {
   local recorded outstanding
   recorded=$(regression_risk_recorded "$tid") || return 2
   outstanding=$(regression_risk_outstanding "$tid") || return 2
+  # No command acknowledges a risk there: such an entry counts for nothing.
+  ! _rr_managed || outstanding="$recorded"
   if [ -z "$cur" ] && [ -z "$recorded" ]; then
+    # Managed: the copy leaves out the text of the log sections, so a risk
+    # that stands only there was shown to nobody. Said, not gated.
+    if [ -n "$approved" ] && _rr_section "$RR_NOTES" 2>/dev/null && [ -n "$RR_SHA" ]; then
+      bash "$_RR_LIB_DIR/plog.sh" --log-file "$log" IMPLEMENT regression-risk info \
+        "not in the approved plan: risk=${RR_SHA:0:12} stands only in the workspace's notes.md" 2>/dev/null || true
+    fi
     echo "REGRESSION_RISK_GATE=clear"
     return 0
   fi
@@ -756,9 +797,14 @@ _rr_check() {
   # reasons that are about the acknowledgement; the four that say the record
   # cannot be trusted hold below, in every mode. Nothing here writes an
   # acknowledgement: the manifest keeps every version as unacknowledged.
+  # A managed deployment does the same under an approved plan, in every mode.
+  local said="recorded, not gated (auto)" said_why="(auto mode)"
   case "$reason" in
   unacknowledged | risk-changed | earlier-risk)
-    if [ "$(_rr_mode "$log")" != "auto" ]; then
+    if [ -n "$approved" ]; then
+      said="recorded, part of the approved plan" said_why="(it is part of the approved plan)"
+    fi
+    if [ "$said_why" = "(auto mode)" ] && [ "$(_rr_mode "$log")" != "auto" ]; then
       :
     elif regression_risk_hand_edited "$notes"; then
       # notes.md claims an acknowledgement the manifest does not hold. In the
@@ -767,7 +813,7 @@ _rr_check() {
       reason="hand-edit"
     else
       bash "$_RR_LIB_DIR/plog.sh" --log-file "$log" IMPLEMENT regression-risk done \
-        "recorded, not gated (auto): risk=${id}" 2>/dev/null || true
+        "${said}: risk=${id}" 2>/dev/null || true
       # One record per risk version still waiting (the idem key), fail-soft.
       local r
       while IFS= read -r r; do
@@ -780,7 +826,7 @@ _rr_check() {
       done <<<"$outstanding"
       echo "REGRESSION_RISK_GATE=recorded"
       echo "REGRESSION_RISK_REASON=$reason"
-      echo "Regression risk ${id} is recorded and not gated (auto mode). It stays in the Regression Risk section of notes.md."
+      echo "Regression risk ${id} is recorded and not gated ${said_why}. It stays in the Regression Risk section of notes.md."
       return 0
     fi
     ;;
@@ -798,6 +844,15 @@ _rr_check() {
 
   echo "REGRESSION_RISK_GATE=hold"
   echo "REGRESSION_RISK_REASON=$reason"
+  if _rr_managed; then
+    cat <<EOF
+
+Implementation blocked — the regression risk on record is not settled (${reason}).
+
+$(regression_risk_repair "$tid" "$reason")
+EOF
+    return 1
+  fi
   cat <<EOF
 
 Implementation blocked — unacknowledged regression risk (${reason}).

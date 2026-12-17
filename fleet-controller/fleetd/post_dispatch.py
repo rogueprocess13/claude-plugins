@@ -49,7 +49,8 @@ Which items (`RUN_KINDS`), and where they run (design D12):
   supervisor parks the record's ticket, runs the rest after it has released
   the lock (`Supervisor._drain_offlock`), and applies the result under the
   lock again. The open record is what marks the ticket busy meanwhile, and
-  what a fleetd that starts again resumes from.
+  what a fleetd that starts again resumes from. (`Supervisor._stage_follows`
+  fires its trigger under the lock: with `no_drain` and the short timeout.)
 
 The feedback check (`router-step.sh pr-feedback-check`, design D10) is not a
 table item: `plan_items` adds it as the last entry of `FEEDBACK_STEPS`. Its
@@ -112,6 +113,11 @@ def _timeout(default):
     if _router_step_mod is not None:
         return _router_step_mod._timeout(default)
     return default
+
+
+def short_limit():
+    """Seconds for a script that runs under the supervisor's lock."""
+    return _timeout(TIMEOUT_BASH)
 
 
 def record_path(state_dir, tid):
@@ -350,7 +356,7 @@ def feedback(record):
 def _bounded_runners():
     def _bash(item, ctx, lib_dir=None):
         return orchestration.run_bash_item(
-            item, ctx, lib_dir=lib_dir, timeout=_timeout(TIMEOUT_BASH))
+            item, ctx, lib_dir=lib_dir, timeout=short_limit())
 
     def _flow(item, ctx, lib_dir=None):
         return orchestration.run_flow_trigger(

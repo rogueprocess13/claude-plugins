@@ -101,6 +101,7 @@ CALLER_GENERATION=""
 FLEET_STATE_DIR="${FLEET_STATE_DIR:-}"
 OVERRIDE_REASON=""
 PROVENANCE="human"
+NO_DRAIN=false
 declare -A DATA=()
 # A flag that takes a value must have one. Without this check `--data` as the
 # last argument crashed on an empty array subscript, and the other value
@@ -114,6 +115,10 @@ _need_value() {
 while [ $# -gt 0 ]; do
   case "$1" in
   --dry-run) DRY_RUN=true ;;
+  # fleetd, for a trigger it fires while it holds its lock: no board is
+  # called here, its pusher pass projects the event. Not in the usage text:
+  # nobody else has a pass that comes after.
+  --no-drain) NO_DRAIN=true ;;
   --generation)
     _need_value "$1" $#
     CALLER_GENERATION="$2"
@@ -311,7 +316,14 @@ done < <(echo "$def" | jq -r '.requires_data[]? // empty')
 # is logged: the ticket's log may already end with its outcome.
 case "$TRIGGER" in
 human-approve | pr-iterate)
-  case "$PROVENANCE" in
+  # `ledger`: fleetd names a person's decision from its ledger, for the stage
+  # and the reports (managed deployment). A label: nothing trusts it.
+  _prov="$PROVENANCE"
+  if [ "$_prov" = ledger ] && [ "$TRIGGER" = human-approve ] &&
+    declare -f managed_here >/dev/null 2>&1 && managed_here; then
+    _prov=policy
+  fi
+  case "$_prov" in
   human | policy) ;;
   *)
     echo "flow.sh: invalid --provenance '${PROVENANCE}' (expected human|policy)" >&2
@@ -332,6 +344,7 @@ if $_person_only; then
     echo "flow.sh: '${TRIGGER}' not applied for ${TICKET_ID} — lib/human-terminal.sh not found, so a person cannot be confirmed. Reinstall the plugin." >&2
     exit 15
   fi
+  ! declare -f managed_refuse >/dev/null 2>&1 || managed_refuse "$TICKET_ID" || exit 15
   human_terminal_require "flow.sh" "record a person's decision ('${TRIGGER}' for ${TICKET_ID})" || exit 15
 fi
 
@@ -864,7 +877,7 @@ else
 fi
 
 # ── Drain this ticket's outbox before exiting ───────────────────────────────
-# Unconditional and best-effort (flow-local-transitions spec: "A drain
+# But for `--no-drain`: unconditional and best-effort (flow-local-transitions spec: "A drain
 # failure SHALL NOT fail the transition" / "not gated on any inferred
 # daemon-liveness signal"). Correctness rests on the cursor lock shared
 # with fleetd's own pusher pass, not on avoiding concurrency.
@@ -874,7 +887,7 @@ fi
 # ticket exit 42 until the board answers (review ARCH-8).
 flock -u 9 2>/dev/null || true
 exec 9>&-
-bash "$SCRIPT_DIR/outbox-drain.sh" "$TICKET_ID" >/dev/null 2>&1 || true
+$NO_DRAIN || bash "$SCRIPT_DIR/outbox-drain.sh" "$TICKET_ID" >/dev/null 2>&1 || true
 
 jq -n \
   --arg trigger "$TRIGGER" \

@@ -47,7 +47,9 @@ _rc_status() {
   [ -n "$td" ] || return 2
   local plan="" out fails=0 sections=0 rework=false open
   if out=$(bash "$_RC_DIR/ticket-dir.sh" plan "$tid" --root "$root" --ticket-dir "$td" 2>/dev/null); then
-    plan=$(eval "$out" && printf '%s' "$PLAN_PATH")
+    # PLAN_WORK: with control's copy of the plan in place, the file that the
+    # rework sections are appended to.
+    plan=$(PLAN_WORK="" && eval "$out" && printf '%s' "${PLAN_WORK:-$PLAN_PATH}")
   fi
   fails=$(grep -c '^### .* — Verification FAIL' "$td/notes.md" 2>/dev/null) || fails=0
   if [ -n "$plan" ]; then

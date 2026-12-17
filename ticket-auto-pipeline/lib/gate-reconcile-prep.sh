@@ -19,6 +19,10 @@
 # 5. Comments: F when given (an operator-saved comments JSON, interactive
 #    runs only), else get_comments with LINEAR_API_KEY; neither -> exit 4
 #    (no Linear MCP fallback since #838: an agent stops and reports it).
+#    Managed deployment: no comment is read. What persons decided in the
+#    dashboard and no reconcile has worked through comes from the
+#    answers.json that control placed for this worker, and is printed as it
+#    is (a `LEFT_OUT:` line when not all of it fitted); without it, exit 4.
 #    Normalized, then run through reconcile-comments.sh. With
 #    LINEAR_API_KEY the tracker description is written to
 #    <ticket-dir>/artifacts/tracker-description.md for Step 8.
@@ -31,6 +35,7 @@
 # Exit codes: 0 ok, 1 no plan artifact for an openspec ticket, 4 no way to
 # fetch comments, 2 usage.
 
+_gr_file="" RECONCILE_OUTPUT=""
 _GR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _gr_usage() {
   sed -n '6,7p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
@@ -111,7 +116,39 @@ RECONCILE_N=$(grep -o '^[^|]*|GATE|reconcile|done|cycle#[0-9]*' "$TAP_LOG" 2>/de
   sed 's/.*cycle#//' | sort -u | wc -l | tr -d ' ')
 RECONCILE_N=$((${RECONCILE_N:-0} + 1))
 
-if [ -n "$_comments_file" ]; then
+# _gr_answers <answers.json> — what persons decided and no reconcile has
+# worked through, laid out as reconcile-comments.sh does it. fleetd marks what
+# is new (it saw which reconcile finished): no log line, time or text takes
+# part, so nothing that a worker writes can hide an answer.
+_gr_answers() {
+  jq -r '
+    def new: if (.new | type) == "boolean" then select(.new) else error("new") end;
+    ([(.answers[] | new | . + {say:
+          ("Answer of a person to the question \"" + .question + "\": " + .answer
+          + (if .text == "" then "" else " — " + .text end))}),
+      (.earlier_rejections[], (.rejection // empty) | new | . + {say:
+          ("A person said no to this plan"
+          + (if .text == "" then ", without a reason" else ": " + .text end))})]
+      | sort_by(.decision)) as $new
+    | "LAST_RECONCILE_AT: (not used, fleetd says what is new)",
+      "APPRAISAL_COMMENT_AT: (not used, no comment is read)",
+      (if .left_out == 0 then empty else
+        "LEFT_OUT: \(.left_out) (did not fit into answers.json; a new one among them is given to the next reconcile)" end),
+      "UNPROCESSED_COMMENTS:",
+      (if ($new | length) == 0 then "(none)" else
+        ($new[] | "\(.at)|dashboard|\(.say) (decision \(.decision))") end)
+  ' "$1"
+}
+
+if declare -f wz_managed >/dev/null 2>&1 && wz_managed; then
+  # shellcheck source=control-facts.sh
+  source "$_GR_DIR/control-facts.sh"
+  if ! _gr_file=$(control_answers_file "$TID") ||
+    ! RECONCILE_OUTPUT=$(_gr_answers "$_gr_file" 2>/dev/null); then
+    echo "gate-reconcile-prep: no readable answers.json from fleetd — what persons decided is not known (exit 4). Stop and report it; only a worker that fleetd started can reconcile in this deployment" >&2
+    exit 4
+  fi
+elif [ -n "$_comments_file" ]; then
   COMMENTS_JSON=$(cat "$_comments_file" 2>/dev/null) || COMMENTS_JSON=""
 elif [ -n "${LINEAR_API_KEY:-}" ]; then
   COMMENTS_JSON=$(bash -c 'source "$1/linear-api.sh"; get_comments "$2"' _ "$_GR_DIR" "$TID")
@@ -119,14 +156,18 @@ else
   echo "gate-reconcile-prep: LINEAR_API_KEY unset and no --comments-file — cannot fetch the ticket comments (exit 4). An agent stops here and reports it. An operator sets LINEAR_API_KEY, or saves the comments JSON to a file and re-runs with --comments-file <file>" >&2
   exit 4
 fi
-COMMENTS_JSON=$(bash -c 'source "$1/linear-api.sh"; normalize_comments' _ "$_GR_DIR" <<<"$COMMENTS_JSON")
+if [ -z "$_gr_file" ]; then
+  COMMENTS_JSON=$(bash -c 'source "$1/linear-api.sh"; normalize_comments' _ "$_GR_DIR" <<<"$COMMENTS_JSON")
+fi
 
 if [ -n "${LINEAR_API_KEY:-}" ]; then
   mkdir -p "$TICKET_DIR/artifacts"
   bash -c 'source "$1/linear-api.sh"; get_issue "$2"' _ "$_GR_DIR" "$TID" | jq -r '.description // ""' >"$TICKET_DIR/artifacts/tracker-description.md"
 fi
 
-RECONCILE_OUTPUT=$(bash "$_GR_DIR/reconcile-comments.sh" "$TID" "$TAP_LOG" <<<"$COMMENTS_JSON")
+if [ -z "$_gr_file" ]; then
+  RECONCILE_OUTPUT=$(bash "$_GR_DIR/reconcile-comments.sh" "$TID" "$TAP_LOG" <<<"$COMMENTS_JSON")
+fi
 
 RAW_SECTION=$(sed -n '/^## Open Questions/,/^## /p' "$NOTES_PATH" 2>/dev/null)
 if grep -q '^## ' <<<"$RAW_SECTION"; then

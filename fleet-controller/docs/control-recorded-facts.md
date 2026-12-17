@@ -268,7 +268,8 @@ wait in memory; more are dropped and counted the same way.
 ## Enforcement
 
 Managed deployments only: a trusted deployment file with `managed: true`
-(openspec change `control-enforcement`, slices E2a to E2d, fleet-controller 0.134.0 to 0.137.0).
+(openspec change `control-enforcement`, slices E2a to E3, fleet-controller 0.134.0 to 0.138.0,
+pipeline 0.222.0).
 Everywhere else nothing in this section happens. **A managed fleetd starts no
 worker yet**: the self-check item `enforcement` fails
 (`ENFORCEMENT_INCOMPLETE`) until the last slice is merged.
@@ -2659,6 +2660,102 @@ table item A-N2).
   ticket is active is written again with a `facts-file-missing` note.
 - A file of an older epoch, or one renamed from another ticket, is read as
   it stands until then ("Known limits of slice 3").
+
+## What a worker is given (managed, 0.138.0)
+
+Before each worker, after the last judgement and before the spawn's record,
+fleetd writes into the ticket's folder in the exchange directory
+(`exchange.place`). Control owns each entry, the worker's group can read it,
+and the folder has the sticky bit:
+
+| Name | What |
+|---|---|
+| `<tid>.facts` | the facts as they are now, with the line `CONTROL_ENFORCED=1` |
+| `answers.json` | what persons answered in this run, and the text of a refusal that still stands. Secrets are taken out, a text is cut at 4000 characters, above 64 KiB items are left out, old ones first (`left_out`). `new` marks what no reconcile has worked through, and `earlier_rejections` holds such refusals before the latest |
+| `<tid>.plan/` | for `STEP_4` only: the approved plan, `simple-fix.md` or `change/`, and the approved sections of `notes.md`. The bytes are the ones whose id the judge just compared |
+
+- **All or no worker.** A name that cannot be written refuses the spawn with
+  `FILES_NOT_PLACED`, facts that cannot be read with `FACTS_PENDING`. The step
+  stays queued. Nothing was recorded, so the next try places all of it again.
+- **The old copy goes first**, before every worker, so no step but `STEP_4`
+  has one and a stop in between leaves none. The new one is made under a
+  generated name and renamed. Whatever had the name is moved aside, a link is
+  never followed.
+- **What is new is fleetd's to say.** The spawn's record keeps the highest
+  decision that was really placed (`ext.seen`), so one that a person makes in
+  between stays new. Only a reconcile worker that fleetd itself saw finish
+  (its own child, exit 0, result `done`, its `GATE|reconcile|done` line in its
+  bracket) makes its items old: the note `reconcile-finished`. One that died,
+  was adopted or whose note was not written leaves them new, so an item can be
+  shown twice and is never lost.
+- **A reconcile that did not finish builds nothing**, in every mode. The rule
+  (`enforce.judge`, input `unread`) is asked before every worker from
+  `STEP_3_5` on, and once more at the fork. While a decision that a reconcile
+  worker of the run was started for is not worked through, each later step
+  goes back to `STEP_3_5`. Until the run's first `STEP_4` that holds for every
+  new answer, also one that no reconcile was started for. One more worker may try. When that one does not
+  finish either, the run ends with `RECONCILE_NOT_FINISHED` (a gate-stop code
+  that only fleetd writes, only when managed) and the person is told. It is an end and not a hold, because nothing waits for a decision.
+  - The tries are the spawn records in the ledger, so a restart of fleetd
+    keeps the count. A start that the spawner refused is no try. A fleetd that
+    was killed between the record and the fork has used one.
+  - A later decision, a reconcile that got further and a new start by a person
+    each give two tries again. Nothing else starts a reconcile, so there is no
+    cycle in `auto`.
+  - A new start goes on in the same run: the decision is given again, and
+    nobody has to answer again.
+  - What did not fit into `answers.json` gets a reconcile of its own after the
+    first one finished.
+- **A regression risk in no part of the approved plan** (only in a section
+  that is not approved content, and never recorded) is said in the log and not
+  gated: `IMPLEMENT|regression-risk|info|not in the approved plan: risk=<id12>
+  ...`.
+- **Both sections that are not approved content** (`Review Notes`,
+  `Session Log`) are added to `notes.md` before the first gate. Else a worker
+  that writes the first heading changes the approved plan.
+
+**The pipeline's scripts.** `lib/worker-zone.sh` reads the root-owned
+deployment file (`wz_managed`) by the rule fleetd starts by; no environment
+variable is asked. Only a whole file that this rule accepts and that says
+`managed: false` is "not managed": one that is there and cannot be judged
+counts as managed, also when `worker-zone.sh` itself is missing. Then:
+
+- `gate-check.sh` checks the content only (entry and reapprove), and holds when
+  it has no `CONTROL_ENFORCED`. `--mode implement` says `PLAN_COPY_MISSING`
+  without control's copy, and reads no manifest.
+- `resolve_plan_artifact` prints the copy as `PLAN_PATH`, and `PLAN_WORK`, the
+  file in the workspace, for ticks. `regression-risk.sh check` judges the
+  section in the approved copy, not the one in the workspace, and counts no
+  acknowledgement of the manifest; each stop that is left names the repair that
+  ends it (`regression_risk_repair`). `gate-reconcile-prep.sh` prints the answers where it printed
+  tracker comments, and stops when there is no `answers.json`.
+- `approve.sh`, `reject.sh`, `regression-ack.sh`, `fleet-directive-confirm.sh`,
+  `terminal_decision.py` (exit 4) and the person-only triggers of `flow.sh`
+  (exit 15) refuse, as root too, and name the dashboard. They write nothing.
+
+**A hold of the gate itself** (kind `gate`) waits for no decision. fleetd asks
+the gate again at each hold pass (`FLEET_GATE_RECONCILE_INTERVAL`, 300
+seconds), whatever the reason, and the ticket goes on when it passes. Two
+reasons end without a person: the tracker could not be read, fleetd's facts
+could not be read. Three do not, because nothing else changes what the gate
+found: a readiness score below 40, a verification plan with gaps, a gap the
+readiness check found and the plan does not close. The notice names the repair
+for each (`gate_hold.managed_hold_text`, fixed sentences; the reason only
+chooses one). When the gate says stop at a later try, the run ends like at a
+first stop: the person is told, the row goes, and the next start begins at the
+gate.
+
+**What a worker can still do.** It can ignore its copy and build something
+else, point `FLEET_CONTROL_FACTS_DIR` elsewhere (what it then reads must still
+be control's own file), or run other code than these scripts. With one Linux
+user it can also change the copy; the next spawn writes it again. None of this
+starts a worker, approves a plan, releases a question or merges: the judge, the
+guard and the merge rule read the ledger and the plan in the workspace, never
+these files. The facts and answers are as of the start of the worker. The files in the control
+directory are closed to it, the fence included, so `fence-check.sh` answers
+"unfenced" in a worker; `lib/tests/container-two-user-worker.sh` measures this
+in a container. The skill texts still name `approve.sh`; the worker's prompt
+(`phase_dispatch.managed_words`) says what holds instead.
 
 ## Not a security boundary
 

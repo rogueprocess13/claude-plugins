@@ -18,6 +18,8 @@ clear_holds.py	3
 # plan-v1, risk-v1 and question-v1 content ids hash. It is read once through
 # worker_file's hardened open and never written. No production caller yet.
 content_id.py	1
+# exchange.py names answers.json, control's own file in a worker's exchange folder (catalogue kind answers), in the one function that writes it.
+exchange.py	1
 # facts.py names the epic manifest (slice 6b, decision 3.2): a planner-written file under
 # REPOS_ROOT/.ticket-auto/initiatives/<epic>/epic/, read once through worker_file's hardened reader to
 # compare an epic's first directive fetch with it, and never written.
@@ -27,7 +29,8 @@ facts.py	1
 log_hold.py	13
 observer.py	7
 otel.py	5
-phase_dispatch.py	3
+# phase_dispatch.py: 5 since control-enforcement E3 (0.138.0): the prompt of a managed worker names answers.json and notes.md to the worker. Words only, no path is built or opened.
+phase_dispatch.py	5
 post_dispatch.py	1
 pusher.py	4
 store.py	4

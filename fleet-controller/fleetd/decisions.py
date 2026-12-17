@@ -857,8 +857,9 @@ def asked(ledger, ticket, hold, type_='plan-approval'):
 
 #: `by_key`: question key -> (the latest decision that answers it, its
 #: request). `blocks`: each worker's hold block that was asked about -> the
-#: seq of its latest request.
-Answers = namedtuple('Answers', 'code by_key blocks')
+#: seq of its latest request. `refusals`: see `answers`.
+Answers = namedtuple('Answers', 'code by_key blocks refusals',
+                     defaults=((),))
 
 
 def answers(ledger, ticket, epoch):
@@ -866,7 +867,12 @@ def answers(ledger, ticket, epoch):
     the type `open-question-answer` that agree with their request, are
     `enforced` and not revoked. The request names the question (`ext.key`)
     and the run; the decision itself cannot change them. With it every hold
-    block (`ext.block`) of the run that a request was made for."""
+    block (`ext.block`) of the run that a request was made for.
+
+    `refusals`: the "no"s to the ticket's plan since the last "yes" that
+    counts, the latest first. The first one is the "no" of `standing`; an
+    older run's are in the list too. All from one look at the ledger, so a
+    caller can name the highest decision it has seen."""
     def action():
         index, found = ledger.index, {}
         for r in _of_pair(index, ticket, 'open-question-answer'):
@@ -885,7 +891,18 @@ def answers(ledger, ticket, epoch):
                     and _ext(r).get('block')):
                 blocks[r['ext']['block']] = max(
                     r['seq'], blocks.get(r['ext']['block'], 0))
-        return Answers(OK, found, blocks)
+        refusals = []
+        for r in _of_pair(index, ticket, 'plan-approval'):
+            if r['kind'] != 'decision':
+                continue
+            if not _tied(index, r):
+                break
+            if r['answer'] == 'reject':
+                refusals.append((r, index.requests.get(r['request'], {})))
+            elif (r['answer'] == 'approve' and r['assurance'] == 'enforced'
+                    and r['seq'] not in index.revoked):
+                break
+        return Answers(OK, found, blocks, refusals)
 
     result = _locked(ledger, action)
     if isinstance(result, Answers):

@@ -1881,6 +1881,105 @@ def sweep_aside(dirfd):
         _remove_entry(dirfd, name, budget, _ASIDE_DEPTH)
 
 
+# ── A folder only control writes (control-enforcement E3) ───────────────────
+#
+# The copy of the approved plan: made whole under a generated name, then
+# renamed, so the name never leads to half a folder. Control owns the folder
+# it is in and everything below it.
+
+#: Control writes; the folder's group, the workspace group in a two-user
+#: deployment, reads. The setgid bit gives each file below the same group.
+TREE_DIR_MODE = 0o2750
+TREE_FILE_MODE = 0o640
+
+
+def remove_tree(dirfd, name):
+    """Free `name`, a folder with all that is in it included. What cannot be
+    removed stays under a generated name. Absent is `ok`. Only in a folder
+    this process's user owns."""
+    if not _name_ok(name):
+        return _no(BAD_NAME)
+    if not _own_folder(dirfd):
+        return _no(BAD_OWNER)
+    aside = f'{ASIDE_PREFIX}{secrets.token_hex(6)}.{name[:96]}'
+    try:
+        os.rename(name, aside, src_dir_fd=dirfd, dst_dir_fd=dirfd)
+    except FileNotFoundError:
+        return _ok()
+    except OSError as exc:
+        return _no(_reason(exc))
+    _remove_entry(dirfd, aside, [_ASIDE_ENTRIES], _ASIDE_DEPTH)
+    return _ok()
+
+
+def _tree_dir(parent, name):
+    """A descriptor of the new folder `name` in `parent`."""
+    os.mkdir(name, 0o700, dir_fd=parent)
+    return os.open(name, _DIR_FLAGS | os.O_NOFOLLOW, dir_fd=parent)
+
+
+def _tree_file(parent, name, data, gid):
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                 | os.O_CLOEXEC, 0o600, dir_fd=parent)
+    try:
+        _write_all(fd, data)
+        os.fchmod(fd, TREE_FILE_MODE)
+        _tree_owned(fd, gid)
+    finally:
+        os.close(fd)
+
+
+def _tree_owned(fd, gid):
+    """Raise unless control owns the open entry and it has the group the
+    worker reads it by (`gid` None: no group is named, one user)."""
+    st = os.fstat(fd)
+    if st.st_uid != os.geteuid() or gid not in (None, st.st_gid):
+        raise _Refused(BAD_OWNER)
+
+
+def place_tree(dirfd, name, files):
+    """Put a folder `name` with `files` ({'a/b.md': bytes}) into the folder
+    `dirfd`, which control owns, in place of whatever has the name. All of it
+    or nothing: after a refusal there is no folder at the name."""
+    paths = {path: path.split('/') for path in files}
+    if not all(_name_ok(part) for parts in (*paths.values(), [name])
+               for part in parts):
+        return _no(BAD_NAME)
+    freed = remove_tree(dirfd, name)
+    if not freed.ok:
+        return freed
+    gid = _ZONES.workspace_gid if _ZONES is not None else None
+    made = f'{ASIDE_PREFIX}{secrets.token_hex(6)}.{name[:96]}'
+    dirs = {}
+    try:
+        dirs[()] = _tree_dir(dirfd, made)
+        for path, parts in paths.items():
+            for depth in range(1, len(parts)):
+                above = tuple(parts[:depth])
+                if above not in dirs:
+                    dirs[above] = _tree_dir(dirs[above[:-1]], above[-1])
+            _tree_file(dirs[tuple(parts[:-1])], parts[-1], files[path], gid)
+        for fd in dirs.values():
+            os.fchmod(fd, TREE_DIR_MODE)
+            _tree_owned(fd, gid)
+        os.rename(made, name, src_dir_fd=dirfd, dst_dir_fd=dirfd)
+        # Another worker may have made the name in between: an empty folder
+        # is replaced by the rename, anything else is an error above.
+        there = os.lstat(name, dir_fd=dirfd)
+        mine = os.fstat(dirs[()])
+        if (there.st_dev, there.st_ino) != (mine.st_dev, mine.st_ino):
+            raise _Refused(PLANTED)
+        return _ok()
+    except OSError as exc:
+        _remove_entry(dirfd, made, [_ASIDE_ENTRIES], _ASIDE_DEPTH)
+        reason = _reason(exc)
+        report('copy', name, reason)
+        return _no(reason)
+    finally:
+        for fd in dirs.values():
+            os.close(fd)
+
+
 def write_atomic(dirfd, name, data, mode=0o644, where=None):
     """Replace `name` with `data`: a temporary file made with `O_EXCL |
     O_NOFOLLOW` in the same directory, then `renameat`. A link at `name` is

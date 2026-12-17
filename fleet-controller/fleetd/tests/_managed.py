@@ -5,6 +5,7 @@ from before the judge with `approve`.
 """
 
 import json
+import os
 import sys
 import time
 import types
@@ -51,8 +52,19 @@ class ManagedHarness(FactsHarness):
         self.recorder = recorder
         self.forks = []
 
+    def _env(self):
+        super()._env()
+        # A managed deployment has the split layout: fleetd refuses to
+        # start without it.
+        self.exchange = self.root / 'exchange'
+        self.exchange.mkdir()
+        os.environ.update(FLEET_CONTROL_STATE_DIR=str(self.state_dir),
+                          FLEET_WORKER_EXCHANGE_DIR=str(self.exchange))
+
     def _patches(self):
         super()._patches()
+        self._stack.callback(setattr, sup_mod, '_CONTROL_FACTS_PLACED',
+                             False)
         previous = spawn_backend.set_for_test(_Backend(self))
         self._stack.callback(spawn_backend.set_for_test, previous)
         real, h = sup_mod.Supervisor.control_facts_start, self

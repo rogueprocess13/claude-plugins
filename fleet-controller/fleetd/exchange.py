@@ -188,6 +188,59 @@ def _prepare(state_dir, tid, generation, environ, strict=False):
     return True
 
 
+def plan_copy_name(tid):
+    return f'{tid}.plan'
+
+
+def place(state_dir, tid, facts, answers, plan=None, environ=None):
+    """Managed deployment, before the fork: put what control tells the worker
+    into the ticket's folder, or raise `NotReady`. The worker cannot change
+    any of it: control owns each entry and the folder has the sticky bit.
+
+    `<tid>.facts`  control's facts as they are now
+    `answers.json` what persons answered, always there
+    `<tid>.plan/`  the approved plan ({path: bytes}), for the step that
+                   implements. Any other step (`plan` None) starts without
+                   one: a copy says that the work may start.
+
+    The old copy goes first, so a stop at any point, or a full disk, leaves
+    no plan of an earlier approval. All is written anew for each worker."""
+    if not control_state.split(environ):
+        raise NotReady(control_state.CONTROL_SETTING, 'not-set', folder=True)
+    opened = _ticket_dir(state_dir, tid, True, environ)
+    if not opened.ok:
+        raise NotReady(opened.reason, opened.reason, folder=True)
+    texts = {f'{tid}.facts': facts, 'answers.json': answers}
+    copy = plan_copy_name(tid)
+    try:
+        worker_file.sweep_aside(opened.data)
+        _sweep_unfinished(opened.data, texts)
+        steps = [(copy, lambda: worker_file.remove_tree(opened.data, copy))]
+        steps += [(name, lambda name=name, text=text: worker_file.write_atomic(
+            opened.data, name, text, 0o640, where=f'{tid}/{name}'))
+            for name, text in texts.items()]
+        if plan is not None:
+            steps.append((copy, lambda: worker_file.place_tree(
+                opened.data, copy, plan)))
+        for name, step in steps:
+            done = step()
+            if not done.ok:
+                raise NotReady(name, done.reason)
+    finally:
+        _close(opened.data)
+
+
+def _sweep_unfinished(dirfd, names):
+    """Remove what a stopped fleetd left of a write of these names."""
+    starts = tuple(f'.{name}.tmp.' for name in names)
+    try:
+        left = [n for n in os.listdir(dirfd) if n.startswith(starts)]
+    except OSError:
+        return
+    for name in left:
+        worker_file.remove(dirfd, name)
+
+
 def _controls_file(dirfd, name):
     """Whether `name` is a regular file of this process's user."""
     try:

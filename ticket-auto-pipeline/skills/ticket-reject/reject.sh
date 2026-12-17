@@ -88,6 +88,9 @@ source "$LIB_DIR/human-terminal.sh" 2>/dev/null ||
   echo "ticket-reject: lib/human-terminal.sh not found — reinstall the plugin" >&2
   exit 2
 }
+# A managed deployment: the dashboard is the one place (an older synced
+# library has no such function; what is recorded here then counts nowhere).
+! declare -f managed_refuse >/dev/null 2>&1 || managed_refuse "$TICKET_ID" || exit 4
 human_terminal_require "ticket-reject" "reject $TICKET_ID" || exit 4
 
 source "$LIB_DIR/manifest-write.sh"

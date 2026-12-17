@@ -107,7 +107,8 @@
   "install:worker-zone.sh",
   "install:fleet-log-dir.sh",
   "home:log-dir.sh",
-  "home:manifest-read.sh"
+  "home:manifest-read.sh",
+  "install:fleet-config.sh"
  ],
  "gate-stop notice": [
   "install:fleet-notify.sh",

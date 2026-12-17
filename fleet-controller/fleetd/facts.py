@@ -128,6 +128,9 @@ TOPIC_GATE_SEEN = 'gate-seen'
 # control-enforcement E1: a person began or went on with a run of the ticket
 # (managed deployments only; `Recorder.record_start` is the one writer).
 TOPIC_START = 'ticket-start'
+# control-enforcement E3: fleetd saw a reconcile worker finish. `seen` is the
+# highest decision that worker was given (`Recorder.reconcile_finished`).
+TOPIC_RECONCILED = 'reconcile-finished'
 NOTE_TOPICS = (TOPIC, TOPIC_TERMINAL, TOPIC_RULE_MISMATCH,
                TOPIC_PLAN_UNREADABLE, TOPIC_GAP, TOPIC_FILE_MISSING,
                TOPIC_LINE, TOPIC_LINES_START, TOPIC_APPROVAL_OBSERVED,
@@ -140,7 +143,8 @@ NOTE_TOPICS = (TOPIC, TOPIC_TERMINAL, TOPIC_RULE_MISMATCH,
                TOPIC_CLASS_LOOSEN_SEEN, TOPIC_DIRECTIVE,
                TOPIC_DIRECTIVE_EFFECTIVE, TOPIC_DIRECTIVE_HOLD,
                TOPIC_DIRECTIVE_MALFORMED, TOPIC_DIRECTIVE_PARENT,
-               TOPIC_DIRECTIVE_HOLD_TOLD, TOPIC_GATE_SEEN, TOPIC_START)
+               TOPIC_DIRECTIVE_HOLD_TOLD, TOPIC_GATE_SEEN, TOPIC_START,
+               TOPIC_RECONCILED)
 # The timed codes of `control_hold.CODES`, that is `CODES` minus
 # `PERSON_CODES` (a test holds the two equal; this module does not import
 # control_hold). `DIRECTIVE_CHANGED` (slice 6b) is a person code and no
@@ -1165,7 +1169,17 @@ def _directive_words(record):
             f'UAT Policy {uat}')
 
 
-def _directive_hold_text(epic, old, new, tids):
+def directive_decide(epic, managed):
+    """How a person decides on a directive change, as the rest of a
+    sentence that starts with "A person"."""
+    if managed:
+        return (f'decides in the dashboard: open {epic} there, then '
+                f'Decisions')
+    return (f'confirms in their own terminal: bash '
+            f'<fleet-controller>/bin/fleet-directive-confirm.sh {epic}')
+
+
+def _directive_hold_text(epic, old, new, tids, managed=False):
     """The notice of a hold (decision 3.6): one per epic and episode."""
     shown = ', '.join(tids[:DIRECTIVE_NOTICE_TICKETS])
     more = len(tids) - DIRECTIVE_NOTICE_TICKETS
@@ -1179,8 +1193,7 @@ def _directive_hold_text(epic, old, new, tids):
     return (f'DIRECTIVE_CHANGED: epic {epic}\'s Branch Directive changed '
             f'({_directive_words(old)} to {_directive_words(new)}), which '
             f'loosens it. {len(tids)} child tickets are held: {shown}. A '
-            f'person confirms in their own terminal: bash '
-            f'<fleet-controller>/bin/fleet-directive-confirm.sh {epic}. Or '
+            f'person {directive_decide(epic, managed)}. Or '
             f'put the directive back in the tracker.{added}')
 
 
@@ -2230,6 +2243,13 @@ def start_ext_ok(ext):
             and _int_ok(ext['log_lines']))
 
 
+def reconciled_ext_ok(ext):
+    """A `reconcile-finished` note (managed only)."""
+    return (isinstance(ext, dict)
+            and _ext_keys_ok(ext, ('ticket', 'epoch', 'generation', 'seen'))
+            and _ticket_epoch_ok(ext) and _int_ok(ext['seen']))
+
+
 def reap_mark_ext_ok(ext):
     """A `reap-mark` note (slice 4b, revision 10): the ledger seq fleetd
     had read when it reaped a worker of the ticket."""
@@ -2361,6 +2381,7 @@ NOTE_CHECKS = {
     TOPIC_DIRECTIVE_PARENT: directive_parent_ext_ok,
     # Written by `Recorder.record_start` only, never queued.
     TOPIC_START: start_ext_ok,
+    TOPIC_RECONCILED: reconciled_ext_ok,
 }
 # The steps whose latest spawn record `FactsIndex.step_seq` keeps.
 START_STEPS = ('STEP_3_5', 'STEP_4')
@@ -2491,6 +2512,32 @@ def read_notes(tid, repos_root):
     except Exception:  # noqa: BLE001 - a read never stops a boundary
         return None
     return read.data if read.ok else None
+
+
+def notes_headings_due(notes):
+    """What to append to notes.md so that it has both sections a person does
+    not approve (`content_id.NOTES_EXCLUDED`): a heading that is first
+    written after the approval would change the approved content. b'' when
+    there is nothing to add, or the file's sections cannot be told."""
+    if notes is None:
+        return b''
+    found = cid.split_sections(notes)
+    if not found.ok or cid.fence_open(notes):
+        return b''
+    have = {name for name, _ in found.sections}
+    due = b''.join(f'\n## {name}\n'.encode() for name in
+                   reversed(cid.NOTES_EXCLUDED) if name not in have)
+    return (b'\n' if due and notes and not notes.endswith(b'\n')
+            else b'') + due
+
+
+def add_notes_headings(tid, repos_root):
+    """Append them. Never raises; a ticket without them is asked about once
+    more, nothing worse."""
+    due = notes_headings_due(read_notes(tid, repos_root))
+    if due:
+        wf.append_line_path(os.path.join(ticket_dir(tid, repos_root),
+                                         cid.NOTES_FILE), due.decode())
 
 
 def gather(log_lines=None, notes=None, step='', bracket=None, explicit='',
@@ -2712,10 +2759,18 @@ class FactsIndex:
         self.tickets = {}
         self.spawns = {}           # tid -> {(position, generation): plan_id}
         # control-enforcement E1. tid -> its latest start record (the note's
-        # keys plus `seq` and `ts`); (tid, step) -> (seq, generation) of the
-        # latest spawn record of STEP_4 and STEP_3_5.
+        # keys plus `seq` and `ts`); (tid, step) -> (seq, generation, seen)
+        # of the latest spawn record of STEP_4 and STEP_3_5; `seen` is the
+        # highest decision its worker was given, None when it does not say.
         self.starts = {}
         self.step_seq = {}
+        # tid -> the highest decision that a reconcile worker was given
+        # which fleetd saw finish. A later one is new for the next.
+        self.reconciled = {}
+        # tid -> {generation: (seq, known, reconciled then)} of its spawn
+        # records of STEP_3_5. `known`: the highest decision there was when
+        # the worker was started, also one that did not fit.
+        self.reconciles = {}
         self.late = {}             # tid -> {(position, generation)} written
                                    # after the fact
         self.last_spawn_gen = {}   # tid -> generation
@@ -2835,6 +2890,11 @@ class FactsIndex:
                     self.apply_ticket_start(ext, seq, record.get('ts'))
                 else:
                     self.skipped += 1
+            elif topic == TOPIC_RECONCILED:
+                if reconciled_ext_ok(ext):
+                    self.apply_reconciled(ext)
+                else:
+                    self.skipped += 1
             elif topic == TOPIC_REAP_MARK:
                 if reap_mark_ext_ok(ext) and _int_ok(seq):
                     self.reap_marks[ext['ticket']] = (seq, ext['reap_seq'])
@@ -2922,8 +2982,17 @@ class FactsIndex:
         step = (record.get('content') or {}).get('position')
         if (step in START_STEPS and _int_ok(record.get('generation'))
                 and not (isinstance(ext, dict) and ext.get('late'))):
+            seen = ext.get('seen') if isinstance(ext, dict) else None
             self.step_seq[(record['ticket'], step)] = (
-                seq, record['generation'])
+                seq, record['generation'], seen if _int_ok(seen) else None)
+            if step == 'STEP_3_5':
+                # A record that does not say it is taken as "all until now".
+                known = (ext.get('known', seen) if isinstance(ext, dict)
+                         else None)
+                self.reconciles.setdefault(record['ticket'], {})[
+                    record['generation']] = (
+                        seq, known if _int_ok(known) else seq,
+                        self.reconciled.get(record['ticket'], 0))
 
     def spawn_recorded(self, tid, step, generation):
         """Whether a spawn of this step (or one of its sub-steps) at this
@@ -2941,6 +3010,28 @@ class FactsIndex:
         late = self.late.get(tid, ())
         return any((floor is None or gen > floor) and (pos, gen) not in late
                    for pos, gen in self.spawns.get(tid, {}))
+
+    def apply_reconciled(self, ext):
+        tid = ext['ticket']
+        self.reconciled[tid] = max(ext['seen'], self.reconciled.get(tid, 0))
+
+    def reconciles_of_run(self, tid):
+        """[(generation, seq, known, reconciled then)] of the reconcile
+        workers of the ticket's current run."""
+        facts = self.tickets.get(tid)
+        floor = facts.spawn_floor() if facts is not None else None
+        return [(gen, *row) for gen, row in self.reconciles.get(
+            tid, {}).items() if floor is None or gen > floor]
+
+    def step_seen(self, tid, step, seq):
+        """Whether the run's latest worker of `step` was started with
+        decision `seq` known. A decision can come between what is placed for
+        a worker and the record of its start, so the record's own seq does
+        not tell."""
+        if self.step_of_run(tid, step) is None:
+            return False
+        at, _generation, seen = self.step_seq[(tid, step)]
+        return (at if seen is None else seen) >= seq
 
     def step_of_run(self, tid, step):
         """The seq of the latest spawn record of `step` in the ticket's
@@ -3371,6 +3462,9 @@ FILE_NAMES = (
     'CONTROL_DIRECTIVE_CONFIRMED', 'CONTROL_DIRECTIVE_EPIC')
 
 
+ENFORCED_LINE = 'CONTROL_ENFORCED=1\n'
+
+
 def _one_line(value):
     text = '' if value is None else str(value)
     return re.sub(r'[^\x21-\x7e]', '', text)[:FILE_VALUE_LIMIT]
@@ -3392,11 +3486,13 @@ def _join_whole(items):
 
 
 def render(facts=None, state=STATE_OK, rev=0, generation=None,
-           position='', running=False, directive=None):
+           position='', running=False, directive=None, enforced=False):
     """The text of one facts file (design D7): `NAME=value` lines in a
     fixed order, `CONTROL_FACTS_V=1` first, values of one printable word
     (nothing else survives), read by `kv_read` from slice 3 on. With
-    `facts` None every fact is empty ("no control value yet")."""
+    `facts` None every fact is empty ("no control value yet"). `enforced`
+    (a managed deployment): one more line, which tells the bash gates that
+    fleetd's ledger decides who must approve."""
     values = dict.fromkeys(FILE_NAMES, '')
     values.update({
         'CONTROL_FACTS_V': FACTS_VERSION, 'CONTROL_FACTS_STATE': state,
@@ -3451,7 +3547,112 @@ def render(facts=None, state=STATE_OK, rev=0, generation=None,
             values['CONTROL_APPROVAL'] = approval[0]
             values['CONTROL_APPROVAL_CONTENT_ID'] = approval[1] or ''
     return ''.join(f'{name}={_one_line(values[name])}\n'
-                   for name in FILE_NAMES)
+                   for name in FILE_NAMES) + (
+                       ENFORCED_LINE if enforced else '')
+
+
+#: `answers.json`: a text is cut there, and the oldest answers are left out
+#: above the total. The ledger holds each text whole.
+ANSWER_TEXT_LIMIT = 4000
+ANSWERS_LIMIT = 64 * 1024
+
+
+def _told(text):
+    """A person's or a worker's words for an agent: no secret, one line."""
+    return redact(text if isinstance(text, str) else '')[:ANSWER_TEXT_LIMIT]
+
+
+def answers_json(tid, found, done=0):
+    """What persons decided, for the worker (design 7), as `(text, seen)`.
+
+    `answers`: the answers of this run, the latest last. `rejection`: the no
+    to the plan that still stands, or None. `earlier_rejections`: the ones
+    before it that no reconcile has worked through. An item is `new` when
+    its decision is later than `done`, the last one given to a reconcile
+    worker that fleetd saw finish; no log and no word of a worker says so.
+
+    Over the size limit old answers go first (`left_out`), then the latest
+    new items. `seen` is the highest decision such that it and all before it
+    are in the text or were worked through: what does not fit stays new.
+
+    Data, never instructions of fleetd's: the worker's prompt says so."""
+    def words(record):
+        return _told((record.get('ext') or {}).get('text'))
+
+    items = [(record['seq'], 'answers', {
+        'question': _told((request.get('ext') or {}).get('text')),
+        'answer': _told(record['answer']), 'text': words(record),
+        'at': record['ts'], 'decision': record['seq'], 'key': key,
+        'new': record['seq'] > done})
+        for key, (record, request) in found.by_key.items()]
+    refused = [(record['seq'], 'refusals', {
+        'text': words(record), 'at': record['ts'],
+        'decision': record['seq'], 'new': record['seq'] > done})
+        for record, _request in found.refusals]
+    items += refused[:1] + [item for item in refused[1:] if item[0] > done]
+    # New ones first, the oldest of them first; then the old, latest first.
+    items.sort(key=lambda item: (item[0] <= done,
+                                 item[0] if item[0] > done else -item[0]))
+    size, kept, dropped = 0, {'answers': [], 'refusals': []}, []
+    for seq, kind, item in items:
+        size += len(json.dumps(item, ensure_ascii=False).encode())
+        if dropped or size > ANSWERS_LIMIT:
+            dropped.append(seq)
+        else:
+            kept[kind].append(item)
+    for part in kept.values():
+        part.sort(key=lambda item: item['decision'])
+    seen = max([done] + [item[0] for item in items])
+    unread = [seq for seq in dropped if seq > done]
+    if unread:
+        seen = min(unread) - 1
+    latest = kept['refusals'].pop() if kept['refusals'] else None
+    return json.dumps({
+        'version': 1, 'ticket': tid, 'answers': kept['answers'],
+        'left_out': len(dropped), 'rejection': latest,
+        'earlier_rejections': kept['refusals'],
+    }, indent=1, ensure_ascii=False) + '\n', seen
+
+
+def new_decisions(found, done):
+    """The decisions in `found` (`decisions.answers`) later than `done`."""
+    return [record['seq'] for record, _request in (
+        *found.by_key.values(), *found.refusals) if record['seq'] > done]
+
+
+def plan_copy(plan):
+    """{path: bytes} of the approved plan for the worker that implements,
+    from the computation whose id was approved: the bytes are the ones the
+    ledger keeps under that id. None when they are not whole.
+
+    `simple-fix.md`, or the change below `change/`; and `notes.md` with the
+    sections that are approved content. The two that are not are left out."""
+    if plan is None or not plan.ok:
+        return None
+    files, notes = {}, b''
+    try:
+        for item in plan.content['files']:
+            data = plan.blobs[item['sha256']]
+            name = item['path']
+            files[name if name == cid.SIMPLE_FIX_FILE
+                  and len(plan.content['files']) == 1
+                  else f'change/{name}'] = (item['sha256'], data)
+        for item in plan.content['notes']:
+            if item.get('missing') or item.get('excluded'):
+                continue
+            data = plan.blobs[item['sha256']]
+            if hashlib.sha256(data).hexdigest() != item['sha256']:
+                return None
+            notes += data
+    except KeyError:
+        return None
+    if any(hashlib.sha256(data).hexdigest() != digest
+           for digest, data in files.values()):
+        return None
+    if not {cid.SIMPLE_FIX_FILE, f'change/{cid.TASKS_FILE}'} & set(files):
+        return None  # nothing the implementer could work through
+    return {**{name: data for name, (_, data) in files.items()},
+            cid.NOTES_FILE: notes}
 
 
 # ── The recorder ────────────────────────────────────────────────────────────
@@ -4368,8 +4569,11 @@ class Recorder:
             self.counts['approval_during_run'] += 1
             self._notices.append((tid, (
                 f'control facts: an approval of {tid} made while a worker '
-                'of it ran does not release a question; run approve.sh '
-                f'{tid} again after the worker finishes.')))
+                'of it ran does not release a question; '
+                + (f'approve {tid} in the dashboard again after the worker '
+                   'finishes.' if self._managed else
+                   f'run approve.sh {tid} again after the worker '
+                   'finishes.'))))
         self._queue_job(Job('note', tid, {
             'topic': TOPIC_APPROVAL_DURING_RUN,
             'ext': {'ticket': tid, 'epoch': epoch, 'generation': gen,
@@ -4693,7 +4897,8 @@ class Recorder:
                     return True
                 result = wf.write_atomic_path(
                     path, render(None, STATE_OK if self._loaded_once
-                                 else STATE_UNAVAILABLE, rev=0),
+                                 else STATE_UNAVAILABLE, rev=0,
+                                 enforced=self._managed),
                     mode=0o644)
                 ok = bool(getattr(result, 'ok', False))
                 if ok:
@@ -5409,10 +5614,17 @@ class Recorder:
         return code
 
     def record_spawn_now(self, tid, position, generation, plan_id,
-                         timeout=5.0):
+                         seen=None, known=None, timeout=5.0):
         """Write the `phase-spawn` record before the fork. '' when it is
         written or was there already. The same content as `_append_spawn`,
-        whose later try then finds a duplicate and skips."""
+        whose later try then finds a duplicate and skips. `seen`: the
+        highest decision in what was placed for this worker; `known`: the
+        highest there is, recorded when not all of them fitted."""
+        ext = {'epoch': self.epoch_of(tid)}
+        if seen is not None:
+            ext['seen'] = seen
+            if known is not None and known != seen:
+                ext['known'] = known
         fetched = {'ticket': tid, 'position': position, 'plan_id': plan_id}
         return self._write_now(tid, timeout, lambda: dc.record_policy(
             self.ledger, tid, 'phase-spawn',
@@ -5420,13 +5632,63 @@ class Recorder:
                                 fetch=lambda *_: dict(fetched),
                                 display=False),
             'phase-dispatch', generation=generation, position=position,
-            ext={'epoch': self.epoch_of(tid)}))
+            ext=ext))
 
-    def judge_inputs(self, tid, step, plan):
+    def reconcile_finished(self, tid, generation):
+        """fleetd itself saw the reconcile worker of `generation` finish:
+        what it was given is not new any more. Not recorded (a kill, a full
+        disk): the next one is given it as new once more."""
+        with self._lock:
+            found = self.index.step_seq.get((tid, 'STEP_3_5'))
+        if found is None or found[1] != generation or found[2] is None:
+            return
+        ext = {'ticket': tid, 'epoch': self.epoch_of(tid),
+               'generation': generation, 'seen': found[2]}
+        if self.note(tid, TOPIC_RECONCILED, ext):
+            with self._lock:
+                self.index.apply_reconciled(ext)
+
+    def _unread(self, tid, epoch, generation):
+        """`enforce.Inputs.unread`, or None when the ledger cannot be read
+        now. All from the ledger: fleetd's own records of the starts, of the
+        ends it saw, and of what persons decided.
+
+        A try is a reconcile worker started with the latest of the new
+        decisions, since the last one that got any further and since a
+        person started the ticket: a later decision, some progress and a new
+        start each give all tries again. `generation` is the one a worker
+        would get now: a record that has it already was never forked.
+
+        Until the run's first STEP_4 a new answer counts also when no
+        reconcile was started for it: the ticket's place, which sends it
+        there, can be lost. (A "no" needs that not: it is a hold.) Later on an
+        answer may belong to the step that asked (design 5.3), and only a
+        started reconcile tells."""
+        with self._lock:
+            done = self.index.reconciled.get(tid, 0)
+            begun = self.index.starts.get(tid, {}).get('seq', 0)
+            given = self.index.reconciles_of_run(tid)
+            built = self.index.step_of_run(tid, 'STEP_4') is not None
+        known = max((row[2] for row in given), default=0)
+        if built and known <= done:
+            return 'none'
+        found = dc.answers(self.ledger, tid, epoch)
+        if found.code != dc.OK:
+            return None
+        new = new_decisions(found, done)
+        if not any(seq <= known for seq in new) and (
+                built or not any(answer['seq'] > done
+                                 for answer, _ in found.by_key.values())):
+            return 'none'
+        tries = sum(gen < generation and seq > begun and then == done
+                    and had >= max(new) for gen, seq, had, then in given)
+        return 'over' if tries >= enforce.RECONCILE_TRIES else 'again'
+
+    def judge_inputs(self, tid, step, plan, generation):
         """The `enforce.Inputs` of the ticket's `step`, or a wait code. Call
-        `settle` first. `plan` is the plan's `content_id.Computed` now, taken
-        with `display=False` (a plan too large to show still has its id), or
-        None."""
+        `settle` first. `generation` is the one the worker would get. `plan`
+        is the plan's `content_id.Computed` now, taken with `display=False`
+        (a plan too large to show still has its id), or None."""
         try:
             if not self.usable():
                 return 'FACTS_PENDING'
@@ -5435,14 +5697,21 @@ class Recorder:
                 facts = self.index.tickets.get(tid) or TicketFacts()
                 epoch, mode, cls = facts.epoch, facts.mode, facts.cls
                 step4 = self.index.step_of_run(tid, 'STEP_4')
-                reconciled = self.index.step_of_run(tid, 'STEP_3_5')
             found = dc.standing(self.ledger, tid, epoch,
                                 plan.content_id if readable else None)
             self._see_fault()
             if found.code != dc.OK:
                 return 'FACTS_PENDING'
+            unread = self._unread(tid, epoch, generation)
+            if unread is None:
+                return 'FACTS_PENDING'
             size = cid.plan_display_size(plan) if readable else None
             decided = found.record['seq'] if found.record else None
+            with self._lock:
+                reconciled, built = (
+                    decided is not None
+                    and self.index.step_seen(tid, name, decided)
+                    for name in ('STEP_3_5', 'STEP_4'))
             return enforce.Inputs(
                 step=_STEP_OF.match(step).group(0), mode=mode, cls=cls,
                 open=self.open_of(tid), person=found.person,
@@ -5452,13 +5721,40 @@ class Recorder:
                       'too-large' if size > cid.DISPLAY_LIMIT else 'ok'),
                 step4=step4 is not None,
                 no_after=(found.person == 'no' and step4 is not None
-                          and decided > step4),
-                reconciled=(reconciled is not None and decided is not None
-                            and reconciled > decided))
+                          and not built),
+                reconciled=reconciled, unread=unread)
         except Exception as exc:  # noqa: BLE001 - the step waits
             self._log(f'judge inputs of {tid} not read '
                       f'({type(exc).__name__}: {exc})')
             return 'FACTS_PENDING'
+
+    def for_worker(self, tid):
+        """What a worker of the ticket is given before it starts, as
+        `(facts file text, answers.json text, the highest decision in it,
+        the highest there is)`, or None when the ledger cannot be read
+        now."""
+        found = dc.answers(self.ledger, tid, self.epoch_of(tid))
+        self._see_fault()
+        if found.code != dc.OK:
+            return None
+        with self._lock:
+            text = self._render_locked(tid)
+            done = self.index.reconciled.get(tid, 0)
+        answers, seen = answers_json(tid, found, done)
+        return text, answers, seen, max(new_decisions(found, done),
+                                        default=seen)
+
+    def approved_by_person(self, tid):
+        """Whether a person's yes is what lets the ticket's plan be built;
+        None when the ledger cannot be read now."""
+        plan = self.plan_now(tid)
+        found = dc.standing(
+            self.ledger, tid, self.epoch_of(tid),
+            plan.content_id if plan is not None and plan.ok else None)
+        if found.code != dc.OK:
+            return None
+        return (found.person, found.run, found.plan) == ('yes', 'this',
+                                                         'same')
 
     def plan_now(self, tid):
         """The plan as `judge_inputs` takes it."""
@@ -5733,6 +6029,9 @@ class Recorder:
                 ext = job.data.get('ext') if job.kind == 'note' else None
                 if job.kind == 'spawn' and _TICKET.match(job.tid or ''):
                     index.spawn_seq[job.tid] = virtual
+                elif (job.data.get('topic') == TOPIC_RECONCILED
+                      and reconciled_ext_ok(ext)):
+                    index.apply_reconciled(ext)
                 elif (job.data.get('topic') == TOPIC_REAP_MARK
                       and reap_mark_ext_ok(ext)):
                     index.reap_marks[ext['ticket']] = (virtual,
@@ -5862,8 +6161,10 @@ class Recorder:
                 self._notices.append((tid, (
                     f'control facts: a decision on {tid} recorded while '
                     'fleetd could not tell whether a worker of it ran is '
-                    f'not counted; run {script} {tid} again if it still '
-                    'applies.')))
+                    'not counted; ' + (
+                        f'decide on {tid} in the dashboard again'
+                        if self._managed else f'run {script} {tid} again')
+                    + ' if it still applies.')))
 
     def _ledger_log(self, line):
         self._log(f'ledger: {line}')
@@ -6419,8 +6720,10 @@ class Recorder:
                         f'{tid}: the gate passed on a policy approval, '
                         f'fleetd\'s rule over its own facts (mode '
                         f'{mode or "-"}, class {cls or "-"}) needs a '
-                        'person. The ticket is held for a person: run '
-                        f'approve.sh {tid} in your own terminal.')))
+                        'person. The ticket is held for a person: '
+                        + (f'open {tid} in the dashboard, then Decisions.'
+                           if self._managed else
+                           f'run approve.sh {tid} in your own terminal.'))))
 
     def _apply_terminal(self, tid, intent):
         generation = intent.get('gen')
@@ -8030,7 +8333,7 @@ class Recorder:
                         # The hold note above does not count as told.
                         text = _directive_hold_text(
                             epic, entry['effective'], pending['record'],
-                            tids)
+                            tids, self._managed)
                         if state.get('still'):
                             text = 'Still held after a fleetd restart: ' + text
                         # Review M1 of #1015: the told note waits for the
@@ -8052,7 +8355,7 @@ class Recorder:
                         self._directive_notice_locked(
                             epic, 'Reminder: ' + _directive_hold_text(
                                 epic, entry['effective'], pending['record'],
-                                tids), now)
+                                tids, self._managed), now)
             for job in jobs:
                 self._queue_job(job)
             if jobs:
@@ -8984,21 +9287,24 @@ class Recorder:
                 self._log(f'facts directory not usable ({problem})')
             return False
 
+    def _render_locked(self, tid):
+        facts = self.index.tickets.get(tid)
+        return render(
+            facts, STATE_OK if self._loaded_once else STATE_UNAVAILABLE,
+            rev=self._rev.get(tid, 0), generation=self._generation.get(tid),
+            position=self._position.get(tid, ''),
+            running=self._running.get(tid, False),
+            directive=self.index.directive_values(facts),
+            enforced=self._managed)
+
     def _write_file(self, tid):
         """Rewrite the facts file of an active ticket. A file that was
         missing although the ticket is active is noted once (F1)."""
         with self._lock:
             if tid not in self._active:
                 return
-            facts = self.index.tickets.get(tid)
             self._rev[tid] = self._rev.get(tid, 0) + 1
-            text = render(
-                facts,
-                STATE_OK if self._loaded_once else STATE_UNAVAILABLE,
-                rev=self._rev[tid], generation=self._generation.get(tid),
-                position=self._position.get(tid, ''),
-                running=self._running.get(tid, False),
-                directive=self.index.directive_values(facts))
+            text = self._render_locked(tid)
         path = self._facts_path(tid)
         with self._file_lock:
             if not self._facts_dir_ok():

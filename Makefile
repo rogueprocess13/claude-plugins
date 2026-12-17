@@ -203,6 +203,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-log-dir.sh
 	bash ticket-auto-pipeline/lib/tests/test-log-dir-readers.sh
 	bash ticket-auto-pipeline/lib/tests/test-worker-zone.sh
+	bash ticket-auto-pipeline/lib/tests/test-managed-deployment.sh
 	bash ticket-auto-pipeline/lib/tests/test-state-root-anchor.sh
 	# fleet-controller tests
 	bash fleet-controller/lib/tests/test-fleet-detect.sh
@@ -549,6 +550,7 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_enforce_start.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_enforce_approvals.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_enforce_questions.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_enforce_worker_side.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_facts.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_facts_supervisor.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_generation_resolve.py -v

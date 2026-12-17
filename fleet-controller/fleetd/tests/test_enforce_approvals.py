@@ -49,6 +49,10 @@ def dispatch(h, step, index=0):
             sequence_index=index)
 
 
+#: The last line of a reconcile worker that finished.
+RECONCILED = ('GATE|reconcile|done|clean \u2014 answers recorded',)
+
+
 class _Case(es._Case):
 
     def started(self, *args, seed=SEMI, **kwargs):
@@ -183,7 +187,7 @@ class Auto(_Case):
         self.plan(h, '# Another plan\n')
         self.assertTrue(dispatch(h, 'STEP_4_5'))   # back to the reconcile
         self.assertEqual(self.spawned(h), ['STEP_4', 'STEP_3_5'])
-        h.worker((), 'PASS')
+        h.worker(RECONCILED, 'PASS')
         self.assertEqual(h.hold()['hold_reason'], 'approval-rejected')
         self.assertEqual(h.position(), 'STEP_4')
         h.passes()
@@ -964,7 +968,7 @@ class SameAsRejected(_Case):
         h = self.held()
         self.decide(h, 'reject')
         h.passes(2)
-        h.worker((), None, exit_code=1)
+        h.worker(RECONCILED, 'PASS')
         self.restart(h)
         h.passes(2)
         self.assertEqual(self.flags(h), [False, True])
@@ -981,7 +985,7 @@ class SameAsRejected(_Case):
         self.decide(h, 'reject')
         h.passes(2)
         self.plan(h, '# Another plan\n')
-        h.worker((), 'PASS')
+        h.worker(RECONCILED, 'PASS')
         h.passes()
         for text, want in ((old, True), ('# Third\n', False)):
             self.plan(h, text)
@@ -997,7 +1001,7 @@ class SameAsRejected(_Case):
             self.decide(h, 'reject')
             h.passes(2)
             self.plan(h, text)
-            h.worker((), 'PASS')
+            h.worker(RECONCILED, 'PASS')
             h.passes()
         self.assertEqual(self.flags(h), [False, False, True])
 
@@ -1005,7 +1009,7 @@ class SameAsRejected(_Case):
         h = self.held()
         self.decide(h, 'reject')
         h.passes(2)
-        h.worker((), 'PASS')
+        h.worker(RECONCILED, 'PASS')
         h.passes()
         self.decide(h)
         self.assertEqual(

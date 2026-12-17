@@ -50,7 +50,7 @@ def rows():
         if line.startswith('#') or not line.strip():
             continue
         cells = line.split('\t')
-        assert len(cells) == 14, f'line {number}: {len(cells)} cells'
+        assert len(cells) == 15, f'line {number}: {len(cells)} cells'
         yield number, cells
 
 
@@ -72,9 +72,9 @@ class Table(unittest.TestCase):
         cls.steps = dispatch_steps()
         cls.answers, cls.clashes = {}, []
         for number, cells in rows():
-            answer = e.Answer(cells[12], '' if cells[13] == '-'
-                              else cells[13])
-            lists = [expand(c, cell) for c, cell in zip(COLUMNS, cells[1:12])]
+            answer = e.Answer(cells[13], '' if cells[14] == '-'
+                              else cells[14])
+            lists = [expand(c, cell) for c, cell in zip(COLUMNS, cells[1:13])]
             for step in cells[0].split(','):
                 for values in itertools.product(*lists):
                     if not possible(values):
@@ -112,6 +112,8 @@ class Table(unittest.TestCase):
                 self.assertIn(answer.arg, e.WAIT_CODES)
             elif answer.kind == e.BACK:
                 self.assertIn(answer.arg, self.steps)
+            elif answer.kind == e.STOP:
+                self.assertEqual(answer.arg, e.RECONCILE_NOT_FINISHED)
             else:
                 self.assertIn(answer, ((e.SPAWN, ''), (e.POLICY, '')))
 
@@ -134,7 +136,7 @@ def dispatch_steps():
 
 
 GOOD = e.Inputs('STEP_4', 'auto', 'simple', 'none', 'none', '', '', 'same',
-                'ok', False, False, False)
+                'ok', False, False, False, 'none')
 
 
 class Rule(unittest.TestCase):

@@ -77,15 +77,15 @@
 # BASH_SOURCE is empty when an agent sources this from zsh: then the synced
 # folder, as in ticket-env.sh. While the file is not there yet (a sync copies
 # it late), or is an older one, the plain commands stand in; with a deployment
-# file they refuse. _wz_take: the newest function of worker-zone.sh.
-if ! declare -f _wz_take >/dev/null 2>&1; then
+# file they refuse. _wz_deployment: the newest function of worker-zone.sh.
+if ! declare -f _wz_deployment >/dev/null 2>&1; then
   _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
   case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
   if [ -f "${_wz_dir}worker-zone.sh" ]; then
     # shellcheck source=worker-zone.sh
     source "${_wz_dir}worker-zone.sh"
   fi
-  if ! declare -f _wz_take >/dev/null 2>&1; then
+  if ! declare -f _wz_deployment >/dev/null 2>&1; then
     _wz_absent() {
       [ -e /etc/fleet-controller/deployment.json ] ||
         [ -L /etc/fleet-controller/deployment.json ] || return 0
@@ -94,6 +94,7 @@ if ! declare -f _wz_take >/dev/null 2>&1; then
     }
     wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
     wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
+    wz_managed() { ! _wz_absent 2>/dev/null; }
   fi
   unset _wz_dir
 fi
@@ -517,6 +518,11 @@ plan_binding_matches_exactly() {
 # plan_binding_hold_message <TID> — the operator text, after a
 # plan_binding_check that did not pass (uses PB_DETAIL).
 plan_binding_hold_message() {
+  if declare -f wz_managed >/dev/null 2>&1 && wz_managed; then
+    printf '%s — %s. A person decides in the dashboard: open %s there, then Decisions.' \
+      "$PB_HOLD_CODE" "${PB_DETAIL:-the plan could not be checked}" "$1"
+    return
+  fi
   printf '%s — %s. Read the plan, then a person runs, in their own terminal from the tickets root: bash ~/.claude/skills/ticket-approve/approve.sh %s' \
     "$PB_HOLD_CODE" "${PB_DETAIL:-the plan could not be checked}" "$1"
 }

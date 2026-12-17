@@ -1,0 +1,285 @@
+{
+"announced": [
+[
+"comment",
+[
+"TST-1",
+"h",
+"complex-ticket"
+],
+{}
+],
+[
+"slack",
+[
+"/l",
+"/s",
+"TST-1",
+"h",
+"This is a complex ticket, so a person must approve the plan before implementation starts."
+],
+{}
+]
+],
+"comment": [
+"\ud83d\udd12 **Pipeline held \u2014 waiting for approval** \u00b7 `h`\n\n**Why:** The pipeline runs in manual mode, so every ticket waits for a person's approval.\n\nTo approve, a person runs this in their own terminal, from the tickets root:\n\n```\nbash ~/.claude/skills/ticket-approve/approve.sh TST-1\n```\n\nfleetd sees the approval on its next gate check.",
+"\ud83d\udd12 **Pipeline held \u2014 waiting for approval** \u00b7 `h`\n\n**Why:** This is a complex ticket, so a person must approve the plan before implementation starts.\n\nWhy?\n\nTo approve, a person runs this in their own terminal, from the tickets root:\n\n```\nbash ~/.claude/skills/ticket-approve/approve.sh TST-1\n```\n\nfleetd sees the approval on its next gate check."
+],
+"directive": "DIRECTIVE_CHANGED: epic TST-9's Branch Directive changed (Branch none, Merge Policy none, UAT Policy per-ticket to Branch epic/x, Merge Policy manual, UAT Policy per-ticket), which loosens it. 1 child tickets are held: TST-1. A person confirms in their own terminal: bash <fleet-controller>/bin/fleet-directive-confirm.sh TST-9. Or put the directive back in the tracker. A directive added to an epic after its children were seen holds them too.",
+"dispatch": [
+[
+[],
+{
+"CONTROL_APPROVAL": "none",
+"CONTROL_APPROVAL_CONTENT_ID": "",
+"CONTROL_CLASS": "",
+"CONTROL_DIRECTIVE_CONFIRMED": "0",
+"CONTROL_DIRECTIVE_EPIC": "",
+"CONTROL_DIRECTIVE_STATE": "unverified",
+"CONTROL_FACTS_GEN": "2",
+"CONTROL_FACTS_REV": "7",
+"CONTROL_FACTS_STATE": "ok",
+"CONTROL_FACTS_V": "1",
+"CONTROL_INTEGRATION_BRANCH": "",
+"CONTROL_MERGE_POLICY": "",
+"CONTROL_MODE": "auto",
+"CONTROL_OPEN_KEYS": "",
+"CONTROL_OPEN_UNRELEASED": "0",
+"CONTROL_OUTCOMES": "",
+"CONTROL_POSITION": "STEP_2",
+"CONTROL_PRS": "",
+"CONTROL_UAT_POLICY": "",
+"CONTROL_WORKER_RUNNING": "1"
+},
+"# Notes\n\n## Complexity\n\n**Score:** simple\n**Weighted:** 3\n**Axes:** multi-service\n**Reason:** two services\n"
+],
+[
+[
+"plan-commit.sh TST-1",
+"gate-check.sh entry rc=0"
+],
+{
+"CONTROL_APPROVAL": "policy",
+"CONTROL_APPROVAL_CONTENT_ID": "d7d9b1301e492c0079c5d8a9a916f8579c8bee0139eca2893fa69a466d12cb6a",
+"CONTROL_CLASS": "simple",
+"CONTROL_DIRECTIVE_CONFIRMED": "0",
+"CONTROL_DIRECTIVE_EPIC": "",
+"CONTROL_DIRECTIVE_STATE": "unverified",
+"CONTROL_FACTS_GEN": "3",
+"CONTROL_FACTS_REV": "12",
+"CONTROL_FACTS_STATE": "ok",
+"CONTROL_FACTS_V": "1",
+"CONTROL_INTEGRATION_BRANCH": "",
+"CONTROL_MERGE_POLICY": "",
+"CONTROL_MODE": "auto",
+"CONTROL_OPEN_KEYS": "",
+"CONTROL_OPEN_UNRELEASED": "0",
+"CONTROL_OUTCOMES": "",
+"CONTROL_POSITION": "STEP_4",
+"CONTROL_PRS": "",
+"CONTROL_UAT_POLICY": "",
+"CONTROL_WORKER_RUNNING": "1"
+},
+"# Notes\n\n## Complexity\n\n**Score:** simple\n**Weighted:** 3\n**Axes:** multi-service\n**Reason:** two services\n"
+],
+[
+[
+"plan-commit.sh TST-1",
+"gate-check.sh entry rc=0",
+"outcome-label-check.sh TST-1",
+"planned-feedback-write.sh run",
+"flow-run.sh --log-file"
+],
+{
+"CONTROL_APPROVAL": "none",
+"CONTROL_APPROVAL_CONTENT_ID": "",
+"CONTROL_CLASS": "simple",
+"CONTROL_DIRECTIVE_CONFIRMED": "0",
+"CONTROL_DIRECTIVE_EPIC": "",
+"CONTROL_DIRECTIVE_STATE": "unverified",
+"CONTROL_FACTS_GEN": "4",
+"CONTROL_FACTS_REV": "15",
+"CONTROL_FACTS_STATE": "ok",
+"CONTROL_FACTS_V": "1",
+"CONTROL_INTEGRATION_BRANCH": "",
+"CONTROL_MERGE_POLICY": "",
+"CONTROL_MODE": "auto",
+"CONTROL_OPEN_KEYS": "",
+"CONTROL_OPEN_UNRELEASED": "0",
+"CONTROL_OUTCOMES": "",
+"CONTROL_POSITION": "STEP_4_5",
+"CONTROL_PRS": "",
+"CONTROL_UAT_POLICY": "",
+"CONTROL_WORKER_RUNNING": "1"
+},
+"# Notes\n\n## Complexity\n\n**Score:** simple\n**Weighted:** 3\n**Axes:** multi-service\n**Reason:** two services\n"
+],
+[
+{
+"from": "STEP_1",
+"hook": "STEP_1",
+"position": "STEP_1",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-appraise-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 1,
+"phase": "APPRAISE",
+"reason": "dispatched",
+"sequence_index": null,
+"spawn": "STEP_1"
+},
+{
+"from": "STEP_1",
+"hook": "STEP_2",
+"position": "STEP_1",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-appraise-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 2,
+"phase": "EXEC",
+"reason": "dispatched",
+"sequence_index": null,
+"spawn": "STEP_2"
+},
+{
+"from": "STEP_2",
+"hook": "STEP_2_5",
+"position": "STEP_2",
+"verdict": "allow"
+},
+{
+"from": "STEP_2_5",
+"hook": "STEP_4",
+"position": "STEP_2",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-implement-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 3,
+"phase": "IMPLEMENT",
+"reason": "dispatched",
+"sequence_index": null,
+"spawn": "STEP_4"
+},
+{
+"from": "STEP_4",
+"hook": "STEP_4_5",
+"position": "STEP_4_5",
+"verdict": "allow"
+},
+{
+"agent": "ticket-auto-pipeline:ticket-verify-agent",
+"bracket_open": false,
+"from_step": "",
+"generation": 4,
+"phase": "VERIFY",
+"reason": "dispatched",
+"sequence_index": null,
+"spawn": "STEP_4_5"
+}
+],
+[
+"/ticket-auto-pipeline:ticket-appraise TST-1 --from-auto. Follow the skill exactly.",
+"/ticket-auto-pipeline:ticket-appraise-exec TST-1 --from-auto. Follow the skill exactly.",
+"/ticket-auto-pipeline:ticket-implement TST-1 --from-auto --mode extract. Use Serena for all code navigation. For openspec tickets: first read tasks.md in full, then proceed task by task. Pre-warm by reading all task descriptions before starting implementation.",
+"/ticket-auto-pipeline:ticket-verify TST-1 --from-auto --mode extract. Follow the skill exactly. Use per-criterion checkpointing: after each criterion passes, write VERIFY|checkpoint|done|criterion-{N}-pass to $TAP_LOG. On a resume, take the criteria already passed in THIS attempt from lib/verify-checkpoint.sh (see the skill's Checkpoint resume rule) \u2014 never from an earlier attempt. PHASE_RESULT_ATTEMPT=1 \u2014 emit this verbatim as the ATTEMPT field of your phase result block."
+],
+[
+{
+"FLEET_CONTROL_FACTS": "true",
+"FLEET_CONTROL_FACTS_DIR": "@DIR@/logs/ticket-facts"
+},
+{
+"FLEET_CONTROL_FACTS": "true",
+"FLEET_CONTROL_FACTS_DIR": "@DIR@/logs/ticket-facts"
+},
+{
+"FLEET_CONTROL_FACTS": "true",
+"FLEET_CONTROL_FACTS_DIR": "@DIR@/logs/ticket-facts"
+},
+{
+"FLEET_CONTROL_FACTS": "true",
+"FLEET_CONTROL_FACTS_DIR": "@DIR@/logs/ticket-facts"
+}
+],
+[
+"logs/TST-1-appraise-gen1.json",
+"logs/TST-1-appraise-gen1.stderr",
+"logs/TST-1-appraise-run.json",
+"logs/TST-1-exec-gen2.json",
+"logs/TST-1-exec-gen2.stderr",
+"logs/TST-1-exec-run.json",
+"logs/TST-1-gen1-exit.json",
+"logs/TST-1-gen2-exit.json",
+"logs/TST-1-gen3-exit.json",
+"logs/TST-1-heartbeat.log",
+"logs/TST-1-implement-gen3.json",
+"logs/TST-1-implement-gen3.stderr",
+"logs/TST-1-implement-run.json",
+"logs/TST-1-pipeline.log",
+"logs/TST-1-verify-gen4.json",
+"logs/TST-1-verify-gen4.stderr",
+"logs/TST-1-verify-run.json",
+"logs/control-facts-status.json",
+"logs/control-facts.on",
+"logs/control-ledger.head.json",
+"logs/control-ledger/.lock",
+"logs/control-ledger/blobs/99211026aac23bafd283435514c7bffbbf87ed1d22eb7de09cd58b9d9fb6c4d0",
+"logs/control-ledger/blobs/a510c5cf6eb3f60d592443e63d03bcda952e157eea94c9cd76a4695426cb51e9",
+"logs/control-ledger/blobs/dd0e59cc3ab5369b1a86b016373bfeb370dd4f7be4ed0ff72836c0ffe66c87fa",
+"logs/control-ledger/decisions-000001.jsonl",
+"logs/fleet-default-spawn-queue.jsonl.lock",
+"logs/fleet-state.db",
+"logs/ticket-facts/TST-1.facts",
+"logs/worker-env-report.json"
+]
+],
+"flow": [
+[
+"TST-1",
+"a"
+],
+[
+"--log-file",
+"/l",
+"TST-1",
+"a",
+"--generation",
+"3",
+"--state-dir",
+"/s"
+],
+[
+"TST-1",
+"b",
+"--data",
+"k=v"
+],
+[
+"--log-file",
+"/l",
+"TST-1",
+"b",
+"--generation",
+"3",
+"--state-dir",
+"/s",
+"--data",
+"k=v"
+]
+],
+"notify": "SLACK TST-1\n:lock: *TST-1* is waiting on you\nReason: r\nBlocks: b\nQuestions:\n1) Which?\n\nAnswer in a comment on the Linear ticket.\nSLACK TST-1\n:rotating_light: *TST-1* has been waiting on you for Nh \u2014 still unanswered\nReason: r\nBlocks: b\nQuestions:\n1) Which?\n\nAnswer in a comment on the Linear ticket.\nA person must acknowledge the regression risk before implementation can start. Review the `## \u26a0\ufe0f Regression Risk` section of the ticket's notes.md, then in your own terminal, from the tickets root, run:\n`bash ~/.claude/skills/lib/regression-ack.sh TST-1`\nand type back the risk id it asks for. Then resume with `fleet-dispatch.sh <EPIC> --resume`.\nThe regression risk could not be recorded in the ticket manifest: fix the manifest file first (permissions, disk).\nA person must acknowledge the regression risk before implementation can start. Review the `## \u26a0\ufe0f Regression Risk` section of the ticket's notes.md, then in your own terminal, from the tickets root, run:\n`bash ~/.claude/skills/lib/regression-ack.sh TST-1`\nand type back the risk id it asks for. Then resume with `fleet-dispatch.sh <EPIC> --resume`.\nResume with `fleet-dispatch.sh <EPIC> --resume` once the underlying condition is fixed.\nResume with `fleet-dispatch.sh <EPIC> --resume` once the underlying condition is fixed.\nSLACK TST-1\n:raised_hand: *TST-1* needs your approval\nA reason.\n\nApprove in your own terminal, from the tickets root:\n`bash ~/.claude/skills/ticket-approve/approve.sh TST-1`\nThen re-dispatch the epic.\nCOMMENT TST-1\n\u26a0\ufe0f **Pipeline stopped \u2014 regression risk needs a person's acknowledgement**\n\n**Why:** The plan touches code an earlier fix touched, and no person has acknowledged that regression risk.\n\nReview the `## \u26a0\ufe0f Regression Risk` section of the ticket's notes.md. Then, in your own terminal, from the tickets root, run:\n\n```\nbash ~/.claude/skills/lib/regression-ack.sh TST-1\n```\n\nand type back the risk id it asks for. Then resume the ticket with `fleet-dispatch.sh <EPIC> --resume`.\nCOMMENT TST-1\n\u26a0\ufe0f **Pipeline stopped \u2014 regression risk needs a person's acknowledgement**\n\n**Why:** The regression risk could not be recorded in the ticket manifest. Fix the manifest file first (permissions, disk).\n\nReview the `## \u26a0\ufe0f Regression Risk` section of the ticket's notes.md. Then, in your own terminal, from the tickets root, run:\n\n```\nbash ~/.claude/skills/lib/regression-ack.sh TST-1\n```\n\nand type back the risk id it asks for. Then resume the ticket with `fleet-dispatch.sh <EPIC> --resume`.\n",
+"render": [
+"CONTROL_FACTS_V=1\nCONTROL_FACTS_STATE=ok\nCONTROL_FACTS_REV=0\nCONTROL_FACTS_GEN=\nCONTROL_MODE=\nCONTROL_CLASS=\nCONTROL_OPEN_UNRELEASED=\nCONTROL_OPEN_KEYS=\nCONTROL_POSITION=\nCONTROL_WORKER_RUNNING=0\nCONTROL_APPROVAL=none\nCONTROL_APPROVAL_CONTENT_ID=\nCONTROL_OUTCOMES=\nCONTROL_PRS=\nCONTROL_DIRECTIVE_STATE=none\nCONTROL_MERGE_POLICY=\nCONTROL_UAT_POLICY=\nCONTROL_INTEGRATION_BRANCH=\nCONTROL_DIRECTIVE_CONFIRMED=0\nCONTROL_DIRECTIVE_EPIC=\n",
+"CONTROL_FACTS_V=1\nCONTROL_FACTS_STATE=ok\nCONTROL_FACTS_REV=3\nCONTROL_FACTS_GEN=2\nCONTROL_MODE=\nCONTROL_CLASS=\nCONTROL_OPEN_UNRELEASED=0\nCONTROL_OPEN_KEYS=\nCONTROL_POSITION=STEP_4\nCONTROL_WORKER_RUNNING=1\nCONTROL_APPROVAL=none\nCONTROL_APPROVAL_CONTENT_ID=\nCONTROL_OUTCOMES=\nCONTROL_PRS=\nCONTROL_DIRECTIVE_STATE=none\nCONTROL_MERGE_POLICY=\nCONTROL_UAT_POLICY=\nCONTROL_INTEGRATION_BRANCH=\nCONTROL_DIRECTIVE_CONFIRMED=0\nCONTROL_DIRECTIVE_EPIC=\n"
+],
+"two-user": "the same"
+}

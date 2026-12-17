@@ -36,12 +36,18 @@ COMPLETE = False
 # ── Words ───────────────────────────────────────────────────────────────────
 
 SPAWN, POLICY, HOLD, BACK, WAIT = 'spawn', 'policy', 'hold', 'back', 'wait'
+STOP = 'stop'
 PERSON = 'person'
-#: `arg`: '' for SPAWN and POLICY, a hold reason, a step id or a wait code.
+#: `arg`: '' for SPAWN and POLICY, a hold reason, a step id, a wait code or
+#: the code of the stop.
 Answer = namedtuple('Answer', 'kind arg')
 
 HOLD_REASONS = ('question-open', 'approval-missing', 'approval-stale',
                 'approval-rejected', 'approval-unclear')
+#: The code of the one `STOP`, and how many reconcile workers may fail to
+#: work through the same decisions of persons before it.
+RECONCILE_NOT_FINISHED = 'RECONCILE_NOT_FINISHED'
+RECONCILE_TRIES = 2
 # From `FACTS_PENDING` on they are given by the callers, not by `judge`.
 WAIT_CODES = ('NOTES_UNREADABLE', 'PLAN_UNREADABLE', 'PLAN_NOT_SHOWABLE',
               'NO_START_RECORD', 'JUDGE_INPUT',
@@ -83,8 +89,13 @@ Inputs = namedtuple('Inputs', [
     'step4',         # a STEP_4 spawn record in this run
     'no_after',      # the latest person decision is a "no" and later than
                      # the latest STEP_4 record of this run
-    'reconciled',    # a STEP_3_5 spawn record in this run later than the
+    'reconciled',    # a STEP_3_5 worker of this run was given the
                      # latest person decision
+    'unread',        # 'none' | 'again' | 'over'   a STEP_3_5 worker of this
+                     # run was started for a decision that no worker which
+                     # fleetd saw finish has worked through, or before the
+                     # first STEP_4 there is such an answer; 'over': as many
+                     # as may try did
 ])
 
 #: Every value an input may have. `step` is checked by the rule itself.
@@ -100,6 +111,7 @@ VALUES = {
     'step4': (True, False),
     'no_after': (True, False),
     'reconciled': (True, False),
+    'unread': ('none', 'again', 'over'),
 }
 
 
@@ -126,7 +138,7 @@ def judge(i):
 
     `SPAWN`; `POLICY`: write a policy approval, then ask again; `HOLD`: ask
     a person; `BACK`: run that step instead; `WAIT`: nothing to ask, try
-    again later."""
+    again later; `STOP`: end the run, and a person starts it again."""
     if any(not any(value is known or (isinstance(value, str)
                                       and value == known)
                    for known in VALUES[name])
@@ -140,8 +152,14 @@ def judge(i):
         return Answer(HOLD, 'question-open')
     if i.open != 'none':
         return _wait('NOTES_UNREADABLE')
+    # Before every step that builds on the plan, and in every mode: what a
+    # person said is worked through, or nothing is built.
+    if i.unread == 'over':
+        return Answer(STOP, RECONCILE_NOT_FINISHED)
     if i.step == 'STEP_3_5':
         return Answer(SPAWN, '')
+    if i.unread == 'again':
+        return Answer(BACK, 'STEP_3_5')
     if i.step == 'STEP_4':
         answer = _judge_implement(i)
         if answer.kind == HOLD and i.plan == 'too-large':

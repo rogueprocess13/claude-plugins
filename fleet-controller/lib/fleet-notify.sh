@@ -19,15 +19,15 @@
 # BASH_SOURCE is empty when an agent sources this from zsh: then the synced
 # folder, as in ticket-env.sh. While the file is not there yet (a sync copies
 # it late), or is an older one, the plain commands stand in; with a deployment
-# file they refuse. _wz_take: the newest function of worker-zone.sh.
-if ! declare -f _wz_take >/dev/null 2>&1; then
+# file they refuse. _wz_deployment: the newest function of worker-zone.sh.
+if ! declare -f _wz_deployment >/dev/null 2>&1; then
   _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
   case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
   if [ -f "${_wz_dir}worker-zone.sh" ]; then
     # shellcheck source=worker-zone.sh
     source "${_wz_dir}worker-zone.sh"
   fi
-  if ! declare -f _wz_take >/dev/null 2>&1; then
+  if ! declare -f _wz_deployment >/dev/null 2>&1; then
     _wz_absent() {
       [ -e /etc/fleet-controller/deployment.json ] ||
         [ -L /etc/fleet-controller/deployment.json ] || return 0
@@ -353,8 +353,8 @@ for q in d.get('questions', []):
       return 0
     fi
     local text
-    text=$(printf ':lock: *%s* is waiting on you\nReason: %s\nBlocks: %s\nQuestions:\n%s\n\nAnswer in a comment on the Linear ticket.' \
-      "$tid" "$reason" "$blocks" "$questions_text")
+    text=$(printf ':lock: *%s* is waiting on you\nReason: %s\nBlocks: %s\nQuestions:\n%s\n\n%s' \
+      "$tid" "$reason" "$blocks" "$questions_text" "$(_fleet_answer_where "$tid")")
     local out
     out=$(fleet_slack_post "$tid" "$state_dir" "$text" 2>&1)
     if [[ "$out" == *"log-only"* ]] || [[ "$out" == *"transport failure"* ]] || [[ "$out" == *"rejected"* ]] || [[ "$out" == *"construction failed"* ]]; then
@@ -386,8 +386,8 @@ for q in d.get('questions', []):
     return 0
   fi
   local text
-  text=$(printf ':rotating_light: *%s* has been waiting on you for %sh — still unanswered\nReason: %s\nBlocks: %s\nQuestions:\n%s\n\nAnswer in a comment on the Linear ticket.' \
-    "$tid" "$((age_secs / 3600))" "$reason" "$blocks" "$questions_text")
+  text=$(printf ':rotating_light: *%s* has been waiting on you for %sh — still unanswered\nReason: %s\nBlocks: %s\nQuestions:\n%s\n\n%s' \
+    "$tid" "$((age_secs / 3600))" "$reason" "$blocks" "$questions_text" "$(_fleet_answer_where "$tid")")
   local out
   out=$(fleet_slack_post "$tid" "$state_dir" "$text" 2>&1)
   _notify_write_sidecar "$notify_state" "$notified_at" "$now"
@@ -431,6 +431,51 @@ for q in d.get('questions', []):
 # twice for one event on a reap retry) does not.
 _FLEET_GATE_STOP_RESUME='Resume with `fleet-dispatch.sh <EPIC> --resume` once the underlying condition is fixed.'
 
+# _fleet_dashboard_decides — 0 in a managed deployment: no script and no
+# comment records a person's decision there (control-enforcement).
+_fleet_dashboard_decides() {
+  if declare -f fleet_managed >/dev/null 2>&1; then
+    fleet_managed
+    return $?
+  fi
+  # In a subshell: the settings that file fills in are not this caller's.
+  (source "$_NOTIFY_DIR/fleet-config.sh" 2>/dev/null &&
+    declare -f fleet_managed && fleet_managed) >/dev/null 2>&1
+}
+
+# _fleet_answer_where <tid> — where a person answers a question.
+_fleet_answer_where() {
+  if _fleet_dashboard_decides; then
+    printf 'Open %s in the dashboard, then Decisions.' "$1"
+  else
+    printf 'Answer in a comment on the Linear ticket.'
+  fi
+}
+
+# _fleet_risk_repair <tid> <reason> — managed: what ends a regression-risk
+# stop. The words of regression_risk_repair (regression-risk.sh).
+_fleet_risk_repair() {
+  local again="Then start $1 again in the dashboard."
+  case "$2" in
+  section-removed) printf '%s\n' "Put the Regression Risk section back into the ticket's notes.md; its text is in the ticket's manifest, under regression_risks. $again It is a change of the plan, so the plan is approved again, with the risk in it." ;;
+  hand-edit) printf '%s\n' "Delete the line \"**Status:** ACKNOWLEDGED\" from the ticket's notes.md: nobody acknowledged the risk there. $again It is a change of the plan, so the plan is approved again, with the risk in it." ;;
+  provenance) printf '%s\n' "Delete the entries of regression_acks from the ticket's manifest: they are not a person's. $again" ;;
+  record-failed) printf '%s\n' "Make the ticket's manifest file writable again (permissions, disk). $again" ;;
+  *) printf '%s\n' "Start $1 in the dashboard: fleetd gives its worker the approved plan, and the risk is part of that plan." ;;
+  esac
+}
+
+# _fleet_risk_reason <detail> — `reason=` of a regression-risk stop, when it
+# is one that regression-risk.sh writes. Nothing else of the log's text.
+_fleet_risk_reason() {
+  [[ "${1:-}" =~ reason=([a-z-]+) ]] || return 0
+  case "${BASH_REMATCH[1]}" in
+  unacknowledged | record-failed | section-removed | earlier-risk | provenance | risk-changed | hand-edit)
+    printf '%s\n' "${BASH_REMATCH[1]}"
+    ;;
+  esac
+}
+
 # _fleet_gate_stop_next_step <tid> <gate_stop_code> [detail]
 #
 # What a person does next, by gate-stop code. A code whose release is a
@@ -442,16 +487,26 @@ _FLEET_GATE_STOP_RESUME='Resume with `fleet-dispatch.sh <EPIC> --resume` once th
 #     runs lib/regression-ack.sh (README "Human Decisions"). For
 #     reason=record-failed the manifest write failed, so the file is fixed
 #     first. `tid` comes from fleetd's own registry, never the log text.
+#   RECONCILE_NOT_FINISHED — no reconcile worker finished with a person's
+#     answer; a person starts the ticket again in the dashboard.
 _fleet_gate_stop_next_step() {
   local tid="$1" code="$2" detail="${3:-}"
   case "$code" in
   REGRESSION_RISK_UNACKNOWLEDGED)
+    if _fleet_dashboard_decides; then
+      printf '%s\n' "The regression risk on record is not settled. $(_fleet_risk_repair "$tid" "$(_fleet_risk_reason "$detail")")"
+      return 0
+    fi
     if [[ "$detail" == *"reason=record-failed"* ]]; then
       printf '%s\n' "The regression risk could not be recorded in the ticket manifest: fix the manifest file first (permissions, disk)."
     fi
     printf '%s\n' "A person must acknowledge the regression risk before implementation can start. Review the \`## ⚠️ Regression Risk\` section of the ticket's notes.md, then in your own terminal, from the tickets root, run:" \
       "\`bash ~/.claude/skills/lib/regression-ack.sh ${tid}\`" \
       "and type back the risk id it asks for. Then resume with \`fleet-dispatch.sh <EPIC> --resume\`."
+    ;;
+  RECONCILE_NOT_FINISHED)
+    # Managed only. Answered already: a new start gives the answer again.
+    printf '%s\n' "Start ${tid} again in the dashboard. You do not have to answer again."
     ;;
   *)
     printf '%s\n' "$_FLEET_GATE_STOP_RESUME"
@@ -490,14 +545,8 @@ _fleet_gate_stop_comment() {
   fi
   [ "$sidecar_key" = "$content_key" ] && return 0
 
-  local reason="" why
-  if [[ "$detail" =~ reason=([a-z-]+) ]]; then
-    case "${BASH_REMATCH[1]}" in
-    unacknowledged | record-failed | section-removed | earlier-risk | provenance | risk-changed | hand-edit)
-      reason="${BASH_REMATCH[1]}"
-      ;;
-    esac
-  fi
+  local reason why
+  reason=$(_fleet_risk_reason "$detail")
   case "$reason" in
   record-failed) why="The regression risk could not be recorded in the ticket manifest. Fix the manifest file first (permissions, disk)." ;;
   risk-changed) why="The Regression Risk section changed after it was acknowledged." ;;
@@ -508,18 +557,34 @@ _fleet_gate_stop_comment() {
   esac
 
   local body
-  body=$(printf '%s\n' \
-    '⚠️ **Pipeline stopped — regression risk needs a person'"'"'s acknowledgement**' \
-    '' \
-    "**Why:** ${why}" \
-    '' \
-    'Review the `## ⚠️ Regression Risk` section of the ticket'"'"'s notes.md. Then, in your own terminal, from the tickets root, run:' \
-    '' \
-    '```' \
-    "bash ~/.claude/skills/lib/regression-ack.sh ${tid}" \
-    '```' \
-    '' \
-    'and type back the risk id it asks for. Then resume the ticket with `fleet-dispatch.sh <EPIC> --resume`.')
+  if _fleet_dashboard_decides; then
+    case "$reason" in
+    record-failed) why="The regression risk could not be recorded in the ticket manifest." ;;
+    section-removed) why="The plan was approved without the Regression Risk section that is on record, so nobody was shown the risk." ;;
+    hand-edit) why="The approved notes.md says that the risk was acknowledged. Nobody did that." ;;
+    provenance) why="The ticket manifest holds an acknowledgement that is not a person's." ;;
+    *) why="The worker that reached the implement step had no approved plan from fleetd." ;;
+    esac
+    body=$(printf '%s\n' \
+      '⚠️ **Pipeline stopped — the regression risk is not settled**' \
+      '' \
+      "**Why:** ${why}" \
+      '' \
+      "$(_fleet_risk_repair "$tid" "$reason")")
+  else
+    body=$(printf '%s\n' \
+      '⚠️ **Pipeline stopped — regression risk needs a person'"'"'s acknowledgement**' \
+      '' \
+      "**Why:** ${why}" \
+      '' \
+      'Review the `## ⚠️ Regression Risk` section of the ticket'"'"'s notes.md. Then, in your own terminal, from the tickets root, run:' \
+      '' \
+      '```' \
+      "bash ~/.claude/skills/lib/regression-ack.sh ${tid}" \
+      '```' \
+      '' \
+      'and type back the risk id it asks for. Then resume the ticket with `fleet-dispatch.sh <EPIC> --resume`.')
+  fi
 
   local rc=1
   if declare -f save_comment >/dev/null 2>&1; then
@@ -932,6 +997,9 @@ fleet_notify_gate_held() {
   local text
   text=$(printf ':raised_hand: *%s* needs your approval\n%s\n\nApprove in your own terminal, from the tickets root:\n`bash ~/.claude/skills/ticket-approve/approve.sh %s`\nThen re-dispatch the epic.' \
     "$tid" "$why" "$tid")
+  ! _fleet_dashboard_decides ||
+    text=$(printf ':raised_hand: *%s* is held before its implementation\n%s\n\n%s' \
+      "$tid" "$why" "$(_fleet_answer_where "$tid")")
 
   local out
   out=$(fleet_slack_post "$tid" "$state_dir" "$text" 2>&1)
