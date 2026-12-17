@@ -145,11 +145,15 @@ def _http(sup_mod, h):
 
 def trace():
     from fleetd import gate_hold, phase_dispatch
+    from fleetd import store as store_mod
     from fleetd import supervisor as sup_mod
     from fleetd.tests import _cycle_trace as ct
     from fleetd.tests.test_facts_supervisor import FactsHarness
     printed = io.StringIO()
-    with redirect_stdout(printed), redirect_stderr(printed):
+    # One second for all: held tickets are listed by when their hold began.
+    with redirect_stdout(printed), redirect_stderr(printed), \
+            mock.patch.object(store_mod, '_now_iso',
+                              lambda: '2026-12-11T00:00:00Z'):
         with FactsHarness('simple') as h:
             h.sup_gate_hold = gate_hold
             h.sup._notify_control = lambda *a, **k: True
