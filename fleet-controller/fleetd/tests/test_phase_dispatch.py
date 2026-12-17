@@ -1858,6 +1858,31 @@ class TestPhaseContract(unittest.TestCase):
         self.assertIsNone(c['allowed_paths'])
         self.assertIn('REPOS_ROOT', c['allowed_paths_disabled_reason'])
 
+    def test_allowed_paths_finds_ticket_dir_under_the_tickets_root(self):
+        # Two folders (Dexter): the worker made the workspace in the
+        # tickets root, and REPOS_ROOT holds only the repositories.
+        tickets = self.root / 'project'
+        (tickets / 'CRE-9--fix-thing').mkdir(parents=True)
+        self._write_env(REPOS_ROOT=str(self.repos_root))
+        c = phase_dispatch.build_phase_contract(
+            self.table, 'STEP_1', 'CRE-9', env_file=str(self.env_file),
+            ticket_auto_root=self.root, tickets_root=str(tickets))
+        self.assertEqual(c['allowed_paths'],
+                         [str(tickets / 'CRE-9--fix-thing')])
+        self.assertIsNone(c['allowed_paths_disabled_reason'])
+
+    def test_allowed_paths_unresolved_names_both_folders(self):
+        tickets = self.root / 'project'
+        tickets.mkdir()
+        self._write_env(REPOS_ROOT=str(self.repos_root))
+        c = phase_dispatch.build_phase_contract(
+            self.table, 'STEP_1', 'CRE-9', env_file=str(self.env_file),
+            ticket_auto_root=self.root, tickets_root=str(tickets))
+        self.assertIsNone(c['allowed_paths'])
+        self.assertIn(str(tickets), c['allowed_paths_disabled_reason'])
+        self.assertIn(str(self.repos_root),
+                      c['allowed_paths_disabled_reason'])
+
     def test_allowed_paths_disabled_when_ticket_dir_is_ambiguous(self):
         self._ticket_dir('CRE-9', slug='fix-thing')
         self._ticket_dir('CRE-9', slug='alt-slug')

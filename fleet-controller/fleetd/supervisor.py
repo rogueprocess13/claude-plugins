@@ -4474,8 +4474,9 @@ def spawn_phase_worker(tid, step_id, generation, state_dir, log_file,
         # Goals). Fail-soft: a contract write failure costs this
         # generation's observer rule coverage, never the spawn itself.
         try:
-            _phase_mod.write_phase_contract(state_dir, table, step_id, tid,
-                                            env_file=env_file)
+            _phase_mod.write_phase_contract(
+                state_dir, table, step_id, tid, env_file=env_file,
+                tickets_root=_tickets_root(state_dir))
         except Exception as exc:
             print(f"fleetd[{os.getpid()}]: phase contract write failed for "
                   f"{tid}/{spawn.phase}: {exc}", file=sys.stderr)
@@ -11560,17 +11561,24 @@ class Supervisor:
         # The ticket's workspace, resolved here and passed to every
         # plan-review.sh call: the script's own lookup is under its cwd,
         # and with no workspace it reads a complex ticket as not complex.
-        ctx['ticket_dir'] = _phase_mod._resolve_ticket_dir(
-            tid, ctx['REPOS_ROOT']) or ''
+        ctx['ticket_dir'] = self._ticket_workspace(tid, ctx['REPOS_ROOT'])
         return ctx
+
+    def _ticket_workspace(self, tid, repos_root):
+        """The ticket's `{tid}--slug` folder where the worker made it: under
+        the tickets root first (a worker runs there and ticket-setup
+        creates the folder in its working directory), then under
+        REPOS_ROOT. '' when neither holds exactly one."""
+        return _phase_mod.resolve_workspace_dir(
+            tid, _tickets_root(self._state_dir), repos_root) or ''
 
     def _plan_review_no_workspace(self, tid, log_file):
         """The stop for a ticket whose workspace cannot be found: the plan
         was not reviewed, so it never goes on to the gate."""
         self._plan_review_note(
             tid, log_file, 'fail',
-            'ticket workspace not resolved under REPOS_ROOT; the plan was '
-            'not reviewed')
+            'ticket workspace not resolved under the tickets root or '
+            'REPOS_ROOT; the plan was not reviewed')
         return _phase_mod.route_plan_review('')
 
     def _plan_review_note(self, tid, log_file, status, msg):
@@ -14137,7 +14145,7 @@ class Supervisor:
         elif phase == 'PR-REVIEW':
             attempt = int((counters or {}).get('ITERATION', 0)) + 1
         repos_root = _phase_mod._parse_env_file(env_file).get('REPOS_ROOT', '')
-        ticket_dir = _phase_mod._resolve_ticket_dir(tid, repos_root) or ''
+        ticket_dir = self._ticket_workspace(tid, repos_root)
         return _router_step_mod.post_spawn(
             phase, tid, log_file, text, attempt=attempt,
             ticket_dir=ticket_dir, repos_root=repos_root)

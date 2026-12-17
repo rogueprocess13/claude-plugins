@@ -17,6 +17,21 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## fleet-controller 0.139.2 (2026-12-17) — plan review finds the workspace in the tickets root
+
+- Under phase dispatch fleetd looked for a ticket's workspace (`<TID>--slug`)
+  under REPOS_ROOT only. A worker runs in the tickets root, and ticket-setup
+  creates the workspace there, so where the two folders differ every ticket
+  stopped after EXEC with `PLAN_REVIEW_NO_VERDICT` ("ticket workspace not
+  resolved under REPOS_ROOT") before plan review was decided.
+- `phase_dispatch.resolve_workspace_dir` now looks under the tickets root
+  first, then under REPOS_ROOT. Plan review, `router-step.sh post-spawn`'s
+  `--ticket-dir` and the observer contract's `{TICKET_DIR}` use it. Where the
+  two folders are the same, or the tickets root is unknown, the result is the
+  one found before. The stop now names both places.
+- `features.json`: `TICKET_ROUTER_PLAN_REVIEW` no longer says that phase
+  dispatch skips the step; it runs STEP_2_2 through plan-review.sh.
+
 ## fleet-controller 0.139.1 (2026-12-17) — the decision contract, two corrections
 
 - `docs/decision-interface.md`: an empty part text is followed by one line break

@@ -253,7 +253,9 @@ class DispatchTest(_Case):
     def _no_workspace(self):
         empty = self.ws.root / 'elsewhere'
         empty.mkdir(exist_ok=True)
-        return mock.patch.dict(os.environ, {'REPOS_ROOT': str(empty)})
+        # Neither folder fleetd looks in holds the workspace.
+        return mock.patch.dict(os.environ, {'REPOS_ROOT': str(empty),
+                                            'FLEETD_WORKSPACE': str(empty)})
 
     def _stopped_unreviewed(self):
         self.assertTrue(self.ws.has(
@@ -402,6 +404,125 @@ class ExecTerminalTest(_Case):
         self.assertEqual(len(self.finalized), 1)
         self.assertTrue(self.ws.has(
             '|META|plan-review|fail|EXEC terminal line not written'))
+
+
+class TicketsRootTest(_Case):
+    """The workspace is found where the worker made it: under the tickets
+    root (`FLEETD_WORKSPACE`), then under REPOS_ROOT. A deployment where the
+    two differ (tickets root `project`, REPOS_ROOT `repos`) used to stop
+    every ticket after EXEC with PLAN_REVIEW_NO_VERDICT."""
+
+    def _roots(self, tickets_root, repos_root):
+        return mock.patch.dict(os.environ, {
+            'FLEETD_WORKSPACE': str(tickets_root),
+            'REPOS_ROOT': str(repos_root)})
+
+    def _reviewed(self):
+        self.assertEqual(self.steps(), ['STEP_2_2'])
+        self.assertIn(str(self.ws.ticket_dir / 'plan-review.md'),
+                      self.spawned[0][1]['instructions'])
+        self.assertFalse(self.ws.has('ticket workspace not resolved'))
+        self.assertEqual(self.finalized, [])
+
+    def test_workspace_only_under_the_tickets_root_is_reviewed(self):
+        self.ws.exec_done()
+        repos = self.ws.root / 'repos'   # holds `app`, no workspace
+        with self._roots(self.ws.root, repos):
+            self.assertTrue(self.dispatch('STEP_2_2'))
+        self._reviewed()
+
+    def test_workspace_only_under_repos_root_is_still_found(self):
+        self.ws.exec_done()
+        elsewhere = self.ws.root / 'elsewhere'
+        elsewhere.mkdir()
+        with self._roots(elsewhere, self.ws.root):
+            self.assertTrue(self.dispatch('STEP_2_2'))
+        self._reviewed()
+
+    def test_equal_folders_are_unchanged(self):
+        self.ws.exec_done()
+        with self._roots(self.ws.root, self.ws.root):
+            self.assertTrue(self.dispatch('STEP_2_2'))
+        self._reviewed()
+
+    def test_the_stop_names_both_folders(self):
+        self.ws.exec_done()
+        with self._no_workspace_both():
+            self.dispatch('STEP_2_2')
+        self.assertTrue(self.ws.has(
+            '|META|plan-review|fail|ticket workspace not resolved under '
+            'the tickets root or REPOS_ROOT'))
+
+    def _no_workspace_both(self):
+        empty = self.ws.root / 'elsewhere'
+        empty.mkdir(exist_ok=True)
+        return self._roots(empty, empty)
+
+    def _post_spawn_ticket_dir(self, tickets_root, repos_root):
+        env_file = self.ws.root / 'ticket.env'
+        env_file.write_text(f'export REPOS_ROOT="{repos_root}"\n')
+        entry = {'generation': 1}
+        with self._roots(tickets_root, 'unused'), \
+                mock.patch.object(router_step, 'post_spawn') as post:
+            self.sup._router_step_post_spawn_locked(
+                TID, entry, 'implement', self.log, str(env_file), {})
+        kwargs = post.call_args.kwargs
+        # REPOS_ROOT still goes to post_spawn as before.
+        self.assertEqual(kwargs['repos_root'], str(repos_root))
+        return kwargs['ticket_dir']
+
+    def test_post_spawn_gets_the_workspace_under_the_tickets_root(self):
+        repos = self.ws.root / 'repos'
+        self.assertEqual(self._post_spawn_ticket_dir(self.ws.root, repos),
+                         str(self.ws.ticket_dir))
+
+    def test_post_spawn_still_finds_the_workspace_under_repos_root(self):
+        elsewhere = self.ws.root / 'elsewhere'
+        elsewhere.mkdir()
+        self.assertEqual(
+            self._post_spawn_ticket_dir(elsewhere, self.ws.root),
+            str(self.ws.ticket_dir))
+
+    def test_post_spawn_with_equal_folders_is_unchanged(self):
+        self.assertEqual(
+            self._post_spawn_ticket_dir(self.ws.root, self.ws.root),
+            str(self.ws.ticket_dir))
+
+
+class WorkspaceDirTest(unittest.TestCase):
+    """`resolve_workspace_dir`: tickets root first, then REPOS_ROOT."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.tickets = self.root / 'project'
+        self.repos = self.root / 'repos'
+        self.tickets.mkdir()
+        self.repos.mkdir()
+
+    def _make(self, where, slug='thing'):
+        path = where / f'{TID}--{slug}'
+        path.mkdir()
+        return str(path)
+
+    def test_unknown_tickets_root_is_repos_root_alone(self):
+        found = self._make(self.repos)
+        self.assertEqual(
+            phase_mod.resolve_workspace_dir(TID, '', str(self.repos)), found)
+
+    def test_tickets_root_wins_over_repos_root(self):
+        found = self._make(self.tickets)
+        self._make(self.repos)
+        self.assertEqual(phase_mod.resolve_workspace_dir(
+            TID, str(self.tickets), str(self.repos)), found)
+
+    def test_several_under_the_tickets_root_is_unresolved(self):
+        self._make(self.tickets, 'a')
+        self._make(self.tickets, 'b')
+        self._make(self.repos)
+        self.assertIsNone(phase_mod.resolve_workspace_dir(
+            TID, str(self.tickets), str(self.repos)))
 
 
 class SkipDecisionTest(unittest.TestCase):

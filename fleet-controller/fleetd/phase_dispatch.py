@@ -1420,6 +1420,23 @@ def _parse_env_file(env_file):
             for name, value in _ENV_EXPORT_RE.findall(text)}
 
 
+def _ticket_dir_matches(tid, root_dir):
+    """Every directory under `root_dir` (depth <= 2) named
+    `{tid}--[a-z0-9-]+`, sorted; [] for no root or no folder."""
+    if not root_dir:
+        return []
+    root = Path(root_dir)
+    if not root.is_dir():
+        return []
+    pattern = re.compile(rf'^{re.escape(tid)}--[a-z0-9-]+$', re.IGNORECASE)
+    matches = []
+    for depth_glob in ('*', '*/*'):
+        for candidate in root.glob(depth_glob):
+            if candidate.is_dir() and pattern.match(candidate.name):
+                matches.append(candidate)
+    return sorted(set(matches))
+
+
 def _resolve_ticket_dir(tid, repos_root):
     """Mirrors `lib/ticket-dir.sh`'s `resolve_ticket_dir`: the one directory
     under `repos_root` (depth <= 2) matching `{tid}--[a-z0-9-]+`.
@@ -1428,21 +1445,30 @@ def _resolve_ticket_dir(tid, repos_root):
     is either found uniquely or it isn't; ambiguity is not this caller's to
     guess at, same as the bash original refusing on `count -eq 2`.
     """
-    if not repos_root:
-        return None
-    root = Path(repos_root)
-    if not root.is_dir():
-        return None
-    pattern = re.compile(rf'^{re.escape(tid)}--[a-z0-9-]+$', re.IGNORECASE)
-    matches = []
-    for depth_glob in ('*', '*/*'):
-        for candidate in root.glob(depth_glob):
-            if candidate.is_dir() and pattern.match(candidate.name):
-                matches.append(candidate)
-    matches = sorted(set(matches))
+    matches = _ticket_dir_matches(tid, repos_root)
     if len(matches) == 1:
         return str(matches[0])
     return None
+
+
+def resolve_workspace_dir(tid, tickets_root, repos_root):
+    """The ticket's workspace where the worker made it.
+
+    A worker runs in the tickets root, and `ticket-setup` creates
+    `{tid}--slug` in its working directory, so the tickets root is looked at
+    first. REPOS_ROOT is looked at only when the tickets root is unknown
+    ('') or holds no match, so a deployment where the two folders are the
+    same, or where the tickets root is unknown, finds what it found before.
+    Several matches under the tickets root are unresolved (None), never a
+    reason to look elsewhere.
+    """
+    if tickets_root:
+        matches = _ticket_dir_matches(tid, tickets_root)
+        if len(matches) == 1:
+            return str(matches[0])
+        if matches:
+            return None
+    return _resolve_ticket_dir(tid, repos_root)
 
 
 def _resolve_worktrees(tid, repos_root):
@@ -1464,7 +1490,7 @@ def _resolve_worktrees(tid, repos_root):
     return sorted(str(p) for p in base.iterdir() if p.is_dir())
 
 
-def _resolve_allowed_paths(templates, tid, env_vars):
+def _resolve_allowed_paths(templates, tid, env_vars, tickets_root=''):
     """Resolve each `{TEMPLATE}` in `templates` against `env_vars`.
 
     Returns `(resolved_paths, disabled_reason)` — exactly one is truthy.
@@ -1482,9 +1508,12 @@ def _resolve_allowed_paths(templates, tid, env_vars):
     resolved = []
     for template in templates:
         if template == '{TICKET_DIR}':
-            path = _resolve_ticket_dir(tid, repos_root)
+            path = resolve_workspace_dir(tid, tickets_root, repos_root)
             if path is None:
-                return [], f'{{TICKET_DIR}} unresolved for {tid!r} under {repos_root!r}'
+                where = (f'{tickets_root!r} or {repos_root!r}'
+                         if tickets_root and tickets_root != repos_root
+                         else repr(repos_root))
+                return [], f'{{TICKET_DIR}} unresolved for {tid!r} under {where}'
             resolved.append(path)
         elif template == '{WORKTREE}':
             paths = _resolve_worktrees(tid, repos_root)
@@ -1522,7 +1551,8 @@ def _claim_predicates(phase, env_vars):
     return predicates
 
 
-def build_phase_contract(table, step_id, tid, env_file=None, ticket_auto_root=None):
+def build_phase_contract(table, step_id, tid, env_file=None, ticket_auto_root=None,
+                         tickets_root=''):
     """The phase contract observer.py's deterministic rules compare against.
 
     Assembled entirely from sources that already exist — `dispatch-table.json`
@@ -1549,7 +1579,7 @@ def build_phase_contract(table, step_id, tid, env_file=None, ticket_auto_root=No
               if phase in LOOP_BEARING_PHASES else [])
 
     allowed_paths, disabled_reason = _resolve_allowed_paths(
-        spawn.get('allowed_paths'), tid, env_vars)
+        spawn.get('allowed_paths'), tid, env_vars, tickets_root=tickets_root)
 
     return {
         'tid': tid,
@@ -1575,12 +1605,13 @@ def contract_path(state_dir, tid, phase):
 
 
 def write_phase_contract(state_dir, table, step_id, tid, env_file=None,
-                         ticket_auto_root=None):
+                         ticket_auto_root=None, tickets_root=''):
     """Write the phase contract at spawn. Never raises — a write failure
     costs the observer's contract-dependent rules for this generation, not
     the spawn itself (same fail-soft posture as `_phase_write_identity`)."""
     contract = build_phase_contract(table, step_id, tid, env_file=env_file,
-                                    ticket_auto_root=ticket_auto_root)
+                                    ticket_auto_root=ticket_auto_root,
+                                    tickets_root=tickets_root)
     try:
         contract_path(state_dir, tid, contract['phase']).write_text(
             json.dumps(contract))
