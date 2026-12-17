@@ -687,19 +687,18 @@ class ABadMoment(_Case):
     def test_an_error_after_the_append(self):
         """An error in the middle of a write: never "not recorded"."""
         for h, page, click in self.both():
-            real = dc.Outcome
+            real = lg.Ledger.append_locked
 
-            def broken(code, record=None, *args, **kwargs):
-                if record is not None and record['kind'] == 'decision' and (
-                        not kwargs.get('duplicate')):
+            def broken(ledger, kind, *args, **kwargs):
+                got = real(ledger, kind, *args, **kwargs)
+                if kind == 'decision':
                     raise RuntimeError('x')
-                return real(code, record, *args, **kwargs)
-            with mock.patch.object(dc, 'Outcome', broken):
+                return got
+            with mock.patch.object(lg.Ledger, 'append_locked', broken):
                 got = click()
             self.assertEqual((got[0], got[1]['code'], got[1]['recorded']),
                              (500, 'INTERNAL', None))
-            # The ledger took the append back or kept it: either way the
-            # same click settles it.
+            self.assertEqual(len(self.decisions(h)), 1)
             got = click()
             self.assertEqual((got[0], got[1]['recorded']), (200, True))
             self.assertEqual(len(self.decisions(h)), 1)
