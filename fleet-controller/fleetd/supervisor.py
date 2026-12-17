@@ -8331,9 +8331,12 @@ class Supervisor:
         copy = self._facts_mod.plan_copy(plan) if implement else None
         if implement and copy is None:
             raise EnforceRefused(tid, 'FILES_NOT_PLACED', 'the plan')
+        risks = self._facts.risks_approved(tid) if implement else ''
         told = self._facts.for_worker(tid)
-        if told is None:
+        if told is None or risks is None:
             raise EnforceRefused(tid, 'FACTS_PENDING')
+        if implement:
+            copy[_exchange.APPROVED_RISKS] = risks.encode()
         *texts, seen, known = told
         try:
             _exchange.place(str(self._state_dir), tid, *texts, plan=copy)

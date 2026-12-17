@@ -218,7 +218,8 @@ class Placing(_Case):
         h.begin()
         h.observe()
         self.assertTrue(dispatch(h, 'STEP_4'))
-        self.assertEqual({'change/tasks.md', 'change/design.md', 'notes.md'},
+        self.assertEqual({'change/tasks.md', 'change/design.md', 'notes.md',
+                          'approved-risks'},
                          set(self.tree(h)))
         got = h.resolve()
         self.assertEqual(got.returncode, 0, got.stderr)

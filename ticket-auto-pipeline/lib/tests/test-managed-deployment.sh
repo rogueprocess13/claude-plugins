@@ -362,6 +362,25 @@ if [ "$EUID" -ne 0 ]; then
 fi
 risk_stop unacknowledged "mv \"\$X/TST-1.plan\" \"\$R/gone\"" "mv \"\$R/gone\" \"\$X/TST-1.plan\"" "fleetd gives its worker the approved plan"
 
+# An earlier version of the risk passes only when control says that the person
+# saw it, or that the approval was the pipeline's own (5.10).
+risk_new
+earlier=$(printf '%s' '| gone | all |' | sha256sum | cut -d' ' -f1)
+set_manifest ".regression_risks = [{risk: \"$earlier\", plain: true, body: \"| gone | all |\"}] + .regression_risks"
+risk_check && bad "an earlier version nobody saw: no stop" || ok
+for said in "by=person" "by=person ${earlier:0:12}"; do
+  printf '%s\n' $said >"$X/TST-1.plan/approved-risks"
+  risk_check && bad "an earlier version not on the list ($said): no stop" || ok
+done
+for said in "by=person $earlier" "by=policy"; do
+  printf '%s\n' $said >"$X/TST-1.plan/approved-risks"
+  risk_check && ok || bad "an earlier version, $said: $out"
+done
+printf 'by=person\n' >"$X/TST-1.plan/approved-risks"
+out=$(in_worker bash "$L/regression-risk.sh" check TST-1 "$TD/notes.md" --log-file "$R/auto.log") && bad "no auto log: no stop" || ok
+echo '2026-01-01T00:00:00Z|META|autonomy|info|auto' >"$R/auto.log"
+out=$(in_worker bash "$L/regression-risk.sh" check TST-1 "$TD/notes.md" --log-file "$R/auto.log") && ok || bad "auto waits for an earlier version: $out"
+
 # ── Reconcile reads the answers, never a comment (4.8) ───────────────────────
 root_new
 X="$R/exchange/TST-1"

@@ -95,6 +95,7 @@ TYPES = lf.TYPES + POLICY_ONLY_TYPES
 POLICY_REPEAT_FIELDS = ('scheme', 'content_id', 'answer', 'rule',
                         'generation', 'position')
 TERMINAL_CHANNEL = 'terminal'
+DASHBOARD_CHANNEL = 'dashboard'
 
 DEFAULT_TTL_SECS = 72 * 3600
 CLOCK_AHEAD_BOUND_SECS = 24 * 3600
@@ -504,7 +505,8 @@ def record_policy(ledger, ticket, type_, compute, rule, answer='allow',
 def request_and_decide(ledger, ticket, type_, compute, question, options,
                        answer, operator, channel, authorise,
                        ttl=DEFAULT_TTL_SECS, generation=None, plan_id=None,
-                       position=None, client_ref=None, ext=None):
+                       position=None, client_ref=None, ext=None,
+                       request_ext=None):
     """Create a request and record a person's decision on it, both under
     one hold of the writer's lock, so no other writer can supersede or
     void the request in between. For a person who decides where the
@@ -526,7 +528,9 @@ def request_and_decide(ledger, ticket, type_, compute, question, options,
     The content is computed once, before the lock: the request and the
     decision name that one content id and display snapshot. An open
     request of the ticket and type is superseded by the new one, as in
-    `create_request`. `ext` goes on the decision record.
+    `create_request`. `ext` goes on the decision record, `request_ext` on
+    the request: a kill between the two leaves the request, and it must say
+    what it was for.
 
     After `LEDGER_OUTCOME_UNKNOWN` on the request, nothing more is
     written; on the decision, the request stands open. Either way read
@@ -544,8 +548,9 @@ def request_and_decide(ledger, ticket, type_, compute, question, options,
     if (not isinstance(options, list) or not isinstance(answer, str)
             or answer not in options):
         return Outcome(ANSWER_INVALID)
-    if ext is not None and not isinstance(ext, dict):
-        return Outcome(BAD_ARGUMENT, detail='ext')
+    for extra in (ext, request_ext):
+        if extra is not None and not isinstance(extra, dict):
+            return Outcome(BAD_ARGUMENT, detail='ext')
     scheme = cid.TYPE_SCHEMES[type_]
     found, refused = _computed(compute, ticket, type_, scheme)
     if refused:
@@ -580,7 +585,7 @@ def request_and_decide(ledger, ticket, type_, compute, question, options,
             'plan_id': plan_id,
             'position': position,
             'supersedes': before['request'] if before is not None else None,
-        }, {lg.BLOBS_KEY: sorted(computed.blobs)})
+        }, {**(request_ext or {}), lg.BLOBS_KEY: sorted(computed.blobs)})
         if not made.written:
             return _from_result(made)
         decided = _from_result(ledger.append_locked('decision', {
@@ -908,3 +913,65 @@ def answers(ledger, ticket, epoch):
     if isinstance(result, Answers):
         return result
     return Answers(result.code, {}, {})
+
+
+# ── What a person is shown ──────────────────────────────────────────────────
+
+OPEN, EXPIRED, SUPERSEDED, DECIDED = 'open', 'expired', 'superseded', 'decided'
+#: `state`: one of the four above. `decision`: the record, when decided.
+#: `rejected`: whether the latest decision for this very content is a "no".
+View = namedtuple('View', 'request state decision rejected')
+
+
+def _view(ledger, request):
+    index, rid = ledger.index, request['request']
+    decision = index.decision_of.get(rid)
+    if decision is not None:
+        state = DECIDED
+    elif rid in index.voids or rid in index.superseded:
+        state = SUPERSEDED
+    elif _expired(request, effective_time(ledger)):
+        state = EXPIRED
+    else:
+        state = OPEN
+    latest = next((r for r in _of_pair(index, request['ticket'],
+                                       request['type'])
+                   if r['kind'] == 'decision' and _tied(index, r)
+                   and r['content_id'] == request['content_id']), None)
+    return View(request, state, decision,
+                latest is not None and latest['answer'] == 'reject')
+
+
+def view(ledger, request_id):
+    """(code, `View` or None) of one request: `OK`, `REQUEST_UNKNOWN`, or
+    the ledger's code."""
+    def action():
+        request = ledger.index.requests.get(request_id)
+        return ((REQUEST_UNKNOWN, None) if request is None
+                else (OK, _view(ledger, request)))
+
+    result = _locked(ledger, action)
+    return (result.code, None) if isinstance(result, Outcome) else result
+
+
+def open_requests(ledger, types):
+    """(code, [`View`]) of the open requests of `types`, the oldest
+    first."""
+    def action():
+        shown = [_view(ledger, ledger.index.requests[rid]) for pair, rid
+                 in ledger.index.open_by_pair.items() if pair[1] in types]
+        return OK, sorted((v for v in shown if v.state == OPEN),
+                          key=lambda v: v.request['seq'])
+
+    result = _locked(ledger, action)
+    return (result.code, []) if isinstance(result, Outcome) else result
+
+
+def by_client_ref(ledger, ticket, type_, client_ref):
+    """(code, a person's decision of this pair with this `client_ref`, or
+    None): the same click once more."""
+    result = _locked(ledger, lambda: (OK, next(
+        (r for r in _of_pair(ledger.index, ticket, type_)
+         if r['kind'] == 'decision' and r['client_ref'] == client_ref),
+        None)))
+    return (result.code, None) if isinstance(result, Outcome) else result
