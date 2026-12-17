@@ -17,6 +17,17 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## fleet-controller 0.139.1 (2026-12-17) — the decision contract, two corrections
+
+- `docs/decision-interface.md`: an empty part text is followed by one line break
+  in the stored text, as `content_id._display` writes it (the example file
+  already hashes so). The sentence said the opposite.
+- The same page names the characters a page must show visibly by Unicode class
+  (`Cc`, `Cf`, `Zl`, `Zp`, `Default_Ignorable_Code_Point`, and `U+2800`), not
+  by a list of ranges that missed the variation selectors supplement.
+- The `allow-growth` line of `plain-writes.tsv` from 0.139.0 is used up and
+  removed.
+
 ## 0.223.0 / fleet-controller 0.139.0 (2026-12-17) — a person decides on the dashboard
 
 Seventh slice (E4) of control enforcement. Managed deployments only, and **those now start workers**, when the whole self-check passes. With no deployment file, and with a trusted one that does not say `managed`, nothing changes. Not a security boundary while fleetd and its workers are one Linux user.

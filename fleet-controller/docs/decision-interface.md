@@ -123,10 +123,12 @@ part's `name`, `question`, `other_plan`, the old and new values of a
 directive, and a `value` whose `by` is `worker`. Show such text as the words
 of a worker, as plain text: no HTML, no Markdown that loads or links
 anything. It can say that it is approved, or that it comes from fleetd. fleetd
-sends characters that cannot be seen as they are: show control, zero-width and
-direction characters (`U+200B` to `U+200F`, `U+202A` to `U+202E`, `U+2060` to
-`U+2069`, `U+FEFF`) as visible signs, or a person reads another text than the
-worker will.
+sends characters that cannot be seen as they are: show every character of the
+Unicode classes `Cc`, `Cf`, `Zl`, `Zp` and `Default_Ignorable_Code_Point`, and
+`U+2800`, as a visible sign (line break and tab excepted), or a person reads
+another text than the worker will. A fixed list of ranges is not enough: the
+variation selectors from `U+E0100` to `U+E01EF`, for example, can carry any
+bytes.
 
 ## What the person sees is what is bound
 
@@ -155,8 +157,8 @@ out. Put the parts together in their order; the sha256 of the result is
 === <name>: missing ===\n                                a missing part
 ```
 
-and add one `\n` after a text that does not end with one (an empty text does
-not). When a check fails, show no buttons and reload.
+and add one `\n` after a text that does not end with one (an empty text too:
+it gives a lone `\n`). When a check fails, show no buttons and reload.
 
 `risks` are parts without a name. One with `missing` was recorded and
 its text was not kept. They are not in the stored text, so `snapshot_sha256`
