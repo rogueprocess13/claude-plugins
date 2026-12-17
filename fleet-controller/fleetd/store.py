@@ -399,8 +399,7 @@ class FleetStore:
         """
         return f'hold:{tid}:g{int(generation)}:a{int(attempt)}'
 
-    def set_hold(self, tid, kind, hold_id, reason='', generation=0,
-                 counted=False):
+    def set_hold(self, tid, kind, hold_id, reason='', generation=0):
         """Park a ticket at a hold — a conditional UPDATE, not a read-then-write.
 
         `WHERE held = 0` makes the rowcount the whole idempotency proof
@@ -410,9 +409,8 @@ class FleetStore:
         row rather than a live process because that is what lets an
         indefinite wait for a human survive a fleetd restart.
 
-        `hold_attempts` counts the gate's tries and how often a worker
-        stopped to ask. A hold that asks a person (`decision`) is neither,
-        unless it stands for a worker's hold block (`counted`).
+        `hold_attempts` counts the gate's tries. A hold that asks a person
+        (`decision`) is not one.
         """
         if kind == DECISION_HOLD:
             self._allow_decision_holds()
@@ -424,7 +422,7 @@ class FleetStore:
             'hold_attempts = hold_attempts + ?, updated_at = ? '
             'WHERE tid = ? AND held = 0',
             (kind, hold_id, reason or '', now, int(generation),
-             int(kind != DECISION_HOLD or counted), now, tid))
+             int(kind != DECISION_HOLD), now, tid))
         self.conn.commit()
         return cur.rowcount
 

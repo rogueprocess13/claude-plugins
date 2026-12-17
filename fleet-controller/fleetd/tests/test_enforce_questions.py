@@ -9,7 +9,9 @@ takes an answer yet: `answer` calls the ledger's own function.
 
 import hashlib
 import json
+import os
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -25,8 +27,10 @@ from fleetd import content_id as cid  # noqa: E402
 from fleetd import decisions as dc  # noqa: E402
 from fleetd import facts as facts_mod  # noqa: E402
 from fleetd import gate_hold  # noqa: E402
+from fleetd import redact  # noqa: E402
 from fleetd import spawn_hold  # noqa: E402
 from fleetd import supervisor as sup_mod  # noqa: E402
+from fleetd.tests import _cycle_trace as ct  # noqa: E402
 
 TID = m.TID
 TYPE = 'open-question-answer'
@@ -119,6 +123,10 @@ class _Case(ea._Case):
     def intake(self, h):
         h.sup._human_hold_intake_last_run = None
         h.sup._human_hold_intake_due()
+
+    def blocks(self, h):
+        """The hold blocks a person was asked about."""
+        return len({r['ext']['block'] for r in self.asks(h)} - {''})
 
     def log(self, h, word):
         return [line for line in h.log.read_text().splitlines()
@@ -495,9 +503,8 @@ class Merge(_Case):
         dispatch(h, 'STEP_4')
         h.sup._children.remove(TID)
         with mock.patch.object(dc, 'answers',
-                               return_value=dc.Answers('BUSY', {})):
+                               return_value=dc.Answers('BUSY', {}, {})):
             self.assertEqual(h.sup._enforce_merge(TID, 'auto'), 'NOT_READY')
-
 
     def test_the_review_runs_again_after_the_answer(self):
         h = self.auto()
@@ -658,14 +665,13 @@ class Block(_Case):
         h = self.stopped('Which one?')
         row = h.hold()
         self.assertEqual((row['hold_kind'], row['hold_reason'],
-                          row['position'], row['hold_attempts']),
+                          row['position'], self.blocks(h)),
                          ('decision', 'question-open', 'STEP_4', 1))
         for _ in range(3):
             self.intake(h)
             h.passes()
-        self.assertEqual((h.hold()['hold_attempts'], len(self.asks(h)),
-                          len(self.asked()), len(self.comments)),
-                         (1, 1, 1, 1))
+        self.assertEqual((len(self.asks(h)), len(self.asked()),
+                          len(self.comments)), (1, 1, 1))
         (args, kwargs), = self.comments
         self.assertEqual(args[3], [(1, '`Which one?`')])
         self.assertTrue(kwargs['dashboard'])
@@ -678,8 +684,7 @@ class Block(_Case):
         self.assertIsNone(h.hold())  # its worker runs
         h.sup._children.remove(TID)
         self.intake(h)
-        self.assertEqual((self.question_hold(h), h.hold()['hold_attempts']),
-                         (('question-open', 'STEP_4'), 1))
+        self.assertEqual(self.question_hold(h), ('question-open', 'STEP_4'))
 
     def test_a_tracker_comment_is_never_asked_about(self):
         with mock.patch.object(gate_hold, 'probe_human_answer') as probe:
@@ -702,8 +707,7 @@ class Block(_Case):
             self.intake(h)
             h.passes()
         row = sup_mod._store_get_ticket(str(h.state_dir), TID)
-        self.assertEqual((row['held'], row['hold_attempts'],
-                          len(self.asks(h))), (0, 1, 1))
+        self.assertEqual((row['held'], len(self.asks(h))), (0, 1))
         self.assertEqual(len(self.log(h, '|META|human-hold-released|')), 1)
 
     def test_one_of_two_answered(self):
@@ -715,7 +719,7 @@ class Block(_Case):
         self.assertEqual(self.shown(h), ['Which one?', 'And when?'])
         self.assertEqual((self.log(h, 'human-hold-released'), self.cleared),
                          ([], []))
-        self.assertEqual(h.hold()['hold_attempts'], 1)
+        self.assertEqual(self.blocks(h), 1)
         self.answer(h)
         h.passes()
         self.assertIsNone(h.hold())
@@ -771,7 +775,8 @@ class Block(_Case):
 
     def test_the_answers_a_worker_offers(self):
         h = self.stopped({'text': 'Which one?', 'options': [
-            'left', 'Right!', 'answered', 'left', 7, 'x' * 33,
+            'left', 'Right!', 'answered', 'left', 7, 'x' * 33, 'approve',
+            'reject',
             *(f'o{n}' for n in range(20))]})
         (request,) = self.asks(h)
         self.assertEqual(len(request['options']), 16)
@@ -813,14 +818,13 @@ class Block(_Case):
         for n in range(most):
             h.worker((block(f'Question {n}?'),))
             h.passes()
-            self.assertEqual(h.hold()['hold_attempts'], n + 1)
+            self.assertEqual(self.blocks(h), n + 1)
             self.answer(h)
             h.passes(2)
         h.worker((block('One more?'),))
         h.passes(2)
         self.assertIsNone(h.hold())
         self.assertEqual(h.queued(), [])
-        print('EV', h.events, h.log.read_text()[-600:])
         ends = [e for e in h.events if 'terminal' in e]
         self.assertEqual([e['gate_stop_code'] for e in ends],
                          ['HUMAN_HOLD_EXHAUSTED'])
@@ -855,6 +859,671 @@ class Block(_Case):
             h.sup._human_hold_intake_due()
             h.sup._human_hold_intake_due()
             self.assertEqual(intake.call_count, 1)
+
+
+class LastStep(_Case):
+    """S1: a ticket that is not merged ends only when fleetd knows that no
+    question is open; after the retro worker too."""
+
+    def retro(self, needed=True):
+        patches = [mock.patch.object(
+            module, name, return_value=sup_mod._phase_mod.RetroDecision(
+                needed, (), False)) for module, name in (
+                    (sup_mod._phase_mod, 'needs_retro'),
+                    (sup_mod._router_step_mod, 'retro_check'))]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def at_the_end(self, how='none'):
+        h = self.auto()
+        dispatch(h, 'STEP_4')
+        h.sup._children.remove(TID)
+        if how == 'merged':
+            h.merge_seen(PR)
+        elif how != 'none':
+            h.verified(PR)
+        return h
+
+    def left(self, h):
+        return [text for _tid, text in self.told if 'is merged' in text]
+
+    def test_notes_that_cannot_be_read(self):
+        for how in ('none', 'open'):
+            for spoil in ('gone', 'link'):
+                with self.subTest(how=how, spoil=spoil):
+                    h = self.at_the_end(how)
+                    notes = h.ticket_dir / 'notes.md'
+                    text = notes.read_text()
+                    notes.unlink()
+                    if spoil == 'link':
+                        notes.symlink_to('/etc/hostname')
+                    self.told.clear()
+                    self.assertFalse(dispatch(h, 'STEP_6'))
+                    h.passes(3)
+                    self.assertEqual((h.waits(), h.hold(), h.queued()),
+                                     ('NOTES_UNREADABLE', None,
+                                      ['enforce-resume']))
+                    self.assertFalse(h.rec.run_done(TID))
+                    self.assertEqual(len(self.told), 1, self.told)
+                    self.restart(h)
+                    h.passes(2)
+                    self.assertFalse(h.rec.run_done(TID))
+                    self.assertEqual(len(self.told), 1)
+                    notes.unlink(missing_ok=True)
+                    notes.write_text(text)
+                    h.passes(2)
+                    self.assertTrue(h.rec.run_done(TID))
+
+    def test_a_slow_ledger(self):
+        """A question that only the last worker's log still has."""
+        h = self.at_the_end()
+        h.add(block('Which one?'))
+        h.sup._enforce_busy_until = time.monotonic() + 600
+        self.assertFalse(dispatch(h, 'STEP_6'))
+        h.drain()
+        self.assertEqual((h.waits(), h.rec.run_done(TID)),
+                         ('FACTS_PENDING', False))
+        h.sup._enforce_busy_until = 0
+        h.passes(3)
+        self.assertEqual(self.shown(h), ['Which one?'])
+        self.assertFalse(h.rec.run_done(TID))
+
+    def test_a_slow_ledger_and_nothing_seen(self):
+        h = self.at_the_end()
+        h.sup._enforce_busy_until = time.monotonic() + 600
+        self.assertFalse(dispatch(h, 'STEP_6'))
+        self.assertEqual(h.waits(), 'FACTS_PENDING')
+        h.sup._enforce_busy_until = 0
+        h.passes(2)
+        self.assertTrue(h.rec.run_done(TID))
+
+    def test_merged_with_a_block_the_ledger_does_not_have(self):
+        for busy in (False, True):
+            with self.subTest(busy=busy):
+                h = self.at_the_end('merged')
+                self.told.clear()
+                h.add(block('Which one?', 'And when?'))
+                answers = dc.answers
+                with mock.patch.object(
+                        dc, 'answers', (lambda *a: dc.Answers(
+                            'LEDGER_BUSY', {}, {})) if busy else answers):
+                    self.assertTrue(dispatch(h, 'STEP_6'))
+                h.passes(2)
+                self.assertTrue(h.rec.run_done(TID))
+                (text,) = self.left(h)
+                self.assertIn('2 questions are still open', text)
+                self.assertIn('The first: `Which one?`', text)
+                # Its outcome is the end, not "held".
+                self.assertIn('retired', self.log(
+                    h, '|META|human-hold-released|')[0])
+
+    def test_the_retro_worker_asks(self):
+        for kind in ('bullet', 'block'):
+            for how in ('none', 'merged'):
+                with self.subTest(kind=kind, how=how):
+                    h = self.at_the_end(how)
+                    self.retro()
+                    self.told.clear()
+                    self.assertTrue(dispatch(h, 'STEP_6'))
+                    self.assertEqual(self.spawned(h), ['STEP_4', 'STEP_6'])
+                    if kind == 'bullet':
+                        self.notes(h, bullets('Which one?'))
+                    h.worker((block('Which one?'),) if kind == 'block'
+                             else (), 'PASS')
+                    h.passes(2)
+                    if how == 'merged':
+                        self.assertTrue(h.rec.run_done(TID))
+                        self.assertIn('`Which one?`', self.left(h)[0])
+                        continue
+                    self.assertEqual(self.question_hold(h),
+                                     ('question-open', 'STEP_6'))
+                    self.assertEqual(len(self.asked()), 1)
+                    self.assertFalse(h.rec.run_done(TID))
+                    self.answer(h)
+                    h.passes(3)
+                    # No second retro, and the end.
+                    self.assertTrue(h.rec.run_done(TID))
+                    self.assertEqual(self.spawned(h), ['STEP_4', 'STEP_6'])
+
+    def test_a_retro_that_takes_the_notes_away(self):
+        h = self.at_the_end()
+        self.retro()
+        dispatch(h, 'STEP_6')
+        text = (h.ticket_dir / 'notes.md').read_text()
+        (h.ticket_dir / 'notes.md').unlink()
+        h.worker((), 'PASS')
+        h.passes(2)
+        self.assertEqual((h.waits(), h.rec.run_done(TID)),
+                         ('NOTES_UNREADABLE', False))
+        self.notes(h, text)
+        h.passes(2)
+        self.assertTrue(h.rec.run_done(TID))
+        self.assertEqual(self.spawned(h), ['STEP_4', 'STEP_6'])
+
+    def test_answered_is_not_left_open(self):
+        """Also the outcome of the run is its end: a block whose flag could
+        not be cleared has no release line yet."""
+        for how in ('none', 'merged'):
+            with self.subTest(how=how):
+                h = self.at_the_end(how)
+                self.notes(h, bullets('Which one?'))
+                h.add(block('Which one?'))
+                h.sup._see_questions(TID, 'STEP_4')
+                h.rec.ask_question(TID, 'hold:x', 1, 'STEP_6',
+                                   h.sup._open_block(TID),
+                                   block=h.sup._hold_block(TID)[0])
+                self.answer(h)
+                self.told.clear()
+                self.assertTrue(dispatch(h, 'STEP_6'))
+                h.passes()
+                self.assertTrue(h.rec.run_done(TID))
+                self.assertEqual(self.told, [])
+                self.assertEqual(
+                    len(self.log(h, '|META|human-hold-released|')), 1)
+
+    def test_a_retro_with_nothing_to_ask(self):
+        h = self.at_the_end()
+        self.retro()
+        dispatch(h, 'STEP_6')
+        h.worker((), 'PASS')
+        h.drain()
+        self.assertTrue(h.rec.run_done(TID))
+
+
+class Poll(_Case):
+    """S2: a held ticket learns of its merge through the real merge poll."""
+
+    def sweep(self, h, state='MERGED'):
+        """One sweep by the real `merge-poll.sh`, GitHub a stub. The calls
+        it made."""
+        bin_dir = h.root / 'bin'
+        bin_dir.mkdir(exist_ok=True)
+        calls = h.root / 'gh-calls'
+        gh = bin_dir / 'gh'
+        gh.write_text(
+            f'#!/bin/sh\necho "$*" >>{calls}\n'
+            f'echo \'{{"state":"{state}","mergedAt":"2099-01-01T00:00:00Z",'
+            '"mergeCommit":{"oid":"abc"},"baseRefName":"develop",'
+            '"mergedBy":{"login":"x"}}\'\n')
+        gh.chmod(0o755)
+        calls.unlink(missing_ok=True)
+        lib = HERE.parents[2] / 'ticket-auto-pipeline' / 'lib'
+        with mock.patch.object(sup_mod._phase_mod, 'ticket_auto_lib_dir',
+                               return_value=lib), \
+                mock.patch.dict(os.environ, {
+                    'PATH': f'{bin_dir}:{os.environ["PATH"]}'}):
+            h.sup._merge_poll_sweep()
+        return calls.read_text().splitlines() if calls.exists() else []
+
+    def waiting(self, step, unreadable=False):
+        h = self.auto()
+        dispatch(h, 'STEP_4')
+        h.sup._children.remove(TID)
+        h.verified(PR)
+        if unreadable:
+            (h.ticket_dir / 'notes.md').unlink()
+        else:
+            self.notes(h, bullets('Which one?'))
+        with mock.patch.object(h.rec, 'asked_at', return_value=''):
+            dispatch(h, step)
+        h.passes(2)
+        self.told.clear()
+        return h
+
+    def test_held_and_then_merged_by_a_person(self):
+        for step in ('STEP_4_6', 'STEP_5', 'STEP_6'):
+            for unreadable in (False, True):
+                with self.subTest(step=step, unreadable=unreadable):
+                    h = self.waiting(step, unreadable)
+                    h.passes(2)
+                    self.assertFalse(h.rec.run_done(TID))
+                    self.assertEqual(len(self.sweep(h)), 1)
+                    h.passes(3)
+                    self.assertTrue(h.rec.run_done(TID))
+                    self.assertIsNone(h.hold())
+                    self.assertEqual(
+                        len([t for _i, t in self.told if 'is merged' in t]),
+                        1)
+                    self.assertEqual(self.sweep(h), [])
+
+    def test_still_open(self):
+        h = self.waiting('STEP_6')
+        self.assertEqual(len(self.sweep(h, 'OPEN')), 1)
+        h.passes(2)
+        self.assertIsNotNone(h.hold())
+        self.assertEqual(self.sweep(h, 'OPEN'), [])  # ten minutes apart
+
+    def test_held_for_longer_than_the_poll_looks_back(self):
+        h = self.waiting('STEP_6')
+        with h.rec._lock:
+            h.rec.index.starts[TID]['ts'] = '2000-01-01T00:00:00Z'
+        self.assertEqual(len(self.sweep(h)), 1)
+
+    def test_after_a_restart_and_with_the_place_in_memory(self):
+        h = self.waiting('STEP_6', True)
+        with mock.patch.object(sup_mod, '_queue_append_entry',
+                               side_effect=OSError(28, 'full')):
+            dispatch(h, 'STEP_6')
+            self.assertIn(TID, h.sup._park_pending)
+            sup_mod._store_record_position(str(h.state_dir), TID, 'STEP_4')
+            self.assertEqual(h.sup._merge_would_release(), {TID})
+        h.sup._park_retry_locked()
+        self.restart(h)
+        h.passes()
+        self.assertEqual(h.sup._merge_would_release(), {TID})
+
+    def test_a_pair_that_was_not_verified_before_a_restart(self):
+        h = self.waiting('STEP_6')
+        with h.rec._lock:
+            facts = h.rec.index.tickets[TID]
+            facts.prs_verified = []
+            facts.prs_seen = [PR, ('acme/web', 13)]
+            facts.branch = {'ticket': 'feat/x', 'base': 'develop',
+                            'integration': 'develop'}
+        read = []
+        h.rec._pr_read = lambda repo, n, timeout=0: read.append((repo, n))
+        self.sweep(h)
+        self.assertEqual(read, [PR])
+        self.sweep(h)                       # that one backs off
+        self.assertEqual(read, [PR, ('acme/web', 13)])
+
+    def test_who_is_not_asked_for(self):
+        """An earlier step, and a wait that a merge does not end."""
+        h = self.waiting('STEP_4')
+        self.assertEqual(h.sup._merge_would_release(), set())
+        h = self.auto()
+        sup_mod._store_record_position(str(h.state_dir), TID, 'STEP_6')
+        h.sup._spawn_holds.refused(TID, 'PLAN_UNREADABLE')
+        self.assertEqual(h.sup._merge_would_release(), set())
+
+    def test_the_cost_of_fifty(self):
+        """Two reads of GitHub per sweep, however many tickets wait."""
+        h = self.auto()
+        tids = [f'T-{n}' for n in range(50)]
+        for n, tid in enumerate(tids):
+            with h.rec._lock:
+                facts = h.rec.index.ticket(tid)
+                facts.since = m.CLICK
+                facts.prs_seen = facts.prs_verified = [('acme/web', 100 + n)]
+        with mock.patch.object(h.sup, '_merge_would_release',
+                               return_value=set(tids)):
+            self.assertEqual(len(h.sup._merge_poll_other_pairs()), 50)
+            self.assertEqual(len(self.sweep(h, 'OPEN')), 2)
+
+
+class Again(_Case):
+    """S3: a block with a question that was answered is a new one."""
+
+    def stopped(self, text='Which one?'):
+        h = self.auto()
+        dispatch(h, 'STEP_4')
+        h.worker((block(text),))
+        h.passes(2)
+        self.answer(h, text='The left one.')
+        h.passes(2)
+        return h
+
+    def again(self, h, text='Which one?'):
+        # The log has seconds; two blocks of two workers are never alike.
+        with mock.patch.object(ct, 'TS', f'2026-12-10T00:00:{len(h.forks):02d}Z'):
+            h.worker((block(text),))
+        h.passes(2)
+
+    def test_asked_counted_and_told(self):
+        h = self.stopped()
+        self.again(h)
+        self.assertEqual(self.question_hold(h), ('question-open', 'STEP_4'))
+        first, second = self.asks(h)
+        self.assertEqual((self.blocks(h), second['ext']['again_of']),
+                         (2, first['ext']['key']))
+        self.assertEqual(len(self.asked()), 2)
+        self.assertIn('answered before in this run, with `The left one.`',
+                      self.asked()[1])
+        self.assertIn('The left one.', self.comments[-1][0][3][0][1])
+        # A restart and a second read of the same line ask nothing more.
+        self.restart(h)
+        for _ in range(2):
+            self.intake(h)
+            h.passes()
+        self.assertEqual((len(self.asks(h)), len(self.asked())), (2, 2))
+        self.answer(h, text='Really the left one.')
+        h.passes(2)
+        self.assertIsNone(h.hold())
+        self.assertEqual(self.spawned(h), ['STEP_4'] * 3)
+        self.again(h)
+        self.assertIn('with `Really the left one.`', self.asked()[-1])
+        self.assertEqual(self.asks(h)[-1]['ext']['again_of'],
+                         first['ext']['key'])
+
+    def test_a_worker_that_never_reads_the_answer_comes_to_an_end(self):
+        h = self.stopped()
+        for _ in range(gate_hold.human_hold_max_attempts() - 1):
+            self.again(h)
+            self.answer(h)
+            h.passes(2)
+        self.again(h)
+        self.assertEqual([e['gate_stop_code'] for e in h.events
+                          if 'terminal' in e], ['HUMAN_HOLD_EXHAUSTED'])
+
+    def test_the_intake_takes_in_no_draft_of_a_running_worker(self):
+        self.flag = 'failed'
+        h = self.stopped()
+        self.notes(h, bullets('A draft?'))
+        self.intake(h)
+        self.notes(h, bullets())
+        h.drain()
+        self.assertEqual(h.rec.open_keys(TID), [])
+
+    def test_the_same_block_read_again(self):
+        """Its release line is missing: it is answered all the same, and
+        the next block is new all the same."""
+        self.flag = 'failed'
+        for restart in (True, False):
+            h = self.stopped()
+            self.assertEqual(self.log(h, 'human-hold-released'), [])
+            if restart:
+                self.restart(h)
+                h.sup._children.remove(TID)
+                self.intake(h)
+                h.passes(2)
+                self.assertEqual((h.hold(), len(self.asks(h))), (None, 1))
+                continue
+            self.again(h)
+            self.assertEqual(len(self.asks(h)), 2)
+
+    def test_the_flag_is_tried_again_while_a_worker_runs(self):
+        """N7: the flag only. A line would hide a block that the worker
+        writes in between."""
+        self.flag = 'failed'
+        h = self.stopped()
+        self.assertIsNotNone(h.sup._children.get(TID))
+        self.cleared.clear()
+        self.flag = 'cleared'
+        self.intake(h)
+        self.intake(h)
+        self.assertEqual((self.cleared, self.log(h, 'human-hold-released')),
+                         ([TID], []))
+        self.flag = 'failed'
+        with mock.patch.object(ct, 'TS', '2026-12-10T00:01:00Z'):
+            h.add(block('And this?'))
+        self.intake(h)                      # its own question is open
+        self.assertEqual(self.cleared, [TID])
+        h.worker()
+        h.passes(2)
+        self.assertEqual(self.shown(h)[-1], 'And this?')
+
+    def test_a_block_written_while_the_flag_is_cleared(self):
+        h = self.auto()
+        dispatch(h, 'STEP_4')
+        h.worker((block('Which one?'),))
+        h.passes(2)
+        self.answer(h)
+
+        def late(tid, **k):
+            with mock.patch.object(ct, 'TS', '2026-12-10T00:01:00Z'):
+                h.add(block('And this?'))
+            return 'cleared'
+        with mock.patch.object(gate_hold, 'clear_needs_info_on_release',
+                               late):
+            h.sup._decision_hold_pass()
+        self.assertEqual(self.log(h, 'human-hold-released'), [])
+
+    def test_a_release_line_at_a_plan_step(self):
+        """N2: a worker can write one; the ledger still has the question."""
+        h = self.auto()
+        dispatch(h, 'STEP_1')
+        h.worker((block('Which one?'), 'APPRAISE|appraise|done|ok'), 'PASS')
+        h.passes()
+        h.add('META|human-hold-released|info|me')
+        self.restart(h, store_too=True)
+        before = self.spawned(h)
+        dispatch(h, 'STEP_1')
+        h.passes(2)
+        self.assertEqual((self.question_hold(h)[0], self.spawned(h)),
+                         ('question-open', before))
+
+    def test_a_block_after_an_answered_bullet(self):
+        h = self.auto()
+        self.notes(h, bullets('Which one?'))
+        dispatch(h, 'STEP_4')
+        h.passes()
+        self.answer(h)
+        h.passes(2)
+        self.again(h)
+        self.assertEqual((len(self.asks(h)), self.blocks(h)), (2, 1))
+
+    def test_killed_or_full_in_between(self):
+        for broken in ('ledger', 'row', 'request'):
+            with self.subTest(broken=broken):
+                h = self.stopped()
+                h.sup._children.remove(TID)
+                h.add(block('Which one?', reason='again'))
+                target = {'ledger': (dc, 'answers'),
+                          'row': (sup_mod, '_store_set_hold'),
+                          'request': (dc, 'create_request')}[broken]
+                with mock.patch.object(*target, return_value={
+                        'ledger': dc.Answers('LEDGER_BUSY', {}, {}),
+                        'row': None,
+                        'request': dc.Outcome('LEDGER_UNAVAILABLE')}[broken]):
+                    dispatch(h, 'STEP_4')
+                    h.passes(2)
+                before = self.spawned(h)
+                self.assertEqual(len(self.asks(h)), 1)
+                self.restart(h)
+                self.intake(h)
+                h.passes(2)
+                self.assertEqual((len(self.asks(h)), self.spawned(h)),
+                                 (2, before))
+
+
+class TooOften(_Case):
+    """S4: the limit counts the blocks of this run, and its end is told."""
+
+    def run_to_the_end(self, h, word=''):
+        most = gate_hold.human_hold_max_attempts()
+        for n in range(most + 1):
+            h.worker((block(f'{word}{n}?'),))
+            h.passes(2)
+            if n < most:
+                self.answer(h)
+                h.passes(2)
+        return [e for e in h.events if 'terminal' in e]
+
+    def test_each_start_has_the_whole_limit(self):
+        """A click after the stop goes on in the same run. First the
+        question of the stop is asked, as one on record."""
+        h = self.auto()
+        dispatch(h, 'STEP_4')
+        told = []
+        with mock.patch.object(sup_mod, '_notify_gate_stop',
+                               lambda *a, **k: told.append(a[3:5])):
+            self.run_to_the_end(h, 'a')
+            h.begin(epoch=1, click='2026-12-12T00:00:00Z')
+            h.drain()
+            dispatch(h, 'STEP_4')
+            h.passes(2)
+            self.assertEqual((self.question_hold(h)[0], self.shown(h)[-1]),
+                             ('question-open', 'a3?'))
+            self.answer(h)
+            h.passes(4)
+            self.assertEqual(len(self.run_to_the_end(h, 'b')), 2)
+        self.assertEqual(self.shown(h), ['a0?', 'a1?', 'a2?', 'a3?',
+                                         'b0?', 'b1?', 'b2?'])
+        self.assertEqual(len(set(told)), 2)
+        self.assertIn('`b3?`', told[1][1])
+
+    def test_each_run_has_the_whole_limit(self):
+        h = self.auto()
+        dispatch(h, 'STEP_4')
+        told = []
+        with mock.patch.object(sup_mod, '_notify_gate_stop',
+                               lambda *a, **k: told.append(a[3:5])):
+            self.assertEqual(len(self.run_to_the_end(h, 'a')), 1)
+            h.begin(epoch=2, click='2026-12-12T00:00:00Z')
+            h.observe()
+            dispatch(h, 'STEP_4')
+            self.assertEqual(len(self.run_to_the_end(h, 'b')), 2)
+        self.assertEqual([code for code, _ in told],
+                         ['HUMAN_HOLD_EXHAUSTED'] * 2)
+        (first, second) = [detail for _, detail in told]
+        self.assertIn('`a3?`', first)
+        self.assertIn('(run 1, ', first)
+        self.assertIn('`b3?`', second)
+        self.assertIn('(run 2, ', second)
+
+    def test_gate_holds_do_not_count(self):
+        h = self.auto()
+        dispatch(h, 'STEP_4')
+        state = str(h.state_dir)
+        for n in range(5):
+            sup_mod._store_set_hold(state, TID, 'gate', f'hold:{n}')
+            sup_mod._store_release_hold(state, TID, f'hold:{n}')
+        h.worker((block('Which one?'),))
+        h.passes(2)
+        self.assertEqual(self.question_hold(h)[0], 'question-open')
+
+    def test_a_block_of_two_holds_counts_once(self):
+        """The store was lost in between."""
+        h = self.auto()
+        with mock.patch.dict(os.environ, {'FLEET_HOLD_MAX_ATTEMPTS': '1'}):
+            dispatch(h, 'STEP_4')
+            h.worker((block('Which one?'),))
+            h.passes(2)
+            self.restart(h, store_too=True)
+            sup_mod._store_record_position(str(h.state_dir), TID, 'STEP_4')
+            h.queue()
+            h.passes(2)
+        self.assertEqual((self.question_hold(h)[0], len(self.asks(h))),
+                         ('question-open', 1))
+
+    def killed(self, name):
+        h = self.auto()
+        dispatch(h, 'STEP_4')
+        real = getattr(sup_mod, '_notify_gate_stop')
+        self.assertTrue(real)
+        with mock.patch.dict(os.environ, {'FLEET_HOLD_MAX_ATTEMPTS': '1'}):
+            h.worker((block('One?'),))
+            h.passes(2)
+            self.answer(h)
+            h.passes(2)
+            with mock.patch.object(sup_mod, name, side_effect=SystemExit):
+                with self.assertRaises(SystemExit):
+                    h.worker((block('Two?'),))
+                    h.passes(2)
+            h.drain()
+            self.told.clear()
+            self.restart(h)
+            h.passes(3)
+        return h
+
+    def test_a_kill_before_the_notice(self):
+        h = self.killed('_notify_gate_stop')
+        self.assertEqual(len([t for _i, t in self.told if '`Two?`' in t
+                              and 'is stopped' in t]), 1, self.told)
+        self.assertEqual(h.sup._spawn_holds.dropped(), [])
+
+    def test_a_kill_before_the_end(self):
+        """The block has its line, the run goes on: asked as a question on
+        record."""
+        h = self.auto()
+        dispatch(h, 'STEP_4')
+        with mock.patch.dict(os.environ, {'FLEET_HOLD_MAX_ATTEMPTS': '1'}):
+            h.worker((block('One?'),))
+            h.passes(2)
+            self.answer(h)
+            h.passes(2)
+            h.sup._children.remove(TID)
+            h.add(block('Two?'))
+            with mock.patch.object(h.sup, '_act_on_next_step_locked',
+                                   side_effect=SystemExit):
+                with self.assertRaises(SystemExit):
+                    dispatch(h, 'STEP_4')
+            self.restart(h)
+            dispatch(h, 'STEP_4')
+            h.passes(2)
+        self.assertEqual((self.question_hold(h)[0], self.shown(h)[-1]),
+                         ('question-open', 'Two?'))
+
+    def stop(self, h, *args):
+        with h.sup._state_lock:
+            h.sup._act_on_next_step_locked(
+                TID, sup_mod._phase_mod._terminal(*args), h.table,
+                str(h.log), '', str(h.env_file), 'x', None,
+                step_from='STEP_4_6')
+
+    def test_every_stop_is_told(self):
+        """One with no code of its own too, and the same one of a later run;
+        the code may be a worker's line."""
+        told = []
+        key = 'ghp_' + 'a' * 30
+        h = self.auto()
+        with mock.patch.object(sup_mod, '_notify_gate_stop',
+                               lambda *a, **k: told.append(a[3:5])):
+            self.stop(h, 1, '', 'pr-review blocked')
+            h.begin(epoch=2, click='2026-12-12T00:00:00Z')
+            self.stop(h, 1, '', 'pr-review blocked')
+            self.stop(h, 1, key, '')
+            self.stop(h, 0, '', 'pipeline complete')
+        self.assertEqual([code for code, _ in told],
+                         ['RUN_STOPPED', 'RUN_STOPPED', redact.MASK, ''])
+        self.assertEqual(len(set(told)), 4)
+        self.assertEqual(told[-1], ('', 'pipeline complete'))
+        self.assertEqual(h.sup._spawn_holds.dropped(), [])
+
+
+class Secrets(_Case):
+    """S5."""
+
+    KEY = 'lin_api_' + 'a1B2' * 8
+
+    def test_none_leaves(self):
+        with mock.patch.dict(os.environ, {'SOME_TOKEN': 'hunter2hunter2'}):
+            for kind in ('bullet', 'block'):
+                h = self.auto()
+                self.told.clear()
+                self.comments.clear()
+                text = f'Is LINEAR_API_KEY={self.KEY} or hunter2hunter2 it?'
+                dispatch(h, 'STEP_4')
+                if kind == 'bullet':
+                    self.notes(h, bullets(text))
+                h.worker((block(text),) if kind == 'block' else ())
+                h.passes(2)
+                (request,) = self.asks(h)
+                for said in (request['ext']['text'], self.told[-1][1],
+                             str(self.comments),
+                             Path(h.sup._spawn_holds._path).read_text()
+                             if Path(h.sup._spawn_holds._path).exists()
+                             else ''):
+                    self.assertNotIn(self.KEY, said)
+                    self.assertNotIn('hunter2', said)
+                self.assertIn('Is LINEAR_API_KEY=', request['ext']['text'])
+                self.assertEqual(request['ext']['key'],
+                                 facts_mod.question_key(text))
+
+    def test_of_a_merged_ticket(self):
+        said = spawn_hold.left_text([f'Is {self.KEY} it?'])
+        self.assertNotIn('a1B2', said)
+        self.assertNotIn('a1B2', spawn_hold.too_often_text(self.KEY))
+
+    def test_plan_paths(self):
+        h = self.auto()
+        changes = h.root / 'openspec' / 'changes'
+        for name in ('b', 'c'):
+            (changes / f'{TID}-{name}ghp_{"x" * 30}').mkdir(parents=True)
+        self.assertNotIn('xxxx', facts_mod.other_plan(TID, str(h.root)))
+        (h.ticket_dir / 'simple-fix.md').unlink()
+        self.assertNotIn('ghp_x', facts_mod.several_changes(
+            TID, str(h.root)))
+
+    def test_redact(self):
+        for text in ('ghp_' + 'a' * 30, 'xoxb-1-2-abc', 'sk-' + 'a' * 24,
+                     'AKIA' + 'A' * 16, 'password: "hunter22"',
+                     'x ghs_' + 'a' * 30, 'https://me:pass@host/x'):
+            self.assertIn(redact.MASK, redact.redact(text), text)
+        for text in ('Which token: left or right?', 'Is the key=3 right?',
+                     'Which one?'):
+            self.assertEqual(redact.redact(text), text)
 
 
 class NotSilent(_Case):
@@ -949,6 +1618,10 @@ class Small(_Case):
         read = facts_mod.block_questions
         self.assertEqual(read({'questions': [{'text': 'A?'}]}), [('A?', [])])
         self.assertEqual(read({'reason': 'R'}), [('R', [])])
+        # One that looks like a decision on a plan, or has a secret's shape.
+        self.assertEqual(read({'questions': [{'text': 'A?', 'options': [
+            'approve', 'keep', 'reject', 'sk-' + 'a' * 25]}]}),
+            [('A?', ['keep'])])
         for record in ({}, {'questions': 'x'}, {'questions': [3]},
                        {'questions': [{'text': ['x']}]}):
             ((text, options),) = read(record)

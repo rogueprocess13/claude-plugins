@@ -855,28 +855,39 @@ def asked(ledger, ticket, hold, type_='plan-approval'):
                  else LEDGER_UNAVAILABLE, '', None, None, set())
 
 
-#: `by_key`: question key -> the latest decision that answers it.
-Answers = namedtuple('Answers', 'code by_key')
+#: `by_key`: question key -> (the latest decision that answers it, its
+#: request). `blocks`: each worker's hold block that was asked about -> the
+#: seq of its latest request.
+Answers = namedtuple('Answers', 'code by_key blocks')
 
 
 def answers(ledger, ticket, epoch):
     """What persons answered in run `epoch` of the ticket: the decisions of
     the type `open-question-answer` that agree with their request, are
     `enforced` and not revoked. The request names the question (`ext.key`)
-    and the run; the decision itself cannot change them."""
+    and the run; the decision itself cannot change them. With it every hold
+    block (`ext.block`) of the run that a request was made for."""
     def action():
         index, found = ledger.index, {}
         for r in _of_pair(index, ticket, 'open-question-answer'):
-            asked_by = _ext(index.requests.get(r['request'], {}))
+            request = index.requests.get(r['request'], {})
+            asked_by = _ext(request)
             if (r['kind'] == 'decision' and _tied(index, r)
                     and r['assurance'] == 'enforced'
                     and r['seq'] not in index.revoked
                     and asked_by.get('epoch') == epoch
                     and isinstance(asked_by.get('key'), str)):
-                found.setdefault(asked_by['key'], r)
-        return Answers(OK, found)
+                found.setdefault(asked_by['key'], (r, request))
+        blocks = {}
+        for r in index.requests.values():
+            if (r['ticket'] == ticket and r['type'] == 'open-question-answer'
+                    and _ext(r).get('epoch') == epoch
+                    and _ext(r).get('block')):
+                blocks[r['ext']['block']] = max(
+                    r['seq'], blocks.get(r['ext']['block'], 0))
+        return Answers(OK, found, blocks)
 
     result = _locked(ledger, action)
     if isinstance(result, Answers):
         return result
-    return Answers(result.code, {})
+    return Answers(result.code, {}, {})

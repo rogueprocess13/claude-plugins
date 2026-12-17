@@ -16,6 +16,7 @@ import functools
 import glob
 import hmac
 import http.server
+import hashlib
 import json
 import os
 import re
@@ -55,6 +56,7 @@ from fleetd import spawn_backend as _spawn_backend  # noqa: E402
 from fleetd import spawner_backend as _spawner_backend  # noqa: E402
 from fleetd import spawner_client as _spawner_client  # noqa: E402
 from fleetd import spawn_hold as _spawn_hold  # noqa: E402
+from fleetd.redact import redact  # noqa: E402
 
 # The environment of a process fleetd starts: mode, lists, never-list and the
 # names-only report. Pure stdlib; a missing file is a broken install.
@@ -4795,8 +4797,12 @@ def _log_parked_for_person(state_dir, tid):
 
 
 def _find_unreleased_human_hold(state_dir, tid):
-    """The latest valid, unreleased `META|human-hold` record for `tid`, or
-    `None`.
+    return _unreleased_human_hold_line(state_dir, tid)[0]
+
+
+def _unreleased_human_hold_line(state_dir, tid):
+    """The latest valid, unreleased `META|human-hold` record for `tid` and
+    its log line, or `(None, '')`.
 
     Python port of `_pf_has_unreleased_human_hold`
     (ticket-auto-pipeline/lib/pipeline-finalize.sh) — same "latest valid
@@ -4815,12 +4821,12 @@ def _find_unreleased_human_hold(state_dir, tid):
     the bash version's two, since a single index comparison serves the same
     purpose here as the bash version's separate `released_lineno`.
 
-    Returns `None` on a missing/unreadable log, no valid record at all, or
+    Returns no record on a missing/unreadable log, no valid record at all, or
     a valid record already superseded by a later release marker.
     """
     read = _worker_file.log_lines_path(_pipeline_log_path(state_dir, tid))
     if not read.ok:
-        return None
+        return None, ''
     lines = [ln for ln in read.data if ln]
 
     last_valid_idx = -1
@@ -4844,8 +4850,8 @@ def _find_unreleased_human_hold(state_dir, tid):
             released_idx = idx
 
     if last_valid_idx < 0 or released_idx > last_valid_idx:
-        return None
-    return last_valid_record
+        return None, ''
+    return last_valid_record, lines[last_valid_idx]
 
 
 def _noted_step_lines(tid):
@@ -7684,6 +7690,7 @@ class Supervisor:
         # Per ticket held for a decision: its open request, and which one
         # that was since when; and the ticket the last pass ended at.
         self._asks, self._asks_made, self._asks_last = {}, {}, ''
+        self._flag_cleared = {}  # tid -> the answered hold block
         # Managed: the hold pass goes before the queue pass next time.
         self._asks_first = False
         # Tickets to look at after a reconcile, `None`: all that started.
@@ -8240,9 +8247,12 @@ class Supervisor:
                 tid, plan, self._resolve_generation(tid), step_id))
             if code:
                 return wait, 'DECISION_NOT_RECORDED', code
-        if answer.kind == _enforce.SPAWN and self._open_block(tid):
+        if answer.kind == _enforce.SPAWN and (
+                self._open_block(tid) or step_id in self._facts_mod.PRE_GATE
+                and facts.open_keys(tid)):
             # Only a plan step gets here: its worker stopped to ask, and
-            # the plan is not written on without the answer.
+            # the plan is not written on without the answer. (Asked of the
+            # ledger too: a worker can write a release line.)
             return _enforce.HOLD, 'question-open', ''
         return (answer.kind, answer.arg, facts.plan_detail(tid)
                 if answer.arg == 'PLAN_UNREADABLE' else '')
@@ -8259,12 +8269,16 @@ class Supervisor:
         print(f"fleetd[{os.getpid()}]: {tid}: no worker for {step_id}: "
               f"{kind} {arg}{f' ({detail})' if detail else ''}",
               file=sys.stderr)
-        if (step_id == 'STEP_5' and arg in ('question-open',
-                                            'NOTES_UNREADABLE')
+        if (step_id in ('STEP_4_6', 'STEP_5')
+                and arg in ('question-open', 'NOTES_UNREADABLE')
                 and self._merged(tid)):
             # There is no merge left that the answer could change, and
             # other tickets wait for the end of this one. STEP_6 tells the
             # person.
+            if step_id == 'STEP_4_6':
+                return self._go_back_locked(
+                    tid, 'STEP_6', table, log_file, hb_log_file, env_file,
+                    reason)
             self._sequence_note(
                 tid, log_file, 'skip',
                 f'the rest of {step_id} is left out: {arg}, and the pull '
@@ -8311,18 +8325,15 @@ class Supervisor:
         state = str(self._state_dir)
         position = (_phase_mod.sequence_position(step_id, sequence_index)
                     if sequence_index else step_id)
-        more = {}
         if reason == 'question-open':
             position = self._facts.asked_at(tid, step_id) or position
-            if self._open_block(tid):
-                more['counted'] = True
         _store_record_position(state, tid, position, source='dispatch')
         generation = self._resolve_generation(tid)
         hold_id = _store_mint_hold_id(state, tid, generation,
                                       self._facts.next_hold_number())
         made = (_store_set_hold(state, tid, _gate_hold_mod.DECISION_KIND,
                                 hold_id, reason=reason,
-                                generation=generation, **more)
+                                generation=generation)
                 if hold_id and (_store_get_position(state, tid) or {}).get(
                     'position') == position else None)
         if made:
@@ -8337,71 +8348,94 @@ class Supervisor:
 
     # ── open questions (managed only) ──
 
+    def _hold_block(self, tid):
+        """A worker's unreleased hold block: its name, which is the same for
+        each read of the same log line, and `[(text, options)]`; `('', [])`
+        when there is none."""
+        record, line = _unreleased_human_hold_line(self._state_dir, tid)
+        if record is None:
+            return '', []
+        return (hashlib.sha256(line.encode('utf-8', 'replace'))
+                .hexdigest()[:16], self._facts_mod.block_questions(record))
+
     def _see_questions(self, tid, position):
         """What is asked and answered now is in the ledger: '' or a wait
         code. First the answers of persons, then the questions of notes.md
         and of a worker's hold block."""
-        record = _find_unreleased_human_hold(self._state_dir, tid)
+        block, asked = self._hold_block(tid)
         code = self._facts.see_questions(
-            tid, [text for text, _options in
-                  self._facts_mod.block_questions(record)] if record else [],
-            position, self._resolve_generation(tid))
+            tid, [text for text, _options in asked], position,
+            self._resolve_generation(tid), block)
         return code or ('' if self._enforce_settled(tid)
                         else 'FACTS_PENDING')
 
-    def _open_block(self, tid):
+    def _open_block_texts(self, tid):
         """The questions of a worker's unreleased hold block that nobody
-        answered, as {key: the answers it offers}."""
-        record = _find_unreleased_human_hold(self._state_dir, tid)
-        if record is None:
-            return {}
+        answered, as {text: the answers it offers}. Call `_see_questions`
+        first."""
+        block, asked = self._hold_block(tid)
         answered = self._facts.open_keys(tid, self._facts_mod.RELEASED)
-        offered = {self._facts_mod.question_key(text): options for
-                   text, options in self._facts_mod.block_questions(record)}
-        return {key: options for key, options in offered.items()
-                if key not in answered}
+        found = {self._facts.block_text(tid, block, text): options
+                 for text, options in asked}
+        return {text: options for text, options in found.items()
+                if self._facts_mod.question_key(text) not in answered}
+
+    def _open_block(self, tid):
+        """The same by question key."""
+        return {self._facts_mod.question_key(text): options for
+                text, options in self._open_block_texts(tid).items()}
 
     def _asked_too_often(self, tid):
-        """Whether a worker's block comes after the last one allowed. A
-        question in the notes alone is not counted."""
-        row = _store_get_ticket(self._state_dir, tid) or {}
+        """Whether a worker's block comes after the last one allowed in this
+        run. Counted are the blocks a person was asked about, from the
+        ledger: each start by a person gives the limit once more. A question
+        in the notes alone is not counted."""
         return bool(self._open_block(tid)
                     and _gate_hold_mod.human_hold_attempt_exceeds_max(
-                        int(row.get('hold_attempts') or 0)))
+                        self._facts.blocks_asked(
+                            tid, self._hold_block(tid)[0])))
 
     def _asks_end_locked(self, tid, table, log_file, hb_log_file, env_file,
                          reason, step_id):
-        """The worker stopped to ask too often: a person looks at the
-        ticket. The block is retired first: its questions stay open in the
-        ledger, so the next start asks them."""
-        _append_pipeline_log_line(
-            self._state_dir, tid, 'META', 'human-hold-released', 'info',
-            'retired: HUMAN_HOLD_EXHAUSTED')
+        """The worker stopped to ask too often: the run ends, and the notice
+        of the stop has the question. A kill before the end asks it as a
+        question on record."""
+        more = _spawn_hold.too_often_text(
+            next(iter(self._open_block_texts(tid)), ''))
+        self._retire_block(tid, 'retired: HUMAN_HOLD_EXHAUSTED')
         return self._act_on_next_step_locked(
-            tid, _phase_mod._terminal(
-                1, 'HUMAN_HOLD_EXHAUSTED', 'a worker stopped to ask more '
-                'often than FLEET_HOLD_MAX_ATTEMPTS allows'),
+            tid, _phase_mod._terminal(1, 'HUMAN_HOLD_EXHAUSTED', more),
             table, log_file, hb_log_file, env_file, reason, None,
             step_from=step_id)
+
+    def _retire_block(self, tid, why):
+        """The run ends: an unreleased block would be its outcome."""
+        if self._hold_block(tid)[0]:
+            _append_pipeline_log_line(
+                self._state_dir, tid, 'META', 'human-hold-released', 'info',
+                why)
 
     def _merged(self, tid):
         return self._facts.merged(tid, self._merge_poll_observations())
 
     def _last_question_locked(self, tid, table, log_file, hb_log_file,
                               env_file, reason):
-        """STEP_6: None to go on to the end, else what the dispatch of the
-        step returns. A question of the last worker has no later step that
-        would ask it. Of a merged ticket the person is told and it ends."""
+        """Before STEP_6 and after its worker: None to go on to the end,
+        else what the dispatch of the step returns. A question of the last
+        worker has no later step that would ask it. A ticket ends only when
+        its pull request is merged, and then the person is told what is
+        open, or when fleetd knows that nothing is."""
         if not self._deployment.managed:
             return None
         code = self._see_questions(tid, 'STEP_6')
         found = self._facts.open_of(tid)
         if self._merged(tid):
-            if found != 'none':
-                self._spawn_holds.left_open(
-                    tid, self._facts.first_question(tid)
-                    if found == 'some' else None)
+            texts = self._facts.open_texts(tid, self._open_block_texts(tid))
+            if texts or found != 'none':
+                self._spawn_holds.over(tid, _spawn_hold.QUESTION_LEFT,
+                                       _spawn_hold.left_text(texts))
                 self._spawn_holds.save()  # or a kill after the end loses it
+            self._retire_block(tid, 'retired: the run ends')
             return None
         if found == 'some' and not code:
             if self._asked_too_often(tid):
@@ -8409,12 +8443,13 @@ class Supervisor:
                     tid, table, log_file, hb_log_file, env_file, reason,
                     'STEP_6')
             return self._ask_person_locked(tid, 'STEP_6', 0, 'question-open')
-        if code and (found == 'some' or _find_unreleased_human_hold(
-                self._state_dir, tid) is not None):
-            # Perhaps answered, perhaps not.
+        # Not known is not "nothing is open".
+        code = code or ('NOTES_UNREADABLE' if found == 'unknown' else '')
+        if code:
             self._spawn_holds.refused(tid, code)
             self._park_step_locked(tid, 'STEP_6', 0, 'enforce-resume', code)
             return False
+        self._retire_block(tid, 'answered')
         return None
 
     def _block_over(self, tid, hold_id):
@@ -8422,18 +8457,30 @@ class Supervisor:
         that stops the ticket at the gate goes, then the block gets its
         release line, or the intake would find it for ever. In this order,
         so that a kill in between does both again. No lock held: two
-        scripts."""
-        try:
-            flag = _gate_hold_mod.clear_needs_info_on_release(tid)
-        except Exception as exc:  # noqa: BLE001 - tried again by the intake
-            flag = f'failed: {type(exc).__name__}'
-        if flag.startswith('failed'):
-            print(f"fleetd[{os.getpid()}]: {tid}: needs-info not cleared "
-                  f"after the answer: {flag}", file=sys.stderr)
-            return
-        if _append_pipeline_log_line(
-                self._state_dir, tid, 'META', 'human-hold-released', 'info',
-                hold_id or 'answered'):
+        scripts.
+
+        While a worker of the ticket runs only the flag goes: the worker may
+        write its next block at any time, and a line after it would hide
+        it."""
+        block = self._hold_block(tid)[0]
+        if self._flag_cleared.get(tid) != block:
+            try:
+                flag = _gate_hold_mod.clear_needs_info_on_release(tid)
+            except Exception as exc:  # noqa: BLE001 - the intake tries again
+                flag = f'failed: {type(exc).__name__}'
+            if flag.startswith('failed'):
+                print(f"fleetd[{os.getpid()}]: {tid}: needs-info not cleared "
+                      f"after the answer: {flag}", file=sys.stderr)
+                return
+            self._flag_cleared[tid] = block
+        with self._state_lock:
+            written = (self._children.get(tid) is None
+                       and self._hold_block(tid)[0] == block
+                       and _append_pipeline_log_line(
+                           self._state_dir, tid, 'META',
+                           'human-hold-released', 'info',
+                           hold_id or 'answered'))
+        if written:
             _gate_hold_mod._emit_human_hold_released(tid)
 
     def _retro_refused_locked(self, tid):
@@ -8606,7 +8653,8 @@ class Supervisor:
         def ask():
             found.append(facts.ask_question(
                 tid, row['hold_id'], row['hold_generation'],
-                row['position'], self._open_block(tid), may_ask=may_ask))
+                row['position'], self._open_block(tid), may_ask=may_ask,
+                block=self._hold_block(tid)[0]))
             return found[0].code
 
         self._enforce_timed(tid, ask)
@@ -8929,11 +8977,12 @@ class Supervisor:
         a worker's hold block, as for a `human` hold. Best effort: the
         person was told already."""
         ext = (request or {}).get('ext') or {}
-        if ext.get('block') is not True:
+        if not ext.get('block'):
             return
         _gate_hold_mod.post_human_hold_comment(
             request['ticket'], ext['hold'], request['position'],
-            [(1, _spawn_hold.quoted(ext.get('text')))], dashboard=True)
+            [(1, _spawn_hold.quoted(ext.get('text'))
+              + _spawn_hold.asked_before(ext))], dashboard=True)
 
     def _blocked_health_locked(self):
         """`GET /health` `blocked` and `dropped` (managed only)."""
@@ -10821,11 +10870,13 @@ class Supervisor:
                     tid, '', _phase_mod.TRANSITION_TERMINAL):
                 self._facts_forget(tid)
                 return False
+            words = self._stop_words(tid, result.gate_stop_code, '')
+            self._stop_stored(tid, words)
             _orchestration_mod.finalize_terminal(table, tid, 1, '', log_file)
             self._facts_terminal(tid, 1)
             _notify_gate_stop(
-                self._fleet_lib_dir, self._state_dir, tid,
-                result.gate_stop_code)
+                self._fleet_lib_dir, self._state_dir, tid, *words)
+            self._stop_told(tid)
             print(
                 f"fleetd[{os.getpid()}]: {tid} gate-stopped in preamble "
                 f"({result.gate_stop_code})"
@@ -11099,6 +11150,10 @@ class Supervisor:
             ends = (tid, table, log_file, hb_log_file, env_file, reason,
                     counters)
             refused = self._retro_refused_locked(tid) if retro.needed else ''
+            if (retro.needed and self._deployment.managed and not refused
+                    and self._facts.ran_in_run(tid, step_id)):
+                # Back here after its question, or after a wait.
+                refused = 'one was started before in this run'
             if retro.needed and not refused:
                 try:
                     self.spawn_phase(
@@ -11554,6 +11609,30 @@ class Supervisor:
             tid, decision, job['table'], log_file, job['hb_log_file'],
             job['env_file'], job['reason'], counters, step_from=step_id)
 
+    def _stop_words(self, tid, code, detail):
+        """The code and the detail a person reads about a stop. Managed:
+        every stop has a code, or nobody would be told, and names its run:
+        the notice goes out once per code and detail, so the same stop of a
+        later run would be told to nobody either."""
+        if not self._deployment.managed:
+            return code, detail
+        return redact(code or 'RUN_STOPPED'), (
+            f'{redact(detail)} (run {self._facts.epoch_of(tid)}, generation '
+            f'{self._resolve_generation(tid)})').strip()
+
+    def _stop_stored(self, tid, words):
+        """Managed: the notice of a stop is on disk before the run ends, for
+        a kill before it is sent. `_stop_told` after it."""
+        if self._deployment.managed:
+            self._spawn_holds.over(tid, _spawn_hold.RUN_STOPPED,
+                                   ': '.join(words))
+            self._spawn_holds.save()
+
+    def _stop_told(self, tid):
+        if self._deployment.managed:
+            self._spawn_holds.dropped_told(tid)
+            self._spawn_holds.save()
+
     def _act_on_next_step_locked(self, tid, decision, table, log_file,
                                  hb_log_file, env_file, reason, counters,
                                  step_from='', finalized=None):
@@ -11596,6 +11675,10 @@ class Supervisor:
             if not self._transition_allowed_locked(
                     tid, step_from, _phase_mod.TRANSITION_TERMINAL):
                 return False
+            words = (decision.gate_stop_code, decision.detail)
+            if decision.exit_code != 0:
+                words = self._stop_words(tid, *words)
+                self._stop_stored(tid, words)
             _orchestration_mod.finalize_terminal(
                 table, tid, decision.exit_code, decision.gate_stop_code,
                 log_file, already_logged=decision.already_logged)
@@ -11604,8 +11687,9 @@ class Supervisor:
             self._facts_terminal(tid, decision.exit_code)
             self._control_hold_forget_spawn(tid)
             _notify_gate_stop(
-                self._fleet_lib_dir, self._state_dir, tid,
-                decision.gate_stop_code, decision.detail)
+                self._fleet_lib_dir, self._state_dir, tid, *words)
+            if decision.exit_code != 0:
+                self._stop_told(tid)
             print(f"fleetd[{os.getpid()}]: {tid} finalized ({decision.detail})")
             return True
 
@@ -11708,6 +11792,11 @@ class Supervisor:
             # deferred was started under the flag and must still happen.
             self._advance_router_aux_locked(tid, entry, table)
             return
+
+        if step_id == 'STEP_6' and self._last_question_locked(
+                tid, table, log_file, hb_log_file, env_file,
+                reason) is not None:
+            return  # the last worker asks something itself
 
         if self._spawn_record_missing(tid, entry):
             self._act_on_next_step_locked(
@@ -14368,6 +14457,10 @@ class Supervisor:
                     extra[name] = ','.join(dict.fromkeys(
                         [pair for pair in extra[name].split(',') if pair]
                         + self._merge_poll_other_pairs()))
+                    if extra[name]:
+                        # With no such file the script looks at nothing, and
+                        # before the first end of a run there is none.
+                        _worker_file.append_line_path(runs_file, '')
         env = _helper.environ_with(extra)
         if todays_rule:
             env.pop(CONTROL_FACTS_DIR_SETTING, None)
@@ -14462,8 +14555,9 @@ class Supervisor:
         """Managed: the verified pull requests that the sweep's own list
         (`runs.jsonl`, one per ticket) can leave out, in the form of the
         given-up pairs, which merge-poll.sh looks at one by one: those of
-        the tickets another one waits for, and of a ticket with several of
-        which one was seen lately. One that is merged or closed is not read
+        the tickets another one waits for, of a ticket held for a question
+        that its merge would end, and of a ticket with several of which one
+        was seen lately. One that is merged or closed is not read
         again. Never raises."""
         out = []
         try:
@@ -14475,6 +14569,11 @@ class Supervisor:
             seen = {ev.get('tid') for ev in self._merge_poll_observations()
                     if _merge_poll_tid_ok(ev.get('tid'))
                     and str(ev.get('observed_at')) >= since}
+            # A merge ends the wait of these, and their run has no record
+            # in `runs.jsonl` before its end.
+            held = self._merge_would_release()
+            self._verify_held_pairs(held - blocking)
+            blocking |= held
             for tid in sorted(blocking | seen):
                 # From the end of the run, or its start: each look makes a
                 # new observation, which would be "lately" for ever.
@@ -14496,6 +14595,41 @@ class Supervisor:
                   f"not passed ({type(exc).__name__}: {exc})",
                   file=sys.stderr)
         return out[:self.MERGE_POLL_CONTROL_LIMIT]
+
+    def _merge_would_release(self):
+        """The tickets at the review or later that wait for the answer to a
+        question or for readable notes."""
+        rows = _store_do(self._state_dir, lambda st: st.held_tickets(),
+                         'held tickets') or []
+        with self._state_lock:
+            waits = {tid: self._waits_at(tid) for tid in
+                     self._spawn_holds.waiting('NOTES_UNREADABLE')}
+        waits.update((row['tid'], row['position']) for row in rows
+                     if row['hold_kind'] == _gate_hold_mod.DECISION_KIND
+                     and row['hold_reason'] == 'question-open')
+        return {tid for tid, position in waits.items()
+                if _merge_step(position) in ('STEP_4_6',
+                                             *MERGE_DEFER_POSITIONS)}
+
+    def _verify_held_pairs(self, held):
+        """One read per sweep for a pull request of `held` that fleetd saw
+        and has not verified yet. A failed read is tried again from memory,
+        or at the next step; after a restart a held ticket has neither."""
+        for tid in sorted(held):
+            for repo, number in self._facts.unverified_pairs(tid):
+                before = _merge_poll_reads_made(self._facts)
+                self._facts.verify_for_use(
+                    tid, repo, number, timeout=self.MERGE_POLL_VERIFY_TIMEOUT,
+                    inactive_ok=True)
+                if _merge_poll_reads_made(self._facts) != before:
+                    return
+
+    def _waits_at(self, tid):
+        """The position a parked ticket goes on from."""
+        if tid in self._park_pending:
+            return self._park_pending[tid][0]
+        return (_store_get_position(str(self._state_dir), tid)
+                or {}).get('position')
 
     def _merge_poll_runs_file(self):
         """The runs.jsonl file the merge-poll sweep reads and writes."""
@@ -14824,19 +14958,22 @@ class Supervisor:
     def _block_intake_one(self, tid):
         """Managed: a worker's hold block of a ticket that nothing else goes
         on with. While a worker runs, the step after it is judged and makes
-        the hold. A block whose questions are all answered gets its release
-        line here too, or it would hold the ticket again."""
+        the hold. A block whose questions are all answered is ended here too
+        (`_block_over`), also with a worker running, when that failed at its
+        answer."""
         if _find_unreleased_human_hold(self._state_dir, tid) is None:
             return
         with self._state_lock:
-            if (self._children.get(tid) is not None
-                    or self._not_started(tid) or self._run_over(tid)
+            if (self._not_started(tid) or self._run_over(tid)
                     or self._cancelled(tid) or self._enforce_busy()
                     or not self._enforce_settled(tid)):
                 return
+            running = self._children.get(tid) is not None
+            if running and self._open_block(tid):
+                return
             stored = (_store_get_position(str(self._state_dir), tid)
                       or {}).get('position') or 'STEP_1'
-            if self._see_questions(tid, stored):
+            if not running and self._see_questions(tid, stored):
                 return
             held = _store_ticket_hold_state(self._state_dir, tid)
             if self._open_block(tid):

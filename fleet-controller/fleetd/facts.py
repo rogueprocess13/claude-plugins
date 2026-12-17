@@ -64,6 +64,7 @@ try:
     from . import enforce
     from . import ledger as lg
     from . import worker_file as wf
+    from .redact import redact
 except ImportError:  # run as a plain script
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     from fleetd import content_id as cid
@@ -72,6 +73,7 @@ except ImportError:  # run as a plain script
     from fleetd import enforce
     from fleetd import ledger as lg
     from fleetd import worker_file as wf
+    from fleetd.redact import redact
 
 # ── Words ───────────────────────────────────────────────────────────────────
 
@@ -1720,8 +1722,9 @@ def read_questions(data, exact=False):
 def block_questions(record):
     """`[(text, options)]` of a worker's hold block, the parsed
     `META|human-hold` record: the exact text of each question, and the
-    answers its worker offers that the ledger can hold. A block that names
-    no question still asks one."""
+    answers its worker offers that the ledger can hold, without a secret and
+    without the two that would look like a decision on a plan. A block that
+    names no question still asks one."""
     asked = record.get('questions')
     asked = [q for q in (asked if isinstance(asked, list) else [])
              if isinstance(q, dict)] or [{'text': record.get('reason')}]
@@ -1731,12 +1734,23 @@ def block_questions(record):
         kept = []
         for option in options if isinstance(options, list) else []:
             if (isinstance(option, str) and _OPTION.match(option)
-                    and option != ANSWERED and option not in kept):
+                    and redact(option) == option
+                    and option not in (ANSWERED, ANSWER_APPROVE,
+                                       ANSWER_REJECT, *kept)):
                 kept.append(option)
         place = json.dumps(item, sort_keys=True).encode('utf-8', 'replace')
         found.append((exact_question(text if isinstance(text, str) else '',
                                      place), kept[:OPTION_LIMIT]))
     return found
+
+
+def asked_again(text, block):
+    """The text of a question that a worker stops with again after its
+    answer: another question, the same one for each read of the same hold
+    block."""
+    mark = hashlib.sha256(f'{block}\n{text}'.encode()).hexdigest()
+    return (f'{text[:QUESTION_TEXT_LIMIT - 40]} '
+            f'(asked again, {mark[:KEY_PREFIX]})')
 
 
 def open_count(data):
@@ -2449,7 +2463,8 @@ def several_changes(tid, repos_root):
         return ''
     names = sorted(d.name for d in openspec_changes(tid, repos_root))
     return (enforce.SEVERAL_CHANGES + '.'.join(
-        re.sub(r'[^A-Za-z0-9_-]', '_', name)[:27] for name in names[:2])
+        re.sub(r'[^A-Za-z0-9_-]', '_', redact(name))[:27]
+        for name in names[:2])
         if len(names) > 1 else '')
 
 
@@ -2461,8 +2476,8 @@ def other_plan(tid, repos_root):
     if sources is None or sources.plan != cid.PLAN_SIMPLE:
         return ''
     names = sorted(d.name for d in openspec_changes(tid, repos_root))
-    return ('openspec/changes/' + re.sub(r'[^A-Za-z0-9_.-]', '_', names[0])[
-        :100] if names else '')
+    return ('openspec/changes/' + re.sub(
+        r'[^A-Za-z0-9_.-]', '_', redact(names[0]))[:100] if names else '')
 
 
 def read_notes(tid, repos_root):
@@ -3573,6 +3588,8 @@ class Recorder:
         self.ledger = None
         self.state = 'closed'
         self._loaded_once = False
+        self._answers = {}   # tid -> dc.Answers, by `see_questions`
+        self._again = {}     # key of a question asked again -> its first key
         # When the first open found the ledger busy (OPEN_BUSY_FAULT_SECS).
         self._busy_since = None
         self._pending_read = False
@@ -5028,6 +5045,15 @@ class Recorder:
                                  list(observations) + rows)
         return 'merged' in states and states <= {'merged', 'closed'}
 
+    def unverified_pairs(self, tid):
+        """The pull requests that were seen and neither verified nor
+        judged."""
+        with self._lock:
+            facts = self.index.tickets.get(tid)
+            return [pair for pair in (facts.prs_seen if facts else ())
+                    if pair not in facts.prs_verified
+                    and pair not in facts.pr_settled]
+
     def spawn_recorded(self, tid, step, generation):
         """`FactsIndex.spawn_recorded`: is there a record from before the
         fork for this worker?"""
@@ -5037,6 +5063,20 @@ class Recorder:
     def spawned_in_run(self, tid):
         with self._lock:
             return self.index.spawned_in_run(tid)
+
+    def _spawns_of_run(self, tid):
+        """[(generation, position)] of the workers of the current run
+        (caller holds the lock)."""
+        facts = self.index.tickets.get(tid)
+        floor = facts.spawn_floor() if facts is not None else None
+        late = self.index.late.get(tid, ())
+        return [(gen, pos) for pos, gen in self.index.spawns.get(tid, {})
+                if (floor is None or gen > floor) and (pos, gen) not in late]
+
+    def ran_in_run(self, tid, position):
+        with self._lock:
+            return any(pos == position
+                       for _gen, pos in self._spawns_of_run(tid))
 
     def open_of(self, tid):
         """'none', 'some' or 'unknown': is a question of the ticket open?
@@ -5071,20 +5111,55 @@ class Recorder:
                                            if facts is not None else ())
                     if entry['state'] == state]
 
-    def first_question(self, tid):
-        """The text of the first open question on record, or ''."""
+    def open_texts(self, tid, asked=()):
+        """The texts of the open questions: those on record, then the open
+        bullets of notes.md and `asked` that are not on record yet."""
+        notes = read_notes(tid, self._repos_root(tid))
         with self._lock:
             facts = self.index.tickets.get(tid)
-            return next((entry['text'] for entry in (
-                facts.questions.values() if facts is not None else ())
-                if entry['state'] == OPEN), '')
+            known = dict(facts.questions) if facts is not None else {}
+        found = {key: entry['text'] for key, entry in known.items()
+                 if entry['state'] == OPEN}
+        for text in [text for state, text in read_questions(
+                notes or b'', exact=True) if state == OPEN] + list(asked):
+            if question_key(text) not in known:
+                found[question_key(text)] = text
+        return list(found.values())
 
-    def see_questions(self, tid, asked, position, generation):
+    def _answers_of(self, tid):
+        """What `see_questions` last read of the answers."""
+        return self._answers.get(tid) or dc.Answers('', {}, {})
+
+    def block_text(self, tid, block, text):
+        """The text a question of the worker's hold block `block` is on
+        record with. A block is a new act of the worker: with a question
+        that is answered already, it is asked again, except by the block
+        that the answer was for. (A bullet stays in the file after its
+        answer, so it is never asked again.)"""
+        key = question_key(text)
+        if key not in self.open_keys(tid, RELEASED):
+            return text
+        _record, request = self._answers_of(tid).by_key.get(key, (None, {}))
+        if ((request or {}).get('ext') or {}).get('block') == block:
+            return text
+        again = asked_again(text, block)
+        self._again[question_key(again)] = key
+        return again
+
+    def blocks_asked(self, tid, besides):
+        """How many hold blocks a person was asked about since the ticket's
+        latest start (a run can have several), the one named `besides` not
+        counted."""
+        since = (self.start_of(tid) or {}).get('seq', 0)
+        return sum(seq > since and block != besides for block, seq in
+                   self._answers_of(tid).blocks.items())
+
+    def see_questions(self, tid, asked, position, generation, block=''):
         """Take in what persons answered and what is asked now: the open
-        bullets of notes.md and `asked`, the texts of a worker's hold block.
-        '' or a wait code. Managed, main thread; call `settle` after it: what
-        it records is in memory first, and both the answers and the
-        questions are still there after a kill.
+        bullets of notes.md and `asked`, the texts of the worker's hold
+        block `block`. '' or a wait code. Managed, main thread; call `settle`
+        after it: what it records is in memory first, and both the answers
+        and the questions are still there after a kill.
 
         An answer releases the key its request names, and nothing else does.
         It is looked up by the run and not by a hold, so none is lost with
@@ -5097,14 +5172,16 @@ class Recorder:
             self._see_fault()
             if found.code != dc.OK:
                 return 'FACTS_PENDING'
+            self._answers[tid] = found
             opened = self.open_keys(tid)
-            for key, record in found.by_key.items():
+            for key, (record, _request) in found.by_key.items():
                 if key in opened and self._release_keys(
                         tid, None, VIA_LEDGER, record['seq'], epoch,
                         generation, only={key}):
                     self._write_file(tid)
             notes = read_notes(tid, self._repos_root(tid))
-            obs = {'asked': [[OPEN, text] for text in asked]}
+            obs = {'asked': [[OPEN, self.block_text(tid, block, text)]
+                             for text in asked]}
             if notes is not None:
                 obs['questions'] = [list(q) for q in read_questions(
                     notes, exact=True)]
@@ -5130,12 +5207,7 @@ class Recorder:
             if (step not in PRE_GATE
                     and self.index.step_of_run(tid, 'STEP_4') is None):
                 return ''
-            facts = self.index.tickets.get(tid)
-            floor = facts.spawn_floor() if facts is not None else None
-            late = self.index.late.get(tid, ())
-            found = [(gen, pos) for pos, gen in self.index.spawns.get(tid, {})
-                     if (floor is None or gen > floor)
-                     and (pos, gen) not in late]
+            found = self._spawns_of_run(tid)
             return max(found)[1] if found else ''
 
     def answered_place(self, tid, position):
@@ -5149,10 +5221,8 @@ class Recorder:
         found = dc.answers(self.ledger, tid, self.epoch_of(tid))
         if found.code != dc.OK:
             return ''
-        last = max((r['seq'] for r in found.by_key.values()), default=None)
-        request = next((self.ledger.index.requests.get(r['request'])
-                        for r in found.by_key.values()
-                        if r['seq'] == last), None)
+        _record, request = max(found.by_key.values(), default=(None, None),
+                               key=lambda pair: pair[0]['seq'])
         plan = self.plan_now(tid)
         with self._lock:
             step4 = self.index.step_of_run(tid, 'STEP_4')
@@ -5163,10 +5233,10 @@ class Recorder:
         return 'STEP_3_5'
 
     def ask_question(self, tid, hold, generation, position, offered=None,
-                     may_ask=True, timeout=5.0):
+                     may_ask=True, timeout=5.0, block=''):
         """The open request for one open question of the ticket, made when
-        there is none (design 7). `offered`: {key: answers} of a worker's
-        hold block. Call `see_questions` and `settle` first.
+        there is none (design 7). `offered`: {key: answers} of the worker's
+        hold block `block`. Call `see_questions` and `settle` first.
 
         The first open bullet of notes.md comes first, then what else is
         open. The person reads control's own copy of the question and of the
@@ -5209,8 +5279,18 @@ class Recorder:
             if not content.ok:  # too long to show, or no text at all
                 content = compute(data)
             ext = {'hold': hold, 'epoch': epoch, 'reason': 'question-open',
-                   'key': key, 'text': shown_text(text),
-                   'block': key in offered}
+                   'key': key, 'text': shown_text(redact(text)),
+                   'block': block if key in offered else ''}
+            first = self._again.get(key)
+            if key in offered and first:
+                # Which question it is, and what the last answer to it was.
+                ext['again_of'] = first
+                _seq, ext['answered_before'] = max((
+                    (r['seq'], shown_text(redact(
+                        (r.get('ext') or {}).get('text') or r['answer'])))
+                    for k, (r, made) in self._answers_of(tid).by_key.items()
+                    if first in (k, made['ext'].get('again_of'))),
+                    default=(0, '?'))
             if offered.get(key):
                 ext['options_by'] = 'worker'
             got = []

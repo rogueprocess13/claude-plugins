@@ -26,8 +26,8 @@ queue. fleetd writes the rows to `<control root>/fleetd-spawn-hold.json`
 read back at start only when it is in the control directory: anywhere else a
 worker could write it to keep a notice quiet.
 
-Stdlib, `worker_file`, `spawner_client` and `enforce` only. Not thread-safe: the
-supervisor calls it under its lock.
+Stdlib, `worker_file`, `spawner_client`, `enforce` and `redact` only. Not
+thread-safe: the supervisor calls it under its lock.
 """
 
 import json
@@ -36,6 +36,7 @@ import re
 import time
 
 from fleetd import enforce, spawner_client, worker_file
+from fleetd.redact import redact
 
 #: Seconds before the second, the third and every later try.
 RETRY_SECS = (60, 300, 900)
@@ -56,6 +57,7 @@ _DETAIL = re.compile(r'[A-Za-z0-9_.-]{1,64}\Z')
 #: The characters of a worker's question a message shows, and what would be
 #: a mark in Slack or in the tracker.
 SHOWN_LIMIT = 200
+MORE_LIMIT = 600
 _NO_MARKS = str.maketrans({'`': "'", '<': '(', '>': ')'})
 _REQUEST = re.compile(r'[0-9a-f]{32}\Z')
 
@@ -142,6 +144,8 @@ CANCELLED = 'TICKET_CANCELLED'
 LEFT_ALONE = 'RUN_LEFT_ALONE'
 #: Not dropped but over: told once, and then its row goes.
 QUESTION_LEFT = 'QUESTION_LEFT_OPEN'
+RUN_STOPPED = 'RUN_STOPPED'
+_OVER = (QUESTION_LEFT, RUN_STOPPED)
 _DROPPED_TEXT = {
     DROPPED_CODE: '{} was started under another ledger. Start it again.',
     NOT_ACCEPTED: '{} was not started: the time of the click is not later '
@@ -159,6 +163,8 @@ _DROPPED_TEXT = {
     QUESTION_LEFT: 'the pull request of {} is merged, so its run ends and '
                    'nothing waits for an answer, but {}. Look whether the '
                    'merged work is right without it.',
+    RUN_STOPPED: '{} is stopped and needs a person. {}. Start it again when '
+                 'it can go on.',
 }
 
 
@@ -177,19 +183,38 @@ _ASK_TEXT = {
 def quoted(text):
     """A worker's words for a message: one bounded line of printable
     characters as a code span, so that nothing in it is a mention, a link or
-    a mark."""
-    text = ''.join(c if c.isprintable() else ' ' for c in str(text))
-    text = ' '.join(text.translate(_NO_MARKS).split())
+    a mark. Secrets are taken out."""
+    text = ' '.join(redact(text).translate(_NO_MARKS).split())
     return f'`{text[:SHOWN_LIMIT - 3]}...`' if len(
         text) > SHOWN_LIMIT else f'`{text or "?"}`'
 
 
-def left_text(text):
-    """What stays open when the run of a merged ticket ends. `text`: the
-    question, or None when the notes cannot be read."""
-    return ('its notes cannot be read, so fleetd cannot see whether a '
-            'question is open' if text is None else
-            f'a question is still open. The worker asked: {quoted(text)}')
+def left_text(texts):
+    """What stays open when the run of a merged ticket ends. `texts`: the
+    questions fleetd knows of; none when the notes cannot be read."""
+    if not texts:
+        return ('its notes cannot be read, so fleetd cannot see whether a '
+                'question is open')
+    if len(texts) == 1:
+        return (f'a question is still open. The worker asked: '
+                f'{quoted(texts[0])}')
+    return (f'{len(texts)} questions are still open; they are in its notes '
+            f'or in its log. The first: {quoted(texts[0])}')
+
+
+def too_often_text(text):
+    """Why a run ended whose worker asked once too often."""
+    return (f'a worker stopped to ask more often than '
+            f'FLEET_HOLD_MAX_ATTEMPTS allows. Its last question is asked '
+            f'when you start the ticket again: {quoted(text)}')
+
+
+def asked_before(ext):
+    """That a question is one a person answered already, or ''."""
+    return ('' if 'answered_before' not in ext else
+            f' The same question was answered before in this run, with '
+            f'{quoted(ext["answered_before"])}, and the worker stopped with '
+            f'it again.')
 
 
 def ask_text(tid, request):
@@ -198,7 +223,8 @@ def ask_text(tid, request):
     ext = request.get('ext') or {}
     if ext.get('reason') == 'question-open':
         return (f':question: {tid} waits for an answer. The worker asks: '
-                f'{quoted(ext.get("text"))}. Answer it on the dashboard; '
+                f'{quoted(ext.get("text"))}.{asked_before(ext)} '
+                f'Answer it on the dashboard; '
                 f'nothing runs for the ticket before that. An answer in the '
                 f'tracker, the notes or the chat does not count.'
                 + (' It replaces an earlier request, which counts no more.'
@@ -310,7 +336,7 @@ class SpawnHolds:
                             'entry': str(raw.get('entry', ''))[:40]}
                         if raw.get('more'):
                             self._dropped[raw['tid']]['more'] = str(
-                                raw['more'])[:2 * SHOWN_LIMIT]
+                                raw['more'])[:MORE_LIMIT]
                 for tid, codes in (got.data.get('blocked_told')
                                    or {}).items():
                     if _TID.match(tid):
@@ -349,6 +375,11 @@ class SpawnHolds:
     def code(self, tid):
         return (self._rows.get(tid) or {}).get('code', '')
 
+    def waiting(self, code):
+        """The tickets that wait with this code."""
+        return [tid for tid, row in self._rows.items()
+                if row['code'] == code]
+
     def drop(self, tid, code=DROPPED_CODE, entry=''):
         """The entry of `tid` starts nothing. `entry`: the time of a
         person's click, which is told each time; '' for anything else, told
@@ -371,10 +402,11 @@ class SpawnHolds:
                               'code': code, 'entry': entry}
         return True
 
-    def left_open(self, tid, text):
-        """The run of a merged ticket ends with a question open."""
-        self.drop(tid, QUESTION_LEFT)
-        self._dropped[tid]['more'] = left_text(text)
+    def over(self, tid, code, more):
+        """The run of `tid` ends, and a person must hear `more`. `save`
+        before the end, or a kill after it loses that."""
+        self.drop(tid, code)
+        self._dropped[tid]['more'] = more[:MORE_LIMIT]
 
     def removed(self, tid):
         """The ticket's entries are out of the queue: what comes now is
@@ -432,7 +464,7 @@ class SpawnHolds:
     def dropped_told(self, tid):
         if tid in self._dropped:
             self._dropped[tid]['told'] = True
-            if self._dropped[tid]['code'] == QUESTION_LEFT:
+            if self._dropped[tid]['code'] in _OVER:
                 del self._dropped[tid]  # nothing waits for the person
 
     def blocked_notices(self, waits):

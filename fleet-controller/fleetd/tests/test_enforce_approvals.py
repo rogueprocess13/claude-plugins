@@ -826,6 +826,7 @@ class LastStep(_Case):
     def test_nobody_is_asked_when_there_is_no_retro(self):
         for spoil in ('gone', 'slow'):
             h = self.last(False, seed=())
+            h.merge_seen()  # else the ticket waits, for its question
             if spoil == 'gone':
                 (h.ticket_dir / 'notes.md').unlink()
             else:
@@ -839,6 +840,7 @@ class LastStep(_Case):
         for spoil, why in (('gone', 'NOTES_UNREADABLE'),
                            ('never', 'STEP_3'), ('slow', 'FACTS_PENDING')):
             h = self.last(True, seed=())
+            h.merge_seen()
             if spoil == 'gone':
                 (h.ticket_dir / 'notes.md').unlink()
             elif spoil == 'slow':
@@ -857,6 +859,7 @@ class LastStep(_Case):
 
     def failing(self, exc):
         h = self.last(True, seed=())
+        h.merge_seen()
         h.rec.record_spawn_now(TID, 'STEP_4', 1, None)
         self.fail_with(h, exc)
         return h

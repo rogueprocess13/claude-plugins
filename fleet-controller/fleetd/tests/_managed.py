@@ -4,6 +4,7 @@ thread. A test writes the start record with `begin`, and a policy approval
 from before the judge with `approve`.
 """
 
+import json
 import sys
 import time
 import types
@@ -14,6 +15,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent))
 
 from fleetd import assurance as a  # noqa: E402
+from fleetd import control_state  # noqa: E402
 from fleetd import decisions as dc  # noqa: E402
 from fleetd import spawn_backend  # noqa: E402
 from fleetd import supervisor as sup_mod  # noqa: E402
@@ -91,6 +93,27 @@ class ManagedHarness(FactsHarness):
             'entry-gate', answer=answer,
             ext={'epoch': self.rec.epoch_of(TID)})
         assert got.ok, got
+
+    def verified(self, *pairs):
+        """fleetd verified these pull requests of the run."""
+        with self.rec._lock:
+            facts = self.rec.index.tickets[TID]
+            for pair in pairs:
+                facts.prs_seen.append(pair)
+                facts.prs_verified.append(pair)
+            return facts.since
+
+    def merge_seen(self, pair=('acme/web', 12)):
+        """The pull request of the run is merged, by the file of the merge
+        poll."""
+        since = self.verified(pair)
+        path = Path(control_state.path('merge-observations',
+                                       self.sup._state_dir))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, 'a') as fh:
+            fh.write(json.dumps({
+                'kind': 'merge', 'tid': TID, 'repo': pair[0], 'pr': pair[1],
+                'state': 'merged', 'observed_at': since}) + '\n')
 
     # ── reading ────────────────────────────────────────────────────────────
 
