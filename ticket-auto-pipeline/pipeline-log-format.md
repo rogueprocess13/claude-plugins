@@ -222,8 +222,6 @@ stricter new mode also appends `META|autonomy|info|<new>` after `mode-change`.
   read back; a hold line follows (`held: default`, or `PLAN_CHANGED_SINCE_APPROVAL` at reapprove).
 - `IMPLEMENT|regression-risk|done|recorded, not gated (auto): risk=<id12>`: the check printed
   `REGRESSION_RISK_GATE=recorded` and emitted outbox event `regression-risk-recorded {risk}`.
-- `IMPLEMENT|regression-risk|info|not in the approved plan: risk=<id12> …` (managed deployments
-  only): a risk stands only in a part of `notes.md` that is not approved content. Not gated.
 
 ### Corrections entries
 
@@ -1039,7 +1037,6 @@ echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|gate-stop|fail|<CODE>" >> "$LOG_FILE"
 | `BRANCH_DIRECTIVE_INVALID` | Parent epic has a malformed `## Branch Directive` block — gate-stop, no fallback (preamble) |
 | `CODE_REVIEW_EXHAUSTED` | Code-review fix-and-re-review loop reached 3 cycles with medium+ severity findings still open (Step 4b) |
 | `RECONCILE_EXHAUSTED` | `RECONCILE_CYCLE` reached 3 — gate hold → re-approve → re-hold cycle capped, needs human review (Step 3.5) |
-| `RECONCILE_NOT_FINISHED` | Managed deployments only: two reconcile workers in a row did not finish with a person's answer or rejection. Nothing was built. A person starts the ticket again, and the decision is given to a new worker. Written by fleetd |
 | `HUMAN_HOLD_EXHAUSTED` | A human-hold request would push `hold_attempts` past `FLEET_HOLD_MAX_ATTEMPTS` (default 3) — the ask → partial-answer → re-ask cycle is capped, needs human review. Written by fleetd, not the router (`human-hold-protocol`, mirrors `RECONCILE_EXHAUSTED`'s shape) |
 | `ADR_CONFLICT` | The ADR gate returned `CONFLICT` — a phase's proposed approach contradicts an Accepted ADR. Not a park: the approach needs rethinking, not ratification (`adr-governance-gate`, see [docs/adr-gate-schema.md](docs/adr-gate-schema.md)) |
 | `VERDICT_GATE_BLOCKED` | `flow.sh` refused a `verdict_gate`-declared trigger (`pr-review-pass-done`, `pr-review-pass-uat`, `uat-pass`) with exit `11`: a FAIL/BLOCK verifier-result for another `(verifier, phase)` pair is still the latest. Agent-emitted by verify/PR review (#368) |

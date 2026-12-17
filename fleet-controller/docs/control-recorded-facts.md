@@ -2693,8 +2693,8 @@ and the folder has the sticky bit:
   `STEP_3_5` on, and once more at the fork. While a decision that a reconcile
   worker of the run was started for is not worked through, each later step
   goes back to `STEP_3_5`. One more worker may try. When that one does not
-  finish either, the run ends with `RECONCILE_NOT_FINISHED` and the person is
-  told. It is an end and not a hold, because nothing waits for a decision.
+  finish either, the run ends with `RECONCILE_NOT_FINISHED` (a gate-stop code
+  that only fleetd writes, only when managed) and the person is told. It is an end and not a hold, because nothing waits for a decision.
   - The tries are the spawn records in the ledger, so a restart of fleetd
     keeps the count. A start that the spawner refused is no try. A fleetd that
     was killed between the record and the fork has used one.
@@ -2705,6 +2705,10 @@ and the folder has the sticky bit:
     nobody has to answer again.
   - What did not fit into `answers.json` gets a reconcile of its own after the
     first one finished.
+- **A regression risk in no part of the approved plan** (only in a section
+  that is not approved content, and never recorded) is said in the log and not
+  gated: `IMPLEMENT|regression-risk|info|not in the approved plan: risk=<id12>
+  ...`.
 - **Both sections that are not approved content** (`Review Notes`,
   `Session Log`) are added to `notes.md` before the first gate. Else a worker
   that writes the first heading changes the approved plan.
