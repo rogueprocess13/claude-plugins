@@ -484,6 +484,22 @@ _red "xoxp-" "found xoxp-123" xoxp-123
 _red "lin_api_" "found lin_api_abc" lin_api_abc
 _red "AKIA" "found AKIAIOSFODNN7EXAMPLE" AKIAIOSFODNN7EXAMPLE
 _red "long run" "blob $(printf 'q%.0s' $(seq 1 40))" qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq
+_red "password:x" "password:hunter1 ok" hunter1
+_red "quoted value after key:" "secret: 'a b' tail" "b'"
+_red "JSON non-string value" '{"api_key":1234567, "n":1}' 1234567
+_red "-pX" "mysql -pX9secret db" X9secret
+_red "-p X" "mysql -p hunter6 db" hunter6
+# Bounded work: a long separator or dotted line finishes well under 5 s.
+_fast() { # label line
+  local t0 t1 got
+  printf '%s\n' "$2" >"$WS/stderr.txt"
+  t0=$(date +%s%N)
+  got=$( (source "$VEU" && _veu_start_reason "$WS/stderr.txt"))
+  t1=$(date +%s%N)
+  if [ $(((t1 - t0) / 1000000)) -lt 5000 ] && [ "${#got}" -le 200 ]; then _ok "fast: $1 ($(((t1 - t0) / 1000000)) ms)"; else _ko "fast: $1 took $(((t1 - t0) / 1000000)) ms"; fi
+}
+_fast "65,000 dashes" "$(head -c 65000 /dev/zero | tr '\0' '-')"
+_fast "a. repeated" "$(python3 -c "print('a.' * 64000)")"
 _same "keeps plain text" "[env-start] HARD STOP: svc-a port 8080 in use/busy task-runner" "$(_reason "[env-start] HARD STOP: svc-a port 8080 in use|busy task-runner")"
 _same "last 3 non-empty lines" "b c d" "$(_reason $'a\n\nb\nc\n\nd\n')"
 r=$(_reason "x $(printf 'é—%.0s' $(seq 1 150))")

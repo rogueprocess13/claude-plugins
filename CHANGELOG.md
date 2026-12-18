@@ -45,7 +45,10 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
   `--password x`, `--token x`, URL credentials, JSON values of secret-named
   keys, `ghp_`/`gho_`/`github_pat_`/`sk-`/`xox[abpr]-`/`lin_api_`/`AKIA`
   tokens, any run of 32 or more token characters), at most 200 characters
-  (not bytes). It needs `python3`; without it there is no reason line.
+  (not bytes). The work is bounded: only the file's last 16 KB is read, each
+  line is cut to 2 KB, every pattern has bounded repeats, and the step runs
+  under `timeout 5` when `timeout` is installed. It needs `python3`; without
+  it, or when the step fails or times out, there is no reason line.
   `verify-retry-decide.sh` decides as before.
 - To read that stderr, `env-start.sh`'s stderr now goes to a file in the
   private scratch dir (`lib/ticket-tmp.sh`) and is copied to the caller's

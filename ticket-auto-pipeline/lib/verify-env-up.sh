@@ -352,33 +352,50 @@ _veu_prestarted() {
 # fleet-reconcile.sh posts the text after " — " there to Slack. Its last 3
 # non-empty stderr lines on one line: colour codes and control characters
 # removed, `|` turned into `/`, secret-shaped text replaced by [redacted]
-# (NAME=value and NAME = value, `Bearer x`, `token x`, `password: x`,
-# `--password x`, URL credentials, JSON values of secret-named keys, known
-# token prefixes, any run of 32+ token characters), at most 200 characters
-# (not bytes). Empty when env-start.sh wrote nothing, or with no python3.
+# (NAME=value and NAME = value, `Bearer x`, `token x`, `password: x` and
+# `password:x`, quoted values, `--password x`, `-pX`, URL credentials, JSON
+# values of secret-named keys, known token prefixes, any run of 32+ token
+# characters), at most 200 characters (not bytes). Bounded work: only the
+# file's last 16 KB is read (seek), each line is cut to 2 KB before any
+# pattern runs, every pattern has bounded repeats, and the step runs under
+# `timeout 5` when `timeout` is on PATH. Empty when env-start.sh wrote
+# nothing, with no python3, or when the step fails or times out.
 _veu_start_reason() {
   [ -s "$1" ] || return 0
   command -v python3 >/dev/null 2>&1 || return 0
-  python3 -I - "$1" <<'PY' 2>/dev/null || true
-import re, sys
-raw = open(sys.argv[1], 'rb').read()[-65536:].decode('utf-8', 'replace')
-raw = re.sub(r'\x1b\[[0-9;?]*[A-Za-z]', '', raw).replace('\r', '\n').replace('\t', ' ')
+  local -a _to=()
+  if command -v timeout >/dev/null 2>&1; then _to=(timeout -k 1 5); fi
+  local _out
+  _out=$(
+    "${_to[@]}" python3 -I - "$1" 2>/dev/null <<'PY'
+import os, re, sys
+with open(sys.argv[1], 'rb') as fh:
+    fh.seek(0, os.SEEK_END)
+    size = fh.tell()
+    fh.seek(max(0, size - 16384))
+    raw = fh.read(16384).decode('utf-8', 'replace')
+raw = re.sub(r'\x1b\[[0-9;?]{0,32}[A-Za-z]', '', raw).replace('\r', '\n').replace('\t', ' ')
 raw = re.sub(r'[\x00-\x09\x0b-\x1f\x7f]', '', raw)
-t = ' '.join([l for l in raw.split('\n') if l.strip()][-3:])
+t = ' '.join([l[-2048:] for l in raw.split('\n') if l.strip()][-3:])
 I = re.I
+W = r'[A-Za-z0-9_-]{0,64}'
 SECRET = r'(?:pass(?:wd|word)?|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth|credential)'
+VAL = r'(?:"[^"]{0,512}"|\'[^\']{0,512}\'|(?!\[redacted\])\S{1,512})'
 R = '[redacted]'
-t = re.sub(r'://[^/@\s]+@', '://' + R + '@', t)
-t = re.sub(r'\b(Bearer|Basic|token)\s+(?!\[redacted\])\S+', lambda m: m.group(1) + ' ' + R, t, flags=I)
-t = re.sub(r'("[^"]*' + SECRET + r'[^"]*"\s*:\s*)"[^"]*"', lambda m: m.group(1) + '"' + R + '"', t, flags=I)
-t = re.sub(r'(--?[A-Za-z0-9_-]*' + SECRET + r'[A-Za-z0-9_-]*)(\s+|=)(?!-)(\S+)', lambda m: m.group(1) + m.group(2) + R, t, flags=I)
-t = re.sub(r'\b([A-Za-z0-9_.-]*' + SECRET + r'[A-Za-z0-9_.-]*)\s*:\s+(?!\[redacted\])(\S+)', lambda m: m.group(1) + ': ' + R, t, flags=I)
-t = re.sub(r'\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*("[^"]*"|\'[^\']*\'|\S+)', lambda m: m.group(1) + '=' + R, t)
-t = re.sub(r'(?<![A-Za-z0-9])(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|sk-|xox[abpr]-|lin_api_|AKIA)[A-Za-z0-9_-]*', R, t)
-t = re.sub(r'[A-Za-z0-9_-]{32,}', R, t)
-t = re.sub(r'\s+', ' ', t.replace('|', '/')).strip()
+t = re.sub(r'://[^/@\s]{1,256}@', '://' + R + '@', t)
+t = re.sub(r'\b(Bearer|Basic|token)\s{1,8}(?!\[redacted\])\S{1,512}', lambda m: m.group(1) + ' ' + R, t, flags=I)
+t = re.sub(r'("[^"]{0,64}' + SECRET + r'[^"]{0,64}"\s{0,8}:\s{0,8})(?:"[^"]{0,512}"|[^\s,}\]]{1,512})', lambda m: m.group(1) + '"' + R + '"', t, flags=I)
+t = re.sub(r'(--?' + W + SECRET + W + r')(\s{1,8}|=)(?!-)' + VAL, lambda m: m.group(1) + m.group(2) + R, t, flags=I)
+t = re.sub(r'(?<!\S)-p(?:\s{1,8}(?!-)\S{1,512}|(?!\s)\S{1,512})', '-p' + R, t)
+t = re.sub(r'\b([A-Za-z0-9_.-]{0,64}' + SECRET + r'[A-Za-z0-9_.-]{0,64})\s{0,8}:\s{0,8}' + VAL, lambda m: m.group(1) + ': ' + R, t, flags=I)
+t = re.sub(r'\b([A-Za-z_][A-Za-z0-9_]{0,64})\s{0,8}=\s{0,8}' + VAL, lambda m: m.group(1) + '=' + R, t)
+t = re.sub(r'(?<![A-Za-z0-9])(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|sk-|xox[abpr]-|lin_api_|AKIA)[A-Za-z0-9_-]{0,256}', R, t)
+t = re.sub(r'[A-Za-z0-9_-]{32,256}', R, t)
+t = re.sub(r'\s{1,4096}', ' ', t.replace('|', '/')).strip()
 sys.stdout.write(t[:200])
 PY
+  ) || return 0
+  printf '%s' "$_out"
 }
 
 _VEU_CHILD=""
