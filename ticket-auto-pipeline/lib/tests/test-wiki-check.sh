@@ -486,7 +486,8 @@ test_va_empty_block_is_incomplete() {
 }
 
 # The scaffold's empty pair: complete and judged by age in the three files
-# wiki-bootstrap.sh writes, incomplete anywhere else and when the key is gone.
+# wiki-bootstrap.sh writes, incomplete when the key is gone. Since #1025 the
+# pair counts in any file (test_va_empty_pair_in_any_file).
 test_va_empty_pair_only_for_scaffolded_files() {
   _setup
   local out f ok=1 pair='verified_against: {repo: "", sha: ""}'
@@ -504,8 +505,6 @@ test_va_empty_pair_only_for_scaffolded_files() {
     out=$(bash "$CHECK" --wiki-root "$_ws/wiki" --file "$f" 2>/dev/null) && ok=0
     [[ "$out" == *"frontmatter=incomplete:verified_against"* ]] || ok=0
   done
-  out=$(_va_run "$pair")
-  [[ "$out" == *"frontmatter=incomplete:verified_against"* && "$out" == *"freshness=decayed"* ]] || ok=0
   _teardown
   [ "$ok" = "1" ]
 }
@@ -626,6 +625,88 @@ test_hints_only_in_navigation_md() {
   ! grep -q '^WIKI_CHECK_HINT|' <<<"$out"
 }
 
+# ── #1025: stale_after as a date, unexpanded backtick globs, ADRs, empty pair ──
+
+# _sa_run <stale_after value> — prints the WIKI_CHECK line for a file that is
+# fresh by commits (verified today against HEAD) with that stale_after.
+_sa_run() {
+  _write_wiki_file "a.md" "$(_fm_complete_fresh | sed "s/^stale_after: .*/stale_after: $1/")"
+  { bash "$CHECK" --wiki-root "$_ws/wiki" --repos-root "$_ws/repos" --file a.md 2>/dev/null || true; } | grep '^WIKI_CHECK|' || true
+}
+
+# A date in stale_after expires the file once the date is past; a date still
+# ahead does not; a value that is neither a number nor a date is incomplete.
+test_stale_after_date_expires() {
+  _setup
+  local out ok=1
+  out=$(_sa_run 2020-02-01)
+  [[ "$out" == *"frontmatter=complete"*"freshness=decayed" ]] || ok=0
+  out=$(_sa_run '"2020-02-01"')
+  [[ "$out" == *"frontmatter=complete"*"freshness=decayed" ]] || ok=0
+  out=$(_sa_run 2999-12-31)
+  [[ "$out" == *"frontmatter=complete"*"freshness=fresh" ]] || ok=0
+  out=$(_sa_run 30)
+  [[ "$out" == *"frontmatter=complete"*"freshness=fresh" ]] || ok=0
+  local bad
+  for bad in soon 2020-13-45 2020-1-1 -5; do
+    out=$(_sa_run "$bad")
+    [[ "$out" == *"frontmatter=incomplete:stale_after"*"freshness=decayed" ]] || ok=0
+  done
+  _teardown
+  [ "$ok" = "1" ]
+}
+
+# A backticked `*` segment is text, not a file pattern: the result must not
+# depend on the directory the script runs from.
+test_backtick_glob_not_expanded() {
+  _setup
+  _write_wiki_file "a.md" "$(_fm_complete_fresh)
+Error keys: \`app.upload.error.*\` and \`*\`.
+"
+  mkdir -p "$_ws/cwd"
+  : >"$_ws/cwd/Unrelated-File"
+  local out ok=1
+  out=$(cd "$_ws/cwd" && bash "$CHECK" --wiki-root "$_ws/wiki" --repos-root "$_ws/repos" --file a.md 2>/dev/null) || true
+  [[ "$out" == *"unknown_classes=0|"* ]] || ok=0
+  _teardown
+  [ "$ok" = "1" ]
+}
+
+# decisions/ follows the ADR schema (adr-check.sh covers it): a full scan
+# leaves it out.
+test_decisions_dir_skipped() {
+  _setup
+  _write_wiki_file "a.md" "$(_fm_complete_fresh)"
+  _write_wiki_file "decisions/ADR-0001-x.md" '---
+id: ADR-0001
+status: proposed
+date: 2026-09-11
+---
+
+# ADR-0001: x
+'
+  local out ok=1
+  out=$(bash "$CHECK" --wiki-root "$_ws/wiki" --repos-root "$_ws/repos" 2>/dev/null) || ok=0
+  [[ "$out" != *"decisions/"* ]] || ok=0
+  [[ "$out" == *"WIKI_CHECK_SUMMARY|files=1|"* ]] || ok=0
+  _teardown
+  [ "$ok" = "1" ]
+}
+
+# The explicit empty pair means "no source repo" in any file, judged by age.
+test_va_empty_pair_in_any_file() {
+  _setup
+  local out ok=1 pair='verified_against: {repo: "", sha: ""}'
+  _write_wiki_file "tools/README.md" "$(_fm_va "$pair")"
+  out=$(bash "$CHECK" --wiki-root "$_ws/wiki" --repos-root "$_ws/repos" --file tools/README.md 2>/dev/null) || ok=0
+  [[ "$out" == *"frontmatter=complete"*"freshness=fresh"$'\n'* ]] || ok=0
+  _write_wiki_file "tools/README.md" "$(_fm_va "$pair" | sed 's/^verified_at: .*/verified_at: 2020-01-01/')"
+  out=$(bash "$CHECK" --wiki-root "$_ws/wiki" --file tools/README.md 2>/dev/null) && ok=0
+  [[ "$out" == *"frontmatter=complete"*"freshness=decayed"$'\n'* ]] || ok=0
+  _teardown
+  [ "$ok" = "1" ]
+}
+
 # ── Runner ───────────────────────────────────────────────────────────────────
 
 for t in test_complete_frontmatter_fresh test_stale_after_one_commit \
@@ -651,7 +732,9 @@ for t in test_complete_frontmatter_fresh test_stale_after_one_commit \
   test_hints_threshold_follows_stale_after \
   test_hints_threshold_env_override \
   test_hints_all_fresh_is_clean \
-  test_hints_only_in_navigation_md; do
+  test_hints_only_in_navigation_md \
+  test_stale_after_date_expires test_backtick_glob_not_expanded \
+  test_decisions_dir_skipped test_va_empty_pair_in_any_file; do
   if "$t"; then
     _pass "$t"
   else

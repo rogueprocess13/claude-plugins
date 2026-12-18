@@ -12,11 +12,15 @@
 #   - one repo:  `{repo: x, sha: y}`, or `repo: x` + `sha: y` block lines;
 #   - a map, one `<repo>: <sha>` entry per repo, for flows that span repos.
 # With several entries, freshness is the worst result across them.
-# The files wiki-bootstrap.sh scaffolds (glossary.md, app/navigation.md,
-# app/knowledge.md) describe no single repo: for them the scaffold's explicit
-# `{repo: "", sha: ""}` means "no source repo", counts as complete, and age
-# against stale_after alone decides fresh or decayed. Anywhere else, and when
-# the key is missing, it is incomplete.
+# The explicit `{repo: "", sha: ""}` (the form wiki-bootstrap.sh scaffolds)
+# means "no source repo" in any file: it counts as complete, and age against
+# stale_after alone decides fresh or decayed (#1025). A missing key is
+# incomplete.
+#
+# stale_after is either a number of days after verified_at, or a date
+# (YYYY-MM-DD, quoted or not) after which the file is decayed. Any other value
+# is incomplete frontmatter (#1025). Files under decisions/ follow the ADR
+# schema that adr-check.sh checks, and a tree or --changed-only scan skips them.
 #
 # The wiki-side contract this implements was written from the issue's own
 # prose spec — the external reference commit
@@ -83,7 +87,8 @@ usage() {
   cat >&2 <<'EOF'
 Usage: wiki-check.sh --wiki-root <path> [options]
 
-Lints every markdown file under WIKI_ROOT (excluding index.md) against the
+Lints every markdown file under WIKI_ROOT (excluding index.md and decisions/)
+against the
 freshness contract: frontmatter completeness, broken `related:` links,
 backticked class names unresolved against any repo under --repos-root, and a
 fresh|stale|decayed classification.
@@ -270,6 +275,12 @@ _class_resolves() {
   esac
 }
 
+# _date_epoch <YYYY-MM-DD>: epoch seconds at 00:00 UTC, or nothing. GNU and
+# BusyBox date both take `-d YYYY-MM-DD`; `-jf` is the BSD form.
+_date_epoch() {
+  date -u -d "$1" +%s 2>/dev/null || date -u -jf "%Y-%m-%d" "$1" +%s 2>/dev/null || true
+}
+
 # ── Navigation hints (app/navigation.md) ─────────────────────────────────────
 # _hint_dates <file>: one `<area>\t<date or empty>` line per `## <Area>` entry,
 # skipping frontmatter, fenced code and the `## Errata` section.
@@ -311,7 +322,7 @@ _check_hints() {
       flagged=1
       continue
     fi
-    ep=$(date -u -d "$d" +%s 2>/dev/null || date -u -jf "%Y-%m-%d" "$d" +%s 2>/dev/null || echo "")
+    ep=$(_date_epoch "$d")
     if [ -z "$ep" ]; then
       echo "WIKI_CHECK_HINT|${rel}|area=${area}|last_verified=none|age_days=|status=undated"
       flagged=1
@@ -353,20 +364,24 @@ _check_file() {
     va_valid="true"
   fi
   local no_source="false"
-  case "$rel" in
-  glossary.md | app/navigation.md | app/knowledge.md)
-    if [[ "$verified_against" =~ ^\{\ *repo:\ *\"\"\ *,\ *sha:\ *\"\"\ *\}\ *$ ]]; then
-      va_valid="true"
-      no_source="true"
-    fi
-    ;;
-  esac
+  if [[ "$verified_against" =~ ^\{\ *repo:\ *\"\"\ *,\ *sha:\ *\"\"\ *\}\ *$ ]]; then
+    va_valid="true"
+    no_source="true"
+  fi
+
+  # stale_after: days (stale_days) or a date (stale_date); else invalid.
+  local stale_days="" stale_date=""
+  if [[ "$stale_after" =~ ^[0-9]+$ ]]; then
+    stale_days=$((10#$stale_after))
+  elif [[ "$stale_after" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && [ -n "$(_date_epoch "$stale_after")" ]; then
+    stale_date="$stale_after"
+  fi
 
   # ── Frontmatter completeness ──
   local missing=()
   if [ -z "$verified_at" ]; then missing+=("verified_at"); fi
   if [ "$va_valid" != "true" ]; then missing+=("verified_against"); fi
-  if [ -z "$stale_after" ]; then missing+=("stale_after"); fi
+  if [ -z "$stale_days" ] && [ -z "$stale_date" ]; then missing+=("stale_after"); fi
   case "$verified" in
   unverified | machine-verified | human-reviewed) ;;
   *) missing+=("verified") ;;
@@ -413,10 +428,11 @@ _check_file() {
     while IFS= read -r span; do
       [ -z "$span" ] && continue
       span="${span%%(*}" # drop call args
-      local IFS_OLD="$IFS" segment
-      IFS='.'
-      for segment in $span; do
-        IFS="$IFS_OLD"
+      # read -a, not an unquoted `for in $span`: a `*` segment must stay
+      # text, not expand to file names in the current directory (#1025).
+      local segment segments=()
+      IFS=. read -r -a segments <<<"$span" || true
+      for segment in "${segments[@]}"; do
         [ "$checked" -ge "$MAX_CLASS_CHECKS" ] && break 2
         case "$segment" in
         [A-Z][A-Za-z0-9][A-Za-z0-9]*) ;;
@@ -435,7 +451,6 @@ _check_file() {
         *) unknown_classes+=("$segment") ;;
         esac
       done
-      IFS="$IFS_OLD"
     done < <(grep -oE '`[^`]+`' "$file" 2>/dev/null | sed 's/^`//; s/`$//')
   fi
   if [ "$skipped" -gt 0 ]; then
@@ -454,10 +469,10 @@ _check_file() {
   # the churn limit decays the file; otherwise any unresolvable entry leaves
   # commits_since unknown (stale at best); otherwise the highest count counts.
   local freshness="decayed" commits_since="" age_days=""
-  if [ -n "$verified_at" ] && [ "$va_valid" = "true" ] && [ -n "$stale_after" ]; then
+  if [ -n "$verified_at" ] && [ "$va_valid" = "true" ] && [ -n "$stale_days$stale_date" ]; then
     local now_epoch va_epoch
     now_epoch=$(date -u +%s)
-    va_epoch=$(date -u -d "$verified_at" +%s 2>/dev/null || date -u -jf "%Y-%m-%d" "$verified_at" +%s 2>/dev/null || echo "")
+    va_epoch=$(_date_epoch "$verified_at")
     if [ -n "$va_epoch" ]; then
       age_days=$(((now_epoch - va_epoch) / 86400))
     fi
@@ -481,7 +496,9 @@ _check_file() {
       commits_since="$max_commits"
     fi
     # Hard expiry: past stale_after regardless of how quiet the repo's been.
-    if [ -n "$age_days" ] && [ "$age_days" -gt "$stale_after" ] 2>/dev/null; then
+    # ISO dates compare as strings.
+    if { [ -n "$stale_days" ] && [ -n "$age_days" ] && [ "$age_days" -gt "$stale_days" ]; } ||
+      { [ -n "$stale_date" ] && [[ "$(date -u +%Y-%m-%d)" > "$stale_date" ]]; }; then
       freshness="decayed"
     # Heavy churn since verification: treat as decayed even inside the age budget.
     elif [ -n "$commits_since" ] && [ "$commits_since" -ge "$DECAY_COMMIT_LIMIT" ] 2>/dev/null; then
@@ -574,7 +591,7 @@ main() {
     while IFS= read -r f; do
       [ -z "$f" ] && continue
       case "$f" in
-      *index.md) continue ;;
+      *index.md | decisions/*) continue ;;
       esac
       [ -f "$wiki_root/$f" ] && files+=("$wiki_root/$f")
     done < <(git -C "$wiki_root" status --porcelain 2>/dev/null | awk '{print $NF}' | grep '\.md$' || true)
@@ -582,7 +599,7 @@ main() {
   else
     while IFS= read -r -d '' f; do
       files+=("$f")
-    done < <(find "$wiki_root" -name "*.md" ! -name "index.md" -print0 2>/dev/null | sort -z)
+    done < <(find "$wiki_root" -name "*.md" ! -name "index.md" ! -path "$wiki_root/decisions/*" -print0 2>/dev/null | sort -z)
   fi
 
   local total=0 decayed=0 stale=0 fresh=0 incomplete=0 broken=0 unknown_total=0

@@ -54,9 +54,31 @@ _wv_finding() {
 
 # ── registry completeness (task 8.2) ────────────────────────────────────────
 # Checks index.md's File Registry table against the filesystem in both
-# directions. Excludes index.md, glossary.md, and decisions/** — those carry
-# their own indices/checks (decisions-index consistency, below) rather than
-# a File Registry row. Rows are read by wiki-bootstrap.sh's _wb_registry_paths.
+# directions. Excludes the root index.md, glossary.md and decisions/** —
+# those carry their own indices/checks (decisions-index consistency, below)
+# rather than a File Registry row. Rows are read by wiki-bootstrap.sh's
+# _wb_registry_paths.
+#
+# Sub-indexes (#1025): an index.md in a subfolder is a wiki file like any
+# other and needs a row. A registered sub-index's own File Registry rows
+# register their files too, each read relative to the sub-index's folder, or
+# from the wiki root when only that path exists. Its rows are not checked for
+# orphans: only the root registry is.
+
+# _wv_sub_rows <wiki_root> <sub-index relpath>: wiki-relative paths its
+# File Registry lists.
+_wv_sub_rows() {
+  local wiki_root="$1" sub="$2" dir p
+  dir="${sub%/*}"
+  while IFS= read -r p; do
+    [ -z "$p" ] && continue
+    if [ -f "$wiki_root/$dir/$p" ] || [ ! -f "$wiki_root/$p" ]; then
+      echo "$dir/$p"
+    else
+      echo "$p"
+    fi
+  done < <(_wb_registry_paths "$wiki_root/$sub")
+}
 
 _wv_check_registry() {
   local wiki_root="$1"
@@ -68,32 +90,38 @@ _wv_check_registry() {
     registered+=("$f")
   done < <(_wb_registry_paths "$index_path")
 
-  local reg_joined=","
-  for f in "${registered[@]}"; do reg_joined="${reg_joined}${f},"; done
+  for f in "${registered[@]}"; do
+    [ -f "$wiki_root/$f" ] ||
+      _wv_finding "ORPHANED_REGISTRY_ROW" "$index_path" "registry names '${f}', which does not exist"
+  done
 
-  local fs_files=() rel
+  # Registered sub-indexes, followed to any depth; each is read once.
+  local reg_joined="," queue=() sub p
+  for f in "${registered[@]}"; do
+    reg_joined="${reg_joined}${f},"
+    case "$f" in */index.md) queue+=("$f") ;; esac
+  done
+  local qi=0
+  while [ "$qi" -lt "${#queue[@]}" ]; do
+    sub="${queue[$qi]}"
+    qi=$((qi + 1))
+    [ -f "$wiki_root/$sub" ] || continue
+    while IFS= read -r p; do
+      case "$reg_joined" in *",${p},"*) continue ;; esac
+      reg_joined="${reg_joined}${p},"
+      case "$p" in */index.md) queue+=("$p") ;; esac
+    done < <(_wv_sub_rows "$wiki_root" "$sub")
+  done
+
+  local rel
   while IFS= read -r f; do
     rel="${f#"$wiki_root"/}"
-    fs_files+=("$rel")
-  done < <(find "$wiki_root" -type f -name '*.md' \
-    ! -name 'index.md' ! -name 'glossary.md' ! -path '*/decisions/*' 2>/dev/null | sort)
-
-  local fs_joined=","
-  for f in "${fs_files[@]}"; do fs_joined="${fs_joined}${f},"; done
-
-  for f in "${registered[@]}"; do
-    case "$fs_joined" in
-    *",${f},"*) ;;
-    *) _wv_finding "ORPHANED_REGISTRY_ROW" "$index_path" "registry names '${f}', which does not exist" ;;
-    esac
-  done
-
-  for f in "${fs_files[@]}"; do
     case "$reg_joined" in
-    *",${f},"*) ;;
-    *) _wv_finding "UNREGISTERED_FILE" "$wiki_root/$f" "no File Registry row in index.md" ;;
+    *",${rel},"*) ;;
+    *) _wv_finding "UNREGISTERED_FILE" "$wiki_root/$rel" "no File Registry row in index.md" ;;
     esac
-  done
+  done < <(find "$wiki_root" -type f -name '*.md' ! -path "$wiki_root/index.md" \
+    ! -name 'glossary.md' ! -path '*/decisions/*' 2>/dev/null | sort)
 }
 
 # ── related: link integrity (task 8.3) ──────────────────────────────────────

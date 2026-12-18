@@ -15,10 +15,10 @@ FAIL=0
 _run() {
   local name="$1"
   shift
-  set +e
-  "$@"
-  local rc=$?
-  set -e
+  # `|| rc=$?`: a helper inside a test may turn errexit back on, and a
+  # failing test must still be counted, not end the run.
+  local rc=0
+  "$@" || rc=$?
   if [ $rc -eq 0 ]; then
     echo "PASS: $name"
     ((PASS++)) || true
@@ -436,11 +436,67 @@ test_linked_registry_rows() {
   [ "$ok" = "1" ]
 }
 
+# #1025: an index.md in a subfolder is a wiki file like any other. A root row
+# for it is no orphan, and the files its own File Registry lists (relative to
+# its folder, or from the wiki root) count as registered. A sub-index with no
+# root row is unregistered, and so are the files only it lists.
+_fm_plain() {
+  cat <<'EOF'
+---
+verified_at: 2026-09-11
+verified_against: {repo: "", sha: ""}
+stale_after: 90
+verified: machine-verified
+---
+# Page
+EOF
+}
+test_sub_index_registry() {
+  _setup
+  mkdir -p "$_wiki/api/v2"
+  _fm_plain >"$_wiki/api/endpoints.md"
+  _fm_plain >"$_wiki/api/errors.md"
+  _fm_plain >"$_wiki/api/v2/changes.md"
+  cat >"$_wiki/api/index.md" <<'EOF'
+# API
+
+## File Registry
+
+| File | Description |
+|---|---|
+| endpoints.md | endpoints |
+| [Errors](api/errors.md) | errors |
+| v2/index.md | version 2 |
+EOF
+  cat >"$_wiki/api/v2/index.md" <<'EOF'
+# v2
+
+## File Registry
+
+| File | Description |
+|---|---|
+| changes.md | changes |
+EOF
+  sed -i 's#^| app/navigation.md |#| api/index.md | API |\n&#' "$_wiki/index.md"
+  _verify
+  local ok=1
+  [ "$_RC" -eq 0 ] || ok=0
+  grep -q '^WIKI_VERIFY|' <<<"$_OUT" && ok=0
+  sed -i '/^| api\/index.md |/d' "$_wiki/index.md"
+  _verify
+  [ "$_RC" -eq 1 ] || ok=0
+  grep -q '^WIKI_VERIFY|UNREGISTERED_FILE|.*/api/index.md|' <<<"$_OUT" || ok=0
+  grep -q '^WIKI_VERIFY|UNREGISTERED_FILE|.*/api/endpoints.md|' <<<"$_OUT" || ok=0
+  grep -q '^WIKI_VERIFY|UNREGISTERED_FILE|.*/api/v2/changes.md|' <<<"$_OUT" || ok=0
+  _teardown
+  [ "$ok" = "1" ]
+}
+
 # ── run ──────────────────────────────────────────────────────────────────────
 
 FILTER="${1:-}"
 for t in test_clean_wiki_verifies test_unregistered_file test_orphaned_registry_row \
-  test_linked_registry_rows \
+  test_linked_registry_rows test_sub_index_registry \
   test_broken_related_link test_adr_schema_violation_forwarded \
   test_adr_duplicate_source_forwarded test_unindexed_adr test_index_orphan_row \
   test_glossary_term_drift test_glossary_entry_rot \
