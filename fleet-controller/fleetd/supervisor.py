@@ -3355,6 +3355,15 @@ def _read_queue_entries(state_dir):
     yield from entries
 
 
+def _after_entry(entries, tid):
+    """`entries` in queue order, beginning after the first entry of `tid`
+    and going round to it. As they are when no entry is of `tid`."""
+    at = next((i for i, e in enumerate(entries) if e['tid'] == tid), None)
+    if at is None:
+        return entries
+    return entries[at + 1:] + entries[:at + 1]
+
+
 #: Managed: how long fleetd waits for the spawn queue's sidecar lock before
 #: it leaves the removal to its next pass. The writers wait as long
 #: (`flock -w 5` in fleet-dispatch.sh, the dashboard's control queue).
@@ -4999,8 +5008,11 @@ def _unreleased_human_hold_line(state_dir, tid):
     read = _worker_file.log_lines_path(_pipeline_log_path(state_dir, tid))
     if not read.ok:
         return None, ''
-    lines = [ln for ln in read.data if ln]
+    return _unreleased_human_hold_in([ln for ln in read.data if ln])
 
+
+def _unreleased_human_hold_in(lines):
+    """`_unreleased_human_hold_line` over log lines already read."""
     last_valid_idx = -1
     last_valid_record = None
     released_idx = -1
@@ -5205,7 +5217,7 @@ def _find_unreleased_gate_hold(state_dir, tid):
     return latest_held
 
 
-def _foreign_run_for_tid(state_dir, tid):
+def _foreign_run_for_tid(state_dir, tid, log_lines=None):
     """Read a ticket's log/activity state and ask `detect_foreign_run`.
 
     The pure decision lives in `phase_dispatch.detect_foreign_run` (task
@@ -5222,8 +5234,9 @@ def _foreign_run_for_tid(state_dir, tid):
     """
     if _phase_mod is None:  # pragma: no cover - import guard
         return None
-    log_lines = [ln for ln in _log_lines(_pipeline_log_path(state_dir, tid))
-                 if ln]
+    if log_lines is None:  # else the caller's own read of the log
+        log_lines = [ln for ln in _log_lines(
+            _pipeline_log_path(state_dir, tid)) if ln]
     activity_log = _pipeline_log_dir(state_dir) / f'{tid}-activity.log'
     return _phase_mod.detect_foreign_run(
         tid, log_lines, str(activity_log), False)
@@ -7653,6 +7666,25 @@ class Supervisor:
                 return 'the ticket is cancelled'
         return ''
 
+    def _fetch_probes_path(self):
+        """fleetd's own count of failed tracker reads per gate hold, or
+        None when its place cannot be resolved (the log is counted then)."""
+        try:
+            return str(_control_state.path('gate-fetch-probes',
+                                           str(self._state_dir)))
+        except Exception:  # noqa: BLE001 - the log's count is the fallback
+            return None
+
+    def _prune_fetch_probes(self):
+        """Drop the fetch counts of tickets with no hold row. Only when the
+        count file exists and the store answers: a store that does not
+        answer is not "nothing is held"."""
+        def held():
+            rows = _store_do(self._state_dir, lambda st: st.held_tickets(),
+                             'held tickets')
+            return None if rows is None else {row['tid'] for row in rows}
+        _gate_hold_mod.prune_fetch_probes(self._fetch_probes_path(), held)
+
     def _facts_hold_probes(self, tid, row, log_file):
         """With the flag on: gate probes for `reconcile_hold` that run the
         real probe and, when it passes, ask fleetd's own rule
@@ -7931,6 +7963,10 @@ class Supervisor:
         self._merge_closed_at = 0  # `_merge_poll_choice`
         # Managed: the hold pass goes before the queue pass next time.
         self._asks_first = False
+        # Managed: the queue entry whose slow answer ended the last queue
+        # pass. The next pass begins after it, so one entry at the head
+        # cannot take every turn of a slow ledger.
+        self._queue_asks_last = ''
         # Tickets to look at after a reconcile, `None`: all that started.
         self._left_due = set()
         self._blockers = _blockers_mod.Blockers(
@@ -8820,7 +8856,8 @@ class Supervisor:
                            'human-hold-released', 'info',
                            hold_id or 'answered'))
         if written:
-            _gate_hold_mod._emit_human_hold_released(tid)
+            _gate_hold_mod._emit_human_hold_released(tid, hold_id,
+                                                     block=block)
 
     def _retro_refused_locked(self, tid):
         """Managed: why the retro worker may not start, or ''. It is no
@@ -11027,6 +11064,7 @@ class Supervisor:
         taken = set(self._spawn_holds.taken()) if managed else set()
         entries = list(_read_queue_entries(self._state_dir))
         if managed:
+            entries = _after_entry(entries, self._queue_asks_last)
             self._blockers.begin_pass()
             observations = functools.lru_cache(None)(
                 self._merge_poll_observations)
@@ -11034,6 +11072,7 @@ class Supervisor:
             # Not started, whatever their logs say.
             waiting = {e['tid'] for e in entries}.union(
                 row['tid'] for row in self._spawn_holds.dropped())
+        slow_at = ''  # the entry whose slow answer ends this pass
         for entry in entries:
             if len(consumed) >= slots:
                 break
@@ -11137,7 +11176,11 @@ class Supervisor:
             # already be mid-phase on this ticket. Leave the queue entry in
             # place (not consumed) so the next cycle re-checks rather than
             # dropping the dispatch on the floor.
-            foreign = _foreign_run_for_tid(self._state_dir, tid)
+            # One whole read of the log per entry: the foreign-run check
+            # and the hold check below share it.
+            log_lines = [ln for ln in _log_lines(
+                _pipeline_log_path(self._state_dir, tid)) if ln]
+            foreign = _foreign_run_for_tid(self._state_dir, tid, log_lines)
             if foreign is not None and foreign.detected:
                 print(
                     f"fleetd[{os.getpid()}]: deferring {tid} — {foreign.detail}"
@@ -11151,6 +11194,7 @@ class Supervisor:
                 rule = self._start_rule_locked(tid, entry)
                 if rule is None:
                     if self._enforce_busy():
+                        slow_at = tid
                         break
                     continue
                 if rule.kind in ('drop', 'refuse'):
@@ -11177,6 +11221,14 @@ class Supervisor:
                     held = not _store_clear_holds(self._state_dir, [tid])
             else:
                 held = _store_ticket_is_held(self._state_dir, tid)
+                if not held and self._hold_row_missing(tid, log_lines):
+                    # The log holds the ticket and the store has no row
+                    # (a new or deleted store, or a worker that ended
+                    # before the intake pass ran). The intake pass makes
+                    # the row; until then the ticket is held all the same.
+                    print(f"fleetd[{os.getpid()}]: deferring {tid} — held "
+                          f"(its hold row is not made yet)")
+                    continue
             if held:
                 print(
                     f"fleetd[{os.getpid()}]: deferring {tid} — held"
@@ -11193,6 +11245,7 @@ class Supervisor:
             if (managed and rule.kind == 'record'
                     and not self._record_start_locked(tid, entry, rule)):
                 if self._enforce_busy():
+                    slow_at = tid
                     break
                 continue
 
@@ -11214,6 +11267,7 @@ class Supervisor:
                     else:
                         gone.append(entry)
                 if self._enforce_busy():
+                    slow_at = tid
                     break
                 continue
 
@@ -11266,6 +11320,10 @@ class Supervisor:
                 f"gen={generation})"
             )
 
+        if managed:
+            # The next pass begins after it; a pass with no slow answer
+            # gives the queue back its own order.
+            self._queue_asks_last = slow_at
         if consumed or gone:
             if managed:
                 self._queue_remove_locked(gone)
@@ -15432,6 +15490,7 @@ class Supervisor:
             return
         # Slice 4b: new person decisions are judged before any probe.
         self._facts_release()
+        self._prune_fetch_probes()
         rows = _store_held_tickets(self._state_dir)
         if not rows:
             return
@@ -15468,6 +15527,7 @@ class Supervisor:
                 decision = _gate_hold_mod.reconcile_hold(
                     table, tid, row, str(log_file),
                     facts_on=self._facts is not None,
+                    fetch_probes=self._fetch_probes_path(),
                     **self._facts_hold_probes(tid, row, str(log_file)))
             except Exception as exc:  # noqa: BLE001 - one ticket must not sink the pass
                 print(f"fleetd[{os.getpid()}]: hold reconcile failed for "
@@ -15491,6 +15551,13 @@ class Supervisor:
                     _append_pipeline_log_line(
                         self._state_dir, tid, 'META', 'human-hold-released',
                         'info', decision.hold_id)
+                    # Its event, with the marker and keyed on the hold
+                    # (#948): a store release that failed wrote neither.
+                    if not _gate_hold_mod._emit_human_hold_released(
+                            tid, decision.hold_id):
+                        print(f"fleetd[{os.getpid()}]: hold reconcile: "
+                              f"{tid}: the human-hold-released event was "
+                              f"not written", file=sys.stderr)
                     # The hold's creation applied `needs-info`
                     # (post_human_hold_comment); the answer is the
                     # deterministic event that clears it. Without this the
@@ -15730,6 +15797,21 @@ class Supervisor:
             tid, hold_id, _hold_text(record.get('blocks', '')),
             questions)
         _notify_hold(self._fleet_lib_dir, self._state_dir, tid, 'created')
+
+    def _hold_row_missing(self, tid, log_lines):
+        """Not managed: the ticket's log has a human hold that is not
+        released, and the store answers that no row holds the ticket. The
+        human-hold intake pass makes that row later in the cycle, after the
+        queue pass. With no store (disabled, or no answer), or a run that
+        is over, False: the intake makes no row then, and the queue goes on
+        as before.
+        `log_lines` is the queue pass's own read of the log: no second
+        whole read. The scan comes first, so a log with no human hold costs
+        no store read."""
+        return (_gate_hold_mod is not None
+                and _unreleased_human_hold_in(log_lines)[0] is not None
+                and _store_ticket_hold_state(self._state_dir, tid) is False
+                and not self._run_over(tid))
 
     def _gate_hold_intake_pass(self):
         """Creation half of the `'gate'` hold lifecycle, approval-type

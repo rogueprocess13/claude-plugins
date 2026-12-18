@@ -192,6 +192,7 @@ class Catalogue(unittest.TestCase):
             'facts-switch': {},
             'self-check': {},
             'spawn-hold': {},
+            'gate-fetch-probes': {},
         }
         self.assertEqual(sorted(samples), cs.kinds())
         for kind, parts in samples.items():

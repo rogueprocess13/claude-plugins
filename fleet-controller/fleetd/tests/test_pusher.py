@@ -616,17 +616,15 @@ class BoardPusherEnableGateTest(unittest.TestCase):
             sup_mod.FLEET_BOARD_PUSHER_ENABLE = old
 
 
-def _find_free_port(start=21101):
+def _find_free_port():
+    """A port the OS gives. A fixed one gave every test run on the machine
+    the same port (test_supervisor.py's start tests flaked on it). No health
+    endpoint is waited for here, so there is no answer to check the owner
+    of: a fleetd in this process binds the port itself."""
     import socket
-    port = start
-    while port < start + 100:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            try:
-                s.bind(('127.0.0.1', port))
-                return port
-            except OSError:
-                port += 1
-    raise RuntimeError(f"no free port found in range {start}-{start + 100}")
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(('127.0.0.1', 0))
+        return s.getsockname()[1]
 
 
 if __name__ == '__main__':
