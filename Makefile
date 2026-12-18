@@ -559,6 +559,7 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_gate_release_pairing.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_enforce_merge.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_enforce_start.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_queue_waits.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_enforce_approvals.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_risk_versions.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_decision_contract.py -v

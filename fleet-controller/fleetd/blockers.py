@@ -1,13 +1,17 @@
 """Whether a queued ticket still waits for another ticket (control-enforcement,
-design 3.5, slice E2b). Managed deployments only, and only for an entry that
-says `wait_for_blockers: true`: one click of a person on an initiative then
-covers all of its tickets, and each starts when the ones before it are done.
+design 3.5, slice E2b; every deployment since dispatch-faults-everywhere B1).
+Only for an entry that says `wait_for_blockers: true`: one dispatch of an
+initiative then covers all of its tickets, and each starts when the ones
+before it are done.
 
-Whether a blocker is done is fleetd's own record of it when there is one
-(`facts.Recorder.done_of`), never a file its worker can write. A blocker
-that ran under another ledger, or outside fleetd, is asked about with the
-rule of the dispatch script (`gate_hold.read_merge_state`), at most once in
-`ASK_SECS`.
+Managed, whether a blocker is done is fleetd's own record of it when there
+is one (`facts.Recorder.done_of`), never a file its worker can write. A
+blocker that ran under another ledger, or outside fleetd, is asked about
+with the rule of the dispatch script (`gate_hold.read_merge_state`), at most
+once in `ASK_SECS`. Not managed there is no ledger: the supervisor passes
+`NO_LEDGER`, so every blocker is asked about with that script rule, the one
+`fleet_dispatch_initiative` uses. That rule reads the blocker's log, which a
+worker can write; it is no weaker than the dispatch script's own check.
 
 `blocked_by` itself is in the manifest, so a worker can take an edge away:
 its ticket then starts early and still passes every other rule.
@@ -16,15 +20,19 @@ Some codes never end without a person (`PERSON_TEXT`): the supervisor sends
 one notice per ticket and code.
 
 Not thread-safe: the supervisor asks under its lock, in the queue pass. So a
-pass spends at most `PASS_SECS` here; the tickets after that are shown as
+pass spends at most `PASS_SECS` here (`UNMANAGED_PASS_SECS` not managed, the
+constructor's `pass_secs`); the tickets after that are shown as
 `NOT_LOOKED_AT` and wait for the next pass.
 """
 
+import os
 import re
 import time
 
 ASK_SECS = 60
 PASS_SECS = 10
+#: Not managed: the pass holds the supervisor's lock for less.
+UNMANAGED_PASS_SECS = 5
 #: Less time than this is too little for the script: the next pass asks.
 CALL_SECS = 3
 
@@ -44,6 +52,8 @@ PR_OTHER_BASE = 'PR_OTHER_BASE'
 EPIC_STOPPED = 'EPIC_STOPPED'
 #: The tickets wait for each other, or one for itself.
 CIRCLE = 'WAIT_CIRCLE'
+#: Not managed: a ticket that has waited longer than `long_wait_secs()`.
+LONG_WAIT = 'LONG_WAIT'
 #: The words of `ticket_pipeline_merge_state` for a ticket that is not done.
 _WORDS = {'cancelled': CANCELLED, 'not-complete': NOT_DONE,
           'open': NOT_MERGED, 'closed': PR_CLOSED,
@@ -109,22 +119,58 @@ def circles(blocked):
     return shown, notices
 
 
+def long_wait_secs(environ=None):
+    """24 times `FLEET_ABANDON_WARN_HOURS` (default 1), in seconds: a wait
+    longer than this is told to a person once."""
+    raw = (os.environ if environ is None else environ).get(
+        'FLEET_ABANDON_WARN_HOURS', '')
+    hours = int(raw) if raw.isdigit() and int(raw) > 0 else 1
+    return 24 * hours * 3600
+
+
+def long_wait_notice(tid, found, hours):
+    """The one notice of a ticket that has waited `hours` hours for
+    `found` ([(blocker, code)])."""
+    names = ', '.join(list(dict.fromkeys(b for b, _code in found if b))[:5])
+    return (f':warning: {tid} has waited more than {hours} hours for '
+            f'{names or "the tickets in its list"}. If it should not wait, '
+            + _ANYWAY.format(tid=tid) + f', or cancel it. Code: {LONG_WAIT}.')
+
+
+class _NoLedger:
+    """The recorder of a deployment that is not managed: it has no record of
+    any ticket, so each blocker goes to the script rule."""
+
+    @staticmethod
+    def done_of(_tid, _observations):
+        return 'no-record'
+
+    @staticmethod
+    def run_done(_tid):
+        return False
+
+
+NO_LEDGER = _NoLedger()
+
 _TID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z')
 
 
 class Blockers:
-    def __init__(self, manifest, merge_state, now=time.monotonic):
+    def __init__(self, manifest, merge_state, now=time.monotonic,
+                 pass_secs=PASS_SECS):
         """`manifest(tid)`: a dict or None. `merge_state(tid, timeout)`:
-        the word and whether it counts as done."""
+        the word and whether it counts as done. `pass_secs`: the most one
+        pass spends here."""
         self._manifest = manifest
         self._merge_state = merge_state
         self._now = now
+        self._pass_secs = pass_secs
         self._asked = {}   # blocker -> (when, code or '')
         self._until = 0.0
 
     def begin_pass(self):
         now = self._now()
-        self._until = now + PASS_SECS
+        self._until = now + self._pass_secs
         self._asked = {tid: row for tid, row in self._asked.items()
                        if now - row[0] < ASK_SECS}
 

@@ -300,6 +300,45 @@ test_a_busy_lock_is_at_most_a_warn() {
   return "$rc"
 }
 
+# An entry with `wait_for_blockers: true` waits on purpose for the tickets
+# before it (dispatch-faults-everywhere B1): no `queued-wait` WARN however
+# long, and still no stall or kill. A stuck entry that does not wait keeps
+# its row.
+test_a_waiting_entry_gives_no_queued_wait_row() {
+  local ws got rc=0 q
+  ws=$(_ws)
+  q=$(_queue "$ws")
+  printf '{"tid":"QT-7","reason":"planned-dispatch from E-1","timestamp":"%s","wait_for_blockers":true}\n' \
+    "$(_ago '3 days ago')" >"$q"
+  got=$(_detect "$ws" "$_ONE")
+  _want "stall abandoned, waiting" "0 0" "$got" || rc=1
+  got=$(_detect "$ws" "$_ALL")
+  _want "detect_all, waiting" "0 none" "$got" || rc=1
+  got=$(_detect "$ws" 'fleet_queued_snapshot "$ws"')
+  [[ "$got" =~ ^\|QT-7@[0-9T:Z-]+@wait\|$ ]] || {
+    echo "snapshot: $got" >&2
+    rc=1
+  }
+  # An entry with no timestamp waits as well.
+  printf '{"tid":"QT-7","reason":"x","wait_for_blockers":true}\n' >"$q"
+  got=$(_detect "$ws" "$_ONE")
+  _want "waiting, no timestamp" "0 0" "$got" || rc=1
+  # `false`, or the text "true", is not a wait.
+  for flag in false '"true"'; do
+    printf '{"tid":"QT-7","reason":"x","timestamp":"%s","wait_for_blockers":%s}\n' \
+      "$(_ago '3 days ago')" "$flag" >"$q"
+    got=$(_detect "$ws" "$_ALL")
+    _want "wait_for_blockers $flag" "1 queued-wait(S1)" "$got" || rc=1
+  done
+  # Another ticket's waiting entry says nothing of QT-7's own.
+  { printf '{"tid":"QT-70","reason":"x","wait_for_blockers":true}\n' &&
+    _entry QT-7 "$(_ago '2 hours ago')"; } >"$q"
+  got=$(_detect "$ws" "$_ALL")
+  _want "stuck entry beside a waiting one" "1 queued-wait(S1)" "$got" || rc=1
+  rm -rf "$ws"
+  return "$rc"
+}
+
 # A held ticket that is also queued stays on the hold's path.
 test_a_hold_wins_over_the_queue() {
   local ws got rc=0
@@ -321,6 +360,7 @@ _run "a refused queue is not queued" test_a_refused_queue_is_not_queued
 _run "the read takes the lock and writes nothing" test_the_read_takes_the_lock_and_writes_nothing
 _run "a busy lock is at most a WARN" test_a_busy_lock_is_at_most_a_warn
 _run "a hold wins over the queue" test_a_hold_wins_over_the_queue
+_run "a waiting entry gives no queued-wait row" test_a_waiting_entry_gives_no_queued_wait_row
 
 echo ""
 echo "=== Results ==="

@@ -1303,6 +1303,8 @@
   [
    200,
    [
+    "blocked",
+    "capabilities",
     "control_facts",
     "cycle_count",
     "installed_version",
@@ -1313,6 +1315,7 @@
     "observer_findings",
     "pipeline_count",
     "queue_depth",
+    "queue_waiting",
     "version",
     "version_drift",
     "worker_count",
@@ -1350,10 +1353,6 @@
      "dispatched"
     ],
     [
-     "T-4",
-     "x"
-    ],
-    [
      "T-2",
      "x"
     ],
@@ -1368,21 +1367,25 @@
     [
      "T-8",
      "x"
+    ],
+    [
+     "T-9",
+     "x"
     ]
    ],
    [
     "T-1",
     "T-2",
-    "T-4",
     "T-6",
-    "T-8"
+    "T-8",
+    "T-9"
    ],
    [
     "not json",
     "{\"tid\": \"T-3\", \"reason\": \"x\"}",
+    "{\"tid\": \"T-4\", \"reason\": \"x\", \"by\": \"person\", \"timestamp\": \"@TS@\", \"wait_for_blockers\": true}",
     "{\"tid\": \"T-5\", \"reason\": \"x\"}",
-    "{\"tid\": \"T-7\", \"reason\": \"x\"}",
-    "{\"tid\": \"T-9\", \"reason\": \"x\"}"
+    "{\"tid\": \"T-7\", \"reason\": \"x\"}"
    ]
   ],
   [
@@ -1390,10 +1393,6 @@
     [
      "T-1",
      "dispatched"
-    ],
-    [
-     "T-4",
-     "x"
     ],
     [
      "T-2",
