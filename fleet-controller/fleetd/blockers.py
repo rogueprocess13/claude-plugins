@@ -22,7 +22,9 @@ one notice per ticket and code.
 Not thread-safe: the supervisor asks under its lock, in the queue pass. So a
 pass spends at most `PASS_SECS` here (`UNMANAGED_PASS_SECS` not managed, the
 constructor's `pass_secs`); the tickets after that are shown as
-`NOT_LOOKED_AT` and wait for the next pass.
+`NOT_LOOKED_AT` and wait for the next pass. The lock is held for that time,
+so while waiting entries exist `GET /health` and the API can wait up to
+`pass_secs` once a cycle; with no waiting entry nothing is asked.
 """
 
 import os
@@ -59,7 +61,8 @@ _WORDS = {'cancelled': CANCELLED, 'not-complete': NOT_DONE,
           'open': NOT_MERGED, 'closed': PR_CLOSED,
           'merged-other-base': PR_OTHER_BASE}
 
-_ANYWAY = 'start {tid} itself without waiting'
+_ANYWAY = ('start {tid} itself without waiting '
+           '(`bash fleet-controller/bin/fleet-start.sh {tid}`)')
 #: The waits that end only when a person does something, and what.
 PERSON_TEXT = {
     CANCELLED: 'it waits for {names}, which is cancelled and so never done. '

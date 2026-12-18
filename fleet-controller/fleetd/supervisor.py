@@ -3370,6 +3370,21 @@ def _read_queue_entries(state_dir):
     yield from entries
 
 
+_ENTRY_TS = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\Z')
+
+
+def _entry_epoch(stamp, now):
+    """A queue entry's `timestamp` (`YYYY-MM-DDTHH:MM:SSZ`) in seconds, or
+    None when it is missing, malformed or later than `now` plus a minute."""
+    if not isinstance(stamp, str) or not _ENTRY_TS.match(stamp):
+        return None
+    try:
+        at = calendar.timegm(time.strptime(stamp, '%Y-%m-%dT%H:%M:%SZ'))
+    except (ValueError, OverflowError):
+        return None
+    return at if at <= now + 60 else None
+
+
 def _after_entry(entries, tid):
     """`entries` in queue order, beginning after the first entry of `tid`
     and going round to it. As they are when no entry is of `tid`."""
@@ -9438,16 +9453,25 @@ class Supervisor:
         """`GET /health` `blocked` (every deployment) and `dropped`
         (managed only). Not managed, each row also says `since` when the
         ticket waits."""
+        stamps = {}
         if self._blocked or self._spawn_holds.any_blocked():
-            queued = {e['tid'] for e in _read_queue_entries(self._state_dir)}
+            queued = set()
+            for e in _read_queue_entries(self._state_dir):
+                queued.add(e['tid'])
+                if e.get('wait_for_blockers') is True:
+                    stamps.setdefault(e['tid'], e.get('timestamp'))
             self._blocked = {tid: found for tid, found
                              in self._blocked.items() if tid in queued}
             self._spawn_holds.blocked_keep(queued)
         managed = self._deployment.managed
         if not managed:
+            # The wait began when its entry was queued, so a fleetd restart
+            # does not start it again; first seen here when the entry has
+            # no usable time.
             now = time.time()
             self._blocked_since = {
-                tid: self._blocked_since.get(tid, now)
+                tid: _entry_epoch(stamps.get(tid), now)
+                or self._blocked_since.get(tid, now)
                 for tid in self._blocked}
         self._health_state['blocked'] = [
             {'tid': tid, 'blockers': [{'tid': blocker, 'code': code}

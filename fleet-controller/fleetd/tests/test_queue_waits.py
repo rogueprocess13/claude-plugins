@@ -277,14 +277,18 @@ class PersonNotices(_Case):
 
     def test_the_long_wait_notice_comes_once(self):
         h = self.harness({'T-2': ['T-1']})
+        queue = sup_mod._queue_file_path(h.state_dir)
         self.wait(h, 'T-2')
         self.run_pass(h)
         self.run_pass(h)
         self.assertEqual(self.told, [])
-        h.sup._blocked_since['T-2'] = time.time() - 23 * 3600
-        self.run_pass(h)
-        self.assertEqual(self.told, [])
-        h.sup._blocked_since['T-2'] = time.time() - 25 * 3600
+        for hours in (23, 25):
+            queue.write_text(json.dumps(
+                {'tid': 'T-2', 'reason': 'x', 'wait_for_blockers': True,
+                 'timestamp': stamp(-hours * 3600)}) + '\n')
+            self.run_pass(h)
+            if hours == 23:
+                self.assertEqual(self.told, [])
         for _ in range(3):
             self.run_pass(h)
         self.assertEqual(len(self.told), 1)
@@ -294,6 +298,45 @@ class PersonNotices(_Case):
         # FLEET_ABANDON_WARN_HOURS=2: 48 hours.
         with mock.patch.dict(os.environ, {'FLEET_ABANDON_WARN_HOURS': '2'}):
             self.assertEqual(blockers.long_wait_secs(), 48 * 3600)
+
+    def test_the_age_comes_from_the_entry_and_survives_a_restart(self):
+        """A fleetd restart does not start the wait again: its age is the
+        entry's own `timestamp`, so the long-wait notice still comes."""
+        h = self.harness({'T-2': ['T-1']})
+        queued_at = stamp(-25 * 3600)
+        self.put(h, {'tid': 'T-2', 'wait_for_blockers': True,
+                     'timestamp': queued_at})
+        h.sup = sup_mod.Supervisor(
+            state_dir=str(h.state_dir), pidfile=str(h.state_dir / 'r.pid'),
+            spawn_enabled=True, max_concurrent=3, claude_bin='claude')
+        h.sup._notify_control = (
+            lambda tid, text: self.told.append((tid, text)) or True)
+        h.sup._blockers = blockers.Blockers(
+            self.manifests.get, lambda tid, timeout: ('not-complete', False),
+            lambda: self.now[0], pass_secs=5)
+        self.run_pass(h)
+        self.run_pass(h)
+        self.assertEqual([t for t, _x in self.told], ['T-2'])
+        self.assertIn('LONG_WAIT', self.told[0][1])
+        self.assertIn('fleet-start.sh T-2', self.told[0][1])
+        self.assertEqual(self.health(h)['blocked'][0]['since'], queued_at)
+
+    def test_an_unusable_time_is_first_seen(self):
+        for ts in (None, 'yesterday', '2026-13-40T00:00:00Z',
+                   stamp(3 * 3600)):
+            with self.subTest(ts=ts):
+                h = self.harness({'T-2': ['T-1']})
+                entry = {'tid': 'T-2', 'wait_for_blockers': True,
+                         'timestamp': ts}
+                if ts is None:
+                    del entry['timestamp']
+                with open(sup_mod._queue_file_path(h.state_dir), 'a') as q:
+                    q.write(json.dumps(entry) + '\n')
+                before = time.time()
+                self.run_pass(h)
+                self.assertGreaterEqual(h.sup._blocked_since['T-2'],
+                                        before - 1)
+                self.assertEqual(self.told, [])
 
     def test_a_ticket_that_waits_no_more_is_forgotten(self):
         h = self.harness({'T-2': ['T-1']})
