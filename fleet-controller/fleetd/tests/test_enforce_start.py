@@ -1498,10 +1498,12 @@ class ClearHolds(_Case):
 
     hold = Holds.hold
 
-    def run_it(self, h, *args):
+    def run_it(self, h, *args, deployment=None):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = clear_holds.main([str(h.state_dir), *args], self.env)
+            code = clear_holds.main(
+                [str(h.state_dir), *args], self.env,
+                deployment or m.a.NO_FILE)
         return code, out.getvalue().split(), err.getvalue()
 
     def harness(self, *args, **kwargs):
@@ -1553,6 +1555,82 @@ class ClearHolds(_Case):
         with mock.patch.object(gate_hold, 'reconcile_hold') as probe:
             h.hold_pass()
         self.assertFalse(probe.called)
+
+    def test_managed_the_ticket_is_dropped_not_lost(self):
+        """The ledger was set aside while a person was asked, and the
+        command ran with fleetd stopped: once fleetd runs, the ticket is in
+        `dropped` and its person is told, as after fleetd's own hold pass.
+        One a person has clicked since is not told again, and one this
+        ledger has a start record of (the way back) gets no mark."""
+        h = self.harness()
+        h.begin()                       # TID has a start record
+        self.env['FLEET_CONTROL_STATE_DIR'] = str(h.state_dir)
+        self.assertEqual(facts_mod.started_in_ledger(control_state.path(
+            'ledger', str(h.state_dir), self.env)), {TID})
+        self.hold(h, TID, 'human')
+        self.hold(h, 'T-1', 'human')
+        self.hold(h, 'T-2', 'decision')
+        self.hold(h, 'T-3', 'human')
+        self.click(h, 'T-3')
+        everyone = sorted([TID, 'T-1', 'T-2', 'T-3'])
+        path = control_state.path('spawn-hold', str(h.state_dir), self.env)
+        self.assertEqual(self.run_it(h, '--dry-run',
+                                     deployment=m.MANAGED)[:2],
+                         (0, everyone))
+        self.assertFalse(path.exists())
+        self.assertEqual(self.run_it(h, deployment=m.MANAGED)[:2],
+                         (0, everyone))
+        self.assertEqual(self.rows(h)['T-1']['held'], 0)
+        self.assertEqual(self.rows(h)[TID]['held'], 0)
+        # fleetd starts and reads its file.
+        h.sup._spawn_holds = spawn_hold.SpawnHolds(path, True)
+        h.sup._blocked_health_locked()
+        self.assertEqual(
+            [(r['tid'], r['code']) for r in h.sup._health_state['dropped']],
+            [('T-1', spawn_hold.DROPPED_CODE),
+             ('T-2', spawn_hold.DROPPED_CODE)])
+        self.assertEqual(h.sup._spawn_holds.dropped_notices(),
+                         [('T-1', spawn_hold.dropped_text('T-1')),
+                          ('T-2', spawn_hold.dropped_text('T-2'))])
+
+    def test_managed_the_way_back_marks_no_started_ticket(self):
+        h = self.harness()
+        h.begin()
+        self.env['FLEET_CONTROL_STATE_DIR'] = str(h.state_dir)
+        self.hold(h, TID, 'decision')
+        self.assertEqual(self.run_it(h, deployment=m.MANAGED)[:2], (0, [TID]))
+        self.assertFalse(control_state.path(
+            'spawn-hold', str(h.state_dir), self.env).exists())
+
+    def test_managed_an_unreadable_ledger_clears_nothing(self):
+        h = self.harness()
+        self.env['FLEET_CONTROL_STATE_DIR'] = str(h.state_dir)
+        self.hold(h, 'T-1', 'human')
+        with mock.patch.object(facts_mod, 'started_in_ledger',
+                               return_value=None):
+            code, out, err = self.run_it(h, deployment=m.MANAGED)
+        self.assertEqual((code, out), (1, []))
+        self.assertIn('ledger cannot be read', err)
+        self.assertTrue(sup_mod._store_ticket_is_held(h.state_dir, 'T-1'))
+
+    def test_managed_no_mark_written_nothing_cleared(self):
+        h = self.harness()
+        self.env['FLEET_CONTROL_STATE_DIR'] = str(h.state_dir)
+        self.hold(h, 'T-1', 'human')
+        with mock.patch.object(spawn_hold.SpawnHolds, 'save',
+                               return_value=False):
+            code, out, err = self.run_it(h, deployment=m.MANAGED)
+        self.assertEqual((code, out), (1, []))
+        self.assertIn('nothing was cleared', err)
+        self.assertTrue(sup_mod._store_ticket_is_held(h.state_dir, 'T-1'))
+
+    def test_not_managed_writes_no_mark(self):
+        h = self.harness()
+        self.hold(h, 'T-1', 'human')
+        self.assertEqual(self.run_it(h, deployment=m.TWO_USER)[:2],
+                         (0, ['T-1']))
+        self.assertFalse(control_state.path(
+            'spawn-hold', str(h.state_dir), self.env).exists())
 
     def test_not_while_fleetd_runs(self):
         h = self.harness()
