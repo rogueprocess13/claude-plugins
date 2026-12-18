@@ -36,8 +36,13 @@
 #         plan-binding.sh accepts after a person's approval, so recording the
 #         approver's answers never needs a re-approval. Control bytes (CR
 #         included) are dropped from F; text that is still not plain
-#         (regression_risk_plain) is refused, nothing written (exit 3). A
-#         heading `## Amendment #N` already in the plan is a no-op (re-run).
+#         (regression_risk_plain) is refused, nothing written (exit 3).
+#         N is RECONCILE_N, or the plan's highest `## Amendment #M` plus one
+#         when that is larger (#946: a clean pass writes no `cycle#N` line,
+#         so a later cycle must not reuse a number). A re-run of the same
+#         cycle is a no-op: an `amended #M` line already follows the log's
+#         last `GATE|reconcile|done|` line, or the plan already ends with
+#         this exact amendment text.
 #         An append also logs `GATE|reconcile|info|amended #N`; a no-op logs
 #         nothing.
 #         Then, when the manifest binds an approved plan, plan_binding_check:
@@ -159,15 +164,38 @@ amend)
     exit 1
   fi
   echo "PLAN=$PLAN_PATH"
-  if grep -qE "^## Amendment #${RECONCILE_N}([[:space:]]|$)" "$PLAN_PATH" 2>/dev/null; then
-    echo "AMEND=already"
-  else
-    _body=$(
-      LC_ALL=C tr -d '\000-\010\013-\037\177' <"$_bf"
+  _body=$(
+    LC_ALL=C tr -d '\000-\010\013-\037\177' <"$_bf"
+    printf x
+  )
+  _body="${_body%x}"
+  while [ "${_body%$'\n'}" != "$_body" ]; do _body="${_body%$'\n'}"; done
+  # #946: the number is never one the plan already has.
+  _amend_n=$RECONCILE_N
+  _top=$(grep -oE '^## Amendment #[0-9]+([[:space:]]|$)' "$PLAN_PATH" 2>/dev/null |
+    sed 's/^## Amendment #//; s/[[:space:]]*$//' | sort -n | tail -1)
+  if [ -n "$_top" ] && [ "$((10#$_top + 1))" -gt "$_amend_n" ]; then
+    _amend_n=$((10#$_top + 1))
+  fi
+  # A re-run of this cycle: it already amended (the log), or the plan already
+  # ends with this exact text (a log without that line).
+  _rerun=false
+  if [ -f "$TAP_LOG" ]; then
+    _rerun=$(awk -F'|' '
+      $2 == "GATE" && $3 == "reconcile" && $4 == "done" { r = 0 }
+      $2 == "GATE" && $3 == "reconcile" && $4 == "info" && $5 ~ /^amended #[0-9]+/ { r = 1 }
+      END { print (r ? "true" : "false") }' "$TAP_LOG" 2>/dev/null)
+  fi
+  if [ "$_rerun" != true ] && [ -n "$_top" ]; then
+    _last=$(
+      awk '/^## Amendment #[0-9]+([[:space:]]|$)/ { b = ""; next } { b = b $0 "\n" } END { printf "%s", b }' "$PLAN_PATH" 2>/dev/null
       printf x
     )
-    _body="${_body%x}"
-    while [ "${_body%$'\n'}" != "$_body" ]; do _body="${_body%$'\n'}"; done
+    [ "${_last%x}" = $'\n'"$_body"$'\n' ] && _rerun=true
+  fi
+  if [ "$_rerun" = true ]; then
+    echo "AMEND=already"
+  else
     # shellcheck source=regression-risk.sh
     declare -f regression_risk_plain >/dev/null 2>&1 || source "$_GF_DIR/regression-risk.sh" 2>/dev/null
     set +eo pipefail
@@ -179,14 +207,14 @@ amend)
     _tmp=$(mktemp "$(dirname "$PLAN_PATH")/.amend.XXXXXX") || exit 1
     {
       cat "$PLAN_PATH"
-      printf '\n## Amendment #%s\n\n%s\n' "$RECONCILE_N" "$_body"
+      printf '\n## Amendment #%s\n\n%s\n' "$_amend_n" "$_body"
     } >"$_tmp" && chmod --reference="$PLAN_PATH" "$_tmp" 2>/dev/null
     mv -f "$_tmp" "$PLAN_PATH" || {
       rm -f "$_tmp"
       exit 1
     }
     echo "AMEND=appended"
-    bash "$_GF_DIR/plog.sh" GATE reconcile info "amended #${RECONCILE_N}"
+    bash "$_GF_DIR/plog.sh" GATE reconcile info "amended #${_amend_n}"
   fi
   # Report the binding only when a person's approval binds a plan.
   # shellcheck source=plan-binding.sh
