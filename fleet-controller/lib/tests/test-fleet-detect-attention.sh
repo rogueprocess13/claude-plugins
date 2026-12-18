@@ -130,6 +130,23 @@ test_the_store_is_asked_when_managed_only() {
   _want "not managed" 3 "$got"
 }
 
+# Phase dispatch, not managed: fleetd parks a gate hold in its store and no
+# router writes a `held:` line. The store is asked, and only with phase
+# dispatch on.
+test_phase_dispatch_holds_are_seen_unmanaged() {
+  local got all unmanaged='two_user=1 managed=0 code=-'
+  local on='FLEET_PHASE_DISPATCH_ENABLE=true'
+  all='fleet_detect_all "$ws" 2>/dev/null |
+    jq -r ".pipelines[0] | \"\(.severity) \(.anomalies // .anomaly_types // \"\")\""'
+  got=$(_held_by_store "$unmanaged" gate good "$on; detect_abandoned CRE-7 \"\$ws\"")
+  _want "abandoned, phase dispatch" 1 "$got" || return 1
+  got=$(_held_by_store "$unmanaged" gate good "$on; $all")
+  case "$got" in 1*stall* | [!1]*) echo "all, phase dispatch: $got" >&2 && return 1 ;; esac
+  got=$(_held_by_store "$unmanaged" gate good \
+    'FLEET_PHASE_DISPATCH_ENABLE=false; fleet_held_snapshot() { echo asked >&2; }; detect_abandoned CRE-7 "$ws" 2>&1')
+  _want "phase dispatch off" 3 "$got"
+}
+
 test_detect_all_lists_stopped_and_dead_lettered() {
   local ws json rc=0
   ws=$(mktemp -d)
@@ -205,6 +222,7 @@ test_dashboard_and_report_show_needs_attention() {
 
 _run "a hold in fleetd's store is no dead pipeline" test_a_hold_in_the_store_is_no_dead_pipeline
 _run "the store is asked when managed only" test_the_store_is_asked_when_managed_only
+_run "phase-dispatch holds are seen unmanaged" test_phase_dispatch_holds_are_seen_unmanaged
 _run "detect_all_lists_stopped_and_dead_lettered" test_detect_all_lists_stopped_and_dead_lettered
 _run "detect_all_missing_workspace_has_empty_attention" test_detect_all_missing_workspace_has_empty_attention
 _run "dashboard_and_report_show_needs_attention" test_dashboard_and_report_show_needs_attention

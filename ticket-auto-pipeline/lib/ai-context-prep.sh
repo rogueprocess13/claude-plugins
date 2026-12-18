@@ -10,7 +10,8 @@
 # Sources the ticket's env file (ticket-env.sh) for BASE_BRANCH/BASE_REF and
 # the pipeline log. An empty --worktree/--branch counts as not given; both
 # then come from the last `Branch: … | Worktree: …` line of D/notes.md (the
-# ticket-implement pre-implementation checkpoint), and the branch, if still
+# ticket-implement pre-implementation checkpoint; of a comma-separated
+# multi-repo worktree list, the first), and the branch, if still
 # missing, from `git -C W branch --show-current`.
 #
 # Writes MAINTENANCE|document|start|Reading notes.md for context, then prints:
@@ -62,7 +63,9 @@ if [ -z "$_wt" ] || [ -z "$_br" ]; then
   _ck=$(grep -E 'Branch: .*\| *Worktree: ' "$_td/notes.md" 2>/dev/null | tail -1)
   if [ -n "$_ck" ]; then
     [ -n "$_br" ] || _br=$(sed -E 's/.*Branch: *([^ |]+).*/\1/' <<<"$_ck")
-    [ -n "$_wt" ] || _wt=$(sed -E 's/.*Worktree: *([^ |]+).*/\1/' <<<"$_ck")
+    # A multi-repo checkpoint lists its worktrees comma-separated: take the
+    # first (GitHub #1007); pass --worktree/--branch for the others.
+    [ -n "$_wt" ] || _wt=$(sed -E 's/.*Worktree: *([^ |,]+).*/\1/' <<<"$_ck")
   fi
 fi
 if [ -n "$_wt" ] && [ -z "$_br" ]; then

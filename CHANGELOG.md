@@ -37,6 +37,126 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
   `reconcile_hold` with a passing probe and then the real `detect-resume.sh`;
   `lib/tests/test-detect-resume.sh` `test_gate_probe_release_resumes_at_reconcile`.
 
+## 0.223.7 (2026-12-18) — bug round B7: wiki checks read date expiries, keep backticks as text, follow sub-indexes
+
+Issue #1025. The wiki checks only report; nothing stops or holds on them.
+
+- `lib/wiki-check.sh`: `stale_after` may be a number of days or a date
+  (`YYYY-MM-DD`, quoted or not). A date that is past now decays the file;
+  before, the comparison failed silently and the file stayed `fresh`. Any
+  other value is reported as `frontmatter=incomplete:stale_after`. Dates are
+  read with `date -u -d YYYY-MM-DD`, which GNU and BusyBox date both take.
+- `lib/wiki-check.sh`: a backticked `*` is no longer expanded to file names
+  in the current directory, so `unknown_classes` no longer depends on where
+  the script runs.
+- `lib/wiki-check.sh`: a tree or `--changed-only` scan skips `decisions/`
+  (ADRs follow the `adr-store.sh` schema, which `adr-check.sh` checks), and
+  `verified_against: {repo: "", sha: ""}` means "no source repo" in any file,
+  not only in the three scaffolded files.
+- `lib/wiki-verify.sh`: only the root `index.md` is left out of the registry
+  check. A root row is an orphan only when its file does not exist, and the
+  files a registered sub-index's File Registry lists (relative to its folder,
+  or from the wiki root) count as registered, at any depth.
+- `lib/wiki-bootstrap.sh`: `glossary.md`, `app/navigation.md` and
+  `app/knowledge.md` are scaffolded with `type` and `description`, and an
+  unquoted `verified_at` date. Existing files are not changed.
+- New findings an existing wiki may show: `freshness=decayed` for a file
+  whose `stale_after` date is past; `incomplete:stale_after` for a value that
+  is neither days nor a date; `UNREGISTERED_FILE` for a sub-index `index.md`
+  that has no row in the root registry (and for the files only it lists).
+  Findings that go away: ADRs under `decisions/` in `wiki-check.sh`, the
+  empty pair outside the three scaffolded files, `ORPHANED_REGISTRY_ROW` for a
+  row naming an existing sub-index, glossary or ADR file, and
+  `UNREGISTERED_FILE` for files a registered sub-index lists.
+## 0.223.6 (2026-12-18) — bug round B5: gate reconcile records every round of answers
+
+- `gate-reconcile-finish.sh amend` (#946) numbered an amendment by the held
+  cycles only (`RECONCILE_N`, the `done|cycle#N` lines). A clean pass writes
+  no such line, so the next reconcile reused the number, printed
+  `AMEND=already` and dropped the approver's new answers. The number is now
+  `RECONCILE_N`, or the plan's highest `## Amendment #M` plus one when that is
+  larger. A re-run of the same cycle still appends nothing: an
+  `amended #M` line already follows the log's last `GATE|reconcile|done|`
+  line, or the plan already ends with this exact text. `RECONCILE_N` and the
+  hold cap are unchanged. The approval rule is unchanged: `plan-binding.sh`
+  accepts any appended `## Amendment #N` section and logs it
+  (`PLAN_BINDING=appended`), and fleetd's `plan-v1` still treats any appended
+  byte as a new plan. Limits: a new cycle whose answers are byte-identical
+  to the last amendment counts as a re-run and appends nothing (no text is
+  lost). A run that stops between appending the amendment and logging
+  `amended #N`, resumed with different text, appends it again as the next
+  number: duplicate text the plan binding still accepts; under fleetd's
+  `plan-v1` a person is asked once more.
+- ticket-gate-reconcile Step 8 (#949) passes Step 7's decision (`clean` or
+  `clean-recorded`) to `gate-reconcile-finish.sh` instead of always `clean`,
+  so a `clean-recorded` pass whose amend appended nothing is still logged
+  `clean — answers recorded`. The log inference stays as the fallback.
+## 0.223.5 (2026-12-18) — bug round B4: small library defects
+
+- `lib/gate-check.sh` (#947): the semi-auto policy pass of a simple ticket
+  (Check 5) and the reapprove gate's pass wrote a `gate-released` every
+  time they ran, with no hold open and no idempotency key. They now write
+  one only while an entry-gate `gate-held` is open in the ticket's outbox
+  (the latest entry-gate hold has no later entry-gate release; the gate is
+  read as fleetd's `_outbox_gate` reads it), keyed
+  `<tid>:gate-released:h<seq>`, so the gate run again writes none. A pass
+  with no open hold writes no release: the pass is in the log and a policy
+  approval in its `human-approved` record, which is what
+  `human-cost-report.sh` counts as an approval. An outbox that cannot be
+  read gets the release with no key, as before. The passes on a person's
+  approval are unchanged, and so is the auto-mode branch: its release keyed
+  on the approval is the documented one (repo `CLAUDE.md`, "Human-cost
+  evidence") and stays, also with no hold, so the issue's auto-mode steps
+  1-2 still write one release per new key. Gate exit codes and
+  `GATE` log lines are unchanged. The frozen fixture
+  `lib/tests/fixtures/control-facts-off/gate.tsv` was recorded again: only
+  its outbox column changed, the 25 rows that lost a release with no hold.
+- `lib/ai-context-prep.sh` (#1007): a multi-repo pre-implementation
+  checkpoint lists its worktrees comma-separated; the first was read with
+  its trailing comma and the script exited 3. It now takes the first
+  worktree only; pass `--worktree`/`--branch` for the others. The issue's
+  fuller fix (context for every worktree) is still open.
+- `lib/pre-fix-fails.sh` (#1008): `node_modules` is no longer linked into
+  the pre-fix tree when the tree's root has `pom.xml`, `build.gradle(.kts)`
+  or `settings.gradle(.kts)`: that build runs `npm install` itself and
+  pruned the worktree's own `node_modules` through the link. Such a tree
+  gets a real copy instead (one `cp -a -H --reflink=auto`, at most 180 s;
+  `-H` follows a worktree `node_modules` that is itself a link to a shared
+  one), so npm prunes only the copy and need not install from scratch. A
+  copy that fails, runs out or is not a real folder is removed, the build
+  installs its own, and one `META|pre-fix-fails|info|node_modules copy …`
+  line is logged. With no `timeout` command the copy is skipped (same
+  line), so it is never unbounded.
+  Other projects keep the link; `.venv` and `venv` are linked as before.
+## 0.223.4 / fleet-controller 0.139.5 (2026-12-18) — bug round B3: dead checks and detectors
+
+- `FLEET_GATE_FETCH_MAX_ATTEMPTS` now counts under phase dispatch. The
+  reconciler counted its own `META|gate-fetch-probe|fail` lines only after a
+  `META|gate-held` marker, which only the router's SKILL.md writes, so under
+  phase dispatch the count stayed 0 and a tracker outage held a ticket
+  forever. The count now starts at the store hold row's `held_at`, which
+  fleetd writes; a line stamped later than now does not count, and a
+  `META|gate-held` line a worker writes does not reset it. A row without
+  `held_at` counts from the marker as before. On the router path every probe
+  line is written after the row exists, so the count is the same, with one
+  difference: a person who runs /ticket-auto again during the hold no longer
+  starts the count again (that run used to write a new marker), so the gate
+  can stop sooner. A worker can still add or remove probe lines in the
+  pipeline log, as before; it can no longer reset the count with a marker.
+- The directive second look runs again. Since the live pull request read was
+  added to the merge rule, the action after the reads is `merge`, never
+  `live`, so the question "did the epic's Branch Directive change during the
+  reads" was asked only in a managed deployment. It is now asked on `merge`,
+  managed or not. With `FLEET_CONTROL_FACTS` off the answer is always empty,
+  so nothing changes at defaults.
+- Fleet detectors see a gate hold that fleetd parks in its store under phase
+  dispatch when the deployment is not managed: `_pipeline_is_held` and
+  `fleet_detect_all` ask the store when `FLEET_PHASE_DISPATCH_ENABLE=true`
+  too (before, managed only). With phase dispatch off and not managed no
+  store is read. Cost: one read-only store query per scan (about 75 ms for a
+  200-ticket store).
+- `features.json`: the `PLANNER_INITIATIVE_REVIEW` entry no longer says
+  "Not wired yet" and says what `shadow` runs (GitHub #944).
 ## 0.223.3 (2026-12-18) — verify finds nested repos and says why the stack did not start
 
 - `lib/verify-env-up.sh` finds a repository one level deeper under

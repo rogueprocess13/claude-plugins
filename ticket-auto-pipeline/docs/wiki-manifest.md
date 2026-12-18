@@ -75,7 +75,8 @@ cannot ship without a change here (and a new version).
 Each line is `file <path>`, `section <file> <heading>` or
 `frontmatter <key>`. A `section` names a heading, not a table shape: a topic
 lookup may be a table or a list of headings. `frontmatter` keys are the ones
-`lib/wiki-check.sh` lints in every content file (every `*.md` but `index.md`).
+`lib/wiki-check.sh` lints in every content file (every `*.md` but `index.md`
+and `decisions/`).
 Items marked `(after move)` are scaffolded empty by bootstrap; they hold the
 project's navigation hints and app knowledge only once the project has moved
 its two files from the tickets folder (`lib/app-knowledge-path.sh` tells which

@@ -127,6 +127,18 @@ bash "$AC_LIB_DIR/ai-context-prep.sh" "$TID" >/dev/null 2>&1 || rc=$?
 _same "prep: usage exits 2" 2 "$rc"
 _ws_rm
 
+# GitHub #1007: a multi-repo checkpoint lists its worktrees comma-separated.
+# The first one is used, without the comma (it was taken as `<path>,`, and
+# the script exited 3).
+_ws_new
+git clone -q "$WS/origin.git" "$WS/wt2" 2>/dev/null
+sed -i "s#| Worktree: $WT |#| Worktree: $WT, $WS/wt2 |#" "$TD/notes.md"
+rc=0
+OUT=$(bash "$AC_LIB_DIR/ai-context-prep.sh" "$TID" --ticket-dir "$TD" 2>&1) || rc=$?
+[ "$rc" = 0 ] && grep -qx "WORKTREE_PATH=$WT" <<<"$OUT" && grep -qx 'BRANCH=t-9-fix' <<<"$OUT" &&
+  _ok "prep: multi-repo checkpoint takes the first worktree" || _ko "prep: multi-repo checkpoint (rc $rc): $OUT"
+_ws_rm
+
 # BASE_REF from the env file wins.
 _ws_new
 git -C "$WT" push -q origin develop:main

@@ -52,7 +52,7 @@ ticket-appraise:conditional	46767
 # allow-growth: auto-mode-no-complexity-hold — the Auto-mode entries section (auto gate done line, POLICY_APPROVAL_NOT_RECORDED, recorded risk line) and the strictest-mode sentence in pipeline-log-format.md (+763 bytes, 0.185.0)
 ticket-document	82482
 # allow-growth: #920 — Step 6 appends the amendment through gate-reconcile-finish.sh amend so the approval binding holds (0.176.0)
-ticket-gate-reconcile	7221
+ticket-gate-reconcile	7220
 # allow-growth: cancel transition (#770) — the Cancel entries section in pipeline-log-format.md and the exit-14 row in ticket-flow/SKILL.md (+659 bytes, 0.129.0)
 # allow-growth: Regression Risk gate (#771) — the REGRESSION_RISK_UNACKNOWLEDGED gate-stop row in pipeline-log-format.md (+29 bytes, 0.132.0)
 # allow-growth: pre-fix-fails-gate — the META|pre-fix-fails entry in pipeline-log-format.md, less SKILL.md trims (+389 bytes, 0.143.0)
@@ -122,4 +122,4 @@ wiki-maintenance	95296
 # allow-growth: ticket-setup/references/project-init.md (Step 0.4, read only when CLAUDE.md is missing) registered in the ticket-appraise manifest; the always-loaded row drops by 2,042
 # allow-growth: #918 — adr-decisions.md requires one ADR gate run and one recording call per Decisions finding, never a batch of pre-set verdicts (+783 bytes, 0.172.1)
 # allow-growth: app-knowledge-in-wiki — references/app-knowledge-upkeep.md (navigation.md and knowledge.md formats, the five erratum forms, fold rules), read only for errata in those two files (+7,560 bytes, 0.213.0)
-wiki-maintenance:conditional	13393
+wiki-maintenance:conditional	13362
