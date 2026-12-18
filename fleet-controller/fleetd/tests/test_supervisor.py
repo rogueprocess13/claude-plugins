@@ -87,12 +87,49 @@ def _health_check(port, timeout=2):
         return None
 
 
-def _wait_health(port, timeout=5):
-    """Poll /health until it responds, return the payload or None."""
+def _listen_owner_known(pid, port):
+    """True when `pid` holds the listening TCP socket on `port`; False when
+    another process does or none does yet; None when /proc cannot tell."""
+    try:
+        rows = Path('/proc/net/tcp').read_text().splitlines()[1:]
+    except OSError:
+        return None
+    inodes = {row.split()[9] for row in rows
+              if len(row.split()) > 9 and row.split()[3] == '0A'
+              and int(row.split()[1].rsplit(':', 1)[1], 16) == port}
+    if not inodes:
+        return False
+    try:
+        fds = os.listdir(f'/proc/{pid}/fd')
+    except OSError:
+        return False
+    for fd in fds:
+        try:
+            link = os.readlink(f'/proc/{pid}/fd/{fd}')
+        except OSError:
+            continue
+        if link.startswith('socket:[') and link[8:-1] in inodes:
+            return True
+    return False
+
+
+def _wait_health(port, timeout=20, proc=None):
+    """Poll /health until it responds, return the payload or None.
+
+    With `proc` (the fleetd under test) only its own answer counts: None as
+    soon as it has exited, and a health answer from another process on the
+    same port (another test run on this machine) is not taken for it. The
+    timeout is long because fleetd's start (the env check, the reconcile)
+    takes seconds on a loaded machine; a fleetd that is up answers at once.
+    """
     deadline = time.time() + timeout
     while time.time() < deadline:
+        if proc is not None and proc.poll() is not None:
+            return None
         payload = _health_check(port)
-        if payload is not None:
+        if payload is not None and (
+                proc is None
+                or _listen_owner_known(proc.pid, port) is not False):
             return payload
         time.sleep(0.1)
     return None
@@ -219,6 +256,46 @@ def _kill_and_reap(pid):
     os.waitpid(pid, 0)
 
 
+class HealthOwnerTest(unittest.TestCase):
+    """The flakes of `test_zero_pid_entries_are_skipped` and
+    `test_dead_instance_lock_does_not_block_startup`: two test runs on one
+    machine took the same fixed port, and the health answer of the other
+    run's fleetd was read as the test's own (a worker count of 1, or a
+    "second instance" that was not this one). A port now comes from the
+    OS, and with `proc` only the fleetd under test answers."""
+
+    def test_another_processes_answer_is_not_taken(self):
+        import http.server
+        import socketserver
+
+        class Health(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps({'worker_count': 1}).encode()
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = socketserver.TCPServer(('127.0.0.1', 0), Health)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        sleeper = subprocess.Popen([sys.executable, '-c',
+                                    'import time; time.sleep(30)'])
+        try:
+            self.assertEqual(_health_check(port), {'worker_count': 1})
+            self.assertIsNone(_wait_health(port, timeout=1, proc=sleeper))
+            self.assertEqual(_listen_owner_known(os.getpid(), port), True)
+        finally:
+            sleeper.kill()
+            sleeper.wait()
+            server.shutdown()
+            server.server_close()
+
+
 class SingleInstanceTest(unittest.TestCase):
     """Task 4.6: single-instance enforcement."""
 
@@ -265,15 +342,15 @@ class SingleInstanceTest(unittest.TestCase):
     def test_dead_instance_lock_does_not_block_startup(self):
         """A new instance starts normally after the previous one dies."""
         cmd = _fleetd_cmd(self.state_dir, self.pidfile, self.port)
-        p1 = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              env=_child_env())
+        p1 = subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, env=_child_env())
         try:
-            payload = _wait_health(self.port)
+            payload = _wait_health(self.port, proc=p1)
             self.assertIsNotNone(payload)
             p1_pid = p1.pid
         finally:
             p1.send_signal(signal.SIGTERM)
-            p1.wait(timeout=5)
+            p1.wait(timeout=20)
 
         # Verify pidfile still exists (the file itself, not the lock).
         self.assertTrue(self.pidfile.exists(),
@@ -283,19 +360,19 @@ class SingleInstanceTest(unittest.TestCase):
         time.sleep(0.3)
 
         # Start a second instance on a different port to avoid bind collision.
-        port2 = _find_free_port(start=self.port + 1)
+        port2 = _find_free_port()
         cmd2 = _fleetd_cmd(self.state_dir, self.pidfile, port2)
-        p2 = subprocess.Popen(cmd2, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              env=_child_env())
+        p2 = subprocess.Popen(cmd2, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, env=_child_env())
         try:
-            payload = _wait_health(port2)
+            payload = _wait_health(port2, proc=p2)
             self.assertIsNotNone(payload,
                                  "second instance should start after first is dead")
             self.assertNotEqual(p2.pid, p1_pid,
                                 "new instance should have a different PID")
         finally:
             p2.send_signal(signal.SIGTERM)
-            p2.wait(timeout=5)
+            p2.wait(timeout=20)
 
 
 class InstanceLockTrustTest(unittest.TestCase):
@@ -1744,16 +1821,16 @@ class RegistryObservationTest(unittest.TestCase):
         }))
 
         cmd = _fleetd_cmd(self.state_dir, self.pidfile, self.port)
-        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              env=_child_env())
+        p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, env=_child_env())
         try:
-            payload = _wait_health(self.port)
+            payload = _wait_health(self.port, proc=p)
             self.assertIsNotNone(payload)
             self.assertEqual(payload.get('worker_count'), 0,
                              "zero-PID entries should not appear as workers")
         finally:
             p.send_signal(signal.SIGTERM)
-            p.wait(timeout=5)
+            p.wait(timeout=20)
 
     def test_live_pid_entry_is_reported(self):
         """Registry entry with an alive PID (our own test process) is reported."""
@@ -6397,9 +6474,15 @@ class CLIAlignmentTest(unittest.TestCase):
 
 # ── Helpers ────────────────────────────────────────────────────────────────
 
-def _find_free_port(start=21001):
-    """Find a free port starting from `start`."""
+def _find_free_port(start=None):
+    """A free port: one the OS gives (`start` None), else the first free one
+    from `start` on. A fixed start gives every test run on the machine the
+    same port, so two runs at once took each other's fleetd for their own."""
     import socket
+    if start is None:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(('127.0.0.1', 0))
+            return s.getsockname()[1]
     port = start
     while port < start + 100:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
