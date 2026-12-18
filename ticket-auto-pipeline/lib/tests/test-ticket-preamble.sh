@@ -951,6 +951,103 @@ test_preflight_numeric_guard_is_in_the_script() {
   grep -q '\[\[ "\$team_count" =~ \^\[0-9\]+\$ \]\]' "$PREAMBLE_SH"
 }
 
+# ── A hand run of a blocked ticket warns (dispatch-faults-everywhere 6.1) ───
+
+# _blocked_sandbox <TID> <blocked_by JSON>: a sandbox whose REPOS_ROOT holds
+# one ticket manifest. Blockers get no manifest and no log, so each is
+# "not-complete" unless a test writes a completed, no-PR log for it.
+_blocked_sandbox() {
+  _sandbox_new
+  local tid="$1" deps="$2" d="$_SANDBOX/.ticket-auto/initiatives"
+  mkdir -p "$d/_index" "$d/INIT-1/tickets/$tid/planner"
+  echo "INIT-1" >"$d/_index/$tid.initiative"
+  printf '{"initiative":"INIT-1","blocked_by":%s,"dispatch":false}\n' "$deps" \
+    >"$d/INIT-1/tickets/$tid/planner/manifest.json"
+}
+
+# A blocker whose run completed with no PR: done by ticket_pipeline_merge_state.
+_blocker_done() {
+  printf '2026-01-01T00:00:00Z|META|schema|info|1\n2026-01-01T00:00:01Z|META|outcome|info|completed: STEP_6\n' \
+    >"$_SANDBOX/logs/$1-pipeline.log"
+}
+
+_hand_run() {
+  local tid="$1"
+  shift
+  (
+    unset FLEET_WORKER_PID FLEET_GENERATION TICKET_RUN_TRIGGER
+    REPOS_ROOT="$_SANDBOX" _preamble "$tid" NEW_RUN=true "$@"
+  )
+}
+
+test_hand_run_with_an_open_blocker_warns_and_goes_on() {
+  _blocked_sandbox TEST-PRE-60 '["TEST-PRE-61","TEST-PRE-62"]'
+  _blocker_done TEST-PRE-62
+  local out err rc=0 log="$_SANDBOX/logs/TEST-PRE-60-pipeline.log"
+  err=$(_hand_run TEST-PRE-60 2>&1 >/dev/null) || rc=$?
+  out=$(_hand_run TEST-PRE-60 2>/dev/null) || rc=$?
+  [ "$rc" -eq 0 ] &&
+    [ -n "$(_field "$out" ENV_FILE)" ] &&
+    grep -q 'TEST-PRE-60 is blocked by TEST-PRE-61, which are not done' <<<"$err" &&
+    grep -q 'Ctrl-C' <<<"$err" &&
+    grep -q '/ticket-cancel TEST-PRE-60' <<<"$err" &&
+    grep -q '|META|blockers|warn|open: TEST-PRE-61$' "$log" &&
+    ! grep -q 'TEST-PRE-62' < <(grep '|META|blockers|' "$log")
+  local ok=$?
+  _sandbox_rm
+  return $ok
+}
+
+test_hand_run_with_every_blocker_done_is_silent() {
+  _blocked_sandbox TEST-PRE-63 '["TEST-PRE-64"]'
+  _blocker_done TEST-PRE-64
+  local err rc=0
+  err=$(_hand_run TEST-PRE-63 2>&1 >/dev/null) || rc=$?
+  [ "$rc" -eq 0 ] &&
+    ! grep -q 'blocked by' <<<"$err" &&
+    ! grep -q '|META|blockers|' "$_SANDBOX/logs/TEST-PRE-63-pipeline.log"
+  local ok=$?
+  _sandbox_rm
+  return $ok
+}
+
+# Inside a fleetd worker, on fleetd's own phase-dispatch call and without
+# NEW_RUN, the check does not run: fleetd holds a waiting entry itself.
+test_blocker_warning_never_inside_fleetd() {
+  _blocked_sandbox TEST-PRE-65 '["TEST-PRE-66"]'
+  local log="$_SANDBOX/logs/TEST-PRE-65-pipeline.log" err="" ok=0
+  err+=$(FLEET_WORKER_PID=$$ FLEET_GENERATION=g1 REPOS_ROOT="$_SANDBOX" \
+    _preamble TEST-PRE-65 NEW_RUN=true 2>&1 >/dev/null) || ok=1
+  err+=$(
+    unset FLEET_WORKER_PID FLEET_GENERATION
+    TICKET_RUN_TRIGGER=fleetd REPOS_ROOT="$_SANDBOX" \
+      _preamble TEST-PRE-65 NEW_RUN=true 2>&1 >/dev/null
+  ) || ok=1
+  err+=$(
+    unset FLEET_WORKER_PID FLEET_GENERATION TICKET_RUN_TRIGGER
+    REPOS_ROOT="$_SANDBOX" _preamble TEST-PRE-65 2>&1 >/dev/null
+  ) || ok=1
+  [ "$ok" -eq 0 ] &&
+    ! grep -q 'blocked by' <<<"$err" &&
+    ! grep -q '|META|blockers|' "$log"
+  ok=$?
+  _sandbox_rm
+  return $ok
+}
+
+# No manifest (an ad-hoc ticket, or no REPOS_ROOT): nothing to say.
+test_hand_run_without_a_manifest_is_silent() {
+  _sandbox_new
+  local err rc=0
+  err=$(_hand_run TEST-PRE-67 2>&1 >/dev/null) || rc=$?
+  [ "$rc" -eq 0 ] &&
+    ! grep -q 'blocked by' <<<"$err" &&
+    ! grep -q '|META|blockers|' "$_SANDBOX/logs/TEST-PRE-67-pipeline.log"
+  local ok=$?
+  _sandbox_rm
+  return $ok
+}
+
 _run "writes env file, log and branch context" test_writes_env_file_log_and_branch_context
 _run "env BASE_BRANCH is the default base (#817)" test_env_base_branch_is_the_default
 _run "no env BASE_BRANCH falls back to develop" test_no_env_base_branch_falls_back_to_develop
@@ -995,6 +1092,10 @@ _run "detect-resume routes a manual preamble log like a legacy one" test_detect_
 _run "preflight: teams query failure has its own message" test_preflight_teams_query_failure_has_its_own_message
 _run "preflight: multiple teams asks for LINEAR_TEAM_ID" test_preflight_multiple_teams_asks_for_linear_team_id
 _run "preflight: numeric team-count guard is in the script" test_preflight_numeric_guard_is_in_the_script
+_run "hand run with an open blocker warns and goes on" test_hand_run_with_an_open_blocker_warns_and_goes_on
+_run "hand run with every blocker done writes nothing" test_hand_run_with_every_blocker_done_is_silent
+_run "no blocker warning inside fleetd or without NEW_RUN" test_blocker_warning_never_inside_fleetd
+_run "hand run without a manifest writes nothing" test_hand_run_without_a_manifest_is_silent
 
 echo ""
 echo "ticket-preamble: $PASS passed, $FAIL failed"

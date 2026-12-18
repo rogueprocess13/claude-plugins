@@ -87,6 +87,7 @@ Paths that are not a `next_step` result:
 - **Reapprove gate.** After `PR_ITERATE`, fleetd runs `gate-check.sh --mode reapprove`.
 - **Gate hold and release.** `gate_hold.py` holds a ticket as a store row and resumes it at the recorded step.
 - **Decision hold and release.** Managed deployments only, section 7.
+- **Queue pass, before the first step.** fleetd takes a ticket from the spawn queue in its queue pass, before the preamble. An entry with `wait_for_blockers: true` stays in the queue while a ticket of its manifest's `blocked_by` is not done, in every deployment since fleet 0.139.16 (managed only before). It is no step and writes no position: the next pass looks again, and the ticket reaches the row "(before the first step)" only when its blockers are done or a person's `bin/fleet-start.sh` dropped the wait. Inputs: the manifest's `blocked_by`, and each blocker's log and merge observations through `ticket_pipeline_merge_state`, all files a worker can write when not managed.
 
 ### Where the routing inputs come from
 
