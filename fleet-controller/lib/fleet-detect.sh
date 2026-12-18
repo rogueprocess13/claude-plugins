@@ -387,6 +387,130 @@ _pipeline_is_held() {
   return 1
 }
 
+# fleet_queued_snapshot [workspace]: `|T-1@<timestamp>|T-2@|`, every ticket
+# with an entry in fleetd's spawn queue and the entry's `timestamp` (empty
+# when it has none), `|` for none. Read only: the queue file is never
+# written and its lock file is never created. The read waits for the
+# writers' sidecar lock (`{queue}.lock`, taken by fleet-dispatch.sh, the
+# dashboard and fleetd's queue rewrite) as a shared lock, at most 2 seconds.
+# A queue this side does not read is `|`, "nothing queued", so the detectors
+# judge the ticket as before: a queue file or lock file that is a link or
+# not a regular file, one this process cannot read, a queue file over
+# FLEET_LOG_READ_LIMIT_MB. A queue that may hold entries but was not read
+# this time, a lock not had in time or a jq failure, is `unknown`: the
+# detectors then give no ticket more than a WARN for this scan
+# (_pipeline_queue_unknown), so a busy lock never brings back the kill of a
+# ticket that only waits. With no `flock` the file is read without the lock,
+# as fleetd's own `_read_queue_entries` reads it. Lines
+# that are not JSON objects, and ids that are not ticket ids, are skipped,
+# as fleetd's own parse skips them (`_parse_queue_with_malformed`). A caller
+# that asks for many tickets puts it in _FLEET_QUEUED first.
+fleet_queued_snapshot() {
+  local workspace="${1:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
+  local queue lock rows
+  declare -f _fleet_queue_file >/dev/null 2>&1 || {
+    echo "|"
+    return 0
+  }
+  queue=$(_fleet_queue_file "$workspace" 2>/dev/null) || queue=""
+  lock="${queue}.lock"
+  if [ -z "$queue" ] || [ -L "$queue" ] || [ ! -f "$queue" ] || [ ! -r "$queue" ] ||
+    [ -L "$lock" ] || { [ -e "$lock" ] && { [ ! -f "$lock" ] || [ ! -r "$lock" ]; }; }; then
+    echo "|"
+    return 0
+  fi
+  if declare -f fleet_log_refused >/dev/null 2>&1 && fleet_log_refused "$queue"; then
+    echo "|"
+    return 0
+  fi
+  if [ -e "$lock" ] && command -v flock >/dev/null 2>&1; then
+    rows=$( (flock -s -w 2 9 || exit 3 && _fleet_queue_rows "$queue") 9<"$lock" 2>/dev/null) || rows=unknown
+  else
+    rows=$(_fleet_queue_rows "$queue" 2>/dev/null) || rows=unknown
+  fi
+  if [ "$rows" = unknown ]; then
+    echo unknown
+    return 0
+  fi
+  local out="|" row tid ts
+  while IFS= read -r row; do
+    tid="${row%%@*}"
+    [[ "$tid" =~ ^[A-Za-z0-9_-]+$ ]] || continue
+    # Only the characters of an ISO time: a `|` in it would split the list.
+    ts="${row#*@}"
+    [[ "$ts" =~ ^[0-9TZ:.+-]*$ ]] || ts=""
+    out="${out}${tid}@${ts}|"
+  done <<<"$rows"
+  echo "$out"
+}
+
+# _fleet_queue_rows <queue file>: `<tid>@<timestamp>` per entry, JSON
+# objects with a text `tid` only.
+_fleet_queue_rows() {
+  jq -R -r 'fromjson? | objects | select((.tid | type) == "string")
+    | "\(.tid)@\(.timestamp // "" | tostring)"' "$1"
+}
+
+# _pipeline_worker_may_run <tid> [workspace]: 0 when a worker of the ticket
+# runs or may run, so a queue entry says nothing about it. Two users: the
+# spawner's answer, where no answer counts as running (fleet_worker_alive).
+# One user: a /ticket-auto process for the ticket (the pgrep pattern of
+# fleet-reconcile.sh's _fleet_tid_live), or a run record of fleetd's whose
+# pid is alive (`<tid>-run.json`, `<tid>-<phase>-run.json`). A reused pid
+# counts as running: doubt keeps the ordinary detectors.
+_pipeline_worker_may_run() {
+  local tid="$1"
+  local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
+  if declare -f fleet_two_user >/dev/null 2>&1 && fleet_two_user; then
+    declare -f fleet_worker_alive >/dev/null 2>&1 || return 0
+    fleet_worker_alive "$tid"
+    return
+  fi
+  if command -v pgrep >/dev/null 2>&1 &&
+    pgrep -f "ticket-auto ${tid}([^0-9]|$)" >/dev/null 2>&1; then
+    return 0
+  fi
+  local dir file pid
+  if declare -f _fleet_state_dir >/dev/null 2>&1; then
+    dir=$(_fleet_state_dir "$workspace" 2>/dev/null) || dir="$workspace"
+  else
+    dir="${FLEET_STATE_DIR:-$workspace}"
+  fi
+  for file in "$dir/$tid"-run.json "$dir/$tid"-*-run.json; do
+    [ -f "$file" ] && [ ! -L "$file" ] || continue
+    pid=$(jq -r '.pid // empty' "$file" 2>/dev/null) || continue
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || continue
+    kill -0 "$pid" 2>/dev/null && return 0
+  done
+  return 1
+}
+
+# _pipeline_queued_since <tid> [workspace]: 0 when the ticket waits in
+# fleetd's spawn queue and no worker of it runs or may run; prints the
+# entry's timestamp (empty when it has none). Such a ticket is waiting for a
+# slot, not stalled and not abandoned: its log is old and nothing writes a
+# heartbeat until it starts. A ticket that is not queued, whose queue is
+# refused, or whose worker may run, is 1 and judged as before. 2 when the
+# queue was not read this time (`unknown`: its lock was busy, or the read
+# failed) and no worker of the ticket runs or may run: the caller gives the
+# ticket at most a WARN for this scan. A ticket whose worker runs or may run
+# gets its ordinary judgment even then, so whoever holds the lock (with one
+# user, a worker can) cannot hide a hung worker.
+_pipeline_queued_since() {
+  local tid="$1"
+  local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
+  local queued="${_FLEET_QUEUED:-$(fleet_queued_snapshot "$workspace")}"
+  case "$queued" in
+  unknown | *"|${tid}@"*) ;;
+  *) return 1 ;;
+  esac
+  _pipeline_worker_may_run "$tid" "$workspace" && return 1
+  [ "$queued" != unknown ] || return 2
+  local rest="${queued#*"|${tid}@"}"
+  echo "${rest%%|*}"
+  return 0
+}
+
 # ── Detection functions ─────────────────────────────────────────────────────────
 # Each takes (tid, workspace_dir) and prints severity to stdout.
 # workspace_dir is optional — defaults to FLEET_PIPELINE_LOG_DIR, then ./logs.
@@ -653,6 +777,24 @@ detect_stalls() {
   fi
   local hb_file="${workspace}/${tid}-heartbeat.log"
 
+  # A ticket that waits in fleetd's spawn queue with no worker is not
+  # stalled: nothing runs to write a heartbeat until it starts.
+  # detect_abandoned says when it has waited too long.
+  local q_rc=0
+  _pipeline_queued_since "$tid" "$workspace" >/dev/null || q_rc=$?
+  if [ "$q_rc" -eq 0 ]; then
+    echo "0"
+    return
+  elif [ "$q_rc" -eq 2 ]; then
+    # Queue not read this time and no worker: judged as not queued, at
+    # most a WARN.
+    local q_sev
+    q_sev=$(_FLEET_QUEUED="|" detect_stalls "$tid" "$workspace")
+    [ "${q_sev:-0}" -gt 1 ] 2>/dev/null && q_sev=1
+    echo "${q_sev:-0}"
+    return
+  fi
+
   # Activity dimension is independent of the heartbeat dimension: it is
   # computed even when there is no heartbeat log or no heartbeat entry, and the
   # final severity is the max of the two.
@@ -867,6 +1009,38 @@ detect_abandoned() {
   # would only spawn a duplicate worker while the same open question sits
   # unanswered.
   if _pipeline_is_held "$tid" "$workspace"; then
+    if [ "$age" -ge "$warn_secs" ]; then
+      echo "1"
+    else
+      echo "0"
+    fi
+    return
+  fi
+
+  # A ticket that waits in fleetd's spawn queue with no worker is waiting
+  # for a slot, not abandoned. Capped at WARN, as a hold: there is no process
+  # to kill, and a restart would queue it a second time. The wait is counted
+  # from the entry's own timestamp (the log's last line when the entry has
+  # none or an unreadable one), so a ticket queued again after an old crash
+  # is not flagged at once.
+  local queued_at q_rc=0
+  queued_at=$(_pipeline_queued_since "$tid" "$workspace") || q_rc=$?
+  if [ "$q_rc" -eq 2 ]; then
+    # Queue not read this time (a busy lock) and no worker: the ticket may
+    # only wait for a slot. Judged as not queued, at most a WARN, never a
+    # kill.
+    local q_sev
+    q_sev=$(_FLEET_QUEUED="|" detect_abandoned "$tid" "$workspace")
+    [ "${q_sev:-0}" -gt 1 ] 2>/dev/null && q_sev=1
+    echo "${q_sev:-0}"
+    return
+  fi
+  if [ "$q_rc" -eq 0 ]; then
+    local queued_epoch
+    queued_epoch=$(date -d "$queued_at" +%s 2>/dev/null) || queued_epoch=""
+    if [ -n "$queued_at" ] && [ -n "$queued_epoch" ]; then
+      age=$(($(date -u +%s) - queued_epoch))
+    fi
     if [ "$age" -ge "$warn_secs" ]; then
       echo "1"
     else
@@ -2895,6 +3069,15 @@ fleet_detect_all() {
   if _fleet_holds_in_store; then
     _FLEET_HELD=$(fleet_held_snapshot "$workspace")
   fi
+  # One read of fleetd's spawn queue per scan, and with two users one
+  # question to the spawner, asked only when something is queued.
+  local _FLEET_QUEUED _FLEET_WORKERS="${_FLEET_WORKERS:-}"
+  _FLEET_QUEUED=$(fleet_queued_snapshot "$workspace")
+  if [ "$_FLEET_QUEUED" != "|" ] && [ -z "$_FLEET_WORKERS" ] &&
+    declare -f fleet_two_user >/dev/null 2>&1 && fleet_two_user &&
+    declare -f fleet_workers_snapshot >/dev/null 2>&1; then
+    _FLEET_WORKERS=$(fleet_workers_snapshot)
+  fi
 
   # Find all unique ticket IDs from pipeline logs (exclude completed ones)
   for log_file in "$workspace"/*-pipeline.log; do
@@ -2955,6 +3138,7 @@ fleet_detect_all() {
 
     # Run all per-ticket detectors, collect max severity
     local s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 s14 s15 max_sev anomaly_types
+    local queued_wait=false
     if _pipeline_is_held "$tid" "$workspace"; then
       # The router has already exited cleanly for a held ticket — no live
       # process, no open bracket, no heartbeat. The other detectors
@@ -2984,6 +3168,27 @@ fleet_detect_all() {
       # Outbox staleness is a property of the outbox/cursor files, not of a
       # live process — meaningful for a held ticket exactly as for a
       # running one.
+      s15=$(detect_outbox_staleness "$tid" "$workspace")
+    elif _pipeline_queued_since "$tid" "$workspace" >/dev/null; then
+      # Waiting in fleetd's spawn queue with no worker: no process to
+      # watch, as for a hold. Only detect_abandoned's queued branch (WARN
+      # after FLEET_ABANDON_WARN_HOURS of waiting, never a kill or a
+      # restart) and the outbox check run.
+      queued_wait=true
+      s1=0
+      s2=0
+      s3=0
+      s4=0
+      s5=$(detect_abandoned "$tid" "$workspace")
+      s6=0
+      s7=0
+      s8=0
+      s9=0
+      s10=0
+      s11=0
+      s12=0
+      s13=0
+      s14=0
       s15=$(detect_outbox_staleness "$tid" "$workspace")
     else
       s1=$(detect_phase_failures "$tid" "$workspace")
@@ -3015,7 +3220,10 @@ fleet_detect_all() {
     [ "$s2" -ge 1 ] && anomaly_types="${anomaly_types} stall(S${s2})"
     [ "$s3" -ge 1 ] && anomaly_types="${anomaly_types} zombie(S${s3})"
     [ "$s4" -ge 1 ] && anomaly_types="${anomaly_types} loop(S${s4})"
-    [ "$s5" -ge 1 ] && anomaly_types="${anomaly_types} abandoned(S${s5})"
+    # s5 of a ticket waiting in the spawn queue is its wait, not abandonment.
+    local s5_label=abandoned
+    if [ "$queued_wait" = true ]; then s5_label=queued-wait; fi
+    [ "$s5" -ge 1 ] && anomaly_types="${anomaly_types} ${s5_label}(S${s5})"
     [ "$s6" -ge 1 ] && anomaly_types="${anomaly_types} flow-failure(S${s6})"
     [ "$s7" -ge 1 ] && anomaly_types="${anomaly_types} auto-block(S${s7})"
     [ "$s8" -ge 1 ] && anomaly_types="${anomaly_types} tool-errors(S${s8})"
@@ -3027,6 +3235,19 @@ fleet_detect_all() {
     [ "$s14" -ge 1 ] && anomaly_types="${anomaly_types} worker-api-error(S${s14})"
     [ "$s15" -ge 1 ] && anomaly_types="${anomaly_types} outbox-stale(S${s15})"
     anomaly_types=$(echo "$anomaly_types" | sed 's/^ //')
+
+    # The spawn queue was not read this scan (a busy lock, a failed read):
+    # a ticket with no worker may be one that only waits for a slot, so it
+    # gets no more than a WARN until a scan reads the queue (no kill, no
+    # finalize). A ticket whose worker runs or may run is judged as usual.
+    local q_rc=0
+    if [ "$_FLEET_QUEUED" = unknown ] && [ "$max_sev" -gt 1 ]; then
+      _pipeline_queued_since "$tid" "$workspace" >/dev/null || q_rc=$?
+    fi
+    if [ "$q_rc" -eq 2 ]; then
+      max_sev=1
+      anomaly_types="${anomaly_types} capped at warn (spawn queue not read this scan)"
+    fi
 
     # Cap severity at 2 (KILL) when auto-restart is disabled
     if [ "$max_sev" -eq 3 ] && [ "${FLEET_AUTO_RESTART:-false}" != "true" ]; then
@@ -3162,6 +3383,12 @@ fleet_detect_all() {
     --argjson kill "$kill" \
     --argjson restart "$restart" \
     '{total: $total, healthy: $healthy, warn: $warn, kill: $kill, restart: $restart}')
+  # `queue_unread` (present only then): fleetd's spawn queue was not read
+  # this scan, so stale tickets with no worker were capped at WARN. fleetd's
+  # `GET /health` carries it in `last_summary`; the dashboard prints a line.
+  if [ "${_FLEET_QUEUED:-}" = unknown ]; then
+    summary=$(jq -c '. + {queue_unread: true}' <<<"$summary")
+  fi
 
   attention="$attention]"
   unreadable="$unreadable]"

@@ -405,8 +405,8 @@ _reconcile_entry() {
 #
 # `person` (fifth argument, with FLEET_RECONCILE_EPIC only): a person's own
 # dispatch or resume of the epic, passed by fleet_dispatch_initiative when its
-# caller said --by-person. It goes to fleet_can_restart, so with two users the
-# auto-restart switch does not refuse it. fleetd's own scans never pass it.
+# caller said --by-person. It goes to fleet_can_restart, so the auto-restart
+# switch does not refuse it (one user or two). fleetd's own scans never pass it.
 #
 # Emits one `reconciled <tid> <state>` line per classified ticket for
 # greppability. Never exits non-zero for classification outcomes.

@@ -17,6 +17,64 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## fleet-controller 0.139.11 (2026-12-18) — bug round B12: queued tickets count as alive; a person's one-user resume restarts children
+
+Two default-path changes, approved by the owner on 2026-12-18.
+
+- **Queued tickets are waiting, not dead.** A ticket with an entry in
+  fleetd's spawn queue has an old log, no `held:` line and no store hold
+  until it starts, so `detect_stalls` and `detect_abandoned` scored it
+  KILL / KILL+RESTART and the monitor killed it. Now, while the ticket has a
+  queue entry and no worker that runs or may run, `detect_stalls` gives 0,
+  and `detect_abandoned` gives a WARN (`queued-wait(S1)` in
+  `fleet_detect_all`: a WARN row on the dashboard and in fleetd's health,
+  worked out again at each scan; no Slack or tracker notice is sent) after
+  `FLEET_ABANDON_WARN_HOURS` of waiting, counted
+  from the entry's `timestamp` (the log's last line when it has none),
+  never a kill or a restart. `fleet_detect_all` runs only that engine and
+  the outbox check for it, as for a hold. "No worker" means: with two users
+  the spawner says none runs (no answer counts as running); with one user
+  no `/ticket-auto` process for the ticket and no live pid in its run
+  record (`<tid>-run.json`, `<tid>-<phase>-run.json`). So a hung worker
+  whose ticket also has an entry is caught as before. The queue is read
+  only (`fleet_queued_snapshot`, one read per scan): the writers' sidecar
+  `{queue}.lock` is taken shared for at most 2 seconds and never created,
+  and a queue or lock that is a link, not a regular file, unreadable or over
+  `FLEET_LOG_READ_LIMIT_MB` counts as "nothing queued", so the ticket is
+  judged as before. A queue not read this time (its lock busy past the
+  wait, or a failed read) is `unknown`: for that scan a ticket with no
+  worker that runs or may run gets no more than a WARN (`capped at warn
+  (spawn queue not read this scan)`), so a busy lock cannot bring back the
+  kill of a ticket that only waits; a ticket whose worker runs or may run
+  gets its ordinary judgment, so whoever holds the lock (with one user, a
+  worker can) cannot hide a hung worker. Such a scan's summary carries
+  `queue_unread: true` (in `GET /health`'s `last_summary`, and a
+  `Spawn queue: not read` line on the dashboard). The next scan that reads
+  the queue judges as usual. With no `flock` the queue is
+  read without the lock, as fleetd reads it. A held ticket stays on the
+  hold's path. fleetd runs the same bash scan, so it needs no change. Test:
+  `lib/tests/test-fleet-detect-queued.sh` (9; 7 fail on 0.139.8).
+- **A person's resume restarts children with one user.** With one user at
+  defaults the pipeline's `config.sh` sets `FLEET_AUTO_RESTART=false`, so
+  `fleet-dispatch.sh <EPIC> --resume` restarted no crashed or gate-stopped
+  child, while the notices say to resume that way. `fleet_can_restart` now
+  lets a person's act (`person`, passed by `--by-person` from the script's
+  own entry point and `POST /dispatch`, and never in an agent session or a
+  fleetd worker) past the switch with one user as with two (0.139.8). The
+  flow.sh mutex and the restart cap still apply. With one user the mark is
+  cooperative only: a worker runs as the same Linux user, so it could clear
+  the agent and worker markers and run `fleet-dispatch.sh`, or use fleetd's
+  `POST /dispatch` with fleetd's token, and so restart past a switch set to
+  `false`. This is the same class as a `held:` line a worker writes; the
+  mutex and the restart cap still hold for it. fleetd's own restarts
+  (start-up and reap reconcile, the monitor) and `FLEET_AUTO_DISPATCH` pass
+  no mark and follow the switch as before. Tests:
+  `fleetd/tests/test_two_user_first_start.py`
+  (`test_one_user_a_persons_resume_restarts`, which replaces
+  `test_one_user_a_persons_mark_changes_nothing`, and
+  `test_one_user_fleetds_own_restarts_follow_the_switch`; both fail on
+  0.139.8).
+
 ## 0.223.9 (2026-12-18) — bug round B9: fleetd's queue, holds and release records (fleet-controller 0.139.9)
 
 - Managed only: the queue pass gave up its turn while the ledger was slow and
