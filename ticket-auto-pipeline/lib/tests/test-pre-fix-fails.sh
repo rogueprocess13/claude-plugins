@@ -312,6 +312,45 @@ test_usage() {
   done
 }
 
+# GitHub #1008: node_modules is linked into the pre-fix tree only when the
+# tree's root build does not run `npm install` itself (Maven, Gradle); a
+# plain npm project keeps the link, and .venv is linked either way.
+# _tree_links <case> <build file or ""> — prints "<node_modules> <.venv>",
+# each `link` or `none`.
+_tree_links() {
+  local r tree nm venv
+  r=$(_repo "$1")
+  printf 'node_modules/\n.venv/\n' >>"$r/.gitignore"
+  [ -z "$2" ] || echo "<project/>" >"$r/$2"
+  git -C "$r" add -A
+  git -C "$r" commit -qm build
+  mkdir -p "$r/node_modules/dep" "$r/.venv/bin"
+  tree="$WORK/$1/tree"
+  : >"$WORK/$1/set"
+  bash -c 'source "$1"; _pff_tree "$2" "$(git -C "$2" rev-parse HEAD)" "$3" "$4"' _ "$PFF" "$r" "$tree" "$WORK/$1/set"
+  nm=none venv=none
+  [ ! -L "$tree/node_modules" ] || nm=link
+  [ ! -L "$tree/.venv" ] || venv=link
+  git -C "$r" worktree remove --force "$tree" >/dev/null 2>&1 || true
+  echo "$nm $venv"
+}
+
+test_node_modules_link_only_without_jvm_build() {
+  local got
+  got=$(_tree_links nm-plain "")
+  [ "$got" = "link link" ] || {
+    echo "  plain npm project: got $got"
+    return 1
+  }
+  for f in pom.xml build.gradle build.gradle.kts; do
+    got=$(_tree_links "nm-${f//./-}" "$f")
+    [ "$got" = "none link" ] || {
+      echo "  $f: got $got"
+      return 1
+    }
+  done
+}
+
 test_sourcing_sets_no_options() {
   local before after
   before=$(set +o)
@@ -341,6 +380,7 @@ for t in \
   test_command_forms \
   test_wanted \
   test_usage \
+  test_node_modules_link_only_without_jvm_build \
   test_sourcing_sets_no_options; do
   _run "$t" "$t"
 done

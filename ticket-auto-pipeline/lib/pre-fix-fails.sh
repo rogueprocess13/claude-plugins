@@ -262,8 +262,18 @@ _pff_tree() {
     source "$_PFF_LIB/worktree.sh" 2>/dev/null; then
     _mirror_gitignored_env_files "$wt" "$tree" 2>/dev/null || true
   fi
+  # The dependency folders are linked, not copied, for speed. Not
+  # node_modules into a tree whose root build is Maven or Gradle (GitHub
+  # #1008): its build runs `npm install` itself (frontend-maven-plugin,
+  # gradle-node-plugin), which writes through the link and prunes the
+  # worktree's own node_modules. That build makes its own copy.
   for d in node_modules .venv venv; do
-    if [ -d "$wt/$d" ] && [ ! -e "$tree/$d" ]; then ln -s "$wt/$d" "$tree/$d"; fi
+    [ -d "$wt/$d" ] && [ ! -e "$tree/$d" ] || continue
+    if [ "$d" = node_modules ] &&
+      { [ -f "$tree/pom.xml" ] || [ -f "$tree/build.gradle" ] || [ -f "$tree/build.gradle.kts" ]; }; then
+      continue
+    fi
+    ln -s "$wt/$d" "$tree/$d"
   done
   find "$tree" -type f -name '*.xml' -not -path '*/.git/*' -not -path '*/node_modules/*' \
     -exec grep -l '<testcase' {} + 2>/dev/null | while IFS= read -r p; do rm -f "$p"; done
