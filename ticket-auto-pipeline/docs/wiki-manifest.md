@@ -99,6 +99,24 @@ frontmatter verified
 ```
 <!-- wiki-layout-v1 END -->
 
+### Optional folders
+
+Two folders may exist in a version 1 wiki. Neither is in the list above, a
+wiki without them is complete, and having them does not change
+`schema_version`, which stays 1.
+
+- `core/` holds the workspace settings a person owns (workspace-claude-md):
+  `core/workspace.json` and `core/rules.md`. `lib/wiki-check.sh` never
+  reports `core/workspace.json` (it is not a page) and checks
+  `core/rules.md` as a page. The pipeline never commits `core/`:
+  `lib/wiki-finalize.sh` passes `wiki-lock.sh commit --exclude core`, so a
+  run's change there stays in the working tree and the log line
+  `MAINTENANCE|wiki-commit|warn|core/ left for a person: <paths>` names it.
+  Review a `core/` change before you commit the wiki yourself (`git add -A`
+  would take it).
+- `ops/` holds operational pages. It is checked like any other folder of
+  pages.
+
 ## Reading it
 
 Inside the plugin, `lib/wiki-manifest.sh read [--wiki-root <path>]` prints, in

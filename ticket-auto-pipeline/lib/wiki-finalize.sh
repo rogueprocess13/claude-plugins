@@ -23,10 +23,13 @@
 #      file>; … (first 3, +K more), setup error (rc 2) -> adr-check|warn|setup
 #      error (rc 2): <first line>; the commit goes ahead (GitHub #909).
 #   4. `wiki-lock.sh commit --include .wiki-manifest.json --include
-#      app/navigation.md --include app/knowledge.md` (files bootstrap
+#      app/navigation.md --include app/knowledge.md --exclude core` (files bootstrap
 #      scaffolds are committed while they are not yet in HEAD, though
 #      bootstrap wrote them before the lock was taken): 0 ok; 6 nothing of this run's; 5 lock not held
 #      -> wiki-commit|fail; anything else -> wiki-commit|fail|git commit failed.
+#      A path of this run under core/ is never committed (it belongs to a
+#      person, workspace-claude-md): wiki-commit|warn|core/ left for a
+#      person: <paths> (first 3, +K more). No core/ change, no line.
 #   5. `wiki-lock.sh release` (stdout shown), when R is a directory.
 #   6. wiki-verify.sh when R is a directory: rc 2 -> wiki-verify|fail|setup
 #      error: <first line>, other non-zero -> wiki-verify|warn|<N> violation(s):
@@ -113,6 +116,20 @@ _wf_findings() {
   printf '%s violation(s): %s' "$n" "$shown"
 }
 
+# _wf_excluded <commit output>: "p1, p2, p3 (+K more)" from the
+# WIKI_LOCK_EXCLUDED= lines of `wiki-lock.sh commit`; nothing when none.
+_wf_excluded() {
+  local line n=0 shown=""
+  while IFS= read -r line; do
+    case "$line" in WIKI_LOCK_EXCLUDED=*) ;; *) continue ;; esac
+    n=$((n + 1))
+    if [ "$n" -le 3 ]; then shown="${shown:+$shown, }${line#WIKI_LOCK_EXCLUDED=}"; fi
+  done <<<"$1"
+  [ "$n" -gt 0 ] || return 0
+  if [ "$n" -gt 3 ]; then shown="$shown (+$((n - 3)) more)"; fi
+  printf '%s' "$shown"
+}
+
 # _wf_save <name> <output>: writes the full report next to the pipeline log
 # and prints " — full output: <path>", or nothing when no log file is known
 # or the write fails. TID is used in a file name, so only [A-Za-z0-9_-].
@@ -183,9 +200,13 @@ else
     # the lock, so the baseline would keep them out of every commit.
     # --include commits each while it is not yet in HEAD
     # (app-knowledge-in-wiki).
-    bash "$_wlock" commit --wiki-root "$_WF_ROOT" --ticket "$_WF_TID" --message "$_WF_MSG" \
+    # --exclude core: core/ (workspace.json, rules.md) belongs to a person
+    # (workspace-claude-md). A run's change there stays in the working tree
+    # and is named in one warn line; the rest is committed as before.
+    _wcommit_out=$(bash "$_wlock" commit --wiki-root "$_WF_ROOT" --ticket "$_WF_TID" --message "$_WF_MSG" \
       --include .wiki-manifest.json --include app/navigation.md \
-      --include app/knowledge.md || _wcommit_rc=$?
+      --include app/knowledge.md --exclude core) || _wcommit_rc=$?
+    [ -z "$_wcommit_out" ] || printf '%s\n' "$_wcommit_out"
     case "$_wcommit_rc" in
     0) ;;
     6) echo "Nothing of this run's to commit in WIKI_ROOT — skipping commit." ;;
@@ -195,6 +216,8 @@ else
       ;;
     *) _wf_plog wiki-commit fail "git commit failed (rc $_wcommit_rc)" ;; # git-ok: message text, not a command
     esac
+    _wf_core=$(_wf_excluded "$_wcommit_out")
+    [ -z "$_wf_core" ] || _wf_plog wiki-commit warn "core/ left for a person: $_wf_core"
   fi
 fi
 if [ -n "$_WF_ROOT" ] && [ -d "$_WF_ROOT" ]; then

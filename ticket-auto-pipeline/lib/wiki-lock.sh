@@ -41,7 +41,7 @@
 #       0 released or not held; 5 held by another ticket (left in place).
 #   status --wiki-root R
 #       0 always; prints WIKI_LOCK_HOLDER / WIKI_LOCK_AGE (empty when free).
-#   commit --wiki-root R --ticket T --message M [--include P]...
+#   commit --wiki-root R --ticket T --message M [--include P]... [--exclude P]...
 #       0 committed (WIKI_LOCK_COMMIT=<sha>), 6 nothing of this run's to
 #       commit, 5 lock not held by T, 1 git failure.
 #       --include P (a path relative to R) is committed too when it is dirty
@@ -49,6 +49,14 @@
 #       For a file whose content is fixed and owned by no ticket: the wiki
 #       manifest, which wiki-bootstrap.sh writes before the lock is taken
 #       (app-knowledge-in-wiki). Once committed it follows the normal rule.
+#       --exclude P (a path relative to R, repeatable) is never staged or
+#       committed: a path equal to P or under `P/` is dropped from the list
+#       before `git add`, even when it is new or named by --include. The
+#       match is an exact prefix compare in bash, so `core` leaves `core2/`
+#       alone, and it works with GIT_LITERAL_PATHSPECS=1 (no `:(exclude)`
+#       pathspec). Each dropped path of this run is printed as
+#       WIKI_LOCK_EXCLUDED=<path> (workspace-claude-md: `core/` is left for
+#       a person).
 #   2 usage error on any subcommand.
 #   7 unsafe lock location (non-git wiki only): the private per-user base is
 #     a symlink, not owned by the current user, or cannot be created.
@@ -247,9 +255,17 @@ _wiki_lock_log() {
 
 _wiki_lock_parse_args() {
   _WL_ROOT="" _WL_TICKET="" _WL_LOG="${LOG_FILE:-${TAP_LOG:-}}" _WL_MSG=""
-  _WL_INCLUDE=()
+  _WL_INCLUDE=() _WL_EXCLUDE=()
   while [ $# -gt 0 ]; do
     case "${1}" in
+    --exclude)
+      local _x="${2:-}"
+      while [ "${_x%/}" != "$_x" ]; do _x="${_x%/}"; done
+      _x="${_x#./}"
+      [ -n "$_x" ] || return 2
+      _WL_EXCLUDE+=("$_x")
+      shift 2 || return 2
+      ;;
     --include)
       [ -n "${2:-}" ] || return 2
       _WL_INCLUDE+=("${2}")
@@ -440,6 +456,23 @@ wiki_lock_commit() {
     fi
     paths+=("$inc")
   done
+  # --exclude: drop P and everything under P/ (exact prefix, no glob).
+  if [ "${#_WL_EXCLUDE[@]}" -gt 0 ] && [ "${#paths[@]}" -gt 0 ]; then
+    local -a kept=()
+    local x hit
+    for p in "${paths[@]}"; do
+      hit=0
+      for x in "${_WL_EXCLUDE[@]}"; do
+        if [ "$p" = "$x" ] || [ "${p:0:$((${#x} + 1))}" = "$x/" ]; then hit=1; fi
+      done
+      if [ "$hit" = 1 ]; then
+        printf 'WIKI_LOCK_EXCLUDED=%s\n' "$p"
+      else
+        kept+=("$p")
+      fi
+    done
+    paths=("${kept[@]}")
+  fi
   if [ "${#paths[@]}" -eq 0 ]; then
     echo "WIKI_LOCK_STATUS=nothing-to-commit"
     return 6
@@ -467,7 +500,7 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
   status) wiki_lock_status "$@" ;;
   commit) wiki_lock_commit "$@" ;;
   *)
-    echo "usage: wiki-lock.sh acquire|release|status|commit --wiki-root <dir> [--ticket <id>] [--log-file <f>] [--message <m>] [--include <path>]" >&2
+    echo "usage: wiki-lock.sh acquire|release|status|commit --wiki-root <dir> [--ticket <id>] [--log-file <f>] [--message <m>] [--include <path>] [--exclude <path>]" >&2
     exit 2
     ;;
   esac

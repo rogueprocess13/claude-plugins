@@ -58,7 +58,7 @@ _lock() {
   _OUT=$(bash "$LOCK" "$@" 2>&1) || _RC=$?
 }
 
-_committed_files() { git -C "$_wiki" show --name-only --format= HEAD | sort | tr '\n' ' '; }
+_committed_files() { git -C "$_wiki" show --name-only --format= HEAD | LC_ALL=C sort | tr '\n' ' '; }
 
 # ── acquire / contention / release ──────────────────────────────────────────
 
@@ -345,6 +345,133 @@ test_commit_handles_spaces_and_glob_chars() {
   [ "$ok" = 1 ]
 }
 
+# ── --exclude (workspace-claude-md: core/ belongs to a person) ─────────────
+
+_setup_core() {
+  _setup
+  mkdir -p "$_wiki/core"
+  printf 'rules\n' >"$_wiki/core/rules.md"
+  git -C "$_wiki" add -A
+  git -C "$_wiki" commit -q -m core
+}
+
+# An excluded new file is never staged; the rest commits.
+test_exclude_new_file_never_staged() {
+  _setup_core
+  local ok=1
+  _lock acquire --wiki-root "$_wiki" --ticket T-1
+  printf '{}\n' >"$_wiki/core/workspace.json"
+  printf 'a mine\n' >>"$_wiki/a.md"
+  GIT_LITERAL_PATHSPECS=1 _lock commit --wiki-root "$_wiki" --ticket T-1 --message m --exclude core
+  [ "$_RC" -eq 0 ] || ok=0
+  [ "$(_committed_files)" = "a.md " ] || ok=0
+  grep -qx 'WIKI_LOCK_EXCLUDED=core/workspace.json' <<<"$_OUT" || ok=0
+  git -C "$_wiki" status --porcelain | grep -q '^?? core/workspace.json$' || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# An excluded tracked file the run modified is never staged.
+test_exclude_modified_tracked_never_staged() {
+  _setup_core
+  local ok=1
+  _lock acquire --wiki-root "$_wiki" --ticket T-1
+  printf 'more\n' >>"$_wiki/core/rules.md"
+  printf 'b mine\n' >>"$_wiki/b.md"
+  _lock commit --wiki-root "$_wiki" --ticket T-1 --message m --exclude core/
+  [ "$_RC" -eq 0 ] || ok=0
+  [ "$(_committed_files)" = "b.md " ] || ok=0
+  grep -qx 'WIKI_LOCK_EXCLUDED=core/rules.md' <<<"$_OUT" || ok=0
+  git -C "$_wiki" status --porcelain | grep -q '^ M core/rules.md$' || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# Only core/ changed: nothing to commit (6), core/ untouched in the tree.
+test_exclude_only_core_changed_is_nothing() {
+  _setup_core
+  local ok=1 head
+  head=$(git -C "$_wiki" rev-parse HEAD)
+  _lock acquire --wiki-root "$_wiki" --ticket T-1
+  printf 'more\n' >>"$_wiki/core/rules.md"
+  _lock commit --wiki-root "$_wiki" --ticket T-1 --message m --exclude core
+  [ "$_RC" -eq 6 ] || ok=0
+  [ "$(git -C "$_wiki" rev-parse HEAD)" = "$head" ] || ok=0
+  grep -qx 'WIKI_LOCK_EXCLUDED=core/rules.md' <<<"$_OUT" || ok=0
+  git -C "$_wiki" status --porcelain | grep -q '^ M core/rules.md$' || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# --exclude with no dirty core/: output and commit as without it.
+test_exclude_without_dirty_core_is_unchanged() {
+  _setup_core
+  local ok=1 with without
+  _lock acquire --wiki-root "$_wiki" --ticket T-1
+  printf 'a mine\n' >>"$_wiki/a.md"
+  _lock commit --wiki-root "$_wiki" --ticket T-1 --message m --exclude core
+  [ "$_RC" -eq 0 ] || ok=0
+  [ "$(_committed_files)" = "a.md " ] || ok=0
+  with=$(sed 's/^WIKI_LOCK_COMMIT=.*/C/' <<<"$_OUT")
+  printf 'a again\n' >>"$_wiki/a.md"
+  _lock commit --wiki-root "$_wiki" --ticket T-1 --message m
+  without=$(sed 's/^WIKI_LOCK_COMMIT=.*/C/' <<<"$_OUT")
+  [ "$with" = "$without" ] || ok=0
+  grep -q 'WIKI_LOCK_EXCLUDED' <<<"$with" && ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# A similar name (core2/, core.md) is not excluded: exact P/ prefix only.
+test_exclude_similar_name_not_excluded() {
+  _setup_core
+  local ok=1
+  _lock acquire --wiki-root "$_wiki" --ticket T-1
+  mkdir -p "$_wiki/core2"
+  printf 'x\n' >"$_wiki/core2/x.md"
+  printf 'y\n' >"$_wiki/core.md"
+  printf 'more\n' >>"$_wiki/core/rules.md"
+  _lock commit --wiki-root "$_wiki" --ticket T-1 --message m --exclude core
+  [ "$_RC" -eq 0 ] || ok=0
+  [ "$(_committed_files)" = "core.md core2/x.md " ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# A glob character in the excluded name and in file names: matched
+# literally, never as a pattern (and with GIT_LITERAL_PATHSPECS=1).
+test_exclude_glob_chars_literal() {
+  _setup
+  local ok=1
+  mkdir -p "$_wiki/c*re" "$_wiki/core"
+  _lock acquire --wiki-root "$_wiki" --ticket T-1
+  printf 'x\n' >"$_wiki/c*re/x.md"
+  printf 'y\n' >"$_wiki/core/y.md"
+  printf 'z\n' >"$_wiki/[ab].md"
+  GIT_LITERAL_PATHSPECS=1 _lock commit --wiki-root "$_wiki" --ticket T-1 --message m --exclude 'c*re'
+  [ "$_RC" -eq 0 ] || ok=0
+  [ "$(_committed_files)" = "[ab].md core/y.md " ] || ok=0
+  git -C "$_wiki" status --porcelain | grep -qF '?? "c*re/"' ||
+    git -C "$_wiki" status --porcelain | grep -qF '?? c*re/' || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# --include does not override --exclude.
+test_exclude_wins_over_include() {
+  _setup
+  local ok=1
+  mkdir -p "$_wiki/core"
+  printf 'r\n' >"$_wiki/core/rules.md"
+  _lock acquire --wiki-root "$_wiki" --ticket T-1
+  printf 'a mine\n' >>"$_wiki/a.md"
+  _lock commit --wiki-root "$_wiki" --ticket T-1 --message m --include core/rules.md --exclude core
+  [ "$_RC" -eq 0 ] || ok=0
+  [ "$(_committed_files)" = "a.md " ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
 # ── SKILL.md wiring ─────────────────────────────────────────────────────────
 
 test_skill_has_no_unscoped_add() {
@@ -377,6 +504,10 @@ for t in test_acquire_fresh test_second_ticket_waits_and_logs_once \
   test_commit_includes_predirty_file_changed_further \
   test_commit_refused_without_lock test_commit_nothing_of_this_runs \
   test_commit_handles_spaces_and_glob_chars \
+  test_exclude_new_file_never_staged test_exclude_modified_tracked_never_staged \
+  test_exclude_only_core_changed_is_nothing test_exclude_without_dirty_core_is_unchanged \
+  test_exclude_similar_name_not_excluded test_exclude_glob_chars_literal \
+  test_exclude_wins_over_include \
   test_skill_has_no_unscoped_add test_skill_acquires_before_bootstrap_and_commits_scoped; do
   if [ -n "$FILTER" ] && [[ "$t" != *"$FILTER"* ]]; then continue; fi
   _run "$t" "$t"

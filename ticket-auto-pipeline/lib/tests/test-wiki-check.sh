@@ -707,6 +707,27 @@ test_va_empty_pair_in_any_file() {
   [ "$ok" = "1" ]
 }
 
+# workspace-claude-md: core/workspace.json is a person's settings file, not a
+# page; it is never reported, even by --file. core/rules.md is a page.
+test_core_workspace_json_skipped_rules_md_checked() {
+  _setup
+  _write_wiki_file "a.md" "$(_fm_complete_fresh)"
+  _write_wiki_file "core/workspace.json" '{"fields": {}}'
+  _write_wiki_file "core/rules.md" "$(_fm_complete_fresh)"
+  local out ok=1 rc=0
+  out=$(bash "$CHECK" --wiki-root "$_ws/wiki" --repos-root "$_ws/repos" 2>/dev/null) || rc=$?
+  grep -q '^WIKI_CHECK|core/rules.md|' <<<"$out" || ok=0
+  grep -q 'workspace.json' <<<"$out" && ok=0
+  grep -q '|files=2|' <<<"$out" || ok=0
+  rc=0
+  out=$(bash "$CHECK" --wiki-root "$_ws/wiki" --repos-root "$_ws/repos" --file core/workspace.json 2>/dev/null) || rc=$?
+  [ "$rc" -eq 0 ] || ok=0
+  grep -q 'workspace.json' <<<"$out" && ok=0
+  grep -q '|files=0|' <<<"$out" || ok=0
+  _teardown
+  [ "$ok" = "1" ]
+}
+
 # ── Runner ───────────────────────────────────────────────────────────────────
 
 for t in test_complete_frontmatter_fresh test_stale_after_one_commit \
@@ -734,7 +755,8 @@ for t in test_complete_frontmatter_fresh test_stale_after_one_commit \
   test_hints_all_fresh_is_clean \
   test_hints_only_in_navigation_md \
   test_stale_after_date_expires test_backtick_glob_not_expanded \
-  test_decisions_dir_skipped test_va_empty_pair_in_any_file; do
+  test_decisions_dir_skipped test_va_empty_pair_in_any_file \
+  test_core_workspace_json_skipped_rules_md_checked; do
   if "$t"; then
     _pass "$t"
   else
