@@ -492,17 +492,20 @@ _pipeline_worker_may_run() {
 # heartbeat until it starts. A ticket that is not queued, whose queue is
 # refused, or whose worker may run, is 1 and judged as before. 2 when the
 # queue was not read this time (`unknown`: its lock was busy, or the read
-# failed): the caller gives the ticket at most a WARN for this scan.
+# failed) and no worker of the ticket runs or may run: the caller gives the
+# ticket at most a WARN for this scan. A ticket whose worker runs or may run
+# gets its ordinary judgment even then, so whoever holds the lock (with one
+# user, a worker can) cannot hide a hung worker.
 _pipeline_queued_since() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
   local queued="${_FLEET_QUEUED:-$(fleet_queued_snapshot "$workspace")}"
   case "$queued" in
-  unknown) return 2 ;;
-  *"|${tid}@"*) ;;
+  unknown | *"|${tid}@"*) ;;
   *) return 1 ;;
   esac
   _pipeline_worker_may_run "$tid" "$workspace" && return 1
+  [ "$queued" != unknown ] || return 2
   local rest="${queued#*"|${tid}@"}"
   echo "${rest%%|*}"
   return 0
@@ -783,7 +786,8 @@ detect_stalls() {
     echo "0"
     return
   elif [ "$q_rc" -eq 2 ]; then
-    # Queue not read this time: judged as not queued, at most a WARN.
+    # Queue not read this time and no worker: judged as not queued, at
+    # most a WARN.
     local q_sev
     q_sev=$(_FLEET_QUEUED="|" detect_stalls "$tid" "$workspace")
     [ "${q_sev:-0}" -gt 1 ] 2>/dev/null && q_sev=1
@@ -1022,8 +1026,9 @@ detect_abandoned() {
   local queued_at q_rc=0
   queued_at=$(_pipeline_queued_since "$tid" "$workspace") || q_rc=$?
   if [ "$q_rc" -eq 2 ]; then
-    # Queue not read this time (a busy lock): the ticket may only wait for
-    # a slot. Judged as not queued, at most a WARN, never a kill.
+    # Queue not read this time (a busy lock) and no worker: the ticket may
+    # only wait for a slot. Judged as not queued, at most a WARN, never a
+    # kill.
     local q_sev
     q_sev=$(_FLEET_QUEUED="|" detect_abandoned "$tid" "$workspace")
     [ "${q_sev:-0}" -gt 1 ] 2>/dev/null && q_sev=1
@@ -3232,9 +3237,14 @@ fleet_detect_all() {
     anomaly_types=$(echo "$anomaly_types" | sed 's/^ //')
 
     # The spawn queue was not read this scan (a busy lock, a failed read):
-    # any ticket may be one that only waits for a slot, so none gets more
-    # than a WARN until a scan reads the queue (no kill, no finalize).
+    # a ticket with no worker may be one that only waits for a slot, so it
+    # gets no more than a WARN until a scan reads the queue (no kill, no
+    # finalize). A ticket whose worker runs or may run is judged as usual.
+    local q_rc=0
     if [ "$_FLEET_QUEUED" = unknown ] && [ "$max_sev" -gt 1 ]; then
+      _pipeline_queued_since "$tid" "$workspace" >/dev/null || q_rc=$?
+    fi
+    if [ "$q_rc" -eq 2 ]; then
       max_sev=1
       anomaly_types="${anomaly_types} capped at warn (spawn queue not read this scan)"
     fi
@@ -3373,6 +3383,12 @@ fleet_detect_all() {
     --argjson kill "$kill" \
     --argjson restart "$restart" \
     '{total: $total, healthy: $healthy, warn: $warn, kill: $kill, restart: $restart}')
+  # `queue_unread` (present only then): fleetd's spawn queue was not read
+  # this scan, so stale tickets with no worker were capped at WARN. fleetd's
+  # `GET /health` carries it in `last_summary`; the dashboard prints a line.
+  if [ "${_FLEET_QUEUED:-}" = unknown ]; then
+    summary=$(jq -c '. + {queue_unread: true}' <<<"$summary")
+  fi
 
   attention="$attention]"
   unreadable="$unreadable]"

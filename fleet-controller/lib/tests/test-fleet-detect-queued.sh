@@ -259,19 +259,43 @@ test_a_busy_lock_is_at_most_a_warn() {
   q=$(_queue "$ws")
   _entry QT-7 "$(_ago '5 minutes ago')" >"$q"
   : >"$q.lock"
-  flock -x "$q.lock" sleep 20 &
+  flock -x "$q.lock" sleep 60 &
   pid=$!
   sleep 0.5
   got=$(_detect "$ws" "$_ONE")
   _want "stall abandoned, lock busy" "1 1" "$got" || rc=1
   got=$(_detect "$ws" "$_ALL")
   case "$got" in "1 "*"capped at warn"*) ;; *) echo "detect_all, lock busy: $got" >&2 && rc=1 ;; esac
+  got=$(_detect "$ws" 'fleet_detect_all "$ws" | jq -r ".summary.queue_unread"')
+  _want "summary queue_unread" "true" "$got" || rc=1
+  got=$(_detect "$ws" "source '$LIB_DIR/fleet-dashboard.sh' 2>/dev/null
+    fleet_render_dashboard_from_data '{\"summary\":{\"queue_unread\":true},\"pipelines\":[]}' \"\$ws\" | grep -c '^Spawn queue: not read'")
+  _want "dashboard line" "1" "$got" || rc=1
+  # Whoever holds the lock (with one user, a worker can) does not hide a
+  # ticket whose worker runs: a stale QT-8 with a live run record gets its
+  # ordinary severity; QT-7, with no worker, stays capped.
+  local old live
+  old=$(_ago '5 hours ago')
+  echo "${old}|IMPLEMENT|implement|waiting|agent launched" >"$ws/QT-8-pipeline.log"
+  echo "${old}|IMPLEMENT|watchdog|alive|x" >"$ws/QT-8-heartbeat.log"
+  sleep 60 &
+  live=$!
+  printf '{"tid":"QT-8","pid":%s}\n' "$live" >"$ws/QT-8-run.json"
+  got=$(_detect "$ws" 'echo "$(detect_stalls QT-8 "$ws") $(detect_abandoned QT-8 "$ws")"')
+  _want "live worker, lock busy" "3 3" "$got" || rc=1
+  got=$(_detect "$ws" 'fleet_detect_all "$ws" | jq -r "[.pipelines[] | \"\(.tid)=\(.severity)\"] | sort | join(\" \")"')
+  _want "detect_all, lock busy, live and not" "QT-7=1 QT-8=2" "$got" || rc=1
+  kill "$live" 2>/dev/null || true
+  wait "$live" 2>/dev/null || true
+  rm -f "$ws/QT-8-pipeline.log" "$ws/QT-8-heartbeat.log" "$ws/QT-8-run.json"
   pkill -P "$pid" 2>/dev/null || true
   kill "$pid" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
   # The lock free again: the scan reads the queue and the ticket waits.
   got=$(_detect "$ws" "$_ONE")
   _want "lock free again" "0 0" "$got" || rc=1
+  got=$(_detect "$ws" 'fleet_detect_all "$ws" | jq -r ".summary.queue_unread // \"absent\""')
+  _want "summary, queue read" "absent" "$got" || rc=1
   rm -rf "$ws"
   return "$rc"
 }

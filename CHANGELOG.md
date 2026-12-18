@@ -42,10 +42,15 @@ Two default-path changes, approved by the owner on 2026-12-18.
   and a queue or lock that is a link, not a regular file, unreadable or over
   `FLEET_LOG_READ_LIMIT_MB` counts as "nothing queued", so the ticket is
   judged as before. A queue not read this time (its lock busy past the
-  wait, or a failed read) is `unknown`: for that scan no ticket gets more
-  than a WARN (`capped at warn (spawn queue not read this scan)`), so a busy
-  lock cannot bring back the kill of a ticket that only waits; the next
-  scan that reads the queue judges as usual. With no `flock` the queue is
+  wait, or a failed read) is `unknown`: for that scan a ticket with no
+  worker that runs or may run gets no more than a WARN (`capped at warn
+  (spawn queue not read this scan)`), so a busy lock cannot bring back the
+  kill of a ticket that only waits; a ticket whose worker runs or may run
+  gets its ordinary judgment, so whoever holds the lock (with one user, a
+  worker can) cannot hide a hung worker. Such a scan's summary carries
+  `queue_unread: true` (in `GET /health`'s `last_summary`, and a
+  `Spawn queue: not read` line on the dashboard). The next scan that reads
+  the queue judges as usual. With no `flock` the queue is
   read without the lock, as fleetd reads it. A held ticket stays on the
   hold's path. fleetd runs the same bash scan, so it needs no change. Test:
   `lib/tests/test-fleet-detect-queued.sh` (9; 7 fail on 0.139.8).

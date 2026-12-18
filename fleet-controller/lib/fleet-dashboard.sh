@@ -298,6 +298,9 @@ fleet_render_dashboard_from_data() {
   if [ -n "$facts_line" ]; then
     echo "Control facts: ${facts_line}"
   fi
+  if [ "$(echo "$data" | jq -r '.summary.queue_unread // false' 2>/dev/null)" = true ]; then
+    echo "Spawn queue: not read this scan (lock busy or read failed); stale tickets with no worker are capped at WARN"
+  fi
   local hold_line
   hold_line=$(fleet_control_hold_line "$workspace" 2>/dev/null) || hold_line=""
   if [ -n "$hold_line" ]; then
