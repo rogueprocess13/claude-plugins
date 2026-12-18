@@ -139,7 +139,7 @@ class Canary(_Tmp):
         expected = {
             'gate_hold.run_entry_gate': (None, []),
             'gate_hold._read_ticket_manifest': None,
-            'gate_hold._emit_human_hold_released': None,
+            'gate_hold._emit_human_hold_released': False,
             'gate_hold.post_human_hold_comment': (False, False),
             'gate_hold.hold_question': '',
             'gate_hold.post_gate_hold_comment': False,
@@ -269,7 +269,9 @@ def _old_emit(path, tid):
 
 
 def _new_emit(path, tid):
-    return [['bash', '-c', gate_hold._EMIT_RELEASED_TEXT, 'bash', path, tid]]
+    # With no key and the old data: the text `main` built (#948 added both).
+    return [['bash', '-c', gate_hold._EMIT_RELEASED_TEXT, 'bash', path, tid,
+             '', '{}']]
 
 
 def _old_notify(path, tid):

@@ -798,8 +798,11 @@ def human_hold_attempt_exceeds_max(hold_attempts):
 # to be a plain name before a process starts.
 _TRACKER_READ_TEXT = 'source "$1"; "$2" "${@:3}"'
 _FUNCTION_NAME_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*\Z')
-_EMIT_RELEASED_TEXT = ('source "$1"; '
-                       "emit_event \"$2\" human-hold-released '{}'")
+# The released event: `$2` the ticket, `$3` the idempotency key (none when
+# empty), `$4` the data.
+_EMIT_RELEASED_TEXT = ('source "$1"; if [ -n "$3" ]; then '
+                       'emit_event --idem "$3" "$2" human-hold-released "$4"; '
+                       'else emit_event "$2" human-hold-released "$4"; fi')
 
 
 def probe_human_answer(tid, hold_id, held_at, lib_dir=None, timeout=30):
@@ -885,26 +888,35 @@ def probe_human_answer(tid, hold_id, held_at, lib_dir=None, timeout=30):
     return NOT_ANSWERED, 'no qualifying comment found'
 
 
-def _emit_human_hold_released(tid, lib_dir=None, timeout=15):
-    """Dual-write human-hold-released to the ticket's event outbox
-    (tracker-event-vocabulary-and-emitter). Best-effort only: shells out to
-    lib/events.sh the same way probe_human_answer shells out to
-    linear-api.sh above, and a failure here never affects the release
-    decision itself — the outbox is purely additive in this phase.
+def _emit_human_hold_released(tid, hold_id='', lib_dir=None, timeout=15):
+    """Write `human-hold-released` to the ticket's event outbox (#948).
+
+    Called where the release's log marker is written, after the store
+    released the hold, so one release has one event and one marker. The
+    data carries `hold_id`, to be paired with the hold's request, and the
+    key `<tid>:human-hold-released:<hold_id>` makes the same release
+    written again a no-op (with no hold id: no key). A hold retired as
+    exhausted, or because its run ended, has a log marker only.
+
+    Best-effort: True when `emit_event` answered 0. A failure never undoes
+    the release; the caller says so in its own log.
     """
     lib = Path(lib_dir) if lib_dir else phase_dispatch.ticket_auto_lib_dir()
     events_sh = lib / 'events.sh'
     if not events_sh.is_file():
-        return
+        return False
+    hold_id = hold_id or ''
+    key = f'{tid}:human-hold-released:{hold_id}' if hold_id else ''
     try:
-        _helper.run_helper(
+        proc = _helper.run_helper(
             'hold-released-emit',
             ['bash', '-c', _EMIT_RELEASED_TEXT, 'bash', str(events_sh),
-             str(tid)],
+             str(tid), key, json.dumps({'hold_id': hold_id})],
             capture_output=True, text=True, timeout=timeout,
         )
     except (subprocess.TimeoutExpired, OSError):
-        pass
+        return False
+    return proc.returncode == 0
 
 
 def _reconcile_human_hold(table, tid, cycle, position, hold_id,
@@ -948,7 +960,8 @@ def _reconcile_human_hold(table, tid, cycle, position, hold_id,
     action, detail = probe(tid, hold_id, held_at, lib_dir=lib_dir)
 
     if action == ANSWERED:
-        _emit_human_hold_released(tid, lib_dir=lib_dir)
+        # The event is written with the log marker, after the store release
+        # (#948): `_emit_human_hold_released`.
         return GateHoldDecision(
             RELEASE, tid, cycle + 1, None, '', position, detail,
             hold_id, hold_generation)

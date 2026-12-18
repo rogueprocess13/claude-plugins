@@ -59,7 +59,7 @@
 [
 [
 "hold-released-emit",
-"TST-1",
+"{\"hold_id\": \"hold:TST-1:g0:a1\"}",
 ""
 ]
 ],
@@ -136,7 +136,7 @@
 [
 [
 "hold-released-emit",
-"TST-1",
+"{\"hold_id\": \"hold:TST-1:g0:a2\"}",
 ""
 ]
 ],
@@ -213,7 +213,7 @@
 [
 [
 "hold-released-emit",
-"TST-1",
+"{\"hold_id\": \"hold:TST-1:g0:a3\"}",
 ""
 ]
 ],

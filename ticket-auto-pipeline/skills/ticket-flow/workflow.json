@@ -441,9 +441,9 @@
       "description": "An agent asked a human a question it could not proceed without. Does not call flow.sh."
     },
     "human-hold-released": {
-      "emitted_by": "human-hold-parse.sh",
-      "payload": {},
-      "description": "A human-hold request was answered and the pipeline resumed."
+      "emitted_by": "fleetd (supervisor.py, with the log marker, after the store release)",
+      "payload": { "hold_id": "string" },
+      "description": "A human-hold request was answered and the pipeline resumed. Keyed <tid>:human-hold-released:<hold_id>; a retired hold writes none."
     },
     "pr-opened": {
       "emitted_by": "lib/pr-evidence.sh record_pr_created --new (ticket-verify / epic-branch.sh)",

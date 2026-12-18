@@ -3044,6 +3044,72 @@ class HoldReconcilePassTest(unittest.TestCase):
         self.assertEqual(
             self._release_with_clear_recorder('TST-73', 'gate'), [])
 
+    def test_one_release_writes_one_event_and_one_marker(self):
+        """#948: a store release that fails writes neither the event nor the
+        log marker; the next pass, whose release works, writes one of each.
+        The event carries the hold id, which keys it."""
+        from fleetd import store
+        import fleetd.gate_hold as gate_hold_mod
+        import fleetd.supervisor as supervisor_mod
+
+        tid, hold_id = 'TST-74', 'hold:TST-74:g0:a1'
+        (self.workspace / f'{tid}-pipeline.log').write_text(
+            '2026-09-08T00:00:00Z|META|schema|info|1\n')
+        with store.open_store(self.workspace) as st:
+            st.set_hold(tid, 'human', hold_id, 'q')
+        emitted = []
+        real_release = supervisor_mod._store_release_hold
+        fails = [True]
+
+        def release(*a):
+            if fails.pop() if fails else False:
+                return None                  # the store did not answer
+            return real_release(*a)
+        sup = self._supervisor()
+        with mock.patch.object(gate_hold_mod, 'probe_human_answer',
+                               return_value=(gate_hold_mod.ANSWERED, 'ok')), \
+                mock.patch.object(gate_hold_mod,
+                                  'clear_needs_info_on_release',
+                                  return_value='cleared'), \
+                mock.patch.object(
+                    gate_hold_mod, '_emit_human_hold_released',
+                    lambda *a, **k: emitted.append((a, k)) or True), \
+                mock.patch.object(
+                    supervisor_mod, '_store_release_hold', release):
+            sup.acquire_lock()
+            try:
+                sup._hold_reconcile_pass()
+                sup._hold_reconcile_pass()
+            finally:
+                sup.release_lock()
+        markers = [line for line in (
+            self.workspace / f'{tid}-pipeline.log').read_text().splitlines()
+            if '|META|human-hold-released|' in line]
+        self.assertEqual(len(markers), 1)
+        self.assertTrue(markers[0].endswith(f'|{hold_id}'))
+        self.assertEqual(emitted, [((tid, hold_id), {})])
+
+    def test_the_event_has_the_hold_id_and_its_key(self):
+        """#948: what `_emit_human_hold_released` gives `emit_event`."""
+        import fleetd.gate_hold as gate_hold_mod
+
+        lib = self.workspace / 'lib'
+        lib.mkdir()
+        out = self.workspace / 'args'
+        (lib / 'events.sh').write_text(
+            'emit_event() { printf "%s\\n" "$@" > "$EMIT_ARGS_OUT"; }\n')
+        with mock.patch.dict(os.environ, {'EMIT_ARGS_OUT': str(out)}):
+            self.assertTrue(gate_hold_mod._emit_human_hold_released(
+                'TST-75', 'hold:TST-75:g0:a1', lib_dir=str(lib)))
+            self.assertEqual(out.read_text().splitlines(), [
+                '--idem', 'TST-75:human-hold-released:hold:TST-75:g0:a1',
+                'TST-75', 'human-hold-released',
+                '{"hold_id": "hold:TST-75:g0:a1"}'])
+            self.assertTrue(gate_hold_mod._emit_human_hold_released(
+                'TST-75', '', lib_dir=str(lib)))
+            self.assertEqual(out.read_text().splitlines(), [
+                'TST-75', 'human-hold-released', '{"hold_id": ""}'])
+
 
 class HumanHoldIntakePassTest(unittest.TestCase):
     """The CREATE half of the human-hold lifecycle (#305).

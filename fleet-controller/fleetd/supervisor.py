@@ -8833,7 +8833,7 @@ class Supervisor:
                            'human-hold-released', 'info',
                            hold_id or 'answered'))
         if written:
-            _gate_hold_mod._emit_human_hold_released(tid)
+            _gate_hold_mod._emit_human_hold_released(tid, hold_id)
 
     def _retro_refused_locked(self, tid):
         """Managed: why the retro worker may not start, or ''. It is no
@@ -15491,6 +15491,13 @@ class Supervisor:
                     _append_pipeline_log_line(
                         self._state_dir, tid, 'META', 'human-hold-released',
                         'info', decision.hold_id)
+                    # Its event, with the marker and keyed on the hold
+                    # (#948): a store release that failed wrote neither.
+                    if not _gate_hold_mod._emit_human_hold_released(
+                            tid, decision.hold_id):
+                        print(f"fleetd[{os.getpid()}]: hold reconcile: "
+                              f"{tid}: the human-hold-released event was "
+                              f"not written", file=sys.stderr)
                     # The hold's creation applied `needs-info`
                     # (post_human_hold_comment); the answer is the
                     # deterministic event that clears it. Without this the

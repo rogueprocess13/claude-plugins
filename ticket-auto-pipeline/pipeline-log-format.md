@@ -889,12 +889,11 @@ and this parser never opens the fleet state store. This is what makes an `invali
 record structurally unreleasable: there is nothing in it a release predicate could
 match against.
 
-`META|human-hold-released|info|<hold_id>` is the sibling marker a hold's release
-writes — the "unreleased" half of "an unreleased, valid human hold" that
-`pipeline-finalize.sh`'s `held: human` branch and fleetd's hold-creation pass both
-check for (the latest valid `human-hold` record with no later `human-hold-released`
-line after it). Written by whatever completes the release — today, fleetd's Python
-release path, mirroring the `gate` kind's reconcile pass.
+`META|human-hold-released|info|<hold_id>` marks a hold's release: `pipeline-finalize.sh`'s
+`held: human` branch and fleetd's hold-creation pass read a valid `human-hold` record
+with no later marker as unreleased. fleetd writes it after the store release, then the
+`human-hold-released` event (data `hold_id`, idem key `<tid>:human-hold-released:<hold_id>`).
+A retired hold (`retired: …`) has the marker only.
 
 ### Assumption entries
 
