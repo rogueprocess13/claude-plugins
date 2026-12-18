@@ -322,8 +322,13 @@ def read_rows(text):
     return rows, allowed, bad
 
 
-def check(counts, text, base_text=None):
-    """The findings, as a list of texts."""
+def check(counts, text, base_text=None, base_is_head=False):
+    """The findings, as a list of texts.
+
+    With `base_is_head` (the base ref is the commit checked out: a push run
+    on main) a used-up allow-growth line is not a finding, as in the bash
+    gate (`lib/tests/test-control-git-static.sh`): the change that used it
+    has landed, and the next change removes the line."""
     rows, allowed, bad = read_rows(text)
     out = [f'bad row (path, count above 0, reason): {line!r}' for line in bad]
     for name in sorted(set(counts) | set(rows)):
@@ -347,15 +352,36 @@ def check(counts, text, base_text=None):
                 out.append(f'{name}: the row went from {was} to {held} '
                            f'against the base ref and needs an '
                            f'"# allow-growth: <reason>" line above it')
-            elif held == was and name in allowed:
+            elif held == was and name in allowed and not base_is_head:
                 out.append(f'{name}: its allow-growth line was used by the '
                            f'change that raised the row; remove the line')
     return out
 
 
+def base_ref():
+    return os.environ.get('WORKER_ZONE_WRITES_BASE') or 'origin/main'
+
+
+def _commit(repo, ref):
+    try:
+        got = subprocess.run(
+            ['git', '-C', str(repo), 'rev-parse', '--verify', '-q',
+             f'{ref}^{{commit}}'],
+            capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return got.stdout.strip() if got.returncode == 0 else None
+
+
+def base_is_head(repo=REPO, ref=None):
+    """True when the base ref is the commit checked out in `repo`."""
+    head = _commit(repo, 'HEAD')
+    return head is not None and head == _commit(repo, ref or base_ref())
+
+
 def base_copy():
     """The baseline at the base ref, or None."""
-    ref = os.environ.get('WORKER_ZONE_WRITES_BASE') or 'origin/main'
+    ref = base_ref()
     try:
         got = subprocess.run(
             ['git', '-C', str(REPO), 'show', f'{ref}:{REL}'],
@@ -374,7 +400,8 @@ class Repository(unittest.TestCase):
                   'ref; growth against it was not checked', file=sys.stderr)
         found = sites()
         counts = {name: len(hits) for name, hits in found.items()}
-        findings = check(counts, BASELINE.read_text(), base)
+        findings = check(counts, BASELINE.read_text(), base,
+                         base_is_head=base_is_head())
         if findings:
             self.fail('\n'.join(findings) + '\nEvery site: python3 ' +
                       str(Path(__file__).relative_to(REPO)) + ' --lines')
@@ -547,6 +574,33 @@ class Rules(unittest.TestCase):
     def test_a_used_growth_line_fails(self):
         text = '# allow-growth: done\na\t3\twhy\n'
         self.assertEqual(len(check({'a': 3}, text, 'a\t3\twhy\n')), 1)
+
+    def test_a_used_growth_line_passes_when_the_base_ref_is_head(self):
+        # A push run on main: the raise has landed and the line is the next
+        # change's to remove (#988). A raise without the line still fails.
+        text = '# allow-growth: done\na\t3\twhy\n'
+        self.assertEqual(
+            check({'a': 3}, text, 'a\t3\twhy\n', base_is_head=True), [])
+        self.assertEqual(len(check(
+            {'a': 4}, 'a\t4\twhy\n', 'a\t3\twhy\n', base_is_head=True)), 1)
+
+    def test_base_is_head_reads_the_repository(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            def git(*args):
+                subprocess.run(
+                    ['git', '-C', tmp, '-c', 'user.name=t',
+                     '-c', 'user.email=t@example.invalid',
+                     '-c', 'commit.gpgsign=false',
+                     '-c', 'core.hooksPath=/dev/null', *args],
+                    check=True, capture_output=True)
+            git('init', '-q')
+            git('commit', '-q', '--allow-empty', '-m', 'one')
+            git('branch', 'base')
+            self.assertTrue(base_is_head(tmp, 'base'))
+            git('commit', '-q', '--allow-empty', '-m', 'two')
+            self.assertFalse(base_is_head(tmp, 'base'))
+            self.assertFalse(base_is_head(tmp, 'no-such-ref'))
 
     def test_a_bad_row_fails(self):
         for row in ('a\t2\n', 'a\tx\twhy\n', 'a\t0\twhy\n', 'a\t2\t \n'):
