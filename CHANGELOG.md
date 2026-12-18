@@ -17,6 +17,39 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## fleet-controller 0.139.3 (2026-12-18) — control CLIs and the CI gate
+
+- `fleetd/tests/test_worker_zone_writes.py` (and `test_worker_plain_reads.py`,
+  which uses its rules) failed every push run on `main` once an
+  `allow-growth` line was used up (#988): on `main` the base ref is HEAD, so
+  the row always equals the base copy. The gate now skips only that rule
+  when the base ref is the commit checked out, as the bash gate does
+  (`lib/tests/test-control-git-static.sh`). A raise without the line still
+  fails.
+- `python3 -m fleetd.clear_holds`, in a managed deployment, writes fleetd's
+  own `NO_START_RECORD` mark for each ticket whose hold it clears (unless a
+  person's queue entry starts it), before it clears the rows. Before, a
+  ticket held for a person when the ledger was set aside fell out of every
+  list: not held, not in `dropped`, no notice. Now, once fleetd runs, it is
+  in `dropped` (`GET /health`), its person is told to start it again, and
+  it offers Retry, as after fleetd's own hold pass. Not managed: no file
+  changes, as before. When the mark cannot be written nothing is cleared
+  (exit 1).
+- `terminal_decision.py` with no `--tickets-root` searched its working
+  directory first, wherever it was run. It now uses the working directory
+  only when it is a tickets root (it holds `.ticket-auto`, or it is the
+  folder fleetd finds: `FLEETD_WORKSPACE`, else the folder of the log
+  directory `logs`); else that folder, and with none REPOS_ROOT alone. A
+  person who runs it from another folder no longer gets that folder's
+  workspace, and so no other `plan-v1` id. approve.sh and gate-check run in
+  the tickets root and are unchanged.
+- The test `test_a_non_child_that_is_gone_is_dead_at_the_first_check` was
+  flaky: once the exit of its process was taken the number was free, and a
+  process that took it before the check read as the worker alive, so the
+  ladder ran (and signalled a group by that number). The test's run record
+  now carries the process's start ticks, as an adopted worker's does; a
+  second test covers a pid with no record, with a number above `pid_max`.
+
 ## 0.223.1 / fleet-controller 0.139.2 (2026-12-17) — the ticket workspace is found in the tickets root
 
 - Under phase dispatch fleetd looked for a ticket's workspace (`<TID>--slug`)
