@@ -106,5 +106,16 @@ else
   _check "SKILL.md decides the hold with reconcile-decide.sh" ok missing
 fi
 
+# #949: Step 8 passes Step 7's decision (clean or clean-recorded) to
+# gate-reconcile-finish.sh, so a clean-recorded pass is logged as such even
+# when its amend appended nothing.
+_s8=$(awk '/^## Step 8 /{f=1} f' "$SKILL")
+if grep -q 'gate-reconcile-finish.sh {TICKET-ID} {D}$' <<<"$_s8" && grep -q '`clean` or `clean-recorded`' <<<"$_s8" &&
+  ! grep -q 'gate-reconcile-finish.sh {TICKET-ID} clean$' <<<"$_s8"; then
+  _check "SKILL.md Step 8 passes the decision to finish" ok ok
+else
+  _check "SKILL.md Step 8 passes the decision to finish" ok missing
+fi
+
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

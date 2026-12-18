@@ -111,12 +111,12 @@ Review the amendment comment, run `bash ~/.claude/skills/ticket-approve/approve.
 
 ## Step 8 — Clean pass
 
-One call compares the tracker's ACs, which the operator may have edited during the hold, with the
-workspace (#604: `ac-drift.sh ... --refresh --tag GATE`), then writes the clean log entry and
-heartbeats:
+One call compares the tracker's ACs, maybe edited during the hold, with the
+workspace (#604: `ac-drift.sh ... --refresh --tag GATE`), then logs and heartbeats. {D} is Step 7's
+`clean` or `clean-recorded`:
 
 ```bash
-bash ~/.claude/skills/lib/gate-reconcile-finish.sh {TICKET-ID} clean
+bash ~/.claude/skills/lib/gate-reconcile-finish.sh {TICKET-ID} {D}
 ```
 
 On drift it refreshes `context.md` and prints `AC_ADDED_n`: add a notes.md Verification Plan row

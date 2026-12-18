@@ -17,6 +17,29 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.6 (2026-12-18) — bug round B5: gate reconcile records every round of answers
+
+- `gate-reconcile-finish.sh amend` (#946) numbered an amendment by the held
+  cycles only (`RECONCILE_N`, the `done|cycle#N` lines). A clean pass writes
+  no such line, so the next reconcile reused the number, printed
+  `AMEND=already` and dropped the approver's new answers. The number is now
+  `RECONCILE_N`, or the plan's highest `## Amendment #M` plus one when that is
+  larger. A re-run of the same cycle still appends nothing: an
+  `amended #M` line already follows the log's last `GATE|reconcile|done|`
+  line, or the plan already ends with this exact text. `RECONCILE_N` and the
+  hold cap are unchanged. The approval rule is unchanged: `plan-binding.sh`
+  accepts any appended `## Amendment #N` section and logs it
+  (`PLAN_BINDING=appended`), and fleetd's `plan-v1` still treats any appended
+  byte as a new plan. Limits: a new cycle whose answers are byte-identical
+  to the last amendment counts as a re-run and appends nothing (no text is
+  lost). A run that stops between appending the amendment and logging
+  `amended #N`, resumed with different text, appends it again as the next
+  number: duplicate text the plan binding still accepts; under fleetd's
+  `plan-v1` a person is asked once more.
+- ticket-gate-reconcile Step 8 (#949) passes Step 7's decision (`clean` or
+  `clean-recorded`) to `gate-reconcile-finish.sh` instead of always `clean`,
+  so a `clean-recorded` pass whose amend appended nothing is still logged
+  `clean — answers recorded`. The log inference stays as the fallback.
 ## 0.223.5 (2026-12-18) — bug round B4: small library defects
 
 - `lib/gate-check.sh` (#947): the semi-auto policy pass of a simple ticket
