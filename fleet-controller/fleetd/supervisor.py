@@ -5008,8 +5008,11 @@ def _unreleased_human_hold_line(state_dir, tid):
     read = _worker_file.log_lines_path(_pipeline_log_path(state_dir, tid))
     if not read.ok:
         return None, ''
-    lines = [ln for ln in read.data if ln]
+    return _unreleased_human_hold_in([ln for ln in read.data if ln])
 
+
+def _unreleased_human_hold_in(lines):
+    """`_unreleased_human_hold_line` over log lines already read."""
     last_valid_idx = -1
     last_valid_record = None
     released_idx = -1
@@ -5214,7 +5217,7 @@ def _find_unreleased_gate_hold(state_dir, tid):
     return latest_held
 
 
-def _foreign_run_for_tid(state_dir, tid):
+def _foreign_run_for_tid(state_dir, tid, log_lines=None):
     """Read a ticket's log/activity state and ask `detect_foreign_run`.
 
     The pure decision lives in `phase_dispatch.detect_foreign_run` (task
@@ -5231,8 +5234,9 @@ def _foreign_run_for_tid(state_dir, tid):
     """
     if _phase_mod is None:  # pragma: no cover - import guard
         return None
-    log_lines = [ln for ln in _log_lines(_pipeline_log_path(state_dir, tid))
-                 if ln]
+    if log_lines is None:  # else the caller's own read of the log
+        log_lines = [ln for ln in _log_lines(
+            _pipeline_log_path(state_dir, tid)) if ln]
     activity_log = _pipeline_log_dir(state_dir) / f'{tid}-activity.log'
     return _phase_mod.detect_foreign_run(
         tid, log_lines, str(activity_log), False)
@@ -11172,7 +11176,11 @@ class Supervisor:
             # already be mid-phase on this ticket. Leave the queue entry in
             # place (not consumed) so the next cycle re-checks rather than
             # dropping the dispatch on the floor.
-            foreign = _foreign_run_for_tid(self._state_dir, tid)
+            # One whole read of the log per entry: the foreign-run check
+            # and the hold check below share it.
+            log_lines = [ln for ln in _log_lines(
+                _pipeline_log_path(self._state_dir, tid)) if ln]
+            foreign = _foreign_run_for_tid(self._state_dir, tid, log_lines)
             if foreign is not None and foreign.detected:
                 print(
                     f"fleetd[{os.getpid()}]: deferring {tid} — {foreign.detail}"
@@ -11213,7 +11221,7 @@ class Supervisor:
                     held = not _store_clear_holds(self._state_dir, [tid])
             else:
                 held = _store_ticket_is_held(self._state_dir, tid)
-                if not held and self._hold_row_missing(tid):
+                if not held and self._hold_row_missing(tid, log_lines):
                     # The log holds the ticket and the store has no row
                     # (a new or deleted store, or a worker that ended
                     # before the intake pass ran). The intake pass makes
@@ -15770,18 +15778,20 @@ class Supervisor:
             questions)
         _notify_hold(self._fleet_lib_dir, self._state_dir, tid, 'created')
 
-    def _hold_row_missing(self, tid):
+    def _hold_row_missing(self, tid, log_lines):
         """Not managed: the ticket's log has a human hold that is not
         released, and the store answers that no row holds the ticket. The
         human-hold intake pass makes that row later in the cycle, after the
         queue pass. With no store (disabled, or no answer), or a run that
         is over, False: the intake makes no row then, and the queue goes on
-        as before."""
+        as before.
+        `log_lines` is the queue pass's own read of the log: no second
+        whole read. The scan comes first, so a log with no human hold costs
+        no store read."""
         return (_gate_hold_mod is not None
+                and _unreleased_human_hold_in(log_lines)[0] is not None
                 and _store_ticket_hold_state(self._state_dir, tid) is False
-                and not self._run_over(tid)
-                and _find_unreleased_human_hold(self._state_dir, tid)
-                is not None)
+                and not self._run_over(tid))
 
     def _gate_hold_intake_pass(self):
         """Creation half of the `'gate'` hold lifecycle, approval-type
