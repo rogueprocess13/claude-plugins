@@ -27,7 +27,11 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
   fleetd writes; a line stamped later than now does not count, and a
   `META|gate-held` line a worker writes does not reset it. A row without
   `held_at` counts from the marker as before. On the router path every probe
-  line is written after the row exists, so the count is the same.
+  line is written after the row exists, so the count is the same, with one
+  difference: a person who runs /ticket-auto again during the hold no longer
+  starts the count again (that run used to write a new marker), so the gate
+  can stop sooner. A worker can still add or remove probe lines in the
+  pipeline log, as before; it can no longer reset the count with a marker.
 - The directive second look runs again. Since the live pull request read was
   added to the merge rule, the action after the reads is `merge`, never
   `live`, so the question "did the epic's Branch Directive change during the
