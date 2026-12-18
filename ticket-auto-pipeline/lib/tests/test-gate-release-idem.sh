@@ -90,9 +90,25 @@ test_a_torn_line_is_skipped() {
   }
 }
 
+test_another_gate_hold_keeps_the_entry_key() {
+  rm -f "$(_outbox)"
+  _held
+  _gate_emit_released human approval
+  emit_event "$TICKET_ID" gate-held '{"reason":"regression-risk-unacknowledged","gate":"regression-risk"}' >/dev/null 2>&1
+  emit_event "$TICKET_ID" gate-released '{"provenance":"human","gate":"regression-risk"}' >/dev/null 2>&1
+  _gate_emit_released human approval # the entry gate passes again: no second entry release
+  local n
+  n=$(grep '"event":"gate-released"' "$(_outbox)" | grep -vc '"gate":"regression-risk"' || true)
+  [ "$n" = "1" ] || {
+    echo "  expected 1 entry release, got $n"
+    return 1
+  }
+}
+
 _run "no outbox: the key is as before" test_no_outbox_keeps_the_old_key
 _run "a second hold on the same approval gets its release" test_a_second_hold_on_the_same_approval_is_released
 _run "a torn outbox line is skipped" test_a_torn_line_is_skipped
+_run "a hold of another gate does not change the entry key" test_another_gate_hold_keeps_the_entry_key
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"

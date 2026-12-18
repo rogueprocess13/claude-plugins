@@ -334,14 +334,17 @@ _gate_release_idem_key() {
   printf '%s:gate-released:%s%s\n' "$TICKET_ID" "$_grk_part" "$(_gate_last_held_suffix)"
 }
 
-# `:h<seq>` of the latest `gate-held` record in the ticket's outbox, or
-# nothing (no outbox, none there, or not readable). A torn line is skipped.
+# `:h<seq>` of the latest entry-gate `gate-held` record in the ticket's
+# outbox (no `gate`, `entry`, or a gate that is not text, as fleetd pairs
+# them), or nothing (no outbox, none there, or not readable). A hold of
+# another gate (regression-risk) does not change the entry release's key.
+# A torn line is skipped.
 _gate_last_held_suffix() {
   local _glh_file _glh_seq
   declare -f _events_outbox_file >/dev/null 2>&1 || return 0
   _glh_file=$(_events_outbox_file "$TICKET_ID" 2>/dev/null) || return 0
   wz_view "$_glh_file" && [ -f "$_glh_file" ] || return 0
-  _glh_seq=$(jq -R 'fromjson? | select(type == "object" and .event == "gate-held") | .seq | select(type == "number")' \
+  _glh_seq=$(jq -R 'fromjson? | select(type == "object" and .event == "gate-held") | select(((.data.gate? // "entry") | if type == "string" then . else "entry" end) == "entry") | .seq | select(type == "number")' \
     "$_WZ_PATH" 2>/dev/null | tail -n 1) || return 0
   [[ "$_glh_seq" =~ ^[0-9]+$ ]] || return 0
   printf ':h%s' "$_glh_seq"
