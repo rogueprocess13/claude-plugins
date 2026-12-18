@@ -21,11 +21,14 @@ from fleetd import router_step  # noqa: E402
 from fleetd import supervisor as sup_mod  # noqa: E402
 
 
-def _phase_result_line(phase, verdict):
+def _phase_result_line(phase, verdict, compact=False):
     payload = {'schema_version': 1, 'phase': phase, 'verifier': 'x',
                'claimed_verdict': verdict, 'parse_status': 'ok',
                'parse_error': ''}
-    return f'2026-11-11T10:00:00Z|META|phase-result|info|{json.dumps(payload)}\n'
+    # compact: the key order and separators phase-result-parse.sh's jq -c
+    # writes, which the held-BLOCK check matches
+    text = json.dumps(payload, separators=(',', ':') if compact else None)
+    return f'2026-11-11T10:00:00Z|META|phase-result|info|{text}\n'
 
 
 class _Base(unittest.TestCase):
@@ -237,7 +240,9 @@ class PostSpawnAndInspectorWiringTest(_Base):
 
         def _post_spawn(phase, tid, log_file, text, **kw):
             with open(log_file, 'a') as fh:
-                fh.write(_phase_result_line('VERIFY', 'BLOCK'))
+                fh.write('2026-11-11T10:00:00Z|META|phase-route-anchor|info|'
+                         'VERIFY attempt=1\n')
+                fh.write(_phase_result_line('VERIFY', 'BLOCK', compact=True))
                 fh.write(f'2026-11-11T10:00:01Z|META|human-hold|waiting|{hold}\n')
             return router_step.PostSpawn(True, '', '')
 

@@ -2291,20 +2291,69 @@ def _is_verify_hold(fields):
     `"phase":"VERIFY"` and `"parse_status":"ok"`), the one `router-step.sh
     post-spawn` writes for a VERIFY BLOCK (#1006). Mirrors `is_verify_hold`
     in ticket-auto-pipeline/lib/verify-checkpoint.sh: the same two literal
-    substrings, never a JSON parse, so the two cannot disagree."""
+    substrings, never a JSON parse, so the two cannot disagree. Safe: jq
+    writes the record compactly and escapes every quote inside a string
+    value, so agent text cannot form these unescaped sequences."""
     if len(fields) < 5 or fields[1:4] != ['META', 'human-hold', 'waiting']:
         return False
     rest = '|'.join(fields[4:])
     return '"phase":"VERIFY"' in rest and '"parse_status":"ok"' in rest
 
 
+_VERIFY_RECORD_RE = re.compile(r'^\{"schema_version":[0-9]+,"phase":"VERIFY",')
+_VERIFY_BLOCK_RECORD_RE = re.compile(
+    r'^\{"schema_version":[0-9]+,"phase":"VERIFY","verifier":"[a-z_]*",'
+    r'"claimed_verdict":"BLOCK",')
+_PARSED_OK_TAIL = ',"parse_status":"ok","parse_error":""}'
+
+
+class _HeldBracket:
+    """Per-bracket state for a held VERIFY BLOCK (#1006), mirroring
+    `br_reset`/`br_track` in verify-checkpoint.sh: after the bracket's last
+    `META|phase-route-anchor|info|VERIFY` line, the first VERIFY phase-result
+    record (the one phase-route.sh routes) is a parsed BLOCK, and a valid
+    VERIFY hold record follows the anchor. A FAIL with a hold record is not
+    held, so a forged record cannot lower the attempt count."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.anch = self.recd = self.blk = self.hold = False
+
+    def track(self, fields, line):
+        if (len(fields) >= 5 and fields[1:4] == ['META', 'phase-route-anchor',
+                                                  'info']
+                and re.match(r'VERIFY( |$)', fields[4])):
+            self.reset()
+            self.anch = True
+            return
+        if not self.anch:
+            return
+        if len(fields) >= 5 and fields[1:4] == ['META', 'phase-result', 'info']:
+            msg = line.split('|info|', 1)[1]
+            if not self.recd and _VERIFY_RECORD_RE.match(msg):
+                self.recd = True
+                self.blk = bool(_VERIFY_BLOCK_RECORD_RE.match(msg)
+                                and msg.endswith(_PARSED_OK_TAIL))
+        if _is_verify_hold(fields):
+            self.hold = True
+
+    @property
+    def held(self):
+        return self.blk and self.hold
+
+
 def verify_hold_recorded(log_lines):
-    """True when `log_lines` (a VERIFY step's own bracket) hold a valid
-    VERIFY hold record. `next_step` holds a VERIFY BLOCK for a person only
+    """True when `log_lines` (a VERIFY step's own bracket) hold a held BLOCK
+    (`_HeldBracket`). `next_step` holds a VERIFY BLOCK for a person only
     then; with none the BLOCK fails like a FAIL, as verify-retry-decide.sh
     decides it."""
-    return any(_is_verify_hold(line.rstrip('\n').split('|'))
-               for line in log_lines)
+    br = _HeldBracket()
+    for line in log_lines:
+        line = line.rstrip('\n')
+        br.track(line.split('|'), line)
+    return br.held
 
 
 def read_verify_ctl(log_file):
@@ -2352,36 +2401,45 @@ def _verify_attempt_count(log_lines, ctl_lines=None):
     and only a control-file `reset` (verify-attempts-reset.sh) zeroes the
     count — a `META|verify-attempts-reset` log line is ignored. An attempt
     that wrote an environment gate-stop (`_VERIFY_ENV_BLOCK_RE`, #865) is not
-    counted: no code was judged. Nor is an attempt that holds a VERIFY hold
-    record (#1006, `_is_verify_hold`), before or after its fail line.
+    counted: no code was judged. Nor is a held BLOCK attempt (#1006,
+    `_HeldBracket`): a parsed BLOCK record and a hold record after the
+    bracket's route anchor. A FAIL with a hold record still counts.
     """
     reset_ln, synth = _parse_verify_ctl(ctl_lines)
     n = 0
-    counted = envblk = held = False
+    hasfail = envblk = False
+    br = _HeldBracket()
+
+    def close_bracket():
+        nonlocal n, hasfail, envblk
+        if hasfail and not br.held:
+            n += 1
+        hasfail = envblk = False
+        br.reset()
+
     for lineno, line in enumerate(log_lines, start=1):
-        f = line.rstrip('\n').split('|')
+        raw = line.rstrip('\n')
+        f = raw.split('|')
         if len(f) >= 4:
             phase, step, status = f[1], f[2], f[3]
             msg = f[4].lstrip(' \t') if len(f) > 4 else ''
             if ((phase == 'VERIFY' and step == 'verify' and status == 'waiting')
                     or (phase == 'IMPLEMENT' and step == 'implement'
                         and status in ('waiting', 'done'))):
-                counted = envblk = held = False
+                close_bracket()
             elif (phase == 'META' and step == 'gate-stop' and status == 'fail'
                     and _VERIFY_ENV_BLOCK_RE.match(msg)):
                 envblk = True
-            elif _is_verify_hold(f):
-                if counted and not held and n > 0:
-                    n -= 1
-                held = True
-            elif phase == 'VERIFY' and step == 'verify' and status == 'fail':
+            br.track(f, raw)
+            if phase == 'VERIFY' and step == 'verify' and status == 'fail':
                 synthetic = (lineno in synth
                              and _VERIFY_SYNTHETIC_FAIL_RE.match(msg))
-                if not synthetic and not envblk and not held and not counted:
-                    n += 1
-                    counted = True
+                if not synthetic and not envblk:
+                    hasfail = True
         if lineno == reset_ln:
-            n, counted, envblk, held = 0, False, False, False
+            n, hasfail, envblk = 0, False, False
+            br.reset()
+    close_bracket()
     return n
 
 

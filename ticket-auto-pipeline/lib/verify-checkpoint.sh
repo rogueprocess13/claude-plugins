@@ -43,11 +43,14 @@
 #           VERIFY_ENV_BLOCK_RE codes — the stack could not be brought up,
 #           locked, seeded or matched to this ticket's code — is not counted.
 #           No code was judged, so no re-implement is owed for it.
-#         * a held attempt is not an attempt (#1006): an attempt that holds
-#           a valid VERIFY hold record (`META|human-hold|waiting|` with
-#           "phase":"VERIFY" and "parse_status":"ok", written by
-#           router-step.sh post-spawn for a VERIFY BLOCK), before or after
-#           its fail line, is not counted. A person decides; no re-implement.
+#         * a held attempt is not an attempt (#1006): an attempt is not
+#           counted when, after its last `META|phase-route-anchor|info|VERIFY`
+#           line, the first VERIFY phase-result record (the one
+#           phase-route.sh routes) is a parsed BLOCK and a valid VERIFY hold
+#           record (`META|human-hold|waiting|`, "phase":"VERIFY",
+#           "parse_status":"ok", written by router-step.sh post-spawn) follows
+#           the anchor. A person decides; no re-implement. A FAIL with a hold
+#           record counts, as in fleetd, so a forged record cannot loop.
 #       Prints an integer. Always returns 0.
 #   verify_latest_env_block <LOG>   — the env gate-stop code of the attempt
 #       that wrote the last real verdict line, when that line is a `fail` and
@@ -55,8 +58,8 @@
 #       (VERIFY_LAST) and verify-retry-decide.sh (`env-blocked`) read it.
 #       Always returns 0.
 #   verify_latest_hold <LOG>        — `held` when the attempt of the last
-#       real verdict line is a `fail` that holds a VERIFY hold record (see
-#       above); else nothing. detect-resume.sh (VERIFY_LAST) and
+#       real verdict line is a `fail` held as above (BLOCK record and hold
+#       record after the anchor); else nothing. detect-resume.sh (VERIFY_LAST) and
 #       verify-retry-decide.sh (`held`) read it. Always returns 0.
 #   verify_latest_verdict <LOG>     — `done`, `fail` or `none`: the status of
 #       the last real `VERIFY|verify|done|`/`fail|` line, recorded synthetic
@@ -154,9 +157,38 @@ _VERIFY_CTL_AWK='
     msg = $5; sub(/^[ \t]+/, "", msg)
     return (envre != "" && $2 == "META" && $3 == "gate-stop" && $4 == "fail" && msg ~ envre)
   }
+  # Substring and anchored-pattern tests, never a JSON parse. They are safe
+  # because jq writes both records compactly and escapes every quote inside a
+  # string value (\"), so text an agent chose can never form these unescaped
+  # sequences, and the hold record has no agent-chosen key.
   function is_verify_hold() {
     return ($2 == "META" && $3 == "human-hold" && $4 == "waiting" &&
       index($0, "\"phase\":\"VERIFY\"") && index($0, "\"parse_status\":\"ok\""))
+  }
+  function is_route_anchor() {
+    return ($2 == "META" && $3 == "phase-route-anchor" && $4 == "info" && $5 ~ /^VERIFY( |$)/)
+  }
+  function verify_record(   msg) {
+    if (!($2 == "META" && $3 == "phase-result" && $4 == "info")) return ""
+    msg = substr($0, index($0, "|info|") + 6)
+    return msg
+  }
+  # blocked(): the first VERIFY phase-result after the anchor, which
+  # phase-route.sh routes, says BLOCK and parsed (claimed_verdict comes before
+  # extra, parse_status is the last but one key: both fixed by phase-result-parse.sh).
+  function is_block_record(msg) {
+    return (msg ~ /^\{"schema_version":[0-9]+,"phase":"VERIFY","verifier":"[a-z_]*","claimed_verdict":"BLOCK",/ &&
+      msg ~ /,"parse_status":"ok","parse_error":""\}$/)
+  }
+  # Per-bracket state for a held BLOCK (#1006): the hold counts only with a
+  # BLOCK record, both after the last route anchor of the bracket.
+  function br_reset() { anch = 0; recd = 0; blk = 0; hold = 0 }
+  function br_track(   msg) {
+    if (is_route_anchor()) { br_reset(); anch = 1; return }
+    if (!anch) return
+    msg = verify_record()
+    if (msg != "" && !recd && msg ~ /^\{"schema_version":[0-9]+,"phase":"VERIFY",/) { recd = 1; blk = is_block_record(msg) }
+    if (is_verify_hold()) hold = 1
   }
   function is_synthetic(   msg) {
     msg = $5; sub(/^[ \t]+/, "", msg)
@@ -175,17 +207,16 @@ verify_attempt_count() {
     return 0
   }
   awk -F'|' -v ctlf="$_vf_ctl" -v synthre="$VERIFY_SYNTHETIC_FAIL_RE" -v envre="$VERIFY_ENV_BLOCK_RE" -v rmax="$(_verify_reset_max)" "$_VERIFY_CTL_AWK"'
+    function close_br() { if (hasfail && !(blk && hold)) n++; hasfail = 0; envblk = 0; br_reset() }
     ($2 == "VERIFY" && $3 == "verify" && $4 == "waiting") ||
     ($2 == "IMPLEMENT" && $3 == "implement" && ($4 == "waiting" || $4 == "done")) {
-      counted = 0; envblk = 0; held = 0
+      close_br()
     }
     is_env_block() { envblk = 1 }
-    is_verify_hold() { if (counted && !held && n > 0) n--; held = 1 }
-    $2 == "VERIFY" && $3 == "verify" && $4 == "fail" && !is_synthetic() && !envblk && !held {
-      if (!counted) { n++; counted = 1 }
-    }
-    FNR == reset_ln { n = 0; counted = 0; envblk = 0; held = 0 }
-    END { print n + 0 }
+    { br_track() }
+    $2 == "VERIFY" && $3 == "verify" && $4 == "fail" && !is_synthetic() && !envblk { hasfail = 1 }
+    FNR == reset_ln { n = 0; hasfail = 0; envblk = 0; br_reset() }
+    END { close_br(); print n + 0 }
   ' "$_vf_ctl" "$_vf_log" 2>/dev/null || echo 0
   return 0
 }
@@ -235,10 +266,10 @@ verify_latest_hold() {
         ($2 == "IMPLEMENT" && $3 == "implement" && ($4 == "waiting" || $4 == "done"))
     }
     FNR > last && boundary() { exit }
-    boundary() { h = 0 }
-    is_verify_hold() { h = 1 }
+    boundary() { br_reset() }
+    { br_track() }
     FNR == last { lf = ($4 == "fail") }
-    END { if (h && lf) print "held" }
+    END { if (blk && hold && lf) print "held" }
   ' "$_vf_ctl" "$_vf_log" 2>/dev/null || true
   return 0
 }

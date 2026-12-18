@@ -184,6 +184,8 @@ test_verify_last_block_hold_is_clear_and_uncounted() {
     "2026-07-05T10:00:00Z|META|schema|info|1" \
     "2026-07-05T10:00:01Z|IMPLEMENT|implement|done|3 files changed" \
     "2026-07-05T10:00:02Z|VERIFY|verify|waiting|Agent launched" \
+    "2026-07-05T10:00:03Z|META|phase-route-anchor|info|VERIFY attempt=1" \
+    '2026-07-05T10:00:03Z|META|phase-result|info|{"schema_version":1,"phase":"VERIFY","verifier":"playwright_uat","claimed_verdict":"BLOCK","criteria_met":4,"criteria_total":5,"attempt":1,"evidence":"ran","unaddressed":"AC1","extra":{},"parse_status":"ok","parse_error":""}' \
     '2026-07-05T10:00:03Z|META|human-hold|waiting|{"schema_version":1,"phase":"VERIFY","reason":"APPROVAL_REQUIRED","blocks":"notes.md#Verification-Plan","supersedes":"","questions":[{"id":1,"text":"q"}],"parse_status":"ok","parse_error":""}' \
     "2026-07-05T10:00:04Z|VERIFY|verify|fail|BLOCK — AC1 needs a decision" \
     "2026-07-05T10:00:05Z|META|human-hold-released|info|h1")
