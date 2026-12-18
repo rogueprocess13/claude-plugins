@@ -28,6 +28,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -86,12 +87,49 @@ def _health_check(port, timeout=2):
         return None
 
 
-def _wait_health(port, timeout=5):
-    """Poll /health until it responds, return the payload or None."""
+def _listen_owner_known(pid, port):
+    """True when `pid` holds the listening TCP socket on `port`; False when
+    another process does or none does yet; None when /proc cannot tell."""
+    try:
+        rows = Path('/proc/net/tcp').read_text().splitlines()[1:]
+    except OSError:
+        return None
+    inodes = {row.split()[9] for row in rows
+              if len(row.split()) > 9 and row.split()[3] == '0A'
+              and int(row.split()[1].rsplit(':', 1)[1], 16) == port}
+    if not inodes:
+        return False
+    try:
+        fds = os.listdir(f'/proc/{pid}/fd')
+    except OSError:
+        return False
+    for fd in fds:
+        try:
+            link = os.readlink(f'/proc/{pid}/fd/{fd}')
+        except OSError:
+            continue
+        if link.startswith('socket:[') and link[8:-1] in inodes:
+            return True
+    return False
+
+
+def _wait_health(port, timeout=20, proc=None):
+    """Poll /health until it responds, return the payload or None.
+
+    With `proc` (the fleetd under test) only its own answer counts: None as
+    soon as it has exited, and a health answer from another process on the
+    same port (another test run on this machine) is not taken for it. The
+    timeout is long because fleetd's start (the env check, the reconcile)
+    takes seconds on a loaded machine; a fleetd that is up answers at once.
+    """
     deadline = time.time() + timeout
     while time.time() < deadline:
+        if proc is not None and proc.poll() is not None:
+            return None
         payload = _health_check(port)
-        if payload is not None:
+        if payload is not None and (
+                proc is None
+                or _listen_owner_known(proc.pid, port) is not False):
             return payload
         time.sleep(0.1)
     return None
@@ -218,6 +256,46 @@ def _kill_and_reap(pid):
     os.waitpid(pid, 0)
 
 
+class HealthOwnerTest(unittest.TestCase):
+    """The flakes of `test_zero_pid_entries_are_skipped` and
+    `test_dead_instance_lock_does_not_block_startup`: two test runs on one
+    machine took the same fixed port, and the health answer of the other
+    run's fleetd was read as the test's own (a worker count of 1, or a
+    "second instance" that was not this one). A port now comes from the
+    OS, and with `proc` only the fleetd under test answers."""
+
+    def test_another_processes_answer_is_not_taken(self):
+        import http.server
+        import socketserver
+
+        class Health(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps({'worker_count': 1}).encode()
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = socketserver.TCPServer(('127.0.0.1', 0), Health)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        sleeper = subprocess.Popen([sys.executable, '-c',
+                                    'import time; time.sleep(30)'])
+        try:
+            self.assertEqual(_health_check(port), {'worker_count': 1})
+            self.assertIsNone(_wait_health(port, timeout=1, proc=sleeper))
+            self.assertEqual(_listen_owner_known(os.getpid(), port), True)
+        finally:
+            sleeper.kill()
+            sleeper.wait()
+            server.shutdown()
+            server.server_close()
+
+
 class SingleInstanceTest(unittest.TestCase):
     """Task 4.6: single-instance enforcement."""
 
@@ -264,15 +342,15 @@ class SingleInstanceTest(unittest.TestCase):
     def test_dead_instance_lock_does_not_block_startup(self):
         """A new instance starts normally after the previous one dies."""
         cmd = _fleetd_cmd(self.state_dir, self.pidfile, self.port)
-        p1 = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              env=_child_env())
+        p1 = subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, env=_child_env())
         try:
-            payload = _wait_health(self.port)
+            payload = _wait_health(self.port, proc=p1)
             self.assertIsNotNone(payload)
             p1_pid = p1.pid
         finally:
             p1.send_signal(signal.SIGTERM)
-            p1.wait(timeout=5)
+            p1.wait(timeout=20)
 
         # Verify pidfile still exists (the file itself, not the lock).
         self.assertTrue(self.pidfile.exists(),
@@ -282,19 +360,19 @@ class SingleInstanceTest(unittest.TestCase):
         time.sleep(0.3)
 
         # Start a second instance on a different port to avoid bind collision.
-        port2 = _find_free_port(start=self.port + 1)
+        port2 = _find_free_port()
         cmd2 = _fleetd_cmd(self.state_dir, self.pidfile, port2)
-        p2 = subprocess.Popen(cmd2, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              env=_child_env())
+        p2 = subprocess.Popen(cmd2, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, env=_child_env())
         try:
-            payload = _wait_health(port2)
+            payload = _wait_health(port2, proc=p2)
             self.assertIsNotNone(payload,
                                  "second instance should start after first is dead")
             self.assertNotEqual(p2.pid, p1_pid,
                                 "new instance should have a different PID")
         finally:
             p2.send_signal(signal.SIGTERM)
-            p2.wait(timeout=5)
+            p2.wait(timeout=20)
 
 
 class InstanceLockTrustTest(unittest.TestCase):
@@ -1743,16 +1821,16 @@ class RegistryObservationTest(unittest.TestCase):
         }))
 
         cmd = _fleetd_cmd(self.state_dir, self.pidfile, self.port)
-        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              env=_child_env())
+        p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, env=_child_env())
         try:
-            payload = _wait_health(self.port)
+            payload = _wait_health(self.port, proc=p)
             self.assertIsNotNone(payload)
             self.assertEqual(payload.get('worker_count'), 0,
                              "zero-PID entries should not appear as workers")
         finally:
             p.send_signal(signal.SIGTERM)
-            p.wait(timeout=5)
+            p.wait(timeout=20)
 
     def test_live_pid_entry_is_reported(self):
         """Registry entry with an alive PID (our own test process) is reported."""
@@ -3043,6 +3121,117 @@ class HoldReconcilePassTest(unittest.TestCase):
         self.assertEqual(
             self._release_with_clear_recorder('TST-73', 'gate'), [])
 
+    def test_one_release_writes_one_event_and_one_marker(self):
+        """#948: a store release that fails writes neither the event nor the
+        log marker; the next pass, whose release works, writes one of each.
+        The event carries the hold id, which keys it."""
+        from fleetd import store
+        import fleetd.gate_hold as gate_hold_mod
+        import fleetd.supervisor as supervisor_mod
+
+        tid, hold_id = 'TST-74', 'hold:TST-74:g0:a1'
+        (self.workspace / f'{tid}-pipeline.log').write_text(
+            '2026-09-08T00:00:00Z|META|schema|info|1\n')
+        with store.open_store(self.workspace) as st:
+            st.set_hold(tid, 'human', hold_id, 'q')
+        emitted = []
+        real_release = supervisor_mod._store_release_hold
+        fails = [True]
+
+        def release(*a):
+            if fails.pop() if fails else False:
+                return None                  # the store did not answer
+            return real_release(*a)
+        sup = self._supervisor()
+        with mock.patch.object(gate_hold_mod, 'probe_human_answer',
+                               return_value=(gate_hold_mod.ANSWERED, 'ok')), \
+                mock.patch.object(gate_hold_mod,
+                                  'clear_needs_info_on_release',
+                                  return_value='cleared'), \
+                mock.patch.object(
+                    gate_hold_mod, '_emit_human_hold_released',
+                    lambda *a, **k: emitted.append((a, k)) or True), \
+                mock.patch.object(
+                    supervisor_mod, '_store_release_hold', release):
+            sup.acquire_lock()
+            try:
+                sup._hold_reconcile_pass()
+                sup._hold_reconcile_pass()
+            finally:
+                sup.release_lock()
+        markers = [line for line in (
+            self.workspace / f'{tid}-pipeline.log').read_text().splitlines()
+            if '|META|human-hold-released|' in line]
+        self.assertEqual(len(markers), 1)
+        self.assertTrue(markers[0].endswith(f'|{hold_id}'))
+        self.assertEqual(emitted, [((tid, hold_id), {})])
+
+    def test_the_fetch_attempts_are_counted_in_fleetds_own_file(self):
+        """Not in the pipeline log, which a worker can write."""
+        from fleetd import store
+        import fleetd.gate_hold as gate_hold_mod
+
+        with store.open_store(self.workspace) as st:
+            st.set_hold('TST-76', 'gate', 'hold:TST-76:g0:a1', 'complex')
+        seen = []
+        sup = self._supervisor()
+        with mock.patch.object(
+                gate_hold_mod, 'reconcile_hold',
+                lambda *a, **k: seen.append(k.get('fetch_probes'))
+                or mock.Mock(action=gate_hold_mod.HOLD)):
+            sup.acquire_lock()
+            try:
+                sup._hold_reconcile_pass()
+            finally:
+                sup.release_lock()
+        self.assertEqual(seen, [str(
+            self.workspace / 'fleetd-gate-fetch-probes.json')])
+
+    def test_fetch_counts_of_tickets_with_no_hold_are_pruned(self):
+        from fleetd import store
+        import fleetd.supervisor as supervisor_mod
+
+        counts = self.workspace / 'fleetd-gate-fetch-probes.json'
+        counts.write_text(json.dumps({'TST-77': ['h7', 2],
+                                      'TST-78': ['h8', 1]}))
+        with store.open_store(self.workspace) as st:
+            st.set_hold('TST-78', 'gate', 'h8', 'complex')
+        sup = self._supervisor()
+        with mock.patch.object(supervisor_mod, '_store_do',
+                               return_value=None):
+            sup._prune_fetch_probes()        # no answer: nothing dropped
+        self.assertEqual(len(json.loads(counts.read_text())), 2)
+        sup._prune_fetch_probes()
+        self.assertEqual(json.loads(counts.read_text()),
+                         {'TST-78': ['h8', 1]})
+
+    def test_the_event_has_the_hold_id_and_its_key(self):
+        """#948: what `_emit_human_hold_released` gives `emit_event`."""
+        import fleetd.gate_hold as gate_hold_mod
+
+        lib = self.workspace / 'lib'
+        lib.mkdir()
+        out = self.workspace / 'args'
+        (lib / 'events.sh').write_text(
+            'emit_event() { printf "%s\\n" "$@" > "$EMIT_ARGS_OUT"; }\n')
+        with mock.patch.dict(os.environ, {'EMIT_ARGS_OUT': str(out)}):
+            self.assertTrue(gate_hold_mod._emit_human_hold_released(
+                'TST-75', 'hold:TST-75:g0:a1', lib_dir=str(lib)))
+            self.assertEqual(out.read_text().splitlines(), [
+                '--idem', 'TST-75:human-hold-released:hold:TST-75:g0:a1',
+                'TST-75', 'human-hold-released',
+                '{"hold_id": "hold:TST-75:g0:a1"}'])
+            self.assertTrue(gate_hold_mod._emit_human_hold_released(
+                'TST-75', '', lib_dir=str(lib)))
+            self.assertEqual(out.read_text().splitlines(), [
+                'TST-75', 'human-hold-released', '{"hold_id": ""}'])
+            # A block answered with no hold row is keyed on its line.
+            self.assertTrue(gate_hold_mod._emit_human_hold_released(
+                'TST-75', '', lib_dir=str(lib), block='0123abcd'))
+            self.assertEqual(out.read_text().splitlines(), [
+                '--idem', 'TST-75:human-hold-released:block:0123abcd',
+                'TST-75', 'human-hold-released', '{"hold_id": ""}'])
+
 
 class HumanHoldIntakePassTest(unittest.TestCase):
     """The CREATE half of the human-hold lifecycle (#305).
@@ -3384,6 +3573,99 @@ class HumanHoldIntakePassTest(unittest.TestCase):
             sup.release_lock()
         self.assertEqual(len(calls), 1)
         self.assertIsNone(calls[0][1].get('lib_dir'))
+
+
+class HoldRowBeforeRestartTest(unittest.TestCase):
+    """A held ticket whose store row is gone (a new or deleted store) or not
+    made yet is not restarted before the human-hold intake pass makes the
+    row again. The startup reconcile queues it (its log ends with the hold
+    record, `incomplete`), and the queue pass runs before the intake pass
+    in the same cycle."""
+
+    _write_human_hold_log = HumanHoldIntakePassTest._write_human_hold_log
+    _append_queue_entry = HumanHoldIntakePassTest._append_queue_entry
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.workspace = Path(self._tmp.name)
+
+    def tearDown(self):
+        _safe_tmp_cleanup(self._tmp)
+
+    def _supervisor(self, spawn=True):
+        from fleetd.supervisor import Supervisor
+        return Supervisor(
+            state_dir=str(self.workspace),
+            pidfile=str(self.workspace / 'test.pid'),
+            spawn_enabled=spawn,
+            max_concurrent=1,
+        )
+
+    def _no_comment(self):
+        import fleetd.gate_hold as gate_hold_mod
+        return mock.patch.object(gate_hold_mod, 'post_human_hold_comment',
+                                 return_value=(True, True))
+
+    def _queued(self):
+        queue = self.workspace / 'fleet-default-spawn-queue.jsonl'
+        return [json.loads(line)['tid']
+                for line in queue.read_text().splitlines()
+                if line.strip()] if queue.exists() else []
+
+    def test_reconciled_after_a_store_reset_it_waits_for_its_row(self):
+        from fleetd import store
+
+        self._write_human_hold_log('TST-HR1')     # the store has no row
+        sup = self._supervisor()
+        sup.acquire_lock()
+        try:
+            with mock.patch.dict(os.environ, {'FLEET_AUTO_RESTART': 'true'}):
+                sup.reconcile_orphaned_tickets()
+            self.assertEqual(self._queued(), ['TST-HR1'])
+            with self._no_comment():
+                consumed = sup._consume_queue(
+                    cmd_override=_make_worker_cmd(sleep_secs=1))
+                self.assertEqual(consumed, set(),
+                                 'restarted before its hold row exists')
+                self.assertIsNone(sup._children.get('TST-HR1'))
+                sup._human_hold_intake_pass()
+            with store.open_store(self.workspace) as st:
+                self.assertEqual(st.get_ticket('TST-HR1')['held'], 1)
+            consumed = sup._consume_queue(
+                cmd_override=_make_worker_cmd(sleep_secs=1))
+            self.assertEqual(consumed, set())
+            self.assertEqual(self._queued(), ['TST-HR1'])
+        finally:
+            sup.release_lock()
+
+    def test_a_released_hold_or_no_store_starts_as_before(self):
+        import fleetd.supervisor as supervisor_mod
+
+        self._write_human_hold_log('TST-HR2', extra_lines=[
+            '2026-09-08T00:02:00Z|META|human-hold-released|info|'
+            'hold:TST-HR2:g0:a1'])
+        self._append_queue_entry('TST-HR2')
+        sup = self._supervisor()
+        sup.acquire_lock()
+        try:
+            consumed = sup._consume_queue(
+                cmd_override=_make_worker_cmd(sleep_secs=1))
+            self.assertEqual(consumed, {'TST-HR2'})
+        finally:
+            sup.release_lock()
+
+        self._write_human_hold_log('TST-HR3')
+        self._append_queue_entry('TST-HR3')
+        sup = self._supervisor()
+        sup.acquire_lock()
+        try:
+            with mock.patch.object(supervisor_mod, 'FLEET_STORE_ENABLE',
+                                   False):
+                consumed = sup._consume_queue(
+                    cmd_override=_make_worker_cmd(sleep_secs=1))
+            self.assertEqual(consumed, {'TST-HR3'})
+        finally:
+            sup.release_lock()
 
 
 class GateHoldIntakePassTest(unittest.TestCase):
@@ -6216,9 +6498,15 @@ class CLIAlignmentTest(unittest.TestCase):
 
 # ── Helpers ────────────────────────────────────────────────────────────────
 
-def _find_free_port(start=21001):
-    """Find a free port starting from `start`."""
+def _find_free_port(start=None):
+    """A free port: one the OS gives (`start` None), else the first free one
+    from `start` on. A fixed start gives every test run on the machine the
+    same port, so two runs at once took each other's fleetd for their own."""
     import socket
+    if start is None:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(('127.0.0.1', 0))
+            return s.getsockname()[1]
     port = start
     while port < start + 100:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:

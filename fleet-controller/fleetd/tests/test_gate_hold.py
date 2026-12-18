@@ -20,8 +20,11 @@ The gate itself is never invoked here; it is injected. What is under test is
 the decision made from its exit code, not Linear.
 """
 
+import contextlib
+import io
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -256,6 +259,90 @@ class TestGateFetchFailureHoldPhaseDispatch(GateHoldTestBase):
                 fh.write('2999-01-01T00:00:00Z|META|gate-fetch-probe|fail|'
                          'attempt=1/3\n')
         self.assertEqual(self._probe().action, gate_hold.HOLD)
+
+
+class TestGateFetchFailureHoldFleetdCount(GateHoldTestBase):
+    """The fetch-attempt count is fleetd's own (`fetch_probes`, the file
+    of kind `gate-fetch-probes`), not the probe lines of the pipeline log,
+    which a worker can write. Same number of probes before the stop."""
+
+    HELD_AT = '2026-09-03T10:00:00Z'
+
+    def setUp(self):
+        super().setUp()
+        self.counts = Path(self.tmp) / 'fleetd-gate-fetch-probes.json'
+
+    def _probe(self, hold_id='hold:CRE-9:g0:a1'):
+        return gate_hold.reconcile_hold(
+            self.table, 'CRE-9',
+            {'hold_kind': 'gate', 'hold_id': hold_id,
+             'held_at': self.HELD_AT}, str(self.log),
+            entry_gate=_gate(gate_hold.GATE_ENTRY_HELD,
+                             [FETCH_FAILED_HELD_LINE]),
+            fetch_probes=str(self.counts))
+
+    def _drop_probe_lines(self):
+        self.log.write_text(''.join(
+            ln + '\n' for ln in self._log_lines()
+            if '|gate-fetch-probe|' not in ln))
+
+    def test_a_worker_that_removes_the_probe_lines_does_not_reset_it(self):
+        self.assertEqual(self._probe().action, gate_hold.HOLD)
+        self.assertEqual(self._probe().action, gate_hold.HOLD)
+        self._drop_probe_lines()
+        d = self._probe()
+        self.assertEqual((d.action, d.gate_stop_code),
+                         (gate_hold.GATE_STOP, 'LINEAR_FETCH_FAILED'))
+        self.assertTrue(any('META|gate-stop|fail|LINEAR_FETCH_FAILED' in ln
+                            for ln in self._log_lines()))
+
+    def test_a_new_hold_begins_again(self):
+        self._probe()
+        self._probe()
+        self.assertEqual(self._probe('hold:CRE-9:g0:a2').action,
+                         gate_hold.HOLD)
+        self.assertEqual(json.loads(self.counts.read_text()),
+                         {'CRE-9': ['hold:CRE-9:g0:a2', 1]})
+
+    def test_a_broken_file_is_said_and_written_fresh(self):
+        for text in ('not json', '[]', '{"x": "' + 'y' * (1 << 20) + '"}'):
+            with self.subTest(text=text[:12]):
+                self.counts.write_text(text)
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    self.assertEqual(gate_hold.note_fetch_probe(
+                        str(self.counts), 'CRE-9', 'h'), 1)
+                self.assertIn('written fresh', err.getvalue())
+                self.assertEqual(json.loads(self.counts.read_text()),
+                                 {'CRE-9': ['h', 1]})
+        # The log's lines are not counted after that: a worker that drops
+        # them changes nothing.
+        self._probe()
+        self._probe()
+        self._drop_probe_lines()
+        self.assertEqual(self._probe().action, gate_hold.GATE_STOP)
+
+    def test_a_file_that_cannot_be_used_counts_the_log(self):
+        self.counts.mkdir()                      # not a regular file
+        actions = [self._probe().action for _ in range(3)]
+        self.assertEqual(actions, [gate_hold.HOLD, gate_hold.HOLD,
+                                   gate_hold.GATE_STOP])
+
+    def test_entries_of_tickets_with_no_hold_are_pruned(self):
+        gate_hold.note_fetch_probe(str(self.counts), 'A-1', 'h1')
+        gate_hold.note_fetch_probe(str(self.counts), 'B-2', 'h2')
+        gate_hold.prune_fetch_probes(str(self.counts), {'B-2'})
+        self.assertEqual(json.loads(self.counts.read_text()),
+                         {'B-2': ['h2', 1]})
+        gate_hold.prune_fetch_probes(str(self.counts / 'none'), set())
+
+    def test_note_fetch_probe(self):
+        self.assertIsNone(gate_hold.note_fetch_probe(None, 'T', 'h'))
+        self.assertIsNone(gate_hold.note_fetch_probe(str(self.counts),
+                                                     'T', ''))
+        self.assertEqual([gate_hold.note_fetch_probe(str(self.counts),
+                                                     'T', 'h')
+                          for _ in range(2)], [1, 2])
 
 
 class TestRelease(GateHoldTestBase):
@@ -1120,6 +1207,38 @@ class ApprovalHoldReasonsTest(unittest.TestCase):
         from fleetd import supervisor
         self.assertTrue(gate_hold.REAPPROVE_HOLD_REASONS
                         <= supervisor._GATE_HOLD_APPROVAL_REASONS)
+
+    #: The holds gate-check.sh emits that wait for something other than a
+    #: person's approval (the tracker, the ticket's content), so fleetd
+    #: makes no approval row for them.
+    NOT_APPROVAL = frozenset({
+        'linear-fetch-failed', 'critique-score-below-threshold',
+        'verification-prerequisites-missing',
+        'critique-cross-validation-failed'})
+
+    def _emitted_reasons(self):
+        """Every reason `_gate_emit_held` is called with in gate-check.sh.
+        `_gate_plan_hold`'s `${step}-plan-changed` is written out for the
+        one step other than `gate` it is called with."""
+        text = (TICKET_AUTO_LIB / 'gate-check.sh').read_text()
+        found = set(re.findall(r'_gate_emit_held\s+"([^"]*)"', text))
+        steps = set(re.findall(r'_gate_plan_hold[ \t]+"?([a-z]+)"?', text))
+        self.assertIn('${step}-plan-changed', found)
+        found.discard('${step}-plan-changed')
+        found |= {f'{step}-plan-changed' for step in steps - {'gate'}}
+        self.assertFalse({r for r in found if '$' in r}, found)
+        return found
+
+    def test_gate_checks_approval_holds_are_fleetds(self):
+        """#941: the approval hold reasons gate-check.sh emits and fleetd's
+        `_GATE_HOLD_APPROVAL_REASONS` are the same set. A new hold reason
+        fails here until it is put in one of the two sets."""
+        from fleetd import supervisor
+        emitted = self._emitted_reasons()
+        self.assertEqual(emitted - self.NOT_APPROVAL,
+                         set(supervisor._GATE_HOLD_APPROVAL_REASONS))
+        self.assertTrue(self.NOT_APPROVAL <= emitted,
+                        self.NOT_APPROVAL - emitted)
 
 
 
