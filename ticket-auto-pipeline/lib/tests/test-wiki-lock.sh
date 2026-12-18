@@ -567,6 +567,37 @@ test_norm_unit() {
     [ "$(_wiki_lock_norm 'x..y/z')" = 'x..y/z' ]
 }
 
+# The wiki's .git/config and hooks are writable by a worker, and a person's
+# session runs this file too (wiki-note.sh): a planted file monitor or hook
+# never runs, and GIT_DIR / GIT_INDEX_FILE from the environment are ignored.
+test_planted_fsmonitor_and_hook_never_run() {
+  _setup
+  local ok=1 mark="$_ws/ran" other="$_ws/other"
+  printf '#!/bin/sh\necho fsmonitor >>"%s"\nexit 1\n' "$mark" >"$_ws/mon.sh"
+  chmod +x "$_ws/mon.sh"
+  git -C "$_wiki" config core.fsmonitor "$_ws/mon.sh"
+  printf '#!/bin/sh\necho hook >>"%s"\n' "$mark" >"$_wiki/.git/hooks/pre-commit"
+  chmod +x "$_wiki/.git/hooks/pre-commit"
+  cp "$_wiki/.git/hooks/pre-commit" "$_wiki/.git/hooks/post-commit"
+  mkdir -p "$other"
+  git -C "$other" init -q
+  export GIT_DIR="$other/.git" GIT_INDEX_FILE="$other/.git/index"
+  _lock acquire --wiki-root "$_wiki" --ticket T-1
+  [ "$_RC" -eq 0 ] || ok=0
+  printf 'changed\n' >"$_wiki/a.md"
+  _lock commit --wiki-root "$_wiki" --ticket T-1 --message "docs: change"
+  [ "$_RC" -eq 0 ] || ok=0
+  unset GIT_DIR GIT_INDEX_FILE
+  [ ! -e "$mark" ] || {
+    echo "  ran: $(cat "$mark")"
+    ok=0
+  }
+  [ "$(_committed_files)" = "a.md " ] || ok=0
+  [ -z "$(git -C "$other" rev-parse -q --verify HEAD 2>/dev/null)" ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
 # ── SKILL.md wiring ─────────────────────────────────────────────────────────
 
 test_skill_has_no_unscoped_add() {
@@ -606,7 +637,8 @@ for t in test_acquire_fresh test_second_ticket_waits_and_logs_once \
   test_exclude_newline_tab_name_cannot_forge_core \
   test_exclude_normalizes_dot_slash_and_case test_dotdot_path_refused \
   test_exclude_staged_check_refuses_commit test_norm_unit \
-  test_skill_has_no_unscoped_add test_skill_acquires_before_bootstrap_and_commits_scoped; do
+  test_skill_has_no_unscoped_add test_skill_acquires_before_bootstrap_and_commits_scoped \
+  test_planted_fsmonitor_and_hook_never_run; do
   if [ -n "$FILTER" ] && [[ "$t" != *"$FILTER"* ]]; then continue; fi
   _run "$t" "$t"
 done

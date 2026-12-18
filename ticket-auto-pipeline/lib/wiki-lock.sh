@@ -53,7 +53,7 @@
 #       committed: a path equal to P or under `P/` is dropped from the list
 #       before `git add`, even when it is new or named by --include. The
 #       match is an exact prefix compare in bash, so `core` leaves `core2/`
-#       alone, and it works with GIT_LITERAL_PATHSPECS=1 (no `:(exclude)`
+#       alone, and it works with literal pathspecs (no `:(exclude)`
 #       pathspec); case is ignored. Each dropped path of this run is
 #       printed as WIKI_LOCK_EXCLUDED=<path> (workspace-claude-md: `core/` is
 #       left for a person). Fail closed: every path is normalized (`./`,
@@ -82,6 +82,30 @@
 # never changes the caller's error handling.
 
 _wiki_lock_now() { date +%s; }
+
+# _wiki_lock_git <root> <git args> — every git call of this file. The wiki's
+# .git/config and hooks are writable by a worker, and a person's session runs
+# this file too (wiki-note.sh): no file-monitor program (core.fsmonitor), no
+# hook (core.hooksPath=/dev/null), no optional index lock, pathspecs taken
+# literally, and every GIT_* variable but the author and committer identity
+# removed, so the environment cannot point git at another repository, index
+# or config. hash-object runs with --no-filters. Limit: a clean or process
+# filter set in the wiki's config can still run during `status`; control-run
+# scripts use control_git, which refuses that case (lib/control-git.sh).
+_wiki_lock_git() {
+  local root="${1}" v
+  shift
+  (
+    for v in $(compgen -e); do
+      case "$v" in
+      GIT_AUTHOR_NAME | GIT_AUTHOR_EMAIL | GIT_AUTHOR_DATE | GIT_COMMITTER_NAME | GIT_COMMITTER_EMAIL | GIT_COMMITTER_DATE) ;;
+      GIT_*) unset "$v" ;;
+      esac
+    done
+    exec git -c core.fsmonitor=false -c core.hooksPath=/dev/null --no-optional-locks --literal-pathspecs -C "$root" "$@"
+  )
+}
+
 
 _wiki_lock_iso() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
@@ -225,12 +249,12 @@ _wiki_lock_dirty_snapshot() {
       continue
     fi
     if [ -e "$root/$path" ] || [ -L "$root/$path" ]; then
-      h=$(git -C "$root" hash-object -- "$path" 2>/dev/null || echo "?")
+      h=$(_wiki_lock_git "$root" hash-object --no-filters -- "$path" 2>/dev/null || echo "?")
     else
       h="-"
     fi
     printf '%s\t%s\n' "$h" "$path"
-  done < <(git -C "$root" status --porcelain=v1 -z --untracked-files=all 2>/dev/null)
+  done < <(_wiki_lock_git "$root" status --porcelain=v1 -z --untracked-files=all 2>/dev/null)
 }
 
 # One check-and-take attempt. Caller holds the guard flock (when available).
@@ -504,7 +528,7 @@ wiki_lock_commit() {
     done
     [ "$listed" = 0 ] || continue
     [ -e "$root/$inc" ] || continue
-    if git -C "$root" cat-file -e "HEAD:$inc" 2>/dev/null; then
+    if _wiki_lock_git "$root" cat-file -e "HEAD:$inc" 2>/dev/null; then
       continue
     fi
     paths+=("$inc")
@@ -534,7 +558,7 @@ wiki_lock_commit() {
   fi
   # Literal pathspecs: a wiki filename containing glob characters must name
   # exactly that file, never a pattern matching someone else's.
-  GIT_LITERAL_PATHSPECS=1 git -C "$root" add -A -- "${paths[@]}" || return 1
+  _wiki_lock_git "$root" add -A -- "${paths[@]}" || return 1
   # Last check, on what git itself resolved: no staged path the commit's
   # pathspecs name may be excluded. Any hit is unstaged and the commit is
   # refused (rc 8), whatever let it through.
@@ -543,9 +567,9 @@ wiki_lock_commit() {
     local sp
     while IFS= read -r -d '' sp; do
       if _wiki_lock_excluded "$sp"; then staged_bad+=("$sp"); fi
-    done < <(GIT_LITERAL_PATHSPECS=1 git -C "$root" diff --cached --name-only -z -- "${paths[@]}" 2>/dev/null)
+    done < <(_wiki_lock_git "$root" diff --cached --name-only -z -- "${paths[@]}" 2>/dev/null)
     if [ "${#staged_bad[@]}" -gt 0 ]; then
-      GIT_LITERAL_PATHSPECS=1 git -C "$root" reset -q -- "${staged_bad[@]}" >/dev/null 2>&1 || true
+      _wiki_lock_git "$root" reset -q -- "${staged_bad[@]}" >/dev/null 2>&1 || true
       for sp in "${staged_bad[@]}"; do
         printf 'WIKI_LOCK_EXCLUDED=%s\n' "$(_wiki_lock_show "$sp")"
       done
@@ -553,13 +577,13 @@ wiki_lock_commit() {
       return 8
     fi
   fi
-  if GIT_LITERAL_PATHSPECS=1 git -C "$root" diff --cached --quiet -- "${paths[@]}"; then
+  if _wiki_lock_git "$root" diff --cached --quiet -- "${paths[@]}"; then
     echo "WIKI_LOCK_STATUS=nothing-to-commit"
     return 6
   fi
-  GIT_LITERAL_PATHSPECS=1 git -C "$root" commit -q -m "$msg" -- "${paths[@]}" || return 1
+  _wiki_lock_git "$root" commit -q -m "$msg" -- "${paths[@]}" || return 1
   echo "WIKI_LOCK_STATUS=committed"
-  echo "WIKI_LOCK_COMMIT=$(git -C "$root" rev-parse HEAD)"
+  echo "WIKI_LOCK_COMMIT=$(_wiki_lock_git "$root" rev-parse HEAD)"
   printf 'WIKI_LOCK_PATH=%s\n' "${paths[@]}"
   return 0
 }
