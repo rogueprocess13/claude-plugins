@@ -65,20 +65,47 @@ _wv_finding() {
 # from the wiki root when only that path exists. Its rows are not checked for
 # orphans: only the root registry is.
 
-# _wv_sub_rows <wiki_root> <sub-index relpath>: wiki-relative paths its
-# File Registry lists.
+# _wv_norm <path>: the path with `.`, `..` and empty segments resolved, or
+# nothing (rc 1) when it starts with `/` or leaves the wiki root.
+_wv_norm() {
+  local p="$1" seg out=() segs=()
+  case "$p" in /* | "") return 1 ;; esac
+  IFS=/ read -r -a segs <<<"$p" || true
+  for seg in "${segs[@]}"; do
+    case "$seg" in
+    "" | .) ;;
+    ..)
+      [ "${#out[@]}" -gt 0 ] || return 1
+      unset 'out[${#out[@]}-1]'
+      ;;
+    *) out+=("$seg") ;;
+    esac
+  done
+  [ "${#out[@]}" -gt 0 ] || return 1
+  local IFS=/
+  echo "${out[*]}"
+}
+
+# _wv_sub_rows <wiki_root> <sub-index relpath>: normalised wiki-relative
+# paths its File Registry lists; rows outside the wiki are dropped.
 _wv_sub_rows() {
-  local wiki_root="$1" sub="$2" dir p
+  local wiki_root="$1" sub="$2" dir p a b
   dir="${sub%/*}"
   while IFS= read -r p; do
     [ -z "$p" ] && continue
-    if [ -f "$wiki_root/$dir/$p" ] || [ ! -f "$wiki_root/$p" ]; then
-      echo "$dir/$p"
-    else
-      echo "$p"
+    a=$(_wv_norm "$dir/$p") || a=""
+    b=$(_wv_norm "$p") || b=""
+    if [ -n "$a" ] && { [ -f "$wiki_root/$a" ] || [ -z "$b" ] || [ ! -f "$wiki_root/$b" ]; }; then
+      echo "$a"
+    elif [ -n "$b" ]; then
+      echo "$b"
     fi
   done < <(_wb_registry_paths "$wiki_root/$sub")
 }
+
+# Bounds on the sub-index walk: how deep it follows, and how many it reads.
+WV_SUB_MAX_DEPTH=8
+WV_SUB_MAX_VISITS=200
 
 _wv_check_registry() {
   local wiki_root="$1"
@@ -95,21 +122,34 @@ _wv_check_registry() {
       _wv_finding "ORPHANED_REGISTRY_ROW" "$index_path" "registry names '${f}', which does not exist"
   done
 
-  # Registered sub-indexes, followed to any depth; each is read once.
-  local reg_joined="," queue=() sub p
+  # Registered sub-indexes, followed up to WV_SUB_MAX_DEPTH levels and
+  # WV_SUB_MAX_VISITS reads; paths are normalised, so each is read once.
+  local reg_joined="," queue=() depth=() sub p n d
   for f in "${registered[@]}"; do
-    reg_joined="${reg_joined}${f},"
-    case "$f" in */index.md) queue+=("$f") ;; esac
+    n=$(_wv_norm "$f") || continue
+    reg_joined="${reg_joined}${n},"
+    case "$n" in */index.md)
+      queue+=("$n")
+      depth+=(1)
+      ;;
+    esac
   done
   local qi=0
-  while [ "$qi" -lt "${#queue[@]}" ]; do
+  while [ "$qi" -lt "${#queue[@]}" ] && [ "$qi" -lt "$WV_SUB_MAX_VISITS" ]; do
     sub="${queue[$qi]}"
+    d="${depth[$qi]}"
     qi=$((qi + 1))
     [ -f "$wiki_root/$sub" ] || continue
     while IFS= read -r p; do
       case "$reg_joined" in *",${p},"*) continue ;; esac
       reg_joined="${reg_joined}${p},"
-      case "$p" in */index.md) queue+=("$p") ;; esac
+      case "$p" in */index.md)
+        if [ "$d" -lt "$WV_SUB_MAX_DEPTH" ]; then
+          queue+=("$p")
+          depth+=($((d + 1)))
+        fi
+        ;;
+      esac
     done < <(_wv_sub_rows "$wiki_root" "$sub")
   done
 

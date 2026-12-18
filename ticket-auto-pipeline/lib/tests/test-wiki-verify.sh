@@ -492,11 +492,63 @@ EOF
   [ "$ok" = "1" ]
 }
 
+# A sub-index back-link (`../index.md`), rows outside the wiki and two
+# sub-indexes listing each other end the walk quickly and add no finding.
+_sub_index() {
+  # _sub_index <relpath> <row>...
+  mkdir -p "$(dirname "$_wiki/$1")"
+  {
+    printf '# Sub\n\n## File Registry\n\n| File | Description |\n|---|---|\n'
+    shift
+    local r
+    for r in "$@"; do printf '| %s | x |\n' "$r"; done
+  } >"$_wiki/$1"
+}
+# _registry_ms: runs the registry check alone; prints its findings, then the
+# milliseconds it took on the last line.
+_registry_ms() {
+  local t0 t1
+  t0=$(date +%s%N)
+  (
+    # shellcheck source=/dev/null
+    source "$VERIFY"
+    _wv_check_registry "$_wiki"
+  ) || true
+  t1=$(date +%s%N)
+  echo $(((t1 - t0) / 1000000))
+}
+test_sub_index_backlink_bounded() {
+  _setup
+  _sub_index api/index.md '[up](../index.md)' '../../etc/passwd' '/etc/passwd' './index.md' 'a/../../index.md'
+  sed -i 's#^| app/navigation.md |#| api/index.md | API |\n&#' "$_wiki/index.md"
+  local ok=1 out
+  out=$(_registry_ms)
+  [ "$(tail -n 1 <<<"$out")" -lt 1000 ] || ok=0
+  grep -q '^WIKI_VERIFY|' <<<"$out" && ok=0
+  _verify
+  [ "$_RC" -eq 0 ] || ok=0
+  _teardown
+  [ "$ok" = "1" ]
+}
+test_sub_index_mutual_links() {
+  _setup
+  _sub_index api/index.md '../web/index.md' '[up](../index.md)'
+  _sub_index web/index.md '../api/index.md' 'index.md' '[up](../index.md)'
+  sed -i 's#^| app/navigation.md |#| api/index.md | API |\n&#' "$_wiki/index.md"
+  local ok=1 out
+  out=$(_registry_ms)
+  [ "$(tail -n 1 <<<"$out")" -lt 1000 ] || ok=0
+  grep -q '^WIKI_VERIFY|' <<<"$out" && ok=0
+  _teardown
+  [ "$ok" = "1" ]
+}
+
 # ── run ──────────────────────────────────────────────────────────────────────
 
 FILTER="${1:-}"
 for t in test_clean_wiki_verifies test_unregistered_file test_orphaned_registry_row \
   test_linked_registry_rows test_sub_index_registry \
+  test_sub_index_backlink_bounded test_sub_index_mutual_links \
   test_broken_related_link test_adr_schema_violation_forwarded \
   test_adr_duplicate_source_forwarded test_unindexed_adr test_index_orphan_row \
   test_glossary_term_drift test_glossary_entry_rot \

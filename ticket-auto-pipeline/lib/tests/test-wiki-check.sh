@@ -648,7 +648,7 @@ test_stale_after_date_expires() {
   out=$(_sa_run 30)
   [[ "$out" == *"frontmatter=complete"*"freshness=fresh" ]] || ok=0
   local bad
-  for bad in soon 2020-13-45 2020-1-1 -5; do
+  for bad in soon 2020-13-45 2026-02-30 2020-1-1 -5; do
     out=$(_sa_run "$bad")
     [[ "$out" == *"frontmatter=incomplete:stale_after"*"freshness=decayed" ]] || ok=0
   done

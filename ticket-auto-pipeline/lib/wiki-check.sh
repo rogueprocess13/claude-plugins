@@ -281,6 +281,14 @@ _date_epoch() {
   date -u -d "$1" +%s 2>/dev/null || date -u -jf "%Y-%m-%d" "$1" +%s 2>/dev/null || true
 }
 
+# _date_real <YYYY-MM-DD>: rc 0 when the date exists. It must read back
+# unchanged: BusyBox date rolls 2026-02-30 over to March, GNU refuses it.
+_date_real() {
+  local back
+  back=$(date -u -d "$1" +%Y-%m-%d 2>/dev/null || date -u -jf "%Y-%m-%d" "$1" +%Y-%m-%d 2>/dev/null || true)
+  [ "$back" = "$1" ]
+}
+
 # ── Navigation hints (app/navigation.md) ─────────────────────────────────────
 # _hint_dates <file>: one `<area>\t<date or empty>` line per `## <Area>` entry,
 # skipping frontmatter, fenced code and the `## Errata` section.
@@ -373,7 +381,7 @@ _check_file() {
   local stale_days="" stale_date=""
   if [[ "$stale_after" =~ ^[0-9]+$ ]]; then
     stale_days=$((10#$stale_after))
-  elif [[ "$stale_after" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && [ -n "$(_date_epoch "$stale_after")" ]; then
+  elif [[ "$stale_after" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && _date_real "$stale_after"; then
     stale_date="$stale_after"
   fi
 

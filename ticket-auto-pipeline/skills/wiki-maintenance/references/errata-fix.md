@@ -30,7 +30,7 @@ described a fix, but you apply it as part of the regular flow structure, not as 
    keywords: [searchable terms a ticket description might contain]
    related: ["path/to/related-file.md", ...]
    verified_at: "{today, YYYY-MM-DD}"
-   verified_against: {repo: "{repo-slug}", sha: "{HEAD sha of that repo right now}"}
+   verified_against: {repo: "{repo-slug}", sha: "{its HEAD sha now}"} # {repo: "", sha: ""} only for a file about no repo
    stale_after: 90
    verified: machine-verified
    ---
@@ -43,7 +43,6 @@ described a fix, but you apply it as part of the regular flow structure, not as 
 4. Add the new file to the `related:` frontmatter field of any existing files it is related to.
 
 **If editing an existing file**, refresh its frontmatter the same way: set `verified_at` to
-today and `verified_against` to the sha of the repo the fix was verified against. A fix applied
-without updating `verified_at` leaves the file's freshness classification (`lib/wiki-check.sh`,
-§5) wrong — it would still show as decayed relative to the *old* verification, undercutting the
-work just done.
+today and `verified_against` to the sha of the repo the fix was verified against. Move a dated
+`stale_after` forward, or make it a number of days. Without this, `lib/wiki-check.sh` still
+shows the file decayed, undoing the work just done.
