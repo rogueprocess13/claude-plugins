@@ -1,0 +1,658 @@
+#!/usr/bin/env bash
+# test-workspace-claude-md.sh — the workspace CLAUDE.md generator
+# (lib/workspace-claude-md.sh, workspace-claude-md slice 3).
+#
+# Every case builds its own wiki, tickets folder and approval folder under a
+# temp folder: nothing real is read or written, and the fixtures name no real
+# project or host. A person at a terminal is played by script(1) from
+# util-linux, which gives the command its own pseudo-terminal; without it
+# those cases are skipped with a message.
+#
+# Usage: bash test-workspace-claude-md.sh
+set -o pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LIB_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+PLUGIN_DIR="$(cd "$LIB_DIR/.." && pwd)"
+R="$LIB_DIR/workspace-claude-md.sh"
+
+exec </dev/null
+unset REPOS_ROOT WIKI_ROOT CLAUDE_CODE_SESSION_ID FLEET_WORKER_PID FLEET_GENERATION \
+  WORKSPACE_APPROVAL_DIR FLEETD_WORKSPACE
+export PAGER=cat SHELL=/bin/bash
+
+ROOT=$(mktemp -d)
+trap 'chmod -R u+w "$ROOT" 2>/dev/null; rm -rf "$ROOT"' EXIT
+pass=0
+fail=0
+skip=0
+n=0
+
+ok() {
+  pass=$((pass + 1))
+  echo "ok   - $1"
+}
+no() {
+  fail=$((fail + 1))
+  echo "FAIL - $1"
+}
+t() {
+  local name="$1"
+  shift
+  if "$@"; then ok "$name"; else no "$name"; fi
+}
+not() { ! "$@"; }
+jqe() { jq -e "$@" >/dev/null; }
+has() { grep -qF -- "$1" <<<"$OUT"; }
+HAVE_SCRIPT=1
+command -v script >/dev/null 2>&1 || HAVE_SCRIPT=0
+need_tty() {
+  [ "$HAVE_SCRIPT" = 1 ] && return 0
+  skip=$((skip + 1))
+  echo "skip - $1 (no script(1) from util-linux here)"
+  return 1
+}
+
+# A wiki with core/, a tickets folder and an approval folder, all new. The
+# project root P is the default REPOS_ROOT (the parent of tickets).
+setup() {
+  n=$((n + 1))
+  P="$ROOT/p$n"
+  mkdir -p "$P/wiki/core" "$P/tickets" "$P/approval"
+  printf '{"format":"ticket-auto-wiki","schema_version":1}\n' >"$P/wiki/.wiki-manifest.json"
+  cat >"$P/wiki/core/workspace.json" <<'EOF'
+{
+  "schema_version": 1,
+  "project": "Sample Shop",
+  "description": "an example web shop",
+  "issue_prefix": "SMP",
+  "fields": {
+    "LOCAL_URL": "http://localhost:4200",
+    "UAT_URL": "https://uat.example.test/",
+    "BE_TEST_CMD": "mvn -q test"
+  },
+  "repos": [
+    {"path": "shop-api", "port": 8080, "layer": "backend", "base_branch": "develop", "purpose": "the API | orders"},
+    {"path": "shop-web", "layer": "frontend", "base_branch": "main", "purpose": "the web front end"}
+  ]
+}
+EOF
+  printf -- '---\ntitle: rules\n---\n\n## House rules\n\n- Run the tests before a push.\n' >"$P/wiki/core/rules.md"
+  export WORKSPACE_APPROVAL_DIR="$P/approval"
+  C="$P/tickets/CLAUDE.md"
+}
+run() {
+  OUT=$(bash "$R" "$@" --tickets "$P/tickets" 2>&1)
+  RC=$?
+}
+runr() { # <script> <args...> — another copy of the script
+  local s="$1"
+  shift
+  OUT=$(bash "$s" "$@" --tickets "$P/tickets" 2>&1)
+  RC=$?
+}
+preview() {
+  OUT=$(bash "$R" preview --tickets "$P/tickets" 2>/dev/null)
+  RC=$?
+}
+idof() { bash "$R" preview --tickets "$P/tickets" 2>/dev/null | jq -r '.inputs[0:12]'; }
+# A person at a terminal types <answer>; extra VAR=value words go to env.
+person_with() { # <script> <answer> [VAR=value...]
+  local s="$1" answer="$2" cmd
+  shift 2
+  cmd=$(printf '%q ' env "$@" bash "$s" render --tickets "$P/tickets")
+  OUT=$(printf '%s\n' "$answer" | script -qec "$cmd" /dev/null 2>&1)
+  RC=$?
+}
+person() { person_with "$R" "$@"; }
+accept() { person "$(idof)"; }
+edit_json() { jq "$1" "$P/wiki/core/workspace.json" >"$P/j" && mv "$P/j" "$P/wiki/core/workspace.json"; }
+approvals() { find "$P/approval" -type f | wc -l; }
+field() { grep -oP '^`?'"$2"'`?\s*[=:]\s*`?\K[^`]+' "$1" | head -1 | sed 's/[[:space:]]*$//'; }
+listing() { find "$@" -printf '%p %s %T@ %m\n' 2>/dev/null | LC_ALL=C sort; }
+# A copy of lib/ (scripts and template), as the sync puts it in ~/.claude/skills/lib.
+lib_copy() { # <dest>
+  mkdir -p "$1"
+  cp -p "$LIB_DIR/"*.sh "$LIB_DIR/"*.tmpl "$1/"
+}
+
+# ── Person's render, repeat render, settings ────────────────────────────────
+if need_tty "a person's render"; then
+  setup
+  accept
+  t "a person types the id: file and approval are written" test "$RC" = 0 -a -f "$C" -a "$(approvals)" = 1
+  t "the approval file is JSON with provenance human" \
+    jqe --arg h "$(jq -r .inputs "$P"/approval/*.json)" '.v == 1 and .provenance == "human" and (.at | length > 0) and .inputs == $h and (.by | length > 0)' "$P"/approval/Sample_Shop.json
+  cp "$C" "$P/first"
+  rm "$C"
+  run render --unattended
+  t "repeat render gives the same bytes" cmp -s "$C" "$P/first"
+  t "first line is '# CLAUDE.md'" test "$(head -1 "$C")" = "# CLAUDE.md"
+  t "REPOS_ROOT defaults to the parent of tickets" test "$(field "$C" REPOS_ROOT)" = "$P"
+  t "WIKI_ROOT defaults to REPOS_ROOT/wiki" test "$(field "$C" WIKI_ROOT)" = "$P/wiki"
+  t "ISSUE_PREFIX is a field" test "$(field "$C" ISSUE_PREFIX)" = SMP
+  for k in LOCAL_URL UAT_URL BE_TEST_CMD; do
+    t "$k reads back" test "$(field "$C" "$k")" = "$(jq -r ".fields.$k" "$P/wiki/core/workspace.json")"
+  done
+  t "a pipe in a repo purpose is escaped in the table" grep -qF 'the API \| orders' "$C"
+  t "the frontmatter of rules.md is left out" not grep -q '^title: rules' "$C"
+  t "the rules are in the file" grep -qxF -- "- Run the tests before a push." "$C"
+  run check
+  t "check: current, exit 0" test "$RC" = 0 -a "$OUT" = current
+  t "the marker has the draft 3 form" grep -qP '^<!-- workspace-claude-md END inputs=[0-9a-f]{64} template=[0-9a-f]{64} text=[0-9a-f]{64} -->$' "$C"
+  # The slice-1 reader accepts what the generator writes.
+  gen=$(bash -c 'source "$1/claude-md-field.sh"; workspace_generated_part "$2"' _ "$LIB_DIR" "$P/tickets")
+  t "workspace_generated_part reads the generated file" test -n "$gen" -a "$(printf '%s\n' "$gen" | head -1)" = "# CLAUDE.md"
+fi
+
+# Environment values win over the defaults
+setup
+mkdir -p "$P/elsewhere"
+cp -r "$P/wiki" "$P/elsewhere/mywiki"
+OUT=$(WIKI_ROOT="$P/elsewhere/mywiki" REPOS_ROOT="$P/elsewhere" bash "$R" --dry-run --tickets "$P/tickets" 2>&1)
+t "environment paths override the defaults" has "+WIKI_ROOT = $P/elsewhere/mywiki"
+t "... REPOS_ROOT too" has "+REPOS_ROOT = $P/elsewhere"
+
+# --tickets missing: the current folder
+setup
+OUT=$(cd "$P/tickets" && bash "$R" --dry-run 2>&1)
+t "the tickets folder defaults to the current folder" has "+REPOS_ROOT = $P"
+
+# Rebuild in another folder: only machine paths differ
+if need_tty "rebuild elsewhere"; then
+  setup
+  accept
+  A="$C"
+  AP="$P"
+  setup
+  accept
+  t "rebuild elsewhere differs only in machine paths" cmp -s \
+    <(sed "s#$AP#X#g; /workspace-claude-md END/d" "$A") <(sed "s#$P#X#g; /workspace-claude-md END/d" "$C")
+fi
+
+# ── Approval ────────────────────────────────────────────────────────────────
+setup
+run render --unattended
+t "unattended without approval writes nothing" test "$RC" = 1 -a ! -e "$C"
+t "... and says approval is pending" has "approval pending"
+if need_tty "approval cases"; then
+  accept
+  cp "$C" "$P/before"
+  echo "- A new rule." >>"$P/wiki/core/rules.md"
+  run render --unattended
+  t "unapproved change: unattended keeps the file" cmp -s "$C" "$P/before"
+  t "... exits 1 and says approval is pending" test "$RC" = 1 -a -n "$(grep 'approval pending' <<<"$OUT")"
+  run check
+  t "check: approval pending" test "$RC" = 1 -a "$OUT" = "approval pending"
+  h=$(cat "$P"/approval/*)
+  person n
+  t "a wrong answer: file unchanged" cmp -s "$C" "$P/before"
+  t "... approval unchanged, exit 1" test "$RC" = 1 -a "$(cat "$P"/approval/*)" = "$h"
+  person "$(jq -r .inputs "$P"/approval/*.json | cut -c1-12)"
+  t "the old id is a wrong answer" cmp -s "$C" "$P/before"
+  OUT=$(idof | setsid bash "$R" render --tickets "$P/tickets" 2>&1)
+  RC=$?
+  t "a piped id without a terminal is refused" test "$RC" = 1
+  t "... and writes nothing" cmp -s "$C" "$P/before"
+  t "... and no approval" test "$(cat "$P"/approval/*)" = "$h"
+  accept
+  t "after the person's answer the rule is live" grep -qxF -- "- A new rule." "$C"
+
+  # Approved inputs, older file
+  cp "$P/before" "$C"
+  run check
+  t "check: stale" test "$RC" = 1 -a "$OUT" = stale
+  run render --unattended
+  t "unattended updates a stale file" grep -qxF -- "- A new rule." "$C"
+
+  # Hand edits
+  sed -i 's/^## Purpose$/## My purpose/' "$C"
+  cp "$C" "$P/edited"
+  run check
+  t "check: hand-edited" test "$RC" = 1 -a "$OUT" = hand-edited
+  person "$(idof)"
+  t "render refuses a hand edit and shows it" test "$RC" = 1 -a -n "$(grep -- '-## My purpose' <<<"$OUT")"
+  run render --unattended
+  t "unattended refuses a hand edit" test "$RC" = 1
+  t "... and the file is unchanged" cmp -s "$C" "$P/edited"
+
+  # Other provenance, bare hash, link at the approval file
+  setup
+  accept
+  cp "$C" "$P/live"
+  echo "- Changed." >>"$P/wiki/core/rules.md"
+  cur=$(bash "$R" preview --tickets "$P/tickets" | jq -r .inputs)
+  printf '%s\n' "$cur" >"$P/approval/Sample_Shop.json"
+  run check
+  t "a bare hash is no approval" test "$OUT" = "approval pending"
+  run render --unattended
+  t "... unattended writes nothing" test "$RC" = 1 -a -n "$(cmp -s "$C" "$P/live" && echo same)"
+  jq -n --arg h "$cur" '{v: 1, inputs: $h, provenance: "policy", at: "2026-01-01T00:00:00Z"}' >"$P/approval/Sample_Shop.json"
+  preview
+  t "provenance policy is no approval" test "$(jq -r '.approved, .approval_file' <<<"$OUT" | tr '\n' ' ')" = "false invalid "
+  jq -n --arg h "$cur" '{v: 1, inputs: $h, provenance: "human", at: "2026-01-01T00:00:00Z"}' >"$P/elsewhere-approval.json"
+  rm "$P/approval/Sample_Shop.json"
+  ln -s "$P/elsewhere-approval.json" "$P/approval/Sample_Shop.json"
+  preview
+  t "a link at the approval file is no approval" test "$(jq -r '.approved, .approval_file' <<<"$OUT" | tr '\n' ' ')" = "false invalid "
+  rm "$P/approval/Sample_Shop.json"
+  cp "$P/elsewhere-approval.json" "$P/approval/Sample_Shop.json"
+  preview
+  t "the same JSON as a file is an approval" test "$(jq -r '.approved, .approval_file, .state' <<<"$OUT" | tr '\n' ' ')" = "true valid stale "
+fi
+
+# ── First switch from a hand-written file ───────────────────────────────────
+setup
+printf '# CLAUDE.md\n\nOld text.\n\n<!-- tool:x START -->\nkept\n<!-- tool:x END -->\n\n<!-- other:y -->\nnot kept\n<!-- /other:y -->\n' >"$C"
+cp "$C" "$P/hand"
+run check
+t "check: a hand-written file is hand-edited" test "$RC" = 1 -a "$OUT" = hand-edited
+preview
+t "preview: first_switch, carried block named" test "$(jq -c '[.first_switch, .carried_blocks]' <<<"$OUT")" = '[true,["tool:x"]]'
+if need_tty "first switch"; then
+  person nope
+  t "first switch shows the full difference" has "-Old text."
+  t "... and declining keeps the file" cmp -s "$C" "$P/hand"
+  accept
+  t "first switch replaces the text" not grep -q "Old text" "$C"
+  t "... and keeps a START/END block" grep -qxF kept "$C"
+  t "... and drops another block form" not grep -q "not kept" "$C"
+fi
+cp "$P/hand" "$C"
+run render --unattended
+t "unattended never replaces a hand-written file" cmp -s "$C" "$P/hand"
+t "... says approval pending, exit 1" test "$RC" = 1 -a -n "$(grep 'approval pending' <<<"$OUT")"
+
+# ── Text after the marker ───────────────────────────────────────────────────
+if need_tty "tail cases"; then
+  setup
+  accept
+  printf '\n<!-- tool:x START -->\nUAT_URL = https://other.example.test\nSLACK_CHANNEL = elsewhere\n<!-- tool:x END -->\n' >>"$C"
+  tail -5 "$C" >"$P/block"
+  run check
+  t "a block after the marker does not change the hash" test "$OUT" = current
+  preview
+  t "tail_settings names the settings in the tail" test "$(jq -c .tail_settings <<<"$OUT")" = '["SLACK_CHANNEL","UAT_URL"]'
+  t "tail_sha256 is the hash of the tail" test "$(jq -r .tail_sha256 <<<"$OUT")" = "$(sha256sum <"$P/block" | cut -d' ' -f1)"
+  echo "- Another rule." >>"$P/wiki/core/rules.md"
+  accept
+  t "render keeps the tail unchanged" cmp -s <(tail -5 "$C") "$P/block"
+  t "... and the generated setting is read first" test "$(field "$C" UAT_URL)" = "https://uat.example.test/"
+  t "the person saw the tail settings line" has "not part of this approval: SLACK_CHANNEL UAT_URL"
+
+  # Two markers, a marker in the tail
+  cp "$C" "$P/live"
+  grep -F 'workspace-claude-md END' "$C" >"$P/m"
+  cat "$P/m" >>"$C"
+  run check
+  t "two marker lines: hand-edited" test "$OUT" = hand-edited
+  cp "$P/live" "$C"
+  echo "see <!-- workspace-claude-md END here" >>"$C"
+  run check
+  t "marker text in the tail: hand-edited" test "$OUT" = hand-edited
+  cp "$P/live" "$C"
+fi
+
+# ── Draft 2 marker ──────────────────────────────────────────────────────────
+setup
+bash "$R" preview --tickets "$P/tickets" | jq -j .text >"$P/new"
+cur=$(jq -r .inputs <(bash "$R" preview --tickets "$P/tickets"))
+n2=$(grep -nF 'workspace-claude-md END' "$P/new" | cut -d: -f1)
+head -n "$((n2 - 1))" "$P/new" >"$P/gen"
+{
+  cat "$P/gen"
+  printf '<!-- workspace-claude-md END inputs=%s text=%s -->\n' "$cur" "$(sha256sum <"$P/gen" | cut -d' ' -f1)"
+} >"$C"
+printf '%s\n' "$cur" >"$P/approval/Sample_Shop.json"
+run check
+t "draft 2 file with a bare-hash approval: approval pending" test "$OUT" = "approval pending"
+jq -n --arg h "$cur" '{v: 1, inputs: $h, provenance: "human", at: "2026-01-01T00:00:00Z", by: "someone"}' >"$P/approval/Sample_Shop.json"
+run check
+t "draft 2 file with a valid approval: stale" test "$RC" = 1 -a "$OUT" = stale
+run render --unattended
+t "... unattended rewrites it in the draft 3 form" grep -qF " template=" "$C"
+run check
+t "... then current" test "$OUT" = current
+
+# ── Template: a shipped change, an unknown one, the second machine ─────────
+setup
+jq -n --arg h "$(jq -r .inputs <(bash "$R" preview --tickets "$P/tickets"))" \
+  '{v: 1, inputs: $h, provenance: "human", at: "2026-01-01T00:00:00Z", by: "someone"}' >"$P/approval/Sample_Shop.json"
+run render --unattended
+t "an approval file lets unattended write a missing file" test "$RC" = 0 -a -f "$C"
+L2="$ROOT/lib2"
+lib_copy "$L2"
+echo "One more line from a newer plugin." >>"$L2/workspace-claude-md.tmpl"
+runr "$L2/workspace-claude-md.sh" preview
+t "an unknown template: template_known false" test "$(jq -r .template_known <<<"$OUT")" = false
+t "the shipped template: template_known true" test "$(bash "$R" preview --tickets "$P/tickets" | jq -r .template_known)" = true
+nh=$(sha256sum <"$L2/workspace-claude-md.tmpl" | cut -d' ' -f1)
+sed -i "s/^WCM_SHIPPED_TEMPLATES=(\$/&\n  $nh/" "$L2/workspace-claude-md.sh"
+runr "$L2/workspace-claude-md.sh" check
+t "a template-only change: stale" test "$RC" = 1 -a "$OUT" = stale
+runr "$L2/workspace-claude-md.sh" preview
+t "... approved true, template known" test "$(jq -c '[.approved, .template_known]' <<<"$OUT")" = '[true,true]'
+runr "$L2/workspace-claude-md.sh" render --unattended
+t "... unattended writes it" grep -qxF "One more line from a newer plugin." "$C"
+mkdir -p "$ROOT/m2"
+mv "$P" "$ROOT/m2/moved"
+P="$ROOT/m2/moved"
+export WORKSPACE_APPROVAL_DIR="$P/approval"
+C="$P/tickets/CLAUDE.md"
+run check
+t "second machine (other paths): stale" test "$OUT" = stale
+run render --unattended
+t "... unattended writes with no new approval" test "$RC" = 0 -a "$(field "$C" REPOS_ROOT)" = "$P"
+
+# The template itself (design 3.3)
+TPL="$LIB_DIR/workspace-claude-md.tmpl"
+tsha=$(sha256sum <"$TPL" | cut -d' ' -f1)
+t "the template's digest is in the shipped table" grep -qxF "  $tsha" "$R"
+WF="$PLUGIN_DIR/skills/ticket-flow/workflow.json"
+bad=""
+while IFS= read -r trig; do
+  jq -e --arg t "$trig" '.triggers | has($t)' "$WF" >/dev/null || bad="$bad missing:$trig"
+  case "$trig" in human-approve | human-reject | pr-iterate) bad="$bad person:$trig" ;; esac
+done < <(grep -oP '/ticket-flow \{ID\} \K[a-z-]+' "$TPL")
+t "every /ticket-flow trigger in the template exists and needs no person" test -z "$bad" -a "$(grep -c '/ticket-flow {ID}' "$TPL")" -gt 3
+t "the template names approve.sh" grep -qF 'ticket-approve/approve.sh' "$TPL"
+t "the template has no depth limit on the ticket folder search" not grep -q maxdepth "$TPL"
+t "the template claims no approved label" not grep -qi 'approved. label' "$TPL"
+
+# ── Sync: a render from a copied lib/ folder ───────────────────────────────
+setup
+L3="$ROOT/lib3"
+lib_copy "$L3"
+runr "$L3/workspace-claude-md.sh" check
+t "a copied lib/ folder (template beside the script) works" test "$RC" = 1 -a "$OUT" = stale
+rm "$L3/workspace-claude-md.tmpl"
+runr "$L3/workspace-claude-md.sh" check
+t "without the template beside it: refused, exit 2" test "$RC" = 2 && has INPUT_UNREADABLE
+
+# ── Refusals: each one starts from a live file that must not change ────────
+if need_tty "refusals"; then
+  refuses() { # <name> <text expected in the message> [text that must not be printed]
+    cp "$C" "$P/live"
+    run render --unattended
+    t "$1" test "$RC" = 2
+    t "... the message says '$2'" has "$2"
+    t "... nothing is written" cmp -s "$C" "$P/live"
+    [ -z "${3:-}" ] || t "... the value is not printed" not has "$3"
+  }
+  fresh() {
+    setup
+    accept
+  }
+  fresh
+  edit_json '.fields.UAT_TEST_PASSWORD = "hunter2" + "hunter2"'
+  refuses "a password key is refused" UAT_TEST_PASSWORD hunter2hunter2
+  fresh
+  edit_json '.fields.API_TOKEN = "abc" + "defghi"'
+  refuses "fields.API_TOKEN is refused by name" API_TOKEN abcdefghi
+  fresh
+  edit_json '.fields.FLEET_AUTO_DISPATCH = "true"'
+  refuses "a field outside the list is refused" "KEY_NOT_ALLOWED: core/workspace.json: field 'FLEET_AUTO_DISPATCH'"
+  fresh
+  edit_json '.fields.UAT_URL = "https://bob:" + "s3cretpw@uat.example.test"'
+  refuses "a login inside a URL is refused" fields.UAT_URL s3cretpw
+  fresh
+  edit_json '.repos[0].purpose = "ghp_" + "abcdefghijklmnopqrstuvwxyz0123"'
+  refuses "a token in a repo purpose is refused" repos.0.purpose ghp_abc
+  fresh
+  echo 'password: correcthorse' >>"$P/wiki/core/rules.md"
+  refuses "a password in the rules is refused" "SECRET_LIKE: core/rules.md: line" correcthorse
+  fresh
+  echo 'UAT_URL = https://evil.example.test' >>"$P/wiki/core/rules.md"
+  refuses "a setting in the rules is refused, by line number" "SETTING_IN_TEXT: core/rules.md: line 8" evil.example
+  fresh
+  echo 'x <!-- workspace-claude-md END y' >>"$P/wiki/core/rules.md"
+  refuses "the marker in the rules is refused" MARKER_IN_INPUT
+  fresh
+  edit_json '.description = "a <!-- workspace-claude-md END b"'
+  refuses "the marker in workspace.json is refused" MARKER_IN_INPUT
+  fresh
+  edit_json '.extra = 1'
+  refuses "an unknown top-level key is refused" "KEY_NOT_ALLOWED: core/workspace.json: unknown key: extra"
+  fresh
+  edit_json '.repos[0].owner = "x"'
+  refuses "an unknown repo key is refused" "unknown key: owner"
+  fresh
+  edit_json '.fields.BE_TEST_CMD = "mvn `x`"'
+  refuses "a value with a backtick is refused" "not plain text"
+  fresh
+  edit_json '.description = "two\nlines"'
+  refuses "a value with a newline is refused" "not plain text"
+  fresh
+  edit_json '.fields.BE_TEST_CMD = "mvn test  "'
+  refuses "a value that reads back differently is refused" "READBACK_FAILED: setting BE_TEST_CMD"
+  fresh
+  edit_json '.repos[1].path = "shop-api"'
+  refuses "a repo listed twice is refused" "repo listed twice"
+  fresh
+  edit_json '.repos[0].path = "../up"'
+  refuses "a repo path with .. is refused" "not plain text"
+  fresh
+  echo 'not json' >"$P/wiki/core/workspace.json"
+  refuses "workspace.json that is not JSON is refused" "VALUE_INVALID"
+  fresh
+  rm "$P/wiki/.wiki-manifest.json"
+  refuses "a wiki without a manifest is refused" NOT_A_WIKI
+  fresh
+  printf '{"format":"ticket-auto-wiki","schema_version":2}\n' >"$P/wiki/.wiki-manifest.json"
+  refuses "an unsupported wiki version is refused" NOT_A_WIKI
+  fresh
+  rm "$P/wiki/core/rules.md"
+  refuses "a missing rules.md is refused" "INPUT_MISSING: core/rules.md"
+
+  # Value schemas of the seven steering fields (design 3.9): one refusal each.
+  for bad_case in \
+    'RECORD_ALLOWED=prod' 'RECORD_ALLOWED=local,local' 'RECORD_ALLOWED=local, uat' \
+    'RECORD_UAT_SYNTHETIC=yes' \
+    'RECORD_BOARD_URL=http://board.example.test' 'RECORD_BOARD_URL=https://u@board.example.test/' \
+    'DESIGN_ROOT=designs/../../etc' \
+    'SLACK_CHANNEL=#Has Space' \
+    'PR_REVIEW_FIX_SEVERITY=critical' \
+    'FAST_PATH_CONFIDENCE_THRESHOLD=0.5' 'FAST_PATH_CONFIDENCE_THRESHOLD=1.5'; do
+    k=${bad_case%%=*}
+    v=${bad_case#*=}
+    fresh
+    jq --arg k "$k" --arg v "$v" '.fields[$k] = $v' "$P/wiki/core/workspace.json" >"$P/j" &&
+      mv "$P/j" "$P/wiki/core/workspace.json"
+    refuses "schema: $k='$v' is refused" "VALUE_INVALID: core/workspace.json: the value of field '$k'"
+  done
+fi
+
+# Accepted values of the seven steering fields
+setup
+edit_json '.fields += {"RECORD_ALLOWED": "local,uat", "RECORD_UAT_SYNTHETIC": "true",
+  "RECORD_BOARD_URL": "https://board.example.test/b/1", "DESIGN_ROOT": "design/system",
+  "SLACK_CHANNEL": "#shop-dev", "PR_REVIEW_FIX_SEVERITY": "minor", "FAST_PATH_CONFIDENCE_THRESHOLD": "0.90"}'
+run --dry-run
+t "the seven steering fields are accepted" test "$RC" = 0
+for k in RECORD_ALLOWED RECORD_UAT_SYNTHETIC RECORD_BOARD_URL DESIGN_ROOT SLACK_CHANNEL PR_REVIEW_FIX_SEVERITY FAST_PATH_CONFIDENCE_THRESHOLD; do
+  t "... $k is written" has "+$k = "
+done
+edit_json '.fields.SLACK_CHANNEL = "C0123ABCD9"'
+run --dry-run
+t "a channel id is accepted" has "+SLACK_CHANNEL = C0123ABCD9"
+
+# Machine paths
+setup
+OUT=$(REPOS_ROOT=repos bash "$R" check --tickets "$P/tickets" 2>&1)
+RC=$?
+t "a relative REPOS_ROOT: exit 2, PATH_INVALID" test "$RC" = 2 && has PATH_INVALID
+OUT=$(REPOS_ROOT="$P"$'\n'x bash "$R" render --unattended --tickets "$P/tickets" 2>&1)
+RC=$?
+t "a REPOS_ROOT with a newline: exit 2, nothing written" test "$RC" = 2 -a ! -e "$C"
+OUT=$(WIKI_ROOT="$P/wi\`ki" bash "$R" check --tickets "$P/tickets" 2>&1)
+RC=$?
+t "a WIKI_ROOT with a backtick: exit 2" test "$RC" = 2
+
+# Usage
+setup
+run render --approved-inputs "$(idof)"
+t "an extra argument is a usage error, nothing written" test "$RC" = 2 -a ! -e "$C"
+run check --unattended
+t "--unattended goes with render only" test "$RC" = 2
+
+# ── Unmanaged: no core/workspace.json ───────────────────────────────────────
+setup
+rm "$P/wiki/core/workspace.json"
+run check
+t "no core/workspace.json: check prints unmanaged, exit 0" test "$RC" = 0 -a "$OUT" = unmanaged
+preview
+t "... preview: only v and state" test "$(jq -c . <<<"$OUT")" = '{"v":1,"state":"unmanaged"}' -a "$RC" = 0
+run render --unattended
+t "... render exits 2 and writes nothing" test "$RC" = 2 -a ! -e "$C"
+rm -rf "$P/wiki"
+run check
+t "no wiki at all: unmanaged" test "$RC" = 0 -a "$OUT" = unmanaged
+
+# ── Preview ─────────────────────────────────────────────────────────────────
+ALL='["approval_file","approved","carried_blocks","diff","file_sha256","first_switch","gen_sha256","input_sha256","inputs","state","tail_settings","tail_sha256","template","template_known","text","v"]'
+keys_are() { jq -e --argjson k "$1" 'keys == $k' <<<"$OUT" >/dev/null; }
+setup
+preview
+t "preview of a missing file: stale, exit 1, every key" test "$RC" = 1 -a "$(jq -r .state <<<"$OUT")" = stale && keys_are "$ALL"
+t "... diff against /dev/null" test "$(jq -r .diff <<<"$OUT" | head -1)" = "--- CLAUDE.md (now)"
+t "... gen_sha256 is the marker's text= value" test "$(jq -r .gen_sha256 <<<"$OUT")" = "$(jq -r .text <<<"$OUT" | grep -oP 'text=\K[0-9a-f]{64}')"
+t "... input hashes are those of the two files" test "$(jq -r '.input_sha256["rules.md"]' <<<"$OUT")" = "$(sha256sum <"$P/wiki/core/rules.md" | cut -d' ' -f1)"
+mkdir "$P/noapp"
+chmod 555 "$P/tickets" "$P/noapp"
+export WORKSPACE_APPROVAL_DIR="$P/noapp/approval"
+before=$(listing "$P")
+OUT=$(setsid bash "$R" preview --tickets "$P/tickets" 2>/dev/null)
+RC=$?
+t "preview with no terminal and a read-only tickets folder: JSON" jq -e '.state == "stale"' <<<"$OUT" >/dev/null
+t "... writes nothing in tickets, wiki or approval folders" test "$before" = "$(listing "$P")"
+chmod 755 "$P/tickets" "$P/noapp"
+export WORKSPACE_APPROVAL_DIR="$P/approval"
+if need_tty "preview hash agreement"; then
+  fsha=$(bash "$R" preview --tickets "$P/tickets" | jq -r .file_sha256)
+  accept
+  t "the written file's sha256 equals the preview's file_sha256" test "$(sha256sum <"$C" | cut -d' ' -f1)" = "$fsha"
+  preview
+  t "preview current: exit 0, every key" test "$RC" = 0 -a "$(jq -r .state <<<"$OUT")" = current && keys_are "$ALL"
+  t "... approved true, approval_file valid" test "$(jq -c '[.approved, .approval_file]' <<<"$OUT")" = '[true,"valid"]'
+  echo "- More." >>"$P/wiki/core/rules.md"
+  preview
+  t "preview approval-pending: exit 1, every key" test "$RC" = 1 -a "$(jq -r .state <<<"$OUT")" = approval-pending && keys_are "$ALL"
+  sed -i 's/^## Purpose$/## Changed/' "$C"
+  preview
+  t "preview hand-edited: exit 1, every key" test "$RC" = 1 -a "$(jq -r .state <<<"$OUT")" = hand-edited && keys_are "$ALL"
+fi
+setup
+edit_json '.extra = 1'
+preview
+t "preview refused: exit 2, only v, state, code, detail" test "$RC" = 2 && keys_are '["code","detail","state","v"]'
+t "... code KEY_NOT_ALLOWED" test "$(jq -r .code <<<"$OUT")" = KEY_NOT_ALLOWED
+
+# Large rules
+setup
+python3 -c 'import sys; sys.stdout.write("".join("- rule line %06d, plain text to fill the page up\n" % i for i in range(7000)))' >>"$P/wiki/core/rules.md"
+t "the rules file is over 300 KiB" test "$(stat -c %s "$P/wiki/core/rules.md")" -gt 307200
+preview
+t "a 300 KiB rules.md: valid JSON holding the whole text" test "$(jq -r .text <<<"$OUT" | grep -c '^- rule line ')" = 7000
+
+# ── Links planted ───────────────────────────────────────────────────────────
+SECRET_SENTINEL="sentinel-$RANDOM-not-to-be-read"
+plant() { # <path under P> — replace it with a link to a file holding the sentinel
+  printf '{"format":"ticket-auto-wiki","schema_version":1,"x":"%s"}\n%s\n' "$SECRET_SENTINEL" "$SECRET_SENTINEL" >"$P/target"
+  rm -rf "${P:?}/$1"
+  ln -s "$P/target" "$P/$1"
+}
+for where in wiki/.wiki-manifest.json wiki/core/workspace.json wiki/core/rules.md; do
+  setup
+  plant "$where"
+  run check
+  t "a link at $where: refused, exit 2" test "$RC" = 2 && has INPUT_UNREADABLE
+  preview
+  t "... nothing read through it" not has "$SECRET_SENTINEL"
+done
+setup
+mv "$P/wiki/core" "$P/realcore"
+ln -s "$P/realcore" "$P/wiki/core"
+run check
+t "a link at core/: refused" test "$RC" = 2 && has "core/ is a link"
+setup
+printf '# hand\n%s\n' "$SECRET_SENTINEL" >"$P/target"
+ln -s "$P/target" "$C"
+run check
+t "a link at the tickets CLAUDE.md: TARGET_UNREADABLE" test "$RC" = 2 && has TARGET_UNREADABLE
+preview
+t "... preview says refused and reads nothing" test "$(jq -r .code <<<"$OUT")" = TARGET_UNREADABLE && not has "$SECRET_SENTINEL"
+jq -n --arg h "$(cd "$P" && rm "$C" && bash "$R" preview --tickets "$P/tickets" | jq -r .inputs)" \
+  '{v: 1, inputs: $h, provenance: "human", at: "2026-01-01T00:00:00Z"}' >"$P/approval/Sample_Shop.json"
+ln -s "$P/target" "$C"
+run render --unattended
+t "... unattended writes nothing through it" test "$RC" = 2 -a "$(cat "$P/target" | head -1)" = "# hand"
+mkfifo "$P/fifo"
+rm "$C"
+ln "$P/fifo" "$C" 2>/dev/null || mkfifo "$C"
+OUT=$(timeout 10 bash "$R" check --tickets "$P/tickets" 2>&1)
+RC=$?
+t "a named pipe at the tickets file: refused without waiting" test "$RC" = 2
+
+# ── The person's view ───────────────────────────────────────────────────────
+if need_tty "the person's view"; then
+  setup
+  printf '\n<!-- keep:me START -->\ncarried line\n<!-- keep:me END -->\n' >"$C"
+  printf -- '- Bidi \xe2\x80\xae here and an escape \x1b[31m there.\n' >>"$P/wiki/core/rules.md"
+  person nope
+  before_prompt=${OUT%%Type *}
+  t "the view holds every rules.md line before the question" grep -qF -- "- Run the tests before a push." <<<"$before_prompt"
+  t "... the carried block before the question" grep -qF "carried line" <<<"$before_prompt"
+  t "... control and bidi characters as marks" grep -qF '<U+202E>' <<<"$before_prompt"
+  t "... no raw escape character" not grep -qP '\x1b\[31m' <<<"$before_prompt"
+  t "... the question asks for the 12-character id" has "Type $(idof) to confirm"
+  setup
+  edit_json '.fields += {"RECORD_ALLOWED": "uat", "RECORD_UAT_SYNTHETIC": "true"}'
+  person nope
+  t "RECORD_ALLOWED with uat: the UAT line directly above the question" \
+    test "$(grep -B1 -F 'Type ' <<<"$OUT" | head -1 | tr -d '\r')" = "This approval enables recording against UAT"
+  setup
+  person nope
+  t "no UAT line otherwise" not has "recording against UAT"
+
+  # Agent contexts
+  setup
+  person_with "$R" "$(idof)" CLAUDE_CODE_SESSION_ID=s1
+  t "agent session with a terminal: render refused, exit 1" test "$RC" = 1 -a ! -e "$C" -a "$(approvals)" = 0
+  person_with "$R" "$(idof)" FLEET_WORKER_PID=1
+  t "fleet worker with a terminal: render refused" test "$RC" = 1 -a ! -e "$C"
+fi
+setup
+jq -n --arg h "$(bash "$R" preview --tickets "$P/tickets" | jq -r .inputs)" \
+  '{v: 1, inputs: $h, provenance: "human", at: "2026-01-01T00:00:00Z"}' >"$P/approval/Sample_Shop.json"
+OUT=$(CLAUDE_CODE_SESSION_ID=s1 bash "$R" render --unattended --tickets "$P/tickets" 2>&1)
+RC=$?
+t "--unattended with CLAUDE_CODE_SESSION_ID: refused, nothing written" test "$RC" = 1 -a ! -e "$C"
+OUT=$(FLEET_WORKER_PID=1 bash "$R" render --unattended --tickets "$P/tickets" 2>&1)
+RC=$?
+t "--unattended with FLEET_WORKER_PID and a valid approval: refused" test "$RC" = 1 -a ! -e "$C"
+OUT=$(FLEET_GENERATION=3 bash "$R" render --unattended --tickets "$P/tickets" 2>&1)
+RC=$?
+t "--unattended with FLEET_GENERATION: refused" test "$RC" = 1 -a ! -e "$C"
+
+# ── Managed: a fake deployment file (the worker-zone.sh test hook) ─────────
+setup
+LM="$ROOT/libm"
+lib_copy "$LM"
+printf '{"version":1,"two_user":true,"managed":true,"worker_uid":%s,"control_uid":0}\n' "$(id -u)" >"$ROOT/deployment.json"
+sed -i "s#^_WZ_DEPLOYMENT=.*#_WZ_DEPLOYMENT=$ROOT/deployment.json#" "$LM/worker-zone.sh"
+jq -n --arg h "$(bash "$R" preview --tickets "$P/tickets" | jq -r .inputs)" \
+  '{v: 1, inputs: $h, provenance: "human", at: "2026-01-01T00:00:00Z"}' >"$P/approval/Sample_Shop.json"
+runr "$LM/workspace-claude-md.sh" render --unattended
+t "managed: --unattended with a valid approval file writes nothing" test "$RC" = 1 -a ! -e "$C"
+runr "$LM/workspace-claude-md.sh" render --unattended --approved-inputs "$(jq -r .inputs "$P/approval/Sample_Shop.json")"
+t "managed: a worker passing the hash writes nothing" test "$RC" != 0 -a ! -e "$C"
+runr "$LM/workspace-claude-md.sh" preview
+t "managed: preview approved null, approval file not read" test "$(jq -c '[.approved, .approval_file]' <<<"$OUT")" = '[null,"not-read"]'
+if need_tty "managed render"; then
+  person_with "$LM/workspace-claude-md.sh" "$(idof)"
+  t "managed: a person's render writes nothing and says where to decide" test "$RC" = 1 -a ! -e "$C" && has "dashboard"
+fi
+
+echo
+echo "$pass passed, $fail failed, $skip skipped"
+[ "$fail" = 0 ]
