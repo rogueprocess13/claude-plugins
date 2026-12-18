@@ -3,10 +3,10 @@
 # Read by lib/plugin-root.sh (plugin_requires_report). A minimum that is not
 # met is a warning line and an env-check row, never a failure.
 #
-# ticket-auto-pipeline 0.223.11: the newest pipeline functions the planner
+# ticket-auto-pipeline 0.223.13: the newest pipeline functions the planner
 # calls are claude-md-field.sh's claude_md_setting, workspace_tickets_root and
 # workspace_generated_part (workspace-claude-md settings readers); with an
 # older pipeline the planner reads $REPOS_ROOT/CLAUDE.md only, as before.
 # grill-me has no line: it is an optional gate, and the intent gate names it
 # in its own message when it is needed and absent.
-ticket-auto-pipeline	0.223.11
+ticket-auto-pipeline	0.223.13

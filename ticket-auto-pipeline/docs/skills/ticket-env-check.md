@@ -15,7 +15,7 @@ the environment, then the generated part of a generated tickets `CLAUDE.md`
 (one written by the workspace generator, with a valid marker line), then
 `$REPOS_ROOT/CLAUDE.md`, where `REPOS_ROOT` is the real one (the environment,
 else this project's `CLAUDE.md`). A relative `DESIGN_ROOT` is taken under that
-`REPOS_ROOT`, as at run time. Before 0.223.11 these rows read the tickets
+`REPOS_ROOT`, as at run time. Before 0.223.13 these rows read the tickets
 folder's `CLAUDE.md`, which a run does not read when the tickets folder is not
 `REPOS_ROOT`.
 

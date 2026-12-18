@@ -41,7 +41,7 @@
 #       0 released or not held; 5 held by another ticket (left in place).
 #   status --wiki-root R
 #       0 always; prints WIKI_LOCK_HOLDER / WIKI_LOCK_AGE (empty when free).
-#   commit --wiki-root R --ticket T --message M [--include P]...
+#   commit --wiki-root R --ticket T --message M [--include P]... [--exclude P]...
 #       0 committed (WIKI_LOCK_COMMIT=<sha>), 6 nothing of this run's to
 #       commit, 5 lock not held by T, 1 git failure.
 #       --include P (a path relative to R) is committed too when it is dirty
@@ -49,6 +49,19 @@
 #       For a file whose content is fixed and owned by no ticket: the wiki
 #       manifest, which wiki-bootstrap.sh writes before the lock is taken
 #       (app-knowledge-in-wiki). Once committed it follows the normal rule.
+#       --exclude P (a path relative to R, repeatable) is never staged or
+#       committed: a path equal to P or under `P/` is dropped from the list
+#       before `git add`, even when it is new or named by --include. The
+#       match is an exact prefix compare in bash, so `core` leaves `core2/`
+#       alone, and it works with GIT_LITERAL_PATHSPECS=1 (no `:(exclude)`
+#       pathspec); case is ignored. Each dropped path of this run is
+#       printed as WIKI_LOCK_EXCLUDED=<path> (workspace-claude-md: `core/` is
+#       left for a person). Fail closed: every path is normalized (`./`,
+#       `//`) before the test; a name with a newline, tab or CR, an absolute
+#       path or a `..` component is never staged (WIKI_LOCK_REFUSED=<%q
+#       form>); and after `git add` the staged paths the commit names are
+#       checked again: an excluded one is unstaged and the commit refused,
+#       8 (WIKI_LOCK_STATUS=refused-excluded-staged).
 #   2 usage error on any subcommand.
 #   7 unsafe lock location (non-git wiki only): the private per-user base is
 #     a symlink, not owned by the current user, or cannot be created.
@@ -160,9 +173,40 @@ _wiki_lock_write_owner() {
     mv -f "$dir/owner.tmp" "$dir/owner"
 }
 
+# _wiki_lock_norm <path>: prints the path with every leading `./` removed and
+# each run of `/` collapsed to one. Returns 1 (prints nothing) for a path that
+# is unsafe to name in a pathspec: empty, absolute, holding a `..` component,
+# a newline, a tab or a carriage return. Fail closed: an unsafe path is never
+# staged.
+_wiki_lock_norm() {
+  local p="${1}"
+  case "$p" in
+  '' | /* | *$'\n'* | *$'\t'* | *$'\r'*) return 1 ;;
+  esac
+  while [[ "$p" == *//* ]]; do p="${p//\/\///}"; done
+  while [[ "$p" == ./* ]]; do p="${p#./}"; done
+  p="${p%/}"
+  case "/$p/" in */../* | //) return 1 ;; esac
+  [ "$p" != . ] || return 1
+  printf '%s' "$p"
+}
+
+# _wiki_lock_show <path>: one line, safe to print or log (`%q` form when the
+# name holds a character outside a plain set).
+_wiki_lock_show() {
+  if [[ "${1}" =~ ^[A-Za-z0-9._/@+=,:\ -]*$ ]]; then
+    printf '%s' "${1}"
+  else
+    printf '%q' "${1}"
+  fi
+}
+
 # Emit "<hash>\t<path>" for every dirty path in the wiki repo (worktree or
 # index differs from HEAD, plus untracked files). A deleted path hashes as
-# "-". Silent (no output) when the root is not a git repo.
+# "-". Silent (no output) when the root is not a git repo. A path that
+# _wiki_lock_norm refuses (a newline or tab in the name would split this
+# record into a forged second path) is emitted as "!\t<%q form>" instead and
+# is never staged.
 _wiki_lock_dirty_snapshot() {
   local root="${1}"
   [ -d "$root/.git" ] || return 0
@@ -176,6 +220,10 @@ _wiki_lock_dirty_snapshot() {
     path="${entry:3}"
     # Rename/copy entries carry the source path as the next NUL field.
     case "$xy" in R* | C*) skip_next=1 ;; esac
+    if ! _wiki_lock_norm "$path" >/dev/null; then
+      printf '!\t%q\n' "$path"
+      continue
+    fi
     if [ -e "$root/$path" ] || [ -L "$root/$path" ]; then
       h=$(git -C "$root" hash-object -- "$path" 2>/dev/null || echo "?")
     else
@@ -247,9 +295,15 @@ _wiki_lock_log() {
 
 _wiki_lock_parse_args() {
   _WL_ROOT="" _WL_TICKET="" _WL_LOG="${LOG_FILE:-${TAP_LOG:-}}" _WL_MSG=""
-  _WL_INCLUDE=()
+  _WL_INCLUDE=() _WL_EXCLUDE=()
   while [ $# -gt 0 ]; do
     case "${1}" in
+    --exclude)
+      local _x
+      _x=$(_wiki_lock_norm "${2:-}") || return 2
+      _WL_EXCLUDE+=("$_x")
+      shift 2 || return 2
+      ;;
     --include)
       [ -n "${2:-}" ] || return 2
       _WL_INCLUDE+=("${2}")
@@ -394,6 +448,17 @@ wiki_lock_status() {
   return 0
 }
 
+# _wiki_lock_excluded <path>: 0 when the path equals an --exclude value or
+# lies under it (case ignored).
+_wiki_lock_excluded() {
+  local p="${1,,}" x
+  for x in "${_WL_EXCLUDE[@]}"; do
+    x="${x,,}"
+    if [ "$p" = "$x" ] || [ "${p:0:$((${#x} + 1))}" = "$x/" ]; then return 0; fi
+  done
+  return 1
+}
+
 wiki_lock_commit() {
   _wiki_lock_parse_args "$@" || return 2
   _wiki_lock_require_ticket || return 2
@@ -420,6 +485,10 @@ wiki_lock_commit() {
   local h path base
   while IFS=$'\t' read -r h path; do
     [ -n "$path" ] || continue
+    if [ "$h" = "!" ]; then
+      printf 'WIKI_LOCK_REFUSED=%s\n' "$path"
+      continue
+    fi
     base=$(awk -F'\t' -v p="$path" '$2 == p { print $1; exit }' "$dir/baseline" 2>/dev/null)
     if [ -z "$base" ] || [ "$base" != "$h" ]; then
       paths+=("$path")
@@ -440,6 +509,25 @@ wiki_lock_commit() {
     fi
     paths+=("$inc")
   done
+  # Normalize every path (`./`, `//`) and drop an unsafe one, then
+  # --exclude: drop P and everything under P/ (exact prefix, no glob, case
+  # ignored so `Core/` on a case-insensitive file system is dropped too).
+  if [ "${#paths[@]}" -gt 0 ]; then
+    local -a kept=()
+    local np
+    for p in "${paths[@]}"; do
+      if ! np=$(_wiki_lock_norm "$p"); then
+        printf 'WIKI_LOCK_REFUSED=%s\n' "$(_wiki_lock_show "$p")"
+        continue
+      fi
+      if _wiki_lock_excluded "$np"; then
+        printf 'WIKI_LOCK_EXCLUDED=%s\n' "$(_wiki_lock_show "$np")"
+      else
+        kept+=("$np")
+      fi
+    done
+    paths=("${kept[@]}")
+  fi
   if [ "${#paths[@]}" -eq 0 ]; then
     echo "WIKI_LOCK_STATUS=nothing-to-commit"
     return 6
@@ -447,6 +535,24 @@ wiki_lock_commit() {
   # Literal pathspecs: a wiki filename containing glob characters must name
   # exactly that file, never a pattern matching someone else's.
   GIT_LITERAL_PATHSPECS=1 git -C "$root" add -A -- "${paths[@]}" || return 1
+  # Last check, on what git itself resolved: no staged path the commit's
+  # pathspecs name may be excluded. Any hit is unstaged and the commit is
+  # refused (rc 8), whatever let it through.
+  if [ "${#_WL_EXCLUDE[@]}" -gt 0 ]; then
+    local -a staged_bad=()
+    local sp
+    while IFS= read -r -d '' sp; do
+      if _wiki_lock_excluded "$sp"; then staged_bad+=("$sp"); fi
+    done < <(GIT_LITERAL_PATHSPECS=1 git -C "$root" diff --cached --name-only -z -- "${paths[@]}" 2>/dev/null)
+    if [ "${#staged_bad[@]}" -gt 0 ]; then
+      GIT_LITERAL_PATHSPECS=1 git -C "$root" reset -q -- "${staged_bad[@]}" >/dev/null 2>&1 || true
+      for sp in "${staged_bad[@]}"; do
+        printf 'WIKI_LOCK_EXCLUDED=%s\n' "$(_wiki_lock_show "$sp")"
+      done
+      echo "WIKI_LOCK_STATUS=refused-excluded-staged"
+      return 8
+    fi
+  fi
   if GIT_LITERAL_PATHSPECS=1 git -C "$root" diff --cached --quiet -- "${paths[@]}"; then
     echo "WIKI_LOCK_STATUS=nothing-to-commit"
     return 6
@@ -467,7 +573,7 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
   status) wiki_lock_status "$@" ;;
   commit) wiki_lock_commit "$@" ;;
   *)
-    echo "usage: wiki-lock.sh acquire|release|status|commit --wiki-root <dir> [--ticket <id>] [--log-file <f>] [--message <m>] [--include <path>]" >&2
+    echo "usage: wiki-lock.sh acquire|release|status|commit --wiki-root <dir> [--ticket <id>] [--log-file <f>] [--message <m>] [--include <path>] [--exclude <path>]" >&2
     exit 2
     ;;
   esac

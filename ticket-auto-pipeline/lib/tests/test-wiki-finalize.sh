@@ -205,6 +205,14 @@ _case() {
     sed -i 's/We will do the thing\./We should maybe do it./' "$WIKI/decisions/0001-a.md"
     echo "$WIKI"
     ;;
+  core_untouched)
+    mkdir -p "$WIKI/core"
+    printf '{}\n' >"$WIKI/core/workspace.json"
+    git -C "$WIKI" add -A && git -C "$WIKI" commit -q -m core
+    _acquire
+    printf 'a fixed\n' >"$WIKI/flows/a.md"
+    echo "$WIKI"
+    ;;
   empty_root) echo "" ;;
   not_git)
     mkdir -p "$WS/plain"
@@ -219,7 +227,7 @@ _case() {
 _unwarned() { grep -vE '\|MAINTENANCE\|(adr-check|wiki-verify)\|' <<<"$1" || true; }
 
 echo "=== wiki-finalize: parity with Steps 4 + 4.5 ==="
-for c in committed nothing adr_modified adr_violation empty_root not_git; do
+for c in committed nothing adr_modified adr_violation core_untouched empty_root not_git; do
   _ws_new
   root=$(_case "$c")
   _run_old "$root"
@@ -286,6 +294,75 @@ done
 kill -TERM -- "-$_pid" 2>/dev/null || true
 wait "$_pid" 2>/dev/null || true
 [ -z "$(_holder)" ] && _ok "killed run releases the lock" || _ko "killed run left the lock with $(_holder)"
+_ws_rm
+
+echo "=== wiki-finalize: core/ is left for a person (workspace-claude-md) ==="
+# No core/ change: the log holds no core/ line and is the same as on a wiki
+# without core/ (the parity cases above).
+for c in committed nothing core_untouched; do
+  _ws_new
+  root=$(_case "$c")
+  _run_new "$root"
+  ! grep -q 'core/ left for a person' "$TAP_LOG" &&
+    _ok "$c: no core/ warn line" || _ko "$c: $(cat "$TAP_LOG")"
+  ! grep -q 'WIKI_LOCK_EXCLUDED' <<<"$NEW_OUT" &&
+    _ok "$c: no excluded path printed" || _ko "$c: $NEW_OUT"
+  _ws_rm
+done
+
+# core/ and flows/ changed: flows/ committed, core/ stays changed, one warn.
+_ws_new
+mkdir -p "$WIKI/core"
+printf '{}\n' >"$WIKI/core/workspace.json"
+printf 'rules\n' >"$WIKI/core/rules.md"
+git -C "$WIKI" add -A && git -C "$WIKI" commit -q -m core
+_acquire
+printf 'a fixed\n' >"$WIKI/flows/a.md"
+printf 'worker rule\n' >>"$WIKI/core/rules.md"
+_run_new "$WIKI"
+_files=$(git -C "$WIKI" show --name-only --format= HEAD)
+[ "$NEW_HEAD" = "$MSG" ] && [ "$_files" = "flows/a.md" ] &&
+  _ok "core+flows: flows/ committed alone" || _ko "core+flows: commit holds $_files (head $NEW_HEAD)"
+[ "$(git -C "$WIKI" status --porcelain -- core)" = " M core/rules.md" ] &&
+  _ok "core+flows: core/rules.md still changed in the tree" || _ko "core+flows: $(git -C "$WIKI" status --porcelain)"
+[ "$(grep -c '|MAINTENANCE|wiki-commit|warn|core/ left for a person: core/rules.md$' "$TAP_LOG")" = 1 ] &&
+  _ok "core+flows: one warn line names the path" || _ko "core+flows: $(cat "$TAP_LOG")"
+[ "$NEW_RC" = 0 ] && [ -z "$NEW_HOLDER" ] &&
+  _ok "core+flows: exit 0, lock released" || _ko "core+flows: rc=$NEW_RC holder=$NEW_HOLDER"
+_ws_rm
+
+# Only core/ changed, five paths: nothing committed, first three and +2 more.
+_ws_new
+_acquire
+mkdir -p "$WIKI/core"
+for i in 1 2 3 4 5; do printf 'x\n' >"$WIKI/core/n$i.md"; done
+_run_new "$WIKI"
+[ "$NEW_HEAD" = init ] && [ "$NEW_RC" = 0 ] &&
+  _ok "core only: nothing committed, exit 0" || _ko "core only: head=$NEW_HEAD rc=$NEW_RC"
+grep -q '|MAINTENANCE|wiki-commit|warn|core/ left for a person: core/n1.md, core/n2.md, core/n3.md (+2 more)$' "$TAP_LOG" &&
+  _ok "core only: first three and +N more" || _ko "core only: $(cat "$TAP_LOG")"
+_ws_rm
+
+# Review proof through finalize: a newline-and-tab name cannot forge a
+# core/ path; the warn lines are one line each and show the name escaped.
+_ws_new
+mkdir -p "$WIKI/core"
+printf 'rules\n' >"$WIKI/core/rules.md"
+git -C "$WIKI" add -A && git -C "$WIKI" commit -q -m core
+_acquire
+printf 'worker rule\n' >>"$WIKI/core/rules.md"
+printf 'x\n' >"$WIKI/flows/x.md"
+_d="$WIKI/flows/x.md"$'\n'"H"$'\t'"./core"
+mkdir -p "$_d" && printf 'y\n' >"$_d/f"
+_run_new "$WIKI"
+_files=$(git -C "$WIKI" show --name-only --format= HEAD)
+[ "$_files" = "flows/x.md" ] && [ "$(git -C "$WIKI" status --porcelain -- core)" = " M core/rules.md" ] &&
+  _ok "newline name: core/ not committed" || _ko "newline name: commit holds $_files"
+grep -q '|MAINTENANCE|wiki-commit|warn|core/ left for a person: core/rules.md$' "$TAP_LOG" &&
+  grep -q "|MAINTENANCE|wiki-commit|warn|unsafe path names left uncommitted: \\\$'flows/x.md\\\\nH\\\\t./core/f'\$" "$TAP_LOG" &&
+  _ok "newline name: escaped in one warn line" || _ko "newline name: $(cat "$TAP_LOG")"
+[ "$(grep -c '' "$TAP_LOG")" = "$(grep -c '^[0-9TZ:-]*|' "$TAP_LOG")" ] &&
+  _ok "newline name: every log line well formed" || _ko "newline name: split log $(cat "$TAP_LOG")"
 _ws_rm
 
 echo "=== wiki-finalize: the manifest bootstrap wrote is committed (app-knowledge-in-wiki) ==="
