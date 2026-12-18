@@ -30,7 +30,12 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
   hold cap are unchanged. The approval rule is unchanged: `plan-binding.sh`
   accepts any appended `## Amendment #N` section and logs it
   (`PLAN_BINDING=appended`), and fleetd's `plan-v1` still treats any appended
-  byte as a new plan.
+  byte as a new plan. Limits: a new cycle whose answers are byte-identical
+  to the last amendment counts as a re-run and appends nothing (no text is
+  lost). A run that stops between appending the amendment and logging
+  `amended #N`, resumed with different text, appends it again as the next
+  number: duplicate text the plan binding still accepts; under fleetd's
+  `plan-v1` a person is asked once more.
 - ticket-gate-reconcile Step 8 (#949) passes Step 7's decision (`clean` or
   `clean-recorded`) to `gate-reconcile-finish.sh` instead of always `clean`,
   so a `clean-recorded` pass whose amend appended nothing is still logged
