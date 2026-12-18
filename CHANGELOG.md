@@ -17,6 +17,36 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.9 (2026-12-18) — bug round B9: fleetd's queue, holds and release records (fleet-controller 0.139.7)
+
+- Managed only: the queue pass gave up its turn while the ledger was slow and
+  began again at the head of the queue, so one entry whose answer was always
+  slow took every turn. The pass now begins after the entry whose slow
+  answer ended the last one, as the decision hold pass already did.
+- Not managed: a ticket whose pipeline log has a human hold that was not
+  released, and no hold row in the store (a new or deleted store, or a
+  worker that ended before the intake pass ran), was started from its queue
+  entry: the start-up reconcile queues it, and the queue pass runs before the
+  hold intake pass. The queue pass now leaves such an entry in place until
+  the intake makes the row. With no store, or a run that is over, nothing
+  changes.
+- #948: `human-hold-released` was written to the outbox when the answer was
+  seen, before the store release and with no key, so a failed release wrote a
+  second event on the next pass. It is now written with the log marker,
+  after the store release, carries `hold_id`, and is keyed
+  `<tid>:human-hold-released:<hold_id>`. A hold retired as exhausted or at
+  the run's end has the log marker only (`workflow.json` vocabulary,
+  `pipeline-log-format.md`).
+- The gate reconcile pass counted its failed tracker reads per hold in the
+  pipeline log, which a worker can write. It now counts them in fleetd's own
+  file (`fleetd-gate-fetch-probes.json`, kind `gate-fetch-probes`); the log's
+  lines are counted only when that file cannot be used. Same number of
+  probes before `LINEAR_FETCH_FAILED`; the probe lines are still written.
+- Tests: a drift test holds gate-check.sh's approval hold reasons equal to
+  fleetd's `_GATE_HOLD_APPROVAL_REASONS` (#941); it passes today. The two
+  fleetd start tests in `test_supervisor.py` that flaked take a port from
+  the OS and read only their own fleetd's health answer, with longer waits.
+
 ## 0.223.8 (2026-12-18) — a hold released by fleetd's re-check still goes through gate reconcile (fleet-controller 0.139.6)
 
 - `detect-resume.sh`: when fleetd's gate-hold probe (`fleetd/gate_hold.py`)
