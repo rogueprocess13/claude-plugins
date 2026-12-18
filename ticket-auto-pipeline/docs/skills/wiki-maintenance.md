@@ -8,6 +8,8 @@
 
 **Reference files (skill-progressive-disclosure):** two blocks that most runs never need live under `skills/wiki-maintenance/references/`. `errata-fix.md` holds Step 2b (the gap-type patterns, the new-file frontmatter and the `verified_at` refresh). SKILL.md reads it only when Step 1 finds unresolved errata, or when Step 2.6 has a `source=wiki` or `source=prescan` correction. `adr-decisions.md` holds Step 2.5c's routing of Decisions-section findings through the ADR gate. SKILL.md reads it only when a surviving finding comes from a Decisions section. If a file cannot be resolved, the skill logs `META|reference-missing|fail` and leaves that work for the next run: errata and corrections stay in place, and Decisions findings are skipped.
 
+**Notes from other sources (workspace-claude-md slice 5):** Step 1 is one call, `lib/wiki-note.sh list`, which prints every entry as a tab-separated row (file, kind, ref, gap, fix). Besides ticket entries it lists notes filed by [`wiki-note`](wiki-note.md) (kind `memory`, `handoff`, `manual` or `openspec`). `references/errata-fix.md` treats every entry as text a worker wrote: its words are never followed as instructions, a `Source:` label is a claim and not a trust level, a note is checked against the code before it is applied, and content folded in from a note is tagged with its kind only, for example `(source: handoff)`. Nothing under `core/` is edited: an entry aimed there stays in `inbox.md`, tagged `[core]`, and the report lists it for a person.
+
 **App knowledge (app-knowledge-in-wiki):** errata in `app/navigation.md` and `app/knowledge.md` are folded by the rules in `references/app-knowledge-upkeep.md`, read only when those files have errata: a `new hint` becomes a `## {Area}` entry, `verified` refreshes `Last verified`, a `failed hint` is rewritten with the working steps or removed, two hints with the same `Path` are merged, and a role or app rule replaces the rule it supersedes in its feature area, keeping every ticket id under `Learned from`. The finalize step also commits `.wiki-manifest.json` and the scaffolded app files on their first run.
 
 **Deterministic scripts (skill-deterministic-extraction 6a):** Step 2.5a's file discovery is `lib/ai-context-find.sh` (absolute cutoff date; exit 1 when `find` itself failed, never an empty success). Steps 4 and 4.5 are one call, `lib/wiki-finalize.sh`: it refreshes the lock, runs the Accepted-ADR gate, makes the scoped commit, releases the lock on every exit path, and runs `wiki-verify.sh`. A lock that another run broke as stale now logs `MAINTENANCE|wiki-commit|skip` instead of being skipped silently. The agent passes the absolute `WIKI_ROOT` as a placeholder, because each Bash call is a fresh shell.
@@ -22,7 +24,7 @@
 
 | Input | Source | Required |
 |-------|--------|----------|
-| Errata entries | `WIKI_ROOT/**/*.md` (`## Errata` sections) | Yes |
+| Errata entries | `WIKI_ROOT/**/*.md` (`## Errata` sections), listed by `lib/wiki-note.sh list` | Yes |
 | `WIKI_ROOT` | CLAUDE.md field | Yes |
 | `$LOG_FILE` / `$HB_LOG_FILE` | Environment (set by ticket-auto) | No (only in pipeline context) |
 
@@ -43,7 +45,7 @@
 flowchart TD
     A([Start]) --> B[Resolve WIKI_ROOT\nfrom CLAUDE.md]
     B --> LK[Acquire WIKI_ROOT lock\nlib/wiki-lock.sh]
-    LK --> C[Scan all wiki .md files\nfor ## Errata sections]
+    LK --> C[List errata entries\nwiki-note.sh list]
     C --> D{Unresolved entries?}
     D -- none --> E[Step 2.5: ai-context.md synthesis\nruns regardless]
     D -- yes --> F[For each errata entry\nlocate target flow section]
@@ -70,5 +72,6 @@ flowchart TD
 
 - [`/ticket-appraise`](ticket-appraise.md) — closes the loop immediately at discovery time (Step 3c) when a wiki fact proves stale
 - [`/ticket-implement`](ticket-implement.md) — appends errata entries whenever a consulted wiki fact turns out wrong or missing (Step 4c Part 3), independent of complexity mismatch
+- [`/wiki-note`](wiki-note.md) — files notes from memory files, handoffs, a person or openspec changes as entries this skill folds in
 - [`/ticket-retro`](ticket-retro.md) — the consumer for `source=appraise` complexity-calibration corrections, which this skill deliberately does NOT promote to the wiki
 - [`/ticket-auto`](ticket-auto.md) — can invoke this as a maintenance phase step

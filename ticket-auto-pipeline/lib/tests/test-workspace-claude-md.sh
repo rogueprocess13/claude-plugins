@@ -558,8 +558,10 @@ if need_tty "cross-field and key refusals"; then
 fi
 
 # The marks filter on its own: every hidden kind becomes a mark.
-marks_of() { # the script's own WCM_MARKS program, run on stdin
-  python3 -I -c "$(python3 -c 'import re, sys; print(re.search(r"\nWCM_MARKS=.(.*?)\n.\n", open(sys.argv[1]).read(), re.S).group(1))' "$R")"
+marks_of() { # the script's own WCM_MARKS program after the shared lib/unseen-chars.sh, run on stdin
+  # shellcheck source=../unseen-chars.sh
+  source "$(dirname "$R")/unseen-chars.sh"
+  python3 -I -c "$UNSEEN_CHARS_PY$(python3 -c 'import re, sys; print(re.search(r"\nWCM_MARKS=.(.*?)\n.\n", open(sys.argv[1]).read(), re.S).group(1))' "$R")"
 }
 marked=$(printf 'a\xe2\x80\x8bb\xf3\xa0\x81\x81c\xe2\x80\xaed\xee\x80\x80e\xe2\x80\xa9f\x1bg\xc2\x85h\n' | marks_of)
 t "marks: zero-width, tag, bidi, private use, paragraph separator, ESC, C1" \

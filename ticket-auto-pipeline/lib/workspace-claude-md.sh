@@ -61,6 +61,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/claude-md-field.sh"
 # shellcheck source=secret-patterns.sh
 source "$SCRIPT_DIR/secret-patterns.sh"
+# shellcheck source=unseen-chars.sh
+source "$SCRIPT_DIR/unseen-chars.sh"
 # shellcheck source=human-terminal.sh
 source "$SCRIPT_DIR/human-terminal.sh"
 # shellcheck source=fast-path-threshold.sh
@@ -127,42 +129,25 @@ while data:
 '
 
 # Shows as marks, for the terminal, every character a person cannot see:
-# control characters (but newline and tab), format characters (bidi
-# controls, zero-width characters, tag characters U+E0000-E007F), private
-# use, surrogates and the line and paragraph separators.
+# control characters (but newline and tab) and the unseen characters of
+# lib/unseen-chars.sh.
 # shellcheck disable=SC2016
 WCM_MARKS='
-import sys, unicodedata
-hidden = {"Cc", "Cf", "Co", "Cs", "Zl", "Zp"}
+import sys
 text = sys.stdin.buffer.read().decode("utf-8", "replace")
-out = []
-for ch in text:
-    o = ord(ch)
-    if ch in "\n\t":
-        out.append(ch)
-    elif o < 0x100 and unicodedata.category(ch) == "Cc":
-        out.append("<%02X>" % o)
-    elif unicodedata.category(ch) in hidden or 0xE0000 <= o <= 0xE007F or o in (0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800):
-        out.append("<U+%04X>" % o)
-    else:
-        out.append(ch)
-sys.stdout.write("".join(out))
+sys.stdout.write(unseen_mark(text))
 '
 
 # The invisible-character check of an input: <file> <json: 1 or 0>. Exit 0
 # clean; 1 with the first line number holding a character a person cannot see
-# (format, private use, surrogate, line or paragraph separator, tag); for
-# JSON also any such character in a decoded key or string (line 0); 3 when
-# the file is not UTF-8.
+# (lib/unseen-chars.sh); for JSON also any such character in a decoded key or
+# string (line 0); 3 when the file is not UTF-8.
 # shellcheck disable=SC2016
 WCM_INVISIBLE='
-import json, sys, unicodedata
+import json, sys
 path, is_json = sys.argv[1:3]
-hidden = {"Cf", "Co", "Cs", "Zl", "Zp"}
-# Letters and symbols that draw as blank: Hangul fillers, Braille blank.
-blank = {0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800}
 def bad(text):
-    return any(unicodedata.category(c) in hidden or 0xE0000 <= ord(c) <= 0xE007F or ord(c) in blank for c in text)
+    return any(unseen(c) for c in text)
 try:
     text = open(path, "rb").read().decode("utf-8")
 except UnicodeDecodeError:
@@ -232,7 +217,7 @@ refuse() {
 # check_invisible <file> <name> <json: 1 or 0> — refuse INVISIBLE_CHAR.
 check_invisible() {
   local rc=0 line
-  line=$(python3 -I -c "$WCM_INVISIBLE" "$1" "$3" 2>/dev/null) || rc=$?
+  line=$(python3 -I -c "$UNSEEN_CHARS_PY$WCM_INVISIBLE" "$1" "$3" 2>/dev/null) || rc=$?
   case "$rc" in
   0) ;;
   3) refuse INVISIBLE_CHAR "$2 is not UTF-8 text" ;;
@@ -253,7 +238,7 @@ stop() {
 
 sha() { sha256sum | cut -d' ' -f1; }
 
-marks() { python3 -I -c "$WCM_MARKS"; }
+marks() { python3 -I -c "$UNSEEN_CHARS_PY$WCM_MARKS"; }
 
 # read_in <folder> <relative path> <destination> — rc of WCM_READER.
 read_in() {

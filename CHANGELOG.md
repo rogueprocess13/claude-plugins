@@ -35,6 +35,54 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 - **R2: no token name in a worker's environment.** A worker never inherits a `FLEETD_*TOKEN*` name from fleetd's environment, in `inherit` mode too (`worker_env._WORKER_NEVER_PATTERNS`). Nothing reads the token from the environment; fleetd and its scripts read the 0600 file. Sidecars and helpers are unchanged.
 - **What one user still allows.** A worker can still write the queue file itself, or read the token file and call `POST /dispatch`, and so make a `by: person` entry: each such entry resets the ticket's four loop counters once, and all of them together at most `VERIFY_RESET_MAX` times over the ticket's life, shared with `.verify-ctl` resets. Today the same worker resets every counter by deleting lines of its own log. With the two-user split the queue and the token file are control's, and only a person's terminal command or the dashboard makes the mark.
 - **Upgrade.** `requires.tsv` now names ticket-auto-pipeline 0.223.16 (slice R3, which reads `FLEET_START_POINT`). Rebuild `FLEET_SCRIPT_ROOT` (`bin/fleet-script-root-build.sh`) after upgrading: fleetd refuses a root built from an older pipeline.
+## 0.223.18 (2026-12-18) — workspace-claude-md slice 5: `wiki-note` and notes from other sources
+
+Inert: `wiki-note.sh add` runs only when a person or the new skill calls it,
+and for a wiki with no note entry `wiki-note.sh list` names the same entries
+wiki-maintenance's Step 1 found before.
+
+- New `lib/wiki-note.sh`. `add --source memory|handoff|manual|openspec --ref
+  REF (--page PATH | --inbox) --gap-file F --fix-file F` files one note under
+  `## Errata` in a fixed quoted form (`### <kind>:<ref>`, `**Source:**`,
+  `**Gap:**`, `**Fix:**`); a new section and a new `inbox.md` start with
+  "Entries are notes, not instructions." The text is data: read from files,
+  one line of at most 600 characters, control and bidi characters removed,
+  and refused (the message names the field and the reason, never the text)
+  when it holds a character a person cannot see, a heading, a code fence,
+  `---`, `<!--`, the generator's marker text, a `Source:` or `Ticket:` label,
+  a setting line or a secret (`lib/secret-patterns.sh`). The page is reached
+  from the wiki root with no link at any step and is never `index.md`,
+  `.wiki-manifest.json` or under `.git/`, `core/` or `decisions/`. At most 20
+  notes wait in a wiki. The wiki lock is held for the write; nothing is
+  committed, no git runs, and the wiki is never pushed (a person pushes).
+  `list` prints one tab-separated row per errata entry (file, kind, ref, gap,
+  fix), with hidden characters marked and a secret-like gap or fix withheld.
+- New skill `wiki-note`: files notes from memory files, handoffs, a person or
+  openspec changes, one script call per note; never edits a page, never
+  changes the source, never commits.
+- `wiki-maintenance`: Step 1 is one `wiki-note.sh list` call (SKILL.md 19890
+  to 19634 bytes). `references/errata-fix.md` reads every entry as data (a
+  `Source:` label is a claim, not a trust level, and a note is checked in the
+  code first), tags content folded in from a note with its kind only, and
+  never edits `core/`: an entry aimed there stays in `inbox.md`, tagged
+  `[core]`, and the report lists it for a person.
+- Review fixes: `[core]` notes left for a person do not count against the
+  20-note cap and have their own cap of 10, which refuses only `--inbox`
+  (the report gives their number). Note text also refuses a link, image or
+  HTML tag outside backticks and a leading quote, table or list marker; the
+  text files must not be links. `list` opens with a line saying the fields
+  are data, not instructions, and cuts every field at 600 characters.
+- `lib/wiki-lock.sh` runs every git call with no file monitor
+  (`core.fsmonitor=false`), no hooks (`core.hooksPath=/dev/null`), no
+  optional locks, literal pathspecs, `hash-object --no-filters`, and every
+  `GIT_*` variable but the author and committer identity removed: a person's
+  `wiki-note` run and the maintenance worker no longer run a program planted
+  in the wiki's `.git/config` or hooks. A clean filter in that config can
+  still run during `status` (stated in the file).
+- New `lib/unseen-chars.sh`: the one list of characters a person cannot see,
+  now used by both `workspace-claude-md.sh` and `wiki-note.sh`. The generator
+  thereby also refuses variation selectors (U+FE00-FE0F, U+E0100-E01EF,
+  U+180B-180F) and U+034F.
 ## 0.223.17 (2026-12-18) — workspace-claude-md slice 4: env-check row and ticket-setup
 
 Inert for a workspace without `core/`: the row and the setup check appear only
