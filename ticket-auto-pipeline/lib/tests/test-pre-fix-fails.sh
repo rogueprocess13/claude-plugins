@@ -313,42 +313,67 @@ test_usage() {
 }
 
 # GitHub #1008: node_modules is linked into the pre-fix tree only when the
-# tree's root build does not run `npm install` itself (Maven, Gradle); a
-# plain npm project keeps the link, and .venv is linked either way.
+# tree's root build does not run `npm install` itself (Maven, Gradle); such
+# a root gets a copy, so npm never writes the worktree's own folder. A plain
+# npm project keeps the link, and .venv is linked either way.
 # _tree_links <case> <build file or ""> — prints "<node_modules> <.venv>",
-# each `link` or `none`.
+# each `link`, `copy` or `none`, then `pruned` when the worktree's
+# node_modules lost its file after a write in the tree's. LOG_FILE and
+# PATH pass through.
 _tree_links() {
-  local r tree nm venv
+  local r tree nm venv pruned=""
   r=$(_repo "$1")
   printf 'node_modules/\n.venv/\n' >>"$r/.gitignore"
   [ -z "$2" ] || echo "<project/>" >"$r/$2"
   git -C "$r" add -A
   git -C "$r" commit -qm build
   mkdir -p "$r/node_modules/dep" "$r/.venv/bin"
+  echo x >"$r/node_modules/dep/index.js"
   tree="$WORK/$1/tree"
   : >"$WORK/$1/set"
   bash -c 'source "$1"; _pff_tree "$2" "$(git -C "$2" rev-parse HEAD)" "$3" "$4"' _ "$PFF" "$r" "$tree" "$WORK/$1/set"
   nm=none venv=none
-  [ ! -L "$tree/node_modules" ] || nm=link
+  if [ -L "$tree/node_modules" ]; then
+    nm=link
+  elif [ -f "$tree/node_modules/dep/index.js" ]; then
+    nm=copy
+    rm -rf "$tree/node_modules/dep" # what npm's prune does
+    [ -f "$r/node_modules/dep/index.js" ] || pruned=" pruned"
+  fi
   [ ! -L "$tree/.venv" ] || venv=link
   git -C "$r" worktree remove --force "$tree" >/dev/null 2>&1 || true
-  echo "$nm $venv"
+  echo "$nm $venv$pruned"
 }
 
 test_node_modules_link_only_without_jvm_build() {
-  local got
+  local got f
   got=$(_tree_links nm-plain "")
   [ "$got" = "link link" ] || {
     echo "  plain npm project: got $got"
     return 1
   }
-  for f in pom.xml build.gradle build.gradle.kts; do
+  for f in pom.xml build.gradle build.gradle.kts settings.gradle settings.gradle.kts; do
     got=$(_tree_links "nm-${f//./-}" "$f")
-    [ "$got" = "none link" ] || {
+    [ "$got" = "copy link" ] || {
       echo "  $f: got $got"
       return 1
     }
   done
+}
+
+# A copy that fails leaves the tree with no node_modules and one log line.
+test_node_modules_copy_failure_goes_on() {
+  local got stub="$WORK/nm-fail-bin" log="$WORK/nm-fail.log"
+  mkdir -p "$stub"
+  printf '#!/bin/sh\nexit 1\n' >"$stub/cp"
+  chmod +x "$stub/cp"
+  : >"$log"
+  got=$(PATH="$stub:$PATH" LOG_FILE="$log" _tree_links nm-fail pom.xml)
+  [ "$got" = "none link" ] &&
+    [ "$(grep -c '|META|pre-fix-fails|info|node_modules copy failed' "$log")" = "1" ] || {
+    echo "  got $got, log: $(cat "$log")"
+    return 1
+  }
 }
 
 test_sourcing_sets_no_options() {
@@ -381,6 +406,7 @@ for t in \
   test_wanted \
   test_usage \
   test_node_modules_link_only_without_jvm_build \
+  test_node_modules_copy_failure_goes_on \
   test_sourcing_sets_no_options; do
   _run "$t" "$t"
 done
