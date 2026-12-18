@@ -333,6 +333,46 @@ class TestDispatchEpic(unittest.TestCase):
             result2 = sup.dispatch_epic('INIT-42')
             self.assertEqual(result2['queued'], [])
 
+    def test_dispatch_epic_writes_a_persons_mark(self):
+        """dispatch-faults-everywhere R2: POST /dispatch is a person's act.
+        The entries it writes say `by: person`, also when fleetd itself was
+        started from an agent session: the real lib's `fleet_not_agent` and
+        `fleet_person_mark` decide, in the environment fleetd gives the
+        call. A fleetd worker's environment gets no mark."""
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = Path(tmp)
+            (lib / 'fleet-dispatch.sh').write_text(f'''source "{REAL_LIB}/fleet-dispatch.sh"
+fleet_dispatch_initiative() {{
+  local entry='{{"tid":"CRE-201","reason":"planned-dispatch from '"$1"'"}}'
+  if [ "${{3:-}}" = --by-person ] && fleet_not_agent; then
+    entry=$(fleet_person_mark "$entry")
+  fi
+  printf '%s\\n' "$entry" >>"$2/marks.jsonl"
+  echo "  enqueued CRE-201"
+  echo "fleet_dispatch: enqueued 1 ticket(s) for $1"
+}}
+''')
+            sup = _make_supervisor(self.state, fleet_lib_dir=lib)
+            marks = self.state / 'marks.jsonl'
+            for env, want in (({'CLAUDE_CODE_SESSION_ID': 'agent'}, 'person'),
+                              ({}, 'person'),
+                              ({'FLEET_GENERATION': '3'}, None)):
+                with self.subTest(env=env):
+                    marks.unlink(missing_ok=True)
+                    with patch.dict(os.environ, {**env,
+                                                 'TICKET_LIB_SYNC_CHECK': 'off'}):
+                        if 'CLAUDE_CODE_SESSION_ID' not in env:
+                            os.environ.pop('CLAUDE_CODE_SESSION_ID', None)
+                        if 'FLEET_GENERATION' not in env:
+                            os.environ.pop('FLEET_GENERATION', None)
+                        os.environ.pop('FLEET_WORKER_PID', None)
+                        result = sup.dispatch_epic('INIT-42')
+                    self.assertEqual(result['queued'], ['CRE-201'])
+                    entry = json.loads(marks.read_text())
+                    self.assertEqual(entry.get('by'), want, entry)
+                    if want:
+                        self.assertTrue(entry.get('timestamp'))
+
     def test_dispatch_epic_surfaces_epic_branch_gate_stop(self):
         """GH #381: an rc-0 gate-stop must reach the /dispatch caller.
 

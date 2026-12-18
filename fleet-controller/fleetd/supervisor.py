@@ -72,6 +72,9 @@ from fleetd import assurance as _assurance  # noqa: E402
 from fleetd import blockers as _blockers_mod  # noqa: E402
 from fleetd import enforce as _enforce  # noqa: E402
 from fleetd import listen as _listen  # noqa: E402
+# Start records of a fleetd that is not managed (dispatch-faults-everywhere
+# R1). Stdlib and worker_file only.
+from fleetd import start_book as _start_book  # noqa: E402
 
 # The OTel exporter module. otel.py is pure stdlib at import time — its
 # opentelemetry dependency is imported lazily inside the exporter *process*,
@@ -3422,7 +3425,7 @@ def _queue_same_start(found, entry, at):
 
 
 def _remove_consumed_entries(state_dir, consumed_tids, entries=(),
-                             wait=None, started=()):
+                             wait=None, started=(), seen=None):
     """Rewrite the spawn queue without entries whose TIDs are in `consumed_tids`,
     and without the very `entries` named (managed: one that a person changed
     since it was read stays). Not written: the file is as it was. `wait`:
@@ -3431,7 +3434,10 @@ def _remove_consumed_entries(state_dir, consumed_tids, entries=(),
     (entry, start time ISO) of the entries tickets were started from; each
     goes also when a click rewrote it no later than its start
     (`_queue_claim_of`), as that click is the same start. A click after the
-    start is a new click and stays.
+    start is a new click and stays. `seen` (not managed): the entries the
+    pass read; an entry of a consumed ticket goes only when it is one of
+    them, so a line written since (a person's re-stamp by fleet-start.sh)
+    stays for the next pass.
 
     The read-modify-rewrite is serialized against concurrent appends with the
     SAME sidecar lock file the bash append path uses
@@ -3466,7 +3472,8 @@ def _remove_consumed_entries(state_dir, consumed_tids, entries=(),
                     except json.JSONDecodeError:
                         kept.append(line)
                         continue
-                    if (entry.get('tid', '') not in consumed_tids
+                    if ((entry.get('tid', '') not in consumed_tids
+                         or (seen is not None and entry not in seen))
                             and entry not in entries
                             and not any(_queue_same_start(entry, one, at)
                                         for one, at in started)):
@@ -4099,13 +4106,15 @@ class WholeTicketSpawnRefused(Exception):
 
 
 def spawn_whole_ticket(tid, generation, state_dir, reason='dispatched',
-                       cmd_override=None, claude_bin=None, claude_cmd=None):
+                       cmd_override=None, claude_bin=None, claude_cmd=None,
+                       extra_env=None):
     """Start one worker that runs a whole ticket (`/ticket-auto <tid>`).
 
     The one builder of a whole-ticket run (phase-dispatch-complete, design
     D13). With phase dispatch on, every ticket goes step by step through
     fleetd, so this refuses: a whole-ticket worker would decide its own
-    transitions. Returns `spawn_worker`'s `(pid, session_id)`.
+    transitions. Returns `spawn_worker`'s `(pid, session_id)`. `extra_env`:
+    values fleetd sets for this one spawn (`FLEET_START_POINT`).
     """
     if FLEET_PHASE_DISPATCH_ENABLE:
         raise WholeTicketSpawnRefused(
@@ -4113,7 +4122,7 @@ def spawn_whole_ticket(tid, generation, state_dir, reason='dispatched',
     return spawn_worker(
         tid=tid, generation=generation, state_dir=state_dir, reason=reason,
         cmd_override=cmd_override, claude_bin=claude_bin,
-        claude_cmd=claude_cmd)
+        claude_cmd=claude_cmd, extra_env=extra_env)
 
 
 # The session id of the worker itself, set for a worker in a two-user
@@ -7978,6 +7987,7 @@ class Supervisor:
             _control_state.path('spawn-hold', str(self._state_dir))
             if remote else None,
             trusted=remote and _control_state.split())
+        self._start_book_init()
         if not self._deployment.present:
             return
         self._self_check = _assurance.SelfCheck(self._deployment)
@@ -8314,18 +8324,184 @@ class Supervisor:
         return 'NOT_READY' if self._facts is None else 'FACTS_PENDING'
 
     def _loop_counters(self, tid, lines, log_file):
-        """`phase_dispatch.resolve_loop_counters` for the ticket. Managed:
-        counted from the latest start record, so each time a person starts
-        the ticket the limits begin again."""
+        """`phase_dispatch.resolve_loop_counters` for the ticket. Counted
+        from the latest start record, so each time a person starts the
+        ticket the limits begin again. Managed: the ledger's. Not managed:
+        the start book's, when the log agrees with it (`start_book.row_ok`);
+        then the log is read again whole, line ends as they are, and counted
+        as the pipeline counts from `FLEET_START_POINT`. With one user the
+        FLEET_CONTROL_FACTS floors stay (`since_ts` only when `trusted`)."""
         since = {}
+        ctl = None
         if self._deployment.managed and self._facts is not None:
             start = self._facts.start_of(tid)
             if start is not None:
                 since = {'since_line': start['log_lines'],
                          'since_ts': start['ts']}
+        elif getattr(self, '_starts', None) is not None:
+            found = self._start_point_of(tid, log_file)
+            if found is not None:
+                row, lines, whole = found
+                ctl = self._start_ctl_lines(
+                    log_file or _pipeline_log_path(self._state_dir, tid))
+                since = {'start_point': row['log_lines'],
+                         'whole_lines': whole,
+                         'since_ts': row['entry'] if self._starts.trusted
+                         else ''}
         return _phase_mod.resolve_loop_counters(
-            lines, _phase_mod.read_verify_ctl(log_file),
-            noted_lines=_noted_step_lines(tid), **since)
+            lines, _phase_mod.read_verify_ctl(log_file) if ctl is None
+            else ctl, noted_lines=_noted_step_lines(tid), **since)
+
+    # ── Start records, not managed (dispatch-faults-everywhere R1) ───────
+
+    def _start_book_init(self):
+        """Not managed (and not a deployment file that cannot be trusted):
+        the start book, `fleetd-starts.json`. In the control directory with
+        the two-user split, where a worker cannot write it (`trusted`); in
+        the state directory otherwise. `since` is this start's time unless
+        the file holds an earlier one; the file is written from the first
+        person's entry on (`StartBook.keep_since`). Managed: None, the
+        ledger keeps the starts."""
+        self._starts = None
+        self._start_cap_told = set()
+        if _enforce.strict(self._deployment):
+            return
+        trusted = (self._deployment.state == _assurance.TRUSTED
+                   and self._deployment.two_user
+                   and _control_state.split())
+        try:
+            path = _control_state.path('start-book', str(self._state_dir))
+        except (_control_state.ControlStateError, KeyError, OSError):
+            path = None
+        self._starts = _start_book.StartBook(path, trusted)
+
+    def _keep_start_since_locked(self):
+        """Not managed: write the start book's `since` the first time the
+        queue holds a person's entry. Reads the queue only until then, only
+        when its (mtime, size) changed, and quietly (the queue pass reports
+        malformed lines)."""
+        book = getattr(self, '_starts', None)
+        if book is None or book.kept or self._deployment.managed:
+            return
+        try:
+            st = os.stat(_queue_file_path(self._state_dir))
+            seen = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            seen = None
+        if seen is None or seen == getattr(self, '_start_queue_seen', None):
+            return
+        try:
+            entries, _ = _parse_queue_with_malformed(self._state_dir)
+        except Exception:  # noqa: BLE001 - tried again at the next pass
+            return
+        self._start_queue_seen = seen
+        if any(entry.get('by') == _enforce.PERSON for entry in entries):
+            book.keep_since()
+
+    def _start_log_read(self, log_file):
+        """(every line, whole lines) of a log as awk reads it, line ends as
+        they are; ([], []) for no file; None when it cannot be read."""
+        got = _worker_file.log_text_path(str(log_file), None, '', 'log read')
+        if not got.ok:
+            return ([], []) if got.reason == _worker_file.ABSENT else None
+        return (_start_book.physical_lines(got.data),
+                _start_book.whole_lines(got.data))
+
+    def _start_ctl_lines(self, log_file):
+        """The lines of `<log>.verify-ctl` as they are, [] when absent or
+        refused (then no `reset|` line counts, as in the pipeline)."""
+        got = self._start_log_read(f'{log_file}.verify-ctl')
+        return got[0] if got else []
+
+    def _start_point_of(self, tid, log_file=None):
+        """Not managed: `(row, every line, whole lines)` of the ticket's
+        latest start record when its log agrees (`start_book.row_ok`), else
+        None. Reads the log only for a ticket with a row."""
+        book = getattr(self, '_starts', None)
+        if book is None or book.row_of(tid) is None:
+            return None
+        read = self._start_log_read(
+            log_file or _pipeline_log_path(self._state_dir, tid))
+        if read is None:
+            return None
+        row = book.start_of(tid, read[1], _start_book.cap())
+        return None if row is None else (row, read[0], read[1])
+
+    def _start_point_env(self, tid, generation):
+        """`{'FLEET_START_POINT': '<tid>:<generation>:<line>:<epoch>'}` for
+        a worker of a ticket with a start record, else {}. Never when
+        managed."""
+        deployment = getattr(self, '_deployment', None)
+        if (getattr(self, '_starts', None) is None or deployment is None
+                or deployment.managed):
+            return {}
+        found = self._start_point_of(tid)
+        if found is None:
+            return {}
+        row = found[0]
+        return {'FLEET_START_POINT':
+                f"{tid}:{generation}:{row['log_lines']}:{row['epoch']}"}
+
+    def _book_start_locked(self, tid, entry):
+        """Not managed: a person's queue entry (`by: person`) that
+        `enforce.start_rule` answers with `record` keeps a start record and
+        writes fleetd's audit line, so the loop limits count from here. Any
+        other answer goes on as today. Never stops the start: a record that
+        is not written, or a cap that is reached, starts the worker with the
+        counts it has."""
+        book = self._starts
+        rule = _enforce.start_rule(
+            entry.get('by'), entry.get('timestamp'), book.row_of(tid), 0,
+            True, book.since(), '')
+        if rule.kind != 'record':
+            return
+        pid = os.getpid()
+        log_file = _pipeline_log_path(self._state_dir, tid)
+        read = self._start_log_read(log_file)
+        if read is None:
+            print(f"fleetd[{pid}]: {tid}: a person's start, but its log "
+                  f"cannot be read: the limits are not reset",
+                  file=sys.stderr)
+            return
+        physical, whole = read
+        limit = _start_book.cap()
+        epoch = sum(1 for line in whole if _start_book.is_start_line(line)) + 1
+        code = book.record_start(
+            tid, epoch, entry['timestamp'], None, len(whole),
+            used=_start_book.budget_used(whole,
+                                         self._start_ctl_lines(log_file)),
+            limit=limit)
+        if code == _start_book.CAP_REACHED:
+            told = (tid, entry['timestamp'])
+            if told not in self._start_cap_told:
+                self._start_cap_told.add(told)
+                text = (f'{tid}: limits not reset, the cap of {limit} resets '
+                        f'is reached (VERIFY_RESET_MAX). Starts and '
+                        f'verify-attempts-reset.sh resets count together '
+                        f'over the ticket\'s life; raise VERIFY_RESET_MAX '
+                        f'for more.')
+                print(f'fleetd[{pid}]: {text}', file=sys.stderr)
+                self._notify_control(tid, text)
+            return
+        if code:
+            print(f"fleetd[{pid}]: {tid}: a person's start was not recorded "
+                  f"({code}): the limits are not reset", file=sys.stderr)
+            return
+        # The audit line ends the counted part's first line. A torn last
+        # line is ended first, or the audit line would be glued to it.
+        iso = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        lead = '\n' if len(physical) > len(whole) else ''
+        written = _worker_file.append_line_path(
+            str(log_file), f'{lead}{iso}|META|ticket-start|info|'
+            f'{_start_book.audit_message(epoch, len(whole))}\n')
+        if not getattr(written, 'ok', False):
+            print(f"fleetd[{pid}]: {tid}: the audit line of a person's start "
+                  f"was not written: the limits are not reset",
+                  file=sys.stderr)
+            return
+        print(f"fleetd[{pid}]: {tid}: a person's start (start {epoch} of "
+              f"{limit}); the loop limits count from log line {len(whole)}",
+              file=sys.stderr)
 
     def _start_rule_locked(self, tid, entry):
         """Managed: what this queue entry may do (`enforce.start_rule`), or
@@ -11029,6 +11205,10 @@ class Supervisor:
             return self._consume_queue_locked(cmd_override)
 
     def _consume_queue_locked(self, cmd_override=None):
+        # Before the early returns: a person's entry queued while no worker
+        # may start (spawn off, a version drain, a busy enforce pass, every
+        # slot taken) still records after a restart (start_book.py).
+        self._keep_start_since_locked()
         if self._deployment.managed and self._spawn_holds.taken():
             # Before anything else: an entry a ticket was started from goes
             # before the ticket can be counted as waiting, also when no
@@ -11063,6 +11243,7 @@ class Supervisor:
         gone, rule = [], None  # entries to remove; what the entry may do
         taken = set(self._spawn_holds.taken()) if managed else set()
         entries = list(_read_queue_entries(self._state_dir))
+        read = list(entries)
         if managed:
             entries = _after_entry(entries, self._queue_asks_last)
             self._blockers.begin_pass()
@@ -11248,6 +11429,10 @@ class Supervisor:
                     slow_at = tid
                     break
                 continue
+            if (not managed and getattr(self, '_starts', None) is not None
+                    and entry.get('by') == _enforce.PERSON):
+                # A person's start gives the loop limits again (R1).
+                self._book_start_locked(tid, entry)
 
             reason = entry.get('reason', 'dispatched')
 
@@ -11285,6 +11470,7 @@ class Supervisor:
                     cmd_override=cmd_override,
                     claude_bin=self._claude_bin,
                     claude_cmd=self._claude_cmd,
+                    extra_env=self._start_point_env(tid, generation) or None,
                 )
             except (OSError, WholeTicketSpawnRefused) as exc:
                 print(
@@ -11328,7 +11514,12 @@ class Supervisor:
             if managed:
                 self._queue_remove_locked(gone)
             else:
-                _remove_consumed_entries(self._state_dir, consumed)
+                # The very entries taken, not every entry of the ticket: a
+                # person's re-stamp (fleet-start.sh) written after this
+                # pass read the queue stays, and the next pass takes it
+                # (dispatch-faults-everywhere R2 review).
+                _remove_consumed_entries(self._state_dir, consumed,
+                                         seen=read)
             self._sync_health()
 
         return consumed
@@ -14664,6 +14855,12 @@ class Supervisor:
         retry = {'step_id': step_id, 'log_file': log_file, 'table': table,
                  'kwargs': dict(kwargs), 'at': time.monotonic()}
         generation = self._resolve_generation(tid)
+        # Where a person last started the ticket, for this spawn's
+        # generation (dispatch-faults-everywhere R1); never inherited.
+        start_point = self._start_point_env(tid, generation)
+        if start_point:
+            kwargs['extra_env'] = {**(kwargs.get('extra_env') or {}),
+                                   **start_point}
         reason = kwargs.pop('reason', 'phase-dispatch')
         # A repeat of a refused spawn: its bracket is open already.
         bracket_open = kwargs.pop('review_bracket_open', False)

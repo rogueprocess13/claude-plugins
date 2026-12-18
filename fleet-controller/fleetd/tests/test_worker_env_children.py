@@ -130,6 +130,11 @@ class AllowlistChild(_Base):
         environ = fleetd_environment(PYTHONSTARTUP='')
         env = self.child_env(environ)
         for name in CONTROL + UNLISTED:
+            if name == 'FLEETD_HTTP_TOKEN':
+                # dispatch-faults-everywhere R2: never a worker's, in
+                # either mode (worker_env._WORKER_NEVER_PATTERNS).
+                self.assertNotIn(name, env)
+                continue
             self.assertEqual(env[name], environ[name], name)
 
     def test_the_operator_list_and_a_phase_cannot_restore_a_loader_name(self):
