@@ -119,6 +119,8 @@ spawn_backend.py:_child	1	control: /dev/null
 spawn_backend.py:_is_zombie	1	control: /proc
 spawn_backend.py:read_start_ticks	1	control: /proc
 spawn_hold.py:save	1	control: its own state file
+# allow-growth: dispatch-faults-everywhere R1, a new module (start_book.py)
+start_book.py:_stat	1	one-user: the start book's (mtime, size), a cache key only; the file itself is read through worker_file
 store.py:_ensure_schema	1	control: the schema in the plugin
 store.py:_read_new_lines	2	one-user: the checked read is beside it
 store.py:import_legacy_state	2	control: run records and fences in the state directory

@@ -340,6 +340,9 @@ _KINDS = {
     # The failed tracker reads of each gate hold (gate_hold.note_fetch_probe).
     'gate-fetch-probes': ('control', 'fleetd-gate-fetch-probes.json',
                           'fleetd-gate-fetch-probes.json'),
+    # dispatch-faults-everywhere R1: the start records of a fleetd that is
+    # not managed (start_book.py). Only fleetd reads it.
+    'start-book': ('control', 'fleetd-starts.json', 'fleetd-starts.json'),
 }
 
 # Where each of these kinds is today, when it is not the state directory.
@@ -391,7 +394,7 @@ def path(kind, state_dir=None, environ=None, **parts):
                      needed in today's layout only)
       ledger, ledger-blobs, ledger-pending, facts, control-hold,
       merge-observations, facts-status, facts-switch, self-check,
-      spawn-hold, gate-fetch-probes
+      spawn-hold, gate-fetch-probes, start-book
                      none
 
     Today's layout: the state directory as given (`log_dir` for the cursor,
