@@ -354,7 +354,7 @@ Rollout: stay on `inherit`, read `<state dir>/worker-env-report.json` (names and
 | `FLEET_STALL_KILL_SECS` | 900 | Stale heartbeat → KILL |
 | `FLEET_STALL_RESTART_SECS` | 1800 | Stale heartbeat → KILL+RESTART |
 | `FLEET_ZOMBIE_SECS` | 900 | Unresolved `waiting` threshold |
-| `FLEET_ABANDON_WARN_HOURS` | 1 | Abandonment → WARN; also how long a ticket may wait in the spawn queue with no worker before its one WARN (`queued-wait`), never a kill |
+| `FLEET_ABANDON_WARN_HOURS` | 1 | Abandonment → WARN; also how long a ticket may wait in the spawn queue with no worker before it shows as a WARN row (`queued-wait`) on the dashboard, not a notice, never a kill |
 | `FLEET_ABANDON_KILL_HOURS` | 4 | Abandonment → KILL+RESTART |
 
 **Intervention control**

@@ -26,8 +26,10 @@ Two default-path changes, approved by the owner on 2026-12-18.
   until it starts, so `detect_stalls` and `detect_abandoned` scored it
   KILL / KILL+RESTART and the monitor killed it. Now, while the ticket has a
   queue entry and no worker that runs or may run, `detect_stalls` gives 0,
-  and `detect_abandoned` gives one WARN (`queued-wait(S1)` in
-  `fleet_detect_all`) after `FLEET_ABANDON_WARN_HOURS` of waiting, counted
+  and `detect_abandoned` gives a WARN (`queued-wait(S1)` in
+  `fleet_detect_all`: a WARN row on the dashboard and in fleetd's health,
+  worked out again at each scan; no Slack or tracker notice is sent) after
+  `FLEET_ABANDON_WARN_HOURS` of waiting, counted
   from the entry's `timestamp` (the log's last line when it has none),
   never a kill or a restart. `fleet_detect_all` runs only that engine and
   the outbox check for it, as for a hold. "No worker" means: with two users
@@ -37,11 +39,16 @@ Two default-path changes, approved by the owner on 2026-12-18.
   whose ticket also has an entry is caught as before. The queue is read
   only (`fleet_queued_snapshot`, one read per scan): the writers' sidecar
   `{queue}.lock` is taken shared for at most 2 seconds and never created,
-  and a queue or lock that is a link, not a regular file, unreadable, over
-  `FLEET_LOG_READ_LIMIT_MB` or locked too long counts as "nothing queued",
-  so the ticket is judged as before. A held ticket stays on the hold's
-  path. fleetd runs the same bash scan, so it needs no change. Test:
-  `lib/tests/test-fleet-detect-queued.sh` (8; 6 fail on 0.139.8).
+  and a queue or lock that is a link, not a regular file, unreadable or over
+  `FLEET_LOG_READ_LIMIT_MB` counts as "nothing queued", so the ticket is
+  judged as before. A queue not read this time (its lock busy past the
+  wait, or a failed read) is `unknown`: for that scan no ticket gets more
+  than a WARN (`capped at warn (spawn queue not read this scan)`), so a busy
+  lock cannot bring back the kill of a ticket that only waits; the next
+  scan that reads the queue judges as usual. With no `flock` the queue is
+  read without the lock, as fleetd reads it. A held ticket stays on the
+  hold's path. fleetd runs the same bash scan, so it needs no change. Test:
+  `lib/tests/test-fleet-detect-queued.sh` (9; 7 fail on 0.139.8).
 - **A person's resume restarts children with one user.** With one user at
   defaults the pipeline's `config.sh` sets `FLEET_AUTO_RESTART=false`, so
   `fleet-dispatch.sh <EPIC> --resume` restarted no crashed or gate-stopped
@@ -49,7 +56,12 @@ Two default-path changes, approved by the owner on 2026-12-18.
   lets a person's act (`person`, passed by `--by-person` from the script's
   own entry point and `POST /dispatch`, and never in an agent session or a
   fleetd worker) past the switch with one user as with two (0.139.8). The
-  flow.sh mutex and the restart cap still apply. fleetd's own restarts
+  flow.sh mutex and the restart cap still apply. With one user the mark is
+  cooperative only: a worker runs as the same Linux user, so it could clear
+  the agent and worker markers and run `fleet-dispatch.sh`, or use fleetd's
+  `POST /dispatch` with fleetd's token, and so restart past a switch set to
+  `false`. This is the same class as a `held:` line a worker writes; the
+  mutex and the restart cap still hold for it. fleetd's own restarts
   (start-up and reap reconcile, the monitor) and `FLEET_AUTO_DISPATCH` pass
   no mark and follow the switch as before. Tests:
   `fleetd/tests/test_two_user_first_start.py`

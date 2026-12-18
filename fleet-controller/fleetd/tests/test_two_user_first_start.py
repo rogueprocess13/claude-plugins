@@ -435,6 +435,18 @@ class Bash(spr._Base):
                                        two=False))
         self.assertNotIn('yes', self.bash(ask.format(self.logs, '""'),
                                           two=False))
+        # The flow.sh mutex still defers a person's restart.
+        held = '_flow_mutex_held() { return 0; }\n'
+        out = self.bash(held + ask.format(self.logs, 'person'), two=False)
+        self.assertNotIn('yes', out)
+        self.assertIn('flow.sh mutex held', out)
+        if self.queue.exists():
+            self.queue.unlink()
+        out = self.bash(
+            held + 'FLEET_RECONCILE_EPIC=EP-1 FLEET_RECONCILE_TIDS=T-1 '
+            f'fleet_reconcile_orphans "{self.logs}" "{self.queue}" "" "" '
+            'person', two=False, FLEET_AUTO_RESTART='false')
+        self.assertEqual(self.queued(), [], out)
         self.log(text=CRASHED + f'{NOW}|META|fleet-restart|info|restart x\n'
                  * 2)
         self.assertIn('restart cap reached',
