@@ -111,6 +111,7 @@ _put() {
 
 _put lib "$_root/lib/"*.sh
 _put lib "$_root/lib/"*.md
+_put lib "$_root/lib/"*.tmpl
 _put lib/record-assets "$_root/lib/record-assets/"*.png
 _put "" "$_root/pipeline-log-format.md"
 _put ticket-flow "$_root/skills/ticket-flow/"*.sh "$_root/skills/ticket-flow/"*.json

@@ -7,6 +7,7 @@ Deep-dive reference documentation for maintainers and advanced users.
 - [Pipeline log format](../pipeline-log-format.md) — `ISO|PHASE|STEP|STATUS|MSG` schema
 - [Heartbeat log format](../pipeline-heartbeat-format.md) — `ISO|CATEGORY|EVENT|STATUS|MSG|DETAIL` schema
 - [Wiki manifest](wiki-manifest.md) — `WIKI_ROOT/.wiki-manifest.json`: keys, layout versions, rule for readers outside the plugin
+- [Workspace CLAUDE.md](workspace-claude-md.md) — the tickets `CLAUDE.md` built from the wiki's `core/`: inputs, states, approval, preview JSON, limits
 
 ## Ticket templates
 

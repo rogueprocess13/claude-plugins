@@ -1,0 +1,51 @@
+# CLAUDE.md
+
+Generated from `core/workspace.json` and `core/rules.md` in the wiki. Do not edit this part by hand: change those two files, then a person runs `bash ~/.claude/skills/lib/workspace-claude-md.sh render` in a terminal.
+
+## Purpose
+
+This workspace holds the tickets of **{{PROJECT}}** ({{DESCRIPTION}}): current work and history. Everything lasting about the project is in the wiki.
+
+## Settings
+
+Scripts read these lines. Each one starts in the first column.
+
+```
+{{FIELDS}}
+```
+
+## Wiki
+
+Start at `index.md` in `WIKI_ROOT`. It says which page answers which question. Check a page against the code before you rely on it.
+
+Detail about a single repo is in `.ticket-auto/<repo>/docs/` under `REPOS_ROOT`, and in the repo's own `CLAUDE.md` when it has one. Read that file before you change the repo.
+
+## Repositories
+
+Paths are relative to `REPOS_ROOT`.
+
+{{REPOS}}
+
+## Tickets
+
+- One folder per ticket, named `{{ISSUE_PREFIX}}-<number>--<slug>/`, somewhere under this workspace.
+- `context.md` is the ticket as pulled from the tracker. Do not edit it; pull it again.
+- `notes.md` is the working document: status, blockers, next steps. Update it at the end of each session.
+- `artifacts/` holds files made during the work, `attachments/` holds images and documents.
+
+**New ticket:** `/ticket-auto <TICKET-ID>`, or `/ticket-appraise <TICKET-ID>` for the appraisal alone.
+**Resume:** find the folder with `find . -type d -name "<TICKET-ID>--*"`, then read `context.md`, `notes.md` and `artifacts/`.
+
+Change a ticket's state only through `/ticket-flow`, never directly in the tracker:
+
+| When | Command |
+|---|---|
+| Appraisal starts | `/ticket-flow {ID} appraise-start --data complexity={simple\|complex}` |
+| Appraisal is complete | `/ticket-flow {ID} appraise-complete` |
+| Outcome is rated | `/ticket-flow {ID} implement-outcome --data outcome={Smooth\|Rough\|Hard}` |
+| Implementation is done | `/ticket-flow {ID} implement-complete` |
+| PR review finds gaps | `/ticket-flow {ID} pr-review-fail` |
+
+Only a person approves a plan: `bash ~/.claude/skills/ticket-approve/approve.sh <TICKET-ID>`, run in the person's own terminal from this workspace. An agent never approves, and never fires `human-approve`, `human-reject` or `pr-iterate`.
+
+{{RULES}}

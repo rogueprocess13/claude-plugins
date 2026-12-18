@@ -670,6 +670,24 @@ If a pipeline run is interrupted (session close, crash, timeout):
 2. Run `/ticket-auto <id>` again — it will detect the in-progress log and offer to resume
 3. If the log is corrupted, delete `tickets/{ID}--*/pipeline.log` and start fresh
 
+## Workspace CLAUDE.md from the wiki
+
+A project whose wiki has `core/workspace.json` and `core/rules.md` can have its
+tickets `CLAUDE.md` built from them, so the settings and rules a run reads live
+in the wiki and a person approves each change. In the tickets folder, in your
+own terminal:
+
+```bash
+bash ~/.claude/skills/lib/workspace-claude-md.sh check     # current, stale, hand-edited, approval pending, unmanaged
+bash ~/.claude/skills/lib/workspace-claude-md.sh render    # shows the whole text, asks for its 12-character id, writes
+```
+
+`render` refuses in an agent session and without a terminal. After a plugin
+update changes only the template, `render --unattended` rewrites the file with
+the approval you already gave. A wiki without `core/workspace.json` is
+`unmanaged` and nothing changes. Contract and limits:
+[docs/workspace-claude-md.md](docs/workspace-claude-md.md).
+
 ## Documentation
 
 | Document | Audience | Contents |
@@ -681,6 +699,7 @@ If a pipeline run is interrupted (session close, crash, timeout):
 | [pipeline-heartbeat-format.md](pipeline-heartbeat-format.md) | Developers | Heartbeat log schema |
 | [docs/planner-context-schema.md](docs/planner-context-schema.md) | Developers | The planner → pipeline handoff contract |
 | [docs/branch-directive-schema.md](docs/branch-directive-schema.md) | Developers | Shared epic-branch directive format |
+| [docs/workspace-claude-md.md](docs/workspace-claude-md.md) | Users | The tickets `CLAUDE.md` built from the wiki's `core/`: inputs, states, approval, preview JSON, limits |
 | [skills/ticket-flow/workflow.json](skills/ticket-flow/workflow.json) | Developers | Canonical state/label transition definitions |
 | [CLAUDE.md](CLAUDE.md) | Claude Code | Plugin architecture, library reference, sharp edges |
 | [Root README](../README.md) | Everyone | Marketplace overview, ecosystem flow, first-run walkthrough |

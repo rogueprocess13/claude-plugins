@@ -119,6 +119,22 @@ expect "stamp: no temp file left" "" "$(find "$H/.claude/skills/lib" -name '.syn
 expect "stamp: .plugin-root still written" "$R1" "$(cat "$H/.claude/skills/lib/.plugin-root")"
 present "stamp: files were copied" "$H/.claude/skills/lib/a.sh"
 
+# 1b. A template beside the scripts (lib/*.tmpl, workspace-claude-md) is
+#     copied and listed, and the real one reaches a copied lib/.
+HT=$(_home)
+RT=$(_mk_root "$HT" ticket-auto-pipeline 0.1.0 a.sh workspace-claude-md.tmpl)
+_record "$HT" ticket-auto-pipeline 0.1.0
+out=$(_sync "$HT" "$RT")
+expect "template: hook is silent" "" "$out"
+expect "template: the stamp lists lib/*.tmpl" "lib/a.sh lib/workspace-claude-md.tmpl " \
+  "$(_files "$HT" ticket-auto-pipeline)"
+present "template: copied into lib/" "$HT/.claude/skills/lib/workspace-claude-md.tmpl"
+if grep -qxF '_put lib "$_root/lib/"*.tmpl' "$PLUGIN_ROOT/hooks/lib-sync.sh" && [ -f "$LIB_DIR/workspace-claude-md.tmpl" ]; then
+  pass "template: the real hook copies lib/*.tmpl and the template is there"
+else
+  fail "template: the real hook copies lib/*.tmpl and the template is there" "missing _put line or template"
+fi
+
 echo ""
 echo "removal"
 
