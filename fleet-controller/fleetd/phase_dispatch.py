@@ -139,10 +139,12 @@ _ROUTER_TOKEN = {
 }
 
 # Verdicts that mean the phase failed. Note this is phase-specific: a VERIFY
-# `FAIL` and a PR-REVIEW `BLOCK` are failures, but a PR-REVIEW `WARN` is a
-# successful review that happens to want another iteration.
+# `FAIL` or `BLOCK` and a PR-REVIEW `BLOCK` are failures, but a PR-REVIEW
+# `WARN` is a successful review that happens to want another iteration. A
+# VERIFY `BLOCK` is no pass (#1006, as `phase-route.sh`): with its hold record
+# `next_step` holds it for a person, without one it fails like a FAIL.
 _FAILING_VERDICTS = {
-    'VERIFY': frozenset({'FAIL'}),
+    'VERIFY': frozenset({'FAIL', 'BLOCK'}),
     'PR-REVIEW': frozenset({'BLOCK'}),
     'IMPLEMENT': frozenset({'FAIL'}),
 }
@@ -2280,8 +2282,80 @@ _VERIFY_SYNTHETIC_FAIL_RE = re.compile(r'^(zombie-detected|operator-stopped):')
 # ticket-auto-pipeline/lib/verify-checkpoint.sh.
 _VERIFY_ENV_BLOCK_RE = re.compile(
     r'^(VERIFY_ENV_NOT_STARTED|VERIFY_ENV_START_FAILED|VERIFY_LOCK_TIMEOUT'
-    r'|VERIFY_WORKTREE_FAILED|VERIFY_SERVED_WRONG_WORKTREE'
+    r'|VERIFY_WORKTREE_FAILED|VERIFY_WORKTREE_NONE|VERIFY_SERVED_WRONG_WORKTREE'
     r'|VERIFY_SERVED_UNVERIFIED|VERIFY_SEED_FAILED)([^A-Z_]|$)')
+
+
+def _is_verify_hold(fields):
+    """A valid VERIFY hold record (`META|human-hold|waiting|{json}` with
+    `"phase":"VERIFY"` and `"parse_status":"ok"`), the one `router-step.sh
+    post-spawn` writes for a VERIFY BLOCK (#1006). Mirrors `is_verify_hold`
+    in ticket-auto-pipeline/lib/verify-checkpoint.sh: the same two literal
+    substrings, never a JSON parse, so the two cannot disagree. Safe: jq
+    writes the record compactly and escapes every quote inside a string
+    value, so agent text cannot form these unescaped sequences."""
+    if len(fields) < 5 or fields[1:4] != ['META', 'human-hold', 'waiting']:
+        return False
+    rest = '|'.join(fields[4:])
+    return '"phase":"VERIFY"' in rest and '"parse_status":"ok"' in rest
+
+
+_VERIFY_RECORD_RE = re.compile(r'^\{"schema_version":[0-9]+,"phase":"VERIFY",')
+_VERIFY_BLOCK_RECORD_RE = re.compile(
+    r'^\{"schema_version":[0-9]+,"phase":"VERIFY","verifier":"[a-z_]*",'
+    r'"claimed_verdict":"BLOCK",')
+_PARSED_OK_TAIL = ',"parse_status":"ok","parse_error":""}'
+
+
+class _HeldBracket:
+    """Per-bracket state for a held VERIFY BLOCK (#1006), mirroring
+    `br_reset`/`br_track` in verify-checkpoint.sh: after the bracket's last
+    `META|phase-route-anchor|info|VERIFY` line, every VERIFY phase-result
+    record is a parsed BLOCK (phase-route.sh routes the first,
+    `classify_phase` reads the last: both must say BLOCK), and a valid
+    VERIFY hold record follows the anchor. A FAIL with a hold record is not
+    held, so a forged record cannot lower the attempt count."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.anch = self.recd = self.blk = self.hold = False
+
+    def track(self, fields, line):
+        if (len(fields) >= 5 and fields[1:4] == ['META', 'phase-route-anchor',
+                                                  'info']
+                and re.match(r'VERIFY( |$)', fields[4])):
+            self.reset()
+            self.anch = True
+            return
+        if not self.anch:
+            return
+        if len(fields) >= 5 and fields[1:4] == ['META', 'phase-result', 'info']:
+            msg = line.split('|info|', 1)[1]
+            if _VERIFY_RECORD_RE.match(msg):
+                block = bool(_VERIFY_BLOCK_RECORD_RE.match(msg)
+                             and msg.endswith(_PARSED_OK_TAIL))
+                self.blk = (self.blk if self.recd else True) and block
+                self.recd = True
+        if _is_verify_hold(fields):
+            self.hold = True
+
+    @property
+    def held(self):
+        return self.blk and self.hold
+
+
+def verify_hold_recorded(log_lines):
+    """True when `log_lines` (a VERIFY step's own bracket) hold a held BLOCK
+    (`_HeldBracket`). `next_step` holds a VERIFY BLOCK for a person only
+    then; with none the BLOCK fails like a FAIL, as verify-retry-decide.sh
+    decides it."""
+    br = _HeldBracket()
+    for line in log_lines:
+        line = line.rstrip('\n')
+        br.track(line.split('|'), line)
+    return br.held
 
 
 def read_verify_ctl(log_file):
@@ -2329,31 +2403,45 @@ def _verify_attempt_count(log_lines, ctl_lines=None):
     and only a control-file `reset` (verify-attempts-reset.sh) zeroes the
     count — a `META|verify-attempts-reset` log line is ignored. An attempt
     that wrote an environment gate-stop (`_VERIFY_ENV_BLOCK_RE`, #865) is not
-    counted: no code was judged.
+    counted: no code was judged. Nor is a held BLOCK attempt (#1006,
+    `_HeldBracket`): a parsed BLOCK record and a hold record after the
+    bracket's route anchor. A FAIL with a hold record still counts.
     """
     reset_ln, synth = _parse_verify_ctl(ctl_lines)
     n = 0
-    counted = envblk = False
+    hasfail = envblk = False
+    br = _HeldBracket()
+
+    def close_bracket():
+        nonlocal n, hasfail, envblk
+        if hasfail and not br.held:
+            n += 1
+        hasfail = envblk = False
+        br.reset()
+
     for lineno, line in enumerate(log_lines, start=1):
-        f = line.rstrip('\n').split('|')
+        raw = line.rstrip('\n')
+        f = raw.split('|')
         if len(f) >= 4:
             phase, step, status = f[1], f[2], f[3]
             msg = f[4].lstrip(' \t') if len(f) > 4 else ''
             if ((phase == 'VERIFY' and step == 'verify' and status == 'waiting')
                     or (phase == 'IMPLEMENT' and step == 'implement'
                         and status in ('waiting', 'done'))):
-                counted = envblk = False
+                close_bracket()
             elif (phase == 'META' and step == 'gate-stop' and status == 'fail'
                     and _VERIFY_ENV_BLOCK_RE.match(msg)):
                 envblk = True
-            elif phase == 'VERIFY' and step == 'verify' and status == 'fail':
+            br.track(f, raw)
+            if phase == 'VERIFY' and step == 'verify' and status == 'fail':
                 synthetic = (lineno in synth
                              and _VERIFY_SYNTHETIC_FAIL_RE.match(msg))
-                if not synthetic and not envblk and not counted:
-                    n += 1
-                    counted = True
+                if not synthetic and not envblk:
+                    hasfail = True
         if lineno == reset_ln:
-            n, counted, envblk = 0, False, False
+            n, hasfail, envblk = 0, False, False
+            br.reset()
+    close_bracket()
     return n
 
 
@@ -2587,6 +2675,9 @@ def transition_hook(tid, step_from, step_to, position):
 # when the ticket's outbox names one.
 REAPPROVE_HOLD_DETAIL = 'reapprove-needs-human'
 
+# The hold kind of a VERIFY BLOCK (#1006): `NextStep.hold_kind`.
+HOLD_KIND_HUMAN = 'human'
+
 NEXT_ADVANCE = 'advance'
 NEXT_TERMINAL = 'terminal'
 NEXT_HOLD = 'hold'
@@ -2612,10 +2703,14 @@ exit_code      — the code `pipeline-finalize.sh`'s equivalent should use,
                  kind='terminal' only (0 success, 1 gate-stop/exhaustion).
 gate_stop_code — the named gate-stop code to record, kind='terminal' only,
                  '' when the terminal is a clean success (STEP_6 done).
-hold_kind      — always 'gate' today (kind='hold' only) — `human` holds are
-                 created by `human-hold-parse.sh`/`gate_hold.py`'s own path,
-                 never by a step transition.
-resume_step_id — `STEP_3_5`, or `STEP_4` for a hold the reapprove gate set
+hold_kind      — 'gate' (kind='hold' only), or `HOLD_KIND_HUMAN` for a
+                 VERIFY BLOCK (#1006): the caller then makes no row and only
+                 records `resume_step_id` as the position; the `human` row is
+                 made by the human-hold intake from the record
+                 `router-step.sh post-spawn` wrote, as for any agent's
+                 `=== HUMAN_HOLD ===` block.
+resume_step_id — `STEP_3_5`, `STEP_4_5` for a VERIFY BLOCK, or `STEP_4` for a
+                 hold the reapprove gate set
                  after `PR_ITERATE` (kind='hold' only). `_hold_reconcile_pass`
                  clears the hold row but never touches `position` (design.md
                  D5 — it must stay a thin, generic reconciler, not a second
@@ -2874,6 +2969,13 @@ def next_step(table, step_id, result, counters, log_lines=(), is_bug=False,
         return _advance('STEP_4_5', 'implement done')
 
     if step_id == 'STEP_4_5':
+        if (getattr(result, 'verdict', '') == 'BLOCK'
+                and verify_hold_recorded(log_lines)):
+            # #1006: no code defect; a person decides. The hold row is made
+            # by the human-hold intake from the record; its release resumes
+            # VERIFY, never IMPLEMENT.
+            return _hold(HOLD_KIND_HUMAN, 'verify blocked, held for a person',
+                         resume='STEP_4_5')
         if result.result == 'done':
             return _advance('STEP_4_6', 'verify passed')
         loop_decision = evaluate_loop(

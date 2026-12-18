@@ -568,7 +568,7 @@ AGENT_RETURN_EOF
 # overwrites the first capture and the retry history is gone.
 bash ~/.claude/skills/lib/router-step.sh post-spawn VERIFY {TICKET_ID} --log-file "{LOG_FILE}" --attempt $(({VERIFY_ATTEMPTS} + 1)) --ticket-dir "{TICKET_DIR}"
 
-# ROUTE_RESULT/ROUTE_VERDICT as post-spawn printed them (done PASS or fail FAIL)
+# ROUTE_RESULT/ROUTE_VERDICT as post-spawn printed them (done PASS, fail FAIL/BLOCK)
 spawn_agent_post TICKET_ID={TICKET-ID} RESULT={ROUTE_RESULT} VERDICT={ROUTE_VERDICT} MSG="<summary>" NEXT_PHASE=PR-REVIEW LOOP_BEARING=true
 
 # Verify may tick deferred tasks: re-count if return_completeness is FAIL (#598).
@@ -582,10 +582,9 @@ Then run the [Phase inspector](#phase-inspector-after-implement-verify-pr-review
 
 Then evaluate the verify verdict for retry/advance:
 
-`lib/verify-retry-decide.sh` makes this decision from the log as it is now — never from
-`{VERIFY_ATTEMPTS}`, which was read before this attempt ran. It judges only the latest
-`VERIFY|verify` terminal line (an earlier attempt's FAIL never re-triggers re-implement
-after a later PASS), recounts the attempts, and reads the cap (2) from STEP_4_5 in
+`lib/verify-retry-decide.sh` decides from the log as it is now — never from
+`{VERIFY_ATTEMPTS}`, read before this attempt ran. It judges only the latest
+`VERIFY|verify` terminal line (never an earlier attempt's FAIL), recounts the attempts, and reads the cap (2) from STEP_4_5 in
 `dispatch-table.json`:
 
 ```bash
@@ -598,7 +597,7 @@ exhausted)
   bash ~/.claude/skills/lib/pipeline-finalize.sh "{TICKET_ID}" 1 "{LOG_FILE}" || true
   exit 1
   ;;
-env-blocked) # verify's own gate-stop is logged; not an attempt, no re-implement (#865)
+env-blocked | held) # not an attempt, no re-implement (#865, #1006)
   bash ~/.claude/skills/lib/pipeline-finalize.sh "{TICKET_ID}" 1 "{LOG_FILE}" || true
   exit 1
   ;;
@@ -608,7 +607,7 @@ esac
 - `advance` → proceed to STEP_4_6.
 - `retry` → re-implement with `--from-auto`, then outcome-check, then loop back to verify.
 - `exhausted` → stopped above.
-- `env-blocked` → stopped above: the stack, lock or seed failed (`VERIFY_ENV_BLOCK`), not the code. Fix the environment; a resume goes straight back to verify.
+- `env-blocked` / `held` → stopped above: the stack, lock or seed failed (`VERIFY_ENV_BLOCK`; fix it), or verify said BLOCK and post-spawn wrote a hold for a person (`held: human`; release it). A resume goes straight back to verify.
 
 ### STEP_4_6 — PR Review (with iteration sub-loop)
 

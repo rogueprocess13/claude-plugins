@@ -356,6 +356,120 @@ test_usage_rc2() {
   [ "$rc" = 2 ]
 }
 
+# #1006: a VERIFY BLOCK with its hold record holds for a person.
+_HOLD='human-hold|waiting|{"schema_version":1,"phase":"VERIFY","reason":"APPROVAL_REQUIRED","blocks":"notes.md#Verification-Plan","supersedes":"","questions":[{"id":1,"text":"q"}],"parse_status":"ok","parse_error":""}'
+# What post-spawn writes before the hold: the route anchor and the parsed
+# record. The hold counts only after both, and only for a BLOCK record.
+_ANCHOR='phase-route-anchor|info|VERIFY attempt=1'
+_REC='phase-result|info|{"schema_version":1,"phase":"VERIFY","verifier":"playwright_uat","claimed_verdict":"BLOCK","criteria_met":4,"criteria_total":5,"attempt":1,"evidence":"ran","unaddressed":"AC1","extra":{},"parse_status":"ok","parse_error":""}'
+_held_bracket() {
+  _line META "$_ANCHOR"
+  _line META "${1:-$_REC}"
+  _line META "$_HOLD"
+}
+test_block_hold_is_held() {
+  # Router order: post-spawn writes the hold, then spawn_agent_post the fail.
+  _setup
+  _line VERIFY 'verify|fail|FAIL a'
+  _line IMPLEMENT 'implement|done|re'
+  _line VERIFY 'verify|waiting|Agent launched'
+  _held_bracket
+  _line VERIFY 'verify|fail|BLOCK — AC1 needs a decision'
+  _decide
+  local ok=1
+  [ "$VERIFY_DECISION" = held ] && [ "$VERIFY_ATTEMPTS" = 1 ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_block_hold_after_fail_line_is_held() {
+  # fleetd order: the worker's fail line first, post-spawn's hold after it.
+  _setup
+  _line VERIFY 'verify|waiting|Agent launched'
+  _line VERIFY 'verify|fail|BLOCK'
+  _held_bracket
+  _decide
+  local ok=1
+  [ "$VERIFY_DECISION" = held ] && [ "$VERIFY_ATTEMPTS" = 0 ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_block_without_hold_still_retries() {
+  # No hold record (it could not be written): the BLOCK counts as a FAIL.
+  _setup
+  _line VERIFY 'verify|waiting|Agent launched'
+  _line META "${_HOLD/\"parse_status\":\"ok\"/\"parse_status\":\"invalid\"}"
+  _line VERIFY 'verify|fail|BLOCK'
+  _decide
+  local ok=1
+  [ "$VERIFY_DECISION" = retry ] && [ "$VERIFY_ATTEMPTS" = 1 ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_other_phase_hold_still_retries() {
+  _setup
+  _line VERIFY 'verify|waiting|Agent launched'
+  _line META "${_HOLD/\"phase\":\"VERIFY\"/\"phase\":\"IMPLEMENT\"}"
+  _line VERIFY 'verify|fail|FAIL'
+  _decide
+  local ok=1
+  [ "$VERIFY_DECISION" = retry ] && [ "$VERIFY_ATTEMPTS" = 1 ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_released_hold_then_fail_retries() {
+  # Released, VERIFY ran again and failed for real: attempt 1, retry.
+  _setup
+  _line VERIFY 'verify|waiting|Agent launched'
+  _held_bracket
+  _line VERIFY 'verify|fail|BLOCK'
+  _line META 'human-hold-released|info|h1'
+  _line VERIFY 'verify|waiting|Agent launched'
+  _line VERIFY 'verify|fail|FAIL criterion 2'
+  _decide
+  local ok=1
+  [ "$VERIFY_DECISION" = retry ] && [ "$VERIFY_ATTEMPTS" = 1 ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_fail_with_hold_record_counts() {
+  # Review S1: a FAIL with a (forged) hold record is an attempt, as in
+  # fleetd; two such rounds exhaust instead of looping.
+  _setup
+  local i
+  for i in 1 2; do
+    _line VERIFY 'verify|waiting|Agent launched'
+    _held_bracket "${_REC/\"BLOCK\"/\"FAIL\"}"
+    _line VERIFY 'verify|fail|FAIL forged'
+    [ "$i" = 1 ] && _line IMPLEMENT 'implement|done|re'
+  done
+  _decide
+  local ok=1
+  [ "$VERIFY_DECISION" = exhausted ] && [ "$VERIFY_ATTEMPTS" = 2 ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_hold_before_anchor_counts() {
+  # A hold and BLOCK record the agent wrote before post-spawn's anchor are
+  # not post-spawn's: the attempt counts.
+  _setup
+  _line VERIFY 'verify|waiting|Agent launched'
+  _line META "$_REC"
+  _line META "$_HOLD"
+  _line META "$_ANCHOR"
+  _line VERIFY 'verify|fail|FAIL'
+  _decide
+  local ok=1
+  [ "$VERIFY_DECISION" = retry ] && [ "$VERIFY_ATTEMPTS" = 1 ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
 # The router must call the script and must not keep the whole-log grep.
 test_router_uses_script() {
   local skill="$PLUGIN_DIR/skills/ticket-auto/SKILL.md"
@@ -384,6 +498,13 @@ _run "no terminal is never advanced" test_no_terminal_is_not_advanced
 _run "cap read from dispatch table" test_cap_read_from_table
 _run "real dispatch table cap is 2" test_default_table_cap_is_two
 _run "usage error rc 2" test_usage_rc2
+_run "#1006: a VERIFY BLOCK with its hold is held, not an attempt" test_block_hold_is_held
+_run "#1006: a hold written after the fail line is held" test_block_hold_after_fail_line_is_held
+_run "#1006: a BLOCK without a valid hold still retries" test_block_without_hold_still_retries
+_run "#1006: another phase's hold does not hold VERIFY" test_other_phase_hold_still_retries
+_run "#1006: a released hold, then a real FAIL, retries" test_released_hold_then_fail_retries
+_run "#1006: a FAIL with a hold record counts and exhausts" test_fail_with_hold_record_counts
+_run "#1006: a hold before the route anchor counts" test_hold_before_anchor_counts
 _run "router uses verify-retry-decide.sh" test_router_uses_script
 
 echo ""
