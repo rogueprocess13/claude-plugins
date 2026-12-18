@@ -103,8 +103,7 @@ ticket-retro:conditional	4179
 # allow-growth: human-cost-evidence — the complexity-axes and gate reconcile result entry, and the manifest-first human record, in pipeline-log-format.md (+715 bytes, 0.181.0)
 # allow-growth: review-finding-rule — the pr-review-severity and review-notes entry and the two runs.jsonl keys in pipeline-log-format.md (+927 bytes, 0.183.0)
 # allow-growth: auto-mode-no-complexity-hold — the Auto-mode entries section (auto gate done line, POLICY_APPROVAL_NOT_RECORDED, recorded risk line) and the strictest-mode sentence in pipeline-log-format.md (+763 bytes, 0.185.0)
-ticket-verify	177087
-ticket-verify	177055
+ticket-verify	177002
 # allow-growth: ticket-auto-record — references/record.md (fixed viewport, one frame per settled step, the record.sh append call, password rule, failures ignored), read only when recording is on and VERIFY_MODE=browser (+3,984 bytes, 0.126.0)
 # allow-growth: #761 — one paragraph each in references/build-only.md (diff-only tickets: file and diff checks, no build tool) and references/live-backend.md (api-only tickets: curl and the test command, never a browser), read only in those modes (+917 bytes, 0.126.1)
 # allow-growth: #773 — references/ac-tags.md (guard, tag kept per item, the named test, one verify-ac-tags.sh run per repository, counting and reports), read only when VERIFY_AC_TAGS=true and the ticket has a [unit] criterion (+5,863 bytes, 0.137.0)
