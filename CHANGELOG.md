@@ -17,6 +17,43 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.5 (2026-12-18) — bug round B4: small library defects
+
+- `lib/gate-check.sh` (#947): the semi-auto policy pass of a simple ticket
+  (Check 5) and the reapprove gate's pass wrote a `gate-released` every
+  time they ran, with no hold open and no idempotency key. They now write
+  one only while an entry-gate `gate-held` is open in the ticket's outbox
+  (the latest entry-gate hold has no later entry-gate release; the gate is
+  read as fleetd's `_outbox_gate` reads it), keyed
+  `<tid>:gate-released:h<seq>`, so the gate run again writes none. A pass
+  with no open hold writes no release: the pass is in the log and a policy
+  approval in its `human-approved` record, which is what
+  `human-cost-report.sh` counts as an approval. An outbox that cannot be
+  read gets the release with no key, as before. The passes on a person's
+  approval are unchanged, and so is the auto-mode branch: its release keyed
+  on the approval is the documented one (repo `CLAUDE.md`, "Human-cost
+  evidence") and stays, also with no hold, so the issue's auto-mode steps
+  1-2 still write one release per new key. Gate exit codes and
+  `GATE` log lines are unchanged. The frozen fixture
+  `lib/tests/fixtures/control-facts-off/gate.tsv` was recorded again: only
+  its outbox column changed, the 25 rows that lost a release with no hold.
+- `lib/ai-context-prep.sh` (#1007): a multi-repo pre-implementation
+  checkpoint lists its worktrees comma-separated; the first was read with
+  its trailing comma and the script exited 3. It now takes the first
+  worktree only; pass `--worktree`/`--branch` for the others. The issue's
+  fuller fix (context for every worktree) is still open.
+- `lib/pre-fix-fails.sh` (#1008): `node_modules` is no longer linked into
+  the pre-fix tree when the tree's root has `pom.xml`, `build.gradle(.kts)`
+  or `settings.gradle(.kts)`: that build runs `npm install` itself and
+  pruned the worktree's own `node_modules` through the link. Such a tree
+  gets a real copy instead (one `cp -a -H --reflink=auto`, at most 180 s;
+  `-H` follows a worktree `node_modules` that is itself a link to a shared
+  one), so npm prunes only the copy and need not install from scratch. A
+  copy that fails, runs out or is not a real folder is removed, the build
+  installs its own, and one `META|pre-fix-fails|info|node_modules copy …`
+  line is logged. With no `timeout` command the copy is skipped (same
+  line), so it is never unbounded.
+  Other projects keep the link; `.venv` and `venv` are linked as before.
 ## 0.223.4 / fleet-controller 0.139.5 (2026-12-18) — bug round B3: dead checks and detectors
 
 - `FLEET_GATE_FETCH_MAX_ATTEMPTS` now counts under phase dispatch. The

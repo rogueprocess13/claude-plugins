@@ -52,6 +52,6 @@ END_DETECT_RESUME_RESULT
 @TS@|GATE|reapprove|done|
 @TS@|META|verifier-result|info|{"verifier":"gate_check","verdict":"PASS","score":1.0,"criteria_met":1,"criteria_total":1,"attempt":1,"phase":"GATE"}
 ## outbox
-{"data":{"provenance":"policy"},"event":"gate-released","from_hint":null,"gen":0,"idem":null,"tid":"DRF-1","ts":"@TS@"}
+(absent)
 ## manifest after
 {"approval_provenance":"policy","approved":true,"blocked_by":[],"dispatch":false,"initiative":null,"last_approval":{"at":"@TS@","provenance":"policy"},"stage":"Ready","type":null}
