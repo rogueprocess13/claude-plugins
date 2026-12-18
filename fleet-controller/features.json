@@ -974,7 +974,7 @@
       "default": "off",
       "on_value": "shadow",
       "category": "feature",
-      "summary": "Shadow mode for the initiative review (brief coverage and cross-ticket contracts): runs the two reviewer agents in draft revise round 1 and records their findings without blocking. Not wired yet; off, and any value other than shadow, do nothing.",
+      "summary": "Shadow mode for the initiative review (brief coverage and cross-ticket contracts): runs the two reviewer agents once per draft readiness gate run, before any revise round, and records their findings in an advisory section of the gate report without blocking or changing a verdict. off, and any other value (which warns once), run nothing.",
       "requires": [],
       "recommend": "situational",
       "why": "Measures the initiative reviewers on real runs before any of their findings can block. Offline they found 4 of 4 core brief losses and 6 of 8 cross-ticket cases. Turn on only for evidence runs after the decisions report and open-gap overlap changes land.",

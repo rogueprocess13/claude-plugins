@@ -17,6 +17,35 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.4 / fleet-controller 0.139.5 (2026-12-18) — bug round B3: dead checks and detectors
+
+- `FLEET_GATE_FETCH_MAX_ATTEMPTS` now counts under phase dispatch. The
+  reconciler counted its own `META|gate-fetch-probe|fail` lines only after a
+  `META|gate-held` marker, which only the router's SKILL.md writes, so under
+  phase dispatch the count stayed 0 and a tracker outage held a ticket
+  forever. The count now starts at the store hold row's `held_at`, which
+  fleetd writes; a line stamped later than now does not count, and a
+  `META|gate-held` line a worker writes does not reset it. A row without
+  `held_at` counts from the marker as before. On the router path every probe
+  line is written after the row exists, so the count is the same, with one
+  difference: a person who runs /ticket-auto again during the hold no longer
+  starts the count again (that run used to write a new marker), so the gate
+  can stop sooner. A worker can still add or remove probe lines in the
+  pipeline log, as before; it can no longer reset the count with a marker.
+- The directive second look runs again. Since the live pull request read was
+  added to the merge rule, the action after the reads is `merge`, never
+  `live`, so the question "did the epic's Branch Directive change during the
+  reads" was asked only in a managed deployment. It is now asked on `merge`,
+  managed or not. With `FLEET_CONTROL_FACTS` off the answer is always empty,
+  so nothing changes at defaults.
+- Fleet detectors see a gate hold that fleetd parks in its store under phase
+  dispatch when the deployment is not managed: `_pipeline_is_held` and
+  `fleet_detect_all` ask the store when `FLEET_PHASE_DISPATCH_ENABLE=true`
+  too (before, managed only). With phase dispatch off and not managed no
+  store is read. Cost: one read-only store query per scan (about 75 ms for a
+  200-ticket store).
+- `features.json`: the `PLANNER_INITIATIVE_REVIEW` entry no longer says
+  "Not wired yet" and says what `shadow` runs (GitHub #944).
 ## 0.223.3 (2026-12-18) — verify finds nested repos and says why the stack did not start
 
 - `lib/verify-env-up.sh` finds a repository one level deeper under
