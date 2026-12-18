@@ -238,13 +238,40 @@ test_the_read_takes_the_lock_and_writes_nothing() {
   pid=$!
   sleep 0.5
   got=$(_detect "$ws" 'fleet_queued_snapshot "$ws"')
-  _want "lock held by a writer" "|" "$got" || rc=1
+  _want "lock held by a writer" "unknown" "$got" || rc=1
+  pkill -P "$pid" 2>/dev/null || true
   kill "$pid" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
   [ "$(sha256sum "$q")" = "$before" ] || {
     echo "the queue file changed" >&2
     rc=1
   }
+  rm -rf "$ws"
+  return "$rc"
+}
+
+# A queue whose lock a writer holds past the wait is not read this scan.
+# The ticket may only wait for a slot, so no detector gives it, or any other
+# ticket of that scan, more than a WARN: the old kill does not come back.
+test_a_busy_lock_is_at_most_a_warn() {
+  local ws got rc=0 q pid
+  ws=$(_ws)
+  q=$(_queue "$ws")
+  _entry QT-7 "$(_ago '5 minutes ago')" >"$q"
+  : >"$q.lock"
+  flock -x "$q.lock" sleep 20 &
+  pid=$!
+  sleep 0.5
+  got=$(_detect "$ws" "$_ONE")
+  _want "stall abandoned, lock busy" "1 1" "$got" || rc=1
+  got=$(_detect "$ws" "$_ALL")
+  case "$got" in "1 "*"capped at warn"*) ;; *) echo "detect_all, lock busy: $got" >&2 && rc=1 ;; esac
+  pkill -P "$pid" 2>/dev/null || true
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  # The lock free again: the scan reads the queue and the ticket waits.
+  got=$(_detect "$ws" "$_ONE")
+  _want "lock free again" "0 0" "$got" || rc=1
   rm -rf "$ws"
   return "$rc"
 }
@@ -268,6 +295,7 @@ _run "a running worker is judged as before" test_a_running_worker_is_judged_as_b
 _run "two users: the spawner says what runs" test_two_users_ask_the_spawner
 _run "a refused queue is not queued" test_a_refused_queue_is_not_queued
 _run "the read takes the lock and writes nothing" test_the_read_takes_the_lock_and_writes_nothing
+_run "a busy lock is at most a WARN" test_a_busy_lock_is_at_most_a_warn
 _run "a hold wins over the queue" test_a_hold_wins_over_the_queue
 
 echo ""
