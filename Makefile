@@ -93,6 +93,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-env-check.sh
 	bash ticket-auto-pipeline/lib/tests/test-claude-md-setting.sh
 	bash ticket-auto-pipeline/lib/tests/test-workspace-claude-md.sh
+	bash ticket-auto-pipeline/lib/tests/test-wiki-note.sh
 	bash ticket-auto-pipeline/lib/tests/test-readiness-env-check.sh
 	bash ticket-auto-pipeline/lib/tests/test-playwright-setup.sh
 	bash ticket-auto-pipeline/lib/tests/test-skill-shadow.sh

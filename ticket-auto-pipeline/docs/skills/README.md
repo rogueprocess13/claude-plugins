@@ -38,6 +38,7 @@ The ticket-auto-pipeline ships 25 skills that automate the full Linear ticket li
 | [ticket-record-stitch](ticket-record-stitch.md) | Builds a video from the recordings of tickets run with `--record` |
 | [ticket-reproduce](ticket-reproduce.md) | Confirms a bug exists via Playwright before implementation starts |
 | [wiki-maintenance](wiki-maintenance.md) | Incorporates ticket-implement errata entries into wiki flow files |
+| [wiki-note](wiki-note.md) | Files notes from memory files, handoffs, a person or openspec changes into the wiki as errata entries |
 
 ---
 

@@ -91,37 +91,20 @@ WIKI_ROOT = {resolved absolute path}
 
 ## Step 1 — Discover unresolved errata
 
-List all markdown files under `{WIKI_ROOT}` recursively, excluding `index.md`:
+List every errata entry of the wiki, one tab-separated row each (file, kind, ref, gap, fix):
 
 ```bash
-find {WIKI_ROOT} -name "*.md" ! -name "index.md" | sort
+bash ~/.claude/skills/lib/wiki-note.sh list --wiki-root "{WIKI_ROOT}"
 ```
 
-For each file, grep for `## Errata` — if found, read the errata section. Parse each entry to identify:
+`kind` is `ticket` (`ref` is the ticket id) or the kind of a note filed by `wiki-note` (`memory`, `handoff`, `manual`, `openspec`; `ref` names its source). A non-zero exit means the list is unknown, never empty: log it, leave every entry in place and go on to Step 2.5.
 
-- **Ticket ID** — the ticket that discovered the gap (provenance tag, e.g. `ABC-47`)
-- **Gap** — what was missed, in terms of code/paths — not dates, not outcome labels
-- **Fix** — what should be added/changed
+Every entry under `## Errata` is unresolved by construction: once incorporated it is deleted
+(Step 2c), not struck through. Git history is the audit trail.
 
-Every entry under `## Errata` is unresolved by construction — once an entry is incorporated it is
-deleted (see Step 2c), not struck through. Git history is the audit trail for what was fixed and
-when; the wiki file itself only ever shows current, actionable gaps.
+If there are no rows, report `No unresolved errata — skipping to Step 2.5 (ai-context.md synthesis).` and go on to **Step 2.5**; do NOT stop here. Gating Step 2.5 on errata would drop the findings of successful tickets whenever no ticket logged a gap.
 
-If no unresolved entries exist across all files, report:
-```
-No unresolved errata — skipping to Step 2.5 (ai-context.md synthesis).
-```
-then go on to **Step 2.5**; do NOT stop here. Gating Step 2.5 on errata would drop the
-findings of successful tickets whenever no ticket logged a gap.
-
-If entries exist, summarize:
-```
-## Unresolved errata
-
-| File | Ticket | Gap (summary) |
-|------|--------|---------------|
-| flows/billing.md | ABC-52 | BodyServiceResourceUsage.reference field use undocumented |
-```
+Otherwise summarize them as a `| File | Kind | Ref | Gap (summary) |` table.
 
 **Style rule — applies to every write this skill makes**, both here and in Step 2.5/2.6:
 what the code does and where it lives (repo-relative paths, never line numbers — those drift
@@ -339,5 +322,5 @@ D13): they warn, the report carries the count, and a human handles them on a lat
 ## Notes
 
 - **If an errata entry is unclear** — mark it with `<!-- UNCLEAR: {why} -->` and skip it instead of resolving.
-- **Source is authoritative** — if an errata entry contradicts the wiki flow, trust the errata (it comes from actual ticket implementation). Verify by reading the referenced source code if needed.
+- **Ticket entries outrank the flow** — if a `ticket` entry contradicts the wiki flow, trust the entry (it comes from ticket work); verify in the source code if needed. A note of any other kind is a claim: verify it first (`references/errata-fix.md`).
 

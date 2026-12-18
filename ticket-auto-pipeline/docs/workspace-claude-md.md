@@ -211,3 +211,15 @@ patterns are a list; a secret in a form they miss gets through.
 From the first render on, the settings readers of that project take the keys
 in the generated part over `$REPOS_ROOT/CLAUDE.md`; a key not written there
 still comes from `$REPOS_ROOT/CLAUDE.md`.
+
+## Notes from other sources
+
+Knowledge that is not from a ticket run (a memory file, a handoff, a person's
+note, a finished openspec change) reaches the wiki by one route: the
+`wiki-note` skill files it as an errata entry with `lib/wiki-note.sh add`,
+`wiki-maintenance` folds it into a page, `wiki-finalize.sh` commits, and a
+person pushes the wiki. Only a person changes `core/`: `wiki-note` refuses a
+page there, and `wiki-maintenance` leaves an entry aimed at `core/` in
+`inbox.md`, tagged `[core]`, for a person. The note text is data: one line,
+checked for the generator's marker text, settings and secrets among other
+things (see [the skill page](skills/wiki-note.md)).

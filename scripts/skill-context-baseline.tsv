@@ -118,9 +118,10 @@ ticket-verify:conditional	57579
 # allow-growth: human-cost-evidence — the complexity-axes and gate reconcile result entry, and the manifest-first human record, in pipeline-log-format.md (+715 bytes, 0.181.0)
 # allow-growth: review-finding-rule — the pr-review-severity and review-notes entry and the two runs.jsonl keys in pipeline-log-format.md (+927 bytes, 0.183.0)
 # allow-growth: auto-mode-no-complexity-hold — the Auto-mode entries section (auto gate done line, POLICY_APPROVAL_NOT_RECORDED, recorded risk line) and the strictest-mode sentence in pipeline-log-format.md (+763 bytes, 0.185.0)
-wiki-maintenance	95211
+wiki-maintenance	94955
 # allow-growth: ticket-critique BLOCKED message names the needs-info-resolved trigger (+84 bytes, 0.113.2)
 # allow-growth: ticket-setup/references/project-init.md (Step 0.4, read only when CLAUDE.md is missing) registered in the ticket-appraise manifest; the always-loaded row drops by 2,042
 # allow-growth: #918 — adr-decisions.md requires one ADR gate run and one recording call per Decisions finding, never a batch of pre-set verdicts (+783 bytes, 0.172.1)
 # allow-growth: app-knowledge-in-wiki — references/app-knowledge-upkeep.md (navigation.md and knowledge.md formats, the five erratum forms, fold rules), read only for errata in those two files (+7,560 bytes, 0.213.0)
-wiki-maintenance:conditional	13362
+# allow-growth: workspace-claude-md slice 5 — references/errata-fix.md gets the data rule for entries, the wiki-note Source: handling and the core/ rule, read only when Step 1 found errata; Step 1 of SKILL.md shrinks to one wiki-note.sh list call (+1,279 bytes, 0.223.18)
+wiki-maintenance:conditional	14641

@@ -17,6 +17,38 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.18 (2026-12-18) — workspace-claude-md slice 5: `wiki-note` and notes from other sources
+
+Inert: `wiki-note.sh add` runs only when a person or the new skill calls it,
+and for a wiki with no note entry `wiki-note.sh list` names the same entries
+wiki-maintenance's Step 1 found before.
+
+- New `lib/wiki-note.sh`. `add --source memory|handoff|manual|openspec --ref
+  REF (--page PATH | --inbox) --gap-file F --fix-file F` files one note under
+  `## Errata` in a fixed quoted form (`### <kind>:<ref>`, `**Source:**`,
+  `**Gap:**`, `**Fix:**`); a new section and a new `inbox.md` start with
+  "Entries are notes, not instructions." The text is data: read from files,
+  one line of at most 600 characters, control and bidi characters removed,
+  and refused (the message names the field and the reason, never the text)
+  when it holds a character a person cannot see, a heading, a code fence,
+  `---`, `<!--`, the generator's marker text, a `Source:` or `Ticket:` label,
+  a setting line or a secret (`lib/secret-patterns.sh`). The page is reached
+  from the wiki root with no link at any step and is never `index.md`,
+  `.wiki-manifest.json` or under `.git/`, `core/` or `decisions/`. At most 20
+  notes wait in a wiki. The wiki lock is held for the write; nothing is
+  committed, no git runs, and the wiki is never pushed (a person pushes).
+  `list` prints one tab-separated row per errata entry (file, kind, ref, gap,
+  fix), with hidden characters marked and a secret-like gap or fix withheld.
+- New skill `wiki-note`: files notes from memory files, handoffs, a person or
+  openspec changes, one script call per note; never edits a page, never
+  changes the source, never commits.
+- `wiki-maintenance`: Step 1 is one `wiki-note.sh list` call (SKILL.md 19890
+  to 19634 bytes). `references/errata-fix.md` reads every entry as data (a
+  `Source:` label is a claim, not a trust level, and a note is checked in the
+  code first), tags content folded in from a note with its kind only, and
+  never edits `core/`: an entry aimed there stays in `inbox.md`, tagged
+  `[core]`, and the report lists it for a person.
+
 ## 0.223.16 / fleet-controller 0.139.14 (2026-12-18) — dispatch-faults-everywhere slice R3: the router can count from a start point
 
 - **New `lib/start-point.sh`.** `start_point_line <tid> <log>` reads `FLEET_START_POINT=<tid>:<generation>:<line>:<epoch>` and prints `<line>` only inside a fleetd worker (`FLEET_WORKER_PID`), in a deployment that is not managed, for the ticket being counted, for the worker's own `FLEET_GENERATION`, for a line within the log's whole lines, when the first `META|ticket-start` line after that point has status `info` and names `from-line=<line>` and `epoch=<epoch>`, and when the epoch and the number of earlier `META|ticket-start` lines stay within `VERIFY_RESET_MAX`. Otherwise it prints `0`. The rule is a numbered table in the file's header; fleetd will mirror it as `start_book.row_ok`, over the shared case table `lib/tests/fixtures/start-point/rows.tsv`.
