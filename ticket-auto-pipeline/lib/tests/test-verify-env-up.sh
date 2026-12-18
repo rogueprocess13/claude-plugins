@@ -355,9 +355,37 @@ for c in $VE_UP_CASES; do
   _ws_rm
 done
 
-echo "=== stage 3: VERIFY_ENV_START_FAILED names why (#993) ==="
-# env-start.sh's last stderr lines ride on the gate-stop line: one line, no
-# pipes, NAME=value redacted, at most 200 chars. The code stays first.
+echo "=== stage 2: the fallback prefers depth 1 and follows no link back (#989) ==="
+# A second clone of a flat repo one level down (archive/svc-a) never hides the
+# flat one, and a link folder pointing back at REPOS_ROOT lists nothing twice.
+_ws_new
+_lock_take
+_mk_repo svc-a
+_mk_repo archive/svc-a
+_wt_nested "flat wins" "" 1
+[ "$(git -C "$WS/repos/svc-a" worktree list | grep -c "verify-worktrees/svc-a/$TID")" = 1 ] &&
+  _ok "flat wins: the worktree belongs to the flat svc-a" || _ko "flat wins: $(git -C "$WS/repos/svc-a" worktree list)"
+! grep -q 'another repo under REPOS_ROOT' "$TAP_LOG" && _ok "flat wins: no ambiguity" || _ko "flat wins: $(cat "$TAP_LOG")"
+: >"$TAP_LOG"
+_wt_nested "flat wins (named)" "svc-a" 1
+_ws_rm
+
+_ws_new
+_lock_take
+_mk_repo svc-a
+_mk_repo svc-b
+ln -s . "$WS/repos/cur"
+ln -s "$WS/repos" "$WS/repos/again"
+mkdir -p "$WS/repos/group"
+ln -s "$WS/repos/svc-a" "$WS/repos/group/svc-a-link"
+_wt_nested "link folder" "" 2
+! grep -q 'verify-worktree-skip' "$TAP_LOG" && _ok "link folder: nothing listed twice or skipped" || _ko "link folder: $(cat "$TAP_LOG")"
+_ws_rm
+
+echo "=== stage 3: VERIFY_ENV_START_FAILED names why, in a local line only (#993) ==="
+# The gate-stop line stays exactly as before (fleet-reconcile posts its text
+# after " — " to Slack); env-start.sh's last stderr lines, cleaned and
+# redacted, go on a VERIFY|env-start-reason|info line before it.
 _ws_new
 _up_case up_envstart_fail
 cat >"$WS/tickets/env-start.sh" <<'STUB'
@@ -365,29 +393,101 @@ cat >"$WS/tickets/env-start.sh" <<'STUB'
 echo "args: $*" >>"${STUB_CALLS:-/dev/null}"
 echo "starting svc-a" >&2
 printf '\033[31m[env-start] HARD STOP: svc-a port 8080 in use|busy\033[0m\n' >&2
-echo "DB_PASSWORD=hunter2 API_TOKEN='s e c' x" >&2
-head -c 400 /dev/zero | tr '\0' 'z' >&2
-echo >&2
+echo "DB_PASSWORD=hunter2 x" >&2
 exit 7
 STUB
 rc=0
 (cd "$WS" && bash "$VEU" up "$TID" --branch "$VE_BRANCH" --tickets-root "$WS/tickets" --local-url "http://localhost:3000") 2>"$WS/err" || rc=$?
 _up_unenv
 _same "start reason: exit" 7 "$rc"
-stop=$(grep '|META|gate-stop|fail|' "$TAP_LOG" | cut -d'|' -f5-)
-case "$stop" in "VERIFY_ENV_START_FAILED — env-start.sh exited 7 — [env-start] HARD STOP: svc-a port 8080 in use/busy DB_PASSWORD=[redacted] API_TOKEN=[redacted] x zzz"*)
-  _ok "start reason: on the gate-stop line"
-  ;;
-*) _ko "start reason: $stop" ;;
-esac
-[ "$(grep -c '|META|gate-stop|fail|' "$TAP_LOG")" = 1 ] && [ "$(grep '|META|gate-stop|' "$TAP_LOG" | awk -F'|' '{print NF}')" = 5 ] &&
-  _ok "start reason: one line, no extra pipe" || _ko "start reason: $(cat "$TAP_LOG")"
-! grep -q -e hunter2 -e 's e c' -e $'\x1b' "$TAP_LOG" && _ok "start reason: values and colour codes stripped" || _ko "start reason: leaked"
-reason=${stop#VERIFY_ENV_START_FAILED — env-start.sh exited 7 — }
-[ "${#reason}" -le 200 ] && _ok "start reason: at most 200 chars" || _ko "start reason: ${#reason} chars"
+_same "start reason: gate-stop line unchanged" "VERIFY_ENV_START_FAILED — env-start.sh exited 7" \
+  "$(grep '|META|gate-stop|fail|' "$TAP_LOG" | cut -d'|' -f5-)"
+_same "start reason: local reason line, before the gate-stop" \
+  "VERIFY|env-start-reason|info|starting svc-a [env-start] HARD STOP: svc-a port 8080 in use/busy DB_PASSWORD=[redacted] x
+META|gate-stop|fail|VERIFY_ENV_START_FAILED — env-start.sh exited 7" \
+  "$(grep -E '\|VERIFY\|env-start-reason\||\|META\|gate-stop\|' "$TAP_LOG" | cut -d'|' -f2-)"
+! grep -q -e hunter2 -e $'\x1b' "$TAP_LOG" && _ok "start reason: values and colour codes stripped" || _ko "start reason: leaked"
 grep -q 'hunter2' "$WS/err" && _ok "start reason: env-start stderr still reaches the caller" || _ko "start reason: stderr lost"
-(source "$WS/lib/verify-checkpoint.sh" && [ "$(printf '%s\n' "$stop" | grep -Ec "$VERIFY_ENV_BLOCK_RE")" = 1 ]) &&
-  _ok "start reason: still an env block code" || _ko "start reason: VERIFY_ENV_BLOCK_RE no longer matches"
+[ -z "$(ls "$WS/scratch" | grep 'verify-env-start-err')" ] && _ok "start reason: scratch file removed" || _ko "start reason: $(ls "$WS/scratch")"
+_ws_rm
+
+# Unchanged when env-start.sh writes no stderr: no reason line.
+_ws_new
+_up_case up_envstart_fail
+rc=0
+(cd "$WS" && bash "$VEU" up "$TID" --branch "$VE_BRANCH" --tickets-root "$WS/tickets" --local-url "http://localhost:3000") 2>/dev/null || rc=$?
+_up_unenv
+! grep -q 'env-start-reason' "$TAP_LOG" && _ok "start reason: none without stderr" || _ko "start reason: $(cat "$TAP_LOG")"
+_ws_rm
+
+# No private scratch file (ticket_tmp_path fails): stderr stays inherited,
+# no file anywhere, the gate-stop line as before.
+_ws_new
+_up_case up_envstart_fail
+printf 'ticket_tmp_path() { return 1; }\n' >>"$WS/lib/ticket-tmp.sh"
+printf '#!/usr/bin/env bash\necho "HARD STOP: inherited" >&2\nexit 7\n' >"$WS/tickets/env-start.sh"
+rc=0
+(cd "$WS" && bash "$VEU" up "$TID" --branch "$VE_BRANCH" --tickets-root "$WS/tickets" --local-url "http://localhost:3000") 2>"$WS/err" || rc=$?
+_up_unenv
+grep -q 'HARD STOP: inherited' "$WS/err" && ! grep -q 'env-start-reason' "$TAP_LOG" &&
+  _ok "no scratch dir: stderr inherited, no reason line" || _ko "no scratch dir: $(cat "$TAP_LOG")"
+[ -z "$(ls -A "$WS" | grep '^\.')" ] && _ok "no scratch dir: no stray temp file in the working dir" || _ko "no scratch dir: $(ls -A "$WS")"
+_ws_rm
+
+# SIGTERM while env-start.sh runs: the trap copies its stderr out and removes the file.
+_ws_new
+_up_case up_ok_all
+printf '#!/usr/bin/env bash\necho "args: $*" >>"$STUB_CALLS"\necho "half started" >&2\nsleep 30\n' >"$WS/tickets/env-start.sh"
+(cd "$WS" && exec bash "$VEU" up "$TID" --branch "$VE_BRANCH" --tickets-root "$WS/tickets" --local-url "http://localhost:3000") 2>"$WS/err" &
+pid=$!
+for _ in $(seq 1 100); do
+  [ -s "$STUB_CALLS" ] && break
+  sleep 0.1
+done
+sleep 0.3
+kill -TERM "$pid"
+wait "$pid" || true
+_up_unenv
+grep -q 'half started' "$WS/err" && _ok "SIGTERM: env-start stderr copied out" || _ko "SIGTERM: stderr lost"
+[ -z "$(ls "$WS/scratch" | grep 'verify-env-start-err')" ] && _ok "SIGTERM: scratch file removed" || _ko "SIGTERM: $(ls "$WS/scratch")"
+pkill -f "$WS/tickets/env-start.sh" 2>/dev/null || true
+_ws_rm
+
+# One check per secret shape, on _veu_start_reason directly.
+_ws_new
+_reason() { # stderr text -> reason
+  printf '%s\n' "$1" >"$WS/stderr.txt"
+  (source "$VEU" && _veu_start_reason "$WS/stderr.txt")
+}
+_red() { # label input must-not-contain
+  local got
+  got=$(_reason "$2")
+  case "$got" in *"$3"*) _ko "redact $1: $got" ;; *"[redacted]"*) _ok "redact $1" ;; *) _ko "redact $1: no mark: $got" ;; esac
+}
+_red "NAME=value" "DB_PASSWORD=hunter2" hunter2
+_red "NAME = value" "PGPASSWORD = pw4" pw4
+_red "quoted value" "API_TOKEN='s e c'" "s e c"
+_red "Bearer" "Authorization: Bearer abc.def" abc.def
+_red "token x" "using token t0k3n now" t0k3n
+_red "URL credentials" "clone https://deploy:s3cr3tPass@github.com/x" s3cr3tPass
+_red "JSON secret key" '{"password": "pw123", "name":"ok"}' pw123
+_red "JSON token key" '{"token":"tk9"}' tk9
+_red "password: x" "password: hunter5" hunter5
+_red "--password x" "--password hunter3" hunter3
+_red "--token x" "--token tk7" tk7
+_red "ghp_" "found ghp_abc123" ghp_abc123
+_red "gho_" "found gho_abc123" gho_abc123
+_red "github_pat_" "found github_pat_11abc" github_pat_11abc
+_red "sk-" "found sk-ant-api03-x" sk-ant-api03-x
+_red "xoxb-" "found xoxb-123-456" xoxb-123-456
+_red "xoxp-" "found xoxp-123" xoxp-123
+_red "lin_api_" "found lin_api_abc" lin_api_abc
+_red "AKIA" "found AKIAIOSFODNN7EXAMPLE" AKIAIOSFODNN7EXAMPLE
+_red "long run" "blob $(printf 'q%.0s' $(seq 1 40))" qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq
+_same "keeps plain text" "[env-start] HARD STOP: svc-a port 8080 in use/busy task-runner" "$(_reason "[env-start] HARD STOP: svc-a port 8080 in use|busy task-runner")"
+_same "last 3 non-empty lines" "b c d" "$(_reason $'a\n\nb\nc\n\nd\n')"
+r=$(_reason "x $(printf 'é—%.0s' $(seq 1 150))")
+_same "200 characters, not bytes" 200 "$(printf '%s' "$r" | python3 -c 'import sys; print(len(sys.stdin.buffer.read().decode("utf-8")))' 2>&1)"
 _ws_rm
 
 echo "=== stage 3: no env-start.sh means a pre-started stack (#865) ==="

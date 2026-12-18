@@ -64,9 +64,9 @@
 # runs as usual. No curl, or no --local-url, skips the probe with a
 # META|gate-warn. Success leaves the lock held for the criteria. Any other
 # exit releases it: a failing step, an env-start.sh failure
-# (META|gate-stop|fail|VERIFY_ENV_START_FAILED — env-start.sh exited <n>
-# [— <its last stderr lines, cleaned, at most 200 chars>], and its exit code
-# returned), and SIGTERM/SIGINT/SIGHUP — the EXIT trap is installed before the
+# (META|gate-stop|fail|VERIFY_ENV_START_FAILED — env-start.sh exited <n>,
+# after a local VERIFY|env-start-reason|info|<its last stderr lines, cleaned
+# and redacted> line, and its exit code returned), and SIGTERM/SIGINT/SIGHUP — the EXIT trap is installed before the
 # acquire, and env-start.sh runs as a waited-on child so a signal is handled
 # at once (the child gets SIGTERM). The trap releases only a lock this run
 # took: a timed-out acquire never touches another ticket's holder. SIGKILL
@@ -136,6 +136,8 @@ _veu_source_libs() {
   source "$_VEU_DIR/verify-worktree.sh"
   # shellcheck source=/dev/null
   source "$_VEU_DIR/verify-lock.sh" 2>/dev/null || true
+  # shellcheck source=/dev/null
+  source "$_VEU_DIR/ticket-tmp.sh" 2>/dev/null || true
 }
 
 # ── served-check (stage 1) ──────────────────────────────────────────────────
@@ -192,21 +194,34 @@ _veu_stop() { # gate-stop-msg stderr-msg
 # directly under REPOS_ROOT that has a .git, or one level deeper inside a
 # directory that is not itself a repo (repos grouped in folders such as
 # microservices/<svc>, #989; the depth the ticket-dir resolver accepts).
-# Dot folders (.verify-worktrees, .ticket-auto) are never searched.
+# Depth 1 is listed as before. One level deeper: a link is never followed
+# (a link folder pointing back at REPOS_ROOT would list every repo twice), a
+# repo already listed (same `pwd -P`) is not listed again, and a name a depth-1
+# repo has always belongs to that repo (the resolver's rule too). Dot folders
+# (.verify-worktrees, .ticket-auto) are never searched.
 _veu_repo_paths() { # tickets_root(pwd -P, may be empty)
-  local tickets="$1" d e
+  local tickets="$1" d e real nl=$'\n' seen=$'\n' flat=$'\n'
   for d in "$REPOS_ROOT"/*/; do
     d="${d%/}"
-    [ -d "$d" ] || continue
+    [ -d "$d/.git" ] || continue
+    real=$(cd "$d" && pwd -P) || continue
+    [ "$real" != "$tickets" ] || continue
+    seen+="$real$nl"
+    flat+="${d##*/}$nl"
+    printf '%s\n' "${d##*/}"
+  done
+  for d in "$REPOS_ROOT"/*/; do
+    d="${d%/}"
+    [ -d "$d" ] && [ ! -L "$d" ] && [ ! -d "$d/.git" ] || continue
     [ -z "$tickets" ] || [ "$(cd "$d" && pwd -P)" != "$tickets" ] || continue
-    if [ -d "$d/.git" ]; then
-      printf '%s\n' "${d##*/}"
-      continue
-    fi
     for e in "$d"/*/; do
       e="${e%/}"
-      [ -d "$e/.git" ] || continue
-      [ -z "$tickets" ] || [ "$(cd "$e" && pwd -P)" != "$tickets" ] || continue
+      [ -d "$e/.git" ] && [ ! -L "$e" ] || continue
+      case "$flat" in *"$nl${e##*/}$nl"*) continue ;; esac
+      real=$(cd "$e" && pwd -P) || continue
+      [ "$real" != "$tickets" ] || continue
+      case "$seen" in *"$nl$real$nl"*) continue ;; esac
+      seen+="$real$nl"
       printf '%s\n' "${d##*/}/${e##*/}"
     done
   done
@@ -332,22 +347,50 @@ _veu_prestarted() {
   return 0
 }
 
-# _veu_start_reason <stderr-file>: why env-start.sh failed, for the
-# gate-stop line (#993). Its last 3 non-empty stderr lines on one line,
-# colour codes and control characters removed, `|` turned into `/` (the log
-# is pipe-delimited), anything shaped NAME=value (an echoed env value or
-# secret) replaced by NAME=[redacted], at most 200 characters. Empty when
-# env-start.sh wrote nothing to stderr.
+# _veu_start_reason <stderr-file>: why env-start.sh failed (#993), for a
+# local VERIFY|env-start-reason|info line. Never put on the gate-stop line:
+# fleet-reconcile.sh posts the text after " — " there to Slack. Its last 3
+# non-empty stderr lines on one line: colour codes and control characters
+# removed, `|` turned into `/`, secret-shaped text replaced by [redacted]
+# (NAME=value and NAME = value, `Bearer x`, `token x`, `password: x`,
+# `--password x`, URL credentials, JSON values of secret-named keys, known
+# token prefixes, any run of 32+ token characters), at most 200 characters
+# (not bytes). Empty when env-start.sh wrote nothing, or with no python3.
 _veu_start_reason() {
   [ -s "$1" ] || return 0
-  sed -e 's/\x1b\[[0-9;]*[A-Za-z]//g' "$1" 2>/dev/null |
-    tr -d '\000-\010\013\014\016-\037\177' | tr '\r' '\n' |
-    grep -v '^[[:space:]]*$' | tail -n 3 |
-    sed -E "s/([A-Za-z_][A-Za-z0-9_]*)=(\"[^\"]*\"|'[^']*'|[^[:space:]]*)/\1=[redacted]/g" |
-    tr '\n|' ' /' | tr -s ' ' | sed -e 's/^ //' -e 's/ $//' | cut -c1-200
+  command -v python3 >/dev/null 2>&1 || return 0
+  python3 -I - "$1" <<'PY' 2>/dev/null || true
+import re, sys
+raw = open(sys.argv[1], 'rb').read()[-65536:].decode('utf-8', 'replace')
+raw = re.sub(r'\x1b\[[0-9;?]*[A-Za-z]', '', raw).replace('\r', '\n').replace('\t', ' ')
+raw = re.sub(r'[\x00-\x09\x0b-\x1f\x7f]', '', raw)
+t = ' '.join([l for l in raw.split('\n') if l.strip()][-3:])
+I = re.I
+SECRET = r'(?:pass(?:wd|word)?|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth|credential)'
+R = '[redacted]'
+t = re.sub(r'://[^/@\s]+@', '://' + R + '@', t)
+t = re.sub(r'\b(Bearer|Basic|token)\s+(?!\[redacted\])\S+', lambda m: m.group(1) + ' ' + R, t, flags=I)
+t = re.sub(r'("[^"]*' + SECRET + r'[^"]*"\s*:\s*)"[^"]*"', lambda m: m.group(1) + '"' + R + '"', t, flags=I)
+t = re.sub(r'(--?[A-Za-z0-9_-]*' + SECRET + r'[A-Za-z0-9_-]*)(\s+|=)(?!-)(\S+)', lambda m: m.group(1) + m.group(2) + R, t, flags=I)
+t = re.sub(r'\b([A-Za-z0-9_.-]*' + SECRET + r'[A-Za-z0-9_.-]*)\s*:\s+(?!\[redacted\])(\S+)', lambda m: m.group(1) + ': ' + R, t, flags=I)
+t = re.sub(r'\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*("[^"]*"|\'[^\']*\'|\S+)', lambda m: m.group(1) + '=' + R, t)
+t = re.sub(r'(?<![A-Za-z0-9])(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|sk-|xox[abpr]-|lin_api_|AKIA)[A-Za-z0-9_-]*', R, t)
+t = re.sub(r'[A-Za-z0-9_-]{32,}', R, t)
+t = re.sub(r'\s+', ' ', t.replace('|', '/')).strip()
+sys.stdout.write(t[:200])
+PY
 }
 
 _VEU_CHILD=""
+_VEU_ERR=""
+# _veu_err_flush: copy env-start.sh's captured stderr to ours, then remove
+# the file. Called after env-start.sh returns and from the EXIT trap.
+_veu_err_flush() {
+  [ -n "$_VEU_ERR" ] || return 0
+  cat "$_VEU_ERR" >&2 2>/dev/null || true
+  rm -f "$_VEU_ERR" 2>/dev/null || true
+  _VEU_ERR=""
+}
 veu_start() { # tid tickets_root services claude_md local_url
   local tid="$1" tickets_root="$2" services="$3" claude_md="$4" local_url="$5" rc=0
   if [ ! -f "$tickets_root/env-start.sh" ]; then
@@ -356,26 +399,40 @@ veu_start() { # tid tickets_root services claude_md local_url
   fi
   verify_env_init "$tid" "$claude_md" || true
   eval "$(verify_worktree_exports "$tid")"
-  # env-start.sh's stderr goes to a private file, copied to our stderr once it
-  # ends, so its last lines can name the cause in the gate-stop line (#993).
-  local _err _why=""
-  _err=$(mktemp 2>/dev/null) || _err=/dev/null
-  if [ -n "$services" ]; then
+  # env-start.sh's stderr goes to a file in the private scratch dir, copied to
+  # our stderr once env-start.sh returns (or by the EXIT trap), so its last
+  # lines can name the cause (#993). No file: stderr stays inherited.
+  local _why="" _base=""
+  _VEU_ERR=""
+  if declare -f ticket_tmp_path >/dev/null 2>&1; then
+    _base=$(ticket_tmp_path "$tid" verify-env-start-err 2>/dev/null) || _base=""
+  fi
+  if [ -n "$_base" ]; then
+    _VEU_ERR=$(mktemp "${_base}.XXXXXX" 2>/dev/null) || _VEU_ERR=""
+  fi
+  if [ -n "$_VEU_ERR" ]; then
+    if [ -n "$services" ]; then
+      # shellcheck disable=SC2086
+      bash "$tickets_root/env-start.sh" --restart $services gateway-fe 2>"$_VEU_ERR" &
+    else
+      bash "$tickets_root/env-start.sh" 2>"$_VEU_ERR" &
+    fi
+  elif [ -n "$services" ]; then
     # shellcheck disable=SC2086
-    bash "$tickets_root/env-start.sh" --restart $services gateway-fe 2>"$_err" &
+    bash "$tickets_root/env-start.sh" --restart $services gateway-fe &
   else
-    bash "$tickets_root/env-start.sh" 2>"$_err" &
+    bash "$tickets_root/env-start.sh" &
   fi
   _VEU_CHILD=$!
   wait "$_VEU_CHILD" || rc=$?
   _VEU_CHILD=""
-  if [ "$_err" != /dev/null ]; then
-    cat "$_err" >&2 2>/dev/null || true
-    [ "$rc" -eq 0 ] || _why=$(_veu_start_reason "$_err")
-    rm -f "$_err"
+  if [ -n "$_VEU_ERR" ]; then
+    [ "$rc" -eq 0 ] || _why=$(_veu_start_reason "$_VEU_ERR")
+    _veu_err_flush
   fi
   if [ "$rc" -ne 0 ]; then
-    _veu_plog META gate-stop fail "VERIFY_ENV_START_FAILED — env-start.sh exited ${rc}${_why:+ — ${_why}}"
+    [ -z "$_why" ] || _veu_plog VERIFY env-start-reason info "$_why"
+    _veu_plog META gate-stop fail "VERIFY_ENV_START_FAILED — env-start.sh exited ${rc}"
     _veu_release
     return "$rc"
   fi
@@ -409,6 +466,7 @@ _veu_on_exit() {
   if [ -n "$_VEU_CHILD" ]; then
     kill -TERM "$_VEU_CHILD" 2>/dev/null || true
   fi
+  _veu_err_flush
   [ "$rc" -eq 0 ] || _veu_release
   return "$rc"
 }
