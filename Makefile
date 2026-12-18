@@ -216,6 +216,7 @@ test-lib:
 	bash fleet-controller/lib/tests/test-fleet-log-refused-rule.sh
 	bash fleet-controller/lib/tests/test-fleet-detect-outbox-staleness.sh
 	bash fleet-controller/lib/tests/test-fleet-detect-attention.sh
+	bash fleet-controller/lib/tests/test-fleet-detect-queued.sh
 	bash fleet-controller/lib/tests/test-fleet-store-parity.sh
 	bash fleet-controller/lib/tests/test-detect-epic-branch-ready.sh
 	bash fleet-controller/lib/tests/test-fleet-intervene.sh

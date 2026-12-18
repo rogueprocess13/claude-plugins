@@ -551,8 +551,8 @@ _fleet_stop_pinned_tids() {
 #
 # --by-person: the caller is a person's own act (this script run from a
 # terminal, or fleetd's POST /dispatch). The campaign reconcile then passes
-# `person` to fleet_can_restart, so with two users the auto-restart switch,
-# which limits fleetd's own restarts, does not refuse the person's resume.
+# `person` to fleet_can_restart, so the auto-restart switch, which limits
+# fleetd's own restarts, does not refuse the person's resume (one user or two).
 # The automatic callers (FLEET_AUTO_DISPATCH) never pass it.
 #
 # Runs under an epic-scoped flock ({queue_file}.{epic}.dispatch.lock) so the

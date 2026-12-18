@@ -390,18 +390,67 @@ class Bash(spr._Base):
                 self.assertIn('auto-restart disabled', run())
                 self.assertEqual(self.queued(), [])
 
-    def test_one_user_a_persons_mark_changes_nothing(self):
-        """One user: the switch decides, with or without the mark. Unset is
-        off here: dispatch sources the pipeline's config.sh, which sets it
-        to false, as before."""
+    def test_one_user_a_persons_resume_restarts(self):
+        """One user (fleet 0.139.11): a person's resume is not asked about
+        auto-restart either. Unset is off here (dispatch sources the
+        pipeline's config.sh, which sets it to false), so before, a crashed
+        child was never restarted by `fleet-dispatch.sh <EPIC> --resume`.
+        Without the mark the switch decides, as before."""
         self.log()
-        for said, queued in (('true', ['T-1']), ('false', []), (None, [])):
-            for mark in ('person', ''):
+        for said, unmarked in (('true', ['T-1']), ('false', []), (None, []),
+                               ('', [])):
+            for mark, queued in (('person', ['T-1']), ('', unmarked)):
                 with self.subTest(said=said, mark=mark):
                     out = self.by_person(mark=mark, two=False,
                                          FLEET_AUTO_RESTART=said)
                     self.assertEqual(self.queued(), queued, out)
                     self.log()
+
+    def test_one_user_fleetds_own_restarts_follow_the_switch(self):
+        """One user, switch off: fleetd's start-up scan, an epic scope with
+        no mark (auto-dispatch), and a mark inside a fleetd worker or an
+        agent session are refused; the restart cap holds for a person."""
+        self.log()
+        cases = {
+            'start-up': lambda: self.from_fleetd(
+                two=False, FLEET_AUTO_RESTART='false'),
+            'epic, no mark': lambda: self.by_person(
+                mark='', two=False, FLEET_AUTO_RESTART='false'),
+            'worker pid': lambda: self.by_person(
+                two=False, FLEET_AUTO_RESTART='false',
+                FLEET_WORKER_PID='4242'),
+            'worker generation': lambda: self.by_person(
+                two=False, FLEET_AUTO_RESTART='false', FLEET_GENERATION='3'),
+            'agent session': lambda: self.by_person(
+                two=False, FLEET_AUTO_RESTART='false',
+                CLAUDE_CODE_SESSION_ID='s-1'),
+        }
+        for name, run in cases.items():
+            with self.subTest(name=name):
+                run()
+                self.assertEqual(self.queued(), [])
+        ask = 'FLEET_AUTO_RESTART=false; fleet_can_restart T-1 "{}" {}' \
+              ' && echo yes'
+        self.assertIn('yes', self.bash(ask.format(self.logs, 'person'),
+                                       two=False))
+        self.assertNotIn('yes', self.bash(ask.format(self.logs, '""'),
+                                          two=False))
+        # The flow.sh mutex still defers a person's restart.
+        held = '_flow_mutex_held() { return 0; }\n'
+        out = self.bash(held + ask.format(self.logs, 'person'), two=False)
+        self.assertNotIn('yes', out)
+        self.assertIn('flow.sh mutex held', out)
+        if self.queue.exists():
+            self.queue.unlink()
+        out = self.bash(
+            held + 'FLEET_RECONCILE_EPIC=EP-1 FLEET_RECONCILE_TIDS=T-1 '
+            f'fleet_reconcile_orphans "{self.logs}" "{self.queue}" "" "" '
+            'person', two=False, FLEET_AUTO_RESTART='false')
+        self.assertEqual(self.queued(), [], out)
+        self.log(text=CRASHED + f'{NOW}|META|fleet-restart|info|restart x\n'
+                 * 2)
+        self.assertIn('restart cap reached',
+                      self.bash(ask.format(self.logs, 'person'), two=False))
 
     def test_one_user_split_layout_is_left_as_it_is(self):
         self.log()
