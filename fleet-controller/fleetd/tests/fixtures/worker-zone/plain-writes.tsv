@@ -52,7 +52,6 @@ ticket-auto-pipeline/lib/plan-review.sh	1	worker zone: the Review Notes of notes
 ticket-auto-pipeline/lib/pr-evidence.sh	1	a number in awk text
 ticket-auto-pipeline/lib/record-stitch.sh	1	worker zone: a ticket's recordings (run by a person or a worker)
 ticket-auto-pipeline/lib/record.sh	5	worker zone: a ticket's recordings (run in a worker)
-# allow-growth: #1006 — the VERIFY hold's return file in the router's private ticket-tmp scratch folder (write, remove), control's own folder under phase dispatch
 ticket-auto-pipeline/lib/router-step.sh	5	worker zone: the inspector instructions by rename, with no deployment file only (2); a number in awk text (1); control: the VERIFY hold's return file in the private ticket-tmp folder (2)
 ticket-auto-pipeline/lib/run-summary.sh	4	the lock of runs.jsonl through the checked descriptor (1); numbers in awk text (3)
 ticket-auto-pipeline/lib/session-single-flight.sh	3	worker zone: the session claim (manual router only)
