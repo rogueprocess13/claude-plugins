@@ -36,7 +36,12 @@ after the marker line (not part of the approval), when `core/` has changes not
 committed in the wiki, or when `jq` is missing. It is never `missing` and
 never changes the exit code. A `warn` note names the command a person runs:
 `bash ~/.claude/skills/lib/workspace-claude-md.sh render` in the tickets
-folder.
+folder, or the dashboard in a managed deployment. The wiki is the run's own
+`WIKI_ROOT` (`claude_md_setting`: environment, generated part,
+`$REPOS_ROOT/CLAUDE.md`, never the tail), else `REPOS_ROOT/wiki`. The `core/`
+check runs `git status` through `control_git` (no hook or file-monitor
+program runs, a filter is not read) and only in the wiki's own repository;
+when it cannot read, the note says so.
 
 ## Trigger
 

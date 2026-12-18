@@ -1027,6 +1027,72 @@ test_workspace_row_uncommitted_core_warns() {
   [ "$ok" -eq 1 ]
 }
 
+# The wiki's own git settings run nothing: a core.fsmonitor program is never
+# started, and a clean filter makes the check "could not check", never clean.
+test_workspace_row_git_runs_no_wiki_program() {
+  local d out ok=1
+  d=$(mktemp -d)
+  _wcm_ws "$d"
+  _wcm_current "$d"
+  git -C "$d/wiki" init -q
+  git -C "$d/wiki" add -A
+  git -C "$d/wiki" -c user.name=t -c user.email=t@example.test commit -qm init
+  printf '#!/bin/sh\ntouch "%s/fsmonitor-ran"\n' "$d" >"$d/mon.sh"
+  chmod +x "$d/mon.sh"
+  git -C "$d/wiki" config core.fsmonitor "$d/mon.sh"
+  out=$(_wcm_run full "$d")
+  grep -q '^WORKSPACE_CLAUDE_MD|ok|current|' <<<"$out" || ok=0
+  [ ! -e "$d/fsmonitor-ran" ] || ok=0
+  # A clean filter: not read, said so, and never reported as clean.
+  git -C "$d/wiki" config --unset core.fsmonitor
+  printf '#!/bin/sh\ntouch "%s/filter-ran"\ncat\n' "$d" >"$d/filt.sh"
+  chmod +x "$d/filt.sh"
+  git -C "$d/wiki" config filter.x.clean "$d/filt.sh"
+  printf '* filter=x\n' >"$d/wiki/.gitattributes"
+  out=$(_wcm_run full "$d")
+  grep -q '^WORKSPACE_CLAUDE_MD|warn|current|CLAUDE.md|.*could not check core/' <<<"$out" || ok=0
+  [ ! -e "$d/filter-ran" ] || ok=0
+  rm -rf "$d"
+  [ "$ok" -eq 1 ]
+}
+
+# A wiki that is not its own repository is never read through a parent one.
+test_workspace_row_no_parent_repo_walk() {
+  local d out ok=1
+  d=$(mktemp -d)
+  _wcm_ws "$d"
+  _wcm_current "$d"
+  git -C "$d" init -q
+  printf 'draft\n' >"$d/wiki/core/notes-draft.md"
+  out=$(_wcm_run full "$d")
+  grep -q '^WORKSPACE_CLAUDE_MD|ok|current|' <<<"$out" || ok=0
+  rm -rf "$d"
+  [ "$ok" -eq 1 ]
+}
+
+# WIKI_ROOT is the run's own setting: a WIKI_ROOT line in the tail of the
+# tickets file (not approved, worker-writable) never moves the row.
+test_workspace_row_ignores_tail_wiki_root() {
+  local d out ok=1
+  d=$(mktemp -d)
+  _wcm_ws "$d"
+  _wcm_current "$d"
+  _wcm_ws "$d/other"
+  printf '{ not json\n' >"$d/other/wiki/core/workspace.json"
+  printf 'WIKI_ROOT = %s\n' "$d/other/wiki" >>"$d/tickets/CLAUDE.md"
+  out=$(_wcm_run full "$d")
+  grep -q '^WORKSPACE_CLAUDE_MD|warn|current|' <<<"$out" || ok=0
+  ! grep -q '^WORKSPACE_CLAUDE_MD|warn|refused|' <<<"$out" || ok=0
+  # A hand-written tickets file (no marker) whose WIKI_ROOT a run does not
+  # read: the row stays on the run's wiki.
+  printf 'REPOS_ROOT=%s\nWIKI_ROOT = %s\n' "$d" "$d/other/wiki" >"$d/tickets/CLAUDE.md"
+  out=$(_wcm_run full "$d")
+  grep -q '^WORKSPACE_CLAUDE_MD|warn|hand-edited|' <<<"$out" || ok=0
+  ! grep -q '^WORKSPACE_CLAUDE_MD|warn|refused|' <<<"$out" || ok=0
+  rm -rf "$d"
+  [ "$ok" -eq 1 ]
+}
+
 test_workspace_row_no_jq_warns() {
   local d out bin f ok=1
   d=$(mktemp -d)
@@ -1119,6 +1185,9 @@ for fn in \
   test_workspace_row_unknown_template_warns \
   test_workspace_row_uncommitted_core_warns \
   test_workspace_row_no_jq_warns \
+  test_workspace_row_ignores_tail_wiki_root \
+  test_workspace_row_git_runs_no_wiki_program \
+  test_workspace_row_no_parent_repo_walk \
   test_workspace_row_leaves_exit_code \
   test_settings_rows_read_real_repos_root \
   test_split_rows_leave_exit_code \

@@ -232,16 +232,19 @@ _ec_split_rows() { # <tickets CLAUDE.md> <settings root>
 # state, for an unknown template, for a setting in the tail (not approved) and
 # for core/ changes not committed in the wiki. Never missing, never added to
 # $issues. The state and hashes come from `workspace-claude-md.sh preview`
-# only: nothing here computes a hash. The paths are the ones a person's render
-# takes: REPOS_ROOT (env, then this CLAUDE.md, else the generator's default)
-# and WIKI_ROOT (env, then this CLAUDE.md when absolute, else REPOS_ROOT/wiki).
+# only: nothing here computes a hash. REPOS_ROOT: env, then this CLAUDE.md,
+# else the generator's default (the parent of the tickets folder). WIKI_ROOT:
+# claude_md_setting, the run's own rule (env, the generated part of a
+# generated tickets file, $REPOS_ROOT/CLAUDE.md), never the tail; when that
+# gives no absolute path, REPOS_ROOT/wiki as the generator takes it. In a
+# managed deployment (preview's `approved` is null) the note names the
+# dashboard instead of the terminal render.
 _ec_workspace_row() { # <tickets folder>
   local tickets repos wiki json state note="" code detail settings rc=0
   tickets=$(cd -- "$1" 2>/dev/null && pwd) || return 0
   repos=$(_env_check_repos_root)
   [ -n "$repos" ] || repos="${tickets%/*}"
-  wiki="${WIKI_ROOT:-}"
-  [ -n "$wiki" ] || wiki=$(claude_md_field "$tickets/CLAUDE.md" WIKI_ROOT 2>/dev/null) || wiki=""
+  wiki=$(claude_md_setting WIKI_ROOT "$repos" 2>/dev/null) || wiki=""
   case "$wiki" in /*) ;; *) wiki="${repos%/}/wiki" ;; esac
   wiki="${wiki%/}"
   [ -e "$wiki/core/workspace.json" ] || [ -L "$wiki/core/workspace.json" ] || return 0
@@ -264,8 +267,14 @@ _ec_workspace_row() { # <tickets folder>
     return 0
     ;;
   current) ;;
-  approval-pending) note="a person runs: bash ~/.claude/skills/lib/workspace-claude-md.sh render (in the tickets folder)" ;;
-  stale) note="CLAUDE.md is not the text core/ gives; a person runs: bash ~/.claude/skills/lib/workspace-claude-md.sh render" ;;
+  approval-pending | stale)
+    if [ "$(jq -r '.approved' <<<"$json")" = null ]; then
+      note="managed: a person approves the render in the dashboard (Decisions)"
+    else
+      note="a person runs: bash ~/.claude/skills/lib/workspace-claude-md.sh render (in the tickets folder)"
+    fi
+    [ "$state" != stale ] || note="CLAUDE.md is not the text core/ gives; $note"
+    ;;
   hand-edited) note="the generated part was edited by hand; move the change to core/ in the wiki" ;;
   *) state=$(LC_ALL=C tr -cd 'a-z-' <<<"$state") ;;
   esac
@@ -273,8 +282,19 @@ _ec_workspace_row() { # <tickets folder>
     note="${note:+$note; }the template is not one this plugin shipped"
   settings=$(jq -r '(.tail_settings // []) | join(" ")' <<<"$json" | LC_ALL=C tr -cd 'A-Z0-9_ ')
   [ -z "$settings" ] || note="${note:+$note; }settings after the marker are not approved: $settings"
-  if [ -n "$(git -C "$wiki" status --porcelain -- core/ 2>/dev/null)" ]; then
-    note="${note:+$note; }core/ has changes not committed in the wiki"
+  # Through control_git (lib/control-git.sh): no hook, file-monitor program,
+  # pager or external diff runs, and a repository whose own settings name a
+  # clean or process filter is not read (exit 125). Only the wiki's own
+  # repository: without $wiki/.git, git would walk up to a parent one. Any
+  # failure is "could not check", never clean.
+  if [ -e "$wiki/.git" ]; then
+    local st rc_g=0
+    st=$(source "$SCRIPT_DIR/control-git.sh" && control_git "$wiki" status --porcelain -- core/ 2>/dev/null) || rc_g=$?
+    if [ "$rc_g" -ne 0 ]; then
+      note="${note:+$note; }could not check core/ for changes not committed in the wiki"
+    elif [ -n "$st" ]; then
+      note="${note:+$note; }core/ has changes not committed in the wiki"
+    fi
   fi
   if [ "$state" = current ] && [ -z "$note" ]; then
     printf 'WORKSPACE_CLAUDE_MD|ok|current|CLAUDE.md|generated from core/ and approved\n'
