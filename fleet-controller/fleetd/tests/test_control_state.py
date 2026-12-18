@@ -190,6 +190,7 @@ class Catalogue(unittest.TestCase):
             'merge-observations': {},
             'facts-status': {},
             'facts-switch': {},
+            'queue-waits-switch': {},
             'self-check': {},
             'spawn-hold': {},
             'gate-fetch-probes': {},

@@ -389,7 +389,9 @@ _pipeline_is_held() {
 
 # fleet_queued_snapshot [workspace]: `|T-1@<timestamp>|T-2@|`, every ticket
 # with an entry in fleetd's spawn queue and the entry's `timestamp` (empty
-# when it has none), `|` for none. Read only: the queue file is never
+# when it has none), `|` for none. An entry with `wait_for_blockers: true`
+# has `@wait` after its timestamp (`|T-3@<timestamp>@wait|`): fleetd holds it
+# until the tickets it waits for are done (dispatch-faults-everywhere B1). Read only: the queue file is never
 # written and its lock file is never created. The read waits for the
 # writers' sidecar lock (`{queue}.lock`, taken by fleet-dispatch.sh, the
 # dashboard and fleetd's queue rewrite) as a shared lock, at most 2 seconds.
@@ -432,23 +434,26 @@ fleet_queued_snapshot() {
     echo unknown
     return 0
   fi
-  local out="|" row tid ts
+  local out="|" row tid ts waits
   while IFS= read -r row; do
     tid="${row%%@*}"
     [[ "$tid" =~ ^[A-Za-z0-9_-]+$ ]] || continue
     # Only the characters of an ISO time: a `|` in it would split the list.
     ts="${row#*@}"
+    waits="${ts##*@}"
+    ts="${ts%@*}"
     [[ "$ts" =~ ^[0-9TZ:.+-]*$ ]] || ts=""
-    out="${out}${tid}@${ts}|"
+    out="${out}${tid}@${ts}${waits:+@wait}|"
   done <<<"$rows"
   echo "$out"
 }
 
-# _fleet_queue_rows <queue file>: `<tid>@<timestamp>` per entry, JSON
-# objects with a text `tid` only.
+# _fleet_queue_rows <queue file>: `<tid>@<timestamp>@<w>` per entry, JSON
+# objects with a text `tid` only; `<w>` is `w` for an entry with
+# `wait_for_blockers: true`, else empty.
 _fleet_queue_rows() {
   jq -R -r 'fromjson? | objects | select((.tid | type) == "string")
-    | "\(.tid)@\(.timestamp // "" | tostring)"' "$1"
+    | "\(.tid)@\(.timestamp // "" | tostring)@\(if .wait_for_blockers == true then "w" else "" end)"' "$1"
 }
 
 # _pipeline_worker_may_run <tid> [workspace]: 0 when a worker of the ticket
@@ -487,7 +492,8 @@ _pipeline_worker_may_run() {
 
 # _pipeline_queued_since <tid> [workspace]: 0 when the ticket waits in
 # fleetd's spawn queue and no worker of it runs or may run; prints the
-# entry's timestamp (empty when it has none). Such a ticket is waiting for a
+# entry's timestamp (empty when it has none), followed by `@wait` for an
+# entry with `wait_for_blockers: true`. Such a ticket is waiting for a
 # slot, not stalled and not abandoned: its log is old and nothing writes a
 # heartbeat until it starts. A ticket that is not queued, whose queue is
 # refused, or whose worker may run, is 1 and judged as before. 2 when the
@@ -1036,6 +1042,14 @@ detect_abandoned() {
     return
   fi
   if [ "$q_rc" -eq 0 ]; then
+    # An entry with `wait_for_blockers: true` waits on purpose until the
+    # tickets before it are done, which can take days: no `queued-wait`
+    # row. fleetd lists it on `GET /health` (`blocked`, with its age) and
+    # tells a person once after 24 times FLEET_ABANDON_WARN_HOURS.
+    if [ "${queued_at%@wait}" != "$queued_at" ]; then
+      echo "0"
+      return
+    fi
     local queued_epoch
     queued_epoch=$(date -d "$queued_at" +%s 2>/dev/null) || queued_epoch=""
     if [ -n "$queued_at" ] && [ -n "$queued_epoch" ]; then

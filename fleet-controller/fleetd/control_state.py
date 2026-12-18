@@ -330,6 +330,9 @@ _KINDS = {
     'facts-status': ('control', 'control-facts-status.json',
                      'control-facts-status.json'),
     'facts-switch': ('control', 'control-facts.on', 'control-facts.on'),
+    # dispatch-faults-everywhere B1: this fleetd holds waiting entries.
+    'queue-waits-switch': ('control', 'fleetd-queue-waits.on',
+                           'fleetd-queue-waits.on'),
     # two-user-split P1: the self-check status and its notice marks, written
     # only when a deployment file is present.
     'self-check': ('control', 'fleetd-self-check.json',
@@ -394,7 +397,7 @@ def path(kind, state_dir=None, environ=None, **parts):
                      needed in today's layout only)
       ledger, ledger-blobs, ledger-pending, facts, control-hold,
       merge-observations, facts-status, facts-switch, self-check,
-      spawn-hold, gate-fetch-probes, start-book
+      spawn-hold, gate-fetch-probes, start-book, queue-waits-switch
                      none
 
     Today's layout: the state directory as given (`log_dir` for the cursor,

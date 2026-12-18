@@ -1301,6 +1301,13 @@ def _cmdline_contains(pid, fragment):
 
 # ── Queue depth ────────────────────────────────────────────────────────────
 
+#: What this fleetd does that a fleet script may ask about before it relies
+#: on it (`GET /health` `capabilities`). `queue-waits`: an entry with
+#: `wait_for_blockers: true` waits for its blockers in every deployment
+#: (dispatch-faults-everywhere B1); the same is said by the
+#: `queue-waits-switch` file while this fleetd runs.
+CAPABILITIES = ('queue-waits',)
+
 def get_queue_depth(state_dir):
     """Count entries in the spawn queue JSONL file."""
     queue_file = Path(state_dir) / f'fleet-{FLEET_INSTANCE_ID}-spawn-queue.jsonl'
@@ -1638,7 +1645,12 @@ class HealthHandler(http.server.BaseHTTPRequestHandler):
             'version': state.get('version', ''),
             'installed_version': state.get('installed_version'),
             'version_drift': state.get('version_drift'),
+            'capabilities': list(CAPABILITIES),
         }
+        # Not managed: the entries that wait for other tickets are not in
+        # `queue_depth` (dispatch-faults-everywhere B1).
+        if state.get('queue_waiting') is not None:
+            payload['queue_waiting'] = state.get('queue_waiting')
         # Only with a deployment file (two-user-split P1): with no file the
         # payload is unchanged.
         if state.get('self_check') is not None:
@@ -1660,6 +1672,9 @@ class HealthHandler(http.server.BaseHTTPRequestHandler):
         if state.get('dropped') is not None:
             for key in ('spawn_held', 'blocked', 'dropped'):
                 payload[key] = state.get(key) or []
+        elif state.get('blocked') is not None:
+            # Not managed: the tickets that wait, why and since when.
+            payload['blocked'] = state.get('blocked')
         # Only with FLEET_CONTROL_FACTS on: the payload is unchanged off.
         if state.get('control_facts') is not None:
             payload['control_facts'] = state.get('control_facts')
@@ -3356,6 +3371,21 @@ def _read_queue_entries(state_dir):
         print(f"fleetd: skipping malformed queue entry: {line[:80]}...",
               file=sys.stderr)
     yield from entries
+
+
+_ENTRY_TS = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\Z')
+
+
+def _entry_epoch(stamp, now):
+    """A queue entry's `timestamp` (`YYYY-MM-DDTHH:MM:SSZ`) in seconds, or
+    None when it is missing, malformed or later than `now` plus a minute."""
+    if not isinstance(stamp, str) or not _ENTRY_TS.match(stamp):
+        return None
+    try:
+        at = calendar.timegm(time.strptime(stamp, '%Y-%m-%dT%H:%M:%SZ'))
+    except (ValueError, OverflowError):
+        return None
+    return at if at <= now + 60 else None
 
 
 def _after_entry(entries, tid):
@@ -6249,25 +6279,57 @@ class Supervisor:
             return None
 
     def _facts_switch_write(self):
-        start = self._own_start_time()
-        if start is None:
-            return
-        try:
-            path = _control_state.path('facts-switch', str(self._state_dir))
-            _worker_file.write_atomic_path(
-                path, f'FLEETD_PID={os.getpid()}\nFLEETD_START={start}\n',
-                mode=0o644)
-            self._facts_switch = (str(path), start)
-        except Exception as exc:  # noqa: BLE001 - a switch, never a crash
-            print(f"fleetd[{os.getpid()}]: control facts switch not written "
-                  f"({type(exc).__name__}: {exc})", file=sys.stderr)
+        self._facts_switch = self._pid_switch_write(
+            'facts-switch', 'control facts switch')
 
     def _facts_switch_remove(self):
         switch = getattr(self, '_facts_switch', None)
+        self._facts_switch = None
+        self._pid_switch_remove(switch)
+
+    # ── The queue-waits switch (dispatch-faults-everywhere B1, design
+    # 6.1; control_state kind `queue-waits-switch`) ──
+    #
+    # Says that this running fleetd holds a queue entry with
+    # `wait_for_blockers: true` until its blockers are done, in every
+    # deployment: the fallback a fleet script reads when `GET /health`
+    # (`capabilities`) does not answer. The same lines as the facts switch,
+    # so the script checks the pid, its command line and its start time.
+    # Written at start, removed at exit; one left by a crash names a dead
+    # pid. Not a security boundary.
+
+    def queue_waits_switch_write(self):
+        self._queue_waits_switch = self._pid_switch_write(
+            'queue-waits-switch', 'queue-waits switch')
+
+    def queue_waits_switch_remove(self):
+        switch = getattr(self, '_queue_waits_switch', None)
+        self._queue_waits_switch = None
+        self._pid_switch_remove(switch)
+
+    def _pid_switch_write(self, kind, what):
+        """Write the file of `kind` naming this process: (path, start time),
+        or None when it was not written."""
+        start = self._own_start_time()
+        if start is None:
+            return None
+        try:
+            path = _control_state.path(kind, str(self._state_dir))
+            _worker_file.write_atomic_path(
+                path, f'FLEETD_PID={os.getpid()}\nFLEETD_START={start}\n',
+                mode=0o644)
+            return (str(path), start)
+        except Exception as exc:  # noqa: BLE001 - a switch, never a crash
+            print(f"fleetd[{os.getpid()}]: {what} not written "
+                  f"({type(exc).__name__}: {exc})", file=sys.stderr)
+            return None
+
+    def _pid_switch_remove(self, switch):
+        """Remove a file `_pid_switch_write` wrote, when it still names
+        this process."""
         if not switch:
             return
         path, start = switch
-        self._facts_switch = None
         try:
             read = _worker_file.read_one_shot_path(path, limit=256)
             if not read.ok:
@@ -7958,11 +8020,14 @@ class Supervisor:
         self._enforce_busy_until = 0.0
         self._enforce_busy_by = None  # the ticket a slow yes was for
         self._unread_told = set()  # handle ids a person was told about
-        # Managed only. The ledger's generation per ticket when this fleetd
-        # first asked, and the queued tickets that wait for another one:
-        # tid -> [(blocker, code)].
+        # Managed only: the ledger's generation per ticket when this fleetd
+        # first asked. Every deployment: the queued tickets that wait for
+        # another one, tid -> [(blocker, code)]; not managed also since when
+        # (tid -> wall-clock seconds), for `GET /health` and the long-wait
+        # notice (dispatch-faults-everywhere B1).
         self._ledger_gens = {}
         self._blocked = {}
+        self._blocked_since = {}
         # Per ticket held for a decision: its open request, and which one
         # that was since when; and the ticket the last pass ended at.
         self._asks, self._asks_made, self._asks_last = {}, {}, ''
@@ -7981,7 +8046,9 @@ class Supervisor:
         self._blockers = _blockers_mod.Blockers(
             self._facts_manifest,
             lambda tid, timeout: _gate_hold_mod.read_merge_state(
-                tid, _resolved_log_dir(self._state_dir), timeout=timeout))
+                tid, _resolved_log_dir(self._state_dir), timeout=timeout),
+            pass_secs=(_blockers_mod.PASS_SECS if self._deployment.managed
+                       else _blockers_mod.UNMANAGED_PASS_SECS))
         remote = _spawn_backend.get().remote_workers
         self._spawn_holds = _spawn_hold.SpawnHolds(
             _control_state.path('spawn-hold', str(self._state_dir))
@@ -8592,13 +8659,18 @@ class Supervisor:
 
     def _entry_blocked_locked(self, tid, entry, rule, observations,
                               waiting):
-        """Managed: whether the ticket of a person's entry waits for other
-        tickets. Not asked again once the entry has its start record."""
+        """Whether the ticket of an entry with `wait_for_blockers: true`
+        waits for other tickets. Managed: only a person's entry, and not
+        asked again once it has its start record. Not managed (`rule` None):
+        every such entry, by the script rule (`blockers.NO_LEDGER`)."""
         found = []
-        if rule.kind == 'record' and entry.get('wait_for_blockers') is True:
+        if (rule is None or rule.kind == 'record') and (
+                entry.get('wait_for_blockers') is True):
+            recorder = (self._facts if self._deployment.managed
+                        else _blockers_mod.NO_LEDGER)
             try:
                 found = self._blockers.open_of(
-                    tid, self._facts, observations, waiting)
+                    tid, recorder, observations, waiting)
             except Exception as exc:  # noqa: BLE001 - not known: it waits
                 print(f"fleetd[{os.getpid()}]: the blockers of {tid} are "
                       f"not known ({type(exc).__name__}: {exc})",
@@ -9504,10 +9576,11 @@ class Supervisor:
                 over = holds.over_notices()
                 asks = dict(self._asks)
                 asked = holds.asked_notices(asks)
-                if self._deployment.managed:
-                    self._blocked_health_locked()
-                    blocked = holds.blocked_notices(
-                        _blockers_mod.circles(self._blocked)[1])
+                # Every deployment since dispatch-faults-everywhere B1.
+                self._blocked_health_locked()
+                blocked = holds.blocked_notices(
+                    self._long_waits_locked(
+                        _blockers_mod.circles(self._blocked)[1]))
             for tid, code, text in due:  # the network, with no lock held
                 if self._notify_control(tid, text) is not False:
                     with self._state_lock:
@@ -9553,18 +9626,56 @@ class Supervisor:
               + _spawn_hold.asked_before(ext))], dashboard=True)
 
     def _blocked_health_locked(self):
-        """`GET /health` `blocked` and `dropped` (managed only)."""
+        """`GET /health` `blocked` (every deployment) and `dropped`
+        (managed only). Not managed, each row also says `since` when the
+        ticket waits."""
+        stamps = {}
         if self._blocked or self._spawn_holds.any_blocked():
-            queued = {e['tid'] for e in _read_queue_entries(self._state_dir)}
+            queued = set()
+            for e in _read_queue_entries(self._state_dir):
+                queued.add(e['tid'])
+                if e.get('wait_for_blockers') is True:
+                    stamps.setdefault(e['tid'], e.get('timestamp'))
             self._blocked = {tid: found for tid, found
                              in self._blocked.items() if tid in queued}
             self._spawn_holds.blocked_keep(queued)
+        managed = self._deployment.managed
+        if not managed:
+            # The wait began when its entry was queued, so a fleetd restart
+            # does not start it again; first seen here when the entry has
+            # no usable time.
+            now = time.time()
+            self._blocked_since = {
+                tid: _entry_epoch(stamps.get(tid), now)
+                or self._blocked_since.get(tid, now)
+                for tid in self._blocked}
         self._health_state['blocked'] = [
             {'tid': tid, 'blockers': [{'tid': blocker, 'code': code}
-                                      for blocker, code in found]}
+                                      for blocker, code in found],
+             **({} if managed else {'since': time.strftime(
+                 '%Y-%m-%dT%H:%M:%SZ',
+                 time.gmtime(self._blocked_since[tid]))})}
             for tid, found in sorted(
                 _blockers_mod.circles(self._blocked)[0].items())]
-        self._health_state['dropped'] = self._spawn_holds.dropped()
+        if managed:
+            self._health_state['dropped'] = self._spawn_holds.dropped()
+
+    def _long_waits_locked(self, notices):
+        """`notices` (tid -> [(code, text)]) with one `LONG_WAIT` notice per
+        ticket that has waited longer than 24 times
+        `FLEET_ABANDON_WARN_HOURS` (not managed only; managed: as given).
+        Told once while the ticket stays in the queue (`blocked_told`)."""
+        if self._deployment.managed or not self._blocked_since:
+            return notices
+        limit = _blockers_mod.long_wait_secs()
+        now = time.time()
+        out = dict(notices)
+        for tid, since in self._blocked_since.items():
+            if now - since > limit and tid in self._blocked:
+                out[tid] = [*out.get(tid, ()), (
+                    _blockers_mod.LONG_WAIT, _blockers_mod.long_wait_notice(
+                        tid, self._blocked[tid], limit // 3600))]
+        return out
 
     def _left_alone_pass(self):
         """Managed, once per cycle: the tickets a reconcile did not take up
@@ -10374,9 +10485,26 @@ class Supervisor:
             'non-terminal-exit')
         return True
 
+    def _queue_waiting_count(self):
+        """The queue entries with `wait_for_blockers: true` whose ticket
+        waits for another one now."""
+        try:
+            entries, _bad = _parse_queue_with_malformed(self._state_dir)
+        except Exception:  # noqa: BLE001 - a count, never a crash
+            return 0
+        return sum(1 for e in entries
+                   if e.get('wait_for_blockers') is True
+                   and e['tid'] in self._blocked)
+
     def _sync_health(self):
         self._health_state['workers'] = self._children.list_workers()
-        self._health_state['queue_depth'] = get_queue_depth(self._state_dir)
+        depth = get_queue_depth(self._state_dir)
+        if not self._deployment.managed:
+            # A waiting entry may not start: it is counted apart.
+            waits = self._queue_waiting_count() if self._blocked else 0
+            self._health_state['queue_waiting'] = waits
+            depth = max(0, depth - waits)
+        self._health_state['queue_depth'] = depth
         self._health_state['spawn_enabled'] = self._spawn_enabled
         self._health_state['circuit_breaker_tripped'] = self._circuit_breaker_tripped
         self._health_state['circuit_breaker_reason'] = self._circuit_breaker_reason
@@ -11244,15 +11372,20 @@ class Supervisor:
         taken = set(self._spawn_holds.taken()) if managed else set()
         entries = list(_read_queue_entries(self._state_dir))
         read = list(entries)
+        # Every deployment: an entry with `wait_for_blockers: true` waits
+        # for its blockers. Not managed there is no ledger, so no merge
+        # observation is read.
+        self._blockers.begin_pass()
+        observations = list
         if managed:
             entries = _after_entry(entries, self._queue_asks_last)
-            self._blockers.begin_pass()
             observations = functools.lru_cache(None)(
                 self._merge_poll_observations)
             pins = _collect_stop_pins(self._state_dir)
-            # Not started, whatever their logs say.
-            waiting = {e['tid'] for e in entries}.union(
-                row['tid'] for row in self._spawn_holds.dropped())
+        # Not started, whatever their logs say.
+        waiting = {e['tid'] for e in entries}.union(
+            row['tid'] for row in self._spawn_holds.dropped())
+        dropped = set()  # not managed: entries of cancelled waiting tickets
         slow_at = ''  # the entry whose slow answer ends this pass
         for entry in entries:
             if len(consumed) >= slots:
@@ -11318,6 +11451,21 @@ class Supervisor:
             # start rule below knows from the ledger what is over. A
             # cancelled ticket is told, so a click is never lost in silence.
             override_terminal = bool(entry.get('override_terminal'))
+            if not managed and entry.get('wait_for_blockers') is True:
+                # Not managed, an entry that waits: a cancelled ticket has
+                # no log to end it, so the entry would wait for ever. It
+                # goes, and a person is told once. Other entries: the log
+                # check below, as before.
+                cancelled = self._blockers.cancelled(tid)
+                if cancelled:
+                    cancelled = self._blockers.cancelled(tid, fresh=True)
+                if cancelled and self._drop_entry_locked(
+                        tid, entry, _spawn_hold.CANCELLED):
+                    dropped.add(tid)  # removed below; it started nothing
+                elif cancelled is None:
+                    self._blocked[tid] = [('', _blockers_mod.NOT_LOOKED_AT)]
+                if cancelled is not False:
+                    continue
             if managed:
                 cancelled = self._blockers.cancelled(tid)
                 if cancelled:
@@ -11384,6 +11532,10 @@ class Supervisor:
                 if self._entry_blocked_locked(tid, entry, rule,
                                               observations, waiting):
                     continue
+            elif self._entry_blocked_locked(tid, entry, None, observations,
+                                            waiting):
+                # Waits, and uses no slot: it is not consumed.
+                continue
 
             # A held ticket is parked, not abandoned: leave its entry in
             # place so dispatch resumes the moment the hold clears, rather
@@ -11510,7 +11662,7 @@ class Supervisor:
             # The next pass begins after it; a pass with no slow answer
             # gives the queue back its own order.
             self._queue_asks_last = slow_at
-        if consumed or gone:
+        if consumed or gone or dropped:
             if managed:
                 self._queue_remove_locked(gone)
             else:
@@ -11518,7 +11670,7 @@ class Supervisor:
                 # person's re-stamp (fleet-start.sh) written after this
                 # pass read the queue stays, and the next pass takes it
                 # (dispatch-faults-everywhere R2 review).
-                _remove_consumed_entries(self._state_dir, consumed,
+                _remove_consumed_entries(self._state_dir, consumed | dropped,
                                          seen=read)
             self._sync_health()
 
@@ -16365,6 +16517,8 @@ class Supervisor:
         # FLEET_CONTROL_FACTS on: open the ledger off the main loop and take
         # the start baseline of every active ticket (D3a). Off: nothing.
         self.control_facts_start()
+        # This fleetd holds waiting queue entries (B2's dispatch asks).
+        self.queue_waits_switch_write()
 
         health = HealthServer(self._bind, self._port, listen=self._listen)
         try:
@@ -16536,6 +16690,7 @@ class Supervisor:
             self.stop_otel()
             self.stop_observer()
             self.control_facts_stop()
+            self.queue_waits_switch_remove()
             health.shutdown()
             self._reaper.close()
             self.release_lock()
