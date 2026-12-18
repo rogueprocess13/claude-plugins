@@ -226,6 +226,84 @@ _ec_split_rows() { # <tickets CLAUDE.md> <settings root>
   return 0
 }
 
+# WORKSPACE_CLAUDE_MD row (workspace-claude-md, design 6): printed only when
+# the wiki has core/workspace.json, so a workspace without core/ sees nothing
+# new. ok when the generator's preview says current; warn for every other
+# state, for an unknown template, for a setting in the tail (not approved) and
+# for core/ changes not committed in the wiki. Never missing, never added to
+# $issues. The state and hashes come from `workspace-claude-md.sh preview`
+# only: nothing here computes a hash. REPOS_ROOT: env, then this CLAUDE.md,
+# else the generator's default (the parent of the tickets folder). WIKI_ROOT:
+# claude_md_setting, the run's own rule (env, the generated part of a
+# generated tickets file, $REPOS_ROOT/CLAUDE.md), never the tail; when that
+# gives no absolute path, REPOS_ROOT/wiki as the generator takes it. In a
+# managed deployment (preview's `approved` is null) the note names the
+# dashboard instead of the terminal render.
+_ec_workspace_row() { # <tickets folder>
+  local tickets repos wiki json state note="" code detail settings rc=0
+  tickets=$(cd -- "$1" 2>/dev/null && pwd) || return 0
+  repos=$(_env_check_repos_root)
+  [ -n "$repos" ] || repos="${tickets%/*}"
+  wiki=$(claude_md_setting WIKI_ROOT "$repos" 2>/dev/null) || wiki=""
+  case "$wiki" in /*) ;; *) wiki="${repos%/}/wiki" ;; esac
+  wiki="${wiki%/}"
+  [ -e "$wiki/core/workspace.json" ] || [ -L "$wiki/core/workspace.json" ] || return 0
+  if ! command -v jq >/dev/null 2>&1; then
+    printf 'WORKSPACE_CLAUDE_MD|warn|unknown|CLAUDE.md|jq is not installed: the state was not read\n'
+    return 0
+  fi
+  json=$(REPOS_ROOT="$repos" WIKI_ROOT="$wiki" bash "$SCRIPT_DIR/workspace-claude-md.sh" preview --tickets "$tickets" 2>/dev/null) || rc=$?
+  state=$(jq -r '.state // empty' <<<"$json" 2>/dev/null) || state=""
+  case "$state" in
+  unmanaged) return 0 ;;
+  "")
+    printf 'WORKSPACE_CLAUDE_MD|warn|unknown|CLAUDE.md|the generator gave no state (exit %s)\n' "$rc"
+    return 0
+    ;;
+  refused)
+    code=$(jq -r '.code // ""' <<<"$json" | LC_ALL=C tr -cd 'A-Z_')
+    detail=$(jq -j '.detail // ""' <<<"$json" | LC_ALL=C tr -c ' -~' '?' | tr '|' ' ')
+    printf 'WORKSPACE_CLAUDE_MD|warn|refused|CLAUDE.md|%s: %s — fix core/ in the wiki\n' "$code" "$detail"
+    return 0
+    ;;
+  current) ;;
+  approval-pending | stale)
+    if [ "$(jq -r '.approved' <<<"$json")" = null ]; then
+      note="managed: a person approves the render in the dashboard (Decisions)"
+    else
+      note="a person runs: bash ~/.claude/skills/lib/workspace-claude-md.sh render (in the tickets folder)"
+    fi
+    [ "$state" != stale ] || note="CLAUDE.md is not the text core/ gives; $note"
+    ;;
+  hand-edited) note="the generated part was edited by hand; move the change to core/ in the wiki" ;;
+  *) state=$(LC_ALL=C tr -cd 'a-z-' <<<"$state") ;;
+  esac
+  [ "$(jq -r '.template_known' <<<"$json")" != false ] ||
+    note="${note:+$note; }the template is not one this plugin shipped"
+  settings=$(jq -r '(.tail_settings // []) | join(" ")' <<<"$json" | LC_ALL=C tr -cd 'A-Z0-9_ ')
+  [ -z "$settings" ] || note="${note:+$note; }settings after the marker are not approved: $settings"
+  # Through control_git (lib/control-git.sh): no hook, file-monitor program,
+  # pager or external diff runs, and a repository whose own settings name a
+  # clean or process filter is not read (exit 125). Only the wiki's own
+  # repository: without $wiki/.git, git would walk up to a parent one. Any
+  # failure is "could not check", never clean.
+  if [ -e "$wiki/.git" ]; then
+    local st rc_g=0
+    st=$(source "$SCRIPT_DIR/control-git.sh" && control_git "$wiki" status --porcelain -- core/ 2>/dev/null) || rc_g=$?
+    if [ "$rc_g" -ne 0 ]; then
+      note="${note:+$note; }could not check core/ for changes not committed in the wiki"
+    elif [ -n "$st" ]; then
+      note="${note:+$note; }core/ has changes not committed in the wiki"
+    fi
+  fi
+  if [ "$state" = current ] && [ -z "$note" ]; then
+    printf 'WORKSPACE_CLAUDE_MD|ok|current|CLAUDE.md|generated from core/ and approved\n'
+  else
+    printf 'WORKSPACE_CLAUDE_MD|warn|%s|CLAUDE.md|%s\n' "$state" "${note:-not current}"
+  fi
+  return 0
+}
+
 if [ -n "$ANCHOR_PATH" ]; then
   _rr=$(_env_check_repos_root)
   if [ -z "$_rr" ]; then
@@ -508,6 +586,15 @@ if [ "${_MODE:-full}" = "validate" ]; then
   while IFS='|' read -r _sp_name _sp_status _sp_key _sp_file _sp_note; do
     [ -z "$_sp_name" ] || warn "$_sp_name ($_sp_key in $_sp_file)" "$_sp_note"
   done < <(_ec_split_rows "$CLAUDE_MD" "$_ec_root" 2>/dev/null || true)
+
+  # WORKSPACE_CLAUDE_MD (workspace-claude-md): only with core/workspace.json
+  # in the wiki; a warning, never a failure.
+  while IFS='|' read -r _wc_name _wc_status _wc_state _wc_loc _wc_note; do
+    case "$_wc_status" in
+    ok) pass "$_wc_name ($_wc_state) — $_wc_note" ;;
+    warn) warn "$_wc_name ($_wc_state)" "$_wc_note" ;;
+    esac
+  done < <(_ec_workspace_row "$(dirname "$CLAUDE_MD")" 2>/dev/null || true)
 
   # Run readiness (#772, lib/readiness-env-check.sh): env-start.sh (with the
   # #419 VERIFY_REPO_PATH_* wiring), the Playwright MCP server and browser,
@@ -953,6 +1040,13 @@ fi
 while IFS='|' read -r _sp_name _sp_status _sp_key _sp_file _sp_note; do
   [ -z "$_sp_name" ] || _var "$_sp_name" "$_sp_status" "$_sp_key" "$_sp_file" "$_sp_note"
 done < <(_ec_split_rows "$PROJECT_DIR/CLAUDE.md" "$_ec_root" 2>/dev/null || true)
+
+# ── Workspace CLAUDE.md ─────────────────────────────────────────────────────
+# WORKSPACE_CLAUDE_MD: printed only when the wiki has core/workspace.json
+# (workspace-claude-md). ok or warn, never an issue.
+while IFS='|' read -r _wc_name _wc_status _wc_state _wc_loc _wc_note; do
+  [ -z "$_wc_name" ] || _var "$_wc_name" "$_wc_status" "$_wc_state" "$_wc_loc" "$_wc_note"
+done < <(_ec_workspace_row "$PROJECT_DIR" 2>/dev/null || true)
 
 # ── Recording ───────────────────────────────────────────────────────────────
 # Printed only when RECORD_ALLOWED is set; every row is ok or warn, never an

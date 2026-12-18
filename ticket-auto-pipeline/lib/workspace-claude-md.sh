@@ -52,8 +52,8 @@
 # link followed below the named folder, a regular file of at most 1 MiB, no
 # wait on a pipe. core/ must not be a link. Runs no git.
 #
-# Nothing in the pipeline runs this yet (slice 4 adds the env-check row and
-# the ticket-setup hint).
+# The pipeline runs only `preview`, for env-check's WORKSPACE_CLAUDE_MD row.
+# ticket-setup names `render` for a person and runs nothing.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
