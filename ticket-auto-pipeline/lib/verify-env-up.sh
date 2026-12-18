@@ -390,7 +390,7 @@ t = re.sub(r'(?<!\S)-p(?:\s{1,8}(?!-)\S{1,512}|(?!\s)\S{1,512})', '-p' + R, t)
 t = re.sub(r'\b([A-Za-z0-9_.-]{0,64}' + SECRET + r'[A-Za-z0-9_.-]{0,64})\s{0,8}:\s{0,8}' + VAL, lambda m: m.group(1) + ': ' + R, t, flags=I)
 t = re.sub(r'\b([A-Za-z_][A-Za-z0-9_]{0,64})\s{0,8}=\s{0,8}' + VAL, lambda m: m.group(1) + '=' + R, t)
 t = re.sub(r'(?<![A-Za-z0-9])(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|sk-|xox[abpr]-|lin_api_|AKIA)[A-Za-z0-9_-]{0,256}', R, t)
-t = re.sub(r'[A-Za-z0-9_-]{32,256}', R, t)
+t = re.sub(r'[A-Za-z0-9_-]{32,}', R, t)
 t = re.sub(r'\s{1,4096}', ' ', t.replace('|', '/')).strip()
 sys.stdout.write(t[:200])
 PY
