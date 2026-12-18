@@ -184,6 +184,16 @@ class Order(unittest.TestCase):
                 self.assertEqual(
                     build({'FLEET_START_POINT': 'T-1:3:7:1'}, mode=mode,
                           kind=kind), {}, (mode, kind))
+        # Nor does a helper (detect-resume, the fleet scripts): fleetd's
+        # environment reaches a helper whole, less this name.
+        self.assertEqual(
+            build({'FLEET_START_POINT': 'T-1:3:7:1', 'PATH': '/bin'},
+                  kind=worker_env.KIND_HELPER), {'PATH': '/bin'})
+        from fleetd import helper
+        with mock.patch.dict(os.environ, {'FLEET_START_POINT': 'T-1:3:7:1'}):
+            self.assertNotIn('FLEET_START_POINT', helper.environ_with())
+            self.assertEqual(
+                helper.environ_with({'X_NAME': '1'})['X_NAME'], '1')
 
     def test_the_merge_poll_control_names_never_reach_a_worker(self):
         # control-recorded-facts slice 5 review (M4): fleetd sets them for

@@ -28,16 +28,19 @@
 #   3  No deployment file says managed (`wz_managed`; a file that cannot be
 #      judged counts as managed). A managed fleetd keeps starts in its ledger
 #      and never sets the name.
-#   4  The value has the form <tid>:<generation>:<line>:<epoch>; generation
-#      is a plain non-negative integer, line and epoch plain positive ones
-#      (no sign, no leading zero, at most 9 digits).
+#   4  The value has the form <tid>:<generation>:<line>:<epoch>, with
+#      nothing before or after it (a trailing CR or blank refuses it).
+#      <tid> has no colon. <generation> is `0` or a plain positive integer
+#      of at most 18 digits; <line> and <epoch> are plain positive integers
+#      of at most 9 digits. Plain: digits only, no sign, no leading zero.
 #   5  <tid> is the ticket being counted.
 #   6  <generation> equals FLEET_GENERATION, the worker's own.
 #   7  <line> is not more than the log's whole lines (lines that end in a
 #      newline; blank lines count, a torn last line does not). A shorter log
 #      was replaced: then all of it counts.
-#   8  <epoch> is not more than the cap, VERIFY_RESET_MAX (default 2; not a
-#      plain number: 2).
+#   8  <epoch> is not more than the cap, VERIFY_RESET_MAX (default 2; not
+#      digits only: 2; more than 9 digits: 999999999, which no epoch or count
+#      reaches).
 #   9  The first `META|ticket-start` line after <line> (a whole line, any
 #      status) has status `info` and a message whose space-separated words
 #      include `from-line=<line>` and `epoch=<epoch>`. A trailing CR is
@@ -49,22 +52,39 @@
 # Rules 1 to 6 are the bash side's own (the environment); rules 7 to 10 are
 # the row rule both sides share.
 #
+# Lines, in both rules here. A line is a whole line: the text before a
+# newline. Blank lines count; a torn last line (no newline) is not read at
+# all. One trailing CR of a log line is removed before the line is split on
+# `|`, so CRLF and LF logs read the same. Line numbers count from 1.
+#
 # The shared reset budget (VERIFY_ATTEMPTS only). Once a start point is
 # honoured, the reset points are: each `reset|<n>` line of <log>.verify-ctl
-# (point <n>), the start point itself (point <line>), and every other
+# (point <n>; <n> is `0` or a plain positive integer of at most 9 digits,
+# and the line is taken as it is, CR included, as verify-checkpoint.sh takes
+# it; any other line is no point), the start point itself (point <line>), and every other
 # `META|ticket-start` line of the log (point: its own line number minus 1).
 # They are taken in order of point, a `reset|` line first on a tie, and only
 # the first VERIFY_RESET_MAX of them count. The reset line is the largest
 # point among those that count, of a `reset|` line or the start point (an
 # audit line only uses up the budget: it is not a reset by itself). With no
 # start point verify-checkpoint.sh keeps its rule from before (at most
-# VERIFY_RESET_MAX `reset|` lines, in file order).
+# VERIFY_RESET_MAX `reset|` lines, in file order, and its looser grammar:
+# `reset|<digits>`, leading zeros allowed, compared as an awk number), so
+# nothing changes while the name is unset.
 #
 # Trust. The value is worker-settable (a worker can export it in its own
-# commands). Rules 5, 6, 9 and 10 bind it to fleetd's audit line in the log,
-# so a forgery needs a log write as well, and a log write already resets
-# every counter today. Forged audit lines can use up the budget: that fails
-# closed and hurts only the worker's own ticket.
+# commands), and so is the cap: VERIFY_RESET_MAX is read from the worker's
+# own environment, as verify-checkpoint.sh reads it today. fleetd's own
+# counters ignore both. Rules 5, 6, 9 and 10 bind the value to an audit line
+# in the log, so a forgery needs a log write as well:
+#   - VERIFY_ATTEMPTS: at most the cap of reset points count, the same bound
+#     the `.verify-ctl` resets have today, so a worker gets no more resets;
+#   - ITERATION, PR_FEEDBACK_CYCLE, RECONCILE_CYCLE: a worker can reset them
+#     by appending one audit line to its log and setting the two names.
+#     Nothing reset them before, but a worker can already delete its own
+#     log lines, which resets them too: no worse than today.
+# Forged audit lines can use up the budget: that fails closed and hurts only
+# the worker's own ticket.
 
 # >>> worker-zone loader (worker_zone_loader.py --write)
 # Writes into a worker's folder go through worker-zone.sh, beside this file.
@@ -97,6 +117,8 @@ fi
 _sp_cap() {
   local m="${VERIFY_RESET_MAX:-2}"
   case "$m" in '' | *[!0-9]*) m=2 ;; esac
+  # No error text for a huge number; no epoch or count reaches this.
+  [ "${#m}" -le 9 ] || m=999999999
   printf '%s' "$m"
 }
 
@@ -166,10 +188,11 @@ start_point_verify_reset() {
   [[ "$whole" =~ ^[0-9]+$ ]] || whole=0
   awk -F'|' -v ctlf="$ctl" -v sp="$sp" -v cap="$cap" -v whole="$whole" '
     FILENAME == ctlf {
-      if ($1 == "reset" && $2 ~ /^[0-9]+$/) { n++; pos[n] = $2 + 0; kind[n] = 0 }
+      if ($1 == "reset" && $2 ~ /^(0|[1-9][0-9]*)$/ && length($2) <= 9) { n++; pos[n] = $2 + 0; kind[n] = 0 }
       next
     }
     FNR > whole { exit }
+    { sub(/\r$/, "") }
     $2 == "META" && $3 == "ticket-start" {
       if (FNR > sp + 0 && !own) { own = 1; next }
       n++; pos[n] = FNR - 1; kind[n] = 1

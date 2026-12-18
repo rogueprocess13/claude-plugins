@@ -218,6 +218,12 @@ def never_rule(name):
     return None
 
 
+# Names a helper never gets from fleetd's own environment either. Most of
+# `_NEVER_INHERITED` is for workers only (a helper needs the script root, for
+# one); these are set per spawn and mean nothing in another process.
+_HELPER_DROPPED = ('FLEET_START_POINT',)
+
+
 # ── The helper kind's lists (`narrow` mode) ─────────────────────────────────
 
 # Plain names control's scripts read that are on no list above, because a
@@ -499,13 +505,15 @@ def build_env(kind, mode, environ, fleet_values, extra_env):
     pair is never in the result: the spawn backend sets it.
 
     kind: a sidecar gets the `inherit` start set whatever the mode. A
-    helper gets all of `environ` plus `fleet_values` and `extra_env`, values
-    as given, in both modes: a worker mode does not change a helper, and
+    helper gets all of `environ` but `_HELPER_DROPPED`, plus `fleet_values`
+    and `extra_env`, values as given, in both modes: a worker mode does not change a helper, and
     `helper.py` narrows what this returns when `FLEET_HELPER_ENV_MODE` says
     so (`narrow_helper_env`).
     """
     if kind == KIND_HELPER:
         env = dict(environ)
+        for name in _HELPER_DROPPED:
+            env.pop(name, None)
         env.update(fleet_values or {})
         env.update(extra_env or {})
         return env

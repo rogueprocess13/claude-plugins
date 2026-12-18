@@ -65,6 +65,7 @@ done
 is "counted ticket differs" "$(FLEET_START_POINT=T-1:7:2:1 sp T-2)" 0
 is "no ticket" "$(FLEET_START_POINT=T-1:7:2:1 sp '')" 0
 is "cap not a number counts as 2" "$(VERIFY_RESET_MAX=x FLEET_START_POINT=T-1:7:2:1 sp T-1)" 2
+is "a huge cap, no error text" "$(VERIFY_RESET_MAX=99999999999999999999999 FLEET_START_POINT=T-1:7:2:1 sp T-1)" 2
 is "no log" "$(LOG=$W/none.log FLEET_START_POINT=T-1:7:2:1 sp T-1)" 0
 # A forged audit line alone, with the name unset, changes nothing.
 is "forged line, name unset" "$(sp T-1)" 0
