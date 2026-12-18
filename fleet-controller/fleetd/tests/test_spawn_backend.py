@@ -235,13 +235,43 @@ class KillCharacterisation(_Base):
 
     def test_a_non_child_that_is_gone_is_dead_at_the_first_check(self):
         # A pid that is not our child and no longer exists: what an adopted
-        # worker looks like once it has exited.
+        # worker looks like once it has exited. Its run record carries the
+        # start ticks read while it lived, as an adopted worker's does: the
+        # number is free once the exit is taken, and another process that
+        # gets it before the check is not this one (before, without the
+        # ticks, such a process read as the worker alive and the ladder ran:
+        # the flake).
         import subprocess
-        proc = subprocess.Popen(['true'])
+        proc = subprocess.Popen(['sleep', '60'])
+        ticks = spawn_backend.read_start_ticks(proc.pid)
+        self.assertIsNotNone(ticks)
+        (self.state_dir / 'T-1-run.json').write_text(json.dumps(
+            {'tid': 'T-1', 'pid': str(proc.pid), 'generation': 1,
+             'start_ticks': str(ticks)}))
+        proc.kill()
         proc.wait()
         self.assertTrue(sup_mod._try_reap(proc.pid))
+        self.assertFalse(spawn_backend.get().handle_for(proc.pid).child)
+        self.assertEqual(
+            sup_mod._record_start_ticks('T-1', self.state_dir, proc.pid),
+            ticks)
         started = time.monotonic()
         result = sup_mod.kill_worker('T-1', proc.pid, 1, self.state_dir,
+                                     grace_secs=0)
+        self.assertTrue(result.success)
+        self.assertEqual(result.method, 'cooperative')
+        self.assertLess(time.monotonic() - started, 2.0)
+
+    def test_a_non_child_with_no_record_that_is_gone_is_dead(self):
+        # No run record, so no ticks: only "no such process" says it is
+        # gone. A number above the kernel's `pid_max` is never a process.
+        try:
+            pid = int(Path('/proc/sys/kernel/pid_max').read_text()) + 1
+        except (OSError, ValueError):
+            self.skipTest('no /proc/sys/kernel/pid_max')
+        self.assertFalse(spawn_backend.get().handle_for(pid).child)
+        started = time.monotonic()
+        result = sup_mod.kill_worker('T-1', pid, 1, self.state_dir,
                                      grace_secs=0)
         self.assertTrue(result.success)
         self.assertEqual(result.method, 'cooperative')
