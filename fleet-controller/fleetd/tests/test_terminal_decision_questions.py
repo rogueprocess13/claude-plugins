@@ -330,6 +330,29 @@ class TwoFolders(_Base):
         code, out, _ = self.in_dir(self.away, self.listing())
         self.assertTrue(out.startswith('QUESTIONS=2\n'), out)
 
+    def test_the_anchor_is_not_read_in_the_control_layout(self):
+        # With FLEET_CONTROL_STATE_DIR set fleetd does not read the anchor
+        # (a file a worker can write), and neither does this: from another
+        # folder only REPOS_ROOT is searched, so no workspace is found.
+        self.decoy(self.away)
+        control = {'FLEET_CONTROL_STATE_DIR': os.path.join(self.tmp, 'c')}
+        here = os.getcwd()
+        os.chdir(self.away)
+        try:
+            argv = ['plan-id', '--ticket', TICKET, '--repos-root',
+                    self.repos]
+            self.assertEqual(self.main(argv, control)[:2],
+                             (1, 'TERMINAL_DECISION=failed\nCODE=NO_PLAN\n'))
+            # An absolute FLEET_PIPELINE_LOG_DIR names the tickets root.
+            code, out, _ = self.main(argv, dict(
+                control, FLEET_PIPELINE_LOG_DIR=os.path.join(self.tmp,
+                                                             'logs')))
+        finally:
+            os.chdir(here)
+        _, given, _ = self.plan_id(self.away, '--ticket-dir',
+                                   self.ticket_dir, '--plan', 'simple-fix')
+        self.assertEqual((code, out), (0, given))
+
     def test_a_folder_with_ticket_auto_is_a_tickets_root(self):
         # A worker's or gate-check's folder, with no anchor to name it.
         os.unlink(self.anchor)

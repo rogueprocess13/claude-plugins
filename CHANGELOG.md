@@ -27,8 +27,11 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
   (`lib/tests/test-control-git-static.sh`). A raise without the line still
   fails.
 - `python3 -m fleetd.clear_holds`, in a managed deployment, writes fleetd's
-  own `NO_START_RECORD` mark for each ticket whose hold it clears (unless a
-  person's queue entry starts it), before it clears the rows. Before, a
+  own `NO_START_RECORD` mark for each ticket whose hold it clears and that
+  the decision ledger has no start record of (unless a person's queue entry
+  starts it), before it clears the rows. A ticket the live ledger started
+  (the way back) gets no mark; a ledger that cannot be read clears nothing.
+  Before, a
   ticket held for a person when the ledger was set aside fell out of every
   list: not held, not in `dropped`, no notice. Now, once fleetd runs, it is
   in `dropped` (`GET /health`), its person is told to start it again, and
@@ -39,7 +42,8 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
   directory first, wherever it was run. It now uses the working directory
   only when it is a tickets root (it holds `.ticket-auto`, or it is the
   folder fleetd finds: `FLEETD_WORKSPACE`, else the folder of the log
-  directory `logs`); else that folder, and with none REPOS_ROOT alone. A
+  directory `logs`, with the anchor not read when `FLEET_CONTROL_STATE_DIR`
+  is set, as fleetd does); else that folder, and with none REPOS_ROOT alone. A
   person who runs it from another folder no longer gets that folder's
   workspace, and so no other `plan-v1` id. approve.sh and gate-check run in
   the tickets root and are unchanged.

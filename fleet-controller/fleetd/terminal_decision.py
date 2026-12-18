@@ -468,20 +468,27 @@ def _open_keys(tid, facts_dir):
 def _known_tickets_root(repos_root):
     """The folder a worker runs in, as fleetd finds it
     (`supervisor._tickets_root`): `FLEETD_WORKSPACE` when absolute, else the
-    folder that holds the pipeline log directory `logs` (an absolute
-    `FLEET_PIPELINE_LOG_DIR`, else the anchor under REPOS_ROOT). ''."""
+    folder that holds the pipeline log directory `logs`, by the rule of
+    `control_state.resolved_log_dir`: an absolute `FLEET_PIPELINE_LOG_DIR`,
+    else, only when `FLEET_CONTROL_STATE_DIR` is not set, the anchor under
+    REPOS_ROOT (a file a worker can write, which control does not read in
+    that layout). ''."""
     workspace = os.environ.get('FLEETD_WORKSPACE') or ''
     if os.path.isabs(workspace):
         return os.path.normpath(workspace)
-    try:
-        from . import log_dir as _log_dir
-    except ImportError:  # run as a plain script
-        from fleetd import log_dir as _log_dir
-    # The two names the resolver reads, no more.
-    env = {'FLEET_PIPELINE_LOG_DIR':
-           os.environ.get('FLEET_PIPELINE_LOG_DIR') or '',
-           'REPOS_ROOT': repos_root or os.environ.get('REPOS_ROOT') or ''}
-    logs = Path(_log_dir.resolve_log_dir(env=env) or '')
+    setting = os.environ.get('FLEET_PIPELINE_LOG_DIR') or ''
+    if cs.split():
+        logs = Path(setting if setting.startswith('/') else '')
+    else:
+        try:
+            from . import log_dir as _log_dir
+        except ImportError:  # run as a plain script
+            from fleetd import log_dir as _log_dir
+        # The two names the resolver reads, no more.
+        logs = Path(_log_dir.resolve_log_dir(env={
+            'FLEET_PIPELINE_LOG_DIR': setting,
+            'REPOS_ROOT': repos_root or os.environ.get('REPOS_ROOT') or '',
+        }) or '')
     if logs.is_absolute() and logs.name == 'logs':
         return str(logs.parent)
     return ''
