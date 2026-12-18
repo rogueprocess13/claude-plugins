@@ -881,8 +881,314 @@ PR_REVIEW_FIX_SEVERITY = minor
   [ "$ok" -eq 1 ]
 }
 
+# workspace-claude-md slice 4: the WORKSPACE_CLAUDE_MD row. Printed only when
+# the wiki has core/workspace.json; ok only for current, warn otherwise; never
+# an issue. The state comes from the generator's preview. Fixtures: project
+# folder P with P/wiki and the tickets folder P/tickets (REPOS_ROOT defaults
+# to P), an approval folder P/approval. No render runs: a "current" file is
+# the preview's own text plus an approval file, as a person's render writes.
+_wcm_ws() { # <dir>
+  local P="$1"
+  mkdir -p "$P/wiki/core" "$P/tickets" "$P/approval"
+  printf '{"format":"ticket-auto-wiki","schema_version":1}\n' >"$P/wiki/.wiki-manifest.json"
+  cat >"$P/wiki/core/workspace.json" <<'EOF2'
+{
+  "schema_version": 1,
+  "project": "Sample Shop",
+  "description": "an example web shop",
+  "issue_prefix": "SMP",
+  "fields": {"LOCAL_URL": "http://localhost:4200", "UAT_URL": "https://uat.example.test/"},
+  "repos": [{"path": "shop-api", "layer": "backend", "base_branch": "develop", "purpose": "the API"}]
+}
+EOF2
+  printf '## House rules\n\n- Run the tests before a push.\n' >"$P/wiki/core/rules.md"
+}
+_wcm_lib() { printf '%s\n' "${WCM_LIB:-$LIB_DIR}"; }
+_wcm_preview() { # <dir>
+  (cd "$1/tickets" && env -u REPOS_ROOT -u WIKI_ROOT WORKSPACE_APPROVAL_DIR="$1/approval" \
+    bash "$(_wcm_lib)/workspace-claude-md.sh" preview --tickets "$1/tickets" 2>/dev/null)
+}
+_wcm_current() { # <dir> — write the generated file and its approval
+  local j
+  j=$(_wcm_preview "$1")
+  jq -j .text <<<"$j" >"$1/tickets/CLAUDE.md"
+  jq -n --arg h "$(jq -r .inputs <<<"$j")" \
+    '{v: 1, inputs: $h, provenance: "human", at: "2026-01-01T00:00:00Z", by: "someone"}' >"$1/approval/Sample_Shop.json"
+}
+_wcm_run() { # <mode> <dir> -> env-check output, then RC=<n>
+  local rc=0
+  (
+    unset REPOS_ROOT WIKI_ROOT CLAUDE_CODE_SESSION_ID FLEET_WORKER_PID FLEET_GENERATION FLEETD_WORKSPACE
+    LINEAR_API_KEY=test GITHUB_PERSONAL_ACCESS_TOKEN=test WORKSPACE_APPROVAL_DIR="$2/approval" \
+      bash "$(_wcm_lib)/env-check.sh" --mode="$1" "$2/tickets" </dev/null 2>/dev/null
+  ) || rc=$?
+  echo "RC=$rc"
+}
+
+test_workspace_row_absent_without_core() {
+  local d out ok=1
+  d=$(mktemp -d)
+  _wcm_ws "$d"
+  _wcm_current "$d"
+  rm -rf "$d/wiki/core"
+  out=$(_wcm_run full "$d")
+  grep -q '^ROWCOUNT=' <<<"$out" || ok=0
+  ! grep -q WORKSPACE_CLAUDE_MD <<<"$out" || ok=0
+  ! grep -q WORKSPACE_CLAUDE_MD <<<"$(_wcm_run validate "$d")" || ok=0
+  # No wiki at all: the same.
+  rm -rf "$d/wiki"
+  ! grep -q WORKSPACE_CLAUDE_MD <<<"$(_wcm_run full "$d")" || ok=0
+  rm -rf "$d"
+  [ "$ok" -eq 1 ]
+}
+
+test_workspace_row_current_ok() {
+  local d out ok=1
+  d=$(mktemp -d)
+  _wcm_ws "$d"
+  _wcm_current "$d"
+  out=$(_wcm_run full "$d")
+  grep -q '^WORKSPACE_CLAUDE_MD|ok|current|CLAUDE.md|' <<<"$out" || ok=0
+  [ "$(grep -c '^WORKSPACE_CLAUDE_MD|' <<<"$out")" -eq 1 ] || ok=0
+  out=$(_wcm_run validate "$d")
+  grep -q 'ok.*WORKSPACE_CLAUDE_MD (current)' <<<"$out" || ok=0
+  rm -rf "$d"
+  [ "$ok" -eq 1 ]
+}
+
+test_workspace_row_states_warn() {
+  local d out ok=1
+  d=$(mktemp -d)
+  _wcm_ws "$d"
+  _wcm_current "$d"
+  # approval pending: the file is right, no approval of these inputs.
+  rm "$d/approval/Sample_Shop.json"
+  out=$(_wcm_run full "$d")
+  grep -q '^WORKSPACE_CLAUDE_MD|warn|approval-pending|CLAUDE.md|.*workspace-claude-md.sh render' <<<"$out" || ok=0
+  grep -q 'warn.*WORKSPACE_CLAUDE_MD (approval-pending)' <<<"$(_wcm_run validate "$d")" || ok=0
+  # hand-edited: a line of the generated part changed.
+  _wcm_current "$d"
+  sed -i '1s/.*/# CLAUDE.md edited/' "$d/tickets/CLAUDE.md"
+  grep -q '^WORKSPACE_CLAUDE_MD|warn|hand-edited|' <<<"$(_wcm_run full "$d")" || ok=0
+  # stale: approved inputs, the file is gone.
+  _wcm_current "$d"
+  rm "$d/tickets/CLAUDE.md"
+  grep -q '^WORKSPACE_CLAUDE_MD|warn|stale|' <<<"$(_wcm_run full "$d")" || ok=0
+  # refused: workspace.json is not JSON. Code named, never a value.
+  _wcm_current "$d"
+  printf '{ not json\n' >"$d/wiki/core/workspace.json"
+  out=$(_wcm_run full "$d")
+  grep -q '^WORKSPACE_CLAUDE_MD|warn|refused|CLAUDE.md|[A-Z_]\+: ' <<<"$out" || ok=0
+  ! grep -q '^WORKSPACE_CLAUDE_MD|.*not json' <<<"$out" || ok=0
+  rm -rf "$d"
+  [ "$ok" -eq 1 ]
+}
+
+test_workspace_row_tail_setting_warns() {
+  local d out ok=1
+  d=$(mktemp -d)
+  _wcm_ws "$d"
+  _wcm_current "$d"
+  printf '\nSLACK_CHANNEL = #somewhere\n' >>"$d/tickets/CLAUDE.md"
+  out=$(_wcm_run full "$d")
+  grep -q '^WORKSPACE_CLAUDE_MD|warn|current|CLAUDE.md|.*not approved: SLACK_CHANNEL' <<<"$out" || ok=0
+  ! grep '^WORKSPACE_CLAUDE_MD|' <<<"$out" | grep -q somewhere || ok=0
+  rm -rf "$d"
+  [ "$ok" -eq 1 ]
+}
+
+test_workspace_row_unknown_template_warns() {
+  local d out ok=1
+  d=$(mktemp -d)
+  _wcm_ws "$d"
+  mkdir "$d/lib"
+  cp -p "$LIB_DIR/"*.sh "$LIB_DIR/"*.tmpl "$d/lib/"
+  printf '\n<!-- a changed template -->\n' >>"$d/lib/workspace-claude-md.tmpl"
+  WCM_LIB="$d/lib" _wcm_current "$d"
+  out=$(WCM_LIB="$d/lib" _wcm_run full "$d")
+  grep -q '^WORKSPACE_CLAUDE_MD|warn|current|CLAUDE.md|.*template is not one this plugin shipped' <<<"$out" || ok=0
+  rm -rf "$d"
+  [ "$ok" -eq 1 ]
+}
+
+test_workspace_row_uncommitted_core_warns() {
+  local d out ok=1
+  d=$(mktemp -d)
+  _wcm_ws "$d"
+  _wcm_current "$d"
+  git -C "$d/wiki" init -q
+  git -C "$d/wiki" add -A
+  git -C "$d/wiki" -c user.name=t -c user.email=t@example.test commit -qm init
+  grep -q '^WORKSPACE_CLAUDE_MD|ok|current|' <<<"$(_wcm_run full "$d")" || ok=0
+  printf 'draft\n' >"$d/wiki/core/notes-draft.md"
+  out=$(_wcm_run full "$d")
+  grep -q '^WORKSPACE_CLAUDE_MD|warn|current|CLAUDE.md|.*core/ has changes not committed' <<<"$out" || ok=0
+  rm -rf "$d"
+  [ "$ok" -eq 1 ]
+}
+
+# The wiki's own git settings run nothing: a core.fsmonitor program is never
+# started, and a clean filter makes the check "could not check", never clean.
+test_workspace_row_git_runs_no_wiki_program() {
+  local d out ok=1
+  d=$(mktemp -d)
+  _wcm_ws "$d"
+  _wcm_current "$d"
+  git -C "$d/wiki" init -q
+  git -C "$d/wiki" add -A
+  git -C "$d/wiki" -c user.name=t -c user.email=t@example.test commit -qm init
+  printf '#!/bin/sh\ntouch "%s/fsmonitor-ran"\n' "$d" >"$d/mon.sh"
+  chmod +x "$d/mon.sh"
+  git -C "$d/wiki" config core.fsmonitor "$d/mon.sh"
+  out=$(_wcm_run full "$d")
+  grep -q '^WORKSPACE_CLAUDE_MD|ok|current|' <<<"$out" || ok=0
+  [ ! -e "$d/fsmonitor-ran" ] || ok=0
+  # A clean filter: not read, said so, and never reported as clean.
+  git -C "$d/wiki" config --unset core.fsmonitor
+  printf '#!/bin/sh\ntouch "%s/filter-ran"\ncat\n' "$d" >"$d/filt.sh"
+  chmod +x "$d/filt.sh"
+  git -C "$d/wiki" config filter.x.clean "$d/filt.sh"
+  printf '* filter=x\n' >"$d/wiki/.gitattributes"
+  out=$(_wcm_run full "$d")
+  grep -q '^WORKSPACE_CLAUDE_MD|warn|current|CLAUDE.md|.*could not check core/' <<<"$out" || ok=0
+  [ ! -e "$d/filter-ran" ] || ok=0
+  rm -rf "$d"
+  [ "$ok" -eq 1 ]
+}
+
+# A wiki that is not its own repository is never read through a parent one.
+test_workspace_row_no_parent_repo_walk() {
+  local d out ok=1
+  d=$(mktemp -d)
+  _wcm_ws "$d"
+  _wcm_current "$d"
+  git -C "$d" init -q
+  printf 'draft\n' >"$d/wiki/core/notes-draft.md"
+  out=$(_wcm_run full "$d")
+  grep -q '^WORKSPACE_CLAUDE_MD|ok|current|' <<<"$out" || ok=0
+  rm -rf "$d"
+  [ "$ok" -eq 1 ]
+}
+
+# WIKI_ROOT is the run's own setting: a WIKI_ROOT line in the tail of the
+# tickets file (not approved, worker-writable) never moves the row.
+test_workspace_row_ignores_tail_wiki_root() {
+  local d out ok=1
+  d=$(mktemp -d)
+  _wcm_ws "$d"
+  _wcm_current "$d"
+  _wcm_ws "$d/other"
+  printf '{ not json\n' >"$d/other/wiki/core/workspace.json"
+  printf 'WIKI_ROOT = %s\n' "$d/other/wiki" >>"$d/tickets/CLAUDE.md"
+  out=$(_wcm_run full "$d")
+  grep -q '^WORKSPACE_CLAUDE_MD|warn|current|' <<<"$out" || ok=0
+  ! grep -q '^WORKSPACE_CLAUDE_MD|warn|refused|' <<<"$out" || ok=0
+  # A hand-written tickets file (no marker) whose WIKI_ROOT a run does not
+  # read: the row stays on the run's wiki.
+  printf 'REPOS_ROOT=%s\nWIKI_ROOT = %s\n' "$d" "$d/other/wiki" >"$d/tickets/CLAUDE.md"
+  out=$(_wcm_run full "$d")
+  grep -q '^WORKSPACE_CLAUDE_MD|warn|hand-edited|' <<<"$out" || ok=0
+  ! grep -q '^WORKSPACE_CLAUDE_MD|warn|refused|' <<<"$out" || ok=0
+  rm -rf "$d"
+  [ "$ok" -eq 1 ]
+}
+
+test_workspace_row_no_jq_warns() {
+  local d out bin f ok=1
+  d=$(mktemp -d)
+  _wcm_ws "$d"
+  _wcm_current "$d"
+  # A PATH with every command but jq.
+  bin="$d/nojq"
+  mkdir "$bin"
+  local IFS=:
+  for f in $PATH; do
+    [ -d "$f" ] || continue
+    for f in "$f"/*; do
+      [ -x "$f" ] && [ ! -d "$f" ] || continue
+      [ "${f##*/}" != jq ] || continue
+      [ -e "$bin/${f##*/}" ] || ln -s "$f" "$bin/${f##*/}"
+    done
+  done
+  unset IFS
+  out=$(PATH="$bin" _wcm_run full "$d")
+  grep -q '^WORKSPACE_CLAUDE_MD|warn|unknown|CLAUDE.md|jq is not installed' <<<"$out" || ok=0
+  rm -rf "$d"
+  [ "$ok" -eq 1 ]
+}
+
+test_workspace_row_leaves_exit_code() {
+  local d base_full base_validate ok=1
+  d=$(mktemp -d)
+  _wcm_ws "$d"
+  _wcm_current "$d"
+  mv "$d/wiki/core" "$d/core.off"
+  base_full=$(_wcm_run full "$d" | tail -1)
+  base_validate=$(_wcm_run validate "$d" | tail -1)
+  mv "$d/core.off" "$d/wiki/core"
+  rm "$d/approval/Sample_Shop.json"
+  grep -q '^WORKSPACE_CLAUDE_MD|warn|' <<<"$(_wcm_run full "$d")" || ok=0
+  [ "$(_wcm_run full "$d" | tail -1)" = "$base_full" ] || ok=0
+  [ "$(_wcm_run validate "$d" | tail -1)" = "$base_validate" ] || ok=0
+  rm -rf "$d"
+  [ "$ok" -eq 1 ]
+}
+
+# ticket-setup (workspace-claude-md slice 4): with core/workspace.json in the
+# wiki and no tickets CLAUDE.md, the reference names the render command for a
+# person, and setup.sh (the only script ticket-setup runs) writes no CLAUDE.md.
+test_setup_reference_names_render() {
+  local text ok=1
+  # shellcheck source=skill-text.sh
+  source "$SCRIPT_DIR/skill-text.sh"
+  text=$(_section_ref ticket-setup/references/project-init.md '^#### Step 0\.4\.0' '^#### Step 0\.4a') || return 1
+  grep -qF 'core/workspace.json' <<<"$text" || ok=0
+  grep -qF 'bash ~/.claude/skills/lib/workspace-claude-md.sh render' <<<"$text" || ok=0
+  grep -qi 'stop' <<<"$text" || ok=0
+  # The check comes before every way of initializing CLAUDE.md.
+  [ "$(_section_ref ticket-setup/references/project-init.md '^#### Step 0\.4' | grep -m1 '^#### ')" = "#### Step 0.4.0 — Generated from the wiki: stop" ] || ok=0
+  # Neither skill file runs the generator unattended.
+  ! grep -q -- '--unattended' "$LIB_DIR/../skills/ticket-setup/SKILL.md" "$LIB_DIR/../skills/ticket-setup/references/project-init.md" || ok=0
+  [ "$ok" -eq 1 ]
+}
+
+test_setup_writes_no_claude_md_with_core() {
+  local d lib out rc=0 ok=1
+  d=$(mktemp -d)
+  _wcm_ws "$d"
+  lib="$d/lib"
+  mkdir "$lib"
+  cp -p "$LIB_DIR/"*.sh "$lib/"
+  cat >"$lib/linear-api.sh" <<'EOF2'
+get_issue() { printf '%s\n' '{"identifier":"SMP-1","title":"Sample","description":"None","state":{"name":"Todo"},"labels":{"nodes":[]},"project":{"name":"Sample Shop"}}'; }
+get_comments() { printf '%s\n' '{"nodes":[]}'; }
+EOF2
+  out=$(cd "$d/tickets" && env -u REPOS_ROOT CLAUDE_SKILLS_LIB="$lib" WIKI_ROOT="$d/wiki" \
+    bash "$LIB_DIR/../skills/ticket-setup/setup.sh" SMP-1 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || ok=0
+  [ -n "$(find "$d/tickets" -mindepth 1 -maxdepth 1 -type d -name 'SMP-1--*')" ] || ok=0
+  [ ! -e "$d/tickets/CLAUDE.md" ] || ok=0
+  [ -z "$(find "$d" -name CLAUDE.md)" ] || ok=0
+  [ "$ok" -eq 1 ] || printf '%s\n' "$out" >&2
+  rm -rf "$d"
+  [ "$ok" -eq 1 ]
+}
+
 for fn in \
   test_validate_passes_all_required \
+  test_setup_reference_names_render \
+  test_setup_writes_no_claude_md_with_core \
+  test_workspace_row_absent_without_core \
+  test_workspace_row_current_ok \
+  test_workspace_row_states_warn \
+  test_workspace_row_tail_setting_warns \
+  test_workspace_row_unknown_template_warns \
+  test_workspace_row_uncommitted_core_warns \
+  test_workspace_row_no_jq_warns \
+  test_workspace_row_ignores_tail_wiki_root \
+  test_workspace_row_git_runs_no_wiki_program \
+  test_workspace_row_no_parent_repo_walk \
+  test_workspace_row_leaves_exit_code \
   test_settings_rows_read_real_repos_root \
   test_split_rows_leave_exit_code \
   test_no_split_when_same_values \

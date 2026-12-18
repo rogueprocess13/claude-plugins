@@ -24,6 +24,25 @@ with another value than the one a run uses, or that a run does not read (for
 example a key only in the tail of a generated file), and the two files. It
 never shows a value and never changes the exit code.
 
+### `WORKSPACE_CLAUDE_MD`
+
+Printed only when the wiki has `core/workspace.json` (the workspace
+generator, `docs/workspace-claude-md.md`); a workspace without `core/` sees no
+new row. The row takes the state from `workspace-claude-md.sh preview` and
+computes no hash itself. It is `ok` for `current` and `warn` for every other
+state (`approval-pending`, `stale`, `hand-edited`, `refused` with its code),
+and also when the template is not one the plugin shipped, when a setting sits
+after the marker line (not part of the approval), when `core/` has changes not
+committed in the wiki, or when `jq` is missing. It is never `missing` and
+never changes the exit code. A `warn` note names the command a person runs:
+`bash ~/.claude/skills/lib/workspace-claude-md.sh render` in the tickets
+folder, or the dashboard in a managed deployment. The wiki is the run's own
+`WIKI_ROOT` (`claude_md_setting`: environment, generated part,
+`$REPOS_ROOT/CLAUDE.md`, never the tail), else `REPOS_ROOT/wiki`. The `core/`
+check runs `git status` through `control_git` (no hook or file-monitor
+program runs, a filter is not read) and only in the wiki's own repository;
+when it cannot read, the note says so.
+
 ## Trigger
 
 **Slash command:** `/ticket-env-check`

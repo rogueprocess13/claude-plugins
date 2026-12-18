@@ -35,6 +35,30 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 - **R2: no token name in a worker's environment.** A worker never inherits a `FLEETD_*TOKEN*` name from fleetd's environment, in `inherit` mode too (`worker_env._WORKER_NEVER_PATTERNS`). Nothing reads the token from the environment; fleetd and its scripts read the 0600 file. Sidecars and helpers are unchanged.
 - **What one user still allows.** A worker can still write the queue file itself, or read the token file and call `POST /dispatch`, and so make a `by: person` entry: each such entry resets the ticket's four loop counters once, and all of them together at most `VERIFY_RESET_MAX` times over the ticket's life, shared with `.verify-ctl` resets. Today the same worker resets every counter by deleting lines of its own log. With the two-user split the queue and the token file are control's, and only a person's terminal command or the dashboard makes the mark.
 - **Upgrade.** `requires.tsv` now names ticket-auto-pipeline 0.223.16 (slice R3, which reads `FLEET_START_POINT`). Rebuild `FLEET_SCRIPT_ROOT` (`bin/fleet-script-root-build.sh`) after upgrading: fleetd refuses a root built from an older pipeline.
+## 0.223.17 (2026-12-18) — workspace-claude-md slice 4: env-check row and ticket-setup
+
+Inert for a workspace without `core/`: the row and the setup check appear only
+when the wiki has `core/workspace.json`.
+
+- `lib/env-check.sh`: one `WORKSPACE_CLAUDE_MD` row in both modes, printed only
+  when the wiki has `core/workspace.json`. The state comes from
+  `workspace-claude-md.sh preview`; env-check computes no hash. `ok` for
+  `current`; `warn` for every other state (`refused` names its code), an
+  unknown template, a setting after the marker line, `core/` changes not
+  committed in the wiki, or no `jq`. Never `missing`, never counted in the
+  exit code. `WIKI_ROOT` comes from `claude_md_setting` (never the tail of the
+  tickets file). The `core/` check goes through `control_git`, only in the
+  wiki's own repository; a refused or failed read says "could not check". A
+  managed deployment's note names the dashboard.
+- `skills/ticket-setup/references/project-init.md`: a first check, Step
+  0.4.0. With `WIKI_ROOT/core/workspace.json` and no tickets `CLAUDE.md`, the
+  skill initializes nothing, prints
+  `bash ~/.claude/skills/lib/workspace-claude-md.sh render` for a person and
+  stops. No skill or agent runs `render` or `--unattended`. SKILL.md is
+  unchanged; the reference's conditional context total grows (allow-growth for
+  `ticket-appraise:conditional` and `ticket-reproduce:conditional`).
+- Tests in `lib/tests/test-env-check.sh` (13 new cases).
+
 ## 0.223.16 / fleet-controller 0.139.14 (2026-12-18) — dispatch-faults-everywhere slice R3: the router can count from a start point
 
 - **New `lib/start-point.sh`.** `start_point_line <tid> <log>` reads `FLEET_START_POINT=<tid>:<generation>:<line>:<epoch>` and prints `<line>` only inside a fleetd worker (`FLEET_WORKER_PID`), in a deployment that is not managed, for the ticket being counted, for the worker's own `FLEET_GENERATION`, for a line within the log's whole lines, when the first `META|ticket-start` line after that point has status `info` and names `from-line=<line>` and `epoch=<epoch>`, and when the epoch and the number of earlier `META|ticket-start` lines stay within `VERIFY_RESET_MAX`. Otherwise it prints `0`. The rule is a numbered table in the file's header; fleetd will mirror it as `start_book.row_ok`, over the shared case table `lib/tests/fixtures/start-point/rows.tsv`.
