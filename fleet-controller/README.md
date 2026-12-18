@@ -354,7 +354,7 @@ Rollout: stay on `inherit`, read `<state dir>/worker-env-report.json` (names and
 | `FLEET_STALL_KILL_SECS` | 900 | Stale heartbeat → KILL |
 | `FLEET_STALL_RESTART_SECS` | 1800 | Stale heartbeat → KILL+RESTART |
 | `FLEET_ZOMBIE_SECS` | 900 | Unresolved `waiting` threshold |
-| `FLEET_ABANDON_WARN_HOURS` | 1 | Abandonment → WARN |
+| `FLEET_ABANDON_WARN_HOURS` | 1 | Abandonment → WARN; also how long a ticket may wait in the spawn queue with no worker before its one WARN (`queued-wait`), never a kill |
 | `FLEET_ABANDON_KILL_HOURS` | 4 | Abandonment → KILL+RESTART |
 
 **Intervention control**
@@ -362,7 +362,7 @@ Rollout: stay on `inherit`, read `<state dir>/worker-env-report.json` (names and
 | Variable | Default | Meaning |
 |----------|---------|---------|
 | `FLEET_DRY_RUN` | false | `true` = log interventions, don't execute |
-| `FLEET_AUTO_RESTART` | split | Unset: crash/orphan reconciliation restarts (`fleet_can_restart` reads unset as `true`), but detection degrades KILL+RESTART to KILL (reads unset as `false`). Set `true` for both; `false` for kill-only With two users unset is `false` everywhere, and only a ticket fleetd started before is restarted; a person's epic dispatch or resume is not refused by it |
+| `FLEET_AUTO_RESTART` | split | Unset: crash/orphan reconciliation restarts (`fleet_can_restart` reads unset as `true`), but detection degrades KILL+RESTART to KILL (reads unset as `false`). Set `true` for both; `false` for kill-only With two users unset is `false` everywhere, and only a ticket fleetd started before is restarted; a person's epic dispatch or resume is not refused by it, with one user or two |
 | `FLEET_MAX_RESTARTS` | 2 | Restart attempts before giving up |
 | `FLEET_MAX_CONCURRENT` | 3 | Concurrent pipeline cap for dispatch |
 | `FLEET_KILL_GRACE_SECS` | 10 | Cooperative-shutdown wait before SIGTERM |
