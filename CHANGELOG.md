@@ -17,7 +17,7 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
-## 0.223.4 (2026-12-18) — bug round B4: small library defects
+## 0.223.5 (2026-12-18) — bug round B4: small library defects
 
 - `lib/gate-check.sh` (#947): the semi-auto policy pass of a simple ticket
   (Check 5) and the reapprove gate's pass wrote a `gate-released` every
@@ -54,6 +54,77 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
   line is logged. With no `timeout` command the copy is skipped (same
   line), so it is never unbounded.
   Other projects keep the link; `.venv` and `venv` are linked as before.
+## 0.223.4 / fleet-controller 0.139.5 (2026-12-18) — bug round B3: dead checks and detectors
+
+- `FLEET_GATE_FETCH_MAX_ATTEMPTS` now counts under phase dispatch. The
+  reconciler counted its own `META|gate-fetch-probe|fail` lines only after a
+  `META|gate-held` marker, which only the router's SKILL.md writes, so under
+  phase dispatch the count stayed 0 and a tracker outage held a ticket
+  forever. The count now starts at the store hold row's `held_at`, which
+  fleetd writes; a line stamped later than now does not count, and a
+  `META|gate-held` line a worker writes does not reset it. A row without
+  `held_at` counts from the marker as before. On the router path every probe
+  line is written after the row exists, so the count is the same, with one
+  difference: a person who runs /ticket-auto again during the hold no longer
+  starts the count again (that run used to write a new marker), so the gate
+  can stop sooner. A worker can still add or remove probe lines in the
+  pipeline log, as before; it can no longer reset the count with a marker.
+- The directive second look runs again. Since the live pull request read was
+  added to the merge rule, the action after the reads is `merge`, never
+  `live`, so the question "did the epic's Branch Directive change during the
+  reads" was asked only in a managed deployment. It is now asked on `merge`,
+  managed or not. With `FLEET_CONTROL_FACTS` off the answer is always empty,
+  so nothing changes at defaults.
+- Fleet detectors see a gate hold that fleetd parks in its store under phase
+  dispatch when the deployment is not managed: `_pipeline_is_held` and
+  `fleet_detect_all` ask the store when `FLEET_PHASE_DISPATCH_ENABLE=true`
+  too (before, managed only). With phase dispatch off and not managed no
+  store is read. Cost: one read-only store query per scan (about 75 ms for a
+  200-ticket store).
+- `features.json`: the `PLANNER_INITIATIVE_REVIEW` entry no longer says
+  "Not wired yet" and says what `shadow` runs (GitHub #944).
+## 0.223.3 (2026-12-18) — verify finds nested repos and says why the stack did not start
+
+- `lib/verify-env-up.sh` finds a repository one level deeper under
+  `REPOS_ROOT` (`REPOS_ROOT/<group>/<repo>`, the depth the ticket-dir resolver
+  accepts) (#989). A named service is still `REPOS_ROOT/<name>` when that is a
+  repository; otherwise it is the one repository of that name one level down.
+  Two such repositories: neither is used, a `META|verify-worktree-skip|info`
+  line says so, and the run takes the existing not-found path. With no
+  services, the fallback also lists repositories inside folders that are not
+  repositories themselves. A depth-1 repository always keeps its name (a
+  deeper clone of the same name is not listed), links are not followed one
+  level down, and one repository reached twice is listed once; two deeper
+  repositories of one name are left out and logged. The fallback therefore
+  now runs `git fetch origin <branch>` in those deeper repositories too, and
+  logs a `verify-worktree-skip` line for each one without the ticket branch.
+  The worktree path and `VERIFY_REPO_PATH_<SLUG>` stay keyed on the
+  repository's own name. `VERIFY_WORKTREE_NONE` is still a warning (the
+  gate-stop asked for in #989 waits for the owner).
+- When `env-start.sh` fails, a local `VERIFY|env-start-reason|info|<reason>`
+  line now comes before the `VERIFY_ENV_START_FAILED` gate-stop (#993). The
+  gate-stop line itself is unchanged: fleet posts its text to Slack, the reason
+  stays in the pipeline log. The reason is the last three non-empty stderr
+  lines of `env-start.sh` on one line: colour codes and control characters
+  removed, `|` turned into `/`, secret-shaped text replaced by `[redacted]`
+  (`NAME=value`, `NAME = value`, `Bearer x`, `token x`, `password: x`,
+  `--password x`, `--token x`, URL credentials, JSON values of secret-named
+  keys, `ghp_`/`gho_`/`github_pat_`/`sk-`/`xox[abpr]-`/`lin_api_`/`AKIA`
+  tokens, any run of 32 or more token characters), at most 200 characters
+  (not bytes). The work is bounded: only the file's last 16 KB is read, each
+  line is cut to 2 KB, every pattern has bounded repeats, and the step runs
+  under `timeout 5` when `timeout` is installed. It needs `python3`; without
+  it, or when the step fails or times out, there is no reason line.
+  `verify-retry-decide.sh` decides as before.
+- To read that stderr, `env-start.sh`'s stderr now goes to a file in the
+  private scratch dir (`lib/ticket-tmp.sh`) and is copied to the caller's
+  stderr when `env-start.sh` returns, or by the EXIT trap on a signal; then
+  the file is removed. When no scratch file can be made, stderr stays
+  inherited as before. Limit: a background server that `env-start.sh` starts
+  without its own stderr redirect inherits that file and keeps writing to it
+  after it is removed, unseen (disk space is freed when the server exits),
+  where before its stderr reached the caller's terminal. Such a server should
+  redirect its own output.
 
 ## 0.223.2 / fleet-controller 0.139.4 (2026-12-18) — bug round B2: no crash without a recorder, one start per queue entry, a release closes its own gate
 
