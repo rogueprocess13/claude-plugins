@@ -414,15 +414,18 @@ test_setting_source_names_the_file() {
 test_hand_written_file_never_hashed() {
   local w real log ok=1
   w=$(_ws nohash)
-  real=$(command -v sha256sum)
+  # The hash is taken by the python3 reader: count its starts.
+  real=$(command -v python3)
   mkdir -p "$T/stub"
   log="$T/stub/calls"
-  printf '#!/usr/bin/env bash\necho call >>"%s"\nexec "%s" "$@"\n' "$log" "$real" >"$T/stub/sha256sum"
-  chmod +x "$T/stub/sha256sum"
+  printf '#!/usr/bin/env bash\necho call >>"%s"\nexec "%s" "$@"\n' "$log" "$real" >"$T/stub/python3"
+  chmod +x "$T/stub/python3"
   _hand "$w/git/tickets"
   : >"$log"
   REPOS_ROOT="$w/git" PATH="$T/stub:$PATH" _readers "$LIB_DIR" >/dev/null 2>&1
   [ ! -s "$log" ] || ok=0
+  # Nor is log-dir.sh loaded for it.
+  [ "$(REPOS_ROOT="$w/git" bash -c 'source "$1/claude-md-field.sh"; x=$(claude_md_setting PR_REVIEW_FIX_SEVERITY); declare -F _tld_anchor_read wz_view | wc -l' _ "$LIB_DIR")" = 0 ] || ok=0
   # The stub does count: a generated file is hashed.
   _gen "$w/git/tickets" "$_TICKETS_FIELDS"
   REPOS_ROOT="$w/git" PATH="$T/stub:$PATH" _setting PR_REVIEW_FIX_SEVERITY >/dev/null 2>&1
@@ -432,17 +435,20 @@ test_hand_written_file_never_hashed() {
 
 # ── Managed: control's record decides ───────────────────────────────────────
 
-# _managed <REPOS_ROOT> <exchange dir> <key> — claude_md_setting in a shell
-# that believes it is in a managed deployment.
+# _managed <REPOS_ROOT> <exchange dir> <key> [control uid] — claude_md_setting
+# in a shell that believes it is in a managed deployment whose control user is
+# <control uid> (default: this user). Bounded: a read that blocks fails.
 _managed() {
-  REPOS_ROOT="$1" FLEET_WORKER_EXCHANGE_DIR="$2" bash -c '
+  REPOS_ROOT="$1" FLEET_WORKER_EXCHANGE_DIR="$2" timeout 20 bash -c '
     source "$3/claude-md-field.sh"
     source "$3/log-dir.sh"
     _SECRET_FILE_DEPLOYMENT="$4"
     wz_managed() { return 0; }
+    control_uid="$6"
+    wz_control_uid() { echo "$control_uid"; }
     claude_md_setting "$5"
     echo "rc=$?"
-  ' _ "$1" "$2" "$LIB_DIR" "$T/deployment.json" "$3"
+  ' _ "$1" "$2" "$LIB_DIR" "$T/deployment.json" "$3" "${4:-$(id -u)}"
 }
 
 test_managed_record_decides() {
@@ -456,19 +462,70 @@ test_managed_record_decides() {
   _gen "$w/git/tickets" "$part"
   sum=$(printf '%s' "$part" | sha256sum | cut -d' ' -f1)
   # No record: step 3.
-  [ "$(_managed "$w/git" "$ex" PR_REVIEW_FIX_SEVERITY)" = "$(printf 'nit\nrc=0')" ] || ok=0
+  [ "$(_managed "$w/git" "$ex" PR_REVIEW_FIX_SEVERITY)" = "$(printf 'nit\nrc=0')" ] || {
+    echo "  line $LINENO" >&2
+    ok=0
+  }
   # The record matches: the generated part counts.
   printf '{"v": 1, "gen_sha256": "%s"}\n' "$sum" >"$ex/workspace-claude-md.json"
   chmod 600 "$ex/workspace-claude-md.json"
-  [ "$(_managed "$w/git" "$ex" PR_REVIEW_FIX_SEVERITY)" = "$(printf 'minor\nrc=0')" ] || ok=0
+  [ "$(_managed "$w/git" "$ex" PR_REVIEW_FIX_SEVERITY)" = "$(printf 'minor\nrc=0')" ] || {
+    echo "  line $LINENO" >&2
+    ok=0
+  }
   # A worker rewrote a field and recomputed the marker: the record differs.
   _gen "$w/git/tickets" 'PR_REVIEW_FIX_SEVERITY = blocker
 '
-  [ "$(_managed "$w/git" "$ex" PR_REVIEW_FIX_SEVERITY)" = "$(printf 'nit\nrc=0')" ] || ok=0
+  [ "$(_managed "$w/git" "$ex" PR_REVIEW_FIX_SEVERITY)" = "$(printf 'nit\nrc=0')" ] || {
+    echo "  line $LINENO" >&2
+    ok=0
+  }
   # A record others may write is not read.
   _gen "$w/git/tickets" "$part"
   chmod 666 "$ex/workspace-claude-md.json"
-  [ "$(_managed "$w/git" "$ex" PR_REVIEW_FIX_SEVERITY 2>/dev/null)" = "$(printf 'nit\nrc=0')" ] || ok=0
+  [ "$(_managed "$w/git" "$ex" PR_REVIEW_FIX_SEVERITY 2>/dev/null)" = "$(printf 'nit\nrc=0')" ] || {
+    echo "  line $LINENO" >&2
+    ok=0
+  }
+  chmod 620 "$ex/workspace-claude-md.json"
+  [ "$(_managed "$w/git" "$ex" PR_REVIEW_FIX_SEVERITY 2>/dev/null)" = "$(printf 'nit\nrc=0')" ] || {
+    echo "  line $LINENO" >&2
+    ok=0
+  }
+  # A record not owned by control's user or root (here: control is another
+  # user, so this user's file stands for a worker's) is not read.
+  chmod 600 "$ex/workspace-claude-md.json"
+  [ "$(_managed "$w/git" "$ex" PR_REVIEW_FIX_SEVERITY 4242)" = "$(printf 'nit\nrc=0')" ] || {
+    echo "  line $LINENO" >&2
+    ok=0
+  }
+  # No known control user: no record.
+  [ "$(_managed "$w/git" "$ex" PR_REVIEW_FIX_SEVERITY not-a-uid)" = "$(printf 'nit\nrc=0')" ] || {
+    echo "  line $LINENO" >&2
+    ok=0
+  }
+  [ "$ok" -eq 1 ]
+}
+
+test_managed_no_record_tickets_file_not_opened() {
+  local w ex ok=1
+  w=$(_ws managedfifo)
+  ex="$w/exchange"
+  mkdir -p "$ex"
+  printf '{}\n' >"$T/deployment.json"
+  # A named pipe at the tickets file: opening it for reading would block.
+  mkfifo "$w/git/tickets/CLAUDE.md"
+  [ "$(_managed "$w/git" "$ex" PR_REVIEW_FIX_SEVERITY)" = "$(printf 'nit\nrc=0')" ] || {
+    echo "  line $LINENO" >&2
+    ok=0
+  }
+  # With a record, the reader opens it without waiting and refuses it.
+  printf '{"gen_sha256": "%s"}\n' "$A64" >"$ex/workspace-claude-md.json"
+  chmod 600 "$ex/workspace-claude-md.json"
+  [ "$(_managed "$w/git" "$ex" PR_REVIEW_FIX_SEVERITY)" = "$(printf 'nit\nrc=0')" ] || {
+    echo "  line $LINENO" >&2
+    ok=0
+  }
   [ "$ok" -eq 1 ]
 }
 
@@ -494,7 +551,8 @@ for fn in \
   test_repos_root_key_refused \
   test_setting_source_names_the_file \
   test_hand_written_file_never_hashed \
-  test_managed_record_decides; do
+  test_managed_record_decides \
+  test_managed_no_record_tickets_file_not_opened; do
   _run "$fn" "$fn"
 done
 

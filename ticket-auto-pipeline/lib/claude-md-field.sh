@@ -208,24 +208,101 @@ claude_md_secret_field() {
 #     4. none (rc 1).
 #
 # workspace_generated_part [tickets_root]
-#   Prints the generated part of <tickets_root>/CLAUDE.md (every line before
+#   Prints the generated part of <tickets_root>/CLAUDE.md (the bytes before
 #   the marker line) and returns 0 when the file is a generated file:
 #   a regular file, not a link, at most 1 MiB, holding the marker prefix on
 #   exactly one line, that line matching the anchored marker pattern (the
 #   draft 2 form without `template=` included), and its `text=` value equal to
-#   the sha256 of the bytes before it. A file without the marker prefix is
-#   grepped once and never hashed. In a managed deployment the generated part
-#   counts only when its sha256 equals `gen_sha256` in control's record,
-#   $FLEET_WORKER_EXCHANGE_DIR/workspace-claude-md.json, read under the rule
-#   of secret_file_text. Returns 1 with no output otherwise.
+#   the sha256 of the bytes before it. Outside a deployment a file without the
+#   marker prefix is grepped once and never hashed. The file is read once, by
+#   one `python3 -I` reader, through wz_view's name for it: no link followed
+#   at the name, non-blocking, at most 1 MiB. In a managed deployment control's
+#   record is checked first ($FLEET_WORKER_EXCHANGE_DIR/
+#   workspace-claude-md.json: a regular file of root or of control's user,
+#   wz_control_uid, with no group or other write bit, holding `gen_sha256`);
+#   with no valid record the tickets file is not opened at all, and with one
+#   the generated part counts only when its sha256 equals it. Returns 1 with
+#   no output otherwise.
 #
 # A marker's hash is not authentication: outside managed a worker that can
 # write the tickets file can write a matching marker, as it can write
 # $REPOS_ROOT/CLAUDE.md today.
+#
+# Loading. log-dir.sh (and through it worker-zone.sh) is sourced only when a
+# generated file may be there: on a host without a deployment file, only after
+# a plain look finds the marker prefix in the tickets root's CLAUDE.md. A
+# caller that runs these functions outside a subshell then has log-dir.sh's
+# functions and worker-zone.sh's `_WZ_*` globals in its own shell.
 
 _WCM_MARK='<!-- workspace-claude-md END'
-_WCM_MARK_RE='^<!-- workspace-claude-md END inputs=[0-9a-f]{64}( template=[0-9a-f]{64})? text=([0-9a-f]{64}) -->$'
-_WCM_LIMIT=1048576
+
+# The tickets file reader: <path> <1: refuse a link at the name> <record hash
+# or "">. Prints the generated part and exits 0, or exits 1 with no output.
+# shellcheck disable=SC2016
+_WCM_READER='
+import hashlib, os, re, stat, sys
+path, nofollow, record = sys.argv[1:4]
+limit = 1048576
+mark = b"<!-- workspace-claude-md END"
+pattern = re.compile(rb"<!-- workspace-claude-md END inputs=[0-9a-f]{64}( template=[0-9a-f]{64})? text=([0-9a-f]{64}) -->")
+flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC
+if nofollow == "1":
+    flags |= os.O_NOFOLLOW
+try:
+    fd = os.open(path, flags)
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+        sys.exit(1)
+    data = b""
+    while len(data) <= limit:
+        part = os.read(fd, 65536)
+        if not part:
+            break
+        data += part
+except OSError:
+    sys.exit(1)
+if len(data) > limit:
+    sys.exit(1)
+lines = data.split(b"\n")
+hits = [i for i, line in enumerate(lines) if mark in line]
+if len(hits) != 1:
+    sys.exit(1)
+found = pattern.fullmatch(lines[hits[0]])
+if not found:
+    sys.exit(1)
+offset = sum(len(line) + 1 for line in lines[:hits[0]])
+part = data[:offset]
+digest = hashlib.sha256(part).hexdigest()
+if digest != found.group(2).decode("ascii") or (record and digest != record):
+    sys.exit(1)
+try:
+    while part:
+        part = part[os.write(1, part):]
+except OSError:
+    pass
+'
+
+# The record reader: <path> <control uid>. Prints gen_sha256 and exits 0, or
+# exits 1 with no output.
+# shellcheck disable=SC2016
+_WCM_RECORD_READER='
+import os, re, stat, sys
+path, uid = sys.argv[1:3]
+try:
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC | os.O_NOFOLLOW)
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_size > 65536:
+        sys.exit(1)
+    if info.st_uid not in (0, int(uid)) or info.st_mode & 0o022:
+        sys.exit(1)
+    data = os.read(fd, 65537)
+except (OSError, ValueError):
+    sys.exit(1)
+hit = re.search(rb"\"gen_sha256\"\s*:\s*\"([0-9a-f]{64})\"", data)
+if not hit:
+    sys.exit(1)
+print(hit.group(1).decode("ascii"))
+'
 
 # _wcm_load_log_dir — define _tld_anchor_read (and worker-zone.sh's functions)
 # from log-dir.sh beside this file, once. rc 1 when it cannot.
@@ -257,6 +334,30 @@ workspace_tickets_root() {
   printf '%s\n' "$value"
 }
 
+# _wcm_may_have <repos_root> — rc 1 when a plain look, with nothing loaded,
+# shows no generated file can be found: on a host without a deployment file,
+# the tickets root (as workspace_tickets_root finds it) has no regular
+# CLAUDE.md holding the marker prefix. rc 0 otherwise, and always on a host
+# with a deployment file (there only the hardened path looks).
+_wcm_may_have() {
+  local rr="$1" root="" anchor="" line=""
+  secret_file_two_user && return 0
+  case "${FLEETD_WORKSPACE:-}" in
+  /*) root="${FLEETD_WORKSPACE%/}" ;;
+  *)
+    [ -z "${FLEET_CONTROL_STATE_DIR:-}" ] && [ -z "${FLEETD_SCAN:-}" ] || return 1
+    [ -n "$rr" ] || return 1
+    anchor="${rr%/}/.ticket-auto/log-dir"
+    [ -f "$anchor" ] || return 1
+    IFS= read -r line <"$anchor" 2>/dev/null || [ -n "$line" ] || return 1
+    line="${line%/}"
+    case "$line" in /*/logs) root="${line%/logs}" ;; *) return 1 ;; esac
+    ;;
+  esac
+  [ ! -L "$root/CLAUDE.md" ] && [ -f "$root/CLAUDE.md" ] || return 1
+  grep -qF -- "$_WCM_MARK" "$root/CLAUDE.md" 2>/dev/null
+}
+
 # _wcm_managed — rc 0 when the generated part needs control's record: a
 # deployment file is there and worker-zone.sh says managed, or cannot say.
 _wcm_managed() {
@@ -266,46 +367,37 @@ _wcm_managed() {
   wz_managed 2>/dev/null
 }
 
-# _wcm_control_record — gen_sha256 of control's record, or rc 1.
+# _wcm_control_record — gen_sha256 of control's record, or rc 1. The record
+# must be a regular file of root or of control's user (wz_control_uid) with
+# no group or other write bit; with no known control user it is refused.
 _wcm_control_record() {
-  local dir="${FLEET_WORKER_EXCHANGE_DIR:-}" text hit
+  local dir="${FLEET_WORKER_EXCHANGE_DIR:-}" uid=""
   case "$dir" in /*) ;; *) return 1 ;; esac
-  text=$(secret_file_text "${dir%/}/workspace-claude-md.json" 2>/dev/null) || return 1
-  hit=$(printf '%s\n' "$text" | grep -oE '"gen_sha256"[[:space:]]*:[[:space:]]*"[0-9a-f]{64}"' 2>/dev/null |
-    head -1 | grep -oE '[0-9a-f]{64}') || return 1
-  [ -n "$hit" ] || return 1
-  printf '%s\n' "$hit"
+  _wcm_load_log_dir || return 1
+  declare -f wz_control_uid >/dev/null 2>&1 || return 1
+  uid=$(wz_control_uid 2>/dev/null) || return 1
+  [[ "$uid" =~ ^[0-9]+$ ]] || return 1
+  python3 -I -c "$_WCM_RECORD_READER" "${dir%/}/workspace-claude-md.json" "$uid" 2>/dev/null
 }
 
 workspace_generated_part() {
-  local root="${1:-}" file size i idx=-1 count=0 want sum
-  local -a lines=()
+  local root="${1:-}" file record="" nofollow=1
   [ -n "$root" ] || root=$(workspace_tickets_root 2>/dev/null) || return 1
   file="${root%/}/CLAUDE.md"
-  [ ! -L "$file" ] && [ -f "$file" ] || return 1
-  size=$(stat -c %s -- "$file" 2>/dev/null) || return 1
-  [ "$size" -le "$_WCM_LIMIT" ] || return 1
-  grep -qF -- "$_WCM_MARK" "$file" 2>/dev/null || return 1
-  mapfile -t lines <"$file" 2>/dev/null || return 1
-  for i in "${!lines[@]}"; do
-    case "${lines[i]}" in
-    *"$_WCM_MARK"*)
-      count=$((count + 1))
-      idx=$i
-      ;;
-    esac
-  done
-  [ "$count" -eq 1 ] || return 1
-  [[ "${lines[idx]}" =~ $_WCM_MARK_RE ]] || return 1
-  want="${BASH_REMATCH[2]}"
-  sum=$({ [ "$idx" -eq 0 ] || printf '%s\n' "${lines[@]:0:idx}"; } | sha256sum 2>/dev/null) || return 1
-  sum="${sum%% *}"
-  [ "$sum" = "$want" ] || return 1
   if _wcm_managed; then
-    [ "$(_wcm_control_record)" = "$sum" ] || return 1
+    # Control's record first: without one the worker's file is not opened.
+    record=$(_wcm_control_record) || return 1
+    [ -n "$record" ] || return 1
+  elif ! secret_file_two_user; then
+    [ ! -L "$file" ] && [ -f "$file" ] || return 1
+    grep -qF -- "$_WCM_MARK" "$file" 2>/dev/null || return 1
   fi
-  [ "$idx" -eq 0 ] || printf '%s\n' "${lines[@]:0:idx}"
-  return 0
+  _wcm_load_log_dir || return 1
+  declare -f wz_view >/dev/null 2>&1 || return 1
+  wz_view "$file" 2>/dev/null || return 1
+  # wz_view's own name for a checked descriptor is a link by nature.
+  [ "$_WZ_PATH" = "$file" ] || nofollow=0
+  python3 -I -c "$_WCM_READER" "$_WZ_PATH" "$nofollow" "$record" 2>/dev/null
 }
 
 # _claude_md_setting_find <KEY> <repos_root> — sets _CMS_VALUE and
@@ -321,7 +413,8 @@ _claude_md_setting_find() {
     _CMS_SOURCE="env"
     return 0
   fi
-  if root=$(workspace_tickets_root "$rr" 2>/dev/null) &&
+  if _wcm_may_have "$rr" &&
+    root=$(workspace_tickets_root "$rr" 2>/dev/null) &&
     gen=$(workspace_generated_part "$root" 2>/dev/null); then
     val=$(printf '%s\n' "$gen" | _claude_md_field_match "$key")
     if [ -n "$val" ]; then

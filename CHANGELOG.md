@@ -35,7 +35,7 @@ are warnings only: env-check's exit code does not change. Validate mode's
   `workspace_generated_part`. Order: the environment; the generated part of a
   generated tickets `CLAUDE.md` (exactly one anchored marker line whose
   `text=` hash matches; the tail is never read; in a managed deployment only
-  with a matching record of control's); then `$REPOS_ROOT/CLAUDE.md`. The
+  with a matching record of control's, owned by root or control's user with no group or other write, checked before the tickets file is opened); then `$REPOS_ROOT/CLAUDE.md`. The
   tickets root is an absolute `FLEETD_WORKSPACE`, else (not for a control-run
   caller) the parent of the anchored `logs` folder; never `$PWD`, and nothing
   is written. `REPOS_ROOT` is not a setting (rc 2). Nothing on stderr.

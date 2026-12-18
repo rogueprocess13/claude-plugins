@@ -224,7 +224,7 @@ _planner_testdata_workspace_reader() {
   fi
   lib=$(planner_pipeline_lib_path claude-md-field.sh 2>/dev/null) || return 1
   # shellcheck source=/dev/null
-  source "$lib" 2>/dev/null || return 1 # trust-ok: the pipeline's own claude-md-field.sh, found by planner_pipeline_lib_path
+  source "$lib" 2>/dev/null || return 1
   declare -f workspace_generated_part >/dev/null 2>&1 &&
     declare -f workspace_tickets_root >/dev/null 2>&1
 }
