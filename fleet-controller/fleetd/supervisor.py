@@ -3425,7 +3425,7 @@ def _queue_same_start(found, entry, at):
 
 
 def _remove_consumed_entries(state_dir, consumed_tids, entries=(),
-                             wait=None, started=()):
+                             wait=None, started=(), seen=None):
     """Rewrite the spawn queue without entries whose TIDs are in `consumed_tids`,
     and without the very `entries` named (managed: one that a person changed
     since it was read stays). Not written: the file is as it was. `wait`:
@@ -3434,7 +3434,10 @@ def _remove_consumed_entries(state_dir, consumed_tids, entries=(),
     (entry, start time ISO) of the entries tickets were started from; each
     goes also when a click rewrote it no later than its start
     (`_queue_claim_of`), as that click is the same start. A click after the
-    start is a new click and stays.
+    start is a new click and stays. `seen` (not managed): the entries the
+    pass read; an entry of a consumed ticket goes only when it is one of
+    them, so a line written since (a person's re-stamp by fleet-start.sh)
+    stays for the next pass.
 
     The read-modify-rewrite is serialized against concurrent appends with the
     SAME sidecar lock file the bash append path uses
@@ -3469,7 +3472,8 @@ def _remove_consumed_entries(state_dir, consumed_tids, entries=(),
                     except json.JSONDecodeError:
                         kept.append(line)
                         continue
-                    if (entry.get('tid', '') not in consumed_tids
+                    if ((entry.get('tid', '') not in consumed_tids
+                         or (seen is not None and entry not in seen))
                             and entry not in entries
                             and not any(_queue_same_start(entry, one, at)
                                         for one, at in started)):
@@ -8373,15 +8377,24 @@ class Supervisor:
 
     def _keep_start_since_locked(self):
         """Not managed: write the start book's `since` the first time the
-        queue holds a person's entry. Reads the queue only until then, and
-        quietly (the queue pass reports malformed lines)."""
+        queue holds a person's entry. Reads the queue only until then, only
+        when its (mtime, size) changed, and quietly (the queue pass reports
+        malformed lines)."""
         book = getattr(self, '_starts', None)
         if book is None or book.kept or self._deployment.managed:
+            return
+        try:
+            st = os.stat(_queue_file_path(self._state_dir))
+            seen = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            seen = None
+        if seen is None or seen == getattr(self, '_start_queue_seen', None):
             return
         try:
             entries, _ = _parse_queue_with_malformed(self._state_dir)
         except Exception:  # noqa: BLE001 - tried again at the next pass
             return
+        self._start_queue_seen = seen
         if any(entry.get('by') == _enforce.PERSON for entry in entries):
             book.keep_since()
 
@@ -11230,6 +11243,7 @@ class Supervisor:
         gone, rule = [], None  # entries to remove; what the entry may do
         taken = set(self._spawn_holds.taken()) if managed else set()
         entries = list(_read_queue_entries(self._state_dir))
+        read = list(entries)
         if managed:
             entries = _after_entry(entries, self._queue_asks_last)
             self._blockers.begin_pass()
@@ -11500,7 +11514,12 @@ class Supervisor:
             if managed:
                 self._queue_remove_locked(gone)
             else:
-                _remove_consumed_entries(self._state_dir, consumed)
+                # The very entries taken, not every entry of the ticket: a
+                # person's re-stamp (fleet-start.sh) written after this
+                # pass read the queue stays, and the next pass takes it
+                # (dispatch-faults-everywhere R2 review).
+                _remove_consumed_entries(self._state_dir, consumed,
+                                         seen=read)
             self._sync_health()
 
         return consumed

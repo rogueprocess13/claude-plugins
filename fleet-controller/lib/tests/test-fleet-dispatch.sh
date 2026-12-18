@@ -1717,10 +1717,11 @@ test_dispatch_passes_a_persons_mark_to_the_reconcile() {
 # mark still holding where the entries are written) queues every new child
 # and every campaign resume with `by: person`, so fleetd gives each fresh
 # loop limits. Without --by-person, or in an agent session or a fleetd worker
-# with it, the entries carry no `by`, and one stderr line says so.
+# with it, the entries carry no `by`, and one stderr line says so; the
+# FLEET_AUTO_DISPATCH sweep (--auto) stays quiet.
 test_dispatch_marks_a_persons_entries() {
   local ws repos_root flag var want err queue_file n=0
-  for case in 'by-person:' ':' 'by-person:CLAUDE_CODE_SESSION_ID' \
+  for case in 'by-person:' ':' 'auto:' 'by-person:CLAUDE_CODE_SESSION_ID' \
     'by-person:FLEET_WORKER_PID' 'by-person:FLEET_GENERATION'; do
     flag=${case%%:*} var=${case#*:}
     n=$((n + 1))
@@ -1745,10 +1746,12 @@ test_dispatch_marks_a_persons_entries() {
     local got
     got=$(jq -sc '[.[] | select(.tid == "TEST-1" or .tid == "TEST-2")] |
       if length == 2 then [.[].by // empty] else "entries: \(length)" end' "$queue_file" 2>/dev/null)
-    local said=0
+    local said=0 want_said=0
     grep -q 'gives no fresh loop limits' <<<"$err" && said=1
-    if [ "$got" != "$want" ] || { [ "$want" = '[]' ] && [ "$said" != 1 ]; } ||
-      { [ "$want" != '[]' ] && [ "$said" != 0 ]; }; then
+    # The line is for a writer a person could have run: not for the
+    # automatic sweep (--auto), not for a marked dispatch.
+    [ "$want" = '[]' ] && [ "$flag" != auto ] && want_said=1
+    if [ "$got" != "$want" ] || [ "$said" != "$want_said" ]; then
       echo "case '$case': by=$got (want $want), line=$said; queue: $(cat "$queue_file" 2>/dev/null)" >&2
       rm -rf "$repos_root" "$ws"
       return 1

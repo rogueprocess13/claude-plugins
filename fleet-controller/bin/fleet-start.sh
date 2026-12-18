@@ -91,7 +91,10 @@ _fs_out=$(
     _fs_tmp="${_fs_queue}.tmp.$$"
     while IFS= read -r _fs_line || [ -n "$_fs_line" ]; do
       if jq -e --arg t "$_fs_tid" 'type == "object" and .tid == $t' <<<"$_fs_line" >/dev/null 2>&1; then
-        jq -c --arg ts "$_fs_now" '. + {by: "person", timestamp: $ts}' <<<"$_fs_line" || exit 1
+        jq -c --arg ts "$_fs_now" '. + {by: "person", timestamp: $ts}' <<<"$_fs_line" || {
+          rm -f "$_fs_tmp"
+          exit 1
+        }
       else
         printf '%s\n' "$_fs_line"
       fi

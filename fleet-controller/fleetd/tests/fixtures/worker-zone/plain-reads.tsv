@@ -134,6 +134,8 @@ supervisor.py:_emit_verify_failed_retrying	1	control: whether a script or file o
 supervisor.py:_fenced_generation	2	control: files of the state directory (queue, run, fence, exit and stop records, kill requests)
 supervisor.py:_fleet_plugin_version	1	control: plugin.json
 supervisor.py:_held	1	checked: an old pidfile, O_NOFOLLOW, owner judged on the open file
+# allow-growth: dispatch-faults-everywhere R2 review, keep_since reads the queue only when it changed
+supervisor.py:_keep_start_since_locked	1	one-user: the spawn queue's (mtime, size), a cache key only; the queue itself is read by its one parser
 supervisor.py:_list_epics	1	control: files of the state directory (queue, run, fence, exit and stop records, kill requests)
 supervisor.py:_merge_poll_sweep	1	control: whether a script or file of a plugin is there
 supervisor.py:_notify_gate_held	1	control: whether a script or file of a plugin is there

@@ -568,7 +568,10 @@ _fleet_stop_pinned_tids() {
 
 # ── fleet_dispatch_initiative ────────────────────────────────────────────────────
 # Main entry point: dispatch planned child tickets from an initiative epic.
-# Usage: fleet_dispatch_initiative <initiative_id> [workspace] [--resume] [--by-person]
+# Usage: fleet_dispatch_initiative <initiative_id> [workspace] [--resume] [--by-person] [--auto]
+#
+# --auto: the FLEET_AUTO_DISPATCH sweep (fleet-detect.sh). It never marks,
+# and it does not print the "no person's mark" line.
 #
 # --by-person: the caller is a person's own act (this script run from a
 # terminal, or fleetd's POST /dispatch). The campaign reconcile then passes
@@ -591,12 +594,13 @@ fleet_dispatch_initiative() {
   fi
   local initiative_id="$1"
   local workspace="$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")"
-  local resume=false by_person=false
+  local resume=false by_person=false auto=false
   local arg
   for arg in "${@:2}"; do
     case "$arg" in
     --resume) resume=true ;;
     --by-person) by_person=true ;;
+    --auto) auto=true ;;
     *) workspace="$arg" ;;
     esac
   done
@@ -621,7 +625,7 @@ fleet_dispatch_initiative() {
       exit 1
     fi
     declare -f fleet_view_scan >/dev/null 2>&1 && fleet_view_scan "$workspace"
-    _fleet_dispatch_initiative_locked "$initiative_id" "$workspace" "$resume" "$by_person"
+    _fleet_dispatch_initiative_locked "$initiative_id" "$workspace" "$resume" "$by_person" "$auto"
   ) 9>"$lock_file"
 }
 
@@ -1077,7 +1081,8 @@ _fleet_dispatch_initiative_locked() {
     enqueued=$((enqueued + 1))
   done <<<"$sorted"
 
-  if [ "$dry_run" != "true" ] && [ "$person_mark" != true ] &&
+  # Not for the automatic sweep (--auto): no person could have run it.
+  if [ "$dry_run" != "true" ] && [ "$person_mark" != true ] && [ "${5:-false}" != true ] &&
     [ $((enqueued + resume_count)) -gt 0 ]; then
     fleet_no_person_mark_say "fleet_dispatch ${initiative_id}"
   fi

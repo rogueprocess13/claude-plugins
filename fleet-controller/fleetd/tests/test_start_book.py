@@ -486,11 +486,14 @@ class _Fleet(unittest.TestCase):
         with open(sup_mod._queue_file_path(self.state), 'a') as fh:
             fh.write(json.dumps(entry) + '\n')
 
-    def take(self, fail=False):
-        """One queue pass; the environments of the workers it started."""
+    def take(self, fail=False, during=None):
+        """One queue pass; the environments of the workers it started.
+        `during`: called at the spawn, after the pass read the queue."""
         envs = []
 
         def spawn_worker(**kwargs):
+            if during is not None:
+                during()
             if fail:
                 raise OSError('the preamble failed')
             envs.append(dict(kwargs.get('extra_env') or {}))
@@ -767,6 +770,27 @@ class Queue(_Fleet):
                 self.assertEqual(self.take(), [{'FLEET_START_POINT':
                                                 f'{TID}:1:6:1'}])
                 self.assertEqual(len(self.audit_lines()), 1)
+
+    def test_a_restamp_during_the_pass_is_taken_at_the_next(self):
+        """review-r1 (R2) SHOULD 1: fleet-start.sh re-stamps the entry after
+        the pass read the queue and before it removed what it took. The
+        pass removes only the very entry it took, so the re-stamp stays and
+        the next pass records the start. Old code: removed by ticket id,
+        the person's start lost."""
+        self.add(*FAULT)
+        self.queue(reason='planned-dispatch from E-1', timestamp=_ts(-5))
+        path = sup_mod._queue_file_path(self.state)
+
+        def restamp():
+            entry = json.loads(path.read_text())
+            entry.update(by='person', timestamp=_ts(1))
+            path.write_text(json.dumps(entry) + '\n')
+        self.assertEqual(self.take(during=restamp), [{}])
+        left = [json.loads(line) for line in path.read_text().splitlines()]
+        self.assertEqual([e.get('by') for e in left], ['person'])
+        self.assertEqual(self.take(), [{'FLEET_START_POINT': f'{TID}:1:6:1'}])
+        self.assertEqual(len(self.audit_lines()), 1)
+        self.assertFalse(path.exists() and path.read_text().strip())
 
     def test_the_split_keeps_the_book_in_the_control_directory(self):
         control = self.state.parent / 'control'

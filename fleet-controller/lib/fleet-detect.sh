@@ -1676,7 +1676,7 @@ _fleet_initiative_dispatch_auto_dispatch() {
     if [ "${FLEET_DRY_RUN:-false}" = "true" ]; then
       echo "[FLEET_AUTO_DISPATCH] would dispatch initiative: ${clean_id}" >&2
     else
-      fleet_dispatch_initiative "$clean_id" "${workspace:-}" 2>&1 | while IFS= read -r dispatch_msg; do
+      fleet_dispatch_initiative "$clean_id" "${workspace:-}" --auto 2>&1 | while IFS= read -r dispatch_msg; do
         echo "[FLEET_AUTO_DISPATCH] ${clean_id}: ${dispatch_msg}" >&2
       done
     fi
