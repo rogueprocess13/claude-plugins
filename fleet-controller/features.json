@@ -91,12 +91,12 @@
       "default": "false",
       "on_value": "true",
       "category": "feature",
-      "summary": "fleetd sweeps for planner epics stamped dispatch=true and enqueues their ready children automatically.",
+      "summary": "fleetd sweeps for planner epics stamped dispatch=true and enqueues their ready children automatically, and children lost from the queue before they ever started.",
       "requires": [
         { "flag": "FLEETD_SPAWN_ENABLED" }
       ],
       "recommend": "situational",
-      "why": "Turn on once you trust planner output to start work unattended. Off, every epic waits for an explicit /fleet-controller dispatch or POST /dispatch. The approval gate still applies either way: under FLEET_WORKER_AUTONOMY=auto it stops only a ticket whose plan has an open question for a person, under semi-auto every complex ticket, under manual every ticket. Refused in a two-user deployment: the finding says that a person dispatches.",
+      "why": "Turn on once you trust planner output to start work unattended. Off, every epic waits for an explicit /fleet-controller dispatch or POST /dispatch; one such dispatch is enough for a chain, because a child whose blockers are not done is queued to wait and fleetd starts it when they are (fleetd 0.139.17 and later). The approval gate still applies either way: under FLEET_WORKER_AUTONOMY=auto it stops only a ticket whose plan has an open question for a person, under semi-auto every complex ticket, under manual every ticket. Refused in a two-user deployment: the finding says that a person dispatches.",
       "docs": "fleet-controller/CLAUDE.md#configuration"
     },
     {

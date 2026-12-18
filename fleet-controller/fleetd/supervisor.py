@@ -10708,14 +10708,19 @@ class Supervisor:
         consume below.
 
         Returns {'queued': [...], 'resumed': [...], 'blocked': [...],
+                 'waiting': [...], 'requeued': [...],
                  'spawned': [...], 'message': str, 'gate_stop': str}.
+        `waiting`: children queued with `wait_for_blockers: true`, which
+        this fleetd starts when their blockers are done; `requeued`: lost
+        children queued again (dispatch-faults-everywhere B2).
         `gate_stop` names the marker that halted dispatch ('' when none);
         `message` then carries that marker's full line.
         """
         dispatch_script = self._fleet_lib_dir / 'fleet-dispatch.sh'
         if not dispatch_script.is_file():
             return {
-                'queued': [], 'resumed': [], 'blocked': [], 'spawned': [],
+                'queued': [], 'resumed': [], 'blocked': [], 'waiting': [],
+                'requeued': [], 'spawned': [],
                 'message': f'dispatch script not found: {dispatch_script}',
                 'gate_stop': '',
             }
@@ -10731,11 +10736,15 @@ class Supervisor:
         # fixed text, never taken from the request. fleetd is no agent
         # session, even when it was started from one, so the call does not
         # carry CLAUDE_CODE_SESSION_ID (human_terminal_agent_context).
+        # `--queue-waits`: this fleetd holds a queue entry with
+        # `wait_for_blockers: true` until its blockers are done
+        # (CAPABILITIES), so the script need not ask it over HTTP; fixed
+        # text too, never from the request (dispatch-faults-everywhere B2).
         bash_cmd = (
             'source "$1" && '
             'CLAUDE_CODE_SESSION_ID= FLEET_DRY_RUN="$2" '
             'fleet_dispatch_initiative "$FLEET_DISPATCH_EPIC" '
-            '"$FLEET_DISPATCH_STATE_DIR" --by-person'
+            '"$FLEET_DISPATCH_STATE_DIR" --by-person --queue-waits'
         ) + (' --resume' if resume else '')
         rc, stdout, stderr = self._bash_dispatch(
             [bash_cmd, str(dispatch_script),
@@ -10770,6 +10779,13 @@ class Supervisor:
         blocked = re.findall(r'blocked\s+([A-Z]+-\d+)', stdout)
         resumed = list(dict.fromkeys(resumed))
         blocked = list(dict.fromkeys(blocked))
+        # B2: `  waiting {tid} (queued; ...)` / `  would wait {tid} ...`,
+        # `  requeued {tid}` / `  would requeue {tid}`.
+        waiting = list(dict.fromkeys(re.findall(
+            r'^\s+(?:waiting|would wait)\s+([A-Z]+-\d+)', stdout, re.M)))
+        requeued = list(dict.fromkeys(re.findall(
+            r'^\s+(?:requeued|would requeue)\s+([A-Z]+-\d+)', stdout,
+            re.M)))
 
         lines = stdout.strip().splitlines()
         message = lines[-1] if lines else ''
@@ -10797,6 +10813,7 @@ class Supervisor:
 
         return {
             'queued': queued, 'resumed': resumed, 'blocked': blocked,
+            'waiting': waiting, 'requeued': requeued,
             'spawned': spawned, 'message': message, 'gate_stop': gate_stop,
         }
 

@@ -112,7 +112,8 @@ else
   fail "new entry: rc=$RC $OUT $(cat "$QUEUE" 2>/dev/null)"
 fi
 
-# ── a queued entry: re-stamped, only by and timestamp change ─────────────────
+# ── a queued entry: re-stamped, only by, timestamp and wait_for_blockers ─────
+# change; a waiting entry no longer waits (dispatch-faults-everywhere B2).
 printf '%s\n' \
   '{"tid":"T-0","reason":"x","timestamp":"2026-01-01T00:00:00Z"}' \
   'not json' \
@@ -120,7 +121,7 @@ printf '%s\n' \
   >"$QUEUE"
 before=$(cat "$QUEUE")
 person T-1
-want='{"tid":"T-1","reason":"planned-dispatch from E-1","restarts":0,"dispatch_type":"initial","generation":3,"wait_for_blockers":true}'
+want='{"tid":"T-1","reason":"planned-dispatch from E-1","restarts":0,"dispatch_type":"initial","generation":3,"wait_for_blockers":false}'
 got=$(sed -n 3p "$QUEUE" | jq -c 'del(.by, .timestamp)')
 if [ "$RC" = 0 ] && [ "$(sed -n 1,2p "$QUEUE")" = "$(sed -n 1,2p <<<"$before")" ] &&
   [ "$got" = "$want" ] && [ "$(wc -l <"$QUEUE")" = 3 ] &&

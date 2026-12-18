@@ -270,7 +270,10 @@ _active_pipeline_count() {
 # campaign-resume. Torn-line-safe (same per-line jq idiom as
 # _queue_has_ticket): a corrupt append can neither false-match nor
 # false-count. Dispatch's Step 4 reserves these slots so a re-dispatch does
-# not over-enqueue past FLEET_MAX_CONCURRENT.
+# not over-enqueue past FLEET_MAX_CONCURRENT. An entry with
+# `wait_for_blockers: true` is not counted: it takes no slot until its
+# blockers are done, and fleetd enforces FLEET_MAX_CONCURRENT when it starts
+# it (dispatch-faults-everywhere B2).
 _fleet_queued_count_for_epic() {
   local workspace="$1" epic_id="$2"
   local queue_file count=0 line entry entry_reason
@@ -282,6 +285,7 @@ _fleet_queued_count_for_epic() {
   while IFS= read -r line; do
     [ -z "$line" ] && continue
     entry=$(echo "$line" | jq -c . 2>/dev/null) || continue
+    [ "$(jq -r 'if type == "object" and .wait_for_blockers == true then "w" else "" end' <<<"$entry" 2>/dev/null)" = w ] && continue
     entry_reason=$(echo "$entry" | jq -r '.reason // empty' 2>/dev/null)
     if grep -qE "(planned-dispatch|campaign-resume) from ${epic_id}( |$)" <<<"$entry_reason"; then
       count=$((count + 1))
@@ -506,6 +510,90 @@ fleet_no_person_mark_say() {
   echo "${1}: no person's mark (an agent session, a fleetd worker or an automatic call): the queued start gives no fresh loop limits. A person starts with fresh limits from their own terminal (fleet-start.sh, fleet-dispatch.sh) or the dashboard." >&2
 }
 
+# ── Waiting entries (dispatch-faults-everywhere B2) ─────────────────────────────
+# A child whose blockers are not done is queued with `wait_for_blockers: true`
+# when the running fleetd holds such an entry until its blockers are done
+# (fleetd 0.139.16 and later, in every deployment). An older fleetd starts
+# such an entry at once, so the script asks first, in this order (design 6.1):
+#   1. `--queue-waits`: fleetd's own POST /dispatch passes it. The word is in
+#      fleetd's fixed command text, never taken from a request.
+#   2. GET /health through fleetd-http.sh, 3 seconds: `capabilities` holds
+#      `queue-waits`. An answer without it (an older fleetd) is a no, which
+#      no file can turn into a yes.
+#   3. Only when fleetd gives no answer: `fleetd-queue-waits.on` in the
+#      control directory (`_fleet_control_dir`; the state directory unless
+#      FLEET_CONTROL_STATE_DIR is set), only while it names a live
+#      fleetd/__main__.py with the start time it holds.
+# Otherwise the child is skipped as before. With one user a worker can plant
+# the file; then an older fleetd starts a child early, as a worker can make
+# it do today by removing the child's `blocked_by` edge.
+
+# _fleet_pid_switch_live <file>: 0 when <file> (FLEETD_PID=, FLEETD_START=
+# lines, as fleetd's _pid_switch_write writes them) names a live process
+# whose command line holds fleetd/__main__.py and whose start time
+# (/proc/<pid>/stat field 22) is FLEETD_START. A file left by a crash names a
+# dead pid; a reused pid has another start time. Only the two names are read,
+# and nothing in the file runs.
+_fleet_pid_switch_live() {
+  local file="${1:-}" line pid="" start="" cmd stat rest now
+  [ -n "$file" ] && [ -f "$file" ] && [ ! -L "$file" ] && [ -r "$file" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+    FLEETD_PID=*) pid="${line#FLEETD_PID=}" ;;
+    FLEETD_START=*) start="${line#FLEETD_START=}" ;;
+    esac
+  done < <(head -c 512 -- "$file" 2>/dev/null)
+  [[ "$pid" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
+  [[ "$start" =~ ^[0-9]{1,20}$ ]] || return 1
+  [ -r "/proc/$pid/cmdline" ] || return 1
+  cmd=$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null) || return 1
+  case "$cmd" in
+  *fleetd/__main__.py*) ;;
+  *) return 1 ;;
+  esac
+  stat=$(cat "/proc/$pid/stat" 2>/dev/null) || return 1
+  # The name (field 2) may hold spaces and parentheses: count from after the
+  # last ') '. Field 22 is then the 20th.
+  rest="${stat##*) }"
+  now=$(printf '%s\n' "$rest" | awk '{print $20}') || return 1
+  [ -n "$now" ] && [ "$now" = "$start" ]
+}
+
+# _fleet_queue_waits_capable <workspace> [self]: 0 when the running fleetd
+# holds waiting entries (the order above; <self> is `true` for fleetd's own
+# call). On 1, _FLEET_QW_WHY says why; on a 0 from the file,
+# _FLEET_QW_NOTE says that fleetd did not answer.
+_fleet_queue_waits_capable() {
+  local workspace="$1" self="${2:-false}" body="" rc=0 dir
+  _FLEET_QW_WHY="" _FLEET_QW_NOTE=""
+  [ "$self" = true ] && return 0
+  if ! declare -f fleetd_http >/dev/null 2>&1 && [ -f "$_DISPATCH_DIR/fleetd-http.sh" ]; then
+    # shellcheck source=fleetd-http.sh
+    source "$_DISPATCH_DIR/fleetd-http.sh"
+  fi
+  if declare -f fleetd_http >/dev/null 2>&1; then
+    body=$(FLEETD_HTTP_TIMEOUT=3 fleetd_http GET /health 2>/dev/null) || rc=$?
+    if { [ "$rc" -eq 0 ] || [ "$rc" -eq 106 ]; } &&
+      jq -e 'type == "object"' <<<"$body" >/dev/null 2>&1; then
+      if jq -e '(.capabilities // []) | type == "array" and any(.[]; . == "queue-waits")' \
+        <<<"$body" >/dev/null 2>&1; then
+        return 0
+      fi
+      _FLEET_QW_WHY="the running fleetd answered GET /health without the queue-waits capability (an older fleetd)"
+      return 1
+    fi
+  fi
+  dir=$(_fleet_control_dir "$workspace" 2>/dev/null) || dir=""
+  if [ -n "$dir" ] && _fleet_pid_switch_live "$dir/fleetd-queue-waits.on"; then
+    _FLEET_QW_NOTE="fleetd was busy or not answering GET /health within 3s; fleetd-queue-waits.on names the running fleetd, which holds waiting entries"
+    return 0
+  fi
+  _FLEET_QW_WHY="fleetd was busy or not answering GET /health within 3s, and fleetd-queue-waits.on names no running fleetd (none runs, or an older one)"
+  return 1
+}
+
+# _fleet_child_lost: in fleet-config.sh, which the detectors share.
+
 # Source fleet-reconcile.sh for the campaign-resume hook (Step 1.75) and its
 # kill-aware terminal classifier. Deliberately placed AFTER _fleet_queue_append:
 # fleet-reconcile.sh conditionally sources fleet-dispatch.sh when
@@ -568,7 +656,17 @@ _fleet_stop_pinned_tids() {
 
 # ── fleet_dispatch_initiative ────────────────────────────────────────────────────
 # Main entry point: dispatch planned child tickets from an initiative epic.
-# Usage: fleet_dispatch_initiative <initiative_id> [workspace] [--resume] [--by-person] [--auto]
+# Usage: fleet_dispatch_initiative <initiative_id> [workspace] [--resume] [--by-person] [--auto] [--queue-waits]
+#
+# --queue-waits: fleetd's own POST /dispatch, which holds waiting entries
+# (dispatch-faults-everywhere B2): no need to ask it. A blocked child is then
+# queued with `wait_for_blockers: true`. Without the word the script asks the
+# running fleetd (_fleet_queue_waits_capable) and skips the child as before
+# when it cannot hold such an entry.
+#
+# A child that was dispatched and lost its entry before it ever started
+# (_fleet_child_lost) is queued again on every call, never with the person
+# mark: `requeued <TID>`.
 #
 # --auto: the FLEET_AUTO_DISPATCH sweep (fleet-detect.sh). It never marks,
 # and it does not print the "no person's mark" line.
@@ -594,13 +692,14 @@ fleet_dispatch_initiative() {
   fi
   local initiative_id="$1"
   local workspace="$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")"
-  local resume=false by_person=false auto=false
+  local resume=false by_person=false auto=false queue_waits=false
   local arg
   for arg in "${@:2}"; do
     case "$arg" in
     --resume) resume=true ;;
     --by-person) by_person=true ;;
     --auto) auto=true ;;
+    --queue-waits) queue_waits=true ;;
     *) workspace="$arg" ;;
     esac
   done
@@ -625,7 +724,7 @@ fleet_dispatch_initiative() {
       exit 1
     fi
     declare -f fleet_view_scan >/dev/null 2>&1 && fleet_view_scan "$workspace"
-    _fleet_dispatch_initiative_locked "$initiative_id" "$workspace" "$resume" "$by_person" "$auto"
+    _fleet_dispatch_initiative_locked "$initiative_id" "$workspace" "$resume" "$by_person" "$auto" "$queue_waits"
   ) 9>"$lock_file"
 }
 
@@ -645,6 +744,10 @@ _fleet_dispatch_initiative_locked() {
   local max_concurrent="${FLEET_MAX_CONCURRENT:-3}"
   local dry_run="${FLEET_DRY_RUN:-false}"
   local resume_count=0 blocked_count=0 not_ready_count=0 enqueued=0 dead_letter_count=0
+  # B2: children queued to wait, lost children queued again, entries with
+  # the person mark. `waits_ok` is asked once, at the first blocked child.
+  local waiting_count=0 requeued_count=0 waiting_list="" waits_ok="" marked_count=0
+  local queue_waits_self="${6:-false}"
 
   if [ -z "$initiative_id" ]; then
     echo "ERROR: initiative_id required" >&2
@@ -865,15 +968,23 @@ _fleet_dispatch_initiative_locked() {
     fi
 
     # dispatch:false is the eligibility gate.
-    local _mc_dispatch="" _mc_read_rc=0
+    local _mc_dispatch="" _mc_read_rc=0 _mc_lost=false
     _mc_dispatch=$(get_ticket_manifest_field "$child_id" dispatch 2>/dev/null) || _mc_read_rc=$?
-    [ "$_mc_dispatch" = "true" ] && continue
+    if [ "$_mc_dispatch" = "true" ]; then
+      # Dispatched before. Only a lost child goes on: it is queued again.
+      _fleet_child_lost "$child_id" "$workspace" "$queue_file" || continue
+      _mc_lost=true
+    fi
     if _fleet_manifest_refused "$_mc_read_rc"; then
       echo "  skip ${child_id} (its manifest was refused: it may be dispatched already)"
       continue
     fi
 
-    echo "  checking ${child_id} (manifest dispatch=false)..."
+    if [ "$_mc_lost" = true ]; then
+      echo "  checking ${child_id} (lost: dispatched, never started, no queue entry)..."
+    else
+      echo "  checking ${child_id} (manifest dispatch=false)..."
+    fi
 
     # Readiness exclusion (dor-readiness-gate-foundation task 7.1): evaluated
     # independently of, and before, blocked-by resolution — a child with no
@@ -950,7 +1061,7 @@ _fleet_dispatch_initiative_locked() {
     # dependent with no new pipeline run. ticket_pipeline_merge_state is the
     # shared implementation behind ticket_pipeline_terminal_done; it is
     # called directly here only to name WHY a blocker still blocks.
-    local _mc_blocked_by_json _mc_is_blocked=false _mc_blocker_id _mc_bstate
+    local _mc_blocked_by_json _mc_is_blocked=false _mc_blocker_id _mc_bstate _mc_why _mc_then
     _mc_read_rc=0
     _mc_blocked_by_json=$(get_ticket_manifest_field "$child_id" blocked_by 2>/dev/null) || _mc_read_rc=$?
     if _fleet_manifest_refused "$_mc_read_rc"; then
@@ -964,20 +1075,40 @@ _fleet_dispatch_initiative_locked() {
         echo "    blocked-by ${_mc_blocker_id} resolved (Done, ${_mc_bstate})"
       else
         case "$_mc_bstate" in
-        cancelled) echo "    blocked by ${_mc_blocker_id} (cancelled — it will never be Done; cancel this ticket too or re-plan to drop the dependency) — skipping" ;;
-        open) echo "    blocked by ${_mc_blocker_id} (run completed, PR still open — awaiting merge) — skipping" ;;
-        closed) echo "    blocked by ${_mc_blocker_id} (PR closed unmerged — needs a human decision) — skipping" ;;
-        merged-other-base) echo "    blocked by ${_mc_blocker_id} (PR merged into a branch other than its recorded base — needs a human decision) — skipping" ;;
-        unknown) echo "    blocked by ${_mc_blocker_id} (run completed, PR merge state unknown — not released) — skipping" ;;
-        *) echo "    blocked by ${_mc_blocker_id} (not yet Done) — skipping" ;;
+        cancelled) _mc_why="cancelled — it will never be Done; cancel this ticket too or re-plan to drop the dependency" ;;
+        open) _mc_why="run completed, PR still open — awaiting merge" ;;
+        closed) _mc_why="PR closed unmerged — needs a human decision" ;;
+        merged-other-base) _mc_why="PR merged into a branch other than its recorded base — needs a human decision" ;;
+        unknown) _mc_why="run completed, PR merge state unknown — not released" ;;
+        *) _mc_why="not yet Done" ;;
         esac
+        # Asked once per call, at the first blocked child.
+        if [ -z "$waits_ok" ]; then
+          if _fleet_queue_waits_capable "$workspace" "$queue_waits_self"; then
+            waits_ok=true
+            [ -n "${_FLEET_QW_NOTE:-}" ] && echo "fleet_dispatch: ${_FLEET_QW_NOTE}"
+          else
+            waits_ok=false
+            echo "fleet_dispatch: blocked children are not queued to wait: ${_FLEET_QW_WHY:-the running fleetd cannot hold them}"
+          fi
+        fi
+        _mc_then="skipping"
+        [ "$waits_ok" = true ] && _mc_then="queued to wait"
+        echo "    blocked by ${_mc_blocker_id} (${_mc_why}) — ${_mc_then}"
         _mc_is_blocked=true
         break
       fi
     done < <(echo "$_mc_blocked_by_json" | jq -r '.[]?' 2>/dev/null)
 
     if [ "$_mc_is_blocked" = "true" ]; then
+      if [ "$waits_ok" = true ]; then
+        # Queued below, outside max_to_enqueue: a waiting entry takes no
+        # slot until its blockers are done.
+        waiting_list="${waiting_list}${child_id}|${_mc_blocker_id}|${_mc_why}|${_mc_lost}"$'\n'
+        continue
+      fi
       blocked_count=$((blocked_count + 1))
+      echo "  not queued ${child_id} (blocked; the running fleetd does not hold waiting entries)"
       echo "  blocked ${child_id}"
       continue
     fi
@@ -995,21 +1126,76 @@ _fleet_dispatch_initiative_locked() {
       [ -z "$_mc_priority" ] && _mc_priority=0
     fi
     _mc_rank=$(_fleet_dispatch_rank "$_mc_priority")
-    dispatchable="${dispatchable}${_mc_rank}|${child_id}|${_mc_priority}"$'\n'
+    dispatchable="${dispatchable}${_mc_rank}|${child_id}|${_mc_priority}|${_mc_lost}"$'\n'
   done <<<"$child_tids"
+
+  # Step 3.5 (B2): queue the blocked children to wait. Outside
+  # FLEET_MAX_CONCURRENT and before its early returns: fleetd starts each one
+  # when every blocker is done, as slots allow. A lost child gets no person
+  # mark (it never ran, and a requeue is nobody's start).
+  local _w_tid _w_blocker _w_why _w_lost _w_entry
+  while IFS='|' read -r _w_tid _w_blocker _w_why _w_lost; do
+    [ -z "$_w_tid" ] && continue
+    if _queue_has_ticket "$_w_tid" "$queue_file"; then
+      echo "  skip ${_w_tid} (already queued)"
+      continue
+    fi
+    _w_entry=$(jq -nc \
+      --arg tid "$_w_tid" \
+      --arg reason "planned-dispatch from ${initiative_id}" \
+      --arg timestamp "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+      '{tid: $tid, reason: $reason, timestamp: $timestamp, restarts: 0, dispatch_type: "initial", generation: 1, wait_for_blockers: true}')
+    if [ "$person_mark" = true ] && [ "$_w_lost" != true ]; then
+      _w_entry=$(jq -c '. + {by: "person"}' <<<"$_w_entry")
+    fi
+    if [ "$dry_run" = "true" ]; then
+      echo "  would wait ${_w_tid} (would be queued; waits for ${_w_blocker}: ${_w_why})"
+      if [ "$_w_lost" = true ]; then
+        echo "  would requeue ${_w_tid}"
+        requeued_count=$((requeued_count + 1))
+      fi
+      waiting_count=$((waiting_count + 1))
+      [ "$person_mark" = true ] && [ "$_w_lost" != true ] && marked_count=$((marked_count + 1))
+    elif _fleet_queue_append "$_w_entry" "$queue_file"; then
+      echo "  waiting ${_w_tid} (queued; waits for ${_w_blocker}: ${_w_why})"
+      if [ "$_w_lost" = true ]; then
+        echo "  requeued ${_w_tid}"
+        requeued_count=$((requeued_count + 1))
+      else
+        declare -f stamp_ticket_dispatch >/dev/null 2>&1 && stamp_ticket_dispatch "$_w_tid"
+        [ "$person_mark" = true ] && marked_count=$((marked_count + 1))
+      fi
+      waiting_count=$((waiting_count + 1))
+    else
+      echo "  ERROR: failed to enqueue ${_w_tid} — dead-lettering" >&2
+      echo "  dead-lettered ${_w_tid} → ${queue_file%.jsonl}-dead-letter.jsonl" >&2
+    fi
+  done <<<"$waiting_list"
 
   # Sort ascending on the mapped dispatch rank (Urgent first, No priority last)
   local sorted
   sorted=$(echo "$dispatchable" | sort -t'|' -k1 -n | grep -v '^$' || true)
+  # The summary's B2 counts, each only when it is not 0, so a dispatch that
+  # queues nothing to wait prints the line it printed before.
+  # person-start: entries this call wrote with the person mark (fresh loop
+  # limits when fleetd takes them).
+  _fleet_dispatch_more() {
+    local more="" person_start=0
+    [ "$person_mark" = true ] && person_start=$((marked_count + resume_count))
+    [ "$waiting_count" -gt 0 ] && more="${more} | waiting ${waiting_count}"
+    [ "$requeued_count" -gt 0 ] && more="${more} | requeued ${requeued_count}"
+    [ "$person_start" -gt 0 ] && more="${more} | person-start ${person_start}"
+    printf '%s' "$more"
+  }
   if [ -z "$sorted" ]; then
     # All children were skipped by blocked-by resolution (or filtered out) —
     # the summary makes that visible instead of a silent "no dispatchable
     # tickets" when nothing was actually resumable either.
-    if [ "$blocked_count" -gt 0 ] || [ "$not_ready_count" -gt 0 ] || [ "$resume_count" -gt 0 ] || [ "$dead_letter_count" -gt 0 ]; then
+    if [ "$blocked_count" -gt 0 ] || [ "$not_ready_count" -gt 0 ] || [ "$resume_count" -gt 0 ] || [ "$dead_letter_count" -gt 0 ] || [ "$waiting_count" -gt 0 ]; then
       if [ "$dry_run" = "true" ]; then
-        echo "[DRY-RUN] would resume ${resume_count} | blocked ${blocked_count} | not_ready ${not_ready_count} | would enqueue 0 ticket(s) for ${initiative_id}"
+        echo "[DRY-RUN] would resume ${resume_count} | blocked ${blocked_count} | not_ready ${not_ready_count}$(_fleet_dispatch_more) | would enqueue 0 ticket(s) for ${initiative_id}"
       else
-        echo "fleet_dispatch: resumed ${resume_count} | dead-lettered ${dead_letter_count} | blocked ${blocked_count} | not_ready ${not_ready_count} | enqueued 0 ticket(s) for ${initiative_id}"
+        echo "fleet_dispatch: resumed ${resume_count} | dead-lettered ${dead_letter_count} | blocked ${blocked_count} | not_ready ${not_ready_count}$(_fleet_dispatch_more) | enqueued 0 ticket(s) for ${initiative_id}"
       fi
     else
       echo "no dispatchable tickets for ${initiative_id}"
@@ -1038,9 +1224,10 @@ _fleet_dispatch_initiative_locked() {
   echo "fleet_dispatch: ${active_count}/${max_concurrent} active (${queued_for_epic} queued for ${initiative_id}), can enqueue up to ${max_to_enqueue}"
 
   # Step 5: Write spawn queue
-  while IFS='|' read -r rank child_id priority; do
+  local lost slots=0
+  while IFS='|' read -r rank child_id priority lost; do
     [ -z "$child_id" ] && continue
-    [ "$enqueued" -ge "$max_to_enqueue" ] && break
+    [ "$slots" -ge "$max_to_enqueue" ] && break
 
     # Idempotency: skip if already in queue
     if _queue_has_ticket "$child_id" "$queue_file"; then
@@ -1057,13 +1244,17 @@ _fleet_dispatch_initiative_locked() {
       --argjson generation 1 \
       --arg dispatch_type "initial" \
       '{tid: $tid, reason: $reason, timestamp: $timestamp, restarts: $restarts, dispatch_type: $dispatch_type, generation: $generation}')
-    if [ "$person_mark" = true ]; then
+    # A lost child queued again is nobody's start: no person mark.
+    if [ "$person_mark" = true ] && [ "$lost" != true ]; then
       entry=$(jq -c '. + {by: "person"}' <<<"$entry")
     fi
 
     if [ "$dry_run" = "true" ]; then
       echo "[DRY-RUN] would enqueue: ${entry}"
-    elif _fleet_queue_append "$entry" "$queue_file"; then
+      [ "$lost" = true ] && echo "  would requeue ${child_id}"
+    elif [ "$lost" = true ] && _fleet_queue_append "$entry" "$queue_file"; then
+      echo "  requeued ${child_id} (priority=${priority})"
+    elif [ "$lost" != true ] && _fleet_queue_append "$entry" "$queue_file"; then
       echo "  enqueued ${child_id} (priority=${priority})"
       # tracker-local-facts-read-migration (task 1.6): stamp the ticket
       # manifest's local dispatch flag at the same point a child is
@@ -1078,12 +1269,18 @@ _fleet_dispatch_initiative_locked() {
       echo "  dead-lettered ${child_id} → ${queue_file%.jsonl}-dead-letter.jsonl" >&2
       continue
     fi
-    enqueued=$((enqueued + 1))
+    slots=$((slots + 1))
+    if [ "$lost" = true ]; then
+      requeued_count=$((requeued_count + 1))
+    else
+      enqueued=$((enqueued + 1))
+      [ "$person_mark" = true ] && marked_count=$((marked_count + 1))
+    fi
   done <<<"$sorted"
 
   # Not for the automatic sweep (--auto): no person could have run it.
   if [ "$dry_run" != "true" ] && [ "$person_mark" != true ] && [ "${5:-false}" != true ] &&
-    [ $((enqueued + resume_count)) -gt 0 ]; then
+    [ $((enqueued + resume_count + waiting_count)) -gt 0 ]; then
     fleet_no_person_mark_say "fleet_dispatch ${initiative_id}"
   fi
 
@@ -1091,9 +1288,9 @@ _fleet_dispatch_initiative_locked() {
   # as `message` and parses the per-tid `  resumed`/`  blocked`/`  enqueued`
   # lines above into the response arrays.
   if [ "$dry_run" = "true" ]; then
-    echo "[DRY-RUN] would resume ${resume_count} | blocked ${blocked_count} | not_ready ${not_ready_count} | would enqueue ${enqueued} ticket(s) for ${initiative_id}"
+    echo "[DRY-RUN] would resume ${resume_count} | blocked ${blocked_count} | not_ready ${not_ready_count}$(_fleet_dispatch_more) | would enqueue ${enqueued} ticket(s) for ${initiative_id}"
   else
-    echo "fleet_dispatch: resumed ${resume_count} | dead-lettered ${dead_letter_count} | blocked ${blocked_count} | not_ready ${not_ready_count} | enqueued ${enqueued} ticket(s) for ${initiative_id}"
+    echo "fleet_dispatch: resumed ${resume_count} | dead-lettered ${dead_letter_count} | blocked ${blocked_count} | not_ready ${not_ready_count}$(_fleet_dispatch_more) | enqueued ${enqueued} ticket(s) for ${initiative_id}"
   fi
 
   return 0

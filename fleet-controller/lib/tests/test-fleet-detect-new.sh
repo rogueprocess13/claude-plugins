@@ -502,6 +502,10 @@ test_initiative_dispatch_manifest_all_dispatched_is_silent() {
   REPOS_ROOT="$repos_root" stamp_epic_dispatch "INIT-51" >/dev/null
   REPOS_ROOT="$repos_root" write_ticket_manifest "CRE-302" "INIT-51" "bug" '[]' >/dev/null
   REPOS_ROOT="$repos_root" stamp_ticket_dispatch "CRE-302" >/dev/null
+  # Dispatched and started (past the first stage): not a lost child.
+  local m
+  m=$(REPOS_ROOT="$repos_root" get_ticket_manifest_path "CRE-302")
+  jq -c '.stage = "In Progress"' "$m" >"$m.tmp" && mv "$m.tmp" "$m"
 
   local result sev
   result=$(REPOS_ROOT="$repos_root" _fleet_scan_initiative_dispatch 2>/dev/null)

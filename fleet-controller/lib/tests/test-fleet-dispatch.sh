@@ -145,6 +145,13 @@ _seed_readiness() {
   echo "$content" >"$manifest_path"
 }
 
+# _seed_stage <repos_root> <tid> <stage>: the manifest's `stage`.
+_seed_stage() {
+  local p
+  p=$(REPOS_ROOT="$1" get_ticket_manifest_path "$2") || return 1
+  jq -c --arg s "$3" '.stage = $s' "$p" >"$p.tmp" && mv "$p.tmp" "$p"
+}
+
 # _seed_child <repos_root> <tid> <epic_id> <dispatch:true|false> [blocked_by_csv] [readiness]
 # readiness (dor-readiness-gate-foundation task 7.7): "ready" (default — every
 # pre-existing call site keeps exercising blocked-by/enqueue logic
@@ -160,7 +167,13 @@ _seed_child() {
     blocked_json=$(echo "$blocked_csv" | tr ',' '\n' | jq -R -s -c 'split("\n") | map(select(length > 0))')
   fi
   REPOS_ROOT="$repos_root" write_ticket_manifest "$tid" "$epic_id" "bug" "$blocked_json" >/dev/null
-  [ "$dispatch" = "true" ] && REPOS_ROOT="$repos_root" stamp_ticket_dispatch "$tid" >/dev/null
+  if [ "$dispatch" = "true" ]; then
+    REPOS_ROOT="$repos_root" stamp_ticket_dispatch "$tid" >/dev/null
+    # A dispatched child has started: past the first stage. One that never
+    # started is a lost child (dispatch-faults-everywhere B2), which the
+    # tests of test-fleet-dispatch-waits.sh seed on purpose.
+    _seed_stage "$repos_root" "$tid" "In Progress"
+  fi
   case "$readiness" in
   none) ;;
   not-ready) _seed_readiness "$repos_root" "$tid" "not-ready" '["SCOPE_MISSING"]' ;;
@@ -275,7 +288,7 @@ test_dispatch_with_children_extracts_correctly() {
   output=$(bash -c "
     FLEET_DRY_RUN=true FLEET_INSTANCE_ID=test-children REPOS_ROOT='$repos_root'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _seed_with_children_fixture)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_with_children_fixture)
     _seed_with_children_fixture '$repos_root'
     fleet_dispatch_initiative 'INIT-42' '$ws' 2>&1
   " 2>/dev/null || true)
@@ -301,7 +314,7 @@ test_dispatch_epics_by_label_site_yields_non_empty_dispatch() {
   output=$(bash -c "
     FLEET_DRY_RUN=true FLEET_INSTANCE_ID=test-nonempty REPOS_ROOT='$repos_root'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _seed_with_children_fixture)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_with_children_fixture)
     _seed_with_children_fixture '$repos_root'
     fleet_dispatch_initiative 'INIT-42' '$ws' 2>&1
   " 2>/dev/null || true)
@@ -324,7 +337,7 @@ test_dispatch_blocker_done_unblocks() {
   output=$(bash -c "
     FLEET_DRY_RUN=true FLEET_INSTANCE_ID=test-unblock REPOS_ROOT='$repos_root'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _seed_blocker_done)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_blocker_done)
     _seed_epic '$repos_root' INIT-42 true CRE-103
     _seed_child '$repos_root' CRE-103 INIT-42 false CRE-100
     _seed_blocker_done '$ws' CRE-100
@@ -356,7 +369,7 @@ test_dispatch_cancelled_blocker_keeps_dependent_blocked() {
   output=$(bash -c "
     FLEET_DRY_RUN=true FLEET_INSTANCE_ID=test-cancel-blocker REPOS_ROOT='$repos_root'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _seed_blocker_done _seed_cancelled)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_blocker_done _seed_cancelled)
     _seed_epic '$repos_root' INIT-42 true CRE-103
     _seed_child '$repos_root' CRE-103 INIT-42 false CRE-100
     _seed_child '$repos_root' CRE-100 INIT-41 true
@@ -384,7 +397,7 @@ test_dispatch_skips_cancelled_child() {
   output=$(bash -c "
     FLEET_DRY_RUN=true FLEET_INSTANCE_ID=test-cancel-child REPOS_ROOT='$repos_root'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _seed_cancelled)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_cancelled)
     _seed_epic '$repos_root' INIT-42 true CRE-101 CRE-102
     _seed_child '$repos_root' CRE-101 INIT-42 false
     _seed_child '$repos_root' CRE-102 INIT-42 false
@@ -410,7 +423,7 @@ _dispatch_with_refused_reads() { # <0 refused | 1 not two-user>
   bash -c "
     FLEET_DRY_RUN=true FLEET_INSTANCE_ID=test-refused REPOS_ROOT='$repos_root'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child)
     _seed_epic '$repos_root' INIT-42 true CRE-101 CRE-102 CRE-103
     _seed_child '$repos_root' CRE-101 INIT-42 false
     _seed_child '$repos_root' CRE-102 INIT-42 false
@@ -453,7 +466,7 @@ test_dispatch_enqueues_adhoc_child_listed_in_children() {
   output=$(bash -c "
     FLEET_DRY_RUN=true FLEET_INSTANCE_ID=test-adhoc-child REPOS_ROOT='$repos_root'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child)
     _seed_epic '$repos_root' TST-40 true TST-41 TST-42
     _seed_child '$repos_root' TST-41 TST-40 true
     _seed_child '$repos_root' TST-42 _adhoc false
@@ -481,7 +494,7 @@ test_dispatch_cancelled_cleanup_ticket_has_no_cannot_integrate_message() {
   output=$(bash -c "
     FLEET_DRY_RUN=true FLEET_INSTANCE_ID=test-cancel-cleanup REPOS_ROOT='$repos_root'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _seed_cancelled)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_cancelled)
     _seed_epic '$repos_root' TST-40 true TST-41 TST-42 TST-43
     _seed_child '$repos_root' TST-41 TST-40 false
     _seed_child '$repos_root' TST-42 _adhoc false
@@ -554,7 +567,7 @@ test_dispatch_dry_run_no_write() {
   output=$(bash -c "
     FLEET_DRY_RUN=true FLEET_INSTANCE_ID=test-dry-run REPOS_ROOT='$repos_root'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _seed_with_children_fixture)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_with_children_fixture)
     _seed_with_children_fixture '$repos_root'
     fleet_dispatch_initiative 'INIT-42' '$ws' 2>&1
   " 2>/dev/null || true)
@@ -576,7 +589,7 @@ test_dispatch_queue_idempotent() {
   bash -c "
     FLEET_INSTANCE_ID=test-idem REPOS_ROOT='$repos_root'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _seed_with_children_fixture)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_with_children_fixture)
     _seed_with_children_fixture '$repos_root'
     fleet_dispatch_initiative 'INIT-42' '$ws' 2>&1 >/dev/null
   " 2>/dev/null || true
@@ -638,7 +651,7 @@ test_dispatch_fleet_max_concurrent_enforced() {
   output=$(bash -c "
     FLEET_INSTANCE_ID=test-cap FLEET_MAX_CONCURRENT=3 REPOS_ROOT='$repos_root'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _seed_with_children_fixture)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_with_children_fixture)
     _seed_with_children_fixture '$repos_root'
     fleet_dispatch_initiative 'INIT-42' '$ws' 2>&1
   " 2>/dev/null || true)
@@ -663,7 +676,7 @@ test_queue_entry_has_generation_field() {
   bash -c "
     FLEET_INSTANCE_ID=test-gen REPOS_ROOT='$repos_root'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _seed_with_children_fixture)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_with_children_fixture)
     _seed_with_children_fixture '$repos_root'
     fleet_dispatch_initiative 'INIT-42' '$ws' 2>&1 >/dev/null
   " 2>/dev/null || true
@@ -688,7 +701,7 @@ test_queue_entry_survives_simulated_restart() {
   bash -c "
     FLEET_INSTANCE_ID=test-restart REPOS_ROOT='$repos_root'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _seed_with_children_fixture)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_with_children_fixture)
     _seed_with_children_fixture '$repos_root'
     fleet_dispatch_initiative 'INIT-42' '$ws' 2>&1 >/dev/null
   " 2>/dev/null || true
@@ -739,7 +752,7 @@ test_dead_letter_on_exhausted_retries() {
     FLEET_QUEUE_RETRY_BACKOFF_SECS=1
     REPOS_ROOT='$repos_root'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _seed_with_children_fixture)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_with_children_fixture)
     _seed_with_children_fixture '$repos_root'
     fleet_dispatch_initiative 'INIT-42' '$ws' 2>&1
   " 2>/dev/null || true)
@@ -976,7 +989,7 @@ test_dispatch_enqueues_despite_torn_queue_line() {
   bash -c "
     FLEET_INSTANCE_ID=test-torn-dispatch REPOS_ROOT='$repos_root'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _seed_with_children_fixture)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_with_children_fixture)
     _seed_with_children_fixture '$repos_root'
     fleet_dispatch_initiative 'INIT-42' '$ws' 2>&1 >/dev/null
   " 2>/dev/null || true
@@ -1022,7 +1035,7 @@ test_contended_append_retried_then_dead_lettered() {
     FLEET_QUEUE_RETRY_BACKOFF_SECS=1
     REPOS_ROOT='$repos_root'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _seed_with_children_fixture)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_with_children_fixture)
     _seed_with_children_fixture '$repos_root'
     fleet_dispatch_initiative 'INIT-42' '$ws' 2>&1
   " 2>/dev/null || true)
@@ -1088,7 +1101,7 @@ test_contended_append_retried_and_lands() {
     FLEET_QUEUE_RETRY_BACKOFF_SECS=1
     REPOS_ROOT='$repos_root'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _seed_with_children_fixture)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_with_children_fixture)
     _seed_with_children_fixture '$repos_root'
     fleet_dispatch_initiative 'INIT-42' '$ws' 2>&1
   " 2>/dev/null || true)
@@ -1157,7 +1170,7 @@ test_multi_repo_creation_covers_all_repos() {
     $(declare -f _mock_branch_ops)
     _mock_branch_ops '$calls_file'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _seed_with_children_fixture)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_with_children_fixture)
     _seed_with_children_fixture '$repos_root'
     fleet_dispatch_initiative 'INIT-42' '$ws' 2>&1
   " 2>/dev/null || true)
@@ -1200,7 +1213,7 @@ test_multi_repo_creation_failure_gate_stops() {
     $(declare -f _mock_branch_ops)
     _mock_branch_ops '$calls_file'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _seed_with_children_fixture)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_with_children_fixture)
     _seed_with_children_fixture '$repos_root'
     fleet_dispatch_initiative 'INIT-42' '$ws' 2>&1
   " 2>/dev/null || true)
@@ -1258,7 +1271,7 @@ _control_git_missing_case() { # <keep>
     source '$tree/fleet-controller/lib/fleet-dispatch.sh'
     $(declare -f _mock_branch_ops)
     _mock_branch_ops '$calls_file'
-    $(declare -f _seed_epic _seed_readiness _seed_child _seed_with_children_fixture)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_with_children_fixture)
     _seed_with_children_fixture '$repos_root'
     echo \"FLAG=\${_FLEET_CONTROL_GIT_MISSING}\"
     control_git '$repos_root/repo-a' rev-parse HEAD; echo \"RC=\$?\"
@@ -1316,7 +1329,7 @@ test_epic_branch_gate_stop_reaches_stdout() {
     }
     epic_branch_sync() { return 0; }
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _seed_with_children_fixture)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_with_children_fixture)
     _seed_with_children_fixture '$repos_root'
     fleet_dispatch_initiative 'INIT-42' '$ws'
   " 2>/dev/null || true)
@@ -1367,7 +1380,7 @@ test_multi_repo_sync_failure_does_not_block() {
     $(declare -f _mock_branch_ops)
     _mock_branch_ops '$calls_file'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _seed_with_children_fixture)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_with_children_fixture)
     _seed_with_children_fixture '$repos_root'
     fleet_dispatch_initiative 'INIT-42' '$ws' 2>&1
   " 2>/dev/null || true)
@@ -1540,7 +1553,7 @@ _test_dispatch_order() {
     FLEET_DRY_RUN=true FLEET_INSTANCE_ID=test-prio-${name} REPOS_ROOT='$repos_root'
     FLEET_MAX_CONCURRENT=${max_concurrent}
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _seed_priority_children _mock_epic_no_directive)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_priority_children _mock_epic_no_directive)
     _seed_priority_children '$repos_root' $*
     _mock_epic_no_directive
     fleet_dispatch_initiative 'INIT-42' '$ws' 2>&1
@@ -1620,7 +1633,7 @@ test_dispatch_resumes_incomplete_child() {
     TICKET_FLOW_LOCK_DIR='$ws/no-flow-locks'
     FLEET_PIPELINE_LOG_DIR='$ws'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _seed_campaign_fixture _mock_epic_no_directive)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_campaign_fixture _mock_epic_no_directive)
     _seed_campaign_fixture '$repos_root'
     _mock_epic_no_directive
     fleet_dispatch_initiative 'INIT-42' '$ws' 2>&1
@@ -1675,7 +1688,7 @@ test_dispatch_passes_a_persons_mark_to_the_reconcile() {
       TICKET_FLOW_LOCK_DIR='$ws/no-flow-locks'
       FLEET_PIPELINE_LOG_DIR='$ws'
       source '$LIB_DIR/fleet-dispatch.sh'
-      $(declare -f _seed_epic _seed_readiness _seed_child _seed_campaign_fixture _mock_epic_no_directive)
+      $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_campaign_fixture _mock_epic_no_directive)
       _seed_campaign_fixture '$repos_root'
       _mock_epic_no_directive
       fleet_reconcile_orphans() { echo \"MARK=[\$5] EPIC=\$FLEET_RECONCILE_EPIC\"; }
@@ -1736,7 +1749,7 @@ test_dispatch_marks_a_persons_entries() {
       TICKET_FLOW_LOCK_DIR='$ws/no-flow-locks'
       FLEET_PIPELINE_LOG_DIR='$ws'
       source '$LIB_DIR/fleet-dispatch.sh'
-      $(declare -f _seed_epic _seed_readiness _seed_child _seed_campaign_fixture _mock_epic_no_directive)
+      $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_campaign_fixture _mock_epic_no_directive)
       _seed_campaign_fixture '$repos_root'
       _mock_epic_no_directive
       fleet_dispatch_initiative 'INIT-42' '$ws' ${flag:+--$flag} >/dev/null
@@ -1776,7 +1789,7 @@ test_dispatch_dry_run_resume_leaves_queue_untouched() {
     TICKET_FLOW_LOCK_DIR='$ws/no-flow-locks'
     FLEET_PIPELINE_LOG_DIR='$ws'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _seed_campaign_fixture _mock_epic_no_directive)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_campaign_fixture _mock_epic_no_directive)
     _seed_campaign_fixture '$repos_root'
     _mock_epic_no_directive
     fleet_dispatch_initiative 'INIT-42' '$ws' 2>&1
@@ -1817,7 +1830,7 @@ test_dispatch_dead_log_does_not_jam_campaign() {
   output=$(bash -c "
     FLEET_INSTANCE_ID=test-deadlog FLEET_MAX_CONCURRENT=1 REPOS_ROOT='$repos_root'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _seed_campaign_fixture _mock_epic_no_directive)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_campaign_fixture _mock_epic_no_directive)
     _seed_campaign_fixture '$repos_root'
     _mock_epic_no_directive
     fleet_dispatch_initiative 'INIT-42' '$ws' 2>&1
@@ -1847,7 +1860,7 @@ test_dispatch_reserves_queued_for_epic_slots() {
   output=$(bash -c "
     FLEET_INSTANCE_ID=test-reserve FLEET_MAX_CONCURRENT=1 REPOS_ROOT='$repos_root'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _seed_campaign_fixture _mock_epic_no_directive)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_campaign_fixture _mock_epic_no_directive)
     _seed_campaign_fixture '$repos_root'
     _mock_epic_no_directive
     fleet_dispatch_initiative 'INIT-42' '$ws' 2>&1
@@ -1880,7 +1893,7 @@ test_dispatch_reports_blocked_children() {
   output=$(bash -c "
     FLEET_DRY_RUN=true FLEET_INSTANCE_ID=test-blocked REPOS_ROOT='$repos_root'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _mock_epic_no_directive)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _mock_epic_no_directive)
     _seed_epic '$repos_root' INIT-42 true CRE-103
     _seed_child '$repos_root' CRE-103 INIT-42 false CRE-100
     _mock_epic_no_directive
@@ -2508,7 +2521,7 @@ test_dispatch_reconcile_respects_stop_pins() {
     TICKET_FLOW_LOCK_DIR='$ws/no-flow-locks'
     FLEET_PIPELINE_LOG_DIR='$ws'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _seed_midflight_child _mock_epic_no_directive)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_midflight_child _mock_epic_no_directive)
     _seed_midflight_child '$repos_root' INIT-42 TEST-P
     _mock_epic_no_directive
     fleet_dispatch_initiative 'INIT-42' '$ws' 2>&1
@@ -2667,7 +2680,7 @@ test_dispatch_planted_refused_logs_do_not_fill_capacity() {
     out=$(timeout 120 bash -c "
       FLEET_DRY_RUN=true FLEET_INSTANCE_ID=test-planted FLEET_MAX_CONCURRENT=4 REPOS_ROOT='$repos_root'
       source '$LIB_DIR/fleet-dispatch.sh'
-      $(declare -f _seed_epic _seed_readiness _seed_child _seed_with_children_fixture)
+      $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_with_children_fixture)
       _seed_with_children_fixture '$repos_root'
       fleet_dispatch_initiative 'INIT-42' '$ws' 2>&1
     " 2>/dev/null || true)
@@ -2753,7 +2766,7 @@ test_dispatch_twice_single_entry_per_tid() {
     TICKET_FLOW_LOCK_DIR='$ws/no-flow-locks'
     FLEET_PIPELINE_LOG_DIR='$ws'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _seed_campaign_fixture _mock_epic_no_directive)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_campaign_fixture _mock_epic_no_directive)
     _seed_campaign_fixture '$repos_root'
     _mock_epic_no_directive
     fleet_dispatch_initiative 'INIT-42' '$ws' 2>&1
@@ -2764,7 +2777,7 @@ test_dispatch_twice_single_entry_per_tid() {
     TICKET_FLOW_LOCK_DIR='$ws/no-flow-locks'
     FLEET_PIPELINE_LOG_DIR='$ws'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _seed_campaign_fixture _mock_epic_no_directive)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_campaign_fixture _mock_epic_no_directive)
     _seed_campaign_fixture '$repos_root2'
     _mock_epic_no_directive
     fleet_dispatch_initiative 'INIT-42' '$ws' 2>&1
@@ -2804,7 +2817,7 @@ test_dispatch_dead_letter_at_restart_cap_reported() {
     TICKET_FLOW_LOCK_DIR='$ws/no-flow-locks'
     FLEET_PIPELINE_LOG_DIR='$ws'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _seed_midflight_child _mock_epic_no_directive)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_midflight_child _mock_epic_no_directive)
     _seed_midflight_child '$repos_root' INIT-42 TEST-8
     _mock_epic_no_directive
     fleet_dispatch_initiative 'INIT-42' '$ws' 2>&1
@@ -2966,6 +2979,7 @@ test_dispatch_manifest_full_localization() {
   # CRE-410: already dispatched — must not be re-enqueued.
   REPOS_ROOT="$repos_root" write_ticket_manifest "CRE-410" "INIT-61" "bug" '[]' >/dev/null
   REPOS_ROOT="$repos_root" stamp_ticket_dispatch "CRE-410" >/dev/null
+  _seed_stage "$repos_root" "CRE-410" "In Progress"
   _seed_readiness "$repos_root" "CRE-410" "ready"
 
   # CRE-411: undispatched, blocked_by an unfinished ticket (no pipeline log).
@@ -3205,7 +3219,7 @@ test_dispatch_not_ready_child_excluded_and_counted_separately() {
   output=$(bash -c "
     FLEET_DRY_RUN=true FLEET_INSTANCE_ID=test-notready REPOS_ROOT='$repos_root'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _mock_epic_no_directive)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _mock_epic_no_directive)
     _seed_epic '$repos_root' INIT-42 true CRE-201 CRE-202
     _seed_child '$repos_root' CRE-201 INIT-42 false '' not-ready
     _seed_child '$repos_root' CRE-202 INIT-42 false CRE-100
@@ -3246,7 +3260,7 @@ test_dispatch_no_readiness_field_computed_live_unavailable_excludes() {
   output=$(bash -c "
     FLEET_DRY_RUN=true FLEET_INSTANCE_ID=test-liveunavail REPOS_ROOT='$repos_root'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _mock_epic_no_directive)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _mock_epic_no_directive)
     _seed_epic '$repos_root' INIT-42 true CRE-301
     _seed_child '$repos_root' CRE-301 INIT-42 false '' none
     _mock_epic_no_directive
@@ -3273,7 +3287,7 @@ test_dispatch_no_readiness_field_computed_live_body_admits() {
   output=$(bash -c "
     FLEET_DRY_RUN=true FLEET_INSTANCE_ID=test-livebody REPOS_ROOT='$repos_root'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _mock_epic_no_directive)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _mock_epic_no_directive)
     get_issue() { echo '$fake_issue'; }
     _seed_epic '$repos_root' INIT-42 true CRE-302
     _seed_child '$repos_root' CRE-302 INIT-42 false '' none
@@ -3306,7 +3320,7 @@ test_dispatch_needs_info_child_excluded() {
   output=$(bash -c "
     FLEET_DRY_RUN=true FLEET_INSTANCE_ID=test-needsinfo REPOS_ROOT='$repos_root'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _mock_epic_no_directive)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _mock_epic_no_directive)
     _seed_epic '$repos_root' INIT-42 true CRE-303
     _seed_child '$repos_root' CRE-303 INIT-42 false
     _mock_epic_no_directive
@@ -3345,7 +3359,7 @@ test_dispatch_not_ready_summary_includes_score_and_gaps() {
   output=$(bash -c "
     FLEET_DRY_RUN=true FLEET_INSTANCE_ID=test-scoregaps REPOS_ROOT='$repos_root'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _mock_epic_no_directive)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _mock_epic_no_directive)
     _seed_epic '$repos_root' INIT-42 true CRE-501
     _seed_child '$repos_root' CRE-501 INIT-42 false '' not-ready
     manifest_path=\$(get_ticket_manifest_path CRE-501)
@@ -3377,7 +3391,7 @@ test_dispatch_semantic_scope_child_refused_and_reported() {
   output=$(bash -c "
     FLEET_DRY_RUN=true FLEET_INSTANCE_ID=test-semscope REPOS_ROOT='$repos_root'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _mock_epic_no_directive)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _mock_epic_no_directive)
     _seed_epic '$repos_root' INIT-42 true CRE-701
     _seed_child '$repos_root' CRE-701 INIT-42 false '' not-ready
     manifest_path=\$(get_ticket_manifest_path CRE-701)
@@ -3426,7 +3440,7 @@ test_dispatch_demoted_dispute_has_no_waive_hint() {
   output=$(bash -c "
     FLEET_DRY_RUN=true FLEET_INSTANCE_ID=test-demoted REPOS_ROOT='$repos_root'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _mock_epic_no_directive)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _mock_epic_no_directive)
     _seed_epic '$repos_root' INIT-42 true CRE-702
     _seed_child '$repos_root' CRE-702 INIT-42 false '' not-ready
     manifest_path=\$(get_ticket_manifest_path CRE-702)
@@ -3472,7 +3486,7 @@ test_dispatch_child_with_only_demoted_code_is_enqueued() {
   output=$(bash -c "
     FLEET_DRY_RUN=true FLEET_INSTANCE_ID=test-demoted-only REPOS_ROOT='$repos_root'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _mock_epic_no_directive)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _mock_epic_no_directive)
     _seed_epic '$repos_root' INIT-42 true CRE-703
     _seed_child '$repos_root' CRE-703 INIT-42 false '' none
     _seed_readiness '$repos_root' CRE-703 not-ready '[\"AC_VAGUE\"]'
@@ -3508,7 +3522,7 @@ test_dispatch_decision_identical_with_and_without_score() {
   out_with=$(bash -c "
     FLEET_DRY_RUN=true FLEET_INSTANCE_ID=test-withscore REPOS_ROOT='$repos_root1'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _mock_epic_no_directive)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _mock_epic_no_directive)
     _seed_epic '$repos_root1' INIT-42 true CRE-601
     _seed_child '$repos_root1' CRE-601 INIT-42 false '' not-ready
     manifest_path=\$(get_ticket_manifest_path CRE-601)
@@ -3524,7 +3538,7 @@ test_dispatch_decision_identical_with_and_without_score() {
   out_without=$(bash -c "
     FLEET_DRY_RUN=true FLEET_INSTANCE_ID=test-withoutscore REPOS_ROOT='$repos_root2'
     source '$LIB_DIR/fleet-dispatch.sh'
-    $(declare -f _seed_epic _seed_readiness _seed_child _mock_epic_no_directive)
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _mock_epic_no_directive)
     _seed_epic '$repos_root2' INIT-42 true CRE-601
     _seed_child '$repos_root2' CRE-601 INIT-42 false '' not-ready
     _mock_epic_no_directive
