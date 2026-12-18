@@ -315,7 +315,11 @@ _gate_emit_released() {
 
 # Prints `<tid>:gate-released:<plan id, 12 chars>:<recorded_at>` from the
 # manifest's approved_plan, else `<tid>:gate-released:rev<rev>`, else nothing
-# (rc 1): the caller then emits without a key, as before.
+# (rc 1): the caller then emits without a key, as before. When the ticket's
+# outbox holds a `gate-held` record, `:h<seq of the latest one>` follows, so
+# a later hold on the same approval gets its own release (a reader pairs a
+# release with the hold before it; without it the hold stayed open for
+# ever), while the gate evaluated again with no new hold still writes none.
 _gate_release_idem_key() {
   local _grk_path _grk_part
   declare -f get_ticket_manifest_path >/dev/null 2>&1 || return 1
@@ -327,7 +331,23 @@ _gate_release_idem_key() {
     elif (.rev | type) == "number" then "rev\(.rev)"
     else empty end' "$_WZ_PATH" 2>/dev/null) || return 1
   [ -n "$_grk_part" ] || return 1
-  printf '%s:gate-released:%s\n' "$TICKET_ID" "$_grk_part"
+  printf '%s:gate-released:%s%s\n' "$TICKET_ID" "$_grk_part" "$(_gate_last_held_suffix)"
+}
+
+# `:h<seq>` of the latest entry-gate `gate-held` record in the ticket's
+# outbox (no `gate`, `entry`, or a gate that is not text, as fleetd pairs
+# them), or nothing (no outbox, none there, or not readable). A hold of
+# another gate (regression-risk) does not change the entry release's key.
+# A torn line is skipped.
+_gate_last_held_suffix() {
+  local _glh_file _glh_seq
+  declare -f _events_outbox_file >/dev/null 2>&1 || return 0
+  _glh_file=$(_events_outbox_file "$TICKET_ID" 2>/dev/null) || return 0
+  wz_view "$_glh_file" && [ -f "$_glh_file" ] || return 0
+  _glh_seq=$(jq -R 'fromjson? | select(type == "object" and .event == "gate-held") | select(((.data.gate? // "entry") | if type == "string" then . else "entry" end) == "entry") | .seq | select(type == "number")' \
+    "$_WZ_PATH" 2>/dev/null | tail -n 1) || return 0
+  [[ "$_glh_seq" =~ ^[0-9]+$ ]] || return 0
+  printf ':h%s' "$_glh_seq"
 }
 
 # _gate_manifest_approved <TID> <expected-stage> [human]

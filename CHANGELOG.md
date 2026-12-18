@@ -17,6 +17,54 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.2 / fleet-controller 0.139.4 (2026-12-18) — bug round B2: no crash without a recorder, one start per queue entry, a release closes its own gate
+
+- Upgrade note: the entry gate's release key now ends in `:h<seq>` of the
+  latest entry-gate hold (a hold of another gate does not change it). A
+  ticket held when this version arrives may get one more entry release under
+  the new key; `human-cost-report.sh` counts it as a release with no hold.
+
+- A managed fleetd whose recorder did not start (`_facts` is None) raised
+  `AttributeError` from `_enforce_settled` in every path that asks whether a
+  ticket's facts are settled. It now answers no: the guards refuse, the
+  judge and the hold passes wait with `NOT_READY` (the queue pass, the
+  decision hold pass, `_see_questions`, the last-step question check), and
+  nothing starts. The self-check still fails with `RECORDER_MISSING` and
+  `_enforce_ready` says the same. The self-check's `enforcement` item now
+  finds both guards and the judge in place with no recorder, so its code
+  there is `ENFORCEMENT_INCOMPLETE_ROUTES` only when no server runs.
+- Managed: the spawn queue entry a ticket was started from is removed under
+  the writers' sidecar lock (`{queue}.lock`, as `fleet-dispatch.sh` and the
+  dashboard take it) also when a person's click rewrote it no later than
+  the start (`claim_queued` changes `by`, `timestamp`, `wait_for_blockers`
+  only). Before, removal was by entry, so the rewritten entry stayed and a
+  later pass started the ticket again. A click made after the start is a new
+  click and stays. A dropped entry still goes by entry, and an entry that is
+  not a rewrite (another reason) still stays. fleetd waits for the lock at
+  most `QUEUE_LOCK_WAIT_SECS` (5). A started ticket whose entry could not be
+  removed is kept in the spawn-hold file (`taken`, so also over a restart),
+  taken by no later pass, removed first at every queue pass (also with no
+  free slot or no start allowed) and shown on `GET /health` as
+  `QUEUE_ENTRY_NOT_REMOVED` (with the local backend the file is not
+  written, as before). Not managed: unchanged.
+- `_find_unreleased_gate_hold` (#945): a `gate-released` closes only a hold
+  of its own gate (`data.gate`, `entry` when absent, the pairing
+  `human-cost-report.sh` uses). A regression-risk acknowledgement no longer
+  ends an entry-gate hold; the entry gate's own release does. Records with no
+  `data` behave as before. A hold whose gate is not text counts as the
+  entry gate's (made once, ended by its release); a release whose gate is
+  not text ends nothing. The managed hold sentence (`_last_gate_held_reason`)
+  pairs the same way.
+- ticket-auto-pipeline 0.223.2: the entry gate's release key on an approval
+  ends in `:h<seq>` of the latest `gate-held` in the outbox
+  (`_gate_release_idem_key`). Before, a second hold on the same approval got
+  the first release's key, so its release was never written and the hold
+  stayed open for fleetd for ever. A gate run again with no new hold still
+  writes no second release; with no hold in the outbox the key is as before.
+- Tests: `fleetd/tests/test_enforce_no_recorder.py`,
+  `test_queue_take_once.py` (a concurrent writer under the lock, a held lock,
+  a restart), `test_gate_release_pairing.py`,
+  `ticket-auto-pipeline/lib/tests/test-gate-release-idem.sh`.
 ## fleet-controller 0.139.3 (2026-12-18) — control CLIs and the CI gate
 
 - `fleetd/tests/test_worker_zone_writes.py` (and `test_worker_plain_reads.py`,
