@@ -847,7 +847,11 @@ _planner_design_root() {
     return 0
   fi
   v="${DESIGN_ROOT:-}"
-  if [ -z "$v" ] && [ -n "${REPOS_ROOT:-}" ] && [ -f "$REPOS_ROOT/CLAUDE.md" ]; then
+  if [ -z "$v" ] && declare -f claude_md_setting >/dev/null 2>&1; then
+    # The pipeline's settings reader is loaded: a generated tickets file
+    # first, then $REPOS_ROOT/CLAUDE.md (workspace-claude-md).
+    v=$(claude_md_setting DESIGN_ROOT 2>/dev/null) || v=""
+  elif [ -z "$v" ] && [ -n "${REPOS_ROOT:-}" ] && [ -f "$REPOS_ROOT/CLAUDE.md" ]; then
     v=$(grep -oP '^`?DESIGN_ROOT`?\s*[=:]\s*`?\K[^`]+' "$REPOS_ROOT/CLAUDE.md" 2>/dev/null |
       head -1 | sed 's/[[:space:]]*$//' || true)
   fi

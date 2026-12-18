@@ -73,6 +73,10 @@ THROUGH = {
         'ticket-auto-pipeline/lib/manifest-write.sh',
     'ticket-auto-pipeline/skills/ticket-cancel/cancel.sh':
         'ticket-auto-pipeline/lib/manifest-write.sh',
+    # Loads log-dir.sh lazily, only when a generated tickets file may be
+    # there (workspace-claude-md).
+    'ticket-auto-pipeline/lib/claude-md-field.sh':
+        'ticket-auto-pipeline/lib/log-dir.sh',
 }
 CALL = re.compile(r'\bwz_(' + '|'.join(sorted(STAND_INS, key=len,
                                               reverse=True)) + r')\b')

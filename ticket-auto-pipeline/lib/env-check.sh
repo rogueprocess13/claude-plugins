@@ -191,6 +191,41 @@ _env_check_repos_root() {
   claude_md_field "$PROJECT_DIR/CLAUDE.md" REPOS_ROOT 2>/dev/null || true
 }
 
+# The folder the settings readers take at run time (workspace-claude-md): the
+# real REPOS_ROOT (env, then this project's CLAUDE.md), else the project
+# folder, as the rows read before. The DESIGN_ROOT, RECORD_*,
+# FAST_PATH_CONFIDENCE_THRESHOLD and PR_REVIEW_FIX_SEVERITY rows read through
+# claude_md_setting with it, so they show the value a run uses.
+_ec_settings_root() {
+  local rr
+  rr=$(_env_check_repos_root)
+  printf '%s\n' "${rr:-$PROJECT_DIR}"
+}
+
+# CLAUDE_MD_SPLIT rows: a key of the settings readers that this project's
+# CLAUDE.md declares with another value than the one a run uses, or that a
+# run does not read at all. Names the key and both files, never a value. A
+# warning: never added to $issues, never a failure.
+_EC_SPLIT_KEYS="DESIGN_ROOT RECORD_ALLOWED RECORD_UAT_SYNTHETIC RECORD_BOARD_URL PR_REVIEW_FIX_SEVERITY FAST_PATH_CONFIDENCE_THRESHOLD"
+_ec_split_rows() { # <tickets CLAUDE.md> <settings root>
+  local file="$1" root="$2" key mine used src note
+  [ -f "$file" ] || return 0
+  for key in $_EC_SPLIT_KEYS; do
+    mine=$(claude_md_field "$file" "$key" 2>/dev/null) || continue
+    used=$(claude_md_setting "$key" "$root" 2>/dev/null) || used=""
+    [ "$used" != "$mine" ] || continue
+    if [ -n "$used" ]; then
+      src=$(claude_md_setting_source "$key" "$root" 2>/dev/null) || src=""
+      [ "$src" != env ] || src="the environment"
+      note="a run uses another value, from ${src}"
+    else
+      note="a run does not read this key here: it reads ${root%/}/CLAUDE.md and a generated file's generated part only"
+    fi
+    printf 'CLAUDE_MD_SPLIT|warn|%s|%s|%s\n' "$key" "${file//|/ }" "${note//|/ }"
+  done
+  return 0
+}
+
 if [ -n "$ANCHOR_PATH" ]; then
   _rr=$(_env_check_repos_root)
   if [ -z "$_rr" ]; then
@@ -421,9 +456,10 @@ if [ "${_MODE:-full}" = "validate" ]; then
   # synthetic data only; `uat` also needs RECORD_UAT_SYNTHETIC=true.
   # RECORD_BOARD_URL (optional) is the Linear project/view the board
   # recorder opens. Silent when RECORD_ALLOWED is not set.
-  val=$(claude_md_field "$CLAUDE_MD" RECORD_ALLOWED) || val="${RECORD_ALLOWED:-}"
+  _ec_root=$(_ec_settings_root)
+  val=$(claude_md_setting RECORD_ALLOWED "$_ec_root" 2>/dev/null) || val=""
   if [ -n "$val" ]; then
-    _syn=$(claude_md_field "$CLAUDE_MD" RECORD_UAT_SYNTHETIC || echo "${RECORD_UAT_SYNTHETIC:-}")
+    _syn=$(claude_md_setting RECORD_UAT_SYNTHETIC "$_ec_root" 2>/dev/null) || _syn=
     _rec=$(source "$SCRIPT_DIR/record.sh" && record_allowed_parse "$val" "$_syn" 2>/dev/null | tr '\n' ' ')
     if [ -n "$_rec" ]; then
       pass "RECORD_ALLOWED (${_rec% }) — synthetic data only"
@@ -442,7 +478,7 @@ if [ "${_MODE:-full}" = "validate" ]; then
       warn) warn "$_fp_name ($_fp_value via $_fp_loc)" "$_fp_note" ;;
       *) [ -z "$_fp_name" ] || info "$_fp_name ($_fp_value via $_fp_loc)" "$_fp_note" ;;
       esac
-    done < <(fast_path_threshold_env_check_row "$(dirname "$CLAUDE_MD")" 2>/dev/null || true)
+    done < <(fast_path_threshold_env_check_row "$_ec_root" 2>/dev/null || true)
   fi
 
   # PR_REVIEW_FIX_SEVERITY (optional, review-finding-rule) — silent when
@@ -454,19 +490,24 @@ if [ "${_MODE:-full}" = "validate" ]; then
       warn) warn "$_ps_name ($_ps_value via $_ps_loc)" "$_ps_note" ;;
       *) [ -z "$_ps_name" ] || info "$_ps_name ($_ps_value via $_ps_loc)" "$_ps_note" ;;
       esac
-    done < <(pr_review_severity_env_check_row "$(dirname "$CLAUDE_MD")" 2>/dev/null || true)
+    done < <(pr_review_severity_env_check_row "$_ec_root" 2>/dev/null || true)
   fi
 
   # DESIGN_ROOT (optional, #858) — silent when unset. Set, it makes
   # DESIGN_REF_MISSING blocking, so a folder that does not exist warns.
   if [ -f "$SCRIPT_DIR/design-ref.sh" ]; then
-    _dr=$(source "$SCRIPT_DIR/design-ref.sh" && REPOS_ROOT="$(dirname "$CLAUDE_MD")" design_ref_root 2>/dev/null) || _dr=""
+    _dr=$(source "$SCRIPT_DIR/design-ref.sh" && design_ref_root "$_ec_root" 2>/dev/null) || _dr=""
     if [ -n "$_dr" ] && [ -d "$_dr" ]; then
       pass "DESIGN_ROOT ($_dr) — UI tickets need a ## Design reference"
     elif [ -n "$_dr" ]; then
       warn "DESIGN_ROOT ($_dr)" "not a directory — design files will not be found, and DESIGN_REF_MISSING still blocks UI tickets"
     fi
   fi
+
+  # CLAUDE_MD_SPLIT (workspace-claude-md): a warning, never a failure.
+  while IFS='|' read -r _sp_name _sp_status _sp_key _sp_file _sp_note; do
+    [ -z "$_sp_name" ] || warn "$_sp_name ($_sp_key in $_sp_file)" "$_sp_note"
+  done < <(_ec_split_rows "$CLAUDE_MD" "$_ec_root" 2>/dev/null || true)
 
   # Run readiness (#772, lib/readiness-env-check.sh): env-start.sh (with the
   # #419 VERIFY_REPO_PATH_* wiring), the Playwright MCP server and browser,
@@ -869,6 +910,9 @@ else
   fi
 fi
 
+# The settings rows below read with the real REPOS_ROOT (workspace-claude-md).
+_ec_root=$(_ec_settings_root)
+
 # ── Fast-path confidence threshold ──────────────────────────────────────────
 # Printed only when FAST_PATH_CONFIDENCE_THRESHOLD is set (environment, else
 # CLAUDE.md): warn when it lowers the bar or is invalid, never an issue
@@ -877,7 +921,7 @@ if [ -f "$SCRIPT_DIR/fast-path-threshold.sh" ]; then
   source "$SCRIPT_DIR/fast-path-threshold.sh"
   while IFS='|' read -r _fp_name _fp_status _fp_value _fp_loc _fp_note; do
     [ -z "$_fp_name" ] || _var "$_fp_name" "$_fp_status" "$_fp_value" "$_fp_loc" "$_fp_note"
-  done < <(fast_path_threshold_env_check_row "$PROJECT_DIR" 2>/dev/null || true)
+  done < <(fast_path_threshold_env_check_row "$_ec_root" 2>/dev/null || true)
 fi
 
 # ── PR review fix threshold ─────────────────────────────────────────────────
@@ -888,19 +932,27 @@ if [ -f "$SCRIPT_DIR/pr-review-severity.sh" ]; then
   source "$SCRIPT_DIR/pr-review-severity.sh"
   while IFS='|' read -r _ps_name _ps_status _ps_value _ps_loc _ps_note; do
     [ -z "$_ps_name" ] || _var "$_ps_name" "$_ps_status" "$_ps_value" "$_ps_loc" "$_ps_note"
-  done < <(pr_review_severity_env_check_row "$PROJECT_DIR" 2>/dev/null || true)
+  done < <(pr_review_severity_env_check_row "$_ec_root" 2>/dev/null || true)
 fi
 
 # ── Design sources ──────────────────────────────────────────────────────────
 # Printed only when DESIGN_ROOT is set (environment, else CLAUDE.md, #858).
 if [ -f "$SCRIPT_DIR/design-ref.sh" ]; then
-  _dr=$(source "$SCRIPT_DIR/design-ref.sh" && REPOS_ROOT="$PROJECT_DIR" design_ref_root 2>/dev/null) || _dr=""
+  _dr=$(source "$SCRIPT_DIR/design-ref.sh" && design_ref_root "$_ec_root" 2>/dev/null) || _dr=""
   if [ -n "$_dr" ] && [ -d "$_dr" ]; then
     _var "DESIGN_ROOT" "ok" "$_dr" "env/CLAUDE.md" "UI tickets need a ## Design reference (DESIGN_REF_MISSING blocks)"
   elif [ -n "$_dr" ]; then
     _var "DESIGN_ROOT" "warn" "$_dr" "env/CLAUDE.md" "not a directory — design files will not be found"
   fi
 fi
+
+# ── Settings split ──────────────────────────────────────────────────────────
+# CLAUDE_MD_SPLIT: this project's CLAUDE.md declares a setting a run takes
+# with another value, or does not read (workspace-claude-md). warn only:
+# never added to $issues.
+while IFS='|' read -r _sp_name _sp_status _sp_key _sp_file _sp_note; do
+  [ -z "$_sp_name" ] || _var "$_sp_name" "$_sp_status" "$_sp_key" "$_sp_file" "$_sp_note"
+done < <(_ec_split_rows "$PROJECT_DIR/CLAUDE.md" "$_ec_root" 2>/dev/null || true)
 
 # ── Recording ───────────────────────────────────────────────────────────────
 # Printed only when RECORD_ALLOWED is set; every row is ok or warn, never an
@@ -909,7 +961,7 @@ if [ -f "$SCRIPT_DIR/record-env-check.sh" ]; then
   source "$SCRIPT_DIR/record-env-check.sh"
   while IFS='|' read -r _rc_name _rc_status _rc_value _rc_loc _rc_note; do
     [ -n "$_rc_name" ] && _var "$_rc_name" "$_rc_status" "$_rc_value" "$_rc_loc" "$_rc_note"
-  done < <(record_env_check_rows "$PROJECT_DIR" 2>/dev/null || true)
+  done < <(record_env_check_rows "$_ec_root" 2>/dev/null || true)
 fi
 
 # ── Run readiness ───────────────────────────────────────────────────────────

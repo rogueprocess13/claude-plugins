@@ -712,12 +712,17 @@ test_validate_reports_tickets_layout() {
 _fix_sev_run() { # mode project-dir -> env-check output, then a last line RC=<n>
   local rc=0
   (
-    unset PR_REVIEW_FIX_SEVERITY
+    unset PR_REVIEW_FIX_SEVERITY REPOS_ROOT
     LINEAR_API_KEY=test GITHUB_PERSONAL_ACCESS_TOKEN=test \
       bash "$LIB_DIR/env-check.sh" --mode="$1" "$2" </dev/null 2>/dev/null
   ) || rc=$?
   echo "RC=$rc"
 }
+
+# The settings rows read with the real REPOS_ROOT (workspace-claude-md): a
+# project whose CLAUDE.md names its own folder as REPOS_ROOT reads its own
+# fields, as every row did before.
+_own_repos_root() { sed -i "s|^REPOS_ROOT=.*|REPOS_ROOT=$1|" "$1/CLAUDE.md"; }
 
 test_fix_severity_row_absent_when_unset() {
   local d ok=1
@@ -733,6 +738,7 @@ test_fix_severity_row_info_when_valid() {
   local d out rc_full rc_validate ok=1
   d=$(mktemp -d)
   _mk_project_dir "$d"
+  _own_repos_root "$d"
   rc_full=$(_fix_sev_run full "$d" | tail -1)
   rc_validate=$(_fix_sev_run validate "$d" | tail -1)
   echo 'PR_REVIEW_FIX_SEVERITY = Minor' >>"$d/CLAUDE.md"
@@ -745,6 +751,7 @@ test_fix_severity_row_info_when_valid() {
   [ "$(tail -1 <<<"$out")" = "$rc_validate" ] || ok=0
   # The environment wins over the field.
   out=$(
+    unset REPOS_ROOT
     LINEAR_API_KEY=test GITHUB_PERSONAL_ACCESS_TOKEN=test PR_REVIEW_FIX_SEVERITY=nit \
       bash "$LIB_DIR/env-check.sh" --mode=full "$d" </dev/null 2>/dev/null
   ) || true
@@ -757,6 +764,7 @@ test_fix_severity_row_warn_when_invalid() {
   local d out rc_full rc_validate ok=1
   d=$(mktemp -d)
   _mk_project_dir "$d"
+  _own_repos_root "$d"
   rc_full=$(_fix_sev_run full "$d" | tail -1)
   rc_validate=$(_fix_sev_run validate "$d" | tail -1)
   echo 'PR_REVIEW_FIX_SEVERITY: high' >>"$d/CLAUDE.md"
@@ -771,8 +779,114 @@ test_fix_severity_row_warn_when_invalid() {
   [ "$ok" -eq 1 ]
 }
 
+# workspace-claude-md: the settings rows show what a run uses, read with the
+# real REPOS_ROOT; CLAUDE_MD_SPLIT names a setting the tickets file declares
+# that a run takes with another value or does not read. Both are warnings:
+# the exit code is the one the same project gives without the split.
+_split_ws() { # <dir> — REPOS_ROOT=<dir>/git, tickets folder <dir>/git/tickets
+  local d="$1"
+  _mk_project_dir "$d/git/tickets"
+  sed -i "s|^REPOS_ROOT=.*|REPOS_ROOT=$d/git|" "$d/git/tickets/CLAUDE.md"
+  mkdir -p "$d/git/design" "$d/git/tickets/design-tickets" "$d/git/.ticket-auto" "$d/git/tickets/logs"
+  printf '%s\n' "$d/git/tickets/logs" >"$d/git/.ticket-auto/log-dir"
+  printf 'PR_REVIEW_FIX_SEVERITY = nit\nDESIGN_ROOT = design\n' >"$d/git/CLAUDE.md"
+}
+
+_split_fields() { # <tickets CLAUDE.md>
+  printf 'PR_REVIEW_FIX_SEVERITY = minor\nFAST_PATH_CONFIDENCE_THRESHOLD = 0.75\nDESIGN_ROOT = design-tickets\n' >>"$1"
+}
+
+test_settings_rows_read_real_repos_root() {
+  local d out run ok=1
+  d=$(mktemp -d)
+  _split_ws "$d"
+  _split_fields "$d/git/tickets/CLAUDE.md"
+  out=$(_fix_sev_run full "$d/git/tickets")
+  # The run's values, not the tickets file's.
+  grep -q '^PR_REVIEW_FIX_SEVERITY|info|nit|CLAUDE.md|' <<<"$out" || ok=0
+  ! grep -q '^FAST_PATH_CONFIDENCE_THRESHOLD|' <<<"$out" || ok=0
+  grep -q "^DESIGN_ROOT|ok|$d/git/design|" <<<"$out" || ok=0
+  # A relative DESIGN_ROOT: env-check and the run agree.
+  run=$(env -u DESIGN_ROOT REPOS_ROOT="$d/git" bash "$LIB_DIR/design-ref.sh" root)
+  grep -q "^DESIGN_ROOT|ok|$run|" <<<"$out" || ok=0
+  run=$(env -u PR_REVIEW_FIX_SEVERITY REPOS_ROOT="$d/git" bash -c \
+    'source "$1/pr-review-severity.sh"; pr_review_severity_resolve; echo "$PR_REVIEW_FIX_THRESHOLD"' _ "$LIB_DIR")
+  [ "$run" = nit ] || ok=0
+  # One split row per key, naming both files.
+  grep -q "^CLAUDE_MD_SPLIT|warn|PR_REVIEW_FIX_SEVERITY|$d/git/tickets/CLAUDE.md|.*from $d/git/CLAUDE.md" <<<"$out" || ok=0
+  grep -q "^CLAUDE_MD_SPLIT|warn|FAST_PATH_CONFIDENCE_THRESHOLD|$d/git/tickets/CLAUDE.md|.*does not read.*$d/git/CLAUDE.md" <<<"$out" || ok=0
+  grep -q "^CLAUDE_MD_SPLIT|warn|DESIGN_ROOT|" <<<"$out" || ok=0
+  [ "$(grep -c '^CLAUDE_MD_SPLIT|' <<<"$out")" -eq 3 ] || ok=0
+  # No value in a split row.
+  ! grep '^CLAUDE_MD_SPLIT|' <<<"$out" | grep -q 'minor\|0\.75' || ok=0
+  out=$(_fix_sev_run validate "$d/git/tickets")
+  grep -q 'PR_REVIEW_FIX_SEVERITY (nit via CLAUDE.md)' <<<"$out" || ok=0
+  grep -q "DESIGN_ROOT ($d/git/design)" <<<"$out" || ok=0
+  grep -q 'warn.*CLAUDE_MD_SPLIT (FAST_PATH_CONFIDENCE_THRESHOLD in ' <<<"$out" || ok=0
+  rm -rf "$d"
+  [ "$ok" -eq 1 ]
+}
+
+test_split_rows_leave_exit_code() {
+  local d out base_full base_validate ok=1
+  d=$(mktemp -d)
+  _split_ws "$d"
+  base_full=$(_fix_sev_run full "$d/git/tickets" | tail -1)
+  base_validate=$(_fix_sev_run validate "$d/git/tickets" | tail -1)
+  out=$(_fix_sev_run full "$d/git/tickets")
+  ! grep -q CLAUDE_MD_SPLIT <<<"$out" || ok=0
+  _split_fields "$d/git/tickets/CLAUDE.md"
+  out=$(_fix_sev_run full "$d/git/tickets")
+  grep -q '^CLAUDE_MD_SPLIT|' <<<"$out" || ok=0
+  [ "$(tail -1 <<<"$out")" = "$base_full" ] || ok=0
+  [ "$(_fix_sev_run validate "$d/git/tickets" | tail -1)" = "$base_validate" ] || ok=0
+  rm -rf "$d"
+  [ "$ok" -eq 1 ]
+}
+
+test_no_split_when_same_values() {
+  local d out ok=1
+  d=$(mktemp -d)
+  _split_ws "$d"
+  printf 'PR_REVIEW_FIX_SEVERITY = nit\nDESIGN_ROOT = design\n' >>"$d/git/tickets/CLAUDE.md"
+  out=$(_fix_sev_run full "$d/git/tickets")
+  ! grep -q 'CLAUDE_MD_SPLIT' <<<"$out" || ok=0
+  out=$(_fix_sev_run validate "$d/git/tickets")
+  ! grep -q 'CLAUDE_MD_SPLIT' <<<"$out" || ok=0
+  rm -rf "$d"
+  [ "$ok" -eq 1 ]
+}
+
+test_generated_tickets_file_rows() {
+  local d part sum out ok=1
+  d=$(mktemp -d)
+  _split_ws "$d"
+  # A generated tickets file: PR_REVIEW_FIX_SEVERITY in the generated part,
+  # FAST_PATH_CONFIDENCE_THRESHOLD only in the tail.
+  part="$(cat "$d/git/tickets/CLAUDE.md")
+PR_REVIEW_FIX_SEVERITY = minor
+"
+  sum=$(printf '%s' "$part" | sha256sum | cut -d' ' -f1)
+  {
+    printf '%s' "$part"
+    printf '<!-- workspace-claude-md END inputs=%s text=%s -->\n' "$(printf 'a%.0s' $(seq 64))" "$sum"
+    printf 'FAST_PATH_CONFIDENCE_THRESHOLD = 0.75\n'
+  } >"$d/git/tickets/CLAUDE.md"
+  out=$(_fix_sev_run full "$d/git/tickets")
+  grep -q '^PR_REVIEW_FIX_SEVERITY|info|minor|CLAUDE.md|' <<<"$out" || ok=0
+  ! grep -q '^CLAUDE_MD_SPLIT|warn|PR_REVIEW_FIX_SEVERITY|' <<<"$out" || ok=0
+  grep -q '^CLAUDE_MD_SPLIT|warn|FAST_PATH_CONFIDENCE_THRESHOLD|' <<<"$out" || ok=0
+  ! grep -q '^FAST_PATH_CONFIDENCE_THRESHOLD|' <<<"$out" || ok=0
+  rm -rf "$d"
+  [ "$ok" -eq 1 ]
+}
+
 for fn in \
   test_validate_passes_all_required \
+  test_settings_rows_read_real_repos_root \
+  test_split_rows_leave_exit_code \
+  test_no_split_when_same_values \
+  test_generated_tickets_file_rows \
   test_fix_severity_row_absent_when_unset \
   test_fix_severity_row_info_when_valid \
   test_fix_severity_row_warn_when_invalid \

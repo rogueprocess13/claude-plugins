@@ -6,6 +6,24 @@
 
 `ticket-env-check` is the setup diagnostic skill. It runs `validate-env.sh` to verify that every required secret and project configuration field is present and well-formed: `LINEAR_API_KEY`, `GITHUB_PERSONAL_ACCESS_TOKEN`, and CLAUDE.md fields (`REPOS_ROOT`, `LOCAL_URL`, `UAT_URL`, and optional `BE_TEST_CMD`, `SLACK_CHANNEL`, `WIKI_ROOT`). It prints a pass/fail table and exits non-zero if any required item is missing — giving the user a clear fix list before attempting a full pipeline run.
 
+### Settings rows and `CLAUDE_MD_SPLIT`
+
+The `DESIGN_ROOT`, `RECORD_*`, `FAST_PATH_CONFIDENCE_THRESHOLD` and
+`PR_REVIEW_FIX_SEVERITY` rows show the value a ticket run uses. They are read
+the way a run reads them (`claude_md_setting` in `lib/claude-md-field.sh`):
+the environment, then the generated part of a generated tickets `CLAUDE.md`
+(one written by the workspace generator, with a valid marker line), then
+`$REPOS_ROOT/CLAUDE.md`, where `REPOS_ROOT` is the real one (the environment,
+else this project's `CLAUDE.md`). A relative `DESIGN_ROOT` is taken under that
+`REPOS_ROOT`, as at run time. Before 0.223.13 these rows read the tickets
+folder's `CLAUDE.md`, which a run does not read when the tickets folder is not
+`REPOS_ROOT`.
+
+A `CLAUDE_MD_SPLIT` warn row names a key that the tickets `CLAUDE.md` declares
+with another value than the one a run uses, or that a run does not read (for
+example a key only in the tail of a generated file), and the two files. It
+never shows a value and never changes the exit code.
+
 ## Trigger
 
 **Slash command:** `/ticket-env-check`

@@ -125,6 +125,8 @@ ticket-planner/lib/lib-sync-check.sh	source-data	1	lib-lookup	a named library sc
 ticket-planner/lib/planner-completed.sh	run-data	1	lib-lookup	a named script found through a path variable and run with bash
 ticket-planner/lib/planner-crosscheck-ui-foundation.sh	source-data	1	lib-lookup	a named library script found through a path variable
 ticket-planner/lib/planner-crosscheck.sh	source-data	2	lib-lookup	a named library script found through a path variable
+# allow-growth: workspace-claude-md slice 1: the pipeline's claude-md-field.sh, found by planner_pipeline_lib_path
+ticket-planner/lib/planner-crosscheck-testdata.sh	source-data	1	lib-lookup	a named library script found through a path variable
 ticket-planner/lib/planner-design-map.sh	source-data	1	lib-lookup	a named library script found through a path variable
 ticket-planner/lib/planner-draft-readiness-gate.sh	run-data	1	lib-lookup	a named script found through a path variable and run with bash
 ticket-planner/lib/planner-intent-gate.sh	run-data	2	lib-lookup	a named script found through a path variable and run with bash

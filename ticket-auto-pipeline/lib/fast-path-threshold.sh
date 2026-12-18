@@ -28,7 +28,7 @@
 
 _FPT_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-declare -f claude_md_field >/dev/null 2>&1 ||
+declare -f claude_md_setting >/dev/null 2>&1 ||
   source "$_FPT_LIB_DIR/claude-md-field.sh"
 
 FAST_PATH_THRESHOLD_DEFAULT="0.85"
@@ -51,7 +51,9 @@ fast_path_threshold_valid() {
 #                                else empty
 #   FAST_PATH_THRESHOLD_REJECTED_SOURCE  env | CLAUDE.md, else empty
 # project_dir defaults to $REPOS_ROOT; with neither, only the environment is
-# read. An invalid value is reported once on stderr.
+# read. The file step is claude_md_setting: a generated tickets file's
+# generated part first, then <project_dir>/CLAUDE.md (workspace-claude-md).
+# An invalid value is reported once on stderr.
 fast_path_threshold_resolve() {
   local dir="${1:-${REPOS_ROOT:-}}" raw="" src=""
   FAST_PATH_THRESHOLD="$FAST_PATH_THRESHOLD_DEFAULT"
@@ -62,7 +64,7 @@ fast_path_threshold_resolve() {
   if [ -n "${FAST_PATH_CONFIDENCE_THRESHOLD:-}" ]; then
     raw="$FAST_PATH_CONFIDENCE_THRESHOLD"
     src="env"
-  elif [ -n "$dir" ] && raw=$(claude_md_field "$dir/CLAUDE.md" FAST_PATH_CONFIDENCE_THRESHOLD); then
+  elif [ -n "$dir" ] && raw=$(claude_md_setting FAST_PATH_CONFIDENCE_THRESHOLD "$dir"); then
     src="CLAUDE.md"
   else
     return 0

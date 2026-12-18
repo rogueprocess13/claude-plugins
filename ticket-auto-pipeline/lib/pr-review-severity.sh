@@ -31,7 +31,7 @@
 
 _PRS_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-declare -f claude_md_field >/dev/null 2>&1 ||
+declare -f claude_md_setting >/dev/null 2>&1 ||
   source "$_PRS_LIB_DIR/claude-md-field.sh"
 
 PR_REVIEW_FIX_SEVERITY_DEFAULT="major"
@@ -79,7 +79,9 @@ pr_review_severity_rank() {
 #                                    ignored, else empty
 #   PR_REVIEW_FIX_THRESHOLD_REJECTED_SOURCE  env | CLAUDE.md, else empty
 # project_dir defaults to $REPOS_ROOT; with neither, only the environment is
-# read. An invalid value is reported once on stderr.
+# read. The file step is claude_md_setting: a generated tickets file's
+# generated part first, then <project_dir>/CLAUDE.md (workspace-claude-md).
+# An invalid value is reported once on stderr.
 pr_review_severity_resolve() {
   local dir="${1:-${REPOS_ROOT:-}}" raw="" src="" norm=""
   PR_REVIEW_FIX_THRESHOLD="$PR_REVIEW_FIX_SEVERITY_DEFAULT"
@@ -90,7 +92,7 @@ pr_review_severity_resolve() {
   if [ -n "${PR_REVIEW_FIX_SEVERITY:-}" ]; then
     raw="$PR_REVIEW_FIX_SEVERITY"
     src="env"
-  elif [ -n "$dir" ] && raw=$(claude_md_field "$dir/CLAUDE.md" PR_REVIEW_FIX_SEVERITY); then
+  elif [ -n "$dir" ] && raw=$(claude_md_setting PR_REVIEW_FIX_SEVERITY "$dir"); then
     src="CLAUDE.md"
   else
     return 0
