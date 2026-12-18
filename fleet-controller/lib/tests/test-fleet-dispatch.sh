@@ -1636,6 +1636,62 @@ test_dispatch_resumes_incomplete_child() {
   return 0
 }
 
+# fleet 0.139.8: a person's dispatch (--by-person, which the script's own
+# entry point and fleetd's POST /dispatch pass) reaches the campaign
+# reconcile as its fifth argument `person`, so fleet_can_restart does not
+# refuse it by the auto-restart switch with two users. Without the flag (the
+# automatic FLEET_AUTO_DISPATCH caller) the argument is empty.
+test_dispatch_passes_a_persons_mark_to_the_reconcile() {
+  local ws repos_root flag want out
+  ws=$(_setup_workspace)
+  repos_root=$(mktemp -d)
+  _test_plog "$ws" "TEST-1"
+  for flag in '' '--by-person' '--resume --by-person'; do
+    want='MARK=[] EPIC=INIT-42'
+    case "$flag" in *--by-person*) want='MARK=[person] EPIC=INIT-42' ;; esac
+    out=$(bash -c "
+      FLEET_INSTANCE_ID=test-mark REPOS_ROOT='$repos_root'
+      TICKET_FLOW_LOCK_DIR='$ws/no-flow-locks'
+      FLEET_PIPELINE_LOG_DIR='$ws'
+      source '$LIB_DIR/fleet-dispatch.sh'
+      $(declare -f _seed_epic _seed_readiness _seed_child _seed_campaign_fixture _mock_epic_no_directive)
+      _seed_campaign_fixture '$repos_root'
+      _mock_epic_no_directive
+      fleet_reconcile_orphans() { echo \"MARK=[\$5] EPIC=\$FLEET_RECONCILE_EPIC\"; }
+      fleet_dispatch_initiative 'INIT-42' '$ws' $flag 2>&1
+    " 2>/dev/null || true)
+    grep -qxF "$want" <<<"$out" || {
+      echo "flag='$flag': expected '$want'; output: $out" >&2
+      rm -rf "$repos_root" "$ws"
+      return 1
+    }
+  done
+  rm -rf "$repos_root" "$ws"
+  # The script's own entry point: a person's command from a person's shell;
+  # an agent session or a fleetd worker (human_terminal_agent_context) gets
+  # no mark. The entry block is run as written, with the call stubbed.
+  local entry var
+  entry=$(mktemp)
+  sed -n '/^  INITIATIVE_ID="\${1:-}"$/,/^fi$/p' "$LIB_DIR/fleet-dispatch.sh" | sed '$d' >"$entry"
+  for var in '' CLAUDE_CODE_SESSION_ID FLEET_WORKER_PID FLEET_GENERATION; do
+    want='ARGS EP-1 ws'
+    [ -z "$var" ] && want='ARGS EP-1 ws --by-person'
+    out=$(env -u CLAUDE_CODE_SESSION_ID -u FLEET_WORKER_PID -u FLEET_GENERATION \
+      ${var:+"$var=1"} bash -c "
+      source '$LIB_DIR/fleet-dispatch.sh'
+      fleet_dispatch_initiative() { echo \"ARGS \$*\"; }
+      set -- EP-1 ws
+      source '$entry'
+    " 2>/dev/null)
+    [ "$out" = "$want" ] || {
+      echo "entry point with '${var:-no agent}': got '$out', want '$want'" >&2
+      rm -f "$entry"
+      return 1
+    }
+  done
+  rm -f "$entry"
+}
+
 test_dispatch_dry_run_resume_leaves_queue_untouched() {
   local ws repos_root
   ws=$(_setup_workspace)
@@ -2701,6 +2757,7 @@ test_dispatch_dead_letter_at_restart_cap_reported() {
 }
 
 _run "dispatch_resumes_incomplete_child" test_dispatch_resumes_incomplete_child
+_run "dispatch_passes_a_persons_mark_to_the_reconcile" test_dispatch_passes_a_persons_mark_to_the_reconcile
 _run "dispatch_dry_run_resume_leaves_queue_untouched" test_dispatch_dry_run_resume_leaves_queue_untouched
 _run "dispatch_dead_log_does_not_jam_campaign" test_dispatch_dead_log_does_not_jam_campaign
 _run "dispatch_reserves_queued_for_epic_slots" test_dispatch_reserves_queued_for_epic_slots

@@ -367,14 +367,16 @@ class OldTextAgainstNew(_Tmp):
         word = 'true' if dry_run else 'false'
         flags = ' --resume' if resume else ''
         old = ['bash', '-c',
-               f'source "{script}" && FLEET_DRY_RUN="{word}" '
+               f'source "{script}" && CLAUDE_CODE_SESSION_ID= '
+               f'FLEET_DRY_RUN="{word}" '
                f'fleet_dispatch_initiative "$FLEET_DISPATCH_EPIC" '
-               f'"$FLEET_DISPATCH_STATE_DIR"{flags}']
+               f'"$FLEET_DISPATCH_STATE_DIR" --by-person{flags}']
         names = {'FLEET_DISPATCH_EPIC': value,
                  'FLEET_DISPATCH_STATE_DIR': str(self.tmp / 'state')}
         code, out = self.run_text(new, **names)
         self.assertEqual(code, 0)
-        given = [value.encode(), str(self.tmp / 'state').encode()]
+        given = [value.encode(), str(self.tmp / 'state').encode(),
+                 b'--by-person']
         if resume:
             given.append(b'--resume')
         self.assertEqual(out[:-1], [

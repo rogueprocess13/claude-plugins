@@ -79,8 +79,10 @@ _EVENT = 'source "$1" && fleet_notify_worker_event "$2" "$3" "$4" "$5"'
 _STOP = 'source "$1" && fleet_notify_gate_stop "$2" "$3" "$4" "$5"'
 _HOLD = 'source "$1" && fleet_notify_hold "$2" "$3" "$4"'
 _EMIT = 'source "$1" && emit_event "$2" verify-failed-retrying "$3"'
-_DISPATCH = ('source "$1" && FLEET_DRY_RUN="$2" fleet_dispatch_initiative '
-             '"$FLEET_DISPATCH_EPIC" "$FLEET_DISPATCH_STATE_DIR"')
+# `--by-person` (fleet 0.139.8): POST /dispatch is a person's act.
+_DISPATCH = ('source "$1" && CLAUDE_CODE_SESSION_ID= FLEET_DRY_RUN="$2" '
+             'fleet_dispatch_initiative '
+             '"$FLEET_DISPATCH_EPIC" "$FLEET_DISPATCH_STATE_DIR" --by-person')
 _STOP_EPIC = ('source "$1" && fleet_stop_initiative "$FLEET_STOP_EPIC" '
               '"$FLEET_STOP_REASON" "$FLEET_STOP_STATE_DIR"')
 
