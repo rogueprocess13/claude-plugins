@@ -59,7 +59,7 @@
 
 _DREF_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DESIGN_REF_EXTS="png jpg jpeg gif webp svg html htm pdf"
-declare -f claude_md_field >/dev/null 2>&1 ||
+declare -f claude_md_setting >/dev/null 2>&1 ||
   source "$_DREF_LIB_DIR/claude-md-field.sh"
 
 # _design_ref_section <body> — the `## Design reference` section, fenced
@@ -165,11 +165,14 @@ design_ref_parse() {
   DESIGN_REF="present"
 }
 
-# design_ref_root — the resolved DESIGN_ROOT, or rc 1.
+# design_ref_root [repos_root] — the resolved DESIGN_ROOT, or rc 1.
+# repos_root defaults to $REPOS_ROOT. The environment first, then a generated
+# tickets file, then <repos_root>/CLAUDE.md (claude_md_setting). A relative
+# value is taken under repos_root, the real REPOS_ROOT a run uses.
 design_ref_root() {
-  local v="${DESIGN_ROOT:-}" rr="${REPOS_ROOT:-}"
+  local v="${DESIGN_ROOT:-}" rr="${1:-${REPOS_ROOT:-}}"
   if [ -z "$v" ] && [ -n "$rr" ]; then
-    v=$(claude_md_field "$rr/CLAUDE.md" DESIGN_ROOT 2>/dev/null) || v=""
+    v=$(claude_md_setting DESIGN_ROOT "$rr" 2>/dev/null) || v=""
   fi
   [ -n "$v" ] || return 1
   case "$v" in

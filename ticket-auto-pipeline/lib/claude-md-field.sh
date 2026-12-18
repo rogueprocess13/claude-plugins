@@ -172,3 +172,181 @@ claude_md_secret_field() {
   [ -n "$val" ] || return 1
   printf '%s\n' "$val"
 }
+
+# ── Project settings: the generated tickets file first (workspace-claude-md) ──
+#
+# claude_md_setting <KEY> [repos_root]
+#   The one reader of a project setting that steers a run (DESIGN_ROOT, the
+#   RECORD_* fields, PR_REVIEW_FIX_SEVERITY, FAST_PATH_CONFIDENCE_THRESHOLD).
+#   Order:
+#     1. the environment;
+#     2. when the tickets root (workspace_tickets_root) holds a generated file
+#        (workspace_generated_part), the key in its generated part only; the
+#        tail after the marker line is never read for a setting;
+#     3. <repos_root>/CLAUDE.md, the whole file, first match (claude_md_field).
+#   repos_root defaults to $REPOS_ROOT. Prints the value and returns 0;
+#   returns 1 with no output when no step has a value. REPOS_ROOT itself, or a
+#   key that is not a name, is a usage error: rc 2. Writes nothing, and nothing
+#   to stderr: a warning inside a $(...) call would repeat on every call
+#   (env-check reports a split instead).
+#   Without a generated file step 2 has nothing, so the answer is the one
+#   $REPOS_ROOT/CLAUDE.md gave before this reader existed.
+#
+# claude_md_setting_source <KEY> [repos_root]
+#   The same lookup; prints where the value came from: `env`, or the path of
+#   the file read. rc as claude_md_setting.
+#
+# workspace_tickets_root [repos_root]
+#   The tickets root, found without writing and never from $PWD:
+#     1. FLEETD_WORKSPACE when absolute (no further step, even when it holds
+#        no CLAUDE.md: the operator named the root);
+#     2. with FLEET_CONTROL_STATE_DIR or FLEETD_SCAN set (a control-run
+#        caller): none;
+#     3. with repos_root set: the parent of the anchored log dir
+#        (<repos_root>/.ticket-auto/log-dir, read by log-dir.sh's
+#        _tld_anchor_read only) when that is an absolute folder named `logs`;
+#     4. none (rc 1).
+#
+# workspace_generated_part [tickets_root]
+#   Prints the generated part of <tickets_root>/CLAUDE.md (every line before
+#   the marker line) and returns 0 when the file is a generated file:
+#   a regular file, not a link, at most 1 MiB, holding the marker prefix on
+#   exactly one line, that line matching the anchored marker pattern (the
+#   draft 2 form without `template=` included), and its `text=` value equal to
+#   the sha256 of the bytes before it. A file without the marker prefix is
+#   grepped once and never hashed. In a managed deployment the generated part
+#   counts only when its sha256 equals `gen_sha256` in control's record,
+#   $FLEET_WORKER_EXCHANGE_DIR/workspace-claude-md.json, read under the rule
+#   of secret_file_text. Returns 1 with no output otherwise.
+#
+# A marker's hash is not authentication: outside managed a worker that can
+# write the tickets file can write a matching marker, as it can write
+# $REPOS_ROOT/CLAUDE.md today.
+
+_WCM_MARK='<!-- workspace-claude-md END'
+_WCM_MARK_RE='^<!-- workspace-claude-md END inputs=[0-9a-f]{64}( template=[0-9a-f]{64})? text=([0-9a-f]{64}) -->$'
+_WCM_LIMIT=1048576
+
+# _wcm_load_log_dir — define _tld_anchor_read (and worker-zone.sh's functions)
+# from log-dir.sh beside this file, once. rc 1 when it cannot.
+_wcm_load_log_dir() {
+  declare -f _tld_anchor_read >/dev/null 2>&1 && return 0
+  [ -f "${BASH_SOURCE[0]%/*}/log-dir.sh" ] || return 1
+  # shellcheck source=log-dir.sh
+  source "${BASH_SOURCE[0]%/*}/log-dir.sh" >/dev/null 2>&1 || return 1
+  declare -f _tld_anchor_read >/dev/null 2>&1
+}
+
+workspace_tickets_root() {
+  local rr="${1:-${REPOS_ROOT:-}}" value=""
+  case "${FLEETD_WORKSPACE:-}" in
+  /*)
+    value="${FLEETD_WORKSPACE%/}"
+    printf '%s\n' "${value:-/}"
+    return 0
+    ;;
+  esac
+  [ -z "${FLEET_CONTROL_STATE_DIR:-}" ] && [ -z "${FLEETD_SCAN:-}" ] || return 1
+  [ -n "$rr" ] || return 1
+  _wcm_load_log_dir || return 1
+  value=$(_tld_anchor_read "${rr%/}/.ticket-auto/log-dir" 2>/dev/null) || return 1
+  value="${value%/}"
+  [ "${value##*/}" = logs ] || return 1
+  value="${value%/logs}"
+  [ -n "$value" ] || return 1
+  printf '%s\n' "$value"
+}
+
+# _wcm_managed — rc 0 when the generated part needs control's record: a
+# deployment file is there and worker-zone.sh says managed, or cannot say.
+_wcm_managed() {
+  secret_file_two_user || return 1
+  _wcm_load_log_dir || return 0
+  declare -f wz_managed >/dev/null 2>&1 || return 0
+  wz_managed 2>/dev/null
+}
+
+# _wcm_control_record — gen_sha256 of control's record, or rc 1.
+_wcm_control_record() {
+  local dir="${FLEET_WORKER_EXCHANGE_DIR:-}" text hit
+  case "$dir" in /*) ;; *) return 1 ;; esac
+  text=$(secret_file_text "${dir%/}/workspace-claude-md.json" 2>/dev/null) || return 1
+  hit=$(printf '%s\n' "$text" | grep -oE '"gen_sha256"[[:space:]]*:[[:space:]]*"[0-9a-f]{64}"' 2>/dev/null |
+    head -1 | grep -oE '[0-9a-f]{64}') || return 1
+  [ -n "$hit" ] || return 1
+  printf '%s\n' "$hit"
+}
+
+workspace_generated_part() {
+  local root="${1:-}" file size i idx=-1 count=0 want sum
+  local -a lines=()
+  [ -n "$root" ] || root=$(workspace_tickets_root 2>/dev/null) || return 1
+  file="${root%/}/CLAUDE.md"
+  [ ! -L "$file" ] && [ -f "$file" ] || return 1
+  size=$(stat -c %s -- "$file" 2>/dev/null) || return 1
+  [ "$size" -le "$_WCM_LIMIT" ] || return 1
+  grep -qF -- "$_WCM_MARK" "$file" 2>/dev/null || return 1
+  mapfile -t lines <"$file" 2>/dev/null || return 1
+  for i in "${!lines[@]}"; do
+    case "${lines[i]}" in
+    *"$_WCM_MARK"*)
+      count=$((count + 1))
+      idx=$i
+      ;;
+    esac
+  done
+  [ "$count" -eq 1 ] || return 1
+  [[ "${lines[idx]}" =~ $_WCM_MARK_RE ]] || return 1
+  want="${BASH_REMATCH[2]}"
+  sum=$({ [ "$idx" -eq 0 ] || printf '%s\n' "${lines[@]:0:idx}"; } | sha256sum 2>/dev/null) || return 1
+  sum="${sum%% *}"
+  [ "$sum" = "$want" ] || return 1
+  if _wcm_managed; then
+    [ "$(_wcm_control_record)" = "$sum" ] || return 1
+  fi
+  [ "$idx" -eq 0 ] || printf '%s\n' "${lines[@]:0:idx}"
+  return 0
+}
+
+# _claude_md_setting_find <KEY> <repos_root> — sets _CMS_VALUE and
+# _CMS_SOURCE; rc as claude_md_setting.
+_claude_md_setting_find() {
+  local key="$1" rr="$2" root="" gen="" val=""
+  _CMS_VALUE=""
+  _CMS_SOURCE=""
+  [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && [ "$key" != REPOS_ROOT ] || return 2
+  val="${!key:-}"
+  if [ -n "$val" ]; then
+    _CMS_VALUE="$val"
+    _CMS_SOURCE="env"
+    return 0
+  fi
+  if root=$(workspace_tickets_root "$rr" 2>/dev/null) &&
+    gen=$(workspace_generated_part "$root" 2>/dev/null); then
+    val=$(printf '%s\n' "$gen" | _claude_md_field_match "$key")
+    if [ -n "$val" ]; then
+      _CMS_VALUE="$val"
+      _CMS_SOURCE="${root%/}/CLAUDE.md"
+      return 0
+    fi
+  fi
+  [ -n "$rr" ] || return 1
+  val=$(claude_md_field "$rr/CLAUDE.md" "$key" 2>/dev/null) || return 1
+  _CMS_VALUE="$val"
+  _CMS_SOURCE="${rr%/}/CLAUDE.md"
+  return 0
+}
+
+claude_md_setting() {
+  local rc=0
+  _claude_md_setting_find "${1:-}" "${2:-${REPOS_ROOT:-}}" || rc=$?
+  [ "$rc" -eq 0 ] || return "$rc"
+  printf '%s\n' "$_CMS_VALUE"
+}
+
+claude_md_setting_source() {
+  local rc=0
+  _claude_md_setting_find "${1:-}" "${2:-${REPOS_ROOT:-}}" || rc=$?
+  [ "$rc" -eq 0 ] || return "$rc"
+  printf '%s\n' "$_CMS_SOURCE"
+}

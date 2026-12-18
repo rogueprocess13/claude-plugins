@@ -17,6 +17,41 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.11 / ticket-planner 0.94.1 (2026-12-18) — workspace-claude-md slice 1: one settings reader
+
+Release note: **`/ticket-env-check` now shows the values a run uses.** The
+`DESIGN_ROOT`, `RECORD_*`, `FAST_PATH_CONFIDENCE_THRESHOLD` and
+`PR_REVIEW_FIX_SEVERITY` rows used to read the tickets folder's `CLAUDE.md`,
+while a run reads `$REPOS_ROOT/CLAUDE.md`. They now read with the real
+`REPOS_ROOT` (the environment, else the project's `CLAUDE.md`), and a relative
+`DESIGN_ROOT` is taken under it, as at run time. Where the tickets folder is
+not `REPOS_ROOT` and the two files disagree, the rows change and a new
+`CLAUDE_MD_SPLIT` warn row names the key and both files (never a value). Both
+are warnings only: env-check's exit code does not change. Validate mode's
+`RECORD_ALLOWED` check now reads the environment first, as a run does.
+
+- `lib/claude-md-field.sh`: `claude_md_setting <KEY> [repos_root]`,
+  `claude_md_setting_source`, `workspace_tickets_root` and
+  `workspace_generated_part`. Order: the environment; the generated part of a
+  generated tickets `CLAUDE.md` (exactly one anchored marker line whose
+  `text=` hash matches; the tail is never read; in a managed deployment only
+  with a matching record of control's); then `$REPOS_ROOT/CLAUDE.md`. The
+  tickets root is an absolute `FLEETD_WORKSPACE`, else (not for a control-run
+  caller) the parent of the anchored `logs` folder; never `$PWD`, and nothing
+  is written. `REPOS_ROOT` is not a setting (rc 2). Nothing on stderr.
+- Readers moved to it: `record.sh` `record_field` (`REPOS_ROOT` keeps its own
+  read), `design-ref.sh` `design_ref_root [repos_root]`,
+  `pr-review-severity.sh`, `fast-path-threshold.sh`, `record-env-check.sh`;
+  the planner's `DESIGN_ROOT` fallback calls it when it is loaded; the
+  planner's no-tests-rule scan also reads a generated file's generated part
+  when the tickets root is outside `$REPOS_ROOT/*`.
+- No change for anyone who has not run the workspace generator (not shipped
+  yet): with no generated file every reader returns what it returned before.
+  `lib/tests/test-claude-md-setting.sh` runs the readers of `origin/main` on
+  the same fixtures and compares the output byte for byte.
+- `ticket-planner/requires.tsv`: pipeline minimum 0.223.11 (a warning only;
+  an older pipeline leaves the planner as it was).
+
 ## fleet-controller 0.139.11 (2026-12-18) — bug round B12: queued tickets count as alive; a person's one-user resume restarts children
 
 Two default-path changes, approved by the owner on 2026-12-18.

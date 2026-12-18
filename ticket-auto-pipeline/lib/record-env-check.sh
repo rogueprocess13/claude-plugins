@@ -28,8 +28,8 @@ declare -f record_allowed_parse >/dev/null 2>&1 ||
 _rec_ec_field() {
   local dir="$1" name="$2" val
   val="${!name:-}"
-  if [ -z "$val" ] && [ -f "$dir/CLAUDE.md" ]; then
-    val=$(claude_md_field "$dir/CLAUDE.md" "$name" 2>/dev/null) || val=""
+  if [ -z "$val" ] && [ -n "$dir" ]; then
+    val=$(claude_md_setting "$name" "$dir" 2>/dev/null) || val=""
   fi
   printf '%s\n' "$val"
 }

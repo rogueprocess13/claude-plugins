@@ -180,10 +180,12 @@ planner_testdata_no_tests_rule() {
 }
 
 # Look for an unscoped no-tests rule in ${REPOS_ROOT}/CLAUDE.md and
-# ${REPOS_ROOT}/*/CLAUDE.md. Output: "<file>:<line>: <text>" of the first hit.
+# ${REPOS_ROOT}/*/CLAUDE.md, then in the generated part of the tickets file
+# when the tickets root is not one of those folders (workspace-claude-md).
+# Output: "<file>:<line>: <text>" of the first hit.
 # Returns: 0 on a hit, 1 otherwise. Writes nothing.
 planner_testdata_no_tests_rule_scan() {
-  local repos_root="${REPOS_ROOT:-}" f hit
+  local repos_root="${REPOS_ROOT:-}" f hit root gen
   [ -n "$repos_root" ] || return 1
   for f in "${repos_root}/CLAUDE.md" "${repos_root}"/*/CLAUDE.md; do
     [ -f "$f" ] || continue
@@ -193,7 +195,38 @@ planner_testdata_no_tests_rule_scan() {
       return 0
     fi
   done
-  return 1
+  # A tickets root outside $REPOS_ROOT/*: only a generated file's generated
+  # part is read (with none, the scan reads what it read before).
+  _planner_testdata_workspace_reader || return 1
+  root=$(workspace_tickets_root "$repos_root" 2>/dev/null) || return 1
+  if [ "${root%/}" = "${repos_root%/}" ] || [ "${root%/*}" = "${repos_root%/}" ]; then
+    return 1
+  fi
+  gen=$(workspace_generated_part "$root" 2>/dev/null) || return 1
+  hit=$(printf '%s\n' "$gen" | tr -d '\r' | grep -niE "$PLANNER_TESTDATA_NO_TESTS_RE" 2>/dev/null | head -1) || true
+  [ -n "$hit" ] || return 1
+  printf '%s:%s' "${root%/}/CLAUDE.md" "$(_planner_testdata_safe "$hit")"
+  return 0
+}
+
+# _planner_testdata_workspace_reader — define the pipeline's
+# workspace_tickets_root and workspace_generated_part (claude-md-field.sh),
+# once. rc 1 when the pipeline's file is not found: the scan then stays as it
+# was.
+_planner_testdata_workspace_reader() {
+  local lib=""
+  declare -f workspace_generated_part >/dev/null 2>&1 &&
+    declare -f workspace_tickets_root >/dev/null 2>&1 && return 0
+  if ! declare -f planner_pipeline_lib_path >/dev/null 2>&1; then
+    [ -f "${_PLANNER_CROSSCHECK_TESTDATA_LIB_DIR}/planner-plugin-cache.sh" ] || return 1
+    # shellcheck source=planner-plugin-cache.sh
+    source "${_PLANNER_CROSSCHECK_TESTDATA_LIB_DIR}/planner-plugin-cache.sh" 2>/dev/null || return 1
+  fi
+  lib=$(planner_pipeline_lib_path claude-md-field.sh 2>/dev/null) || return 1
+  # shellcheck source=/dev/null
+  source "$lib" 2>/dev/null || return 1 # trust-ok: the pipeline's own claude-md-field.sh, found by planner_pipeline_lib_path
+  declare -f workspace_generated_part >/dev/null 2>&1 &&
+    declare -f workspace_tickets_root >/dev/null 2>&1
 }
 
 # Persist the no-tests rule for <initiative_id>, once, at argument parsing.

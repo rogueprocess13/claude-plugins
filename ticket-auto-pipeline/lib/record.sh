@@ -76,7 +76,7 @@ fi
 
 _REC_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-declare -f claude_md_field >/dev/null 2>&1 ||
+declare -f claude_md_setting >/dev/null 2>&1 ||
   source "$_REC_LIB_DIR/claude-md-field.sh"
 
 # Ticket ids join paths, so they must look like one (CRE-12, WIL-4).
@@ -99,8 +99,15 @@ record_field() {
     printf '%s\n' "$val"
     return 0
   fi
-  [ -n "${REPOS_ROOT:-}" ] || return 0
-  claude_md_field "$REPOS_ROOT/CLAUDE.md" "$name" || true
+  if [ "$name" = REPOS_ROOT ]; then
+    # REPOS_ROOT keeps its own read: it is never a project setting.
+    [ -n "${REPOS_ROOT:-}" ] || return 0
+    claude_md_field "$REPOS_ROOT/CLAUDE.md" "$name" || true
+    return 0
+  fi
+  # A generated tickets file first, then $REPOS_ROOT/CLAUDE.md
+  # (claude_md_setting; workspace-claude-md).
+  claude_md_setting "$name" 2>/dev/null || true
   return 0
 }
 

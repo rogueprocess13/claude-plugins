@@ -255,6 +255,56 @@ for phrase in "Always write tests for new code." "Run the tests before committin
 done
 rm -f "${REPOS_ROOT}/CLAUDE.md"
 
+echo "--- a tickets root outside REPOS_ROOT/* (workspace-claude-md) ---"
+# The pipeline's settings reader, from this checkout.
+source "${SCRIPT_DIR}/../../../ticket-auto-pipeline/lib/claude-md-field.sh"
+TROOT="${TMPDIR}/tickets"
+mkdir -p "${TROOT}/logs" "${REPOS_ROOT}/.ticket-auto"
+printf '%s\n' "${TROOT}/logs" >"${REPOS_ROOT}/.ticket-auto/log-dir"
+# No generated file: the scan reads what it read before, so the decision does
+# not change (the halt-golden input of a crosscheck run).
+echo "Implementation must not write unit tests." >"${TROOT}/CLAUDE.md"
+out=$(
+  planner_testdata_no_tests_rule_scan
+  echo "rc=$?"
+)
+[ "$out" = "rc=1" ] && pass "outside, hand-written: not scanned, as before" || fail "outside, hand-written" "$out"
+D=$(new_init INIT-outside-hand)
+planner_testdata_no_tests_rule_persist INIT-outside-hand
+[ "$(planner_config_get INIT-outside-hand no-tests-rule)" = "false" ] && pass "outside, hand-written: decision unchanged (false)" ||
+  fail "outside, hand-written: decision" "$(planner_config_get INIT-outside-hand no-tests-rule)"
+# A generated file: its generated part is scanned, its tail is not.
+_gen_tickets() { # <generated part> <tail>
+  local sum
+  sum=$(printf '%s' "$1" | sha256sum | cut -d' ' -f1)
+  {
+    printf '%s' "$1"
+    printf '<!-- workspace-claude-md END inputs=%s text=%s -->\n' "$(printf 'a%.0s' $(seq 64))" "$sum"
+    printf '%s' "$2"
+  } >"${TROOT}/CLAUDE.md"
+}
+_gen_tickets "# Tickets
+Implementation must not write unit tests.
+" ""
+out=$(planner_testdata_no_tests_rule_scan) && pass "outside, generated: rule found" || fail "outside, generated" "not found"
+assert_contains "outside, generated: names the tickets file and line" "$out" "${TROOT}/CLAUDE.md:2:"
+_gen_tickets "# Tickets
+" "Implementation must not write unit tests.
+"
+planner_testdata_no_tests_rule_scan >/dev/null && fail "outside, generated: tail" "tail scanned" || pass "outside, generated: tail not scanned"
+# A generated file in the tickets root under REPOS_ROOT/* is read by the
+# */CLAUDE.md step already; nothing more.
+rm -rf "${TROOT}"
+TROOT="${REPOS_ROOT}/tickets"
+mkdir -p "${TROOT}/logs"
+printf '%s\n' "${TROOT}/logs" >"${REPOS_ROOT}/.ticket-auto/log-dir"
+_gen_tickets "# Tickets
+" "Implementation must not write unit tests.
+"
+out=$(planner_testdata_no_tests_rule_scan)
+assert_contains "inside REPOS_ROOT/*: the whole file, as before" "$out" "${TROOT}/CLAUDE.md:3:"
+rm -rf "${TROOT}" "${REPOS_ROOT}/.ticket-auto/log-dir"
+
 # ── Cited artifacts (#504) ──────────────────────────────────────────────────
 
 new_init INIT-cited >/dev/null

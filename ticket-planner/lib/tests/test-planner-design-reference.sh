@@ -174,6 +174,31 @@ assert_eq "library missing: the unresolved CLAUDE.md value" "$(root_in "$NO_LIB"
 assert_eq "library missing: the unresolved env value" "$(root_in "$NO_LIB" "design/wireframes/")" "design/wireframes/"
 assert_contains "library missing: the rule still blocks" "$(rules_in "$NO_LIB" "")" '(`DESIGN_ROOT` = `design/wireframes`)'
 
+# workspace-claude-md: the fallback calls the pipeline's claude_md_setting
+# when it is loaded. With no generated file the answer is the regex's.
+root_in_cmf() { # <sibling-dir> -> _planner_design_root with claude-md-field.sh loaded
+  env -u DESIGN_ROOT HOME="$HOME" REPOS_ROOT="$REPOS_ROOT" LIB_DIR="$LIB_DIR" TAP="$TAP_LIB_DIR" SIB="$1" bash -c '
+    export _PLANNER_PIPELINE_LIB_SIBLING_DIR="$SIB" PLUGIN_ROOT_SELF="$SIB"
+    source "$TAP/claude-md-field.sh"
+    source "$LIB_DIR/planner-phase-prompts.sh"
+    _planner_design_root'
+}
+mkdir -p "${REPOS_ROOT}/.ticket-auto" "${TMP_ROOT}/tickets/logs"
+printf '%s\n' "${TMP_ROOT}/tickets/logs" >"${REPOS_ROOT}/.ticket-auto/log-dir"
+printf '`DESIGN_ROOT` = `design/hand`\n' >"${TMP_ROOT}/tickets/CLAUDE.md"
+assert_eq "fallback with the settings reader, no generated file: as before" "$(root_in_cmf "$NO_LIB")" "design/wireframes"
+_gen_part='`DESIGN_ROOT` = `design/generated`
+'
+{
+  printf '%s' "$_gen_part"
+  printf '<!-- workspace-claude-md END inputs=%s text=%s -->\n' "$(printf 'a%.0s' $(seq 64))" \
+    "$(printf '%s' "$_gen_part" | sha256sum | cut -d' ' -f1)"
+} >"${TMP_ROOT}/tickets/CLAUDE.md"
+assert_eq "fallback with the settings reader, generated file: its value" "$(root_in_cmf "$NO_LIB")" "design/generated"
+assert_eq "fallback without the settings reader: the regex, as before" "$(root_in "$NO_LIB" "")" "design/wireframes"
+assert_eq "design_ref_root found, generated file: its value, resolved" "$(root_in "" "")" "${REPOS_ROOT}/design/generated"
+rm -rf "${REPOS_ROOT}/.ticket-auto/log-dir" "${TMP_ROOT}/tickets"
+
 UNSET_RULE='This project declares no `DESIGN_ROOT`. Still write `## Design reference` when the idea, intent or discovery names a design (wireframe, mockup, prototype) for a screen; otherwise leave it out (Refinement only warns, `DESIGN_REF_MISSING`).'
 mv "${REPOS_ROOT}/CLAUDE.md" "${REPOS_ROOT}/CLAUDE.md.off"
 assert_eq "unset root: prints nothing" "$(root_in "" "")" ""
