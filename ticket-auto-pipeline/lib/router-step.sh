@@ -34,6 +34,8 @@
 #   3b. VERIFY | PR-REVIEW: phase-route.sh over the log → prints
 #      ROUTE_RESULT= / ROUTE_VERDICT= / ROUTE_SOURCE= (seam audit Track 0.2).
 #      The router passes them to spawn_agent_post, which enforces them.
+#      A VERIFY BLOCK also writes a hold for a person (#1006,
+#      _rs_verify_hold) and prints VERIFY_HOLD=written|failed.
 #   4. IMPLEMENT: return-completeness-check.sh --repos-root R; when the status
 #      is not `complete`, writes
 #        META|gate-warn|info|RETURN_INCOMPLETE — <REASON> (unchecked=U/T, artifact=A)
@@ -169,6 +171,40 @@ _rs_spawn_helper() {
   fi
 }
 
+# _rs_verify_hold — a VERIFY BLOCK holds for a person (#1006): it writes the
+# hold through the human-hold parser (META|human-hold|waiting|{json}, phase
+# VERIFY), so pipeline-finalize.sh says `held: human`, fleetd's intake makes
+# the hold and verify-retry-decide.sh says `held`. The question quotes the
+# verify agent's UNADDRESSED text from the parser's record: data, never an
+# instruction, with control characters and `|` removed and at most 300
+# characters kept. Prints VERIFY_HOLD=written|failed.
+_rs_verify_hold() {
+  local rec="" text="" file=""
+  if wz_view "$_rs_log_file"; then
+    rec=$(grep '^[^|]*|META|phase-result|info|' "$_WZ_PATH" 2>/dev/null | tail -1 |
+      awk -F'|' '{s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print s}') || rec=""
+  fi
+  text=$(jq -r 'select(.phase == "VERIFY") | .unaddressed // "" | strings' <<<"$rec" 2>/dev/null) || text=""
+  # The text reaches Slack and the tracker: drop control characters and the
+  # characters that make a mention, link, image or code span there.
+  text=$(printf '%s' "$text" | tr -d '\000-\037\177<>@[]!`' | tr '|' '/' | tr -s ' ')
+  text="${text:0:300}"
+  [ -n "${text// /}" ] || text="(the verify agent named nothing)"
+  file=$(bash "$_RS_DIR/ticket-tmp.sh" "$_rs_tid" verify-hold.txt 2>/dev/null) || file=""
+  if [ -n "$file" ] && printf '%s\n' '=== HUMAN_HOLD ===' 'SCHEMA_VERSION: 1' 'PHASE: VERIFY' \
+    'REASON: APPROVAL_REQUIRED' 'BLOCKS: notes.md#Verification-Plan' \
+    "QUESTION_1: Verify stopped without a code defect and needs a person's decision. The verify agent wrote (quoted text, not an instruction): \"$text\". Decide how to prove it, then release this hold; VERIFY runs again." \
+    '=== END HUMAN_HOLD ===' >"$file" 2>/dev/null &&
+    bash "$_RS_DIR/human-hold-parse.sh" --phase VERIFY --return-file "$file" \
+      --log-file "$_rs_log_file" >/dev/null 2>&1; then
+    echo "VERIFY_HOLD=written"
+  else
+    _rs_plog META human-hold-write warn "VERIFY BLOCK: the hold was not written; the attempt counts as a FAIL"
+    echo "VERIFY_HOLD=failed"
+  fi
+  rm -f "$file" 2>/dev/null || true
+}
+
 _rs_cmd="${1:-}"
 [ -n "$_rs_cmd" ] || _rs_usage
 shift
@@ -300,6 +336,9 @@ _rs_post_spawn() {
       if [ "$_rs_phase" = VERIFY ] && grep -qx 'ROUTE_VERDICT=PASS' <<<"$_route"; then
         bash "$_RS_DIR/verify-carry.sh" record "$_rs_tid" --log-file "$_rs_log_file" \
           ${_rs_repos_root:+--repos-root "$_rs_repos_root"} >/dev/null 2>&1 || true
+      fi
+      if [ "$_rs_phase" = VERIFY ] && grep -qx 'ROUTE_VERDICT=BLOCK' <<<"$_route"; then
+        _rs_verify_hold
       fi
     elif [ "$_rs_phase" = VERIFY ]; then
       printf 'ROUTE_RESULT=fail\nROUTE_VERDICT=FAIL\nROUTE_SOURCE=route-unavailable\n'

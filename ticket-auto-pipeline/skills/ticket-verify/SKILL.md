@@ -182,6 +182,10 @@ Run `bash ~/.claude/skills/lib/verify-ac-tags.sh gate "{ticket-dir}" --env {env}
 
 If `bash ~/.claude/skills/lib/design-ref.sh wanted "{ticket-dir}"` prints `DESIGN_COMPARE=on` and `VERIFY_MODE=browser`, before Step 5, also on a `--from-step` resume, run `bash ~/.claude/skills/lib/skill-ref.sh ticket-verify references/design-compare.md`, then Read the printed path in full. If `skill-ref.sh` exits non-zero, run `bash ~/.claude/skills/lib/plog.sh META reference-missing fail "references/design-compare.md"` and stop.
 
+### 1k — Blocked criteria (load condition)
+
+If a project rule limits what verify may script or call (before Step 2), a service fails to start (Step 1.6b), or you are about to return `BLOCK`, also on a `--from-step` resume, run `bash ~/.claude/skills/lib/skill-ref.sh ticket-verify references/blockers.md`, then Read the printed path in full. If `skill-ref.sh` exits non-zero, run `bash ~/.claude/skills/lib/plog.sh META reference-missing fail "references/blockers.md"` and stop.
+
 ---
 
 ## Step 1.5 — Create task tracker
@@ -261,7 +265,7 @@ On a resume past Step 1.6 (see Step dispatch), take the lock alone: `bash ~/.cla
 
 ### 1.6a4 — Resolve isolated worktrees for affected repos
 
-Under the lock, `up` resolves or resyncs this run's own worktree per affected repo (destructive on reuse), so the stack serves this ticket's branch. With no `{services}` it uses every git repo directly under `REPOS_ROOT`, as `env-start.sh` does. An unresolved `REPOS_ROOT` or a worktree that cannot be prepared is a `VERIFY_WORKTREE_FAILED` gate-stop. No git repo among the services is a `VERIFY_WORKTREE_NONE` gate-warn. An `env-start.sh` that never reads `VERIFY_REPO_PATH_*` gets a `verify-worktree-unwired` warn: branch isolation is then partial.
+Under the lock, `up` resolves or resyncs this run's own worktree per affected repo (destructive on reuse), so the stack serves this ticket's branch. With no `{services}` it uses every git repo directly under `REPOS_ROOT`, as `env-start.sh` does. An unresolved `REPOS_ROOT` or a worktree that cannot be prepared is a `VERIFY_WORKTREE_FAILED` gate-stop. No worktree made is a `VERIFY_WORKTREE_NONE` gate-warn, or a gate-stop when a repo holds this branch's commits (#989). An `env-start.sh` that never reads `VERIFY_REPO_PATH_*` gets a `verify-worktree-unwired` warn: branch isolation is then partial.
 
 ### 1.6b — Run env-start.sh (BE + FE)
 
@@ -660,12 +664,9 @@ Verification passed on localhost — the implementation is confirmed working. No
      )")
      _pr_newly_created=true
    fi
-   # Record the PR — REQUIRED, run this exactly as written (GitHub #525).
-   # lib/pr-evidence.sh is the one writer of META|pr-created (and of the
-   # pr-opened outbox event for a genuinely new PR). Without that line the
-   # run has no PR repo, merge-poll never polls the PR, and every ticket
-   # blocked by this one stays held after the PR merges. Do not write your
-   # own "pr-open" log line instead.
+   # Record the PR — REQUIRED, exactly as written (#525): pr-evidence.sh is the one writer
+   # of META|pr-created (and pr-opened for a new PR). Without it merge-poll never polls the
+   # PR and its blocked tickets stay held. Never write your own "pr-open" line.
    source "$HOME/.claude/skills/lib/pr-evidence.sh" 2>/dev/null || true
    if $_pr_newly_created; then
      record_pr_created --new "{LOG_FILE}" "{TICKET_ID}" "$_pr_url"
@@ -712,14 +713,11 @@ non-zero failure:
 bash ~/.claude/skills/lib/flow-run.sh --log-file "{LOG_FILE}" {TICKET-ID} uat-pass
 _rc=$?
 if [ "$_rc" -eq 11 ]; then
-  # Gate-blocked: this run's own verdict (just written above) was PASS, but flow.sh
-  # refused the transition because a trailing FAIL/BLOCK for a DIFFERENT verifier/phase
-  # is still the latest on record and nothing has superseded it. This is not the same as
-  # "verification failed" — do not post the PASS comment or emit a PASS phase result,
-  # since either would look identical to a real Done in the log/Linear (the inverted form
-  # of the bug this gate exists to fix). A human must review and either fix the other
-  # verifier's failure or re-run `/ticket-flow {TICKET-ID} uat-pass --override <reason>`.
-  # flow-run.sh has already written META|gate-stop|fail|VERDICT_GATE_BLOCKED + heartbeat.
+  # Gate-blocked: this run passed, but another verifier's FAIL/BLOCK is still the latest
+  # on record. Not a verification failure: post no PASS comment, emit no PASS result (it
+  # would read as a real Done). A person fixes the other verifier's failure or re-runs
+  # `/ticket-flow {TICKET-ID} uat-pass --override <reason>`. flow-run.sh already wrote
+  # META|gate-stop|fail|VERDICT_GATE_BLOCKED + heartbeat.
   echo "uat-pass gate-blocked for {TICKET-ID}"
 fi
 # Any other non-zero exit is already logged by flow-run.sh (META|flow-error).
@@ -741,10 +739,8 @@ End your return with the `=== PHASE_RESULT ===` block described in **§ 6 Phase 
 emission** of the auto preamble: `PHASE: VERIFY`, `VERIFIER` set to this run's actual
 verifier, and `CRITERIA_MET`/`CRITERIA_TOTAL`/`ATTEMPT` matching the `verify_record_verdict`
 call above. `VERDICT` is `PASS` in every case above except the gate-blocked `--env uat`
-branch, where it is `BLOCK` — "the phase found something that must stop forward progress"
-(`docs/phase-result-schema.md`'s enum) describes this exactly: this run's own check passed,
-but a downstream gate stopped the ticket from advancing. Nothing goes after the closing
-marker.
+branch, where it is `BLOCK`: this run's check passed, but a downstream gate stopped the
+ticket. Nothing goes after the closing marker.
 
 ---
 

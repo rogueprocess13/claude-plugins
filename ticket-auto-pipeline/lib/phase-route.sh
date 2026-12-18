@@ -42,7 +42,11 @@
 #   VERIFY     PASS                         → done PASS
 #              PASS, but claim-delta says optimistic on fresh evidence with
 #              criteria_total > 0           → fail FAIL (claim-delta)
-#              FAIL / WARN / BLOCK          → fail FAIL
+#              FAIL / WARN                  → fail FAIL
+#              BLOCK                        → fail BLOCK (#1006): no code
+#                defect was found, a person must decide. `router-step.sh
+#                post-spawn` writes the hold for it (META|human-hold); with
+#                that record verify-retry-decide.sh says `held`, never retry
 #              absent / invalid / no anchor → fail FAIL
 #   PR-REVIEW  PASS → done OK, WARN → done WARN, FAIL / BLOCK → done BLOCK
 #              absent / invalid / no anchor → done BLOCK
@@ -159,6 +163,10 @@ phase_route() {
   fi
 
   if [ "$phase" = "VERIFY" ]; then
+    if [ "$verdict" = "BLOCK" ]; then
+      _prt_emit fail BLOCK phase-result
+      return 0
+    fi
     if [ "$verdict" != "PASS" ]; then
       _prt_emit fail FAIL phase-result
       return 0

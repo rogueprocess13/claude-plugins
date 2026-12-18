@@ -20,12 +20,35 @@ as `_verify_attempt_count`, and a parity test runs both on the same fixtures.
 - An environment block is not an attempt (#865). If an attempt's own lines hold a
   `META|gate-stop|fail|` whose code is in `VERIFY_ENV_BLOCK_RE` (`VERIFY_ENV_NOT_STARTED`,
   `VERIFY_ENV_START_FAILED`, `VERIFY_LOCK_TIMEOUT`, `VERIFY_WORKTREE_FAILED`,
-  `VERIFY_SERVED_WRONG_WORKTREE`, `VERIFY_SERVED_UNVERIFIED`, `VERIFY_SEED_FAILED`), its fail
+  `VERIFY_WORKTREE_NONE`, `VERIFY_SERVED_WRONG_WORKTREE`, `VERIFY_SERVED_UNVERIFIED`, `VERIFY_SEED_FAILED`), its fail
   is not counted. No code was judged, so nothing needs a re-implement: `VERIFY_LAST` stays
   empty, and `verify-retry-decide.sh` returns `env-blocked`. The router then stops for a
   person, and a resume goes straight back to verify. This discount is read from the log, not
   the control file. An agent that forges such a line gains nothing: the router and fleetd
   both stop the run on it, and only a person resumes it.
+- `VERIFY_WORKTREE_NONE` (#989) is a gate-stop only when no verify worktree was made and some
+  repository under `REPOS_ROOT` has the ticket branch, on origin or local, with commits that
+  its base does not have (the router's resolved base, the log's last `META|branch-context`
+  `base=`, so an epic directive's branch counts; else `BASE_BRANCH`, else `origin/HEAD`, else `develop`, `main` or
+  `master`; a repository with no base found is not counted). The stack would serve other
+  code. When the ticket touched no repository, it stays a `META|gate-warn|warn|` line.
+- A held attempt is not an attempt (#1006). A VERIFY `BLOCK` (the agent found no code defect,
+  a person must decide) routes `fail BLOCK`, and `router-step.sh post-spawn` writes a hold
+  for it through `human-hold-parse.sh`: `META|human-hold|waiting|` with `"phase":"VERIFY"`
+  and `"parse_status":"ok"`. Its question quotes the agent's `UNADDRESSED` text as data
+  (control characters, `|`, `< > @ [ ] !` and backticks removed, at most 300 characters). An
+  attempt is held only when, after its last `META|phase-route-anchor|info|VERIFY` line, the
+  every VERIFY phase-result record is a parsed BLOCK and such a hold record follows the
+  anchor, before or after its fail line. A FAIL with a hold record still counts, in bash and
+  fleetd, so a forged record cannot loop. A held attempt is not counted, `VERIFY_LAST` stays empty, and
+  `verify-retry-decide.sh` returns `held`. The router finalizes (`held: human`); under phase
+  dispatch fleetd's `next_step` holds the ticket at `STEP_4_5` and the human-hold intake
+  makes the hold row (only with `FLEET_ROUTER_STEP_SHELL=true`, since only then does
+  post-spawn run; with it off a BLOCK has no hold and counts as a FAIL). In unmanaged mode
+  nothing restarts the ticket after the release: a person runs `fleet-dispatch.sh <EPIC>
+  --resume`, as for every unmanaged hold. Once a person releases it, VERIFY runs again, never IMPLEMENT. A BLOCK
+  with no valid record (it could not be written) fails like a FAIL. An agent that forges the
+  record parks its ticket for a person and gains nothing else.
 - Checkpoint scope (#607). `verify_attempt_lines` (`VERIFY_CHECKPOINT`, `VERIFY_FROM`, and the
   criteria ticket-verify skips on a resume) keeps only lines after the latest of: a
   `VERIFY|verify|done|`/`fail|` line, an `IMPLEMENT|implement|waiting|`/`done|` line, or an

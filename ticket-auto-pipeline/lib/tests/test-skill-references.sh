@@ -338,6 +338,34 @@ test_appraise_full_investigation_condition() {
   }
 }
 
+# #1005/#1009: the blocked-criteria rules are read behind one condition (a
+# project rule limiting scripting, a failed service start, a BLOCK about to be
+# returned) with the resolver and a hard stop, and they hold the rules.
+test_verify_blockers_condition() {
+  local md="$REPO_ROOT/ticket-auto-pipeline/skills/ticket-verify/SKILL.md"
+  local ref="$REPO_ROOT/ticket-auto-pipeline/skills/ticket-verify/references/blockers.md"
+  local line tok
+  line=$(grep -F -- 'references/blockers.md' "$md" | grep -F 'skill-ref.sh' | head -1)
+  [ -n "$line" ] || {
+    echo "  no conditional line for references/blockers.md"
+    return 1
+  }
+  for tok in 'project rule limits what verify may script or call' 'fails to start' \
+    'return `BLOCK`' '--from-step' 'Read the printed path in full' 'reference-missing' 'and stop'; do
+    grep -qF -- "$tok" <<<"$line" || {
+      echo "  conditional line lacks: $tok"
+      return 1
+    }
+  done
+  for tok in 'does not ban the normal UI navigation' 'before the run, not at the end' \
+    'Could not resolve' 'health endpoint' 'Could not locate' 'earlyoom' 'killed process'; do
+    grep -qF -- "$tok" "$ref" || {
+      echo "  references/blockers.md lacks: $tok"
+      return 1
+    }
+  done
+}
+
 # ticket-verify (group 3): each mode reference is read only for its mode, on
 # every way into the moved steps; browser mode reads neither; the report
 # templates load at report time; the inline contracts stay inline.

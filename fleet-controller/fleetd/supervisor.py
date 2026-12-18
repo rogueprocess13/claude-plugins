@@ -12289,6 +12289,26 @@ class Supervisor:
             print(f"fleetd[{os.getpid()}]: {tid} finalized ({decision.detail})")
             return True
 
+        if (decision.kind == _phase_mod.NEXT_HOLD and decision.hold_kind
+                == getattr(_phase_mod, 'HOLD_KIND_HUMAN', None)):
+            # A VERIFY BLOCK (#1006): only the place is stored here. The
+            # human-hold intake makes the row from the worker's hold record
+            # (managed: the person is asked there), and nothing spawns the
+            # ticket while that record is unreleased. Its release resumes at
+            # this place.
+            state = str(self._state_dir)
+            _store_record_position(state, tid, decision.resume_step_id,
+                                   source='dispatch')
+            if ((_store_get_position(state, tid) or {}).get('position')
+                    != decision.resume_step_id):
+                self._park_step_locked(tid, decision.resume_step_id, 0,
+                                       'enforce-resume',
+                                       'its position was not stored')
+                return False
+            print(f"fleetd[{os.getpid()}]: {tid} held for a person "
+                  f"({decision.detail}) at {decision.resume_step_id}")
+            return True
+
         if decision.kind == _phase_mod.NEXT_HOLD:
             generation = self._resolve_generation(tid)
             reconcile_cycle = int((counters or {}).get('RECONCILE_CYCLE', 0))

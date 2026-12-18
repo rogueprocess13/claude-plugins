@@ -37,8 +37,10 @@
 # every repo directly under REPOS_ROOT, or one level deeper in a folder that is
 # not a repo, that has the ticket branch (sorted) except the tickets root; a repo
 # with no ticket branch logs META|verify-worktree-skip|info and is left out
-# (#865). No repo matched → META|gate-warn|warn|
-# VERIFY_WORKTREE_NONE …; always ends with VERIFY|worktree-setup|done|<n>
+# (#865). No repo matched → META|gate-warn|warn|VERIFY_WORKTREE_NONE …, or,
+# when some repo under REPOS_ROOT has the ticket branch with commits ahead of
+# its base (#989), META|gate-stop|fail|VERIFY_WORKTREE_NONE …, lock released,
+# exit 1. Otherwise ends with VERIFY|worktree-setup|done|<n>
 # worktree(s) ready for <branch>. With --tickets-root, also warns
 # META|verify-worktree-unwired when R/env-start.sh never reads
 # VERIFY_REPO_PATH_* (advisory; not when there is no env-start.sh). The
@@ -285,6 +287,46 @@ _veu_all_repos() {
   done | sort | tr '\n' ' ' | sed 's/ $//'
 }
 
+# _veu_touched_repos <tickets_root> <branch>: the repos under REPOS_ROOT
+# (_veu_repo_paths) whose ticket branch, on origin or local, has commits that
+# its base does not (#989). The base is the one the router resolved (the
+# log's last META|branch-context base=, so an epic directive's branch
+# counts), else BASE_BRANCH, else origin/HEAD, else develop, main or master,
+# on origin first; a repo with no base found is left out (not known to be
+# touched). Space-separated, sorted.
+_veu_resolved_base() {
+  local log="${TAP_LOG:-${LOG_FILE:-}}"
+  [ -n "$log" ] && [ -f "$log" ] && [ ! -L "$log" ] || return 0
+  grep '^[^|]*|META|branch-context|info|' "$log" 2>/dev/null | tail -1 |
+    sed 's/^[^|]*|META|branch-context|info|//' | tr ';' '\n' | sed -n 's/^base=//p' | head -1
+}
+_veu_touched_repos() {
+  local p d tickets branch="$2" ref base b n rbase
+  tickets=$(cd "${1:-.}" 2>/dev/null && pwd -P) || tickets=""
+  rbase=$(_veu_resolved_base)
+  case "$rbase" in *[!A-Za-z0-9._/-]* | -*) rbase="" ;; esac
+  [ -n "$rbase" ] || rbase="${BASE_BRANCH:-}"
+  while IFS= read -r p; do
+    d="$REPOS_ROOT/$p"
+    git -C "$d" fetch origin "$branch" >/dev/null 2>&1 || true
+    ref=""
+    for b in "refs/remotes/origin/$branch" "refs/heads/$branch"; do
+      git -C "$d" rev-parse --verify -q "$b" >/dev/null && ref="$b" && break
+    done
+    [ -n "$ref" ] || continue
+    base=""
+    for b in ${rbase:+"refs/remotes/origin/$rbase" "refs/heads/$rbase"} \
+      refs/remotes/origin/HEAD refs/remotes/origin/develop refs/remotes/origin/main \
+      refs/remotes/origin/master refs/heads/develop refs/heads/main refs/heads/master; do
+      git -C "$d" rev-parse --verify -q "$b" >/dev/null && base="$b" && break
+    done
+    [ -n "$base" ] || continue
+    n=$(git -C "$d" rev-list --count "$base..$ref" 2>/dev/null) || n=0
+    [ "${n:-0}" -gt 0 ] 2>/dev/null && printf '%s\n' "$p"
+  done < <(_veu_repo_paths "$tickets")
+  return 0
+}
+
 veu_worktrees() { # tid branch services tickets_root claude_md
   local tid="$1" _branch="$2" _verify_services="$3" tickets_root="$4" claude_md="$5"
   verify_env_init "$tid" "$claude_md" || {
@@ -305,6 +347,16 @@ veu_worktrees() { # tid branch services tickets_root claude_md
     _wt_count=$((_wt_count + 1))
   done
   if [ "$_wt_count" -eq 0 ]; then
+    # #989: a repo that holds this ticket's commits but got no worktree
+    # means the stack would serve other code: stop. A ticket that touched no
+    # repo under REPOS_ROOT only warns, as before.
+    local _touched
+    _touched=$(_veu_touched_repos "$tickets_root" "$_branch" | sort | tr '\n' ' ' | sed 's/ $//')
+    if [ -n "$_touched" ]; then
+      _veu_stop "VERIFY_WORKTREE_NONE — ${_branch} has commits in ${_touched} under ${REPOS_ROOT}, but no verify worktree was made from '${_verify_services}'; name those repos as the services (or fix the services list), then resume" \
+        "branch ${_branch} has commits in ${_touched}, but no verify worktree was made for it — the stack would serve other code."
+      return 1
+    fi
     _veu_plog META gate-warn warn "VERIFY_WORKTREE_NONE — none of '${_verify_services}' is a git repo under ${REPOS_ROOT}; the stack will serve whatever the primary checkouts hold"
   fi
   _veu_plog VERIFY worktree-setup done "${_wt_count} worktree(s) ready for ${_branch}"
