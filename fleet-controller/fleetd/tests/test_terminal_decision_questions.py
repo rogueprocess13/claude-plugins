@@ -259,8 +259,14 @@ class TwoFolders(_Base):
         super().setUp()
         self.repos = os.path.join(self.tmp, 'repos')
         os.mkdir(self.repos)
-        self.away = os.path.join(self.tmp, 'away')
-        os.mkdir(self.away)
+        # Outside the tickets root: a folder there would be a depth-2 name.
+        self.away = tempfile.mkdtemp(prefix='terminal-q-away-')
+        self.addCleanup(shutil.rmtree, self.away, ignore_errors=True)
+        # As the router preamble leaves it: the log directory is `logs` in
+        # the tickets root, and the anchor under REPOS_ROOT names it.
+        os.mkdir(os.path.join(self.repos, '.ticket-auto'))
+        self.anchor = os.path.join(self.repos, '.ticket-auto', 'log-dir')
+        Path(self.anchor).write_text(os.path.join(self.tmp, 'logs') + '\n')
 
     def in_dir(self, folder, argv):
         here = os.getcwd()
@@ -300,6 +306,50 @@ class TwoFolders(_Base):
             '--plan', 'simple-fix'])
         self.assertEqual(code, 0)
         self.assertEqual(out, given)
+
+    def decoy(self, folder):
+        """A workspace of the same ticket in another folder."""
+        other = os.path.join(folder, f'{TICKET}--decoy')
+        os.mkdir(other)
+        Path(other, 'simple-fix.md').write_bytes(b'# Another plan\n')
+        Path(other, 'notes.md').write_text('# Notes\n')
+        return other
+
+    def plan_id(self, folder, *extra):
+        return self.in_dir(folder, ['plan-id', '--ticket', TICKET,
+                                    '--repos-root', self.repos, *extra])
+
+    def test_another_folder_is_not_searched_first(self):
+        # A person in another folder: the tickets root the anchor names is
+        # searched, never the working directory (before: the decoy).
+        self.decoy(self.away)
+        _, given, _ = self.plan_id(self.away, '--ticket-dir',
+                                   self.ticket_dir, '--plan', 'simple-fix')
+        code, out, _ = self.plan_id(self.away)
+        self.assertEqual((code, out), (0, given))
+        code, out, _ = self.in_dir(self.away, self.listing())
+        self.assertTrue(out.startswith('QUESTIONS=2\n'), out)
+
+    def test_a_folder_with_ticket_auto_is_a_tickets_root(self):
+        # A worker's or gate-check's folder, with no anchor to name it.
+        os.unlink(self.anchor)
+        os.mkdir(os.path.join(self.tmp, '.ticket-auto'))
+        _, given, _ = self.plan_id(self.tmp, '--ticket-dir',
+                                   self.ticket_dir, '--plan', 'simple-fix')
+        code, out, _ = self.plan_id(self.tmp)
+        self.assertEqual((code, out), (0, given))
+
+    def test_with_no_tickets_root_repos_root_alone(self):
+        # No anchor, no marker: the working directory is not a tickets root
+        # and its workspace is not read; REPOS_ROOT's is.
+        os.unlink(self.anchor)
+        moved = os.path.join(self.repos, f'{TICKET}--work')
+        os.rename(self.ticket_dir, moved)
+        self.decoy(self.away)
+        _, given, _ = self.plan_id(self.away, '--ticket-dir', moved,
+                                   '--plan', 'simple-fix')
+        code, out, _ = self.plan_id(self.away)
+        self.assertEqual((code, out), (0, given))
 
     def test_a_workspace_under_repos_root_is_unchanged(self):
         # Old call, old layout: found under --repos-root from anywhere.

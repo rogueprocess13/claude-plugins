@@ -25,8 +25,10 @@ Command line (`approve.sh` calls it from slice 3 of the change, only when
     `--repos-root`. Without `--ticket-dir` the plan is found the way
     fleetd's facts find it (`facts.plan_sources`), so both compute the
     same `plan-v1` id: under the tickets root first (`--tickets-root`,
-    else the working directory, which is the tickets root `approve.sh`
-    runs in), then under `--repos-root`. The same holds for notes.md in
+    else the working directory when it holds `.ticket-auto` or is the
+    folder fleetd runs workers in (`FLEETD_WORKSPACE`, else the folder of
+    the pipeline log directory `logs`), as where `approve.sh` runs; else
+    that folder), then under `--repos-root`. The same holds for notes.md in
     every command.
 
     `--expect-content-id ID` binds the decision to the plan the person was
@@ -463,17 +465,53 @@ def _open_keys(tid, facts_dir):
     return []
 
 
+def _known_tickets_root(repos_root):
+    """The folder a worker runs in, as fleetd finds it
+    (`supervisor._tickets_root`): `FLEETD_WORKSPACE` when absolute, else the
+    folder that holds the pipeline log directory `logs` (an absolute
+    `FLEET_PIPELINE_LOG_DIR`, else the anchor under REPOS_ROOT). ''."""
+    workspace = os.environ.get('FLEETD_WORKSPACE') or ''
+    if os.path.isabs(workspace):
+        return os.path.normpath(workspace)
+    try:
+        from . import log_dir as _log_dir
+    except ImportError:  # run as a plain script
+        from fleetd import log_dir as _log_dir
+    # The two names the resolver reads, no more.
+    env = {'FLEET_PIPELINE_LOG_DIR':
+           os.environ.get('FLEET_PIPELINE_LOG_DIR') or '',
+           'REPOS_ROOT': repos_root or os.environ.get('REPOS_ROOT') or ''}
+    logs = Path(_log_dir.resolve_log_dir(env=env) or '')
+    if logs.is_absolute() and logs.name == 'logs':
+        return str(logs.parent)
+    return ''
+
+
 def _tickets_root(args):
-    """`--tickets-root`, else the working directory: `approve.sh` runs in
-    the tickets root, where ticket-setup made the workspace. '' when
-    neither can be read."""
+    """`--tickets-root`; else the working directory when it is a tickets
+    root: it holds a `.ticket-auto` folder, or it is the folder fleetd
+    finds (`_known_tickets_root`). approve.sh, and gate-check under fleetd,
+    run there. Else that known folder, and '' when there is none: then
+    REPOS_ROOT alone is searched. A person who runs this from another
+    folder never has that folder searched first: a workspace of the same
+    name there would give another plan, so another `plan-v1` id."""
     given = getattr(args, 'tickets_root', None)
     if given:
         return given
+    known = _known_tickets_root(getattr(args, 'repos_root', None) or '')
     try:
-        return os.getcwd()
+        here = os.getcwd()
     except OSError:
-        return ''
+        return known
+    marker = os.path.join(here, '.ticket-auto')
+    if os.path.isdir(marker) and not os.path.islink(marker):
+        return here
+    try:
+        if known and os.path.samefile(here, known):
+            return here
+    except OSError:
+        pass
+    return known
 
 
 def _notes(tid, repos_root, ticket_dir=None, tickets_root=''):
