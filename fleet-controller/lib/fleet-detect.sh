@@ -350,6 +350,14 @@ _pipeline_attention_entry() {
     '{tid: $tid, kind: $kind, reason: $reason, since: $since, age_secs: $age_secs, hint: $hint}'
 }
 
+# _fleet_holds_in_store: 0 when fleetd's store is where a hold may be seen
+# and the reader is loaded: a managed deployment, or phase dispatch on.
+_fleet_holds_in_store() {
+  declare -f fleet_held_snapshot >/dev/null 2>&1 || return 1
+  [ "${FLEET_PHASE_DISPATCH_ENABLE:-false}" = "true" ] && return 0
+  declare -f fleet_managed >/dev/null 2>&1 && fleet_managed
+}
+
 # True when the ticket's last outcome is a hold — waiting on a human, not
 # terminal, but not "active" in the ordinary sense either: the router has
 # already exited cleanly, so the 10 process-liveness detectors (stalls,
@@ -358,8 +366,11 @@ _pipeline_attention_entry() {
 # detect_abandoned's held-aware branch should run for these.
 #
 # Managed deployments: fleetd holds a ticket in its store and writes no log
-# line for a hold of the kind `decision`, so the store is asked as well. One
-# that gives no answer holds nothing.
+# line for a hold of the kind `decision`, so the store is asked as well. Under
+# phase dispatch (FLEET_PHASE_DISPATCH_ENABLE=true), managed or not, fleetd
+# parks a gate hold in its store and no router writes a `held:` outcome line,
+# so the store is asked there too. Nowhere else: the default reads no store.
+# One that gives no answer holds nothing.
 # Usage: _pipeline_is_held <tid> [workspace]
 _pipeline_is_held() {
   local tid="$1"
@@ -369,8 +380,7 @@ _pipeline_is_held() {
   case "$msg" in
   "held: "*) return 0 ;;
   esac
-  declare -f fleet_managed >/dev/null 2>&1 && fleet_managed &&
-    declare -f fleet_held_snapshot >/dev/null 2>&1 || return 1
+  _fleet_holds_in_store || return 1
   case "${_FLEET_HELD:-$(fleet_held_snapshot "$workspace")}" in
   *"|${tid}|"*) return 0 ;;
   esac
@@ -2882,8 +2892,7 @@ fleet_detect_all() {
   declare -f fleet_log_scan >/dev/null 2>&1 && fleet_log_scan begin
   declare -f fleet_view_scan >/dev/null 2>&1 && fleet_view_scan "$workspace"
   local _FLEET_HELD=""
-  if declare -f fleet_held_snapshot >/dev/null 2>&1 &&
-    declare -f fleet_managed >/dev/null 2>&1 && fleet_managed; then
+  if _fleet_holds_in_store; then
     _FLEET_HELD=$(fleet_held_snapshot "$workspace")
   fi
 
