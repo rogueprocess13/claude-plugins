@@ -46,7 +46,7 @@ lsf_install() {
   root="$(lsf_root "$home" "$plugin" "$version")"
   mkdir -p "$root/lib" "$root/hooks" "$root/.claude-plugin" "$home/.claude/skills/lib"
   cp "$src/hooks/"*.sh "$root/hooks/"
-  for f in "$src/lib/"*.sh "$src/lib/"*.md; do
+  for f in "$src/lib/"*.sh "$src/lib/"*.md "$src/lib/"*.tmpl; do
     [ -f "$f" ] && cp -p "$f" "$root/lib/"
   done
   jq --arg v "$version" '.version = $v' "$src/.claude-plugin/plugin.json" \

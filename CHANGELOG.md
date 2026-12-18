@@ -17,6 +17,52 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.15 / fleet-controller 0.139.13 (2026-12-18) — workspace-claude-md slice 3: the generator
+
+Inert: nothing in the pipeline runs the generator, and a wiki without
+`core/workspace.json` is `unmanaged`. From a project's first `render` on, the
+settings readers of slice 1 take the keys in its generated part; keys not
+written there still come from `$REPOS_ROOT/CLAUDE.md`.
+
+- `lib/workspace-claude-md.sh` (`check`, `preview`, `--dry-run`, `render`,
+  `render --unattended`, `--tickets DIR`) builds the tickets `CLAUDE.md` from
+  the wiki's `core/workspace.json` and `core/rules.md`, the template
+  `lib/workspace-claude-md.tmpl` and the two machine paths. Fourteen allowed
+  `fields`: the pilot's seven plus `DESIGN_ROOT`, `SLACK_CHANNEL`,
+  `RECORD_ALLOWED`, `RECORD_UAT_SYNTHETIC`, `RECORD_BOARD_URL`,
+  `PR_REVIEW_FIX_SEVERITY` and `FAST_PATH_CONFIDENCE_THRESHOLD`, each of the
+  last seven checked by its value schema. Marker
+  `<!-- workspace-claude-md END inputs= template= text= -->`; the draft 2 form
+  is still read. `preview` prints one JSON object for a dashboard and writes
+  nothing. `render` needs a person at `/dev/tty` outside an agent context, who
+  sees the whole text and types the first 12 hex characters of `inputs`; the
+  approval file is JSON with `provenance: human`, and a bare hash is no
+  approval. `--unattended` writes only with that approval, never over a
+  hand-written file and never in an agent context. In a managed deployment the
+  script never writes. Every file in a worker's reach is read once by a
+  `python3 -I` reader (no link below the folder, regular, at most 1 MiB, no
+  wait on a pipe). Contract: `ticket-auto-pipeline/docs/workspace-claude-md.md`.
+- The template is rewritten from the pilot's: approval is `approve.sh` in a
+  person's terminal, no `human-approve` row, no `approved` label, and the
+  ticket folder search has no depth limit.
+- `lib/secret-patterns.sh`: the secret patterns, sourced by path.
+- `hooks/lib-sync.sh` copies `lib/*.tmpl` and lists it in the sync stamp.
+- fleet-controller: `fleetd/worker_env_settings.txt` regenerated
+  (`WORKSPACE_APPROVAL_DIR`).
+- Review fixes: every input is refused when it holds a character a person
+  cannot see (format characters such as zero-width and bidi controls, tag
+  characters, private use, surrogates, line and paragraph separators) or is not
+  UTF-8 (`INVISIBLE_CHAR`), and the display marks all of them; the person's
+  `PAGER` is never run (a fixed `LESSSECURE=1 less`, then a fixed summary
+  straight to the terminal before the question); `--unattended` refuses a
+  template the plugin did not ship; value schemas for `LOCAL_URL`, `UAT_URL`,
+  `BE_SERVICES`, `VERIFY_SERVED_PORTS` and the test commands, `DESIGN_ROOT`
+  not starting with `-` or `~`, `RECORD_ALLOWED` with `uat` only with
+  `RECORD_UAT_SYNTHETIC` `true`; key names in messages are printable ASCII.
+- Tests: `lib/tests/test-workspace-claude-md.sh` (new; the pilot's cases
+  rewritten on fixtures built in the test), `test-lib-sync-contract.sh` (the
+  stamp lists the template).
+
 ## 0.223.14 (2026-12-18) — refinement carry-over: no lost needs-human questions on a broken pipe
 
 - **Fix.** `refinement_carryover_append` read the `[needs-human]` items of the carry-over section with `printf | awk '/^### /{exit} …'`. awk stops at the first `### ` line, so with a long section printf can get SIGPIPE, and under a caller's `pipefail` the `|| human=""` threw the items away: the questions were not mirrored into Open Questions and the gate did not hold. The section now goes to awk as a here-string. Seen as a CI failure of `test-refinement-carryover.sh` (`printf: Broken pipe`); not reproduced locally.
