@@ -748,11 +748,12 @@ fleet_kill_pipeline() {
 # `person` (third argument): the caller is a person's own act, a dispatch or
 # resume of an epic from a terminal or from fleetd's POST /dispatch. Only
 # those entry points pass it, as an argument, never read from a file or the
-# environment. With two users such a call is not refused by the auto-restart
-# switch, which limits fleetd's own restarts; the flow.sh mutex and the
-# restart cap still apply. An agent session or a fleetd worker
-# (human_terminal_agent_context) never counts as a person. With one user the
-# argument changes nothing.
+# environment. Such a call is not refused by the auto-restart switch, which
+# limits fleetd's own restarts, with one user and with two (fleet 0.139.8:
+# two users; 0.139.11: one user too, where the pipeline's config.sh sets the
+# switch to false when it is unset); the flow.sh mutex and the restart cap
+# still apply. An agent session or a fleetd worker
+# (human_terminal_agent_context) never counts as a person.
 fleet_can_restart() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
@@ -765,9 +766,10 @@ fleet_can_restart() {
   # Check auto-restart enabled. Default is enabled; set FLEET_AUTO_RESTART=false
   # to opt out. (config.sh of the pipeline sets it to false when it is unset,
   # so "enabled" holds only where that file was not sourced.) With two users
-  # unset is off, whatever was sourced, and a person's act is not asked.
+  # unset is off, whatever was sourced. A person's act is not asked, with
+  # one user or two.
   local auto_restart="${FLEET_AUTO_RESTART:-true}"
-  if [ "$by_person" = 1 ] && fleet_two_user; then
+  if [ "$by_person" = 1 ]; then
     auto_restart=true
   elif [ -z "${FLEET_AUTO_RESTART:-}" ] && fleet_two_user; then
     auto_restart=false
