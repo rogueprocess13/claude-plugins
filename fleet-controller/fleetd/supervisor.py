@@ -3443,9 +3443,11 @@ def _remove_consumed_entries(state_dir, consumed_tids, entries=(),
     with open(lock_file, 'a') as lock_fd:
         _flock_queue(lock_fd.fileno(), wait)
         try:
-            if not queue_file.is_file():
+            try:
+                f = open(queue_file)
+            except FileNotFoundError:  # removed while the lock was awaited
                 return
-            with open(queue_file) as f:
+            with f:
                 for line in f:
                     line = line.strip()
                     if not line:
