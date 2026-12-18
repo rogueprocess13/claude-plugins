@@ -17,6 +17,27 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.17 (2026-12-18) — workspace-claude-md slice 4: env-check row and ticket-setup
+
+Inert for a workspace without `core/`: the row and the setup check appear only
+when the wiki has `core/workspace.json`.
+
+- `lib/env-check.sh`: one `WORKSPACE_CLAUDE_MD` row in both modes, printed only
+  when the wiki has `core/workspace.json`. The state comes from
+  `workspace-claude-md.sh preview`; env-check computes no hash. `ok` for
+  `current`; `warn` for every other state (`refused` names its code), an
+  unknown template, a setting after the marker line, `core/` changes not
+  committed in the wiki, or no `jq`. Never `missing`, never counted in the
+  exit code.
+- `skills/ticket-setup/references/project-init.md`: a first check, Step
+  0.4.0. With `WIKI_ROOT/core/workspace.json` and no tickets `CLAUDE.md`, the
+  skill initializes nothing, prints
+  `bash ~/.claude/skills/lib/workspace-claude-md.sh render` for a person and
+  stops. No skill or agent runs `render` or `--unattended`. SKILL.md is
+  unchanged; the reference's conditional context total grows (allow-growth for
+  `ticket-appraise:conditional` and `ticket-reproduce:conditional`).
+- Tests in `lib/tests/test-env-check.sh` (10 new cases).
+
 ## 0.223.15 / fleet-controller 0.139.13 (2026-12-18) — workspace-claude-md slice 3: the generator
 
 Inert: nothing in the pipeline runs the generator, and a wiki without

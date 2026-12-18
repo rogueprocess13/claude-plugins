@@ -43,7 +43,8 @@ ticket-appraise-exec	124634
 ticket-appraise-exec:conditional	27467
 # allow-growth: ticket-setup/references/project-init.md (Step 0.4, read only when CLAUDE.md is missing) registered in the ticket-appraise manifest; the always-loaded row drops by 2,042
 # allow-growth: adr-gate/references/gate.md (the ADR gate, moved out of adr-gate/SKILL.md) listed so the fingerprint covers the gate a phase follows inline from preamble § 8; read only when the phase composes an ADR request (+11,566 bytes, 0.137.1)
-ticket-appraise:conditional	46767
+# allow-growth: workspace-claude-md slice 4 — ticket-setup/references/project-init.md Step 0.4.0 (with core/workspace.json in the wiki, print the render command for a person and stop), read only when the tickets CLAUDE.md is missing (+546 bytes, 0.223.17)
+ticket-appraise:conditional	47313
 # allow-growth: cancel transition (#770) — the Cancel entries section in pipeline-log-format.md and the exit-14 row in ticket-flow/SKILL.md (+582 bytes, 0.129.0)
 # allow-growth: Regression Risk gate (#771) — the REGRESSION_RISK_UNACKNOWLEDGED gate-stop row in pipeline-log-format.md (+220 bytes, 0.132.0)
 # allow-growth: pre-fix-fails-gate — the META|pre-fix-fails entry in pipeline-log-format.md, less SKILL.md trims (+389 bytes, 0.143.0)
@@ -91,7 +92,8 @@ ticket-pr-review:conditional	11566
 # allow-growth: auto-mode-no-complexity-hold — the Auto-mode entries section (auto gate done line, POLICY_APPROVAL_NOT_RECORDED, recorded risk line) and the strictest-mode sentence in pipeline-log-format.md (+763 bytes, 0.185.0)
 ticket-reproduce	110395
 # allow-growth: adr-gate/references/gate.md (the ADR gate, moved out of adr-gate/SKILL.md) listed so the fingerprint covers the gate a phase follows inline from preamble § 8; read only when the phase composes an ADR request (+11,566 bytes, 0.137.1)
-ticket-reproduce:conditional	14207
+# allow-growth: workspace-claude-md slice 4 — ticket-setup/references/project-init.md Step 0.4.0 (with core/workspace.json in the wiki, print the render command for a person and stop), read only when the tickets CLAUDE.md is missing (+546 bytes, 0.223.17)
+ticket-reproduce:conditional	14753
 ticket-retro	18240
 ticket-retro:conditional	4179
 # allow-growth: verify-qa-persona — the verify agent's one QA-persona line (+96 bytes, 0.122.0)

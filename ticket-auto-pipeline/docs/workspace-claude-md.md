@@ -5,8 +5,12 @@ files a person owns in the wiki, `core/workspace.json` and `core/rules.md`.
 No model is involved: the same inputs give the same bytes. A person approves
 what goes live.
 
-Nothing in the pipeline runs it yet. A wiki without `core/workspace.json` is
-`unmanaged`, and then nothing changes.
+The pipeline runs only `preview`, for the `WORKSPACE_CLAUDE_MD` row of
+`/ticket-env-check` (a warning, never a failure). `ticket-setup`, when the
+tickets `CLAUDE.md` is missing and `core/workspace.json` exists, prints the
+`render` command for a person and stops; no skill or agent runs `render` or
+`--unattended`. A wiki without `core/workspace.json` is `unmanaged`, and then
+nothing changes.
 
 ## Inputs
 
