@@ -46,10 +46,13 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
   the pre-fix tree when the tree's root has `pom.xml`, `build.gradle(.kts)`
   or `settings.gradle(.kts)`: that build runs `npm install` itself and
   pruned the worktree's own `node_modules` through the link. Such a tree
-  gets a copy instead (`cp -a --reflink=auto`, else `cp -a`, at most 300 s
-  each), so npm prunes only the copy and need not install from scratch. A
-  copy that fails is removed, the build installs its own, and one
-  `META|pre-fix-fails|info|node_modules copy failed …` line is logged.
+  gets a real copy instead (one `cp -a -H --reflink=auto`, at most 180 s;
+  `-H` follows a worktree `node_modules` that is itself a link to a shared
+  one), so npm prunes only the copy and need not install from scratch. A
+  copy that fails, runs out or is not a real folder is removed, the build
+  installs its own, and one `META|pre-fix-fails|info|node_modules copy …`
+  line is logged. With no `timeout` command the copy is skipped (same
+  line), so it is never unbounded.
   Other projects keep the link; `.venv` and `venv` are linked as before.
 
 ## 0.223.2 / fleet-controller 0.139.4 (2026-12-18) — bug round B2: no crash without a recorder, one start per queue entry, a release closes its own gate

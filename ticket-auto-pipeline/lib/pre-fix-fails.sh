@@ -252,25 +252,29 @@ _pff_jvm_root() {
 }
 
 # _pff_copy_nm <worktree> <tree> — copies the worktree's node_modules into
-# the tree: a reflink copy where the file system has them, else a plain
-# copy. Bounded at PFF_NM_COPY_SECONDS (300, a fixed bound, not a setting)
-# when `timeout` is there, so a huge folder on a slow disk cannot use the
-# pre-fix run's own time limit up. A copy that fails or runs out is removed
-# and the tree has no node_modules (the build installs its own), with one
+# the tree with one `cp -a -H --reflink=auto` (a reflink where the file
+# system has them, else a plain copy). -H follows the source when it is
+# itself a link (a worktree's node_modules linked to the shared clone's), so
+# the tree gets a real folder and npm never prunes the shared one through
+# it; the result must be a real folder, not a link. Bounded at
+# PFF_NM_COPY_SECONDS (180, a fixed bound, not a setting) with `timeout`;
+# with no `timeout` the copy is skipped, so it is never unbounded. A copy
+# that is skipped, fails, runs out or is not a real folder is removed and
+# the tree has no node_modules (the build installs its own), with one
 # META|pre-fix-fails|info line. The worktree's folder is only read.
-PFF_NM_COPY_SECONDS=300
+PFF_NM_COPY_SECONDS=180
 _pff_copy_nm() {
-  local wt="$1" tree="$2" t=()
-  ! command -v timeout >/dev/null 2>&1 || t=(timeout "$PFF_NM_COPY_SECONDS")
-  if "${t[@]}" cp -a --reflink=auto "$wt/node_modules" "$tree/node_modules" 2>/dev/null; then
-    return 0
+  local wt="$1" tree="$2" why=""
+  if ! command -v timeout >/dev/null 2>&1; then
+    why="skipped (no timeout command)"
+  elif ! timeout "$PFF_NM_COPY_SECONDS" cp -a -H --reflink=auto "$wt/node_modules" "$tree/node_modules" 2>/dev/null; then
+    why="failed or passed ${PFF_NM_COPY_SECONDS}s"
+  elif [ -L "$tree/node_modules" ] || [ ! -d "$tree/node_modules" ]; then
+    why="is not a real folder"
   fi
-  rm -rf "$tree/node_modules"
-  if "${t[@]}" cp -a "$wt/node_modules" "$tree/node_modules" 2>/dev/null; then
-    return 0
-  fi
-  rm -rf "$tree/node_modules"
-  bash "$_PFF_LIB/plog.sh" META pre-fix-fails info "node_modules copy failed or passed ${PFF_NM_COPY_SECONDS}s; the pre-fix build installs its own" >/dev/null 2>&1 || true
+  [ -n "$why" ] || return 0
+  if [ -L "$tree/node_modules" ]; then rm -f "$tree/node_modules"; else rm -rf "$tree/node_modules"; fi
+  bash "$_PFF_LIB/plog.sh" META pre-fix-fails info "node_modules copy $why; the pre-fix build installs its own" >/dev/null 2>&1 || true
   return 0
 }
 
