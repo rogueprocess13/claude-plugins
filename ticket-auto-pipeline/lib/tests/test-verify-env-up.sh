@@ -368,6 +368,20 @@ grep -q '|META|gate-warn|warn|VERIFY_WORKTREE_NONE' "$TAP_LOG" && ! grep -q 'gat
   _ok "branch with no commits: still only the warning" || _ko "branch with no commits: $(cat "$TAP_LOG")"
 _ws_rm
 
+_ws_new
+_lock_take
+_mk_repo svc-a
+# The router resolved an epic branch as the base, and the ticket branch holds
+# nothing beyond it: untouched, even though main is behind both.
+git -C "$WS/repos/svc-a" push -q -f origin "refs/remotes/origin/$VE_BRANCH:refs/heads/epic/x" 2>/dev/null ||
+  git -C "$WS/repos/svc-a" push -q -f origin "$VE_BRANCH:refs/heads/epic/x" 2>/dev/null
+git -C "$WS/repos/svc-a" fetch -q origin 2>/dev/null
+echo "2026-10-01T00:00:00Z|META|branch-context|info|base=epic/x;integration=epic/x;source=directive;ticket=$VE_BRANCH" >>"$TAP_LOG"
+_wt_nested "epic base" "nope" 0
+grep -q '|META|gate-warn|warn|VERIFY_WORKTREE_NONE' "$TAP_LOG" && ! grep -q 'gate-stop' "$TAP_LOG" &&
+  _ok "epic base: the resolved base is used, only the warning" || _ko "epic base: $(cat "$TAP_LOG")"
+_ws_rm
+
 echo "=== stage 3: up parity with Steps 1.6a3 to 1.6c ==="
 for c in $VE_UP_CASES; do
   _ws_new

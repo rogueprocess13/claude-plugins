@@ -36,23 +36,35 @@ All three change default behaviour, approved by the owner on 2026-12-18.
   `router-step.sh post-spawn` writes a hold through `human-hold-parse.sh`
   (`META|human-hold|waiting|`, phase VERIFY, reason `APPROVAL_REQUIRED`) whose
   question quotes the verify agent's `UNADDRESSED` text as data (control
-  characters and `|` removed, at most 300 characters); it prints
-  `VERIFY_HOLD=written|failed`. An attempt that holds such a record is not an
-  attempt (`verify-checkpoint.sh`, `verify_latest_hold`), `VERIFY_LAST` stays
-  empty, and `verify-retry-decide.sh` decides `held`: the router finalizes
-  (`held: human`). Released, the ticket resumes at VERIFY, never IMPLEMENT. A
-  BLOCK whose hold could not be written fails like a FAIL, as before. fleetd
+  characters, `|` and the characters that make a Slack or tracker mention,
+  link, image or code span, `< > @ [ ] !` and backticks, removed; at most 300
+  characters); it prints `VERIFY_HOLD=written|failed`. An attempt is held only
+  when, after its route anchor, the parsed record is a BLOCK and the hold
+  record follows; then it is not an attempt (`verify-checkpoint.sh`,
+  `verify_latest_hold`), `VERIFY_LAST` stays empty, and
+  `verify-retry-decide.sh` decides `held`: the router finalizes
+  (`held: human`). A FAIL with a hold record counts as an attempt, in bash and
+  fleetd alike, so a forged record cannot turn the cap into an endless loop.
+  Released, the ticket resumes at VERIFY, never IMPLEMENT, on its next run:
+  by hand `/ticket-auto` again; under fleetd in unmanaged mode nothing
+  restarts it, so a person runs `fleet-dispatch.sh <EPIC> --resume`, the same
+  as for every unmanaged hold. A BLOCK whose hold could not be written fails
+  like a FAIL, as before. fleetd
   (fleet-controller 0.139.10): a VERIFY `BLOCK` is no longer classified as a
   pass (it went on to PR review); with its hold record `next_step` holds the
   ticket at `STEP_4_5` (`HOLD_KIND_HUMAN`): fleetd stores the place, makes no
   gate row and the human-hold intake makes the hold, as for any agent's hold
   block; without the record it retries like a FAIL. The attempt counter port
-  `_verify_attempt_count` follows the bash rule under the parity test.
+  `_verify_attempt_count` follows the bash rule under the parity test. Under
+  phase dispatch the hold is written only with `FLEET_ROUTER_STEP_SHELL=true`
+  (post-spawn runs only then); with it off a VERIFY BLOCK has no hold record
+  and counts as a FAIL.
 - **`VERIFY_WORKTREE_NONE` stops for a touched repo (#989).** When no verify
   worktree was made, `verify-env-up.sh` now gate-stops `VERIFY_WORKTREE_NONE`
   (lock released, exit 1) if some repo under `REPOS_ROOT` has the ticket
-  branch with commits ahead of its base (`BASE_BRANCH`, else `origin/HEAD`,
-  else develop/main/master); the stack would serve other code. A ticket that
+  branch with commits ahead of its base (the router's resolved base from the
+  log's `META|branch-context`, so an epic directive's branch counts, else
+  `BASE_BRANCH`, else `origin/HEAD`, else develop/main/master); the stack would serve other code. A ticket that
   touched no repo still only warns. The code is an environment block
   (`VERIFY_ENV_BLOCK_RE`, also in fleetd): not an attempt, no re-implement.
   Documented in `docs/verify-attempt-counting.md` and `CLAUDE.md`.
