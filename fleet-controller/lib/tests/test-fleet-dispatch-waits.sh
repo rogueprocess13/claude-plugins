@@ -389,6 +389,59 @@ else
   fail "detector never-lost: $det"
 fi
 
+# Only a stamp that says this version wrote it (`dispatched_at`, a strict ISO
+# time) makes a child that never started lost. A stageless child stamped
+# before (it may have finished before manifests had a stage, its log left in
+# an old directory) is never queued again; with the field, a stage of
+# `Backlog` is lost as no stage is. A phase worker's run file is a start.
+fresh
+epic E-1 T-1 T-2 T-3 T-4 T-5
+for t in T-1 T-2 T-3 T-4 T-5; do child "$t" E-1; done
+set_field T-1 '.dispatch = true'
+mkdir -p "$WORK/old-logs"
+echo "2026-01-01T00:00:00Z|META|outcome|info|completed: STEP_6" >"$WORK/old-logs/T-1-pipeline.log"
+set_field T-2 '.dispatch = true | .dispatched_at = "yesterday"'
+REPOS_ROOT="$R" stamp_ticket_dispatch T-3 >/dev/null
+set_field T-3 '.stage = "Backlog"'
+REPOS_ROOT="$R" stamp_ticket_dispatch T-4 >/dev/null
+REPOS_ROOT="$R" stamp_ticket_dispatch T-5 >/dev/null
+echo '{"pid":0}' >"$WS/T-5-implement-run.json"
+at=$(field T-4 dispatched_at)
+dispatch "$HEALTH_NEW"
+if [[ "$at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] &&
+  [ "$(count_entries T-1)" = 0 ] && [ "$(count_entries T-2)" = 0 ] && [ "$(count_entries T-5)" = 0 ] &&
+  [ "$(count_entries T-3)" = 1 ] && [ "$(count_entries T-4)" = 1 ] &&
+  [ "$(grep -c '^  requeued T-' <<<"$OUT")" = 2 ]; then
+  ok "lost only with dispatched_at: a stageless child stamped before (log elsewhere) and a phase run file are not"
+else
+  fail "dispatched_at: at=$at | $OUT | $(cat "$Q" 2>/dev/null)"
+fi
+rm -f "$Q"
+det=$(REPOS_ROOT="$R" FLEET_INSTANCE_ID=t bash -c "source '$LIB/fleet-detect.sh' >/dev/null 2>&1; _fleet_scan_initiative_dispatch '$WS'" 2>/dev/null)
+if jq -e '.findings == "2 lost: E-1(2)"' <<<"$det" >/dev/null; then
+  ok "the detector counts the same two"
+else
+  fail "detector dispatched_at: $det"
+fi
+
+# A phase worker of the ticket runs: not lost.
+fresh
+child T-9 E-1
+REPOS_ROOT="$R" stamp_ticket_dispatch T-9 >/dev/null
+lost_rc() {
+  REPOS_ROOT="$R" FLEET_INSTANCE_ID=t bash -c "source '$LIB/fleet-dispatch.sh' >/dev/null 2>&1; _fleet_child_lost T-9 '$WS' '$Q'"
+  echo $?
+}
+before_rc=$(lost_rc)
+bash -c 'exec -a "claude -p /ticket-auto-pipeline:ticket-appraise T-9 --auto" sleep 30' &
+SLEEPERS+=($!)
+sleep 0.3
+if [ "$before_rc" = 0 ] && [ "$(lost_rc)" = 1 ]; then
+  ok "a running phase worker of the ticket: not lost"
+else
+  fail "phase worker: before=$before_rc"
+fi
+
 # The first stage is workflow.json's initial_state.
 init=$(jq -r '.initial_state' "$DIR/../ticket-auto-pipeline/skills/ticket-flow/workflow.json")
 have=$(bash -c "source '$LIB/fleet-config.sh' >/dev/null 2>&1; echo \"\$_FLEET_INITIAL_STAGE\"")

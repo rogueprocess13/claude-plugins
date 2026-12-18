@@ -348,7 +348,13 @@ stamp_ticket_dispatch() {
   current=$(get_ticket_manifest_field "$tid" dispatch 2>/dev/null)
   [ "$current" = "true" ] && return 0
 
-  _manifest_update "$manifest_path" '.dispatch = true'
+  # `dispatched_at` (strict ISO time, UTC, seconds; dispatch-faults-everywhere
+  # B2): this stamp was written by a version whose dispatch can queue a child
+  # to wait. fleet-controller's _fleet_child_lost counts a child that never
+  # started as lost only with this field, so a child stamped before it (which
+  # may have run before manifests had a stage) is never queued again.
+  _manifest_update "$manifest_path" '.dispatch = true | .dispatched_at = $at' \
+    --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }
 
 # stamp_epic_dispatch <EPIC>

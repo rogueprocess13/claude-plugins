@@ -69,4 +69,8 @@
 # lib/start-point.sh, detect-resume.sh and verify-checkpoint.sh read it; an
 # older pipeline counts its limits over the whole log, so fleetd and the
 # router would disagree. Rebuild FLEET_SCRIPT_ROOT after upgrading.
-ticket-auto-pipeline	0.223.16
+# ticket-auto-pipeline 0.223.19: stamp_ticket_dispatch writes `dispatched_at`,
+# without which fleet-dispatch.sh (0.139.17) counts no child as lost
+# (dispatch-faults-everywhere B2). An older pipeline only leaves lost
+# children unqueued, as before.
+ticket-auto-pipeline	0.223.19
