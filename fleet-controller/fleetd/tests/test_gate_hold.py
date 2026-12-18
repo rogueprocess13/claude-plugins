@@ -20,6 +20,8 @@ The gate itself is never invoked here; it is injected. What is under test is
 the decision made from its exit code, not Linear.
 """
 
+import contextlib
+import io
 import json
 import os
 import re
@@ -302,11 +304,37 @@ class TestGateFetchFailureHoldFleetdCount(GateHoldTestBase):
         self.assertEqual(json.loads(self.counts.read_text()),
                          {'CRE-9': ['hold:CRE-9:g0:a2', 1]})
 
+    def test_a_broken_file_is_said_and_written_fresh(self):
+        for text in ('not json', '[]', '{"x": "' + 'y' * (1 << 20) + '"}'):
+            with self.subTest(text=text[:12]):
+                self.counts.write_text(text)
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    self.assertEqual(gate_hold.note_fetch_probe(
+                        str(self.counts), 'CRE-9', 'h'), 1)
+                self.assertIn('written fresh', err.getvalue())
+                self.assertEqual(json.loads(self.counts.read_text()),
+                                 {'CRE-9': ['h', 1]})
+        # The log's lines are not counted after that: a worker that drops
+        # them changes nothing.
+        self._probe()
+        self._probe()
+        self._drop_probe_lines()
+        self.assertEqual(self._probe().action, gate_hold.GATE_STOP)
+
     def test_a_file_that_cannot_be_used_counts_the_log(self):
-        self.counts.write_text('not json')
+        self.counts.mkdir()                      # not a regular file
         actions = [self._probe().action for _ in range(3)]
         self.assertEqual(actions, [gate_hold.HOLD, gate_hold.HOLD,
                                    gate_hold.GATE_STOP])
+
+    def test_entries_of_tickets_with_no_hold_are_pruned(self):
+        gate_hold.note_fetch_probe(str(self.counts), 'A-1', 'h1')
+        gate_hold.note_fetch_probe(str(self.counts), 'B-2', 'h2')
+        gate_hold.prune_fetch_probes(str(self.counts), {'B-2'})
+        self.assertEqual(json.loads(self.counts.read_text()),
+                         {'B-2': ['h2', 1]})
+        gate_hold.prune_fetch_probes(str(self.counts / 'none'), set())
 
     def test_note_fetch_probe(self):
         self.assertIsNone(gate_hold.note_fetch_probe(None, 'T', 'h'))

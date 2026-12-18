@@ -3187,6 +3187,24 @@ class HoldReconcilePassTest(unittest.TestCase):
         self.assertEqual(seen, [str(
             self.workspace / 'fleetd-gate-fetch-probes.json')])
 
+    def test_fetch_counts_of_tickets_with_no_hold_are_pruned(self):
+        from fleetd import store
+        import fleetd.supervisor as supervisor_mod
+
+        counts = self.workspace / 'fleetd-gate-fetch-probes.json'
+        counts.write_text(json.dumps({'TST-77': ['h7', 2],
+                                      'TST-78': ['h8', 1]}))
+        with store.open_store(self.workspace) as st:
+            st.set_hold('TST-78', 'gate', 'h8', 'complex')
+        sup = self._supervisor()
+        with mock.patch.object(supervisor_mod, '_store_do',
+                               return_value=None):
+            sup._prune_fetch_probes()        # no answer: nothing dropped
+        self.assertEqual(len(json.loads(counts.read_text())), 2)
+        sup._prune_fetch_probes()
+        self.assertEqual(json.loads(counts.read_text()),
+                         {'TST-78': ['h8', 1]})
+
     def test_the_event_has_the_hold_id_and_its_key(self):
         """#948: what `_emit_human_hold_released` gives `emit_event`."""
         import fleetd.gate_hold as gate_hold_mod
@@ -3206,6 +3224,12 @@ class HoldReconcilePassTest(unittest.TestCase):
             self.assertTrue(gate_hold_mod._emit_human_hold_released(
                 'TST-75', '', lib_dir=str(lib)))
             self.assertEqual(out.read_text().splitlines(), [
+                'TST-75', 'human-hold-released', '{"hold_id": ""}'])
+            # A block answered with no hold row is keyed on its line.
+            self.assertTrue(gate_hold_mod._emit_human_hold_released(
+                'TST-75', '', lib_dir=str(lib), block='0123abcd'))
+            self.assertEqual(out.read_text().splitlines(), [
+                '--idem', 'TST-75:human-hold-released:block:0123abcd',
                 'TST-75', 'human-hold-released', '{"hold_id": ""}'])
 
 

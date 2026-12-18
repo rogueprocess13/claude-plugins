@@ -439,6 +439,33 @@ class Waiting(_Case):
         h.passes()
         self.assertEqual((h.waits(), len(h.forks)), ('', 1))
 
+    def test_a_pass_with_no_slow_answer_gives_back_the_queue_order(self):
+        """The pass after a slow answer begins after its entry; a pass that
+        ends with no slow answer puts the head of the queue first again."""
+        h = self.harness()
+        queue = sup_mod._queue_file_path(h.state_dir)
+        queue.write_text(''.join(
+            json.dumps({'tid': f'T-{n}', 'reason': 'dispatched'}) + '\n'
+            for n in range(1, 4)))
+        for n in range(1, 4):
+            h.prefetch(f'T-{n}')
+            self.assertEqual(
+                h.rec.record_start(f'T-{n}', 1, m.CLICK, 1, 0), '')
+        tried = []
+
+        def start(tid, reason):
+            tried.append(tid)
+            return False
+
+        h.sup._queue_asks_last = 'T-1'      # the last pass was slow at T-1
+        with mock.patch.object(h.rec, 'settle', return_value=True), \
+                mock.patch.object(h.sup, '_dispatch_phase_locked', start):
+            for _ in range(2):
+                with h.sup._state_lock:
+                    h.sup._consume_queue_locked()
+        self.assertEqual(tried, ['T-2', 'T-3', 'T-1', 'T-1', 'T-2', 'T-3'])
+        self.assertEqual(h.sup._queue_asks_last, '')
+
     def test_a_pass_ends_at_the_first_busy_answer(self):
         """Each ticket can cost the main thread seven seconds."""
         h = self.harness()

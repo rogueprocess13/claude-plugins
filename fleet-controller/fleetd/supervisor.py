@@ -7671,6 +7671,16 @@ class Supervisor:
         except Exception:  # noqa: BLE001 - the log's count is the fallback
             return None
 
+    def _prune_fetch_probes(self):
+        """Drop the fetch counts of tickets with no hold row. Only when the
+        count file exists and the store answers: a store that does not
+        answer is not "nothing is held"."""
+        def held():
+            rows = _store_do(self._state_dir, lambda st: st.held_tickets(),
+                             'held tickets')
+            return None if rows is None else {row['tid'] for row in rows}
+        _gate_hold_mod.prune_fetch_probes(self._fetch_probes_path(), held)
+
     def _facts_hold_probes(self, tid, row, log_file):
         """With the flag on: gate probes for `reconcile_hold` that run the
         real probe and, when it passes, ask fleetd's own rule
@@ -8842,7 +8852,8 @@ class Supervisor:
                            'human-hold-released', 'info',
                            hold_id or 'answered'))
         if written:
-            _gate_hold_mod._emit_human_hold_released(tid, hold_id)
+            _gate_hold_mod._emit_human_hold_released(tid, hold_id,
+                                                     block=block)
 
     def _retro_refused_locked(self, tid):
         """Managed: why the retro worker may not start, or ''. It is no
@@ -11051,6 +11062,7 @@ class Supervisor:
             # Not started, whatever their logs say.
             waiting = {e['tid'] for e in entries}.union(
                 row['tid'] for row in self._spawn_holds.dropped())
+        slow_at = ''  # the entry whose slow answer ends this pass
         for entry in entries:
             if len(consumed) >= slots:
                 break
@@ -11168,7 +11180,7 @@ class Supervisor:
                 rule = self._start_rule_locked(tid, entry)
                 if rule is None:
                     if self._enforce_busy():
-                        self._queue_asks_last = tid
+                        slow_at = tid
                         break
                     continue
                 if rule.kind in ('drop', 'refuse'):
@@ -11219,7 +11231,7 @@ class Supervisor:
             if (managed and rule.kind == 'record'
                     and not self._record_start_locked(tid, entry, rule)):
                 if self._enforce_busy():
-                    self._queue_asks_last = tid
+                    slow_at = tid
                     break
                 continue
 
@@ -11241,8 +11253,7 @@ class Supervisor:
                     else:
                         gone.append(entry)
                 if self._enforce_busy():
-                    if managed:
-                        self._queue_asks_last = tid
+                    slow_at = tid
                     break
                 continue
 
@@ -11295,6 +11306,10 @@ class Supervisor:
                 f"gen={generation})"
             )
 
+        if managed:
+            # The next pass begins after it; a pass with no slow answer
+            # gives the queue back its own order.
+            self._queue_asks_last = slow_at
         if consumed or gone:
             if managed:
                 self._queue_remove_locked(gone)
@@ -15441,6 +15456,7 @@ class Supervisor:
             return
         # Slice 4b: new person decisions are judged before any probe.
         self._facts_release()
+        self._prune_fetch_probes()
         rows = _store_held_tickets(self._state_dir)
         if not rows:
             return

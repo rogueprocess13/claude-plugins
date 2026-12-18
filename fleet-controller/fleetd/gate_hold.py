@@ -722,7 +722,9 @@ def note_fetch_probe(path, tid, hold_id):
 
     The file is `{tid: [hold_id, count]}`: one entry per ticket, so a new
     hold of the ticket begins at 1. A worker does not write it, so it
-    cannot lower the count, as it could by editing the pipeline log.
+    cannot lower the count, as it could by editing the pipeline log. A file
+    that does not parse, is not an object or is too large is said in one
+    line and written fresh, so the log is not counted from then on.
     """
     if not path or not hold_id:
         return None
@@ -730,6 +732,10 @@ def note_fetch_probe(path, tid, hold_id):
     if got.ok:
         data = got.data
     elif got.reason == worker_file.ABSENT:
+        data = {}
+    elif got.reason in _FETCH_PROBES_FRESH:
+        print(f'fleetd[{os.getpid()}]: {Path(path).name}: {got.reason}; '
+              f'written fresh, the counts in it are lost', file=sys.stderr)
         data = {}
     else:
         return None
@@ -747,6 +753,29 @@ def note_fetch_probe(path, tid, hold_id):
 #: The largest count file read (`note_fetch_probe`): one short entry per
 #: ticket.
 _FETCH_PROBES_LIMIT = 1 << 20
+#: The read refusals after which the count file is written fresh.
+_FETCH_PROBES_FRESH = frozenset({worker_file.MALFORMED, worker_file.WRONG_TYPE,
+                                 worker_file.OVERSIZE})
+
+
+def prune_fetch_probes(path, held_tids):
+    """Drop the entries of tickets not in `held_tids` (the tickets with a
+    hold row; a set, or a callable asked only when the file was read, that
+    may give None for "not known") from the count file. Nothing when there
+    is no file, nothing to drop, or it cannot be read."""
+    if not path:
+        return
+    got = worker_file.read_json_path(str(path), _FETCH_PROBES_LIMIT)
+    if not got.ok or not got.data:
+        return
+    if callable(held_tids):
+        held_tids = held_tids()
+        if held_tids is None:
+            return
+    kept = {tid: v for tid, v in got.data.items() if tid in held_tids}
+    if kept != got.data:
+        worker_file.write_atomic_path(
+            str(path), json.dumps(kept, sort_keys=True) + '\n', mode=0o644)
 
 
 def _count_gate_fetch_probe_attempts(log_file, held_at='', now=None):
@@ -931,15 +960,20 @@ def probe_human_answer(tid, hold_id, held_at, lib_dir=None, timeout=30):
     return NOT_ANSWERED, 'no qualifying comment found'
 
 
-def _emit_human_hold_released(tid, hold_id='', lib_dir=None, timeout=15):
+def _emit_human_hold_released(tid, hold_id='', lib_dir=None, timeout=15,
+                              block=''):
     """Write `human-hold-released` to the ticket's event outbox (#948).
 
     Called where the release's log marker is written, after the store
     released the hold, so one release has one event and one marker. The
     data carries `hold_id`, to be paired with the hold's request, and the
     key `<tid>:human-hold-released:<hold_id>` makes the same release
-    written again a no-op (with no hold id: no key). A hold retired as
-    exhausted, or because its run ended, has a log marker only.
+    written again a no-op. A worker's hold block answered in the dashboard
+    (managed) may have no hold row: its key is then
+    `<tid>:human-hold-released:block:<block>`, `block` the name of its log
+    line (`Supervisor._hold_block`). With neither: no key. A hold retired
+    as exhausted, at the run's end, or as `answered` at STEP_6 (managed,
+    nothing left open) has a log marker only.
 
     Best-effort: True when `emit_event` answered 0. A failure never undoes
     the release; the caller says so in its own log.
@@ -949,7 +983,8 @@ def _emit_human_hold_released(tid, hold_id='', lib_dir=None, timeout=15):
     if not events_sh.is_file():
         return False
     hold_id = hold_id or ''
-    key = f'{tid}:human-hold-released:{hold_id}' if hold_id else ''
+    key = (f'{tid}:human-hold-released:{hold_id}' if hold_id
+           else f'{tid}:human-hold-released:block:{block}' if block else '')
     try:
         proc = _helper.run_helper(
             'hold-released-emit',
