@@ -741,6 +741,33 @@ class Queue(_Fleet):
         self.assertEqual(self.take(), [{'FLEET_START_POINT':
                                         f'{TID}:1:6:1'}])
 
+    def test_an_entry_queued_during_a_drain_records_after_the_restart(self):
+        """review-r1 SHOULD 1: the pass that meets the entry returns early
+        (a version drain, spawn off, full slots); the restart it ends in
+        still takes the entry as a start. Old placement: `drop`."""
+        for early in ('_version_drain', '_spawn_enabled', '_max_concurrent'):
+            with self.subTest(early=early):
+                self.log.unlink(missing_ok=True)
+                self.add(*FAULT)
+                (self.state / 'fleetd-starts.json').unlink(missing_ok=True)
+                sup_mod._queue_file_path(self.state).unlink(missing_ok=True)
+                self.sup = self.start()
+                # This version first ran an hour ago; the entry is from
+                # half an hour ago.
+                self.sup._starts._since = _ts(-3600)
+                self.queue(by='person', timestamp=_ts(-1800))
+                setattr(self.sup, early,
+                        {'_version_drain': True, '_spawn_enabled': False,
+                         '_max_concurrent': 0}[early])
+                with self.sup._state_lock:
+                    self.assertEqual(self.sup._consume_queue_locked(), set())
+                self.assertTrue(self.sup._starts.kept)
+                self.sup = self.start()
+                self.assertLess(self.sup._starts.since(), _ts(-1800))
+                self.assertEqual(self.take(), [{'FLEET_START_POINT':
+                                                f'{TID}:1:6:1'}])
+                self.assertEqual(len(self.audit_lines()), 1)
+
     def test_the_split_keeps_the_book_in_the_control_directory(self):
         control = self.state.parent / 'control'
         control.mkdir()

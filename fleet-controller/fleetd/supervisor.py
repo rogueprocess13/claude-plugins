@@ -8371,6 +8371,20 @@ class Supervisor:
             path = None
         self._starts = _start_book.StartBook(path, trusted)
 
+    def _keep_start_since_locked(self):
+        """Not managed: write the start book's `since` the first time the
+        queue holds a person's entry. Reads the queue only until then, and
+        quietly (the queue pass reports malformed lines)."""
+        book = getattr(self, '_starts', None)
+        if book is None or book.kept or self._deployment.managed:
+            return
+        try:
+            entries, _ = _parse_queue_with_malformed(self._state_dir)
+        except Exception:  # noqa: BLE001 - tried again at the next pass
+            return
+        if any(entry.get('by') == _enforce.PERSON for entry in entries):
+            book.keep_since()
+
     def _start_log_read(self, log_file):
         """(every line, whole lines) of a log as awk reads it, line ends as
         they are; ([], []) for no file; None when it cannot be read."""
@@ -11178,6 +11192,10 @@ class Supervisor:
             return self._consume_queue_locked(cmd_override)
 
     def _consume_queue_locked(self, cmd_override=None):
+        # Before the early returns: a person's entry queued while no worker
+        # may start (spawn off, a version drain, a busy enforce pass, every
+        # slot taken) still records after a restart (start_book.py).
+        self._keep_start_since_locked()
         if self._deployment.managed and self._spawn_holds.taken():
             # Before anything else: an entry a ticket was started from goes
             # before the ticket can be counted as waiting, also when no
@@ -11212,12 +11230,6 @@ class Supervisor:
         gone, rule = [], None  # entries to remove; what the entry may do
         taken = set(self._spawn_holds.taken()) if managed else set()
         entries = list(_read_queue_entries(self._state_dir))
-        book = None if managed else getattr(self, '_starts', None)
-        if book is not None and any(entry.get('by') == _enforce.PERSON
-                                    for entry in entries):
-            # When this version first started, kept over a restart from
-            # the first person's entry on (start_book.py).
-            book.keep_since()
         if managed:
             entries = _after_entry(entries, self._queue_asks_last)
             self._blockers.begin_pass()

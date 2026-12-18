@@ -21,12 +21,15 @@ and each worker fleetd starts for the ticket gets
 `since` is when fleetd first started with this version: an entry older
 than it was queued for an older fleetd and is no start, and the first
 person's entry after it always records (M1 of the design). It is held in
-memory from the start and written, with no rows, the first time a queue
-pass meets a person's entry (`keep_since`), or with the first record. So a
-fleetd that never meets one writes no file. The one gap: an entry queued
-while every slot was taken, never read by a pass, and then a restart of
-fleetd: the restart moves `since` past it, and it resets nothing (toward
-the count of before).
+memory from the start and written, with no rows, the first time the
+queue holds a person's entry (`keep_since`, called at the top of every
+queue pass, before the returns for spawn off, a version drain, a busy
+enforce pass and full slots), or with the first record. So a fleetd that
+never meets one writes no file, and an entry queued during a drain still
+records after the restart the drain ends in. The one gap: an entry written
+and a restart of fleetd within one cycle, before any pass ran: the restart
+moves `since` past it, and it resets nothing (toward the count of
+before).
 
 The row rule (`row_ok`), the same as rules 7 to 10 of start-point.sh. Lines
 are whole lines (the text before a newline; blank lines count, a torn last
@@ -312,6 +315,11 @@ class StartBook:
             self._seen = self._stat()
             self._kept = True
         return ok
+
+    @property
+    def kept(self):
+        """True when the file holds `since`."""
+        return self._kept
 
     def keep_since(self):
         """Write `since` (and the rows) when the file does not hold it yet:
