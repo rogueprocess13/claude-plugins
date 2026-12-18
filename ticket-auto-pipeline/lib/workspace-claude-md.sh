@@ -142,7 +142,7 @@ for ch in text:
         out.append(ch)
     elif o < 0x100 and unicodedata.category(ch) == "Cc":
         out.append("<%02X>" % o)
-    elif unicodedata.category(ch) in hidden or 0xE0000 <= o <= 0xE007F:
+    elif unicodedata.category(ch) in hidden or 0xE0000 <= o <= 0xE007F or o in (0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800):
         out.append("<U+%04X>" % o)
     else:
         out.append(ch)
@@ -159,8 +159,10 @@ WCM_INVISIBLE='
 import json, sys, unicodedata
 path, is_json = sys.argv[1:3]
 hidden = {"Cf", "Co", "Cs", "Zl", "Zp"}
+# Letters and symbols that draw as blank: Hangul fillers, Braille blank.
+blank = {0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800}
 def bad(text):
-    return any(unicodedata.category(c) in hidden or 0xE0000 <= ord(c) <= 0xE007F for c in text)
+    return any(unicodedata.category(c) in hidden or 0xE0000 <= ord(c) <= 0xE007F or ord(c) in blank for c in text)
 try:
     text = open(path, "rb").read().decode("utf-8")
 except UnicodeDecodeError:
@@ -325,8 +327,11 @@ field_ok() {
   RECORD_BOARD_URL) [[ "$v" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[^[:space:]]*)?$ ]] ;;
   LOCAL_URL | UAT_URL) [[ "$v" =~ ^https?://[A-Za-z0-9.-]+(:[0-9]+)?(/[^[:space:]]*)?$ ]] ;;
   VERIFY_SERVED_PORTS)
-    local item
-    for item in ${v//,/ }; do
+    local item items=()
+    IFS=', ' read -ra items <<<"$v"
+    [ "${#items[@]}" -gt 0 ] || return 1
+    for item in "${items[@]}"; do
+      [ -n "$item" ] || continue
       [[ "$item" =~ ^[0-9]{1,5}$ || "$item" =~ ^https?://[A-Za-z0-9.-]+(:[0-9]+)?(/[^[:space:]]*)?$ ]] || return 1
     done
     [[ "$v" =~ [^,[:space:]] ]]
@@ -673,7 +678,7 @@ mode_unattended() {
 # it is longer than the screen, never the person's PAGER; then a fixed summary
 # written straight to the terminal, which no pager can hide.
 show_person() {
-  local show="$TMP/show" rows="" lines settings
+  local show="$TMP/show" rows="" lines settings less_bin env_bin
   settings=$(tr '\n' ' ' <"$TMP/tail-settings")
   {
     echo "== The new generated part of $TICKETS/CLAUDE.md =="
@@ -695,10 +700,13 @@ show_person() {
   {
     rows=$(stty size <&7 2>/dev/null || true)
     rows=${rows%% *}
+    # Fixed paths: PATH is not searched for the pager.
+    for less_bin in /usr/bin/less /bin/less ""; do [ ! -x "$less_bin" ] || break; done
+    for env_bin in /usr/bin/env /bin/env ""; do [ ! -x "$env_bin" ] || break; done
     if [[ "$rows" =~ ^[0-9]+$ ]] && [ "$rows" -gt 0 ] && [ "$lines" -ge "$rows" ] &&
-      command -v less >/dev/null 2>&1; then
-      env LESSSECURE=1 LESSOPEN= LESSCLOSE= LESSKEYIN= LESSKEY= LESS= \
-        less -R -X <"$show" >&7 2>&7 || cat "$show" >&7
+      [ -n "$less_bin" ] && [ -n "$env_bin" ]; then
+      "$env_bin" LESSSECURE=1 LESSOPEN= LESSCLOSE= LESSKEYIN= LESSKEY= LESS= \
+        "$less_bin" -R -X <"$show" >&7 2>&7 || cat "$show" >&7
     else
       cat "$show" >&7
     fi

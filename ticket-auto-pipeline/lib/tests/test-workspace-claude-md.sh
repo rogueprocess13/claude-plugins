@@ -535,6 +535,24 @@ if need_tty "cross-field and key refusals"; then
   edit_json '.fields.BE_TEST_CMD = "mvn \udb40\udc41test"'
   refuses "a JSON-escaped tag character in a field is refused" INVISIBLE_CHAR
   fresh
+  printf -- '- Hangul \xe3\x85\xa4 filler.\n' >>"$P/wiki/core/rules.md"
+  refuses "a Hangul filler (U+3164) in rules.md is refused" "INVISIBLE_CHAR: core/rules.md: line 8"
+  fresh
+  printf -- '- Braille \xe2\xa0\x80 blank.\n' >>"$P/wiki/core/rules.md"
+  refuses "a Braille blank (U+2800) in rules.md is refused" "INVISIBLE_CHAR: core/rules.md: line 8"
+  fresh
+  edit_json '.description = "an example\uffa0shop"'
+  refuses "a halfwidth Hangul filler (U+FFA0) in workspace.json is refused" INVISIBLE_CHAR
+  # A glob in VERIFY_SERVED_PORTS is not expanded: a file named 80 in the
+  # current folder must not turn `*` into a port.
+  fresh
+  edit_json '.fields.VERIFY_SERVED_PORTS = "8080,*"'
+  mkdir -p "$P/globdir"
+  : >"$P/globdir/80"
+  pushd "$P/globdir" >/dev/null || exit 1
+  refuses "VERIFY_SERVED_PORTS with * is refused, not globbed" "VALUE_INVALID: core/workspace.json: the value of field 'VERIFY_SERVED_PORTS'"
+  popd >/dev/null || exit 1
+  fresh
   printf -- '- Not \xff UTF-8.\n' >>"$P/wiki/core/rules.md"
   refuses "rules.md that is not UTF-8 is refused" "INVISIBLE_CHAR: core/rules.md is not UTF-8"
 fi
@@ -546,6 +564,7 @@ marks_of() { # the script's own WCM_MARKS program, run on stdin
 marked=$(printf 'a\xe2\x80\x8bb\xf3\xa0\x81\x81c\xe2\x80\xaed\xee\x80\x80e\xe2\x80\xa9f\x1bg\xc2\x85h\n' | marks_of)
 t "marks: zero-width, tag, bidi, private use, paragraph separator, ESC, C1" \
   test "$marked" = 'a<U+200B>b<U+E0041>c<U+202E>d<U+E000>e<U+2029>f<1B>g<85>h'
+t "marks: Hangul filler and Braille blank" test "$(printf 'a\xe3\x85\xa4b\xe2\xa0\x80c\n' | marks_of)" = 'a<U+3164>b<U+2800>c'
 
 # Accepted values of the seven steering fields
 setup

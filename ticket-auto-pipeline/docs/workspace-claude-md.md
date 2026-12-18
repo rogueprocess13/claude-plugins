@@ -62,7 +62,8 @@ setting-like line (`KEY = value` or `KEY: value` in column 0) in `rules.md` or
 the template, the marker text in an input, a character a person cannot see
 (format characters such as zero-width and bidirectional controls, Unicode tag
 characters U+E0000-E007F, private use, surrogates, line and paragraph
-separators) or text that is not UTF-8 in any input (`INVISIBLE_CHAR`), and a field that does not read back
+separators, the Hangul fillers U+115F, U+1160, U+3164, U+FFA0 and the Braille
+blank U+2800) or text that is not UTF-8 in any input (`INVISIBLE_CHAR`), and a field that does not read back
 with `claude_md_field` as the value given.
 
 ## The file
@@ -111,7 +112,7 @@ file with the right hash is `current` when the bytes are equal, else `stale`.
 | `check` | anyone | prints the state |
 | `preview` | anyone, no terminal needed | one JSON object; writes nothing outside a private temp folder |
 | `--dry-run` | anyone | the difference |
-| `render` | a person in a terminal | shows the whole new generated part, the difference, the carried blocks, the tail and the settings in the tail (through `less` with `LESSSECURE=1` and no input preprocessor when longer than the screen, never the person's `PAGER`; every invisible character as a mark), then a fixed summary straight to the terminal (line counts, changed lines, field names, tail settings, `inputs`, `template`), then asks for the first 12 hex characters of `inputs`. When `RECORD_ALLOWED` includes `uat`, the line "This approval enables recording against UAT" is directly above the question. Any other answer writes nothing |
+| `render` | a person in a terminal | shows the whole new generated part, the difference, the carried blocks, the tail and the settings in the tail (through `/usr/bin/less` (else `/bin/less`, never a `PATH` search) with `LESSSECURE=1` and no input preprocessor when longer than the screen, never the person's `PAGER`; every invisible character as a mark), then a fixed summary straight to the terminal (line counts, changed lines, field names, tail settings, `inputs`, `template`), then asks for the first 12 hex characters of `inputs`. When `RECORD_ALLOWED` includes `uat`, the line "This approval enables recording against UAT" is directly above the question. Any other answer writes nothing |
 | `render --unattended` | a person's own scheduled command | writes only with a valid approval of the current `inputs`, never over a file without a marker |
 
 `--tickets DIR` names the tickets folder; else the current folder. Exit: 0
@@ -161,6 +162,12 @@ file that is not regular, unreadable or malformed.
   `absent`, `invalid`, or `not-read` in a managed deployment, where `approved`
   is `null`. `input_sha256` holds the two hashes `inputs` is made of.
 - `text` and `diff` are worker-derived: show them escaped.
+- Contract notes for a consumer such as Dexter: the test commands
+  (`BE_TEST_CMD`, `BE_TEST_RUNNER`, `FE_TEST_CMD`) are printable ASCII only;
+  `LOCAL_URL` and `UAT_URL` match `^https?://[A-Za-z0-9.-]+(:[0-9]+)?(/[^[:space:]]*)?$`
+  (host, optional port and path, no user or password part, no whitespace). A
+  form that edits `workspace.json` should apply the same rules, and the
+  generator stays the judge.
 - A consumer such as the Dexter dashboard calls `preview` and uses its
   `inputs`, `input_sha256`, `gen_sha256` and `file_sha256` as given. It never
   recomputes the hashes itself.
