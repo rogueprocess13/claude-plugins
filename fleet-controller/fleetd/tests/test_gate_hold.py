@@ -2816,17 +2816,12 @@ class TestGateHoldNotifyQuestion(TestGateHoldNotifySharedSidecar):
 class TestHoldLookupWithCombinedApproval(unittest.TestCase):
     """`_find_unreleased_gate_hold` and a combined approval.
 
-    `approve.sh` now writes, after `human-approved`, one `gate-released`
-    with `gate: regression-risk` and `via: approve`. The lookup treats any
-    `gate-released` after an approval-type `gate-held` as its release
-    (GitHub #945, open, not fixed here). This pins that the new record does
-    not make that worse: with it, the lookup answers exactly as it does for
-    an approval followed by the entry gate's own release, at every point of
-    the sequence. Before the entry gate has run again, the hold is still
-    reported when the approval carried no acknowledgement, and the
-    acknowledgement's release alone ends it — the #945 behaviour, which
-    exists today for a `regression-ack.sh` release and is recorded here,
-    not endorsed.
+    `approve.sh` writes, after `human-approved`, one `gate-released` with
+    `gate: regression-risk` and `via: approve`. A release closes only a hold
+    of its own gate (#945, fixed): until the entry gate runs again and
+    writes its own release, the entry hold is still reported, with or
+    without the acknowledgement. The focused cases are in
+    `test_gate_release_pairing.py`.
     """
 
     def setUp(self):
@@ -2859,7 +2854,7 @@ class TestHoldLookupWithCombinedApproval(unittest.TestCase):
                    'risk': 'a' * 64, 'via': 'approve'}
     ENTRY_RELEASE = {'provenance': 'human'}
 
-    def test_same_answer_as_the_entry_gates_own_release(self):
+    def test_only_the_entry_gates_own_release_ends_it(self):
         answers = {}
         for tid, release in (('TST-L1', self.ENTRY_RELEASE),
                              ('TST-L2', self.VIA_APPROVE)):
@@ -2872,19 +2867,19 @@ class TestHoldLookupWithCombinedApproval(unittest.TestCase):
             self._emit(tid, 'gate-released', release)
             got.append(self._held(tid))
             answers[tid] = got
-        self.assertEqual(answers['TST-L1'], answers['TST-L2'])
-        # An approval alone does not end the hold for the lookup; a release
-        # after it does.
-        self.assertEqual(answers['TST-L2'], [1, 1, None])
+        # An approval alone does not end the hold for the lookup; the entry
+        # gate's release after it does, the acknowledgement's does not.
+        self.assertEqual(answers['TST-L1'], [1, 1, None])
+        self.assertEqual(answers['TST-L2'], [1, 1, 1])
 
     def test_full_sequence_with_both_releases(self):
         """approve.sh's records, then the entry gate's own release when the
-        router runs again: no hold at either point, as without `via`."""
+        router runs again: held until that release."""
         tid = 'TST-L3'
         self._emit(tid, 'gate-held', {'reason': 'complex-ticket'})
         self._emit(tid, 'human-approved', {'provenance': 'human'})
         self._emit(tid, 'gate-released', self.VIA_APPROVE)
-        self.assertIsNone(self._held(tid))
+        self.assertEqual(self._held(tid), 1)
         self._emit(tid, 'gate-released', self.ENTRY_RELEASE)
         self.assertIsNone(self._held(tid))
 

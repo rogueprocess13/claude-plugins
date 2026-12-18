@@ -334,10 +334,10 @@ class ManagedTest(_Base):
     def test_the_codes(self):
         self.passing()
         sup = self.sup(self.deployment(managed=True))
-        # No recorder, no server: both guards and the routes cannot be asked.
+        # No recorder: both guards refuse and the judge waits (never an
+        # error, bug round B2). No server: the routes cannot be asked.
         self.assertEqual(self.codes(sup), (
-            'CONTROL_FACTS_OFF', '',
-            'ENFORCEMENT_INCOMPLETE_GUARD_JUDGE_ROUTES'))
+            'CONTROL_FACTS_OFF', '', 'ENFORCEMENT_INCOMPLETE_ROUTES'))
         sup._control_facts = True
         self.assertEqual(self.codes(sup)[:2], ('RECORDER_MISSING', ''))
         sup._facts = mock.Mock()

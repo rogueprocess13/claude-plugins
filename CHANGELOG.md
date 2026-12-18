@@ -17,6 +17,36 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## fleet-controller 0.139.4 (2026-12-18) — bug round B2: no crash without a recorder, one start per queue entry, a release closes its own gate
+
+- A managed fleetd whose recorder did not start (`_facts` is None) raised
+  `AttributeError` from `_enforce_settled` in every path that asks whether a
+  ticket's facts are settled. It now answers no: the guards refuse, the
+  judge and the hold passes wait with `NOT_READY` (the queue pass, the
+  decision hold pass, `_see_questions`, the last-step question check), and
+  nothing starts. The self-check still fails with `RECORDER_MISSING` and
+  `_enforce_ready` says the same. The self-check's `enforcement` item now
+  finds both guards and the judge in place with no recorder, so its code
+  there is `ENFORCEMENT_INCOMPLETE_ROUTES` only when no server runs.
+- Managed: the spawn queue entry a ticket was started from is removed under
+  the writers' sidecar lock (`{queue}.lock`, as `fleet-dispatch.sh` and the
+  dashboard take it) also when a person's click rewrote it during the start
+  (`claim_queued` changes `by`, `timestamp`, `wait_for_blockers` only). Before,
+  removal was by entry, so the rewritten entry stayed and a later pass
+  started the ticket again. A dropped entry still goes by entry, and an
+  entry that is not a rewrite (another reason) still stays. fleetd waits for
+  the lock at most `QUEUE_LOCK_WAIT_SECS` (5); a started ticket whose entry
+  could not be removed is taken by no later pass until it is. Not managed:
+  unchanged.
+- `_find_unreleased_gate_hold` (#945): a `gate-released` closes only a hold
+  of its own gate (`data.gate`, `entry` when absent, the pairing
+  `human-cost-report.sh` uses). A regression-risk acknowledgement no longer
+  ends an entry-gate hold; the entry gate's own release does. Records with no
+  `data` behave as before.
+- Tests: `fleetd/tests/test_enforce_no_recorder.py`,
+  `test_queue_take_once.py` (a concurrent writer under the lock),
+  `test_gate_release_pairing.py`.
+
 ## 0.223.1 / fleet-controller 0.139.2 (2026-12-17) — the ticket workspace is found in the tickets root
 
 - Under phase dispatch fleetd looked for a ticket's workspace (`<TID>--slug`)

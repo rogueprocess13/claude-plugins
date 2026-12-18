@@ -3355,10 +3355,58 @@ def _read_queue_entries(state_dir):
     yield from entries
 
 
-def _remove_consumed_entries(state_dir, consumed_tids, entries=()):
+#: Managed: how long fleetd waits for the spawn queue's sidecar lock before
+#: it leaves the removal to its next pass. The writers wait as long
+#: (`flock -w 5` in fleet-dispatch.sh, the dashboard's control queue).
+QUEUE_LOCK_WAIT_SECS = 5
+
+
+class QueueLockTimeout(TimeoutError):
+    """The spawn queue's sidecar lock was not had in time."""
+
+
+def _flock_queue(fd, wait):
+    """Take the queue's sidecar lock on `fd`: blocking when `wait` is None,
+    else for at most `wait` seconds (`QueueLockTimeout`)."""
+    if wait is None:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise QueueLockTimeout('spawn queue lock') from None
+            time.sleep(0.05)
+
+
+#: What a person's click changes in an entry that waits (the dashboard's
+#: `claim_queued`, under the queue lock). Every other field stays.
+QUEUE_CLAIM_KEYS = ('by', 'timestamp', 'wait_for_blockers')
+
+
+def _queue_claim_of(found, entry):
+    """Whether queue entry `found` is `entry` as a click left it: equal but
+    for `QUEUE_CLAIM_KEYS`."""
+    if not isinstance(found, dict) or found.get('tid') != entry.get('tid'):
+        return False
+
+    def rest(e):
+        return {k: v for k, v in e.items() if k not in QUEUE_CLAIM_KEYS}
+    return rest(found) == rest(entry)
+
+
+def _remove_consumed_entries(state_dir, consumed_tids, entries=(),
+                             wait=None, started=()):
     """Rewrite the spawn queue without entries whose TIDs are in `consumed_tids`,
     and without the very `entries` named (managed: one that a person changed
-    since it was read stays). Not written: the file is as it was.
+    since it was read stays). Not written: the file is as it was. `wait`:
+    at most this many seconds for the lock (`QueueLockTimeout`, nothing
+    written); None waits as long as it takes. `started` (managed): entries
+    a ticket was started from; each goes also when a click rewrote it after
+    fleetd read it (`_queue_claim_of`), as that click is the same start.
 
     The read-modify-rewrite is serialized against concurrent appends with the
     SAME sidecar lock file the bash append path uses
@@ -3368,7 +3416,7 @@ def _remove_consumed_entries(state_dir, consumed_tids, entries=()):
     The file is re-read under the lock so entries appended since the initial
     (unlocked) scan are kept rather than clobbered.
     """
-    if not consumed_tids and not entries:
+    if not consumed_tids and not entries and not started:
         return
     queue_file = _queue_file_path(state_dir)
     if not queue_file.is_file():
@@ -3377,8 +3425,10 @@ def _remove_consumed_entries(state_dir, consumed_tids, entries=()):
     lock_file = Path(str(queue_file) + '.lock')
     kept = []
     with open(lock_file, 'a') as lock_fd:
-        fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX)
+        _flock_queue(lock_fd.fileno(), wait)
         try:
+            if not queue_file.is_file():
+                return
             with open(queue_file) as f:
                 for line in f:
                     line = line.strip()
@@ -3390,7 +3440,9 @@ def _remove_consumed_entries(state_dir, consumed_tids, entries=()):
                         kept.append(line)
                         continue
                     if (entry.get('tid', '') not in consumed_tids
-                            and entry not in entries):
+                            and entry not in entries
+                            and not any(_queue_claim_of(entry, one)
+                                        for one in started)):
                         kept.append(line)
 
             if kept:
@@ -5044,6 +5096,18 @@ def _hold_text(value):
     return value.encode('utf-8', 'replace').decode('utf-8')
 
 
+def _outbox_gate(rec):
+    """The gate of a `gate-held` or `gate-released` outbox record:
+    `data.gate`, `entry` when it is absent or empty. A gate that is no text
+    is a value equal to no other, so it neither closes nor is closed by
+    another record."""
+    data = rec.get('data')
+    gate = data.get('gate') if isinstance(data, dict) else None
+    if gate is None or gate == '':
+        return 'entry'
+    return gate if isinstance(gate, str) else object()
+
+
 def _find_unreleased_gate_hold(state_dir, tid):
     """The latest unreleased approval-type `gate-held` outbox event for
     `tid`, or `None` (tracker-inbound-approval, Track B Phase B4).
@@ -5074,8 +5138,16 @@ def _find_unreleased_gate_hold(state_dir, tid):
     A line that is no JSON object is skipped. A `gate-held` record whose
     reason cannot be read (`data` is no object, or the reason no text) is a
     hold: it is returned with the reason `''`.
+
+    A release closes only a hold of its own gate (#945): `data.gate`,
+    `entry` when absent, the pairing `human-cost-report.sh` uses. So a
+    regression-risk acknowledgement (`gate-released` with `data.gate:
+    "regression-risk"`) does not end an entry-gate hold. A record with no
+    `data` is of the entry gate, as before. (A regression-risk `gate-held`
+    has no approval reason and is not looked at here.)
     """
     latest_held = None
+    held_gate = None
     released_after_latest = False
     log = _worker_file.LogLines(_outbox_path(state_dir, tid),
                                 what='outbox read')
@@ -5092,11 +5164,14 @@ def _find_unreleased_gate_hold(state_dir, tid):
             reason = data.get('reason') if isinstance(data, dict) else data
             if reason is not None and not isinstance(reason, str):
                 latest_held = {**rec, 'data': {'reason': ''}}
+                held_gate = _outbox_gate(rec)
                 released_after_latest = False
             elif reason in _GATE_HOLD_APPROVAL_REASONS:
                 latest_held = rec
+                held_gate = _outbox_gate(rec)
                 released_after_latest = False
-        elif event == 'gate-released' and latest_held is not None:
+        elif (event == 'gate-released' and latest_held is not None
+              and _outbox_gate(rec) == held_gate):
             released_after_latest = True
     if log.reason:
         return None
@@ -7802,6 +7877,10 @@ class Supervisor:
         # Tickets whose worker the spawner does not start, and the spawn
         # each of them is to repeat. With the local backend both stay empty.
         self._spawn_retry = {}
+        # Managed: tid -> the queue entry it was started from, while that
+        # entry could not be removed (the queue lock was not had in time).
+        # The queue pass takes no entry of these and removes theirs first.
+        self._queue_taken = {}
         # Managed or a bad deployment file only: steps that could not be
         # queued (tid -> (position, entry)), and until when the ledger
         # counts as busy.
@@ -8159,11 +8238,24 @@ class Supervisor:
         return code
 
     def _enforce_settled(self, tid):
-        """Whether the facts of `tid` hold every boundary so far."""
+        """Whether the facts of `tid` hold every boundary so far. No with no
+        recorder (a managed fleetd whose recorder did not start), never an
+        error."""
+        if self._facts is None:
+            return False
         if self._enforce_busy() and tid != self._enforce_busy_by:
             return False
         return not self._enforce_timed(
             tid, lambda: '' if self._facts.settle(tid) else 'FACTS_PENDING')
+
+    def _enforce_wait_code(self, tid):
+        """'' when `_enforce_settled`, else the code to wait with:
+        `NOT_READY` with no recorder (its self-check fails with
+        `RECORDER_MISSING`, and `_enforce_ready` says that), else
+        `FACTS_PENDING` (the ledger is busy)."""
+        if self._enforce_settled(tid):
+            return ''
+        return 'NOT_READY' if self._facts is None else 'FACTS_PENDING'
 
     def _loop_counters(self, tid, lines, log_file):
         """`phase_dispatch.resolve_loop_counters` for the ticket. Managed:
@@ -8183,8 +8275,9 @@ class Supervisor:
         """Managed: what this queue entry may do (`enforce.start_rule`), or
         None when that is not known now. The end of the last run is settled
         first, or it would be read as not over."""
-        if not self._enforce_settled(tid):
-            self._spawn_holds.refused(tid, 'FACTS_PENDING')
+        code = self._enforce_wait_code(tid)
+        if code:
+            self._spawn_holds.refused(tid, code)
             return None
         self._spawn_holds.answered(tid, 'FACTS_PENDING')
         facts = self._facts
@@ -8353,8 +8446,9 @@ class Supervisor:
         if not self._deployment.managed:
             return
         facts = self._facts
-        if not self._enforce_settled(tid):
-            raise EnforceRefused(tid, 'FACTS_PENDING')
+        code = self._enforce_wait_code(tid)
+        if code:
+            raise EnforceRefused(tid, code)
         start = facts.start_of(tid)
         if start is None or start['epoch'] != facts.epoch_of(tid):
             raise EnforceRefused(tid, 'NO_START_RECORD')
@@ -8405,8 +8499,9 @@ class Supervisor:
         policy approval the rule asks for is written, and the rule is asked
         once more."""
         facts, wait = self._facts, _enforce.WAIT
-        if not self._enforce_settled(tid):
-            return wait, 'FACTS_PENDING', ''
+        code = self._enforce_wait_code(tid)
+        if code:
+            return wait, code, ''
         start = facts.start_of(tid)
         if start is None or start['epoch'] != facts.epoch_of(tid):
             return wait, 'NO_START_RECORD', ''
@@ -8581,12 +8676,13 @@ class Supervisor:
         """What is asked and answered now is in the ledger: '' or a wait
         code. First the answers of persons, then the questions of notes.md
         and of a worker's hold block."""
+        if self._facts is None:
+            return 'NOT_READY'
         block, asked = self._hold_block(tid)
         code = self._facts.see_questions(
             tid, [text for text, _options in asked], position,
             self._resolve_generation(tid), block)
-        return code or ('' if self._enforce_settled(tid)
-                        else 'FACTS_PENDING')
+        return code or self._enforce_wait_code(tid)
 
     def _open_block_texts(self, tid):
         """The questions of a worker's unreleased hold block that nobody
@@ -8647,6 +8743,10 @@ class Supervisor:
         if not self._deployment.managed:
             return None
         code = self._see_questions(tid, 'STEP_6')
+        if self._facts is None:  # no recorder: nothing is known
+            self._spawn_holds.refused(tid, code)
+            self._park_step_locked(tid, 'STEP_6', 0, 'enforce-resume', code)
+            return False
         found = self._facts.open_of(tid)
         if self._merged(tid):
             texts = self._facts.open_texts(tid, self._open_block_texts(tid))
@@ -8804,8 +8904,9 @@ class Supervisor:
             return
         if (self._facts_manifest(tid) or {}).get('stage'):
             holds.not_cancelled(tid)  # an unreadable manifest is no answer
-        if not self._enforce_settled(tid):
-            holds.refused(tid, 'FACTS_PENDING')
+        code = self._enforce_wait_code(tid)
+        if code:
+            holds.refused(tid, code)
             return
         # After a code only a person can put right, the request is tried
         # again on its time; an answer is looked for in every cycle.
@@ -8912,8 +9013,9 @@ class Supervisor:
             # Before anything is placed: the folder is the live worker's.
             raise SpawnError(f'{tid}: a worker of it is running')
         facts = self._facts
-        if not self._enforce_settled(tid):
-            raise EnforceRefused(tid, 'FACTS_PENDING')
+        code = self._enforce_wait_code(tid)
+        if code:
+            raise EnforceRefused(tid, code)
         start = facts.start_of(tid)
         answer = _enforce.judge_aux(
             (aux or {}).get('kind'),
@@ -10905,6 +11007,8 @@ class Supervisor:
                 break
 
             tid = entry['tid']
+            if managed and tid in self._queue_taken:
+                continue  # started from it already; it goes below
             if tid in pinned_tids or tid in in_memory:
                 if managed and tid in pins:
                     self._blocked[tid] = [
@@ -11073,7 +11177,10 @@ class Supervisor:
                     started = self._dispatch_phase_locked(tid, reason)
                 if started:
                     consumed.add(tid)
-                    gone.append(entry)
+                    if managed:
+                        self._queue_taken[tid] = entry
+                    else:
+                        gone.append(entry)
                 if self._enforce_busy():
                     break
                 continue
@@ -11118,19 +11225,32 @@ class Supervisor:
             _store_record_spawn(
                 str(self._state_dir), tid, pid, generation, reason, session_id)
             consumed.add(tid)
-            gone.append(entry)
+            if managed:
+                self._queue_taken[tid] = entry
+            else:
+                gone.append(entry)
             print(
                 f"fleetd[{os.getpid()}]: spawned {tid} (pid {pid}, "
                 f"gen={generation})"
             )
 
-        if consumed or gone:
+        if consumed or gone or (managed and self._queue_taken):
             if managed:
-                # By entry: a click that replaced one meanwhile stays.
+                # By entry: a click that replaced one meanwhile stays. The
+                # entry a ticket was started from goes also when a click
+                # rewrote it during the start: that click is this start,
+                # not a second one. Under the writers' lock, waited for at
+                # most QUEUE_LOCK_WAIT_SECS; a started ticket whose entry
+                # stays is in `_queue_taken` until it goes.
+                taken = dict(self._queue_taken)
                 try:
-                    _remove_consumed_entries(self._state_dir, (), gone)
-                    for entry in gone:
+                    _remove_consumed_entries(
+                        self._state_dir, (), gone, wait=QUEUE_LOCK_WAIT_SECS,
+                        started=list(taken.values()))
+                    for entry in [*gone, *taken.values()]:
                         self._spawn_holds.removed(entry['tid'])
+                    for tid in taken:
+                        self._queue_taken.pop(tid, None)
                 except OSError as exc:
                     # They stay. One that was used starts nothing again.
                     print(f"fleetd[{os.getpid()}]: queue entries not removed "
