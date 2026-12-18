@@ -17,6 +17,37 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.7 (2026-12-18) — bug round B7: wiki checks read date expiries, keep backticks as text, follow sub-indexes
+
+Issue #1025. The wiki checks only report; nothing stops or holds on them.
+
+- `lib/wiki-check.sh`: `stale_after` may be a number of days or a date
+  (`YYYY-MM-DD`, quoted or not). A date that is past now decays the file;
+  before, the comparison failed silently and the file stayed `fresh`. Any
+  other value is reported as `frontmatter=incomplete:stale_after`. Dates are
+  read with `date -u -d YYYY-MM-DD`, which GNU and BusyBox date both take.
+- `lib/wiki-check.sh`: a backticked `*` is no longer expanded to file names
+  in the current directory, so `unknown_classes` no longer depends on where
+  the script runs.
+- `lib/wiki-check.sh`: a tree or `--changed-only` scan skips `decisions/`
+  (ADRs follow the `adr-store.sh` schema, which `adr-check.sh` checks), and
+  `verified_against: {repo: "", sha: ""}` means "no source repo" in any file,
+  not only in the three scaffolded files.
+- `lib/wiki-verify.sh`: only the root `index.md` is left out of the registry
+  check. A root row is an orphan only when its file does not exist, and the
+  files a registered sub-index's File Registry lists (relative to its folder,
+  or from the wiki root) count as registered, at any depth.
+- `lib/wiki-bootstrap.sh`: `glossary.md`, `app/navigation.md` and
+  `app/knowledge.md` are scaffolded with `type` and `description`, and an
+  unquoted `verified_at` date. Existing files are not changed.
+- New findings an existing wiki may show: `freshness=decayed` for a file
+  whose `stale_after` date is past; `incomplete:stale_after` for a value that
+  is neither days nor a date; `UNREGISTERED_FILE` for a sub-index `index.md`
+  that has no row in the root registry (and for the files only it lists).
+  Findings that go away: ADRs under `decisions/` in `wiki-check.sh`, the
+  empty pair outside the three scaffolded files, `ORPHANED_REGISTRY_ROW` for a
+  row naming an existing sub-index, glossary or ADR file, and
+  `UNREGISTERED_FILE` for files a registered sub-index lists.
 ## 0.223.6 (2026-12-18) — bug round B5: gate reconcile records every round of answers
 
 - `gate-reconcile-finish.sh amend` (#946) numbered an amendment by the held

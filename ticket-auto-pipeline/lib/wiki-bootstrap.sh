@@ -68,17 +68,22 @@ Parsed by `lib/prescan-route.sh` for deterministic keyword→file routing.
 EOF
 }
 
+# Content-file frontmatter (#1025): `type` and `description` for a wiki's own
+# lint (wiki-check.sh does not require them), then the keys wiki-check.sh
+# lints. Dates are unquoted YYYY-MM-DD; stale_after is days or such a date.
 _wb_glossary_template() {
   local today
   today=$(_adr_now_date)
   cat <<EOF
 ---
+type: glossary
+description: Settled terms for this wiki and its ADRs, with the synonyms to avoid.
 services: []
 entities: []
 flows: []
 keywords: [glossary]
 related: []
-verified_at: "${today}"
+verified_at: ${today}
 verified_against: {repo: "", sha: ""}
 stale_after: 90
 verified: machine-verified
@@ -98,12 +103,13 @@ EOF
 # header holds no `##` heading: lib/app-knowledge-path.sh reads a file with
 # no `##`/`###` heading other than `## Errata` as "nothing moved here yet".
 _wb_app_template() {
-  local kind="$1" today title keyword body
+  local kind="$1" today title keyword body desc
   today=$(_adr_now_date)
   case "$kind" in
   navigation)
     title="Navigation Hints"
     keyword="navigation"
+    desc="Click paths to the app's pages, by feature area."
     body="Click paths to the app's pages, one \`##\` entry per feature area, each
 with \`Path\`, \`Steps\`, \`Last verified\` and \`Learned from\`.
 \`wiki-maintenance\` owns this file: skills do not edit entries here, they
@@ -113,6 +119,7 @@ use a hint's URL for direct navigation; follow its clicks."
   knowledge)
     title="App Knowledge"
     keyword="app-knowledge"
+    desc="Business, role and UI rules of the app, by feature area."
     body="Business rules, role rules and quirks of the app, one \`##\` section per
 feature area. Each rule keeps the ticket it was \`Learned from\`.
 \`wiki-maintenance\` owns this file: skills do not edit sections here, they
@@ -122,12 +129,14 @@ folds those in."
   esac
   cat <<EOF
 ---
+type: ${keyword}
+description: ${desc}
 services: []
 entities: []
 flows: []
 keywords: [${keyword}]
 related: []
-verified_at: "${today}"
+verified_at: ${today}
 verified_against: {repo: "", sha: ""}
 stale_after: 90
 verified: machine-verified
@@ -158,6 +167,7 @@ _wb_registry_paths() {
         v = substr(v, RSTART + 2, RLENGTH - 3)
         sub(/#.*$/, "", v)
       }
+      gsub(/\/\/+/, "/", v)
       sub(/^\.\//, "", v)
       if (v != "" && v != "File" && v != "(no entries yet)") print v
     }' "$1"

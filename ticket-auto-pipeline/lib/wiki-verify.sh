@@ -54,9 +54,59 @@ _wv_finding() {
 
 # ── registry completeness (task 8.2) ────────────────────────────────────────
 # Checks index.md's File Registry table against the filesystem in both
-# directions. Excludes index.md, glossary.md, and decisions/** — those carry
-# their own indices/checks (decisions-index consistency, below) rather than
-# a File Registry row. Rows are read by wiki-bootstrap.sh's _wb_registry_paths.
+# directions. Excludes the root index.md, glossary.md and decisions/** —
+# those carry their own indices/checks (decisions-index consistency, below)
+# rather than a File Registry row. Rows are read by wiki-bootstrap.sh's
+# _wb_registry_paths.
+#
+# Sub-indexes (#1025): an index.md in a subfolder is a wiki file like any
+# other and needs a row. A registered sub-index's own File Registry rows
+# register their files too, each read relative to the sub-index's folder, or
+# from the wiki root when only that path exists. Its rows are not checked for
+# orphans: only the root registry is. A sub-index past the walk's bounds is
+# not read and gets a SUB_INDEX_NOT_READ note.
+
+# _wv_norm <path>: the path with `.`, `..` and empty segments resolved, or
+# nothing (rc 1) when it starts with `/` or leaves the wiki root.
+_wv_norm() {
+  local p="$1" seg out=() segs=()
+  case "$p" in /* | "") return 1 ;; esac
+  IFS=/ read -r -a segs <<<"$p" || true
+  for seg in "${segs[@]}"; do
+    case "$seg" in
+    "" | .) ;;
+    ..)
+      [ "${#out[@]}" -gt 0 ] || return 1
+      unset 'out[${#out[@]}-1]'
+      ;;
+    *) out+=("$seg") ;;
+    esac
+  done
+  [ "${#out[@]}" -gt 0 ] || return 1
+  local IFS=/
+  echo "${out[*]}"
+}
+
+# _wv_sub_rows <wiki_root> <sub-index relpath>: normalised wiki-relative
+# paths its File Registry lists; rows outside the wiki are dropped.
+_wv_sub_rows() {
+  local wiki_root="$1" sub="$2" dir p a b
+  dir="${sub%/*}"
+  while IFS= read -r p; do
+    [ -z "$p" ] && continue
+    a=$(_wv_norm "$dir/$p") || a=""
+    b=$(_wv_norm "$p") || b=""
+    if [ -n "$a" ] && { [ -f "$wiki_root/$a" ] || [ -z "$b" ] || [ ! -f "$wiki_root/$b" ]; }; then
+      echo "$a"
+    elif [ -n "$b" ]; then
+      echo "$b"
+    fi
+  done < <(_wb_registry_paths "$wiki_root/$sub")
+}
+
+# Bounds on the sub-index walk: how deep it follows, and how many it reads.
+WV_SUB_MAX_DEPTH=8
+WV_SUB_MAX_VISITS=200
 
 _wv_check_registry() {
   local wiki_root="$1"
@@ -68,32 +118,58 @@ _wv_check_registry() {
     registered+=("$f")
   done < <(_wb_registry_paths "$index_path")
 
-  local reg_joined=","
-  for f in "${registered[@]}"; do reg_joined="${reg_joined}${f},"; done
+  for f in "${registered[@]}"; do
+    [ -f "$wiki_root/$f" ] ||
+      _wv_finding "ORPHANED_REGISTRY_ROW" "$index_path" "registry names '${f}', which does not exist"
+  done
 
-  local fs_files=() rel
+  # Registered sub-indexes, followed up to WV_SUB_MAX_DEPTH levels and
+  # WV_SUB_MAX_VISITS reads; paths are normalised, so each is read once.
+  local reg_joined="," queue=() depth=() sub p n d
+  for f in "${registered[@]}"; do
+    n=$(_wv_norm "$f") || continue
+    reg_joined="${reg_joined}${n},"
+    case "$n" in */index.md)
+      queue+=("$n")
+      depth+=(1)
+      ;;
+    esac
+  done
+  local qi=0
+  while [ "$qi" -lt "${#queue[@]}" ] && [ "$qi" -lt "$WV_SUB_MAX_VISITS" ]; do
+    sub="${queue[$qi]}"
+    d="${depth[$qi]}"
+    qi=$((qi + 1))
+    [ -f "$wiki_root/$sub" ] || continue
+    while IFS= read -r p; do
+      case "$reg_joined" in *",${p},"*) continue ;; esac
+      reg_joined="${reg_joined}${p},"
+      case "$p" in */index.md)
+        if [ "$d" -lt "$WV_SUB_MAX_DEPTH" ]; then
+          queue+=("$p")
+          depth+=($((d + 1)))
+        elif [ -f "$wiki_root/$p" ]; then
+          _wv_finding "SUB_INDEX_NOT_READ" "$wiki_root/$p" "note: deeper than ${WV_SUB_MAX_DEPTH} sub-index levels; files only it lists show as unregistered"
+        fi
+        ;;
+      esac
+    done < <(_wv_sub_rows "$wiki_root" "$sub")
+  done
+  while [ "$qi" -lt "${#queue[@]}" ]; do
+    [ ! -f "$wiki_root/${queue[$qi]}" ] ||
+      _wv_finding "SUB_INDEX_NOT_READ" "$wiki_root/${queue[$qi]}" "note: past ${WV_SUB_MAX_VISITS} sub-index reads; files only it lists show as unregistered"
+    qi=$((qi + 1))
+  done
+
+  local rel
   while IFS= read -r f; do
     rel="${f#"$wiki_root"/}"
-    fs_files+=("$rel")
-  done < <(find "$wiki_root" -type f -name '*.md' \
-    ! -name 'index.md' ! -name 'glossary.md' ! -path '*/decisions/*' 2>/dev/null | sort)
-
-  local fs_joined=","
-  for f in "${fs_files[@]}"; do fs_joined="${fs_joined}${f},"; done
-
-  for f in "${registered[@]}"; do
-    case "$fs_joined" in
-    *",${f},"*) ;;
-    *) _wv_finding "ORPHANED_REGISTRY_ROW" "$index_path" "registry names '${f}', which does not exist" ;;
-    esac
-  done
-
-  for f in "${fs_files[@]}"; do
     case "$reg_joined" in
-    *",${f},"*) ;;
-    *) _wv_finding "UNREGISTERED_FILE" "$wiki_root/$f" "no File Registry row in index.md" ;;
+    *",${rel},"*) ;;
+    *) _wv_finding "UNREGISTERED_FILE" "$wiki_root/$rel" "no File Registry row in index.md" ;;
     esac
-  done
+  done < <(find "$wiki_root" -type f -name '*.md' ! -path "$wiki_root/index.md" \
+    ! -name 'glossary.md' ! -path '*/decisions/*' 2>/dev/null | sort)
 }
 
 # ── related: link integrity (task 8.3) ──────────────────────────────────────

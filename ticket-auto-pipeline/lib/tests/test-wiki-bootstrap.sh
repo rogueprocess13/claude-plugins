@@ -13,10 +13,10 @@ FAIL=0
 _run() {
   local name="$1"
   shift
-  set +e
-  "$@"
-  local rc=$?
-  set -e
+  # `|| rc=$?`: a helper inside a test may turn errexit back on, and a
+  # failing test must still be counted, not end the run.
+  local rc=0
+  "$@" || rc=$?
   if [ $rc -eq 0 ]; then
     echo "PASS: $name"
     ((PASS++)) || true
@@ -475,6 +475,21 @@ test_manifest_not_written_without_wiki_root() {
   [ "$ok" = "1" ]
 }
 
+# ── test: #1025, every scaffolded content file has type and description ────
+# and writes its dates unquoted, so a stricter wiki lint can read them.
+test_scaffold_type_description() {
+  _setup
+  _bootstrap
+  local ok=1 f
+  for f in glossary.md app/navigation.md app/knowledge.md; do
+    grep -qE '^type: [a-z-]+$' "$_wiki/$f" || ok=0
+    grep -qE '^description: .{10,}$' "$_wiki/$f" || ok=0
+    grep -qE '^verified_at: [0-9]{4}-[0-9]{2}-[0-9]{2}$' "$_wiki/$f" || ok=0
+  done
+  _teardown
+  [ "$ok" = "1" ]
+}
+
 # ── run ──────────────────────────────────────────────────────────────────────
 
 FILTER="${1:-}"
@@ -485,7 +500,7 @@ for t in test_full_scaffold test_index_schema test_glossary_frontmatter \
   test_term_drift_ignores_glossary_itself test_app_files_scaffolded \
   test_app_files_left_alone test_app_files_added_to_existing_wiki \
   test_app_rows_match_table_shape test_app_rows_not_duplicated_when_linked \
-  test_scaffold_clean_for_wiki_check \
+  test_scaffold_clean_for_wiki_check test_scaffold_type_description \
   test_foreign_index_not_edited test_manifest_for_wiki_with_headings \
   test_manifest_not_for_foreign_folder test_manifest_existing_left_alone \
   test_manifest_person_marks_older_wiki \
