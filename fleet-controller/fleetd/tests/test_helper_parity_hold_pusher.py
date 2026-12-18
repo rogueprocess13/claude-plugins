@@ -12,8 +12,9 @@ itself runs.
 
 Five sites are meant to differ, and only in their argument list
 (`_meant_to_change`): the two tracker reads of the human-hold probe, the
-hold-released event and the stalled-projection notice (with a ticket, and
-with none: the empty string, as before).
+hold-released event (also its key and data since #948) and the
+stalled-projection notice (with a ticket, and with none: the empty string,
+as before).
 """
 import json
 import sys
@@ -52,7 +53,9 @@ STARTS = {
 
 _LIB = '<TMP>/plugin/lib'
 _READ = 'source "$1"; "$2" "${@:3}"'
-_EMIT = 'source "$1"; emit_event "$2" human-hold-released \'{}\''
+_EMIT = ('source "$1"; if [ -n "$3" ]; then '
+         'emit_event --idem "$3" "$2" human-hold-released "$4"; '
+         'else emit_event "$2" human-hold-released "$4"; fi')
 _NOTIFY = 'source "$1" && fleet_slack_post "$2" "$3" "$4"'
 _PROBE = [
     ['bash', '-c', _READ, 'bash', _LIB + '/linear-api.sh', 'get_me'],
@@ -70,7 +73,8 @@ def _meant_to_change(scenario):
         'gate_hold.probe_human_answer': _PROBE,
         'gate_hold.probe_human_answer.timeout': _PROBE,
         'gate_hold._emit_human_hold_released': [
-            ['bash', '-c', _EMIT, 'bash', _LIB + '/events.sh', 'TST-1']],
+            ['bash', '-c', _EMIT, 'bash', _LIB + '/events.sh', 'TST-1', '',
+             '{"hold_id": ""}']],
         'pusher._notify_stalled': [
             ['bash', '-c', _NOTIFY, 'bash',
              '<TMP>/fleet-lib/fleet-notify.sh', 'TST-1', '<TMP>/state',

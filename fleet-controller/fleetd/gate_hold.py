@@ -288,7 +288,8 @@ def _gate_stop_recorded_for_hold(log_file, hold_id, held_at, tid=''):
 
 def reconcile_hold(table, tid, ticket_row, log_file, hb_log_file='',
                    lib_dir=None, entry_gate=None, answer_probe=None,
-                   reapprove_gate=None, facts_on=False, decision_probe=None):
+                   reapprove_gate=None, facts_on=False, decision_probe=None,
+                   fetch_probes=None):
     """Decide the fate of one held ticket, dispatched by its `hold_kind`.
 
     An unregistered kind resolves to `UNAVAILABLE` rather than a guess —
@@ -311,6 +312,9 @@ def reconcile_hold(table, tid, ticket_row, log_file, hb_log_file='',
     log-plus-manifest shortcut off. It is never read from the environment,
     so a facts directory name inherited by a flag-off fleetd changes
     nothing here.
+    `fetch_probes` is the path of fleetd's own count of failed tracker
+    reads per gate hold (`note_fetch_probe`); None counts the probe lines
+    in the pipeline log, as before.
     `decision_probe` gives the answer a person gave to the question of a
     `'decision'` hold (managed only), '' for none yet. Such a hold is asked
     about before anything else: the log, which a worker can write, has no
@@ -351,7 +355,7 @@ def reconcile_hold(table, tid, ticket_row, log_file, hb_log_file='',
         entry_gate=entry_gate, held_at=held_at,
         fenced_generation=fenced_generation, answer_probe=answer_probe,
         hold_reason=hold_reason, reapprove_gate=reapprove_gate,
-        facts_on=bool(facts_on))
+        facts_on=bool(facts_on), fetch_probes=fetch_probes)
 
 
 #: A hold that asks a person through the decision ledger, and the step each
@@ -378,7 +382,7 @@ def _reconcile_gate_hold(table, tid, cycle, position, hold_id,
                          lib_dir=None, entry_gate=None, held_at='',
                          fenced_generation=None, answer_probe=None,
                          hold_reason='', reapprove_gate=None,
-                         facts_on=False):
+                         facts_on=False, fetch_probes=None):
     """The `'gate'` release predicate: today's `run_entry_gate`, unchanged.
 
     A hold the reapprove gate set (`hold_reason` in
@@ -474,8 +478,12 @@ def _reconcile_gate_hold(table, tid, cycle, position, hold_id,
         # gate-stopping — the same silent-hold failure shape as the CRE-9
         # 160-hour incident, just with a different root cause.
         if not reapprove and _is_gate_fetch_failure_hold(lines):
-            attempts = _count_gate_fetch_probe_attempts(
-                log_file, held_at) + 1
+            # Counted in fleetd's own file, which no worker writes; the
+            # log's probe lines only when that file cannot be used.
+            attempts = note_fetch_probe(fetch_probes, tid, hold_id)
+            if attempts is None:
+                attempts = _count_gate_fetch_probe_attempts(
+                    log_file, held_at) + 1
             if attempts >= gate_fetch_hold_max_attempts():
                 stop_msg = (f'LINEAR_FETCH_FAILED — unreadable tracker '
                             f'persisted across {attempts} reconcile probes; '
@@ -706,6 +714,70 @@ def gate_fetch_hold_max_attempts():
     return value if value > 0 else 3
 
 
+def note_fetch_probe(path, tid, hold_id):
+    """One more failed tracker read of the gate hold `hold_id` of `tid`,
+    counted in fleetd's own file `path` (kind `gate-fetch-probes`): the
+    new count, or None when there is no path or no hold id, or the file
+    cannot be read or written (the caller then counts the log's lines).
+
+    The file is `{tid: [hold_id, count]}`: one entry per ticket, so a new
+    hold of the ticket begins at 1. A worker does not write it, so it
+    cannot lower the count, as it could by editing the pipeline log. A file
+    that does not parse, is not an object or is too large is said in one
+    line and written fresh, so the log is not counted from then on.
+    """
+    if not path or not hold_id:
+        return None
+    got = worker_file.read_json_path(str(path), _FETCH_PROBES_LIMIT)
+    if got.ok:
+        data = got.data
+    elif got.reason == worker_file.ABSENT:
+        data = {}
+    elif got.reason in _FETCH_PROBES_FRESH:
+        print(f'fleetd[{os.getpid()}]: {Path(path).name}: {got.reason}; '
+              f'written fresh, the counts in it are lost', file=sys.stderr)
+        data = {}
+    else:
+        return None
+    held = data.get(tid)
+    count = (held[1] if isinstance(held, list) and len(held) == 2
+             and held[0] == hold_id and type(held[1]) is int
+             and held[1] >= 0 else 0) + 1
+    data[tid] = [hold_id, count]
+    text = json.dumps(data, sort_keys=True) + '\n'
+    if not worker_file.write_atomic_path(str(path), text, mode=0o644).ok:
+        return None
+    return count
+
+
+#: The largest count file read (`note_fetch_probe`): one short entry per
+#: ticket.
+_FETCH_PROBES_LIMIT = 1 << 20
+#: The read refusals after which the count file is written fresh.
+_FETCH_PROBES_FRESH = frozenset({worker_file.MALFORMED, worker_file.WRONG_TYPE,
+                                 worker_file.OVERSIZE})
+
+
+def prune_fetch_probes(path, held_tids):
+    """Drop the entries of tickets not in `held_tids` (the tickets with a
+    hold row; a set, or a callable asked only when the file was read, that
+    may give None for "not known") from the count file. Nothing when there
+    is no file, nothing to drop, or it cannot be read."""
+    if not path:
+        return
+    got = worker_file.read_json_path(str(path), _FETCH_PROBES_LIMIT)
+    if not got.ok or not got.data:
+        return
+    if callable(held_tids):
+        held_tids = held_tids()
+        if held_tids is None:
+            return
+    kept = {tid: v for tid, v in got.data.items() if tid in held_tids}
+    if kept != got.data:
+        worker_file.write_atomic_path(
+            str(path), json.dumps(kept, sort_keys=True) + '\n', mode=0o644)
+
+
 def _count_gate_fetch_probe_attempts(log_file, held_at='', now=None):
     """Count the `META|gate-fetch-probe|fail|` lines this reconciler wrote
     for the current hold.
@@ -798,8 +870,11 @@ def human_hold_attempt_exceeds_max(hold_attempts):
 # to be a plain name before a process starts.
 _TRACKER_READ_TEXT = 'source "$1"; "$2" "${@:3}"'
 _FUNCTION_NAME_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*\Z')
-_EMIT_RELEASED_TEXT = ('source "$1"; '
-                       "emit_event \"$2\" human-hold-released '{}'")
+# The released event: `$2` the ticket, `$3` the idempotency key (none when
+# empty), `$4` the data.
+_EMIT_RELEASED_TEXT = ('source "$1"; if [ -n "$3" ]; then '
+                       'emit_event --idem "$3" "$2" human-hold-released "$4"; '
+                       'else emit_event "$2" human-hold-released "$4"; fi')
 
 
 def probe_human_answer(tid, hold_id, held_at, lib_dir=None, timeout=30):
@@ -885,26 +960,41 @@ def probe_human_answer(tid, hold_id, held_at, lib_dir=None, timeout=30):
     return NOT_ANSWERED, 'no qualifying comment found'
 
 
-def _emit_human_hold_released(tid, lib_dir=None, timeout=15):
-    """Dual-write human-hold-released to the ticket's event outbox
-    (tracker-event-vocabulary-and-emitter). Best-effort only: shells out to
-    lib/events.sh the same way probe_human_answer shells out to
-    linear-api.sh above, and a failure here never affects the release
-    decision itself — the outbox is purely additive in this phase.
+def _emit_human_hold_released(tid, hold_id='', lib_dir=None, timeout=15,
+                              block=''):
+    """Write `human-hold-released` to the ticket's event outbox (#948).
+
+    Called where the release's log marker is written, after the store
+    released the hold, so one release has one event and one marker. The
+    data carries `hold_id`, to be paired with the hold's request, and the
+    key `<tid>:human-hold-released:<hold_id>` makes the same release
+    written again a no-op. A worker's hold block answered in the dashboard
+    (managed) may have no hold row: its key is then
+    `<tid>:human-hold-released:block:<block>`, `block` the name of its log
+    line (`Supervisor._hold_block`). With neither: no key. A hold retired
+    as exhausted, at the run's end, or as `answered` at STEP_6 (managed,
+    nothing left open) has a log marker only.
+
+    Best-effort: True when `emit_event` answered 0. A failure never undoes
+    the release; the caller says so in its own log.
     """
     lib = Path(lib_dir) if lib_dir else phase_dispatch.ticket_auto_lib_dir()
     events_sh = lib / 'events.sh'
     if not events_sh.is_file():
-        return
+        return False
+    hold_id = hold_id or ''
+    key = (f'{tid}:human-hold-released:{hold_id}' if hold_id
+           else f'{tid}:human-hold-released:block:{block}' if block else '')
     try:
-        _helper.run_helper(
+        proc = _helper.run_helper(
             'hold-released-emit',
             ['bash', '-c', _EMIT_RELEASED_TEXT, 'bash', str(events_sh),
-             str(tid)],
+             str(tid), key, json.dumps({'hold_id': hold_id})],
             capture_output=True, text=True, timeout=timeout,
         )
     except (subprocess.TimeoutExpired, OSError):
-        pass
+        return False
+    return proc.returncode == 0
 
 
 def _reconcile_human_hold(table, tid, cycle, position, hold_id,
@@ -912,7 +1002,7 @@ def _reconcile_human_hold(table, tid, cycle, position, hold_id,
                           lib_dir=None, entry_gate=None, held_at='',
                           fenced_generation=None, answer_probe=None,
                           hold_reason='', reapprove_gate=None,
-                          facts_on=False):
+                          facts_on=False, fetch_probes=None):
     """The `'human'` release predicate (human-hold-protocol).
 
     Mirrors `_reconcile_gate_hold`'s shape for the cap and the resume
@@ -948,7 +1038,8 @@ def _reconcile_human_hold(table, tid, cycle, position, hold_id,
     action, detail = probe(tid, hold_id, held_at, lib_dir=lib_dir)
 
     if action == ANSWERED:
-        _emit_human_hold_released(tid, lib_dir=lib_dir)
+        # The event is written with the log marker, after the store release
+        # (#948): `_emit_human_hold_released`.
         return GateHoldDecision(
             RELEASE, tid, cycle + 1, None, '', position, detail,
             hold_id, hold_generation)
