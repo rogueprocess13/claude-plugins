@@ -7662,6 +7662,15 @@ class Supervisor:
                 return 'the ticket is cancelled'
         return ''
 
+    def _fetch_probes_path(self):
+        """fleetd's own count of failed tracker reads per gate hold, or
+        None when its place cannot be resolved (the log is counted then)."""
+        try:
+            return str(_control_state.path('gate-fetch-probes',
+                                           str(self._state_dir)))
+        except Exception:  # noqa: BLE001 - the log's count is the fallback
+            return None
+
     def _facts_hold_probes(self, tid, row, log_file):
         """With the flag on: gate probes for `reconcile_hold` that run the
         real probe and, when it passes, ask fleetd's own rule
@@ -15468,6 +15477,7 @@ class Supervisor:
                 decision = _gate_hold_mod.reconcile_hold(
                     table, tid, row, str(log_file),
                     facts_on=self._facts is not None,
+                    fetch_probes=self._fetch_probes_path(),
                     **self._facts_hold_probes(tid, row, str(log_file)))
             except Exception as exc:  # noqa: BLE001 - one ticket must not sink the pass
                 print(f"fleetd[{os.getpid()}]: hold reconcile failed for "

@@ -288,7 +288,8 @@ def _gate_stop_recorded_for_hold(log_file, hold_id, held_at, tid=''):
 
 def reconcile_hold(table, tid, ticket_row, log_file, hb_log_file='',
                    lib_dir=None, entry_gate=None, answer_probe=None,
-                   reapprove_gate=None, facts_on=False, decision_probe=None):
+                   reapprove_gate=None, facts_on=False, decision_probe=None,
+                   fetch_probes=None):
     """Decide the fate of one held ticket, dispatched by its `hold_kind`.
 
     An unregistered kind resolves to `UNAVAILABLE` rather than a guess —
@@ -311,6 +312,9 @@ def reconcile_hold(table, tid, ticket_row, log_file, hb_log_file='',
     log-plus-manifest shortcut off. It is never read from the environment,
     so a facts directory name inherited by a flag-off fleetd changes
     nothing here.
+    `fetch_probes` is the path of fleetd's own count of failed tracker
+    reads per gate hold (`note_fetch_probe`); None counts the probe lines
+    in the pipeline log, as before.
     `decision_probe` gives the answer a person gave to the question of a
     `'decision'` hold (managed only), '' for none yet. Such a hold is asked
     about before anything else: the log, which a worker can write, has no
@@ -351,7 +355,7 @@ def reconcile_hold(table, tid, ticket_row, log_file, hb_log_file='',
         entry_gate=entry_gate, held_at=held_at,
         fenced_generation=fenced_generation, answer_probe=answer_probe,
         hold_reason=hold_reason, reapprove_gate=reapprove_gate,
-        facts_on=bool(facts_on))
+        facts_on=bool(facts_on), fetch_probes=fetch_probes)
 
 
 #: A hold that asks a person through the decision ledger, and the step each
@@ -378,7 +382,7 @@ def _reconcile_gate_hold(table, tid, cycle, position, hold_id,
                          lib_dir=None, entry_gate=None, held_at='',
                          fenced_generation=None, answer_probe=None,
                          hold_reason='', reapprove_gate=None,
-                         facts_on=False):
+                         facts_on=False, fetch_probes=None):
     """The `'gate'` release predicate: today's `run_entry_gate`, unchanged.
 
     A hold the reapprove gate set (`hold_reason` in
@@ -474,8 +478,12 @@ def _reconcile_gate_hold(table, tid, cycle, position, hold_id,
         # gate-stopping — the same silent-hold failure shape as the CRE-9
         # 160-hour incident, just with a different root cause.
         if not reapprove and _is_gate_fetch_failure_hold(lines):
-            attempts = _count_gate_fetch_probe_attempts(
-                log_file, held_at) + 1
+            # Counted in fleetd's own file, which no worker writes; the
+            # log's probe lines only when that file cannot be used.
+            attempts = note_fetch_probe(fetch_probes, tid, hold_id)
+            if attempts is None:
+                attempts = _count_gate_fetch_probe_attempts(
+                    log_file, held_at) + 1
             if attempts >= gate_fetch_hold_max_attempts():
                 stop_msg = (f'LINEAR_FETCH_FAILED — unreadable tracker '
                             f'persisted across {attempts} reconcile probes; '
@@ -706,6 +714,41 @@ def gate_fetch_hold_max_attempts():
     return value if value > 0 else 3
 
 
+def note_fetch_probe(path, tid, hold_id):
+    """One more failed tracker read of the gate hold `hold_id` of `tid`,
+    counted in fleetd's own file `path` (kind `gate-fetch-probes`): the
+    new count, or None when there is no path or no hold id, or the file
+    cannot be read or written (the caller then counts the log's lines).
+
+    The file is `{tid: [hold_id, count]}`: one entry per ticket, so a new
+    hold of the ticket begins at 1. A worker does not write it, so it
+    cannot lower the count, as it could by editing the pipeline log.
+    """
+    if not path or not hold_id:
+        return None
+    got = worker_file.read_json_path(str(path), _FETCH_PROBES_LIMIT)
+    if got.ok:
+        data = got.data
+    elif got.reason == worker_file.ABSENT:
+        data = {}
+    else:
+        return None
+    held = data.get(tid)
+    count = (held[1] if isinstance(held, list) and len(held) == 2
+             and held[0] == hold_id and type(held[1]) is int
+             and held[1] >= 0 else 0) + 1
+    data[tid] = [hold_id, count]
+    text = json.dumps(data, sort_keys=True) + '\n'
+    if not worker_file.write_atomic_path(str(path), text, mode=0o644).ok:
+        return None
+    return count
+
+
+#: The largest count file read (`note_fetch_probe`): one short entry per
+#: ticket.
+_FETCH_PROBES_LIMIT = 1 << 20
+
+
 def _count_gate_fetch_probe_attempts(log_file, held_at='', now=None):
     """Count the `META|gate-fetch-probe|fail|` lines this reconciler wrote
     for the current hold.
@@ -924,7 +967,7 @@ def _reconcile_human_hold(table, tid, cycle, position, hold_id,
                           lib_dir=None, entry_gate=None, held_at='',
                           fenced_generation=None, answer_probe=None,
                           hold_reason='', reapprove_gate=None,
-                          facts_on=False):
+                          facts_on=False, fetch_probes=None):
     """The `'human'` release predicate (human-hold-protocol).
 
     Mirrors `_reconcile_gate_hold`'s shape for the cap and the resume

@@ -3089,6 +3089,27 @@ class HoldReconcilePassTest(unittest.TestCase):
         self.assertTrue(markers[0].endswith(f'|{hold_id}'))
         self.assertEqual(emitted, [((tid, hold_id), {})])
 
+    def test_the_fetch_attempts_are_counted_in_fleetds_own_file(self):
+        """Not in the pipeline log, which a worker can write."""
+        from fleetd import store
+        import fleetd.gate_hold as gate_hold_mod
+
+        with store.open_store(self.workspace) as st:
+            st.set_hold('TST-76', 'gate', 'hold:TST-76:g0:a1', 'complex')
+        seen = []
+        sup = self._supervisor()
+        with mock.patch.object(
+                gate_hold_mod, 'reconcile_hold',
+                lambda *a, **k: seen.append(k.get('fetch_probes'))
+                or mock.Mock(action=gate_hold_mod.HOLD)):
+            sup.acquire_lock()
+            try:
+                sup._hold_reconcile_pass()
+            finally:
+                sup.release_lock()
+        self.assertEqual(seen, [str(
+            self.workspace / 'fleetd-gate-fetch-probes.json')])
+
     def test_the_event_has_the_hold_id_and_its_key(self):
         """#948: what `_emit_human_hold_released` gives `emit_event`."""
         import fleetd.gate_hold as gate_hold_mod

@@ -337,6 +337,9 @@ _KINDS = {
     # two-user-split P2: tickets whose worker the spawner does not start.
     'spawn-hold': ('control', 'fleetd-spawn-hold.json',
                    'fleetd-spawn-hold.json'),
+    # The failed tracker reads of each gate hold (gate_hold.note_fetch_probe).
+    'gate-fetch-probes': ('control', 'fleetd-gate-fetch-probes.json',
+                          'fleetd-gate-fetch-probes.json'),
 }
 
 # Where each of these kinds is today, when it is not the state directory.
@@ -388,7 +391,8 @@ def path(kind, state_dir=None, environ=None, **parts):
                      needed in today's layout only)
       ledger, ledger-blobs, ledger-pending, facts, control-hold,
       merge-observations, facts-status, facts-switch, self-check,
-      spawn-hold     none
+      spawn-hold, gate-fetch-probes
+                     none
 
     Today's layout: the state directory as given (`log_dir` for the cursor,
     `scratch` for the pidfile) and today's name. Split layout: the kind's

@@ -258,6 +258,64 @@ class TestGateFetchFailureHoldPhaseDispatch(GateHoldTestBase):
         self.assertEqual(self._probe().action, gate_hold.HOLD)
 
 
+class TestGateFetchFailureHoldFleetdCount(GateHoldTestBase):
+    """The fetch-attempt count is fleetd's own (`fetch_probes`, the file
+    of kind `gate-fetch-probes`), not the probe lines of the pipeline log,
+    which a worker can write. Same number of probes before the stop."""
+
+    HELD_AT = '2026-09-03T10:00:00Z'
+
+    def setUp(self):
+        super().setUp()
+        self.counts = Path(self.tmp) / 'fleetd-gate-fetch-probes.json'
+
+    def _probe(self, hold_id='hold:CRE-9:g0:a1'):
+        return gate_hold.reconcile_hold(
+            self.table, 'CRE-9',
+            {'hold_kind': 'gate', 'hold_id': hold_id,
+             'held_at': self.HELD_AT}, str(self.log),
+            entry_gate=_gate(gate_hold.GATE_ENTRY_HELD,
+                             [FETCH_FAILED_HELD_LINE]),
+            fetch_probes=str(self.counts))
+
+    def _drop_probe_lines(self):
+        self.log.write_text(''.join(
+            ln + '\n' for ln in self._log_lines()
+            if '|gate-fetch-probe|' not in ln))
+
+    def test_a_worker_that_removes_the_probe_lines_does_not_reset_it(self):
+        self.assertEqual(self._probe().action, gate_hold.HOLD)
+        self.assertEqual(self._probe().action, gate_hold.HOLD)
+        self._drop_probe_lines()
+        d = self._probe()
+        self.assertEqual((d.action, d.gate_stop_code),
+                         (gate_hold.GATE_STOP, 'LINEAR_FETCH_FAILED'))
+        self.assertTrue(any('META|gate-stop|fail|LINEAR_FETCH_FAILED' in ln
+                            for ln in self._log_lines()))
+
+    def test_a_new_hold_begins_again(self):
+        self._probe()
+        self._probe()
+        self.assertEqual(self._probe('hold:CRE-9:g0:a2').action,
+                         gate_hold.HOLD)
+        self.assertEqual(json.loads(self.counts.read_text()),
+                         {'CRE-9': ['hold:CRE-9:g0:a2', 1]})
+
+    def test_a_file_that_cannot_be_used_counts_the_log(self):
+        self.counts.write_text('not json')
+        actions = [self._probe().action for _ in range(3)]
+        self.assertEqual(actions, [gate_hold.HOLD, gate_hold.HOLD,
+                                   gate_hold.GATE_STOP])
+
+    def test_note_fetch_probe(self):
+        self.assertIsNone(gate_hold.note_fetch_probe(None, 'T', 'h'))
+        self.assertIsNone(gate_hold.note_fetch_probe(str(self.counts),
+                                                     'T', ''))
+        self.assertEqual([gate_hold.note_fetch_probe(str(self.counts),
+                                                     'T', 'h')
+                          for _ in range(2)], [1, 2])
+
+
 class TestRelease(GateHoldTestBase):
 
     def test_a_passing_gate_releases_the_hold(self):
