@@ -48,7 +48,17 @@ written there still come from `$REPOS_ROOT/CLAUDE.md`.
 - `lib/secret-patterns.sh`: the secret patterns, sourced by path.
 - `hooks/lib-sync.sh` copies `lib/*.tmpl` and lists it in the sync stamp.
 - fleet-controller: `fleetd/worker_env_settings.txt` regenerated
-  (`WORKSPACE_APPROVAL_DIR`, `PAGER`).
+  (`WORKSPACE_APPROVAL_DIR`).
+- Review fixes: every input is refused when it holds a character a person
+  cannot see (format characters such as zero-width and bidi controls, tag
+  characters, private use, surrogates, line and paragraph separators) or is not
+  UTF-8 (`INVISIBLE_CHAR`), and the display marks all of them; the person's
+  `PAGER` is never run (a fixed `LESSSECURE=1 less`, then a fixed summary
+  straight to the terminal before the question); `--unattended` refuses a
+  template the plugin did not ship; value schemas for `LOCAL_URL`, `UAT_URL`,
+  `BE_SERVICES`, `VERIFY_SERVED_PORTS` and the test commands, `DESIGN_ROOT`
+  not starting with `-` or `~`, `RECORD_ALLOWED` with `uat` only with
+  `RECORD_UAT_SYNTHETIC` `true`; key names in messages are printable ASCII.
 - Tests: `lib/tests/test-workspace-claude-md.sh` (new; the pilot's cases
   rewritten on fixtures built in the test), `test-lib-sync-contract.sh` (the
   stamp lists the template).

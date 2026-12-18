@@ -41,11 +41,14 @@ Allowed `fields`, each one `KEY = value` line in the file:
 
 | Key | Accepted value |
 |---|---|
-| `LOCAL_URL`, `UAT_URL`, `BE_TEST_CMD`, `BE_TEST_RUNNER`, `FE_TEST_CMD`, `BE_SERVICES`, `VERIFY_SERVED_PORTS` | one line of plain text, no backtick |
-| `RECORD_ALLOWED` | `local`, `uat`, or both, comma-separated, each once |
+| `LOCAL_URL`, `UAT_URL` | an `http://` or `https://` URL: host, optional port and path, no user or password part |
+| `BE_TEST_CMD`, `BE_TEST_RUNNER`, `FE_TEST_CMD` | one line of printable ASCII, no backtick |
+| `BE_SERVICES` | names (`A-Z a-z 0-9 . _ / -`), comma or space separated |
+| `VERIFY_SERVED_PORTS` | ports or `http(s)://` URLs, comma or space separated |
+| `RECORD_ALLOWED` | `local`, `uat`, or both, comma-separated, each once; `uat` only with `RECORD_UAT_SYNTHETIC` `true` |
 | `RECORD_UAT_SYNTHETIC` | `true` or `false` |
 | `RECORD_BOARD_URL` | an `https://` URL with no user or password part and no whitespace |
-| `DESIGN_ROOT` | one line, no `..` component |
+| `DESIGN_ROOT` | one line, no `..` component, not starting with `-` or `~` |
 | `SLACK_CHANNEL` | `#?[a-z0-9][a-z0-9._-]{0,79}` or a channel id `[CG][A-Z0-9]{8,}` |
 | `PR_REVIEW_FIX_SEVERITY` | `blocker`, `major`, `minor`, `nit` |
 | `FAST_PATH_CONFIDENCE_THRESHOLD` | 0.60 to 1.00 |
@@ -56,7 +59,10 @@ Refused, with exit 2 and a message that names the key, file or line and never
 a value: a key outside these lists, a value that fails its schema, a key or
 value that looks like a secret (`lib/secret-patterns.sh`), a secret-like or
 setting-like line (`KEY = value` or `KEY: value` in column 0) in `rules.md` or
-the template, the marker text in an input, and a field that does not read back
+the template, the marker text in an input, a character a person cannot see
+(format characters such as zero-width and bidirectional controls, Unicode tag
+characters U+E0000-E007F, private use, surrogates, line and paragraph
+separators) or text that is not UTF-8 in any input (`INVISIBLE_CHAR`), and a field that does not read back
 with `claude_md_field` as the value given.
 
 ## The file
@@ -93,7 +99,9 @@ replaced. The form without `template=` (draft 2) is still read.
 
 A template-only change (to a shipped digest), a path change and a draft 2
 marker land in `stale` with the approval still valid, so `render --unattended`
-writes. In a managed deployment the approval is not the script's to read: a
+writes. `--unattended` never writes with a template the plugin did not ship
+(`template_known: false`); a person's `render` still can, since the person
+sees the text. In a managed deployment the approval is not the script's to read: a
 file with the right hash is `current` when the bytes are equal, else `stale`.
 
 ## Modes
@@ -103,7 +111,7 @@ file with the right hash is `current` when the bytes are equal, else `stale`.
 | `check` | anyone | prints the state |
 | `preview` | anyone, no terminal needed | one JSON object; writes nothing outside a private temp folder |
 | `--dry-run` | anyone | the difference |
-| `render` | a person in a terminal | shows the whole new generated part, the difference, the carried blocks, the tail and the settings in the tail (through `$PAGER`, default `less`, when longer than the screen; control and bidirectional characters as marks), then asks for the first 12 hex characters of `inputs`. When `RECORD_ALLOWED` includes `uat`, the line "This approval enables recording against UAT" is directly above the question. Any other answer writes nothing |
+| `render` | a person in a terminal | shows the whole new generated part, the difference, the carried blocks, the tail and the settings in the tail (through `less` with `LESSSECURE=1` and no input preprocessor when longer than the screen, never the person's `PAGER`; every invisible character as a mark), then a fixed summary straight to the terminal (line counts, changed lines, field names, tail settings, `inputs`, `template`), then asks for the first 12 hex characters of `inputs`. When `RECORD_ALLOWED` includes `uat`, the line "This approval enables recording against UAT" is directly above the question. Any other answer writes nothing |
 | `render --unattended` | a person's own scheduled command | writes only with a valid approval of the current `inputs`, never over a file without a marker |
 
 `--tickets DIR` names the tickets folder; else the current folder. Exit: 0
@@ -143,7 +151,7 @@ file that is not regular, unreadable or malformed.
 - `refused`: only `v`, `state`, `code`, `detail`; exit 2. Codes: `NOT_A_WIKI`,
   `INPUT_MISSING`, `INPUT_UNREADABLE`, `KEY_NOT_ALLOWED`, `VALUE_INVALID`,
   `SECRET_LIKE`, `SETTING_IN_TEXT`, `MARKER_IN_INPUT`, `PATH_INVALID`,
-  `READBACK_FAILED`, `TARGET_UNREADABLE`.
+  `READBACK_FAILED`, `TARGET_UNREADABLE`, `INVISIBLE_CHAR`.
 - `unmanaged`: only `v` and `state`; exit 0.
 - Every other state carries every key. `text` is the whole file a render would
   write (generated part and tail); `gen_sha256` is the marker's `text=` value;
@@ -153,6 +161,9 @@ file that is not regular, unreadable or malformed.
   `absent`, `invalid`, or `not-read` in a managed deployment, where `approved`
   is `null`. `input_sha256` holds the two hashes `inputs` is made of.
 - `text` and `diff` are worker-derived: show them escaped.
+- A consumer such as the Dexter dashboard calls `preview` and uses its
+  `inputs`, `input_sha256`, `gen_sha256` and `file_sha256` as given. It never
+  recomputes the hashes itself.
 
 ### Reads and writes
 
@@ -170,10 +181,10 @@ not `source` or `eval` wiki text.
 |---|---|---|
 | An agent session or fleet worker approves by mistake | No: agent-context check, `/dev/tty`, typed id after the whole text | No: the script never writes |
 | A worker passes a hash to make the script write | No: there is no such argument; `--unattended` refuses agents | No |
-| A worker writes the approval file | Passes. A process that writes that file, or opens its own pseudo-terminal, is not stopped (the same limit as `approve.sh`) | Not read |
+| A worker writes the approval file, or sets `WORKSPACE_APPROVAL_DIR` to a folder it wrote | Passes. A process that writes that file, or opens its own pseudo-terminal, is not stopped (the same limit as `approve.sh`) | Not read |
 | A worker rewrites the tickets file after the render | Not prevented. `check` reports `hand-edited` unless the worker also recomputes the marker | The same |
 | A worker edits the tail | Not prevented and not approved. The settings readers never read the tail; `check` and `preview` name tail settings | The same |
-| A worker swaps the synced template | `preview` reports `template_known: false` | The same |
+| A worker swaps the synced template | `preview` reports `template_known: false`; `--unattended` writes nothing | The same |
 
 A marker's hash is not authentication: outside managed, a worker that can
 write the tickets file can write a generated part with any allowed field and a
