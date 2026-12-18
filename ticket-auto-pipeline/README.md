@@ -252,7 +252,7 @@ Fleet monitoring now lives in the separate [`fleet-controller`](../fleet-control
 
 ### Supporting
 
-`ticket-audit`, `ticket-audit-exec`, `ticket-batch-appraise`, `ticket-batch-verify`, `ticket-critique`, `ticket-detect-resume`, `ticket-reproduce`, `wiki-maintenance`, `nav-hints`, `app-knowledge`.
+`ticket-audit`, `ticket-audit-exec`, `ticket-batch-appraise`, `ticket-batch-verify`, `ticket-critique`, `ticket-detect-resume`, `ticket-reproduce`, `wiki-maintenance`, `wiki-note`, `nav-hints`, `app-knowledge`.
 
 ## Recording a Run (`--record`)
 

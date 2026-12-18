@@ -107,7 +107,8 @@ ticket-auto-pipeline/skills/ticket-retro/SKILL.md	18240	356
 ticket-auto-pipeline/skills/ticket-setup/SKILL.md	4615	86
 # exception: floor ~45-60 KB (REMEDIATION_BRIEF contract, browser flow)
 ticket-auto-pipeline/skills/ticket-verify/SKILL.md	57174	899
-ticket-auto-pipeline/skills/wiki-maintenance/SKILL.md	19890	339
+ticket-auto-pipeline/skills/wiki-maintenance/SKILL.md	19634	322
+ticket-auto-pipeline/skills/wiki-note/SKILL.md	3792	44
 # allow-growth: the agent may read the neighbour specs its prompt lists, read-only, so assumptions match them (rehearsal F84)
 # allow-growth: sourced UNSTATED_DEPENDENCY rule (planner-draft-blocker-context)
 ticket-planner/agents/draft-revise-agent.md	1901	8
