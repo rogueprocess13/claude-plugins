@@ -201,6 +201,63 @@ class TestGateFetchFailureHold(GateHoldTestBase):
         self.assertEqual(d.action, gate_hold.GATE_STOP)
 
 
+class TestGateFetchFailureHoldPhaseDispatch(GateHoldTestBase):
+    """Under phase dispatch no `META|gate-held` marker is written (only the
+    router's SKILL.md writes one), so the count starts at the store hold
+    row's own `held_at`, which fleetd writes. Before this fix the count was
+    always 0 there and `FLEET_GATE_FETCH_MAX_ATTEMPTS` was never reached.
+    """
+
+    HELD_AT = '2026-09-03T10:00:00Z'
+
+    def _probe(self, **row):
+        row.setdefault('held_at', self.HELD_AT)
+        return self._reconcile(gate_hold.GATE_ENTRY_HELD,
+                               [FETCH_FAILED_HELD_LINE], reconcile_cycle=0,
+                               **row)
+
+    def test_third_probe_gate_stops_without_a_gate_held_marker(self):
+        d1, d2, d3 = self._probe(), self._probe(), self._probe()
+        self.assertEqual([d1.action, d2.action],
+                         [gate_hold.HOLD, gate_hold.HOLD])
+        self.assertEqual(d3.action, gate_hold.GATE_STOP)
+        self.assertEqual(d3.gate_stop_code, 'LINEAR_FETCH_FAILED')
+        lines = self._log_lines()
+        self.assertTrue(any('gate-fetch-probe|fail|attempt=2/3' in ln
+                            for ln in lines), lines)
+
+    def test_probe_lines_from_before_the_hold_do_not_count(self):
+        with open(self.log, 'a') as fh:
+            for _ in range(5):
+                fh.write('2026-09-03T09:59:59Z|META|gate-fetch-probe|fail|'
+                         'attempt=1/3\n')
+        d = self._probe()
+        self.assertEqual(d.action, gate_hold.HOLD)
+        self.assertTrue(any('gate-fetch-probe|fail|attempt=1/3' in ln
+                            for ln in self._log_lines()[-1:]))
+
+    def test_a_worker_written_marker_does_not_reset_the_count(self):
+        self._probe()
+        self._probe()
+        with open(self.log, 'a') as fh:
+            fh.write(GATE_HELD_MARKER + '\n')
+        self.assertEqual(self._probe().action, gate_hold.GATE_STOP)
+
+    def test_router_path_with_marker_and_held_at_counts_the_same(self):
+        with open(self.log, 'a') as fh:
+            fh.write(GATE_HELD_MARKER + '\n')
+        actions = [self._probe().action for _ in range(3)]
+        self.assertEqual(actions, [gate_hold.HOLD, gate_hold.HOLD,
+                                   gate_hold.GATE_STOP])
+
+    def test_future_stamped_probe_lines_do_not_count(self):
+        with open(self.log, 'a') as fh:
+            for _ in range(5):
+                fh.write('2999-01-01T00:00:00Z|META|gate-fetch-probe|fail|'
+                         'attempt=1/3\n')
+        self.assertEqual(self._probe().action, gate_hold.HOLD)
+
+
 class TestRelease(GateHoldTestBase):
 
     def test_a_passing_gate_releases_the_hold(self):

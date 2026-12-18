@@ -88,7 +88,7 @@ ticket-auto-pipeline/skills/ticket-env-check/SKILL.md	5452	86
 # allow-growth: cancel transition (#770) — exit code 14 row (+77 bytes, 0.129.0)
 ticket-auto-pipeline/skills/ticket-flow/SKILL.md	7356	125
 # allow-growth: #920 — Step 6 appends the amendment through gate-reconcile-finish.sh amend so the approval binding holds (0.176.0)
-ticket-auto-pipeline/skills/ticket-gate-reconcile/SKILL.md	6403	120
+ticket-auto-pipeline/skills/ticket-gate-reconcile/SKILL.md	6402	120
 # exception: pending reduction, skill-size programme changes 3-5
 ticket-auto-pipeline/skills/ticket-implement/SKILL.md	32946	459
 ticket-auto-pipeline/skills/ticket-overseer/SKILL.md	3707	81

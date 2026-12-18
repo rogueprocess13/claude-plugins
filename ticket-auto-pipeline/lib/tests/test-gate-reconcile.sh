@@ -355,6 +355,46 @@ rc=0
 _same "amend without --body-file exits 2" 2 "$rc"
 _ws_rm
 
+# ── #946: a clean pass writes no cycle#N line, so the next cycle's answers
+# must get a new amendment number, not AMEND=already. The workspace log has
+# one held cycle (cycle#1), so this cycle is #2.
+_amend_ws simple
+plan="$WS/$TID--fix/simple-fix.md"
+_clean() { (cd "$WS" && REPOS_ROOT="$WS/root" bash "$GR_LIB_DIR/gate-reconcile-finish.sh" "$TID" clean >/dev/null 2>&1); }
+printf 'First answers: v2\n' >"$WS/a1.md"
+printf 'Second answers: use the batch endpoint\n' >"$WS/a2.md"
+out1=$(_amend "$WS/a1.md")
+_clean
+out2=$(_amend "$WS/a2.md")
+if grep -qx 'AMEND=appended' <<<"$out1" && grep -qx 'AMEND=appended' <<<"$out2" &&
+  grep -qx '## Amendment #2' "$plan" && grep -qx '## Amendment #3' "$plan" &&
+  grep -qx 'Second answers: use the batch endpoint' "$plan"; then
+  _ok "#946: two clean cycles with answers leave Amendment #2 and #3"
+else
+  _ko "#946: second cycle not recorded: $out1 / $out2"
+fi
+_same "#946: the second cycle's append is logged under its own number" \
+  "GATE|reconcile|info|amended #2
+GATE|reconcile|info|amended #3" "$(_gr_lines | grep '|info|amended' || true)"
+out=$(_amend "$WS/a2.md")
+[ "$(grep -c '^## Amendment #' "$plan")" = 2 ] && grep -qx 'AMEND=already' <<<"$out" &&
+  _ok "#946: amend twice in one cycle appends once" || _ko "#946: same-cycle re-run: $out"
+out=$(_amend "$WS/a1.md")
+[ "$(grep -c '^## Amendment #' "$plan")" = 2 ] && grep -qx 'AMEND=already' <<<"$out" &&
+  _ok "#946: a second, different text in the same cycle appends nothing" || _ko "#946: same cycle, other text: $out"
+[ "$(_binding)" = "PLAN_BINDING=appended" ] &&
+  _ok "#946: the approval binding reads appended after the second amendment" || _ko "#946: binding $(_binding)"
+_same "#946: the held-cycle count still counts only held cycles" "RECONCILE_N=2" \
+  "$(cd "$WS" && bash "$GR_LIB_DIR/gate-reconcile-finish.sh" "$TID" decide --comments 0 2>/dev/null | grep '^RECONCILE_N=')"
+# A log without the amended line (written before 0.181.0): the plan already
+# ending with this exact text is the re-run signal.
+_clean
+grep -v '|info|amended' "$WS/logs/$TID-pipeline.log" >"$WS/l" && mv "$WS/l" "$WS/logs/$TID-pipeline.log"
+out=$(_amend "$WS/a2.md")
+[ "$(grep -c '^## Amendment #' "$plan")" = 2 ] && grep -qx 'AMEND=already' <<<"$out" &&
+  _ok "#946: the same text again with no amended log line appends nothing" || _ko "#946: no-log re-run: $out"
+_ws_rm
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

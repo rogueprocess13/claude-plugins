@@ -1420,18 +1420,17 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
     if decision.action == MERGE_LIVE:
         inputs = inputs._replace(live=read_pr_live(inputs, ctx, timeout))
         decision = decide_merge(inputs)
-    if decision.action == MERGE_LIVE:
+    if decision.action == MERGE:
         # Asked again after the reads, which take seconds: a change seen
-        # in that time also stops the merge.
+        # in that time also stops the merge. After the reads the action is
+        # `merge` or `skip`, never `live`, so the question is asked on
+        # `merge`, managed or not. '' with FLEET_CONTROL_FACTS off. Managed,
+        # the merge code is asked again too.
         held = directive_merge_skip(ctx)
         if held:
             decision = _skip(DIRECTIVE_CHANGED, held)
-    if decision.action == MERGE and (ctx or {}).get('enforce_merge'):
-        # The block above never runs: after the reads the action is `merge`
-        # or `skip`. Managed, both questions are asked again here.
-        held = directive_merge_skip(ctx)
-        decision = (_skip(DIRECTIVE_CHANGED, held) if held
-                    else enforced_merge_skip(ctx, inputs.mode) or decision)
+        elif (ctx or {}).get('enforce_merge'):
+            decision = enforced_merge_skip(ctx, inputs.mode) or decision
     log_file = inputs.log_file
     if decision.action == MERGE_SKIP:
         _control_pr_contradiction(ctx, inputs, decision)

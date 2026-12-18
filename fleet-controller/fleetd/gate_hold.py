@@ -474,7 +474,8 @@ def _reconcile_gate_hold(table, tid, cycle, position, hold_id,
         # gate-stopping — the same silent-hold failure shape as the CRE-9
         # 160-hour incident, just with a different root cause.
         if not reapprove and _is_gate_fetch_failure_hold(lines):
-            attempts = _count_gate_fetch_probe_attempts(log_file) + 1
+            attempts = _count_gate_fetch_probe_attempts(
+                log_file, held_at) + 1
             if attempts >= gate_fetch_hold_max_attempts():
                 stop_msg = (f'LINEAR_FETCH_FAILED — unreadable tracker '
                             f'persisted across {attempts} reconcile probes; '
@@ -705,14 +706,23 @@ def gate_fetch_hold_max_attempts():
     return value if value > 0 else 3
 
 
-def _count_gate_fetch_probe_attempts(log_file):
-    """Count `META|gate-fetch-probe|fail|` lines written since the most
-    recent `META|gate-held|info|` marker — the line the router writes when
-    it first parks this specific hold (`ticket-auto-pipeline/skills/
-    ticket-auto/SKILL.md`'s exit-1 handling). Scoping to "since the last
-    gate-held marker" (the same pattern `pipeline-finalize.sh`'s
-    `_pf_has_unreleased_gate_hold` uses) keeps a prior, already-released
-    hold's attempts from bleeding into this one's count.
+def _count_gate_fetch_probe_attempts(log_file, held_at='', now=None):
+    """Count the `META|gate-fetch-probe|fail|` lines this reconciler wrote
+    for the current hold.
+
+    With `held_at` (the store hold row's own time, which fleetd writes) the
+    hold starts there: only probe lines stamped at or after `held_at`, and
+    not later than now, count. This is what works under phase dispatch,
+    where no `META|gate-held` marker is written (only the router's
+    SKILL.md writes one), and it does not depend on any line a worker
+    writes. Every probe line is written after the row exists, so on the
+    router path the count is the same as before; a release and a new hold
+    get a new `held_at`, so a prior hold's attempts never carry over.
+
+    Without `held_at` the count starts after the most recent
+    `META|gate-held|info|` marker, as before (the same pattern
+    `pipeline-finalize.sh`'s `_pf_has_unreleased_gate_hold` uses); no
+    marker counts 0.
     """
     if not log_file:
         return 0
@@ -720,6 +730,17 @@ def _count_gate_fetch_probe_attempts(log_file):
     log_lines = list(log)
     if log.reason:
         return 0
+
+    if held_at:
+        now = now or _iso_now()
+        count = 0
+        for ln in log_lines:
+            parts = ln.rstrip('\n').split('|')
+            if (len(parts) >= 4 and parts[1] == 'META'
+                    and parts[2] == 'gate-fetch-probe' and parts[3] == 'fail'
+                    and held_at <= parts[0] <= now):
+                count += 1
+        return count
 
     last_held_idx = -1
     for idx, ln in enumerate(log_lines):
