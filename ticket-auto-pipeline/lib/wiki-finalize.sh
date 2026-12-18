@@ -29,7 +29,11 @@
 #      -> wiki-commit|fail; anything else -> wiki-commit|fail|git commit failed.
 #      A path of this run under core/ is never committed (it belongs to a
 #      person, workspace-claude-md): wiki-commit|warn|core/ left for a
-#      person: <paths> (first 3, +K more). No core/ change, no line.
+#      person: <paths> (first 3, +K more). No core/ change, no line. A
+#      name wiki-lock.sh refuses (newline, tab, `..`) is never committed:
+#      wiki-commit|warn|unsafe path names left uncommitted: <%q names>. A
+#      core/ path git staged anyway (rc 8) -> wiki-commit|fail, nothing
+#      committed.
 #   5. `wiki-lock.sh release` (stdout shown), when R is a directory.
 #   6. wiki-verify.sh when R is a directory: rc 2 -> wiki-verify|fail|setup
 #      error: <first line>, other non-zero -> wiki-verify|warn|<N> violation(s):
@@ -116,14 +120,16 @@ _wf_findings() {
   printf '%s violation(s): %s' "$n" "$shown"
 }
 
-# _wf_excluded <commit output>: "p1, p2, p3 (+K more)" from the
-# WIKI_LOCK_EXCLUDED= lines of `wiki-lock.sh commit`; nothing when none.
+# _wf_excluded <commit output> <KEY>: "p1, p2, p3 (+K more)" from the KEY=
+# lines (WIKI_LOCK_EXCLUDED or WIKI_LOCK_REFUSED) of `wiki-lock.sh commit`;
+# nothing when none. wiki-lock.sh prints an unusual name in `%q` form, one
+# line each, so a name with a newline cannot split or forge a line here.
 _wf_excluded() {
   local line n=0 shown=""
   while IFS= read -r line; do
-    case "$line" in WIKI_LOCK_EXCLUDED=*) ;; *) continue ;; esac
+    case "$line" in "$2="*) ;; *) continue ;; esac
     n=$((n + 1))
-    if [ "$n" -le 3 ]; then shown="${shown:+$shown, }${line#WIKI_LOCK_EXCLUDED=}"; fi
+    if [ "$n" -le 3 ]; then shown="${shown:+$shown, }${line#"$2="}"; fi
   done <<<"$1"
   [ "$n" -gt 0 ] || return 0
   if [ "$n" -gt 3 ]; then shown="$shown (+$((n - 3)) more)"; fi
@@ -214,10 +220,16 @@ else
       echo "WARNING: WIKI_ROOT lock no longer held by $_WF_TID — commit refused" >&2
       _wf_plog wiki-commit fail "WIKI_ROOT lock not held — commit refused"
       ;;
+    8)
+      echo "WARNING: a core/ path was staged by the commit's own paths — commit refused" >&2
+      _wf_plog wiki-commit fail "core/ path staged — commit refused"
+      ;;
     *) _wf_plog wiki-commit fail "git commit failed (rc $_wcommit_rc)" ;; # git-ok: message text, not a command
     esac
-    _wf_core=$(_wf_excluded "$_wcommit_out")
+    _wf_core=$(_wf_excluded "$_wcommit_out" WIKI_LOCK_EXCLUDED)
     [ -z "$_wf_core" ] || _wf_plog wiki-commit warn "core/ left for a person: $_wf_core"
+    _wf_bad=$(_wf_excluded "$_wcommit_out" WIKI_LOCK_REFUSED)
+    [ -z "$_wf_bad" ] || _wf_plog wiki-commit warn "unsafe path names left uncommitted: $_wf_bad"
   fi
 fi
 if [ -n "$_WF_ROOT" ] && [ -d "$_WF_ROOT" ]; then

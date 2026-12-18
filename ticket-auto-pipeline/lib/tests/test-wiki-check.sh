@@ -728,6 +728,21 @@ test_core_workspace_json_skipped_rules_md_checked() {
   [ "$ok" = "1" ]
 }
 
+# The core/workspace.json skip compares physical paths: a --file reached
+# through another symlink route to the same wiki is skipped too.
+test_core_workspace_json_skipped_through_symlink_route() {
+  _setup
+  _write_wiki_file "core/workspace.json" '{"fields": {}}'
+  ln -s "$_ws/wiki" "$_ws/wikilink"
+  local out ok=1 rc=0
+  out=$(bash "$CHECK" --wiki-root "$_ws/wikilink" --file "$_ws/wiki/core/workspace.json" 2>/dev/null) || rc=$?
+  [ "$rc" -eq 0 ] || ok=0
+  grep -q 'workspace.json' <<<"$out" && ok=0
+  grep -q '|files=0|' <<<"$out" || ok=0
+  _teardown
+  [ "$ok" = "1" ]
+}
+
 # ── Runner ───────────────────────────────────────────────────────────────────
 
 for t in test_complete_frontmatter_fresh test_stale_after_one_commit \
@@ -756,7 +771,8 @@ for t in test_complete_frontmatter_fresh test_stale_after_one_commit \
   test_hints_only_in_navigation_md \
   test_stale_after_date_expires test_backtick_glob_not_expanded \
   test_decisions_dir_skipped test_va_empty_pair_in_any_file \
-  test_core_workspace_json_skipped_rules_md_checked; do
+  test_core_workspace_json_skipped_rules_md_checked \
+  test_core_workspace_json_skipped_through_symlink_route; do
   if "$t"; then
     _pass "$t"
   else

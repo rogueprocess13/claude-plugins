@@ -472,6 +472,101 @@ test_exclude_wins_over_include() {
   [ "$ok" = 1 ]
 }
 
+# Review proof: a name with a newline and a tab used to split the dirty
+# snapshot into a forged second path `./core/rules.md`, which git staged.
+test_exclude_newline_tab_name_cannot_forge_core() {
+  _setup_core
+  local ok=1 d
+  _lock acquire --wiki-root "$_wiki" --ticket T-1
+  printf 'more\n' >>"$_wiki/core/rules.md"
+  mkdir -p "$_wiki/flows"
+  printf 'x\n' >"$_wiki/flows/x.md"
+  d="$_wiki/flows/x.md"$'\n'"H"$'\t'"./core"
+  mkdir -p "$d"
+  printf 'y\n' >"$d/f"
+  _lock commit --wiki-root "$_wiki" --ticket T-1 --message m --exclude core
+  [ "$_RC" -eq 0 ] || ok=0
+  [ "$(_committed_files)" = "flows/x.md " ] || ok=0
+  git -C "$_wiki" status --porcelain | grep -q '^ M core/rules.md$' || ok=0
+  grep -q '^WIKI_LOCK_REFUSED=\$' <<<"$_OUT" || ok=0
+  ! grep -q '^WIKI_LOCK_PATH=.*core' <<<"$_OUT" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# `./core/x`, `core//x` and a case variant are the same folder to git.
+test_exclude_normalizes_dot_slash_and_case() {
+  _setup
+  local ok=1
+  mkdir -p "$_wiki/core" "$_wiki/Core"
+  _lock acquire --wiki-root "$_wiki" --ticket T-1
+  printf 'r\n' >"$_wiki/core/rules.md"
+  printf 'w\n' >"$_wiki/core/w.md"
+  printf 'c\n' >"$_wiki/Core/x.md"
+  printf 'a mine\n' >>"$_wiki/a.md"
+  _lock commit --wiki-root "$_wiki" --ticket T-1 --message m \
+    --include ./core/rules.md --include core//w.md --exclude core
+  [ "$_RC" -eq 0 ] || ok=0
+  [ "$(_committed_files)" = "a.md " ] || ok=0
+  grep -qx 'WIKI_LOCK_EXCLUDED=Core/x.md' <<<"$_OUT" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# A `..` component is refused before the exclude test.
+test_dotdot_path_refused() {
+  _setup
+  local ok=1
+  mkdir -p "$_wiki/core" "$_wiki/flows"
+  _lock acquire --wiki-root "$_wiki" --ticket T-1
+  printf 'r\n' >"$_wiki/core/rules.md"
+  printf 'a mine\n' >>"$_wiki/a.md"
+  _lock commit --wiki-root "$_wiki" --ticket T-1 --message m \
+    --include flows/../core/rules.md --exclude core
+  [ "$_RC" -eq 0 ] || ok=0
+  [ "$(_committed_files)" = "a.md " ] || ok=0
+  grep -qx 'WIKI_LOCK_REFUSED=flows/../core/rules.md' <<<"$_OUT" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# Last check: should a core/ path reach the index anyway (here the
+# normalizer is replaced by one that lets `./core/` through), the commit is
+# refused with 8, nothing is committed and the path is unstaged.
+test_exclude_staged_check_refuses_commit() {
+  _setup
+  local ok=1 head rc=0 out
+  head=$(git -C "$_wiki" rev-parse HEAD)
+  mkdir -p "$_wiki/core"
+  _lock acquire --wiki-root "$_wiki" --ticket T-1
+  printf 'r\n' >"$_wiki/core/rules.md"
+  printf 'a mine\n' >>"$_wiki/a.md"
+  out=$(bash -c 'source "$1"; shift
+    _wiki_lock_norm() { printf "%s" "$1"; }
+    _wiki_lock_excluded() { [ "$1" = core/rules.md ]; }
+    wiki_lock_commit "$@"' _ "$LOCK" --wiki-root "$_wiki" --ticket T-1 --message m \
+    --include ./core/rules.md --exclude core 2>&1) || rc=$?
+  [ "$rc" -eq 8 ] || ok=0
+  grep -qx 'WIKI_LOCK_STATUS=refused-excluded-staged' <<<"$out" || ok=0
+  [ "$(git -C "$_wiki" rev-parse HEAD)" = "$head" ] || ok=0
+  [ -z "$(git -C "$_wiki" diff --cached --name-only -- core)" ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_norm_unit() {
+  # shellcheck source=/dev/null
+  source "$LOCK"
+  [ "$(_wiki_lock_norm ./core//x.md)" = core/x.md ] &&
+    [ "$(_wiki_lock_norm .//./core/)" = core ] &&
+    ! _wiki_lock_norm "a/../b" >/dev/null &&
+    ! _wiki_lock_norm ".." >/dev/null &&
+    ! _wiki_lock_norm "/etc/x" >/dev/null &&
+    ! _wiki_lock_norm "a"$'\n'"b" >/dev/null &&
+    ! _wiki_lock_norm "a"$'\t'"b" >/dev/null &&
+    [ "$(_wiki_lock_norm 'x..y/z')" = 'x..y/z' ]
+}
+
 # ── SKILL.md wiring ─────────────────────────────────────────────────────────
 
 test_skill_has_no_unscoped_add() {
@@ -508,6 +603,9 @@ for t in test_acquire_fresh test_second_ticket_waits_and_logs_once \
   test_exclude_only_core_changed_is_nothing test_exclude_without_dirty_core_is_unchanged \
   test_exclude_similar_name_not_excluded test_exclude_glob_chars_literal \
   test_exclude_wins_over_include \
+  test_exclude_newline_tab_name_cannot_forge_core \
+  test_exclude_normalizes_dot_slash_and_case test_dotdot_path_refused \
+  test_exclude_staged_check_refuses_commit test_norm_unit \
   test_skill_has_no_unscoped_add test_skill_acquires_before_bootstrap_and_commits_scoped; do
   if [ -n "$FILTER" ] && [[ "$t" != *"$FILTER"* ]]; then continue; fi
   _run "$t" "$t"

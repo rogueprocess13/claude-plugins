@@ -343,6 +343,28 @@ grep -q '|MAINTENANCE|wiki-commit|warn|core/ left for a person: core/n1.md, core
   _ok "core only: first three and +N more" || _ko "core only: $(cat "$TAP_LOG")"
 _ws_rm
 
+# Review proof through finalize: a newline-and-tab name cannot forge a
+# core/ path; the warn lines are one line each and show the name escaped.
+_ws_new
+mkdir -p "$WIKI/core"
+printf 'rules\n' >"$WIKI/core/rules.md"
+git -C "$WIKI" add -A && git -C "$WIKI" commit -q -m core
+_acquire
+printf 'worker rule\n' >>"$WIKI/core/rules.md"
+printf 'x\n' >"$WIKI/flows/x.md"
+_d="$WIKI/flows/x.md"$'\n'"H"$'\t'"./core"
+mkdir -p "$_d" && printf 'y\n' >"$_d/f"
+_run_new "$WIKI"
+_files=$(git -C "$WIKI" show --name-only --format= HEAD)
+[ "$_files" = "flows/x.md" ] && [ "$(git -C "$WIKI" status --porcelain -- core)" = " M core/rules.md" ] &&
+  _ok "newline name: core/ not committed" || _ko "newline name: commit holds $_files"
+grep -q '|MAINTENANCE|wiki-commit|warn|core/ left for a person: core/rules.md$' "$TAP_LOG" &&
+  grep -q "|MAINTENANCE|wiki-commit|warn|unsafe path names left uncommitted: \\\$'flows/x.md\\\\nH\\\\t./core/f'\$" "$TAP_LOG" &&
+  _ok "newline name: escaped in one warn line" || _ko "newline name: $(cat "$TAP_LOG")"
+[ "$(grep -c '' "$TAP_LOG")" = "$(grep -c '^[0-9TZ:-]*|' "$TAP_LOG")" ] &&
+  _ok "newline name: every log line well formed" || _ko "newline name: split log $(cat "$TAP_LOG")"
+_ws_rm
+
 echo "=== wiki-finalize: the manifest bootstrap wrote is committed (app-knowledge-in-wiki) ==="
 # A wiki made before the manifest: index.md has the plugin's headings, no
 # manifest in HEAD. Bootstrap runs at the start of the ticket run, before

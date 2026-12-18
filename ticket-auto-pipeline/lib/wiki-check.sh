@@ -616,12 +616,14 @@ main() {
   local hints_decayed=0 hints_undated=0 hn
   local any_issue=0
 
+  local _wiki_root_phys
+  _wiki_root_phys=$(cd -P "$wiki_root" && pwd -P)
   for f in "${files[@]}"; do
     # core/workspace.json is the workspace settings file a person writes
     # (workspace-claude-md), not a page: never reported, even when named by
     # --file. core/rules.md is checked as a page like any other.
-    case "$(cd "$(dirname "$f")" && pwd)/$(basename "$f")" in
-    "$wiki_root/core/workspace.json") continue ;;
+    case "$(cd -P "$(dirname "$f")" 2>/dev/null && pwd -P)/$(basename "$f")" in
+    "$_wiki_root_phys/core/workspace.json") continue ;;
     esac
     total=$((total + 1))
     local out rc=0
