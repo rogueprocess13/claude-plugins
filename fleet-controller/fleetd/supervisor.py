@@ -3355,6 +3355,15 @@ def _read_queue_entries(state_dir):
     yield from entries
 
 
+def _after_entry(entries, tid):
+    """`entries` in queue order, beginning after the first entry of `tid`
+    and going round to it. As they are when no entry is of `tid`."""
+    at = next((i for i, e in enumerate(entries) if e['tid'] == tid), None)
+    if at is None:
+        return entries
+    return entries[at + 1:] + entries[:at + 1]
+
+
 #: Managed: how long fleetd waits for the spawn queue's sidecar lock before
 #: it leaves the removal to its next pass. The writers wait as long
 #: (`flock -w 5` in fleet-dispatch.sh, the dashboard's control queue).
@@ -7931,6 +7940,10 @@ class Supervisor:
         self._merge_closed_at = 0  # `_merge_poll_choice`
         # Managed: the hold pass goes before the queue pass next time.
         self._asks_first = False
+        # Managed: the queue entry whose slow answer ended the last queue
+        # pass. The next pass begins after it, so one entry at the head
+        # cannot take every turn of a slow ledger.
+        self._queue_asks_last = ''
         # Tickets to look at after a reconcile, `None`: all that started.
         self._left_due = set()
         self._blockers = _blockers_mod.Blockers(
@@ -11021,6 +11034,7 @@ class Supervisor:
         taken = set(self._spawn_holds.taken()) if managed else set()
         entries = list(_read_queue_entries(self._state_dir))
         if managed:
+            entries = _after_entry(entries, self._queue_asks_last)
             self._blockers.begin_pass()
             observations = functools.lru_cache(None)(
                 self._merge_poll_observations)
@@ -11145,6 +11159,7 @@ class Supervisor:
                 rule = self._start_rule_locked(tid, entry)
                 if rule is None:
                     if self._enforce_busy():
+                        self._queue_asks_last = tid
                         break
                     continue
                 if rule.kind in ('drop', 'refuse'):
@@ -11187,6 +11202,7 @@ class Supervisor:
             if (managed and rule.kind == 'record'
                     and not self._record_start_locked(tid, entry, rule)):
                 if self._enforce_busy():
+                    self._queue_asks_last = tid
                     break
                 continue
 
@@ -11208,6 +11224,8 @@ class Supervisor:
                     else:
                         gone.append(entry)
                 if self._enforce_busy():
+                    if managed:
+                        self._queue_asks_last = tid
                     break
                 continue
 

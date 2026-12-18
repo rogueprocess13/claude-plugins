@@ -480,6 +480,12 @@ class Waiting(_Case):
             clock[0] += sup_mod.ENFORCE_BUSY_SECS
             cycle()
             self.assertEqual(len(asked), 2)
+            # The entry at the head does not take every turn: each pass
+            # begins after the entry whose slow answer ended the last one.
+            for _ in range(2):
+                clock[0] += sup_mod.ENFORCE_BUSY_SECS
+                cycle()
+            self.assertEqual(asked, ['T-1', 'T-2', 'T-3', 'T-1'])
         # Asked before the preamble, for the start rule.
         self.assertEqual(tried, [])
         self.assertEqual(len(h.queued()), 3)
@@ -499,10 +505,11 @@ class Waiting(_Case):
                 mock.patch.object(sup_mod.time, 'monotonic',
                                   lambda: clock[0]):
             cycle()
-            self.assertEqual(tried, ['T-1'])
+            # The last pass ended at T-1, so T-2 is the first one now.
+            self.assertEqual(tried, ['T-2'])
             # A merge asks twice: its ticket still gets its answer.
-            self.assertTrue(h.sup._enforce_settled('T-1'))
-            self.assertFalse(h.sup._enforce_settled('T-2'))
+            self.assertTrue(h.sup._enforce_settled('T-2'))
+            self.assertFalse(h.sup._enforce_settled('T-3'))
 
 
 #: Design 11.2, the rows that stop everything: name -> how it is broken.
