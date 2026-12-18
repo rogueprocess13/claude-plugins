@@ -106,7 +106,6 @@ _wiki_lock_git() {
   )
 }
 
-
 _wiki_lock_iso() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
 _wiki_lock_refuse() {

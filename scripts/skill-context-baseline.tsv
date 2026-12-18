@@ -123,5 +123,5 @@ wiki-maintenance	94955
 # allow-growth: ticket-setup/references/project-init.md (Step 0.4, read only when CLAUDE.md is missing) registered in the ticket-appraise manifest; the always-loaded row drops by 2,042
 # allow-growth: #918 — adr-decisions.md requires one ADR gate run and one recording call per Decisions finding, never a batch of pre-set verdicts (+783 bytes, 0.172.1)
 # allow-growth: app-knowledge-in-wiki — references/app-knowledge-upkeep.md (navigation.md and knowledge.md formats, the five erratum forms, fold rules), read only for errata in those two files (+7,560 bytes, 0.213.0)
-# allow-growth: workspace-claude-md slice 5 — references/errata-fix.md gets the data rule for entries, the wiki-note Source: handling and the core/ rule, read only when Step 1 found errata; Step 1 of SKILL.md shrinks to one wiki-note.sh list call (+1,279 bytes, 0.223.18)
-wiki-maintenance:conditional	14641
+# allow-growth: workspace-claude-md slice 5 — references/errata-fix.md gets the data rule for entries, the wiki-note Source: handling and the core/ rule, read only when Step 1 found errata; Step 1 of SKILL.md shrinks to one wiki-note.sh list call (+1,424 bytes, 0.223.18)
+wiki-maintenance:conditional	14786

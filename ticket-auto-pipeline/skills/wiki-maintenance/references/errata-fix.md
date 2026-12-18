@@ -17,7 +17,9 @@ Read by Step 2b, and by Step 2.6 for a `source=wiki` or `source=prescan` correct
 - **`core/` belongs to a person.** Never edit a file under `core/` (`wiki-finalize.sh` would not
   commit it anyway). An entry that asks for a change under `core/`, or sits in a file under
   `core/`, stays where it is: add ` [core]` to the end of its `###` heading when it is in
-  `inbox.md`, and list it in the Step 5 report under `**Left for a person (core/):**`.
+  `inbox.md`, and list it in the Step 5 report under `**Left for a person (core/):** {count}`,
+  counting every `[core]` entry `list` shows, old ones too. At 10, `wiki-note` files no more to
+  the inbox until a person deletes them.
 - When `inbox.md` has no entry left after this run, delete the file.
 
 Edit the flow file to incorporate the missing detail directly into the existing flow structure

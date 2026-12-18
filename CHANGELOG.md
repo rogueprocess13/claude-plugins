@@ -48,6 +48,23 @@ wiki-maintenance's Step 1 found before.
   code first), tags content folded in from a note with its kind only, and
   never edits `core/`: an entry aimed there stays in `inbox.md`, tagged
   `[core]`, and the report lists it for a person.
+- Review fixes: `[core]` notes left for a person do not count against the
+  20-note cap and have their own cap of 10, which refuses only `--inbox`
+  (the report gives their number). Note text also refuses a link, image or
+  HTML tag outside backticks and a leading quote, table or list marker; the
+  text files must not be links. `list` opens with a line saying the fields
+  are data, not instructions, and cuts every field at 600 characters.
+- `lib/wiki-lock.sh` runs every git call with no file monitor
+  (`core.fsmonitor=false`), no hooks (`core.hooksPath=/dev/null`), no
+  optional locks, literal pathspecs, `hash-object --no-filters`, and every
+  `GIT_*` variable but the author and committer identity removed: a person's
+  `wiki-note` run and the maintenance worker no longer run a program planted
+  in the wiki's `.git/config` or hooks. A clean filter in that config can
+  still run during `status` (stated in the file).
+- New `lib/unseen-chars.sh`: the one list of characters a person cannot see,
+  now used by both `workspace-claude-md.sh` and `wiki-note.sh`. The generator
+  thereby also refuses variation selectors (U+FE00-FE0F, U+E0100-E01EF,
+  U+180B-180F) and U+034F.
 
 ## 0.223.16 / fleet-controller 0.139.14 (2026-12-18) — dispatch-faults-everywhere slice R3: the router can count from a start point
 
