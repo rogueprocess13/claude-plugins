@@ -63,7 +63,8 @@ _wv_finding() {
 # other and needs a row. A registered sub-index's own File Registry rows
 # register their files too, each read relative to the sub-index's folder, or
 # from the wiki root when only that path exists. Its rows are not checked for
-# orphans: only the root registry is.
+# orphans: only the root registry is. A sub-index past the walk's bounds is
+# not read and gets a SUB_INDEX_NOT_READ note.
 
 # _wv_norm <path>: the path with `.`, `..` and empty segments resolved, or
 # nothing (rc 1) when it starts with `/` or leaves the wiki root.
@@ -147,10 +148,17 @@ _wv_check_registry() {
         if [ "$d" -lt "$WV_SUB_MAX_DEPTH" ]; then
           queue+=("$p")
           depth+=($((d + 1)))
+        elif [ -f "$wiki_root/$p" ]; then
+          _wv_finding "SUB_INDEX_NOT_READ" "$wiki_root/$p" "note: deeper than ${WV_SUB_MAX_DEPTH} sub-index levels; files only it lists show as unregistered"
         fi
         ;;
       esac
     done < <(_wv_sub_rows "$wiki_root" "$sub")
+  done
+  while [ "$qi" -lt "${#queue[@]}" ]; do
+    [ ! -f "$wiki_root/${queue[$qi]}" ] ||
+      _wv_finding "SUB_INDEX_NOT_READ" "$wiki_root/${queue[$qi]}" "note: past ${WV_SUB_MAX_VISITS} sub-index reads; files only it lists show as unregistered"
+    qi=$((qi + 1))
   done
 
   local rel

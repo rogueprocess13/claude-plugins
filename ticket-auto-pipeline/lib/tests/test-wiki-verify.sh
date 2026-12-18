@@ -543,12 +543,48 @@ test_sub_index_mutual_links() {
   [ "$ok" = "1" ]
 }
 
+# A chain 10 sub-indexes deep: the walk stops at its depth bound and names
+# the sub-index it did not read.
+test_sub_index_depth_cap_noted() {
+  _setup
+  local i path="" next
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    path="${path}l$i/"
+    next="l$((i + 1))/index.md"
+    [ "$i" -eq 10 ] && next="page.md"
+    _sub_index "${path}index.md" "$next"
+  done
+  printf '# p\n' >"$_wiki/${path}page.md"
+  sed -i 's#^| app/navigation.md |#| l1/index.md | L1 |\n&#' "$_wiki/index.md"
+  local ok=1
+  _verify
+  grep -q "^WIKI_VERIFY|SUB_INDEX_NOT_READ|$_wiki/l1/l2/l3/l4/l5/l6/l7/l8/l9/index.md|note: " <<<"$_OUT" || ok=0
+  [ "$(grep -c '^WIKI_VERIFY|SUB_INDEX_NOT_READ|' <<<"$_OUT")" = 1 ] || ok=0
+  _teardown
+  [ "$ok" = "1" ]
+}
+
+# `.//l1/index.md` is the wiki-relative l1/index.md, not an absolute path.
+test_registry_row_double_slash() {
+  _setup
+  _sub_index l1/index.md 'page.md'
+  printf '# p\n' >"$_wiki/l1/page.md"
+  sed -i 's#^| app/navigation.md |#| .//l1/index.md | L1 |\n&#' "$_wiki/index.md"
+  local ok=1
+  _verify
+  [ "$_RC" -eq 0 ] || ok=0
+  grep -q '^WIKI_VERIFY|' <<<"$_OUT" && ok=0
+  _teardown
+  [ "$ok" = "1" ]
+}
+
 # ── run ──────────────────────────────────────────────────────────────────────
 
 FILTER="${1:-}"
 for t in test_clean_wiki_verifies test_unregistered_file test_orphaned_registry_row \
   test_linked_registry_rows test_sub_index_registry \
   test_sub_index_backlink_bounded test_sub_index_mutual_links \
+  test_sub_index_depth_cap_noted test_registry_row_double_slash \
   test_broken_related_link test_adr_schema_violation_forwarded \
   test_adr_duplicate_source_forwarded test_unindexed_adr test_index_orphan_row \
   test_glossary_term_drift test_glossary_entry_rot \

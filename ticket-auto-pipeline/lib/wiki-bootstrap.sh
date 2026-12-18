@@ -167,6 +167,7 @@ _wb_registry_paths() {
         v = substr(v, RSTART + 2, RLENGTH - 3)
         sub(/#.*$/, "", v)
       }
+      gsub(/\/\/+/, "/", v)
       sub(/^\.\//, "", v)
       if (v != "" && v != "File" && v != "(no entries yet)") print v
     }' "$1"
