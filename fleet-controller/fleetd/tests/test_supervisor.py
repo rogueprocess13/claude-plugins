@@ -28,6 +28,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -3384,6 +3385,99 @@ class HumanHoldIntakePassTest(unittest.TestCase):
             sup.release_lock()
         self.assertEqual(len(calls), 1)
         self.assertIsNone(calls[0][1].get('lib_dir'))
+
+
+class HoldRowBeforeRestartTest(unittest.TestCase):
+    """A held ticket whose store row is gone (a new or deleted store) or not
+    made yet is not restarted before the human-hold intake pass makes the
+    row again. The startup reconcile queues it (its log ends with the hold
+    record, `incomplete`), and the queue pass runs before the intake pass
+    in the same cycle."""
+
+    _write_human_hold_log = HumanHoldIntakePassTest._write_human_hold_log
+    _append_queue_entry = HumanHoldIntakePassTest._append_queue_entry
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.workspace = Path(self._tmp.name)
+
+    def tearDown(self):
+        _safe_tmp_cleanup(self._tmp)
+
+    def _supervisor(self, spawn=True):
+        from fleetd.supervisor import Supervisor
+        return Supervisor(
+            state_dir=str(self.workspace),
+            pidfile=str(self.workspace / 'test.pid'),
+            spawn_enabled=spawn,
+            max_concurrent=1,
+        )
+
+    def _no_comment(self):
+        import fleetd.gate_hold as gate_hold_mod
+        return mock.patch.object(gate_hold_mod, 'post_human_hold_comment',
+                                 return_value=(True, True))
+
+    def _queued(self):
+        queue = self.workspace / 'fleet-default-spawn-queue.jsonl'
+        return [json.loads(line)['tid']
+                for line in queue.read_text().splitlines()
+                if line.strip()] if queue.exists() else []
+
+    def test_reconciled_after_a_store_reset_it_waits_for_its_row(self):
+        from fleetd import store
+
+        self._write_human_hold_log('TST-HR1')     # the store has no row
+        sup = self._supervisor()
+        sup.acquire_lock()
+        try:
+            with mock.patch.dict(os.environ, {'FLEET_AUTO_RESTART': 'true'}):
+                sup.reconcile_orphaned_tickets()
+            self.assertEqual(self._queued(), ['TST-HR1'])
+            with self._no_comment():
+                consumed = sup._consume_queue(
+                    cmd_override=_make_worker_cmd(sleep_secs=1))
+                self.assertEqual(consumed, set(),
+                                 'restarted before its hold row exists')
+                self.assertIsNone(sup._children.get('TST-HR1'))
+                sup._human_hold_intake_pass()
+            with store.open_store(self.workspace) as st:
+                self.assertEqual(st.get_ticket('TST-HR1')['held'], 1)
+            consumed = sup._consume_queue(
+                cmd_override=_make_worker_cmd(sleep_secs=1))
+            self.assertEqual(consumed, set())
+            self.assertEqual(self._queued(), ['TST-HR1'])
+        finally:
+            sup.release_lock()
+
+    def test_a_released_hold_or_no_store_starts_as_before(self):
+        import fleetd.supervisor as supervisor_mod
+
+        self._write_human_hold_log('TST-HR2', extra_lines=[
+            '2026-09-08T00:02:00Z|META|human-hold-released|info|'
+            'hold:TST-HR2:g0:a1'])
+        self._append_queue_entry('TST-HR2')
+        sup = self._supervisor()
+        sup.acquire_lock()
+        try:
+            consumed = sup._consume_queue(
+                cmd_override=_make_worker_cmd(sleep_secs=1))
+            self.assertEqual(consumed, {'TST-HR2'})
+        finally:
+            sup.release_lock()
+
+        self._write_human_hold_log('TST-HR3')
+        self._append_queue_entry('TST-HR3')
+        sup = self._supervisor()
+        sup.acquire_lock()
+        try:
+            with mock.patch.object(supervisor_mod, 'FLEET_STORE_ENABLE',
+                                   False):
+                consumed = sup._consume_queue(
+                    cmd_override=_make_worker_cmd(sleep_secs=1))
+            self.assertEqual(consumed, {'TST-HR3'})
+        finally:
+            sup.release_lock()
 
 
 class GateHoldIntakePassTest(unittest.TestCase):

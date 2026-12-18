@@ -11186,6 +11186,14 @@ class Supervisor:
                     held = not _store_clear_holds(self._state_dir, [tid])
             else:
                 held = _store_ticket_is_held(self._state_dir, tid)
+                if not held and self._hold_row_missing(tid):
+                    # The log holds the ticket and the store has no row
+                    # (a new or deleted store, or a worker that ended
+                    # before the intake pass ran). The intake pass makes
+                    # the row; until then the ticket is held all the same.
+                    print(f"fleetd[{os.getpid()}]: deferring {tid} — held "
+                          f"(its hold row is not made yet)")
+                    continue
             if held:
                 print(
                     f"fleetd[{os.getpid()}]: deferring {tid} — held"
@@ -15722,6 +15730,19 @@ class Supervisor:
             tid, hold_id, _hold_text(record.get('blocks', '')),
             questions)
         _notify_hold(self._fleet_lib_dir, self._state_dir, tid, 'created')
+
+    def _hold_row_missing(self, tid):
+        """Not managed: the ticket's log has a human hold that is not
+        released, and the store answers that no row holds the ticket. The
+        human-hold intake pass makes that row later in the cycle, after the
+        queue pass. With no store (disabled, or no answer), or a run that
+        is over, False: the intake makes no row then, and the queue goes on
+        as before."""
+        return (_gate_hold_mod is not None
+                and _store_ticket_hold_state(self._state_dir, tid) is False
+                and not self._run_over(tid)
+                and _find_unreleased_human_hold(self._state_dir, tid)
+                is not None)
 
     def _gate_hold_intake_pass(self):
         """Creation half of the `'gate'` hold lifecycle, approval-type
