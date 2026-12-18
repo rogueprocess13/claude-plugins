@@ -19,7 +19,8 @@ R="$LIB_DIR/workspace-claude-md.sh"
 exec </dev/null
 unset REPOS_ROOT WIKI_ROOT CLAUDE_CODE_SESSION_ID FLEET_WORKER_PID FLEET_GENERATION \
   WORKSPACE_APPROVAL_DIR FLEETD_WORKSPACE
-export PAGER=cat SHELL=/bin/bash
+# A PAGER that shows nothing: the generator must never run it.
+export PAGER=true SHELL=/bin/bash
 
 ROOT=$(mktemp -d)
 trap 'chmod -R u+w "$ROOT" 2>/dev/null; rm -rf "$ROOT"' EXIT
@@ -106,6 +107,11 @@ person_with() { # <script> <answer> [VAR=value...]
 }
 person() { person_with "$R" "$@"; }
 accept() { person "$(idof)"; }
+# An approval file for the current inputs, as a person's render writes it.
+approve_now() {
+  jq -n --arg h "$(bash "$R" preview --tickets "$P/tickets" | jq -r .inputs)" \
+    '{v: 1, inputs: $h, provenance: "human", at: "2026-01-01T00:00:00Z", by: "someone"}' >"$P/approval/Sample_Shop.json"
+}
 edit_json() { jq "$1" "$P/wiki/core/workspace.json" >"$P/j" && mv "$P/j" "$P/wiki/core/workspace.json"; }
 approvals() { find "$P/approval" -type f | wc -l; }
 field() { grep -oP '^`?'"$2"'`?\s*[=:]\s*`?\K[^`]+' "$1" | head -1 | sed 's/[[:space:]]*$//'; }
@@ -293,6 +299,32 @@ if need_tty "tail cases"; then
   cp "$P/live" "$C"
 fi
 
+# ── The settings reader takes what the generator writes (S4) ───────────────
+setup
+edit_json '.fields += {"BE_TEST_RUNNER": "pipenv run pytest", "FE_TEST_CMD": "npm test",
+  "BE_SERVICES": "shop-api", "VERIFY_SERVED_PORTS": "8080,9090",
+  "RECORD_ALLOWED": "local,uat", "RECORD_UAT_SYNTHETIC": "true",
+  "RECORD_BOARD_URL": "https://board.example.test/b/1", "DESIGN_ROOT": "design/system",
+  "SLACK_CHANNEL": "#shop-dev", "PR_REVIEW_FIX_SEVERITY": "minor", "FAST_PATH_CONFIDENCE_THRESHOLD": "0.90"}'
+approve_now
+run render --unattended
+t "all fourteen fields render" test "$RC" = 0 -a "$(jq '.fields | length' "$P/wiki/core/workspace.json")" = 14
+printf '\nRECORD_ALLOWED = local\nSLACK_CHANNEL = from-the-tail\n' >>"$C"
+printf 'RECORD_ALLOWED = local\nUNRELATED = 1\n' >"$P/CLAUDE.md"
+setting() { env -u FLEET_CONTROL_STATE_DIR -u FLEETD_SCAN FLEETD_WORKSPACE="$P/tickets" REPOS_ROOT="$P" \
+  bash -c 'source "$1/claude-md-field.sh"; claude_md_setting "$2"' _ "$LIB_DIR" "$1"; }
+bad=""
+for k in $(jq -r '.fields | keys[]' "$P/wiki/core/workspace.json"); do
+  [ "$(setting "$k")" = "$(jq -r --arg k "$k" '.fields[$k]' "$P/wiki/core/workspace.json")" ] || bad="$bad $k"
+done
+t "claude_md_setting reads each of the 14 fields from the generated part" test -z "$bad"
+t "... a tail line does not override (RECORD_ALLOWED)" test "$(setting RECORD_ALLOWED)" = "local,uat"
+t "... nor SLACK_CHANNEL" test "$(setting SLACK_CHANNEL)" = "#shop-dev"
+setup
+echo 'x <!-- workspace-claude-md END y' >>"$P/wiki/core/rules.md"
+run preview
+t "a marker in rules.md: preview refused, nothing to read" test "$RC" = 2 -a ! -e "$C"
+
 # ── Draft 2 marker ──────────────────────────────────────────────────────────
 setup
 bash "$R" preview --tickets "$P/tickets" | jq -j .text >"$P/new"
@@ -306,6 +338,8 @@ head -n "$((n2 - 1))" "$P/new" >"$P/gen"
 printf '%s\n' "$cur" >"$P/approval/Sample_Shop.json"
 run check
 t "draft 2 file with a bare-hash approval: approval pending" test "$OUT" = "approval pending"
+t "a draft 2 file is accepted by workspace_generated_part" \
+  cmp -s "$P/gen" <(bash -c 'source "$1/claude-md-field.sh"; workspace_generated_part "$2"' _ "$LIB_DIR" "$P/tickets")
 jq -n --arg h "$cur" '{v: 1, inputs: $h, provenance: "human", at: "2026-01-01T00:00:00Z", by: "someone"}' >"$P/approval/Sample_Shop.json"
 run check
 t "draft 2 file with a valid approval: stale" test "$RC" = 1 -a "$OUT" = stale
@@ -325,6 +359,8 @@ lib_copy "$L2"
 echo "One more line from a newer plugin." >>"$L2/workspace-claude-md.tmpl"
 runr "$L2/workspace-claude-md.sh" preview
 t "an unknown template: template_known false" test "$(jq -r .template_known <<<"$OUT")" = false
+runr "$L2/workspace-claude-md.sh" render --unattended
+t "an unknown template with a valid approval: unattended writes nothing" test "$RC" = 1 -a -z "$(grep -F 'One more line' "$C")" && has "unknown template"
 t "the shipped template: template_known true" test "$(bash "$R" preview --tickets "$P/tickets" | jq -r .template_known)" = true
 nh=$(sha256sum <"$L2/workspace-claude-md.tmpl" | cut -d' ' -f1)
 sed -i "s/^WCM_SHIPPED_TEMPLATES=(\$/&\n  $nh/" "$L2/workspace-claude-md.sh"
@@ -452,7 +488,10 @@ if need_tty "refusals"; then
     'DESIGN_ROOT=designs/../../etc' \
     'SLACK_CHANNEL=#Has Space' \
     'PR_REVIEW_FIX_SEVERITY=critical' \
-    'FAST_PATH_CONFIDENCE_THRESHOLD=0.5' 'FAST_PATH_CONFIDENCE_THRESHOLD=1.5'; do
+    'FAST_PATH_CONFIDENCE_THRESHOLD=0.5' 'FAST_PATH_CONFIDENCE_THRESHOLD=1.5' \
+    'LOCAL_URL=ftp://localhost' 'LOCAL_URL=localhost:4200' 'UAT_URL=https://u@uat.example.test/' \
+    'VERIFY_SERVED_PORTS=8080;9090' 'VERIFY_SERVED_PORTS=, ,' 'BE_SERVICES=api;rm' \
+    'BE_TEST_RUNNER=mvn tést' 'DESIGN_ROOT=~/designs' 'DESIGN_ROOT=-rf'; do
     k=${bad_case%%=*}
     v=${bad_case#*=}
     fresh
@@ -461,6 +500,52 @@ if need_tty "refusals"; then
     refuses "schema: $k='$v' is refused" "VALUE_INVALID: core/workspace.json: the value of field '$k'"
   done
 fi
+
+if need_tty "cross-field and key refusals"; then
+  fresh
+  edit_json '.fields += {"RECORD_ALLOWED": "uat"}'
+  refuses "RECORD_ALLOWED uat without RECORD_UAT_SYNTHETIC true is refused" "names uat but field 'RECORD_UAT_SYNTHETIC' is not true"
+  fresh
+  edit_json '.fields += {"RECORD_ALLOWED": "uat", "RECORD_UAT_SYNTHETIC": "false"}'
+  refuses "... and with RECORD_UAT_SYNTHETIC false" "names uat"
+  fresh
+  edit_json '.["k\u001b[31mey"] = 1'
+  refuses "a key with an escape is refused" KEY_NOT_ALLOWED
+  t "... and no escape character reaches the message" not grep -qP '\x1b' <<<"$OUT"
+  # Characters a person cannot see (M1)
+  fresh
+  printf -- '- Hidden \xf3\xa0\x81\x81 tag.\n' >>"$P/wiki/core/rules.md"
+  refuses "a tag character (U+E0041) in rules.md is refused, by line" "INVISIBLE_CHAR: core/rules.md: line 8"
+  fresh
+  printf -- '- Zero\xe2\x80\x8bwidth.\n' >>"$P/wiki/core/rules.md"
+  refuses "a zero-width space (U+200B) in rules.md is refused" "INVISIBLE_CHAR: core/rules.md: line 8"
+  fresh
+  printf -- '- Bidi \xe2\x80\xae here.\n' >>"$P/wiki/core/rules.md"
+  refuses "a bidi control (U+202E) in rules.md is refused" INVISIBLE_CHAR
+  fresh
+  printf -- '- Line\xe2\x80\xa8sep.\n' >>"$P/wiki/core/rules.md"
+  refuses "a line separator (U+2028) in rules.md is refused" INVISIBLE_CHAR
+  fresh
+  edit_json '.description = "an example\u200bshop"'
+  refuses "a zero-width space in workspace.json is refused, by line" "INVISIBLE_CHAR: core/workspace.json: line"
+  fresh
+  sed -i 's/"an example web shop"/"an example\\u200bweb shop"/' "$P/wiki/core/workspace.json"
+  refuses "a JSON-escaped zero-width space is refused" "INVISIBLE_CHAR: core/workspace.json: a key or value"
+  fresh
+  edit_json '.fields.BE_TEST_CMD = "mvn \udb40\udc41test"'
+  refuses "a JSON-escaped tag character in a field is refused" INVISIBLE_CHAR
+  fresh
+  printf -- '- Not \xff UTF-8.\n' >>"$P/wiki/core/rules.md"
+  refuses "rules.md that is not UTF-8 is refused" "INVISIBLE_CHAR: core/rules.md is not UTF-8"
+fi
+
+# The marks filter on its own: every hidden kind becomes a mark.
+marks_of() { # the script's own WCM_MARKS program, run on stdin
+  python3 -I -c "$(python3 -c 'import re, sys; print(re.search(r"\nWCM_MARKS=.(.*?)\n.\n", open(sys.argv[1]).read(), re.S).group(1))' "$R")"
+}
+marked=$(printf 'a\xe2\x80\x8bb\xf3\xa0\x81\x81c\xe2\x80\xaed\xee\x80\x80e\xe2\x80\xa9f\x1bg\xc2\x85h\n' | marks_of)
+t "marks: zero-width, tag, bidi, private use, paragraph separator, ESC, C1" \
+  test "$marked" = 'a<U+200B>b<U+E0041>c<U+202E>d<U+E000>e<U+2029>f<1B>g<85>h'
 
 # Accepted values of the seven steering fields
 setup
@@ -596,13 +681,16 @@ t "a named pipe at the tickets file: refused without waiting" test "$RC" = 2
 # ── The person's view ───────────────────────────────────────────────────────
 if need_tty "the person's view"; then
   setup
-  printf '\n<!-- keep:me START -->\ncarried line\n<!-- keep:me END -->\n' >"$C"
-  printf -- '- Bidi \xe2\x80\xae here and an escape \x1b[31m there.\n' >>"$P/wiki/core/rules.md"
+  printf '\n<!-- keep:me START -->\ncarried line\nbidi \xe2\x80\xae zw \xe2\x80\x8b tag \xf3\xa0\x81\x81 ls \xe2\x80\xa8 end\n<!-- keep:me END -->\n' >"$C"
+  printf -- '- An escape \x1b[31m there.\n' >>"$P/wiki/core/rules.md"
   person nope
   before_prompt=${OUT%%Type *}
-  t "the view holds every rules.md line before the question" grep -qF -- "- Run the tests before a push." <<<"$before_prompt"
+  t "the view holds every rules.md line before the question (PAGER=true ignored)" grep -qF -- "- Run the tests before a push." <<<"$before_prompt"
   t "... the carried block before the question" grep -qF "carried line" <<<"$before_prompt"
-  t "... control and bidi characters as marks" grep -qF '<U+202E>' <<<"$before_prompt"
+  t "... bidi, zero-width, tag and line separator characters as marks" \
+    grep -qF 'bidi <U+202E> zw <U+200B> tag <U+E0041> ls <U+2028> end' <<<"$before_prompt"
+  t "... the fixed summary before the question" grep -qF "inputs=$(bash "$R" preview --tickets "$P/tickets" | jq -r .inputs)" <<<"$before_prompt"
+  t "... the summary names the changed lines and fields" grep -qE 'Changed lines: \+[0-9]+ -[0-9]+' <<<"$before_prompt"
   t "... no raw escape character" not grep -qP '\x1b\[31m' <<<"$before_prompt"
   t "... the question asks for the 12-character id" has "Type $(idof) to confirm"
   setup

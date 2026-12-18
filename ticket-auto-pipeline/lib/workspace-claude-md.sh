@@ -126,24 +126,65 @@ while data:
     data = data[os.write(out, data):]
 '
 
-# Shows control and bidirectional characters as marks, for the terminal.
+# Shows as marks, for the terminal, every character a person cannot see:
+# control characters (but newline and tab), format characters (bidi
+# controls, zero-width characters, tag characters U+E0000-E007F), private
+# use, surrogates and the line and paragraph separators.
 # shellcheck disable=SC2016
 WCM_MARKS='
-import sys
-bidi = {0x061C, 0x200E, 0x200F} | set(range(0x202A, 0x202F)) | set(range(0x2066, 0x206A))
+import sys, unicodedata
+hidden = {"Cc", "Cf", "Co", "Cs", "Zl", "Zp"}
 text = sys.stdin.buffer.read().decode("utf-8", "replace")
 out = []
 for ch in text:
     o = ord(ch)
     if ch in "\n\t":
         out.append(ch)
-    elif o < 0x20 or o == 0x7F or 0x80 <= o < 0xA0:
+    elif o < 0x100 and unicodedata.category(ch) == "Cc":
         out.append("<%02X>" % o)
-    elif o in bidi:
+    elif unicodedata.category(ch) in hidden or 0xE0000 <= o <= 0xE007F:
         out.append("<U+%04X>" % o)
     else:
         out.append(ch)
 sys.stdout.write("".join(out))
+'
+
+# The invisible-character check of an input: <file> <json: 1 or 0>. Exit 0
+# clean; 1 with the first line number holding a character a person cannot see
+# (format, private use, surrogate, line or paragraph separator, tag); for
+# JSON also any such character in a decoded key or string (line 0); 3 when
+# the file is not UTF-8.
+# shellcheck disable=SC2016
+WCM_INVISIBLE='
+import json, sys, unicodedata
+path, is_json = sys.argv[1:3]
+hidden = {"Cf", "Co", "Cs", "Zl", "Zp"}
+def bad(text):
+    return any(unicodedata.category(c) in hidden or 0xE0000 <= ord(c) <= 0xE007F for c in text)
+try:
+    text = open(path, "rb").read().decode("utf-8")
+except UnicodeDecodeError:
+    sys.exit(3)
+for number, line in enumerate(text.split("\n"), 1):
+    if bad(line):
+        print(number)
+        sys.exit(1)
+if is_json == "1":
+    def walk(v):
+        if isinstance(v, str):
+            return bad(v)
+        if isinstance(v, dict):
+            return any(bad(k) or walk(x) for k, x in v.items())
+        if isinstance(v, list):
+            return any(walk(x) for x in v)
+        return False
+    try:
+        data = json.loads(text)
+    except ValueError:
+        sys.exit(0)
+    if walk(data):
+        print(0)
+        sys.exit(1)
 '
 
 MODE=""
@@ -175,12 +216,31 @@ die_usage() {
 # refuse <CODE> <detail> — an input error: exit 2. The detail names a key, a
 # file or a line number, never a value.
 refuse() {
+  local detail
+  # A key name comes from a worker-written file: printable ASCII only.
+  detail=$(printf '%s' "$2" | LC_ALL=C tr -c ' -~' '?')
   if [ "$MODE" = preview ]; then
-    jq -nc --arg code "$1" --arg detail "$2" '{v: 1, state: "refused", code: $code, detail: $detail}'
+    jq -nc --arg code "$1" --arg detail "$detail" '{v: 1, state: "refused", code: $code, detail: $detail}'
   else
-    echo "workspace-claude-md: $1: $2" >&2
+    echo "workspace-claude-md: $1: $detail" >&2
   fi
   exit 2
+}
+
+# check_invisible <file> <name> <json: 1 or 0> — refuse INVISIBLE_CHAR.
+check_invisible() {
+  local rc=0 line
+  line=$(python3 -I -c "$WCM_INVISIBLE" "$1" "$3" 2>/dev/null) || rc=$?
+  case "$rc" in
+  0) ;;
+  3) refuse INVISIBLE_CHAR "$2 is not UTF-8 text" ;;
+  *)
+    if [ "${line:-0}" = 0 ]; then
+      refuse INVISIBLE_CHAR "$2: a key or value holds a character that cannot be seen"
+    fi
+    refuse INVISIBLE_CHAR "$2: line $line holds a character that cannot be seen"
+    ;;
+  esac
 }
 
 # stop <message> — a refusal that is not an input error: exit 1.
@@ -263,7 +323,20 @@ field_ok() {
     ;;
   RECORD_UAT_SYNTHETIC) [ "$v" = true ] || [ "$v" = false ] ;;
   RECORD_BOARD_URL) [[ "$v" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[^[:space:]]*)?$ ]] ;;
-  DESIGN_ROOT) [[ ! "$v" =~ (^|/)\.\.(/|$) ]] ;;
+  LOCAL_URL | UAT_URL) [[ "$v" =~ ^https?://[A-Za-z0-9.-]+(:[0-9]+)?(/[^[:space:]]*)?$ ]] ;;
+  VERIFY_SERVED_PORTS)
+    local item
+    for item in ${v//,/ }; do
+      [[ "$item" =~ ^[0-9]{1,5}$ || "$item" =~ ^https?://[A-Za-z0-9.-]+(:[0-9]+)?(/[^[:space:]]*)?$ ]] || return 1
+    done
+    [[ "$v" =~ [^,[:space:]] ]]
+    ;;
+  BE_SERVICES) [[ "$v" =~ ^[A-Za-z0-9._/-]+([,\ ]+[A-Za-z0-9._/-]+)*$ ]] ;;
+  BE_TEST_RUNNER | BE_TEST_CMD | FE_TEST_CMD)
+    local LC_ALL=C
+    [[ "$v" =~ ^[\ -~]+$ ]]
+    ;;
+  DESIGN_ROOT) [[ ! "$v" =~ (^|/)\.\.(/|$) && ! "$v" =~ ^[-~] ]] ;;
   SLACK_CHANNEL) [[ "$v" =~ ^#?[a-z0-9][a-z0-9._-]{0,79}$ || "$v" =~ ^[CG][A-Z0-9]{8,}$ ]] ;;
   PR_REVIEW_FIX_SEVERITY) pr_review_severity_valid "$v" ;;
   FAST_PATH_CONFIDENCE_THRESHOLD) fast_path_threshold_valid "$v" ;;
@@ -315,6 +388,10 @@ check_json() {
   while IFS=$'\t' read -r key value; do
     field_ok "$key" "$value" || refuse VALUE_INVALID "core/workspace.json: the value of field '$key' is not accepted"
   done < <(jq -r '.fields | to_entries[] | "\(.key)\t\(.value)"' "$f")
+  # The pipeline records against UAT only with synthetic data (validate-env.sh).
+  if jq -e '(.fields.RECORD_ALLOWED // "" | test("uat")) and .fields.RECORD_UAT_SYNTHETIC != "true"' "$f" >/dev/null 2>&1; then
+    refuse VALUE_INVALID "core/workspace.json: field 'RECORD_ALLOWED' names uat but field 'RECORD_UAT_SYNTHETIC' is not true"
+  fi
   if jq -e '[.. | strings | select(contains("workspace-claude-md END"))] | length > 0' "$f" >/dev/null 2>&1; then
     refuse MARKER_IN_INPUT "core/workspace.json contains the generator's own marker"
   fi
@@ -571,6 +648,10 @@ refuse_if_edited() {
 
 mode_unattended() {
   refuse_if_edited
+  if [ "$TEMPLATE_KNOWN" != true ]; then
+    echo "unknown template: $WCM_TEMPLATE_NAME is not one this plugin shipped. CLAUDE.md was not changed; a person can render in a terminal."
+    exit 1
+  fi
   if [ "$APPROVED" != true ]; then
     echo "approval pending: core/ in the wiki differs from what a person approved. CLAUDE.md was not changed."
     exit 1
@@ -587,10 +668,12 @@ mode_unattended() {
   echo "written: $TICKETS/CLAUDE.md"
 }
 
-# Everything a person sees before the question, through the pager when it is
-# longer than the screen.
+# Everything a person sees before the question: the whole text, through one
+# fixed pager (less, with its input preprocessor and shell escapes off) when
+# it is longer than the screen, never the person's PAGER; then a fixed summary
+# written straight to the terminal, which no pager can hide.
 show_person() {
-  local show="$TMP/show" rows="" lines settings pager=()
+  local show="$TMP/show" rows="" lines settings
   settings=$(tr '\n' ' ' <"$TMP/tail-settings")
   {
     echo "== The new generated part of $TICKETS/CLAUDE.md =="
@@ -612,14 +695,30 @@ show_person() {
   {
     rows=$(stty size <&7 2>/dev/null || true)
     rows=${rows%% *}
-    read -r -a pager <<<"${PAGER:-less}"
     if [[ "$rows" =~ ^[0-9]+$ ]] && [ "$rows" -gt 0 ] && [ "$lines" -ge "$rows" ] &&
-      [ "${#pager[@]}" -gt 0 ] && command -v "${pager[0]}" >/dev/null 2>&1; then
-      "${pager[@]}" <"$show" >&7 2>&7 || cat "$show" >&7
+      command -v less >/dev/null 2>&1; then
+      env LESSSECURE=1 LESSOPEN= LESSCLOSE= LESSKEYIN= LESSKEY= LESS= \
+        less -R -X <"$show" >&7 2>&7 || cat "$show" >&7
     else
       cat "$show" >&7
     fi
+    summary | marks >&7
   } 7<>/dev/tty
+}
+
+# The fixed summary above the question.
+summary() {
+  local added removed
+  added=$(show_diff | grep -ac '^+[^+]' || true)
+  removed=$(show_diff | grep -ac '^-[^-]' || true)
+  echo
+  echo "== Summary =="
+  echo "Lines: generated part $(wc -l <"$TMP/text"), rules.md $(wc -l <"$TMP/in/rules.md"), text after the marker $(wc -l <"$TMP/tail")"
+  echo "Changed lines: +$added -$removed"
+  echo "Fields: $(cut -d' ' -f1 "$TMP/fields" | tr '\n' ' ')"
+  echo "Settings in the text after the marker, not part of this approval: $(tr '\n' ' ' <"$TMP/tail-settings")"
+  echo "inputs=$INPUTS"
+  echo "template=$TEMPLATE_SHA (shipped: $TEMPLATE_KNOWN)"
 }
 
 mode_render() {
@@ -632,6 +731,9 @@ mode_render() {
   show_person
   if same; then
     prompt+=("CLAUDE.md does not change, but core/ in the wiki is not approved yet.")
+  fi
+  if grep -aq '^RECORD_BOARD_URL = ' "$TMP/fields"; then
+    prompt+=("This approval sends recordings to the board at RECORD_BOARD_URL above")
   fi
   if grep -aqE '^RECORD_ALLOWED = .*uat' "$TMP/fields"; then
     prompt+=("This approval enables recording against UAT")
@@ -727,6 +829,9 @@ main() {
   TMP=$(mktemp -d)
   trap 'rm -rf "$TMP"' EXIT
   read_inputs
+  check_invisible "$TMP/in/workspace.json" core/workspace.json 1
+  check_invisible "$TMP/in/rules.md" core/rules.md 0
+  check_invisible "$TMP/in/template" "$WCM_TEMPLATE_NAME" 0
   check_json
   check_text_input "$TMP/in/rules.md" core/rules.md
   check_text_input "$TMP/in/template" "$WCM_TEMPLATE_NAME"
