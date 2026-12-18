@@ -1430,6 +1430,12 @@ _auto_held() {
       ;;
     esac
   } >"$log"
+  # AH_HELD_OUTBOX=1: the reapprove hold's own outbox record, as the gate
+  # wrote it, so the pass that ends it releases it (GitHub #947: no release
+  # without an open hold).
+  [ "$hold" != "reapprove" ] || [ -z "${AH_HELD_OUTBOX:-}" ] ||
+    printf '{"seq":1,"tid":"%s","ts":"%s8Z","event":"gate-held","data":{"reason":"reapprove-needs-human"}}\n' "$tid" "$t" \
+      >"$tmpdir/logs/${tid}-outbox.jsonl"
   _ah_run() {
     (cd "$tmpdir" && env -u CLAUDE_CODE_SESSION_ID -u FLEET_WORKER_PID -u FLEET_GENERATION \
       HOME="$tmpdir/home" REPOS_ROOT="$tmpdir/repos" FLEET_PIPELINE_LOG_DIR="$tmpdir/logs" \
@@ -1515,7 +1521,7 @@ test_auto_later_hold_is_not_hidden_by_earlier_pass() {
 
 test_auto_reapprove_hold_reruns_the_gate() {
   local out
-  out=$(AH_RERUN=1 _auto_held auto policy bound reapprove)
+  out=$(AH_RERUN=1 AH_HELD_OUTBOX=1 _auto_held auto policy bound reapprove)
   [ "$(sed -n 1p <<<"$out")" = "STEP_4" ] && [ "$(sed -n 2p <<<"$out")" = "STEP_4" ] &&
     [ "$(grep -c '|GATE|reapprove|done|' <<<"$out")" = "1" ] &&
     [ "$(grep -c '|GATE|reapprove|fail|held' <<<"$out")" = "1" ] &&

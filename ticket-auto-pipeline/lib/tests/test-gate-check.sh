@@ -142,6 +142,18 @@ FLOWEOF
     fi
     echo "emit_event|$1|$2|$3${_idem:+|idem=$_idem}" >>"${_ws}/emit-calls.log"
   }
+  # The outbox the gate reads (open hold, release key). The stub above does
+  # not write it; a test that needs an open hold seeds it (_seed_entry_hold).
+  _events_outbox_file() { echo "${_ws}/outbox.jsonl"; }
+}
+
+# _seed_entry_hold [reason] [seq] — an entry-gate `gate-held` record in the
+# ticket's outbox, as an earlier run of the gate wrote it (GitHub #947: the
+# policy and reapprove passes release only an open hold).
+_seed_entry_hold() {
+  jq -nc --arg r "${1:-complex-ticket}" --argjson s "${2:-1}" --arg t "$_tid" \
+    '{seq: $s, tid: $t, ts: "2026-06-05T09:00:00Z", event: "gate-held", data: {reason: $r}}' \
+    >>"${_ws}/outbox.jsonl"
 }
 
 # Scaffold default context.md and notes.md so checks 2.5a (ZERO_AC) and
@@ -4573,6 +4585,7 @@ _reapprove_case() {
   [ "$3" != "human" ] || _bind_plan "$repos_root"
   REPOS_ROOT="$repos_root" set_ticket_stage "$_tid" "Ready" >/dev/null
   [ "${4:-}" != "rewrite" ] || printf 'other plan\n' >"$plan"
+  _seed_entry_hold reapprove-needs-human 4 # the hold this pass ends (#947)
   REPOS_ROOT="$repos_root" _gate_reapprove >/dev/null 2>&1 || rc=$?
   printf '%s|%s|%s|%s' "$rc" "$(cat "$LOG_FILE")" "$(cat "${_ws}/emit-calls.log" 2>/dev/null)" "$(cat "$verdicts" 2>/dev/null)"
   rm -rf "$repos_root"
@@ -4661,6 +4674,7 @@ _reapprove_stale_human() {
   [ "$3" != "rewrite" ] || printf 'other plan\n' >"$plan"
   [ "${4:-}" != "question" ] || get_open_needs_human_count() { echo 1; }
   [ -z "${_reapprove_no_flow:-}" ] || FLOW_SH=""
+  _seed_entry_hold reapprove-needs-human 4 # the hold this pass ends (#947)
   REPOS_ROOT="$repos_root" _gate_reapprove >/dev/null 2>&1 || rc=$?
   echo "$rc"
   echo "prov=$(REPOS_ROOT="$repos_root" get_ticket_manifest_field "$_tid" approval_provenance 2>/dev/null)"
@@ -4754,6 +4768,7 @@ test_reapprove_auto_failed_write_passes_on_the_next_run() {
   _bind_plan "$repos_root"
   REPOS_ROOT="$repos_root" set_ticket_stage "$_tid" "Ready" >/dev/null
   printf 'other plan\n' >"$plan"
+  _seed_entry_hold reapprove-needs-human 4 # the hold the second run ends (#947)
   MOCK_FLOW_NO_WRITE=1 MOCK_FLOW_RC=13 REPOS_ROOT="$repos_root" _gate_reapprove >/dev/null 2>&1 || rc1=$?
   REPOS_ROOT="$repos_root" _gate_reapprove >/dev/null 2>&1 || rc2=$?
   prov=$(REPOS_ROOT="$repos_root" get_ticket_manifest_field "$_tid" approval_provenance 2>/dev/null)
@@ -5341,15 +5356,67 @@ test_manual_holds_with_reason_manual_mode() {
   done
 }
 # The semi-auto pass of a simple ticket is the line and the event it was
-# before this change: no class, no provenance, no count, no idem key.
+# before this change: no class, no provenance, no count. Its release ends an
+# open hold, keyed on it (GitHub #947).
 test_semi_auto_simple_done_line_and_event_unchanged() {
   _setup
   _scaffold_exec_done "simple" "semi-auto" "simple-fix" "${_ws}/simple-fix.md"
+  _seed_entry_hold linear-fetch-failed 7
   local rc=0 ok=0
   _gate_entry >/dev/null 2>&1 || rc=$?
   [ "$rc" -eq 0 ] && grep -q '|GATE|gate|done|auto-approved$' "$LOG_FILE" &&
-    grep -qx 'emit_event|CRE-47|gate-released|{"provenance":"policy"}' "${_ws}/emit-calls.log" &&
+    grep -qx 'emit_event|CRE-47|gate-released|{"provenance":"policy"}|idem=CRE-47:gate-released:h7' "${_ws}/emit-calls.log" &&
     grep -q '^flow-sh-called|CRE-47 human-approve --provenance policy$' "$_flow_log" || ok=1
+  _teardown
+  return $ok
+}
+# GitHub #947: the semi-auto policy pass with no open hold writes no
+# release (the pass is the done line and flow.sh's human-approved record).
+# Run again over an open hold, it writes exactly one.
+test_semi_auto_simple_releases_only_an_open_hold() {
+  _setup
+  _scaffold_exec_done "simple" "semi-auto" "simple-fix" "${_ws}/simple-fix.md"
+  local rc1=0 rc2=0 rc3=0 ok=0 n0 n1
+  touch "${_ws}/emit-calls.log"
+  _gate_entry >/dev/null 2>&1 || rc1=$?
+  n0=$(grep -c '|gate-released|' "${_ws}/emit-calls.log" 2>/dev/null || true)
+  _seed_entry_hold linear-fetch-failed 2
+  _gate_entry >/dev/null 2>&1 || rc2=$?
+  _gate_entry >/dev/null 2>&1 || rc3=$?
+  n1=$(grep -c '|gate-released|' "${_ws}/emit-calls.log" 2>/dev/null || true)
+  [ "$rc1$rc2$rc3" = "000" ] && [ "$n0" = "0" ] && [ "$n1" = "1" ] &&
+    [ "$(grep -c '|GATE|gate|done|auto-approved$' "$LOG_FILE")" = "3" ] || {
+    ok=1
+    echo "rc=$rc1$rc2$rc3 releases: $n0 then $n1: $(cat "${_ws}/emit-calls.log" 2>/dev/null)"
+  }
+  _teardown
+  return $ok
+}
+# GitHub #947: the reapprove pass with no open hold writes no release; over
+# an open hold it writes one, however often it runs.
+test_reapprove_releases_only_an_open_hold() {
+  _setup
+  local plan="${_ws}/${_tid}--test/simple-fix.md" repos_root rc=0 ok=0 n0 n1
+  touch "${_ws}/emit-calls.log"
+  _scaffold_exec_done simple auto "simple-fix" "$plan"
+  printf 'plan\n' >"$plan"
+  repos_root=$(mktemp -d)
+  REPOS_ROOT="$repos_root" write_ticket_manifest "$_tid" "INIT-1" "feature" '[]' >/dev/null
+  REPOS_ROOT="$repos_root" set_ticket_approval "$_tid" "true" "policy" >/dev/null
+  REPOS_ROOT="$repos_root" set_ticket_stage "$_tid" "Ready" >/dev/null
+  REPOS_ROOT="$repos_root" _gate_reapprove >/dev/null 2>&1 || rc=$?
+  n0=$(grep -c '|gate-released|' "${_ws}/emit-calls.log" 2>/dev/null || true)
+  _seed_entry_hold reapprove-needs-human 5
+  REPOS_ROOT="$repos_root" _gate_reapprove >/dev/null 2>&1 || rc=$((rc + $?))
+  REPOS_ROOT="$repos_root" _gate_reapprove >/dev/null 2>&1 || rc=$((rc + $?))
+  n1=$(grep -c '|gate-released|' "${_ws}/emit-calls.log" 2>/dev/null || true)
+  [ "$rc" = "0" ] && [ "$n0" = "0" ] && [ "$n1" = "1" ] &&
+    grep -qx 'emit_event|CRE-47|gate-released|{"provenance":"policy"}|idem=CRE-47:gate-released:h5' "${_ws}/emit-calls.log" &&
+    [ "$(grep -c '|GATE|reapprove|done|' "$LOG_FILE")" = "3" ] || {
+    ok=1
+    echo "rc=$rc releases: $n0 then $n1: $(cat "${_ws}/emit-calls.log" 2>/dev/null)"
+  }
+  rm -rf "$repos_root"
   _teardown
   return $ok
 }
@@ -5721,6 +5788,8 @@ for fn in \
   test_semi_auto_complex_holds_with_reason_complex_ticket \
   test_manual_holds_with_reason_manual_mode \
   test_semi_auto_simple_done_line_and_event_unchanged \
+  test_semi_auto_simple_releases_only_an_open_hold \
+  test_reapprove_releases_only_an_open_hold \
   test_semi_auto_simple_pass_unchanged_when_flow_writes_nothing \
   test_auto_open_question_holds_any_class \
   test_auto_unreadable_question_count_holds_complex \

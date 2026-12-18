@@ -17,6 +17,33 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.4 (2026-12-18) — bug round B4: small library defects
+
+- `lib/gate-check.sh` (#947): the semi-auto policy pass of a simple ticket
+  (Check 5) and the reapprove gate's pass wrote a `gate-released` every
+  time they ran, with no hold open and no idempotency key. They now write
+  one only while an entry-gate `gate-held` is open in the ticket's outbox
+  (the latest entry-gate hold has no later entry-gate release; the gate is
+  read as fleetd's `_outbox_gate` reads it), keyed
+  `<tid>:gate-released:h<seq>`, so the gate run again writes none. A pass
+  with no open hold writes no release: the pass is in the log and a policy
+  approval in its `human-approved` record, which is what
+  `human-cost-report.sh` counts as an approval. An outbox that cannot be
+  read gets the release with no key, as before. The auto-mode branch and
+  the passes on a person's approval are unchanged. Gate exit codes and
+  `GATE` log lines are unchanged. The frozen fixture
+  `lib/tests/fixtures/control-facts-off/gate.tsv` was recorded again: only
+  its outbox column changed, the 25 rows that lost a release with no hold.
+- `lib/ai-context-prep.sh` (#1007): a multi-repo pre-implementation
+  checkpoint lists its worktrees comma-separated; the first was read with
+  its trailing comma and the script exited 3. It now takes the first
+  worktree; pass `--worktree`/`--branch` for the others.
+- `lib/pre-fix-fails.sh` (#1008): `node_modules` is no longer linked into
+  the pre-fix tree when the tree's root has `pom.xml`, `build.gradle` or
+  `build.gradle.kts`: that build runs `npm install` itself and pruned the
+  worktree's own `node_modules` through the link. Other projects keep the
+  link; `.venv` and `venv` are linked as before.
+
 ## 0.223.2 / fleet-controller 0.139.4 (2026-12-18) — bug round B2: no crash without a recorder, one start per queue entry, a release closes its own gate
 
 - Upgrade note: the entry gate's release key now ends in `:h<seq>` of the
