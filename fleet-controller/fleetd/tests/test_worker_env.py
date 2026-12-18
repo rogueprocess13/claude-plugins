@@ -173,6 +173,18 @@ class Order(unittest.TestCase):
             self.assertEqual(
                 build({'FLEET_SCRIPT_ROOT': '/srv/root'}, mode=mode), {}, mode)
 
+    def test_the_start_point_is_never_inherited(self):
+        # dispatch-faults-everywhere: only the spawn code sets it, per spawn;
+        # a value in fleetd's own environment reaches no worker and no
+        # sidecar, and the name is on no list.
+        self.assertIn('FLEET_START_POINT', worker_env._NEVER_INHERITED)
+        self.assertNotIn('FLEET_START_POINT', worker_env.listed_names())
+        for mode in (worker_env.MODE_INHERIT, worker_env.MODE_ALLOWLIST):
+            for kind in ('worker', 'sidecar'):
+                self.assertEqual(
+                    build({'FLEET_START_POINT': 'T-1:3:7:1'}, mode=mode,
+                          kind=kind), {}, (mode, kind))
+
     def test_the_merge_poll_control_names_never_reach_a_worker(self):
         # control-recorded-facts slice 5 review (M4): fleetd sets them for
         # its own merge-poll helper only.

@@ -105,6 +105,12 @@ _NEVER_INHERITED = ('FLEET_PLAYWRIGHT_MCP_CONFIG',
                     # (a sidecar, or a value left in the service unit) would
                     # point a reader at facts fleetd does not keep.
                     'FLEET_CONTROL_FACTS_DIR',
+                    # dispatch-faults-everywhere: where a person last
+                    # started the ticket (the pipeline's start-point.sh).
+                    # Only the spawn code may set it, per spawn and with
+                    # that spawn's generation; a copy from fleetd's own
+                    # environment never reaches a worker or a sidecar.
+                    'FLEET_START_POINT',
                     # control-recorded-facts slice 5 (D12): fleetd sets
                     # them for its own merge-poll helper only. A leftover
                     # value would make a worker's finalize sweep judge
