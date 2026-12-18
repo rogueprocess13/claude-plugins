@@ -125,6 +125,7 @@ ticket-auto-pipeline/lib/run-summary.sh
 ticket-auto-pipeline/lib/session-single-flight.sh
 ticket-auto-pipeline/lib/skill-version.sh
 ticket-auto-pipeline/lib/spawn-helper.sh
+ticket-auto-pipeline/lib/start-point.sh
 ticket-auto-pipeline/lib/template-select.sh
 ticket-auto-pipeline/lib/ticket-dir.sh
 ticket-auto-pipeline/lib/ticket-preamble.sh

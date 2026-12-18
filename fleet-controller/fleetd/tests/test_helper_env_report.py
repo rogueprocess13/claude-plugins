@@ -66,6 +66,7 @@ class _Case(unittest.TestCase):
 
 class HelperKind(_Case):
     def test_a_helper_gets_everything_plus_its_own_names(self):
+        # Everything fleetd has, plus its own names, ...
         never_inherited = list(worker_env._NEVER_INHERITED) + ['LOG_FILE']
         environ = {'PATH': '/bin', 'SLACK_BOT_TOKEN': 'x', 'LD_PRELOAD': 'y',
                    'UNLISTED_NAME': 'z', 'FLEET_TID': 'old'}
@@ -76,7 +77,12 @@ class HelperKind(_Case):
             with self.subTest(mode=mode):
                 env = worker_env.build_env(worker_env.KIND_HELPER, mode,
                                            environ, names, None)
-                self.assertEqual(env, {**environ, **names})
+                # but the names no helper gets (`_HELPER_DROPPED`).
+                expected = {k: v for k, v in environ.items()
+                            if k not in worker_env._HELPER_DROPPED}
+                self.assertEqual(env, {**expected, **names})
+                for name in worker_env._HELPER_DROPPED:
+                    self.assertNotIn(name, env)
                 self.assertIsNot(env, environ)
 
     def test_environ_with_is_fleetds_environment_plus_the_names(self):

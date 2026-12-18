@@ -127,6 +127,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-auto-merge-env-diff.sh
 	bash ticket-auto-pipeline/lib/tests/test-phase-route.sh
 	bash ticket-auto-pipeline/lib/tests/test-verify-retry-decide.sh
+	bash ticket-auto-pipeline/lib/tests/test-start-point.sh
 	bash ticket-auto-pipeline/lib/tests/test-implement-diff-check.sh
 	bash ticket-auto-pipeline/lib/tests/test-conflict-marker-scan.sh
 	bash ticket-auto-pipeline/lib/tests/test-pr-repo-resolve.sh

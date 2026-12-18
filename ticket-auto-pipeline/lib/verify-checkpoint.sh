@@ -37,6 +37,10 @@
 #           the control file (below);
 #         * an operator reset (verify-attempts-reset.sh) zeroes the count;
 #           only attempts after the reset point count.
+#         * so does a person's start that fleetd passed in FLEET_START_POINT
+#           (start-point.sh); the start points and the resets then share one
+#           budget of VERIFY_RESET_MAX, in order of log position. With the
+#           name unset nothing here changes.
 #         * an environment block is not an attempt (#865): a failed attempt
 #           whose own lines (after its boundary, before its fail line) hold a
 #           `META|gate-stop|fail|` whose message starts with one of the
@@ -114,6 +118,19 @@ if ! declare -f _wz_deployment >/dev/null 2>&1; then
 fi
 # <<< worker-zone loader
 
+# start-point.sh, beside this file (dispatch-faults-everywhere, slice R3):
+# where a person last started the ticket. When it is not there, no start
+# point counts: the count from before.
+if ! declare -f start_point_line >/dev/null 2>&1; then
+  _vc_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_vc_dir" in */*) _vc_dir="${_vc_dir%/*}/" ;; *) _vc_dir=./ ;; esac
+  if [ -f "${_vc_dir}start-point.sh" ]; then
+    # shellcheck source=start-point.sh
+    source "${_vc_dir}start-point.sh"
+  fi
+  unset _vc_dir
+fi
+
 # Message prefixes of the synthetic `VERIFY|verify|fail|` lines detect-resume.sh
 # writes when it closes an abandoned bracket. Kept in one place: the zombie
 # writer and both readers below use these exact strings.
@@ -144,12 +161,43 @@ _verify_reset_max() {
   printf '%s' "$m"
 }
 
+# _verify_start_reset <LOG> — the `sp` the awk below takes (needs _vf_ctl).
+# 0: no start point is honoured (FLEET_START_POINT unset or refused, or
+# start-point.sh absent): the `reset|` lines count as before. Otherwise the
+# reset line under the shared budget of start-point.sh, or -1 when no reset
+# point counts. The ticket is the log's own name, <TID>-pipeline.log.
+_verify_start_reset() {
+  local log="$1" base sp
+  if [ -z "${FLEET_START_POINT:-}" ] || ! declare -f start_point_line >/dev/null 2>&1; then
+    echo 0
+    return 0
+  fi
+  base="${log##*/}"
+  case "$base" in ?*-pipeline.log) ;; *)
+    echo 0
+    return 0
+    ;;
+  esac
+  sp=$(start_point_line "${base%-pipeline.log}" "$log") || sp=0
+  if [ "${sp:-0}" = 0 ]; then
+    echo 0
+    return 0
+  fi
+  sp=$(start_point_verify_reset "$log" "$_vf_ctl" "$sp") || sp=-1
+  [[ "$sp" =~ ^(-1|[0-9]+)$ ]] && [ "$sp" != 0 ] || sp=-1
+  echo "$sp"
+  return 0
+}
+
 # Shared awk preamble: reads the control file (first input) into
 # reset_ln (the effective reset point, from at most rmax resets) and synth[].
+# `sp` (start-point.sh): 0 or unset keeps that rule; any other value
+# replaces it, as the reset line (above 0) or as no reset at all (-1).
 # shellcheck disable=SC2016
 _VERIFY_CTL_AWK='
+  BEGIN { if (sp + 0 > 0) reset_ln = sp + 0 }
   FILENAME == ctlf {
-    if ($1 == "reset" && $2 ~ /^[0-9]+$/ && nres < rmax) { nres++; if ($2 + 0 > reset_ln) reset_ln = $2 + 0 }
+    if ($1 == "reset" && $2 ~ /^[0-9]+$/ && nres < rmax && sp + 0 == 0) { nres++; if ($2 + 0 > reset_ln) reset_ln = $2 + 0 }
     else if ($1 == "synthetic" && $2 ~ /^[0-9]+$/) synth[$2 + 0] = 1
     next
   }
@@ -198,7 +246,7 @@ _VERIFY_CTL_AWK='
 '
 
 verify_attempt_count() {
-  local log="$1" _vf_log _vf_ctl
+  local log="$1" _vf_log _vf_ctl sp
   if ! _verify_files "$log"; then
     echo 99 # refused (two-user deployment): every attempt counts as used
     return 0
@@ -207,7 +255,8 @@ verify_attempt_count() {
     echo 0
     return 0
   }
-  awk -F'|' -v ctlf="$_vf_ctl" -v synthre="$VERIFY_SYNTHETIC_FAIL_RE" -v envre="$VERIFY_ENV_BLOCK_RE" -v rmax="$(_verify_reset_max)" "$_VERIFY_CTL_AWK"'
+  sp=$(_verify_start_reset "$log")
+  awk -F'|' -v ctlf="$_vf_ctl" -v synthre="$VERIFY_SYNTHETIC_FAIL_RE" -v envre="$VERIFY_ENV_BLOCK_RE" -v rmax="$(_verify_reset_max)" -v sp="$sp" "$_VERIFY_CTL_AWK"'
     function close_br() { if (hasfail && !(blk && hold)) n++; hasfail = 0; envblk = 0; br_reset() }
     ($2 == "VERIFY" && $3 == "verify" && $4 == "waiting") ||
     ($2 == "IMPLEMENT" && $3 == "implement" && ($4 == "waiting" || $4 == "done")) {
@@ -284,14 +333,15 @@ verify_ctl_record_synthetic() {
 }
 
 verify_attempt_lines() {
-  local log="$1" _vf_log _vf_ctl
+  local log="$1" _vf_log _vf_ctl sp
   _verify_files "$log" || return 0
   [ -f "$log" ] || return 0
+  sp=$(_verify_start_reset "$log")
   # Only a recorded crash close keeps the scope open. An operator stop is a
   # deliberate intervention (the environment may be fixed by hand before the
   # resume), so it ends the scope like a verdict, and so does an honoured
   # reset: neither may let a pre-intervention PASS skip a re-check.
-  awk -F'|' -v ctlf="$_vf_ctl" -v synthre="$VERIFY_SYNTHETIC_FAIL_RE" -v rmax="$(_verify_reset_max)" "$_VERIFY_CTL_AWK"'
+  awk -F'|' -v ctlf="$_vf_ctl" -v synthre="$VERIFY_SYNTHETIC_FAIL_RE" -v rmax="$(_verify_reset_max)" -v sp="$sp" "$_VERIFY_CTL_AWK"'
     function is_crash_close(   msg) {
       msg = $5; sub(/^[ \t]+/, "", msg)
       return is_synthetic() && msg ~ /^zombie-detected:/

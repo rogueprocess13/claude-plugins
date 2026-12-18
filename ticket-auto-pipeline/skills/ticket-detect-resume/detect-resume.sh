@@ -1024,7 +1024,25 @@ fi
 # spawn_agent_post line whose MSG echoes `cycle#N` — and spawn_agent_post's
 # last-line dup guard misses the echo whenever a META line lands in between.
 # fleetd/phase_dispatch.py's resolve_loop_counters applies the same rule.
-RECONCILE_CYCLE=$(grep -o '^[^|]*|GATE|reconcile|done|cycle#[0-9]*' "$LOG_VIEW" 2>/dev/null |
+#
+# The three log counters below count only the lines after a person's start
+# that fleetd passed in FLEET_START_POINT (lib/start-point.sh, sourced
+# through verify-checkpoint.sh; VERIFY_ATTEMPTS applies it there). 0, the
+# answer whenever the name is unset or refused: the whole log, as before.
+_DR_START=0
+if [ -n "${FLEET_START_POINT:-}" ] && declare -f start_point_line >/dev/null 2>&1; then
+  _DR_START=$(start_point_line "$TICKET_ID" "$LOG_FILE") || _DR_START=0
+  [[ "$_DR_START" =~ ^[0-9]+$ ]] || _DR_START=0
+fi
+# _dr_counted_grep <grep args> — grep over the counted lines of the log.
+_dr_counted_grep() {
+  if [ "$_DR_START" -gt 0 ]; then
+    tail -n "+$((_DR_START + 1))" "$LOG_VIEW" 2>/dev/null | grep "$@"
+  else
+    grep "$@" "$LOG_VIEW"
+  fi
+}
+RECONCILE_CYCLE=$(_dr_counted_grep -o '^[^|]*|GATE|reconcile|done|cycle#[0-9]*' 2>/dev/null |
   sed 's/.*cycle#//' | sort -u | wc -l | tr -d ' ' || true)
 RECONCILE_CYCLE=${RECONCILE_CYCLE:-0}
 
@@ -1134,9 +1152,9 @@ if [ "$RESUME_STEP" != "STEP_1" ] && [ "$RESUME_STEP" != "GATE_STILL_HELD" ] &&
     # gaps-found PR-review verdict (see pipeline-log-format.md#verdict-tokens).
     # Matching the token avoids the byte-exact warning-emoji coupling this
     # replaced (variation-selector bytes made the old prose match brittle).
-    ITERATION=$(grep -c '^[^|]*|PR-REVIEW|pr-review|done|WARN' "$LOG_VIEW" 2>/dev/null || true)
+    ITERATION=$(_dr_counted_grep -c '^[^|]*|PR-REVIEW|pr-review|done|WARN' 2>/dev/null || true)
     ITERATION=${ITERATION:-0}
-    PR_FEEDBACK_CYCLE=$(grep -c '^[^|]*|PR-REVIEW|pr-reconcile|done|cycle#' "$LOG_VIEW" 2>/dev/null || true)
+    PR_FEEDBACK_CYCLE=$(_dr_counted_grep -c '^[^|]*|PR-REVIEW|pr-reconcile|done|cycle#' 2>/dev/null || true)
     PR_FEEDBACK_CYCLE=${PR_FEEDBACK_CYCLE:-0}
 
     # R8: distinguish crash-resume-after-verify-fail from a fresh verify dispatch.
