@@ -38,7 +38,7 @@ as `_verify_attempt_count`, and a parity test runs both on the same fixtures.
   and `"parse_status":"ok"`. Its question quotes the agent's `UNADDRESSED` text as data
   (control characters, `|`, `< > @ [ ] !` and backticks removed, at most 300 characters). An
   attempt is held only when, after its last `META|phase-route-anchor|info|VERIFY` line, the
-  first VERIFY phase-result record is a parsed BLOCK and such a hold record follows the
+  every VERIFY phase-result record is a parsed BLOCK and such a hold record follows the
   anchor, before or after its fail line. A FAIL with a hold record still counts, in bash and
   fleetd, so a forged record cannot loop. A held attempt is not counted, `VERIFY_LAST` stays empty, and
   `verify-retry-decide.sh` returns `held`. The router finalizes (`held: human`); under phase

@@ -45,8 +45,8 @@
 #           No code was judged, so no re-implement is owed for it.
 #         * a held attempt is not an attempt (#1006): an attempt is not
 #           counted when, after its last `META|phase-route-anchor|info|VERIFY`
-#           line, the first VERIFY phase-result record (the one
-#           phase-route.sh routes) is a parsed BLOCK and a valid VERIFY hold
+#           line, every VERIFY phase-result record (phase-route.sh routes
+#           the first, fleetd the last) is a parsed BLOCK and a valid VERIFY hold
 #           record (`META|human-hold|waiting|`, "phase":"VERIFY",
 #           "parse_status":"ok", written by router-step.sh post-spawn) follows
 #           the anchor. A person decides; no re-implement. A FAIL with a hold
@@ -173,8 +173,9 @@ _VERIFY_CTL_AWK='
     msg = substr($0, index($0, "|info|") + 6)
     return msg
   }
-  # blocked(): the first VERIFY phase-result after the anchor, which
-  # phase-route.sh routes, says BLOCK and parsed (claimed_verdict comes before
+  # blocked: EVERY VERIFY phase-result after the anchor says BLOCK and parsed
+  # (phase-route.sh reads the first, fleetd classify_phase the last; both
+  # must agree) (claimed_verdict comes before
   # extra, parse_status is the last but one key: both fixed by phase-result-parse.sh).
   function is_block_record(msg) {
     return (msg ~ /^\{"schema_version":[0-9]+,"phase":"VERIFY","verifier":"[a-z_]*","claimed_verdict":"BLOCK",/ &&
@@ -187,7 +188,7 @@ _VERIFY_CTL_AWK='
     if (is_route_anchor()) { br_reset(); anch = 1; return }
     if (!anch) return
     msg = verify_record()
-    if (msg != "" && !recd && msg ~ /^\{"schema_version":[0-9]+,"phase":"VERIFY",/) { recd = 1; blk = is_block_record(msg) }
+    if (msg != "" && msg ~ /^\{"schema_version":[0-9]+,"phase":"VERIFY",/) { blk = (recd ? blk : 1) && is_block_record(msg); recd = 1 }
     if (is_verify_hold()) hold = 1
   }
   function is_synthetic(   msg) {

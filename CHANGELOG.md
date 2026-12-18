@@ -39,7 +39,7 @@ All three change default behaviour, approved by the owner on 2026-12-18.
   characters, `|` and the characters that make a Slack or tracker mention,
   link, image or code span, `< > @ [ ] !` and backticks, removed; at most 300
   characters); it prints `VERIFY_HOLD=written|failed`. An attempt is held only
-  when, after its route anchor, the parsed record is a BLOCK and the hold
+  when, after its route anchor, every VERIFY record is a parsed BLOCK and the hold
   record follows; then it is not an attempt (`verify-checkpoint.sh`,
   `verify_latest_hold`), `VERIFY_LAST` stays empty, and
   `verify-retry-decide.sh` decides `held`: the router finalizes

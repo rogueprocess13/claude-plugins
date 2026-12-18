@@ -2717,6 +2717,15 @@ class TestResolveLoopCounters(unittest.TestCase):
             _HOLD_REC.replace('"phase":"VERIFY"', '"phase":"IMPLEMENT"'),
             'T|VERIFY|verify|fail|FAIL c',
         ], [], 5),
+        # re-check: a BLOCK record, the hold, then a FAIL record in one
+        # bracket counts (classify_phase reads the last record); five such
+        # rounds count five, so they exhaust in both
+        ([
+            'T|VERIFY|verify|waiting|Agent launched',
+            _ANCHOR, _BLOCK_REC, _HOLD_REC,
+            _BLOCK_REC.replace('"BLOCK"', '"FAIL"'),
+            'T|VERIFY|verify|fail|FAIL',
+            'T|IMPLEMENT|implement|done|re'] * 5, [], 5),
         # review S1: five FAIL rounds each with a hold record count five
         # (exhaustion, never an endless retry)
         ([

@@ -2310,8 +2310,9 @@ _PARSED_OK_TAIL = ',"parse_status":"ok","parse_error":""}'
 class _HeldBracket:
     """Per-bracket state for a held VERIFY BLOCK (#1006), mirroring
     `br_reset`/`br_track` in verify-checkpoint.sh: after the bracket's last
-    `META|phase-route-anchor|info|VERIFY` line, the first VERIFY phase-result
-    record (the one phase-route.sh routes) is a parsed BLOCK, and a valid
+    `META|phase-route-anchor|info|VERIFY` line, every VERIFY phase-result
+    record is a parsed BLOCK (phase-route.sh routes the first,
+    `classify_phase` reads the last: both must say BLOCK), and a valid
     VERIFY hold record follows the anchor. A FAIL with a hold record is not
     held, so a forged record cannot lower the attempt count."""
 
@@ -2332,10 +2333,11 @@ class _HeldBracket:
             return
         if len(fields) >= 5 and fields[1:4] == ['META', 'phase-result', 'info']:
             msg = line.split('|info|', 1)[1]
-            if not self.recd and _VERIFY_RECORD_RE.match(msg):
+            if _VERIFY_RECORD_RE.match(msg):
+                block = bool(_VERIFY_BLOCK_RECORD_RE.match(msg)
+                             and msg.endswith(_PARSED_OK_TAIL))
+                self.blk = (self.blk if self.recd else True) and block
                 self.recd = True
-                self.blk = bool(_VERIFY_BLOCK_RECORD_RE.match(msg)
-                                and msg.endswith(_PARSED_OK_TAIL))
         if _is_verify_hold(fields):
             self.hold = True
 
