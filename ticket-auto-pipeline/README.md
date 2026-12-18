@@ -685,8 +685,11 @@ bash ~/.claude/skills/lib/workspace-claude-md.sh render    # shows the whole tex
 `render` refuses in an agent session and without a terminal. After a plugin
 update changes only the template, `render --unattended` rewrites the file with
 the approval you already gave. A wiki without `core/workspace.json` is
-`unmanaged` and nothing changes. Contract and limits:
-[docs/workspace-claude-md.md](docs/workspace-claude-md.md).
+`unmanaged` and nothing changes. With `core/workspace.json`,
+`/ticket-env-check` shows a `WORKSPACE_CLAUDE_MD` row (`ok` when current, a
+warning otherwise, never a failure), and `/ticket-setup` in a tickets folder
+with no `CLAUDE.md` prints the `render` command for you instead of creating one.
+Contract and limits: [docs/workspace-claude-md.md](docs/workspace-claude-md.md).
 
 ## Documentation
 

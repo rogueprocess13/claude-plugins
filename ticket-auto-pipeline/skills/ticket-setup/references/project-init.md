@@ -4,6 +4,14 @@ Read only under the condition in SKILL.md Step 0.4: `CLAUDE.md` is missing at th
 
 ## Step 0.4 — Initialize CLAUDE.md (if missing)
 
+#### Step 0.4.0 — Generated from the wiki: stop
+
+If `$WIKI_ROOT/core/workspace.json` exists (`WIKI_ROOT` from the environment, else `$REPOS_ROOT/wiki`), this `CLAUDE.md` is generated from the wiki and only a person approves it. Create nothing, run no generator, and stop ticket-setup here. Print for the person, to run in their own terminal in the tickets folder (managed: approve in the dashboard instead):
+
+```
+bash ~/.claude/skills/lib/workspace-claude-md.sh render
+```
+
 If `CLAUDE.md` is missing, determine the project state and initialize:
 
 #### Step 0.4a — Check GitNexus for existing codebase knowledge
