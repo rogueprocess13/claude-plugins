@@ -45,7 +45,11 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
   lines are counted only when that file cannot be read at all. A file that
   does not parse or is too large is said in one line and written fresh;
   entries of tickets with no hold row are dropped. Same number of probes
-  before `LINEAR_FETCH_FAILED`; the probe lines are still written.
+  before `LINEAR_FETCH_FAILED`; the probe lines are still written. This
+  holds in every deployment, managed or not: the reconcile pass passes the
+  file's path (`fetch_probes`) to `reconcile_hold` in both, so the pinned
+  unmanaged trace (`fixtures/enforce-start-unmanaged.json`) records that
+  argument; no decision differs.
 - Tests: a drift test holds gate-check.sh's approval hold reasons equal to
   fleetd's `_GATE_HOLD_APPROVAL_REASONS` (#941); it passes today. The two
   fleetd start tests in `test_supervisor.py` that flaked take a port from
