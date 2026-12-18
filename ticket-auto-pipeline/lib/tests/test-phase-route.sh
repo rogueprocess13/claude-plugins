@@ -505,6 +505,42 @@ test_post_spawn_writes_anchor_before_record() {
   return $rc
 }
 
+test_verify_block_is_fail_block() {
+  # #1006: a BLOCK is not a FAIL. It routes fail/BLOCK, and post-spawn holds it.
+  _setup
+  _open VERIFY verify
+  _pr VERIFY BLOCK
+  local rc=0
+  _is VERIFY fail BLOCK phase-result || rc=1
+  _teardown
+  return $rc
+}
+test_post_spawn_block_writes_hold() {
+  # #1006: post-spawn writes a VERIFY hold record whose question quotes the
+  # agent's UNADDRESSED text, cleaned (no `|`, no control characters).
+  _setup
+  _open VERIFY verify
+  mkdir -p "$_ws/logs"
+  printf '%s\n' 'prose' '=== PHASE_RESULT ===' 'SCHEMA_VERSION: 1' 'PHASE: VERIFY' \
+    'VERIFIER: playwright_uat' 'VERDICT: BLOCK' 'CRITERIA_MET: 4' 'CRITERIA_TOTAL: 5' \
+    'ATTEMPT: 1' 'EVIDENCE: ran' 'UNADDRESSED: AC1 | a person must choose how AC1 is proved' \
+    '=== END PHASE_RESULT ===' >"$_ws/return.txt"
+  local out rec rc=0
+  out=$(cd "$_ws" && TICKET_TMP_DIR="$_ws/tmp" bash "$LIB_DIR/router-step.sh" post-spawn VERIFY TEST-RT \
+    --log-file "$LOG" --result-file "$_ws/return.txt" --ticket-dir "$_ws" 2>/dev/null) || rc=1
+  grep -qx 'ROUTE_RESULT=fail' <<<"$out" && grep -qx 'ROUTE_VERDICT=BLOCK' <<<"$out" &&
+    grep -qx 'VERIFY_HOLD=written' <<<"$out" || {
+    echo "  got: $(tr '\n' ' ' <<<"$out")" >&2
+    rc=1
+  }
+  rec=$(grep '|META|human-hold|waiting|' "$LOG" | tail -1 | cut -d'|' -f5-)
+  [ "$(jq -r '.phase + " " + .parse_status' <<<"$rec")" = "VERIFY ok" ] || rc=1
+  jq -r '.questions[0].text' <<<"$rec" | grep -qF '"AC1 / a person must choose how AC1 is proved"' || rc=1
+  [ "$(bash "$LIB_DIR/verify-checkpoint.sh" attempts "$LOG")" = 0 ] || rc=1
+  _teardown
+  return $rc
+}
+
 # ── router-step.sh post-spawn prints the route ───────────────────────────────
 test_post_spawn_prints_route() {
   _setup
@@ -536,7 +572,8 @@ for t in \
   test_pr_no_diff_never_overrides_parsed_block test_pr_no_diff_never_overrides_invalid_block \
   test_pr_no_diff_stale_commit_skip_is_block test_pr_no_diff_with_pr_recorded_is_block \
   test_pr_no_diff_with_pr_created_is_block test_post_enforced_without_loop_bearing \
-  test_post_spawn_writes_anchor_before_record; do
+  test_post_spawn_writes_anchor_before_record \
+  test_verify_block_is_fail_block test_post_spawn_block_writes_hold; do
   _run "$t" "$t"
 done
 

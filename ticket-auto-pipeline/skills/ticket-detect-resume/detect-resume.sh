@@ -1162,6 +1162,11 @@ if [ "$RESUME_STEP" != "STEP_1" ] && [ "$RESUME_STEP" != "GATE_STILL_HELD" ] &&
       if declare -f verify_latest_env_block >/dev/null 2>&1; then
         _verify_env_block=$(verify_latest_env_block "$LOG_FILE" 2>/dev/null || true)
       fi
+      # A held attempt (#1006: a VERIFY BLOCK with its hold record) judged no
+      # code defect either: once a person released it, the resume runs VERIFY.
+      if [ -z "$_verify_env_block" ] && declare -f verify_latest_hold >/dev/null 2>&1; then
+        _verify_env_block=$(verify_latest_hold "$LOG_FILE" 2>/dev/null || true)
+      fi
       if [ -n "$_verify_env_block" ]; then
         :
       elif grep -q '|VERIFY|verify|fail|' <<<"$_verify_last_content"; then

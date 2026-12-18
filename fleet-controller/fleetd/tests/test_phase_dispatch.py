@@ -209,6 +209,12 @@ class TestClassificationPrecedence(unittest.TestCase):
         self.assertEqual(outcome.result, 'fail')
         self.assertEqual(outcome.verdict, 'FAIL')
 
+    def test_verify_block_is_no_pass(self):
+        # #1006: it used to classify `done` and reach PR review.
+        outcome = classify_phase('VERIFY', [_phase_result_line('VERIFY', 'BLOCK')])
+        self.assertEqual(outcome.result, 'fail')
+        self.assertEqual(outcome.verdict, 'BLOCK')
+
     def test_pr_review_pass_becomes_the_router_token_ok(self):
         # The one place the agent's and the router's vocabularies diverge.
         # detect-resume.sh counts OK; emitting PASS here would freeze the
@@ -1828,10 +1834,12 @@ class TestPhaseContract(unittest.TestCase):
         # against the full enum, not a phase-specific subset), so this
         # matches classify_phase's actual behavior rather than VERIFY's
         # own "normally only PASS/FAIL" convention.
+        # #1006: a VERIFY BLOCK is no pass (phase-route.sh agrees).
         c = self._contract('STEP_4_5')  # VERIFY
         self.assertEqual(c['success_criteria']['claimed_verdict_in'],
-                         ['BLOCK', 'PASS', 'WARN'])
-        self.assertEqual(c['failure_conditions']['claimed_verdict_in'], ['FAIL'])
+                         ['PASS', 'WARN'])
+        self.assertEqual(c['failure_conditions']['claimed_verdict_in'],
+                         ['BLOCK', 'FAIL'])
         self.assertEqual(c['failure_conditions']['gate_stop_code'], 'VERIFY_EXHAUSTED')
 
     def test_non_loop_bearing_phase_has_no_verdict_vocabulary(self):
@@ -2074,6 +2082,35 @@ class TestNextStep(unittest.TestCase):
 
     def test_verify_fail_under_cap_retries_implement(self):
         r = next_step(self.table, 'STEP_4_5', self._fail('FAIL'), {'VERIFY_ATTEMPTS': 0})
+        self.assertEqual((r.kind, r.step_id), (NEXT_ADVANCE, 'STEP_4'))
+
+    _VERIFY_HOLD = ('T|META|human-hold|waiting|{"schema_version":1,'
+                    '"phase":"VERIFY","reason":"APPROVAL_REQUIRED",'
+                    '"blocks":"notes.md#Verification-Plan","supersedes":"",'
+                    '"questions":[{"id":1,"text":"q"}],'
+                    '"parse_status":"ok","parse_error":""}')
+
+    def test_verify_block_with_hold_holds_for_a_person(self):
+        # #1006: no re-implement, no cap; the release resumes VERIFY.
+        r = next_step(self.table, 'STEP_4_5', self._fail('BLOCK'),
+                      {'VERIFY_ATTEMPTS': 2}, log_lines=[self._VERIFY_HOLD])
+        self.assertEqual((r.kind, r.hold_kind, r.resume_step_id),
+                         (NEXT_HOLD, phase_dispatch.HOLD_KIND_HUMAN,
+                          'STEP_4_5'))
+
+    def test_verify_block_without_hold_retries_implement(self):
+        # No valid hold record: the BLOCK fails like a FAIL.
+        invalid = self._VERIFY_HOLD.replace('"parse_status":"ok"',
+                                            '"parse_status":"invalid"')
+        for lines in ([], [invalid]):
+            with self.subTest(lines=lines):
+                r = next_step(self.table, 'STEP_4_5', self._fail('BLOCK'),
+                              {'VERIFY_ATTEMPTS': 0}, log_lines=lines)
+                self.assertEqual((r.kind, r.step_id), (NEXT_ADVANCE, 'STEP_4'))
+
+    def test_verify_fail_with_a_hold_line_still_retries(self):
+        r = next_step(self.table, 'STEP_4_5', self._fail('FAIL'),
+                      {'VERIFY_ATTEMPTS': 0}, log_lines=[self._VERIFY_HOLD])
         self.assertEqual((r.kind, r.step_id), (NEXT_ADVANCE, 'STEP_4'))
 
     def test_verify_fail_at_cap_is_exhausted(self):
@@ -2593,6 +2630,36 @@ class TestResolveLoopCounters(unittest.TestCase):
             'T|VERIFY|verify|waiting|Agent launched',
             'T|VERIFY|verify|fail|FAIL — criterion 1 not met',
         ], [], 1),
+        # #989: a VERIFY_WORKTREE_NONE gate-stop is an environment block;
+        # its warning line is not
+        ([
+            'T|VERIFY|verify|waiting|Agent launched',
+            'T|META|gate-stop|fail|VERIFY_WORKTREE_NONE — b has commits in a',
+            'T|VERIFY|verify|fail|FAIL — no worktree',
+            'T|VERIFY|verify|waiting|Agent launched',
+            'T|META|gate-warn|warn|VERIFY_WORKTREE_NONE — none of x',
+            'T|VERIFY|verify|fail|FAIL — criterion 1 not met',
+        ], [], 1),
+        # #1006: an attempt holding a VERIFY hold record is not an attempt,
+        # whether the record comes before (router) or after (fleetd) its
+        # fail line; an invalid or another phase's record does not count
+        ([
+            'T|VERIFY|verify|waiting|Agent launched',
+            'T|VERIFY|verify|fail|FAIL a',
+            'T|IMPLEMENT|implement|done|re',
+            'T|VERIFY|verify|waiting|Agent launched',
+            'T|META|human-hold|waiting|{"phase":"VERIFY","parse_status":"ok"}',
+            'T|VERIFY|verify|fail|BLOCK',
+            'T|VERIFY|verify|waiting|Agent launched',
+            'T|VERIFY|verify|fail|BLOCK',
+            'T|META|human-hold|waiting|{"phase":"VERIFY","parse_status":"ok"}',
+            'T|VERIFY|verify|waiting|Agent launched',
+            'T|META|human-hold|waiting|{"phase":"VERIFY","parse_status":"invalid"}',
+            'T|VERIFY|verify|fail|BLOCK b',
+            'T|VERIFY|verify|waiting|Agent launched',
+            'T|META|human-hold|waiting|{"phase":"IMPLEMENT","parse_status":"ok"}',
+            'T|VERIFY|verify|fail|FAIL c',
+        ], [], 3),
         # another gate-stop code, or a longer code sharing the prefix, counts
         ([
             'T|VERIFY|verify|waiting|Agent launched',

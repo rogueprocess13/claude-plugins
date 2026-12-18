@@ -43,12 +43,21 @@
 #           VERIFY_ENV_BLOCK_RE codes — the stack could not be brought up,
 #           locked, seeded or matched to this ticket's code — is not counted.
 #           No code was judged, so no re-implement is owed for it.
+#         * a held attempt is not an attempt (#1006): an attempt that holds
+#           a valid VERIFY hold record (`META|human-hold|waiting|` with
+#           "phase":"VERIFY" and "parse_status":"ok", written by
+#           router-step.sh post-spawn for a VERIFY BLOCK), before or after
+#           its fail line, is not counted. A person decides; no re-implement.
 #       Prints an integer. Always returns 0.
 #   verify_latest_env_block <LOG>   — the env gate-stop code of the attempt
 #       that wrote the last real verdict line, when that line is a `fail` and
 #       its attempt was an environment block; else nothing. detect-resume.sh
 #       (VERIFY_LAST) and verify-retry-decide.sh (`env-blocked`) read it.
 #       Always returns 0.
+#   verify_latest_hold <LOG>        — `held` when the attempt of the last
+#       real verdict line is a `fail` that holds a VERIFY hold record (see
+#       above); else nothing. detect-resume.sh (VERIFY_LAST) and
+#       verify-retry-decide.sh (`held`) read it. Always returns 0.
 #   verify_latest_verdict <LOG>     — `done`, `fail` or `none`: the status of
 #       the last real `VERIFY|verify|done|`/`fail|` line, recorded synthetic
 #       terminals skipped. Always returns 0.
@@ -69,9 +78,11 @@
 # it keys on is written by verify-env-up.sh inside the agent's run. An agent
 # that forges one gains no attempt: the router and fleetd both stop the run on
 # it (`env-blocked`, and fleetd's gate-stop rule), and only a person resumes
-# it — a stop for a human, never another unattended retry.
+# it — a stop for a human, never another unattended retry. The same holds
+# for a VERIFY hold record: one an agent forges parks the ticket for a person.
 # CLI: verify-checkpoint.sh <LOG> — prints the criterion (or an empty line).
 #      verify-checkpoint.sh attempts <LOG> | latest <LOG> | env-block <LOG>
+#        | hold <LOG>
 
 # >>> worker-zone loader (worker_zone_loader.py --write)
 # Writes into a worker's folder go through worker-zone.sh, beside this file.
@@ -109,7 +120,7 @@ VERIFY_SYNTHETIC_FAIL_RE='^(zombie-detected|operator-stopped):'
 # kept VERIFY from judging anything (#865). One list: the counter, the
 # latest-attempt reader below and fleetd's port (phase_dispatch
 # _VERIFY_ENV_BLOCK_RE) use it.
-VERIFY_ENV_BLOCK_RE='^(VERIFY_ENV_NOT_STARTED|VERIFY_ENV_START_FAILED|VERIFY_LOCK_TIMEOUT|VERIFY_WORKTREE_FAILED|VERIFY_SERVED_WRONG_WORKTREE|VERIFY_SERVED_UNVERIFIED|VERIFY_SEED_FAILED)([^A-Z_]|$)'
+VERIFY_ENV_BLOCK_RE='^(VERIFY_ENV_NOT_STARTED|VERIFY_ENV_START_FAILED|VERIFY_LOCK_TIMEOUT|VERIFY_WORKTREE_FAILED|VERIFY_WORKTREE_NONE|VERIFY_SERVED_WRONG_WORKTREE|VERIFY_SERVED_UNVERIFIED|VERIFY_SEED_FAILED)([^A-Z_]|$)'
 
 # _verify_files <LOG> — _vf_log and _vf_ctl: the names to read the log and
 # its control file by. The control file is /dev/null when it is absent (so the
@@ -143,6 +154,10 @@ _VERIFY_CTL_AWK='
     msg = $5; sub(/^[ \t]+/, "", msg)
     return (envre != "" && $2 == "META" && $3 == "gate-stop" && $4 == "fail" && msg ~ envre)
   }
+  function is_verify_hold() {
+    return ($2 == "META" && $3 == "human-hold" && $4 == "waiting" &&
+      index($0, "\"phase\":\"VERIFY\"") && index($0, "\"parse_status\":\"ok\""))
+  }
   function is_synthetic(   msg) {
     msg = $5; sub(/^[ \t]+/, "", msg)
     return ($4 == "fail" && (FNR in synth) && msg ~ synthre)
@@ -162,13 +177,14 @@ verify_attempt_count() {
   awk -F'|' -v ctlf="$_vf_ctl" -v synthre="$VERIFY_SYNTHETIC_FAIL_RE" -v envre="$VERIFY_ENV_BLOCK_RE" -v rmax="$(_verify_reset_max)" "$_VERIFY_CTL_AWK"'
     ($2 == "VERIFY" && $3 == "verify" && $4 == "waiting") ||
     ($2 == "IMPLEMENT" && $3 == "implement" && ($4 == "waiting" || $4 == "done")) {
-      counted = 0; envblk = 0
+      counted = 0; envblk = 0; held = 0
     }
     is_env_block() { envblk = 1 }
-    $2 == "VERIFY" && $3 == "verify" && $4 == "fail" && !is_synthetic() && !envblk {
+    is_verify_hold() { if (counted && !held && n > 0) n--; held = 1 }
+    $2 == "VERIFY" && $3 == "verify" && $4 == "fail" && !is_synthetic() && !envblk && !held {
       if (!counted) { n++; counted = 1 }
     }
-    FNR == reset_ln { n = 0; counted = 0; envblk = 0 }
+    FNR == reset_ln { n = 0; counted = 0; envblk = 0; held = 0 }
     END { print n + 0 }
   ' "$_vf_ctl" "$_vf_log" 2>/dev/null || echo 0
   return 0
@@ -205,6 +221,24 @@ verify_latest_env_block() {
     ($2 == "IMPLEMENT" && $3 == "implement" && ($4 == "waiting" || $4 == "done")) { code = "" }
     is_env_block() && code == "" { code = $5; sub(/^[ \t]+/, "", code); sub(/[^A-Z_].*$/, "", code) }
     FNR == last { if ($4 == "fail" && code != "") print code; exit }
+  ' "$_vf_ctl" "$_vf_log" 2>/dev/null || true
+  return 0
+}
+
+verify_latest_hold() {
+  local log="$1" ln _vf_log _vf_ctl
+  ln=$(verify_last_verdict_line "$log")
+  [ -n "$ln" ] && _verify_files "$log" || return 0
+  awk -F'|' -v ctlf="$_vf_ctl" -v synthre="$VERIFY_SYNTHETIC_FAIL_RE" -v rmax="$(_verify_reset_max)" -v last="$ln" "$_VERIFY_CTL_AWK"'
+    function boundary() {
+      return ($2 == "VERIFY" && $3 == "verify" && $4 == "waiting") ||
+        ($2 == "IMPLEMENT" && $3 == "implement" && ($4 == "waiting" || $4 == "done"))
+    }
+    FNR > last && boundary() { exit }
+    boundary() { h = 0 }
+    is_verify_hold() { h = 1 }
+    FNR == last { lf = ($4 == "fail") }
+    END { if (h && lf) print "held" }
   ' "$_vf_ctl" "$_vf_log" 2>/dev/null || true
   return 0
 }
@@ -256,6 +290,9 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     ;;
   env-block:2)
     verify_latest_env_block "$2"
+    ;;
+  hold:2)
+    verify_latest_hold "$2"
     ;;
   *:1)
     printf '%s\n' "$(verify_checkpoint_criterion "$1")"

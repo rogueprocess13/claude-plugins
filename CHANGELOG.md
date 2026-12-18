@@ -17,6 +17,51 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.10 (2026-12-18) — bug round B10: verify rules, a VERIFY BLOCK holds for a person, VERIFY_WORKTREE_NONE stops for a touched repo (fleet-controller 0.139.10)
+
+All three change default behaviour, approved by the owner on 2026-12-18.
+
+- **Browser-check rules (#1005, #1009).** New
+  `skills/ticket-verify/references/blockers.md`, read behind the new Step 1k
+  condition (a project rule limits what verify may script or call, a service
+  fails to start, or verify is about to return `BLOCK`): a ban on scripting
+  an endpoint is not a ban on the UI that calls it; an unsure rule is raised
+  before the run, not as a `BLOCK` at the end; a service that fails on an
+  unresolved `${...}` placeholder is checked for a config server that is down
+  and for out-of-memory kills before missing config is blamed. Listed in the
+  ticket-verify prompt manifest after SKILL.md. SKILL.md got smaller.
+- **A VERIFY BLOCK holds for a person (#1006).** `lib/phase-route.sh` routed a
+  VERIFY `BLOCK` as `fail FAIL`, so the ticket went round the re-implement
+  loop on code with no defect. Now it routes `fail BLOCK`, and
+  `router-step.sh post-spawn` writes a hold through `human-hold-parse.sh`
+  (`META|human-hold|waiting|`, phase VERIFY, reason `APPROVAL_REQUIRED`) whose
+  question quotes the verify agent's `UNADDRESSED` text as data (control
+  characters and `|` removed, at most 300 characters); it prints
+  `VERIFY_HOLD=written|failed`. An attempt that holds such a record is not an
+  attempt (`verify-checkpoint.sh`, `verify_latest_hold`), `VERIFY_LAST` stays
+  empty, and `verify-retry-decide.sh` decides `held`: the router finalizes
+  (`held: human`). Released, the ticket resumes at VERIFY, never IMPLEMENT. A
+  BLOCK whose hold could not be written fails like a FAIL, as before. fleetd
+  (fleet-controller 0.139.10): a VERIFY `BLOCK` is no longer classified as a
+  pass (it went on to PR review); with its hold record `next_step` holds the
+  ticket at `STEP_4_5` (`HOLD_KIND_HUMAN`): fleetd stores the place, makes no
+  gate row and the human-hold intake makes the hold, as for any agent's hold
+  block; without the record it retries like a FAIL. The attempt counter port
+  `_verify_attempt_count` follows the bash rule under the parity test.
+- **`VERIFY_WORKTREE_NONE` stops for a touched repo (#989).** When no verify
+  worktree was made, `verify-env-up.sh` now gate-stops `VERIFY_WORKTREE_NONE`
+  (lock released, exit 1) if some repo under `REPOS_ROOT` has the ticket
+  branch with commits ahead of its base (`BASE_BRANCH`, else `origin/HEAD`,
+  else develop/main/master); the stack would serve other code. A ticket that
+  touched no repo still only warns. The code is an environment block
+  (`VERIFY_ENV_BLOCK_RE`, also in fleetd): not an attempt, no re-implement.
+  Documented in `docs/verify-attempt-counting.md` and `CLAUDE.md`.
+- Tests: `test-phase-route.sh` (+2), `test-verify-retry-decide.sh` (+5),
+  `test-detect-resume.sh` (+1), `test-verify-env-up.sh` (touched-repo stop,
+  no-commit branch warns, ambiguous names now stop), `test-skill-references.sh`
+  (+1); fleetd `test_phase_dispatch.py` (+5, parity fixtures) and
+  `test_router_step_supervisor.py` (+2).
+
 ## fleet-controller 0.139.8 (2026-12-18) — bug round B11: a person's dispatch is not refused by the auto-restart switch
 
 - With two users, `FLEET_AUTO_RESTART` unset reads as off, and dispatch

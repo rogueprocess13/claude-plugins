@@ -223,6 +223,44 @@ class PostSpawnAndInspectorWiringTest(_Base):
             f'2026-11-11T10:00:01Z|META|claim-delta|info|{delta}\n'),
             'STEP_4_6')
 
+    def test_a_verify_block_with_its_hold_stops_for_a_person(self):
+        # #1006: it used to reach PR review (BLOCK classified `done`). Now
+        # nothing spawns, no gate row is made, the place stays STEP_4_5,
+        # and the human-hold intake makes the `human` row from the record.
+        hold = json.dumps({'schema_version': 1, 'phase': 'VERIFY',
+                           'reason': 'APPROVAL_REQUIRED',
+                           'blocks': 'notes.md#Verification-Plan',
+                           'supersedes': '',
+                           'questions': [{'id': 1, 'text': 'q'}],
+                           'parse_status': 'ok', 'parse_error': ''},
+                          separators=(',', ':'))
+
+        def _post_spawn(phase, tid, log_file, text, **kw):
+            with open(log_file, 'a') as fh:
+                fh.write(_phase_result_line('VERIFY', 'BLOCK'))
+                fh.write(f'2026-11-11T10:00:01Z|META|human-hold|waiting|{hold}\n')
+            return router_step.PostSpawn(True, '', '')
+
+        sup = self._sup()
+        with mock.patch.object(router_step, 'post_spawn',
+                               side_effect=_post_spawn), \
+                mock.patch.object(router_step, 'inspector',
+                                  return_value=_SKIP), \
+                mock.patch.object(sup_mod, '_create_phase_dispatch_hold') as gate, \
+                mock.patch.object(sup, 'spawn_phase') as spawn_phase:
+            sup._advance_phase_dispatch_locked(
+                'T-1', self._entry('STEP_4_5', 'VERIFY'), 0, 'exit')
+        spawn_phase.assert_not_called()
+        gate.assert_not_called()
+        position = sup_mod._store_get_position(str(self.state_dir), 'T-1')
+        self.assertEqual(position['position'], 'STEP_4_5')
+        self.assertIsNotNone(
+            sup_mod._find_unreleased_human_hold(self.state_dir, 'T-1'))
+
+    def test_a_verify_block_without_a_hold_retries_implement(self):
+        self.assertEqual(self._advance_verify(
+            _phase_result_line('VERIFY', 'BLOCK')), 'STEP_4')
+
     def test_non_inspected_phase_runs_no_router_step(self):
         sup = self._sup()
         with mock.patch.object(router_step, 'post_spawn') as ps, \

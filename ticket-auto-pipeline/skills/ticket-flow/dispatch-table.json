@@ -325,7 +325,7 @@
         "exit_condition": "VERIFY_ATTEMPTS >= 2",
         "gate_stop_code": "VERIFY_EXHAUSTED",
         "checked": "post_dispatch",
-        "body": "verify -> (on FAIL) re-implement with --from-auto -> outcome-label-check -> verify",
+        "body": "verify -> (on FAIL) re-implement with --from-auto -> outcome-label-check -> verify; (on BLOCK with its hold record) stop for a person, not an attempt, and verify again once the hold is released (#1006)",
         "description": "Hard cap of 2 total attempts (1 initial + 1 retry), reduced from 3: verify agent instability means a third attempt rarely succeeds."
       },
       "precondition": {
@@ -349,7 +349,8 @@
         "loop_bearing": true,
         "verdict_tokens": [
           "PASS",
-          "FAIL"
+          "FAIL",
+          "BLOCK"
         ],
         "agent": "ticket-auto-pipeline:ticket-verify-agent"
       },
@@ -745,6 +746,7 @@
     "ticket-verify": {
       "files": [
         "plugin:skills/ticket-verify/SKILL.md",
+        "plugin:skills/ticket-verify/references/blockers.md",
         "plugin:skills/ticket-verify/references/ac-tags.md",
         "plugin:skills/ticket-verify/references/build-only.md",
         "plugin:skills/ticket-verify/references/qa-persona.md",

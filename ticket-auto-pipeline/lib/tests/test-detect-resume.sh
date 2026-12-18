@@ -176,6 +176,21 @@ test_verify_last_env_block_is_clear_and_uncounted() {
     [ "$(_field "$out" VERIFY_ATTEMPTS)" = "0" ]
 }
 
+test_verify_last_block_hold_is_clear_and_uncounted() {
+  # #1006: a VERIFY BLOCK held for a person judged no code defect: once the
+  # hold is released the resume runs VERIFY, never re-implement.
+  local out
+  out=$(_detect_resume_with_log "TEST-1006" \
+    "2026-07-05T10:00:00Z|META|schema|info|1" \
+    "2026-07-05T10:00:01Z|IMPLEMENT|implement|done|3 files changed" \
+    "2026-07-05T10:00:02Z|VERIFY|verify|waiting|Agent launched" \
+    '2026-07-05T10:00:03Z|META|human-hold|waiting|{"schema_version":1,"phase":"VERIFY","reason":"APPROVAL_REQUIRED","blocks":"notes.md#Verification-Plan","supersedes":"","questions":[{"id":1,"text":"q"}],"parse_status":"ok","parse_error":""}' \
+    "2026-07-05T10:00:04Z|VERIFY|verify|fail|BLOCK — AC1 needs a decision" \
+    "2026-07-05T10:00:05Z|META|human-hold-released|info|h1")
+  [ -z "$(_field "$out" VERIFY_LAST)" ] &&
+    [ "$(_field "$out" VERIFY_ATTEMPTS)" = "0" ]
+}
+
 # ── PR_FEEDBACK_CYCLE (R10) ─────────────────────────────────────────────────
 
 test_pr_feedback_cycle_counts_cycle_markers() {
@@ -2015,6 +2030,7 @@ for fn in \
   test_verify_last_pass_is_pass \
   test_verify_last_empty_when_no_verify_yet \
   test_verify_last_env_block_is_clear_and_uncounted \
+  test_verify_last_block_hold_is_clear_and_uncounted \
   test_pr_feedback_cycle_counts_cycle_markers \
   test_pr_feedback_cycle_zero_when_no_reconcile_yet \
   test_artifact_type_openspec_from_create_artifact_line \
