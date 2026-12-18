@@ -19,6 +19,11 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 
 ## 0.223.2 / fleet-controller 0.139.4 (2026-12-18) — bug round B2: no crash without a recorder, one start per queue entry, a release closes its own gate
 
+- Upgrade note: the entry gate's release key now ends in `:h<seq>` of the
+  latest entry-gate hold (a hold of another gate does not change it). A
+  ticket held when this version arrives may get one more entry release under
+  the new key; `human-cost-report.sh` counts it as a release with no hold.
+
 - A managed fleetd whose recorder did not start (`_facts` is None) raised
   `AttributeError` from `_enforce_settled` in every path that asks whether a
   ticket's facts are settled. It now answers no: the guards refuse, the
