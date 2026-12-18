@@ -541,6 +541,62 @@ test_post_spawn_block_writes_hold() {
   return $rc
 }
 
+# _block_return <UNADDRESSED> — a VERIFY BLOCK return in $_ws/return.txt.
+_block_return() {
+  printf '%s\n' 'prose' '=== PHASE_RESULT ===' 'SCHEMA_VERSION: 1' 'PHASE: VERIFY' \
+    'VERIFIER: playwright_uat' 'VERDICT: BLOCK' 'CRITERIA_MET: 4' 'CRITERIA_TOTAL: 5' \
+    'ATTEMPT: 1' 'EVIDENCE: ran' "UNADDRESSED: $1" \
+    '=== END PHASE_RESULT ===' >"$_ws/return.txt"
+}
+
+test_post_spawn_block_hold_text_has_no_markup() {
+  # The quoted text goes to Slack and the tracker: no mention, link, image or
+  # code span survives.
+  _setup
+  _open VERIFY verify
+  mkdir -p "$_ws/logs"
+  _block_return '<!channel> <http://x|y> @user ![i](u) `c`'
+  local out q rc=0
+  out=$(cd "$_ws" && TICKET_TMP_DIR="$_ws/tmp" bash "$LIB_DIR/router-step.sh" post-spawn VERIFY TEST-RT \
+    --log-file "$LOG" --result-file "$_ws/return.txt" --ticket-dir "$_ws" 2>/dev/null) || rc=1
+  grep -qx 'VERIFY_HOLD=written' <<<"$out" || rc=1
+  q=$(grep '|META|human-hold|waiting|' "$LOG" | tail -1 | cut -d'|' -f5- | jq -r '.questions[0].text')
+  grep -qF '"channel http://x/y user i(u) c"' <<<"$q" || {
+    echo "  got: $q" >&2
+    rc=1
+  }
+  case "$q" in *'<'* | *'>'* | *'@'* | *'['* | *']'* | *'!'* | *'`'*)
+    echo "  markup left: $q" >&2
+    rc=1
+    ;;
+  esac
+  _teardown
+  return $rc
+}
+
+test_post_spawn_block_hold_write_failed_counts() {
+  # A hold that cannot be written: VERIFY_HOLD=failed, a warning, no record,
+  # and the BLOCK counts as an attempt.
+  _setup
+  _open VERIFY verify
+  mkdir -p "$_ws/logs"
+  _block_return 'AC1 needs a decision'
+  : >"$_ws/tmp" # a file where the scratch dir should be: ticket-tmp.sh refuses
+  local out rc=0
+  out=$(cd "$_ws" && TICKET_TMP_DIR="$_ws/tmp" bash "$LIB_DIR/router-step.sh" post-spawn VERIFY TEST-RT \
+    --log-file "$LOG" --result-file "$_ws/return.txt" --ticket-dir "$_ws" 2>/dev/null) || rc=1
+  grep -qx 'VERIFY_HOLD=failed' <<<"$out" || {
+    echo "  got: $(tr '\n' ' ' <<<"$out")" >&2
+    rc=1
+  }
+  grep -q '|META|human-hold-write|warn|' "$LOG" || rc=1
+  ! grep -q '|META|human-hold|waiting|' "$LOG" || rc=1
+  printf '%s|VERIFY|verify|fail|BLOCK\n' "2026-01-01T00:00:09Z" >>"$LOG"
+  [ "$(bash "$LIB_DIR/verify-checkpoint.sh" attempts "$LOG")" = 1 ] || rc=1
+  _teardown
+  return $rc
+}
+
 # ── router-step.sh post-spawn prints the route ───────────────────────────────
 test_post_spawn_prints_route() {
   _setup
@@ -573,7 +629,8 @@ for t in \
   test_pr_no_diff_stale_commit_skip_is_block test_pr_no_diff_with_pr_recorded_is_block \
   test_pr_no_diff_with_pr_created_is_block test_post_enforced_without_loop_bearing \
   test_post_spawn_writes_anchor_before_record \
-  test_verify_block_is_fail_block test_post_spawn_block_writes_hold; do
+  test_verify_block_is_fail_block test_post_spawn_block_writes_hold \
+  test_post_spawn_block_hold_text_has_no_markup test_post_spawn_block_hold_write_failed_counts; do
   _run "$t" "$t"
 done
 

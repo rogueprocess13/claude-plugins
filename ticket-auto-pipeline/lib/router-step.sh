@@ -185,7 +185,9 @@ _rs_verify_hold() {
       awk -F'|' '{s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print s}') || rec=""
   fi
   text=$(jq -r 'select(.phase == "VERIFY") | .unaddressed // "" | strings' <<<"$rec" 2>/dev/null) || text=""
-  text=$(printf '%s' "$text" | tr -d '\000-\037\177' | tr '|' '/' | tr -s ' ')
+  # The text reaches Slack and the tracker: drop control characters and the
+  # characters that make a mention, link, image or code span there.
+  text=$(printf '%s' "$text" | tr -d '\000-\037\177<>@[]!`' | tr '|' '/' | tr -s ' ')
   text="${text:0:300}"
   [ -n "${text// /}" ] || text="(the verify agent named nothing)"
   file=$(bash "$_RS_DIR/ticket-tmp.sh" "$_rs_tid" verify-hold.txt 2>/dev/null) || file=""
