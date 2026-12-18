@@ -104,7 +104,7 @@ VE_BRANCH="feat/T-4-fix"
 
 _mk_repo() { # name: a repo under $WS/repos with $VE_BRANCH pushed to its origin
   local r="$WS/repos/$1" o="$WS/origins/$1.git"
-  mkdir -p "$r" "$WS/origins"
+  mkdir -p "$r" "$(dirname "$o")"
   git init -q -b main "$r" 2>/dev/null || git init -q "$r"
   git -C "$r" config user.email t@t
   git -C "$r" config user.name T
@@ -293,6 +293,51 @@ grep -q '|VERIFY|worktree-setup|done|1 worktree(s) ready' "$TAP_LOG" && _ok "no-
 grep -q '|META|verify-worktree-skip|info|platform: no branch' "$TAP_LOG" && _ok "no-branch repo: skip logged" || _ko "no-branch repo: $(cat "$TAP_LOG")"
 _ws_rm
 
+echo "=== stage 2: repos one level deeper under REPOS_ROOT (#989) ==="
+# REPOS_ROOT/<group>/<repo>: a named service resolves to the one repo of that
+# name one level down; the fallback finds such repos too. The worktree and
+# VERIFY_REPO_PATH_<SLUG> stay keyed on the repo's own name.
+_wt_nested() { # label services want-count
+  rc=0
+  (cd "$WS" && bash "$VEU" worktrees "$TID" --branch "$VE_BRANCH" ${2:+--services "$2"} --tickets-root "$WS/tickets") 2>"$WS/err" || rc=$?
+  _same "$1: exit" 0 "$rc"
+  grep -q "|VERIFY|worktree-setup|done|$3 worktree(s) ready" "$TAP_LOG" && _ok "$1: $3 worktree(s)" || _ko "$1: $(cat "$TAP_LOG")"
+}
+_ws_new
+_lock_take
+_mk_repo microservices/svc-a
+_wt_nested "nested named" "svc-a" 1
+! grep -q 'VERIFY_WORKTREE_NONE' "$TAP_LOG" && _ok "nested named: no VERIFY_WORKTREE_NONE" || _ko "nested named: $(cat "$TAP_LOG")"
+[ "$(git -C "$WS/repos/.verify-worktrees/svc-a/$TID" rev-parse HEAD 2>/dev/null)" = "$(git -C "$WS/repos/microservices/svc-a" rev-parse "$VE_BRANCH")" ] &&
+  _ok "nested named: worktree svc-a at the ticket branch" || _ko "nested named: worktree HEAD"
+_same "nested named: env-start contract" "export VERIFY_REPO_PATH_SVC_A=$WS/repos/.verify-worktrees/svc-a/$TID" \
+  "$(REPOS_ROOT="$WS/repos" bash -c 'source "$1/verify-worktree.sh"; verify_worktree_exports "$2"' _ "$WS/lib" "$TID" | grep REPO_PATH)"
+_ws_rm
+
+_ws_new
+_lock_take
+_mk_repo microservices/svc-a
+_mk_repo svc-b
+mkdir -p "$WS/repos/microservices/notes"
+_wt_nested "nested fallback" "" 2
+[ -d "$WS/repos/.verify-worktrees/svc-a/$TID" ] && [ -d "$WS/repos/.verify-worktrees/svc-b/$TID" ] &&
+  _ok "nested fallback: both worktrees exist" || _ko "nested fallback: worktrees missing"
+_ws_rm
+
+_ws_new
+_lock_take
+_mk_repo microservices/svc-a
+_mk_repo endpoints/svc-a
+_wt_nested "ambiguous named" "svc-a" 0
+grep -q '|META|gate-warn|warn|VERIFY_WORKTREE_NONE' "$TAP_LOG" && _ok "ambiguous named: still the VERIFY_WORKTREE_NONE warning" || _ko "ambiguous named: $(cat "$TAP_LOG")"
+grep -q '|META|verify-worktree-skip|info|svc-a: 2 repos with this name' "$TAP_LOG" && _ok "ambiguous named: logged, none chosen" || _ko "ambiguous named: $(cat "$TAP_LOG")"
+! grep -q 'gate-stop' "$TAP_LOG" && [ ! -d "$WS/repos/.verify-worktrees/svc-a" ] && _ok "ambiguous named: no gate-stop, no worktree" || _ko "ambiguous named: $(cat "$TAP_LOG")"
+: >"$TAP_LOG"
+_wt_nested "ambiguous fallback" "" 0
+[ "$(grep -c '|META|verify-worktree-skip|info|.*another repo under REPOS_ROOT has the name svc-a' "$TAP_LOG")" = 2 ] &&
+  _ok "ambiguous fallback: both left out, logged" || _ko "ambiguous fallback: $(cat "$TAP_LOG")"
+_ws_rm
+
 echo "=== stage 3: up parity with Steps 1.6a3 to 1.6c ==="
 for c in $VE_UP_CASES; do
   _ws_new
@@ -309,6 +354,162 @@ for c in $VE_UP_CASES; do
   _same "$c: outbox" "$(cat "$VE_FX/$c.outbox")" "$(_outbox)"
   _ws_rm
 done
+
+echo "=== stage 2: the fallback prefers depth 1 and follows no link back (#989) ==="
+# A second clone of a flat repo one level down (archive/svc-a) never hides the
+# flat one, and a link folder pointing back at REPOS_ROOT lists nothing twice.
+_ws_new
+_lock_take
+_mk_repo svc-a
+_mk_repo archive/svc-a
+_wt_nested "flat wins" "" 1
+[ "$(git -C "$WS/repos/svc-a" worktree list | grep -c "verify-worktrees/svc-a/$TID")" = 1 ] &&
+  _ok "flat wins: the worktree belongs to the flat svc-a" || _ko "flat wins: $(git -C "$WS/repos/svc-a" worktree list)"
+! grep -q 'another repo under REPOS_ROOT' "$TAP_LOG" && _ok "flat wins: no ambiguity" || _ko "flat wins: $(cat "$TAP_LOG")"
+: >"$TAP_LOG"
+_wt_nested "flat wins (named)" "svc-a" 1
+_ws_rm
+
+_ws_new
+_lock_take
+_mk_repo svc-a
+_mk_repo svc-b
+ln -s . "$WS/repos/cur"
+ln -s "$WS/repos" "$WS/repos/again"
+mkdir -p "$WS/repos/group"
+ln -s "$WS/repos/svc-a" "$WS/repos/group/svc-a-link"
+_wt_nested "link folder" "" 2
+! grep -q 'verify-worktree-skip' "$TAP_LOG" && _ok "link folder: nothing listed twice or skipped" || _ko "link folder: $(cat "$TAP_LOG")"
+_ws_rm
+
+echo "=== stage 3: VERIFY_ENV_START_FAILED names why, in a local line only (#993) ==="
+# The gate-stop line stays exactly as before (fleet-reconcile posts its text
+# after " — " to Slack); env-start.sh's last stderr lines, cleaned and
+# redacted, go on a VERIFY|env-start-reason|info line before it.
+_ws_new
+_up_case up_envstart_fail
+cat >"$WS/tickets/env-start.sh" <<'STUB'
+#!/usr/bin/env bash
+echo "args: $*" >>"${STUB_CALLS:-/dev/null}"
+echo "starting svc-a" >&2
+printf '\033[31m[env-start] HARD STOP: svc-a port 8080 in use|busy\033[0m\n' >&2
+echo "DB_PASSWORD=hunter2 x" >&2
+exit 7
+STUB
+rc=0
+(cd "$WS" && bash "$VEU" up "$TID" --branch "$VE_BRANCH" --tickets-root "$WS/tickets" --local-url "http://localhost:3000") 2>"$WS/err" || rc=$?
+_up_unenv
+_same "start reason: exit" 7 "$rc"
+_same "start reason: gate-stop line unchanged" "VERIFY_ENV_START_FAILED — env-start.sh exited 7" \
+  "$(grep '|META|gate-stop|fail|' "$TAP_LOG" | cut -d'|' -f5-)"
+_same "start reason: local reason line, before the gate-stop" \
+  "VERIFY|env-start-reason|info|starting svc-a [env-start] HARD STOP: svc-a port 8080 in use/busy DB_PASSWORD=[redacted] x
+META|gate-stop|fail|VERIFY_ENV_START_FAILED — env-start.sh exited 7" \
+  "$(grep -E '\|VERIFY\|env-start-reason\||\|META\|gate-stop\|' "$TAP_LOG" | cut -d'|' -f2-)"
+! grep -q -e hunter2 -e $'\x1b' "$TAP_LOG" && _ok "start reason: values and colour codes stripped" || _ko "start reason: leaked"
+grep -q 'hunter2' "$WS/err" && _ok "start reason: env-start stderr still reaches the caller" || _ko "start reason: stderr lost"
+[ -z "$(ls "$WS/scratch" | grep 'verify-env-start-err')" ] && _ok "start reason: scratch file removed" || _ko "start reason: $(ls "$WS/scratch")"
+_ws_rm
+
+# Unchanged when env-start.sh writes no stderr: no reason line.
+_ws_new
+_up_case up_envstart_fail
+rc=0
+(cd "$WS" && bash "$VEU" up "$TID" --branch "$VE_BRANCH" --tickets-root "$WS/tickets" --local-url "http://localhost:3000") 2>/dev/null || rc=$?
+_up_unenv
+! grep -q 'env-start-reason' "$TAP_LOG" && _ok "start reason: none without stderr" || _ko "start reason: $(cat "$TAP_LOG")"
+_ws_rm
+
+# No private scratch file (ticket_tmp_path fails): stderr stays inherited,
+# no file anywhere, the gate-stop line as before.
+_ws_new
+_up_case up_envstart_fail
+printf 'ticket_tmp_path() { return 1; }\n' >>"$WS/lib/ticket-tmp.sh"
+printf '#!/usr/bin/env bash\necho "HARD STOP: inherited" >&2\nexit 7\n' >"$WS/tickets/env-start.sh"
+rc=0
+(cd "$WS" && bash "$VEU" up "$TID" --branch "$VE_BRANCH" --tickets-root "$WS/tickets" --local-url "http://localhost:3000") 2>"$WS/err" || rc=$?
+_up_unenv
+grep -q 'HARD STOP: inherited' "$WS/err" && ! grep -q 'env-start-reason' "$TAP_LOG" &&
+  _ok "no scratch dir: stderr inherited, no reason line" || _ko "no scratch dir: $(cat "$TAP_LOG")"
+[ -z "$(ls -A "$WS" | grep '^\.')" ] && _ok "no scratch dir: no stray temp file in the working dir" || _ko "no scratch dir: $(ls -A "$WS")"
+_ws_rm
+
+# SIGTERM while env-start.sh runs: the trap copies its stderr out and removes the file.
+_ws_new
+_up_case up_ok_all
+printf '#!/usr/bin/env bash\necho "args: $*" >>"$STUB_CALLS"\necho "half started" >&2\nsleep 30\n' >"$WS/tickets/env-start.sh"
+(cd "$WS" && exec bash "$VEU" up "$TID" --branch "$VE_BRANCH" --tickets-root "$WS/tickets" --local-url "http://localhost:3000") 2>"$WS/err" &
+pid=$!
+for _ in $(seq 1 100); do
+  [ -s "$STUB_CALLS" ] && break
+  sleep 0.1
+done
+sleep 0.3
+kill -TERM "$pid"
+wait "$pid" || true
+_up_unenv
+grep -q 'half started' "$WS/err" && _ok "SIGTERM: env-start stderr copied out" || _ko "SIGTERM: stderr lost"
+[ -z "$(ls "$WS/scratch" | grep 'verify-env-start-err')" ] && _ok "SIGTERM: scratch file removed" || _ko "SIGTERM: $(ls "$WS/scratch")"
+pkill -f "$WS/tickets/env-start.sh" 2>/dev/null || true
+_ws_rm
+
+# One check per secret shape, on _veu_start_reason directly.
+_ws_new
+_reason() { # stderr text -> reason
+  printf '%s\n' "$1" >"$WS/stderr.txt"
+  (source "$VEU" && _veu_start_reason "$WS/stderr.txt")
+}
+_red() { # label input must-not-contain
+  local got
+  got=$(_reason "$2")
+  case "$got" in *"$3"*) _ko "redact $1: $got" ;; *"[redacted]"*) _ok "redact $1" ;; *) _ko "redact $1: no mark: $got" ;; esac
+}
+_red "NAME=value" "DB_PASSWORD=hunter2" hunter2
+_red "NAME = value" "PGPASSWORD = pw4" pw4
+_red "quoted value" "API_TOKEN='s e c'" "s e c"
+_red "Bearer" "Authorization: Bearer abc.def" abc.def
+_red "token x" "using token t0k3n now" t0k3n
+_red "URL credentials" "clone https://deploy:s3cr3tPass@github.com/x" s3cr3tPass
+_red "JSON secret key" '{"password": "pw123", "name":"ok"}' pw123
+_red "JSON token key" '{"token":"tk9"}' tk9
+_red "password: x" "password: hunter5" hunter5
+_red "--password x" "--password hunter3" hunter3
+_red "--token x" "--token tk7" tk7
+_red "ghp_" "found ghp_abc123" ghp_abc123
+_red "gho_" "found gho_abc123" gho_abc123
+_red "github_pat_" "found github_pat_11abc" github_pat_11abc
+_red "sk-" "found sk-ant-api03-x" sk-ant-api03-x
+_red "xoxb-" "found xoxb-123-456" xoxb-123-456
+_red "xoxp-" "found xoxp-123" xoxp-123
+_red "lin_api_" "found lin_api_abc" lin_api_abc
+_red "AKIA" "found AKIAIOSFODNN7EXAMPLE" AKIAIOSFODNN7EXAMPLE
+_red "long run" "blob $(printf 'q%.0s' $(seq 1 40))" qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq
+_red "password:x" "password:hunter1 ok" hunter1
+_red "quoted value after key:" "secret: 'a b' tail" "b'"
+_red "JSON non-string value" '{"api_key":1234567, "n":1}' 1234567
+_red "-pX" "mysql -pX9secret db" X9secret
+_red "-p X" "mysql -p hunter6 db" hunter6
+# Bounded work: a long separator or dotted line finishes well under 5 s.
+_fast() { # label line
+  local t0 t1 got
+  printf '%s\n' "$2" >"$WS/stderr.txt"
+  t0=$(date +%s%N)
+  got=$( (source "$VEU" && _veu_start_reason "$WS/stderr.txt"))
+  t1=$(date +%s%N)
+  if [ $(((t1 - t0) / 1000000)) -lt 1000 ] && [ "${#got}" -le 200 ]; then _ok "fast: $1 ($(((t1 - t0) / 1000000)) ms)"; else _ko "fast: $1 took $(((t1 - t0) / 1000000)) ms"; fi
+}
+_fast "65,000 dashes" "$(head -c 65000 /dev/zero | tr '\0' '-')"
+_fast "a. repeated" "$(python3 -c "print('a.' * 64000)")"
+_fast "token runs" "$(python3 -c "print(('x' * 31 + ' ') * 2000)")"
+tok=$(head -c 270 /dev/zero | tr '\0' 'k')
+printf '%s\n' "boom $tok" >"$WS/stderr.txt"
+r=$( (source "$VEU" && _veu_start_reason "$WS/stderr.txt"))
+case "$r" in *kkkk*) _ko "a 270-character token leaks: $r" ;; *) _ok "a 270-character token is all redacted" ;; esac
+_same "keeps plain text" "[env-start] HARD STOP: svc-a port 8080 in use/busy task-runner" "$(_reason "[env-start] HARD STOP: svc-a port 8080 in use|busy task-runner")"
+_same "last 3 non-empty lines" "b c d" "$(_reason $'a\n\nb\nc\n\nd\n')"
+r=$(_reason "x $(printf 'é—%.0s' $(seq 1 150))")
+_same "200 characters, not bytes" 200 "$(printf '%s' "$r" | python3 -c 'import sys; print(len(sys.stdin.buffer.read().decode("utf-8")))' 2>&1)"
+_ws_rm
 
 echo "=== stage 3: no env-start.sh means a pre-started stack (#865) ==="
 # With no env-start.sh nothing is started: LOCAL_URL must answer (curl, stubbed

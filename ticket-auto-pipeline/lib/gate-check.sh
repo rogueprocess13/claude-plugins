@@ -301,11 +301,26 @@ _gate_emit_held() {
 # writes no second release (human-cost-evidence D1). A new approval has a new
 # `approved_plan.recorded_at`, hence a new key; a policy approval has no
 # approved_plan and is keyed on the manifest `rev` it was written at.
+#
+# Without `approval` (Check 5's policy pass and the reapprove gate's pass) a
+# release means "a hold ended" (GitHub #947): it is written only while an
+# entry-gate hold is open in the ticket's outbox (_gate_open_held_seq), and
+# keyed on that hold, `<tid>:gate-released:h<seq>`, so the gate evaluated
+# again writes no second one. A pass with no open hold writes none: the pass
+# is in the log (GATE|gate|done, GATE|reapprove|done) and a policy approval
+# in its `human-approved` record. An outbox that cannot be read is treated
+# as an open hold (fail open): the release is written, with no key.
 _gate_emit_released() {
   declare -f emit_event >/dev/null 2>&1 || return 0
-  local _ger_data _ger_key=""
+  local _ger_data _ger_key="" _ger_seq _ger_rc=0
   _ger_data=$(jq -nc --arg p "$1" '{provenance: $p}')
-  [ "${2:-}" != "approval" ] || _ger_key=$(_gate_release_idem_key) || _ger_key=""
+  if [ "${2:-}" = "approval" ]; then
+    _ger_key=$(_gate_release_idem_key) || _ger_key=""
+  else
+    _ger_seq=$(_gate_open_held_seq) || _ger_rc=$?
+    [ "$_ger_rc" -ne 1 ] || return 0
+    [ "$_ger_rc" -ne 0 ] || [ -z "$_ger_seq" ] || _ger_key="${TICKET_ID}:gate-released:h${_ger_seq}"
+  fi
   if [ -n "$_ger_key" ]; then
     emit_event --idem "$_ger_key" "$TICKET_ID" gate-released "$_ger_data" 2>/dev/null || true
   else
@@ -332,6 +347,45 @@ _gate_release_idem_key() {
     else empty end' "$_WZ_PATH" 2>/dev/null) || return 1
   [ -n "$_grk_part" ] || return 1
   printf '%s:gate-released:%s%s\n' "$TICKET_ID" "$_grk_part" "$(_gate_last_held_suffix)"
+}
+
+# _gate_open_held_seq — is an entry-gate hold open in the ticket's outbox?
+# rc 0: the latest entry-gate `gate-held` has no later entry-gate
+# `gate-released`; its `seq` is printed (nothing when it has none). rc 1: no
+# hold is open (no outbox, no hold, or the last one was released). rc 2: the
+# outbox cannot be read (no events lib, refused, jq failed). The gate of a
+# record is read as fleetd's `_outbox_gate` reads it: `data.gate`, `entry`
+# when absent or empty; a gate that is no text is the entry gate's for a
+# hold and closes nothing for a release. A torn line is skipped. Any hold
+# reason counts, as for fleetd's `_last_gate_held_reason`.
+_gate_open_held_seq() {
+  local _gos_file _gos_out
+  declare -f _events_outbox_file >/dev/null 2>&1 || return 2
+  _gos_file=$(_events_outbox_file "$TICKET_ID" 2>/dev/null) || return 2
+  wz_view "$_gos_file" || return 2
+  [ -f "$_gos_file" ] || return 1
+  _gos_out=$(jq -nrR '
+    def gate($held):
+      (if (.data | type) == "object" then .data.gate else null end) as $g
+      | if $g == null or $g == "" then "entry"
+        elif ($g | type) == "string" then $g
+        elif $held then "entry" else null end;
+    reduce (inputs | fromjson? | select(type == "object")) as $r (null;
+      if $r.event == "gate-held" and ($r | gate(true)) == "entry" then {seq: $r.seq}
+      elif $r.event == "gate-released" and ($r | gate(false)) == "entry" then null
+      else . end)
+    | if . == null then "none"
+      elif (.seq | type) == "number" and .seq >= 0 and (.seq | floor) == .seq then "open \(.seq)"
+      else "open" end' "$_WZ_PATH" 2>/dev/null) || return 2
+  case "$_gos_out" in
+  none) return 1 ;;
+  open) return 0 ;;
+  "open "*)
+    printf '%s' "${_gos_out#open }"
+    return 0
+    ;;
+  *) return 2 ;;
+  esac
 }
 
 # `:h<seq>` of the latest entry-gate `gate-held` record in the ticket's

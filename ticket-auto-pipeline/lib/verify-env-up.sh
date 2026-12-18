@@ -31,8 +31,11 @@
 # REPOS_ROOT unresolved, lock released, exit 1), then for each service that is
 # a git repo under REPOS_ROOT runs ensure_verify_worktree (destructive on
 # reuse; a failure → VERIFY_WORKTREE_FAILED — <svc> @ <branch>, lock
-# released, exit 1). Services: --services, else every REPOS_ROOT/*/ that has
-# a .git and the ticket branch (sorted) except the tickets root itself; a repo
+# released, exit 1). A service name is REPOS_ROOT/<name> when that is a repo,
+# else the one repo of that name one level deeper (REPOS_ROOT/<group>/<name>,
+# #989; two such repos: neither is used, logged). Services: --services, else
+# every repo directly under REPOS_ROOT, or one level deeper in a folder that is
+# not a repo, that has the ticket branch (sorted) except the tickets root; a repo
 # with no ticket branch logs META|verify-worktree-skip|info and is left out
 # (#865). No repo matched → META|gate-warn|warn|
 # VERIFY_WORKTREE_NONE …; always ends with VERIFY|worktree-setup|done|<n>
@@ -61,8 +64,9 @@
 # runs as usual. No curl, or no --local-url, skips the probe with a
 # META|gate-warn. Success leaves the lock held for the criteria. Any other
 # exit releases it: a failing step, an env-start.sh failure
-# (META|gate-stop|fail|VERIFY_ENV_START_FAILED — exit <n>, and its exit code
-# returned), and SIGTERM/SIGINT/SIGHUP — the EXIT trap is installed before the
+# (META|gate-stop|fail|VERIFY_ENV_START_FAILED — env-start.sh exited <n>,
+# after a local VERIFY|env-start-reason|info|<its last stderr lines, cleaned
+# and redacted> line, and its exit code returned), and SIGTERM/SIGINT/SIGHUP — the EXIT trap is installed before the
 # acquire, and env-start.sh runs as a waited-on child so a signal is handled
 # at once (the child gets SIGTERM). The trap releases only a lock this run
 # took: a timed-out acquire never touches another ticket's holder. SIGKILL
@@ -132,6 +136,8 @@ _veu_source_libs() {
   source "$_VEU_DIR/verify-worktree.sh"
   # shellcheck source=/dev/null
   source "$_VEU_DIR/verify-lock.sh" 2>/dev/null || true
+  # shellcheck source=/dev/null
+  source "$_VEU_DIR/ticket-tmp.sh" 2>/dev/null || true
 }
 
 # ── served-check (stage 1) ──────────────────────────────────────────────────
@@ -184,26 +190,98 @@ _veu_stop() { # gate-stop-msg stderr-msg
   return 1
 }
 
-# Every repo directory directly under REPOS_ROOT that has a .git and the
+# Every git repo under REPOS_ROOT, as a path relative to it: a directory
+# directly under REPOS_ROOT that has a .git, or one level deeper inside a
+# directory that is not itself a repo (repos grouped in folders such as
+# microservices/<svc>, #989; the depth the ticket-dir resolver accepts).
+# Depth 1 is listed as before. One level deeper: a link is never followed
+# (a link folder pointing back at REPOS_ROOT would list every repo twice), a
+# repo already listed (same `pwd -P`) is not listed again, and a name a depth-1
+# repo has always belongs to that repo (the resolver's rule too). Dot folders
+# (.verify-worktrees, .ticket-auto) are never searched.
+_veu_repo_paths() { # tickets_root(pwd -P, may be empty)
+  local tickets="$1" d e real nl=$'\n' seen=$'\n' flat=$'\n'
+  for d in "$REPOS_ROOT"/*/; do
+    d="${d%/}"
+    [ -d "$d/.git" ] || continue
+    real=$(cd "$d" && pwd -P) || continue
+    [ "$real" != "$tickets" ] || continue
+    seen+="$real$nl"
+    flat+="${d##*/}$nl"
+    printf '%s\n' "${d##*/}"
+  done
+  for d in "$REPOS_ROOT"/*/; do
+    d="${d%/}"
+    [ -d "$d" ] && [ ! -L "$d" ] && [ ! -d "$d/.git" ] || continue
+    [ -z "$tickets" ] || [ "$(cd "$d" && pwd -P)" != "$tickets" ] || continue
+    for e in "$d"/*/; do
+      e="${e%/}"
+      [ -d "$e/.git" ] && [ ! -L "$e" ] || continue
+      case "$flat" in *"$nl${e##*/}$nl"*) continue ;; esac
+      real=$(cd "$e" && pwd -P) || continue
+      [ "$real" != "$tickets" ] || continue
+      case "$seen" in *"$nl$real$nl"*) continue ;; esac
+      seen+="$real$nl"
+      printf '%s\n' "${d##*/}/${e##*/}"
+    done
+  done
+}
+
+# _veu_resolve_repo <service> <tickets_root>: the repo path, relative to
+# REPOS_ROOT, a service name names. REPOS_ROOT/<service> when it is a repo
+# (the flat layout, and a relative path given as the service); else a bare
+# name is looked up one level deeper (#989). Exactly one match only: none, or
+# several (the name is ambiguous, logged), prints nothing and returns 1.
+_veu_resolve_repo() {
+  local svc="$1" tickets n=0 p found=""
+  if [ -d "$REPOS_ROOT/$svc/.git" ]; then
+    printf '%s\n' "$svc"
+    return 0
+  fi
+  case "$svc" in '' | */* | .*) return 1 ;; esac
+  tickets=$(cd "${2:-.}" 2>/dev/null && pwd -P) || tickets=""
+  while IFS= read -r p; do
+    [ "${p##*/}" = "$svc" ] && [ "$p" != "$svc" ] || continue
+    n=$((n + 1))
+    found="${found:+$found, }$p"
+  done < <(_veu_repo_paths "$tickets")
+  if [ "$n" -gt 1 ]; then
+    _veu_plog META verify-worktree-skip info "${svc}: ${n} repos with this name under REPOS_ROOT (${found}); none chosen"
+    return 1
+  fi
+  [ "$n" -eq 1 ] || return 1
+  printf '%s\n' "$found"
+}
+
+# Every repo under REPOS_ROOT (_veu_repo_paths, relative paths) that has the
 # ticket branch ($2, locally or on origin), sorted, except the tickets root
 # ($1, else CWD). A tickets root that is its own git repo is a supported
 # layout (issue #763) and holds plans, never a ticket branch: a worktree of it
 # can only fail. A repo the ticket never touched has no ticket branch either
 # (#865): it is skipped with a META|verify-worktree-skip line, not gate-stopped.
+# Two repos with the same folder name would share one verify worktree and one
+# VERIFY_REPO_PATH_<SLUG>: both are left out, logged, never guessed (#989).
 _veu_all_repos() {
-  local d tickets branch="$2"
+  local p d tickets branch="$2" base
+  local -a picked=()
   tickets=$(cd "${1:-.}" 2>/dev/null && pwd -P) || tickets=""
-  for d in "$REPOS_ROOT"/*/; do
-    [ -d "${d}.git" ] || continue
-    d="${d%/}"
-    [ "$(cd "$d" && pwd -P)" != "$tickets" ] || continue
+  while IFS= read -r p; do
+    d="$REPOS_ROOT/$p"
     git -C "$d" fetch origin "$branch" >/dev/null 2>&1 || true
     if ! git -C "$d" rev-parse --verify -q "refs/remotes/origin/$branch" >/dev/null &&
       ! git -C "$d" rev-parse --verify -q "refs/heads/$branch" >/dev/null; then
-      _veu_plog META verify-worktree-skip info "${d##*/}: no branch ${branch} — not touched by this ticket"
+      _veu_plog META verify-worktree-skip info "${p}: no branch ${branch} — not touched by this ticket"
       continue
     fi
-    printf '%s\n' "${d##*/}"
+    picked+=("$p")
+  done < <(_veu_repo_paths "$tickets")
+  for p in "${picked[@]}"; do
+    base="${p##*/}"
+    if [ "$(printf '%s\n' "${picked[@]}" | awk -F/ -v b="$base" '$NF == b' | wc -l)" -gt 1 ]; then
+      _veu_plog META verify-worktree-skip info "${p}: another repo under REPOS_ROOT has the name ${base}; none chosen"
+      continue
+    fi
+    printf '%s\n' "$p"
   done | sort | tr '\n' ' ' | sed 's/ $//'
 }
 
@@ -215,14 +293,15 @@ veu_worktrees() { # tid branch services tickets_root claude_md
   }
   [ -n "$_verify_services" ] || _verify_services=$(_veu_all_repos "$tickets_root" "$_branch")
   local _wt_count=0 _svc _repo_path _wt
+  local _rel
   for _svc in $_verify_services; do
-    _repo_path="$REPOS_ROOT/$_svc"
-    [ -d "$_repo_path/.git" ] || continue
+    _rel=$(_veu_resolve_repo "$_svc" "$tickets_root") || continue
+    _repo_path="$REPOS_ROOT/$_rel"
     _wt=$(ensure_verify_worktree "$tid" "$_repo_path" "$_branch") || {
       _veu_stop "VERIFY_WORKTREE_FAILED — $_svc @ $_branch" "could not prepare an isolated worktree for $_svc on branch $_branch — see stderr above."
       return 1
     }
-    export "$(verify_worktree_env_var "$_svc")=$_wt"
+    export "$(verify_worktree_env_var "${_rel##*/}")=$_wt"
     _wt_count=$((_wt_count + 1))
   done
   if [ "$_wt_count" -eq 0 ]; then
@@ -268,7 +347,67 @@ _veu_prestarted() {
   return 0
 }
 
+# _veu_start_reason <stderr-file>: why env-start.sh failed (#993), for a
+# local VERIFY|env-start-reason|info line. Never put on the gate-stop line:
+# fleet-reconcile.sh posts the text after " — " there to Slack. Its last 3
+# non-empty stderr lines on one line: colour codes and control characters
+# removed, `|` turned into `/`, secret-shaped text replaced by [redacted]
+# (NAME=value and NAME = value, `Bearer x`, `token x`, `password: x` and
+# `password:x`, quoted values, `--password x`, `-pX`, URL credentials, JSON
+# values of secret-named keys, known token prefixes, any run of 32+ token
+# characters), at most 200 characters (not bytes). Bounded work: only the
+# file's last 16 KB is read (seek), each line is cut to 2 KB before any
+# pattern runs, every pattern has bounded repeats, and the step runs under
+# `timeout 5` when `timeout` is on PATH. Empty when env-start.sh wrote
+# nothing, with no python3, or when the step fails or times out.
+_veu_start_reason() {
+  [ -s "$1" ] || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+  local -a _to=()
+  if command -v timeout >/dev/null 2>&1; then _to=(timeout -k 1 5); fi
+  local _out
+  _out=$(
+    "${_to[@]}" python3 -I - "$1" 2>/dev/null <<'PY'
+import os, re, sys
+with open(sys.argv[1], 'rb') as fh:
+    fh.seek(0, os.SEEK_END)
+    size = fh.tell()
+    fh.seek(max(0, size - 16384))
+    raw = fh.read(16384).decode('utf-8', 'replace')
+raw = re.sub(r'\x1b\[[0-9;?]{0,32}[A-Za-z]', '', raw).replace('\r', '\n').replace('\t', ' ')
+raw = re.sub(r'[\x00-\x09\x0b-\x1f\x7f]', '', raw)
+t = ' '.join([l[-2048:] for l in raw.split('\n') if l.strip()][-3:])
+I = re.I
+W = r'[A-Za-z0-9_-]{0,64}'
+SECRET = r'(?:pass(?:wd|word)?|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth|credential)'
+VAL = r'(?:"[^"]{0,512}"|\'[^\']{0,512}\'|(?!\[redacted\])\S{1,512})'
+R = '[redacted]'
+t = re.sub(r'://[^/@\s]{1,256}@', '://' + R + '@', t)
+t = re.sub(r'\b(Bearer|Basic|token)\s{1,8}(?!\[redacted\])\S{1,512}', lambda m: m.group(1) + ' ' + R, t, flags=I)
+t = re.sub(r'("[^"]{0,64}' + SECRET + r'[^"]{0,64}"\s{0,8}:\s{0,8})(?:"[^"]{0,512}"|[^\s,}\]]{1,512})', lambda m: m.group(1) + '"' + R + '"', t, flags=I)
+t = re.sub(r'(--?' + W + SECRET + W + r')(\s{1,8}|=)(?!-)' + VAL, lambda m: m.group(1) + m.group(2) + R, t, flags=I)
+t = re.sub(r'(?<!\S)-p(?:\s{1,8}(?!-)\S{1,512}|(?!\s)\S{1,512})', '-p' + R, t)
+t = re.sub(r'\b([A-Za-z0-9_.-]{0,64}' + SECRET + r'[A-Za-z0-9_.-]{0,64})\s{0,8}:\s{0,8}' + VAL, lambda m: m.group(1) + ': ' + R, t, flags=I)
+t = re.sub(r'\b([A-Za-z_][A-Za-z0-9_]{0,64})\s{0,8}=\s{0,8}' + VAL, lambda m: m.group(1) + '=' + R, t)
+t = re.sub(r'(?<![A-Za-z0-9])(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|sk-|xox[abpr]-|lin_api_|AKIA)[A-Za-z0-9_-]{0,256}', R, t)
+t = re.sub(r'[A-Za-z0-9_-]{32,}', R, t)
+t = re.sub(r'\s{1,4096}', ' ', t.replace('|', '/')).strip()
+sys.stdout.write(t[:200])
+PY
+  ) || return 0
+  printf '%s' "$_out"
+}
+
 _VEU_CHILD=""
+_VEU_ERR=""
+# _veu_err_flush: copy env-start.sh's captured stderr to ours, then remove
+# the file. Called after env-start.sh returns and from the EXIT trap.
+_veu_err_flush() {
+  [ -n "$_VEU_ERR" ] || return 0
+  cat "$_VEU_ERR" >&2 2>/dev/null || true
+  rm -f "$_VEU_ERR" 2>/dev/null || true
+  _VEU_ERR=""
+}
 veu_start() { # tid tickets_root services claude_md local_url
   local tid="$1" tickets_root="$2" services="$3" claude_md="$4" local_url="$5" rc=0
   if [ ! -f "$tickets_root/env-start.sh" ]; then
@@ -277,7 +416,25 @@ veu_start() { # tid tickets_root services claude_md local_url
   fi
   verify_env_init "$tid" "$claude_md" || true
   eval "$(verify_worktree_exports "$tid")"
-  if [ -n "$services" ]; then
+  # env-start.sh's stderr goes to a file in the private scratch dir, copied to
+  # our stderr once env-start.sh returns (or by the EXIT trap), so its last
+  # lines can name the cause (#993). No file: stderr stays inherited.
+  local _why="" _base=""
+  _VEU_ERR=""
+  if declare -f ticket_tmp_path >/dev/null 2>&1; then
+    _base=$(ticket_tmp_path "$tid" verify-env-start-err 2>/dev/null) || _base=""
+  fi
+  if [ -n "$_base" ]; then
+    _VEU_ERR=$(mktemp "${_base}.XXXXXX" 2>/dev/null) || _VEU_ERR=""
+  fi
+  if [ -n "$_VEU_ERR" ]; then
+    if [ -n "$services" ]; then
+      # shellcheck disable=SC2086
+      bash "$tickets_root/env-start.sh" --restart $services gateway-fe 2>"$_VEU_ERR" &
+    else
+      bash "$tickets_root/env-start.sh" 2>"$_VEU_ERR" &
+    fi
+  elif [ -n "$services" ]; then
     # shellcheck disable=SC2086
     bash "$tickets_root/env-start.sh" --restart $services gateway-fe &
   else
@@ -286,7 +443,12 @@ veu_start() { # tid tickets_root services claude_md local_url
   _VEU_CHILD=$!
   wait "$_VEU_CHILD" || rc=$?
   _VEU_CHILD=""
+  if [ -n "$_VEU_ERR" ]; then
+    [ "$rc" -eq 0 ] || _why=$(_veu_start_reason "$_VEU_ERR")
+    _veu_err_flush
+  fi
   if [ "$rc" -ne 0 ]; then
+    [ -z "$_why" ] || _veu_plog VERIFY env-start-reason info "$_why"
     _veu_plog META gate-stop fail "VERIFY_ENV_START_FAILED — env-start.sh exited ${rc}"
     _veu_release
     return "$rc"
@@ -321,6 +483,7 @@ _veu_on_exit() {
   if [ -n "$_VEU_CHILD" ]; then
     kill -TERM "$_VEU_CHILD" 2>/dev/null || true
   fi
+  _veu_err_flush
   [ "$rc" -eq 0 ] || _veu_release
   return "$rc"
 }

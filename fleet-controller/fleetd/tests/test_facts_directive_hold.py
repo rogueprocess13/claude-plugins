@@ -1512,6 +1512,43 @@ class Merge(_B1):
         self.assertEqual(result.code, orchestration.DIRECTIVE_CHANGED)
         self.assertEqual(gh.calls, [])
 
+    def _merge_after_live_read(self, ctx, during_read=None):
+        """Unmanaged: the rule asks for the live read (`live`), and after
+        it says `merge`. `during_read` runs while the pull request is read."""
+        gh = _GhCalls()
+
+        def decide(inputs):
+            return orchestration.MergeDecision(
+                orchestration.MERGE_LIVE if inputs.live is None
+                else orchestration.MERGE, '', 'x')
+
+        def read(*a, **k):
+            if during_read is not None:
+                during_read()
+            return {'head': 'b', 'state': 'OPEN'}
+        with mock.patch.object(orchestration, 'gather_merge_inputs',
+                               lambda c, lib_dir=None: self._inputs(RTID)), \
+                mock.patch.object(orchestration, 'decide_merge', decide), \
+                mock.patch.object(orchestration, 'read_pr_live', read), \
+                mock.patch.object(orchestration, '_gh', gh):
+            result = orchestration.run_auto_merge({'kind': 'auto_merge'},
+                                                  ctx)
+        return result, gh
+
+    def test_a_change_seen_during_the_live_read_stops_the_merge(self):
+        # The second look after the reads (dead since the action after the
+        # live read became `merge`, never `live`): unmanaged, a directive
+        # change that lands while the pull request is read stops the merge.
+        result, gh = self._merge_after_live_read(
+            {'tid': RTID, 'control_facts': self.rec}, self._loosen)
+        self.assertEqual(result.code, orchestration.DIRECTIVE_CHANGED)
+        self.assertEqual(gh.calls, [])
+
+    def test_flag_off_the_second_look_changes_nothing(self):
+        result, gh = self._merge_after_live_read({'tid': RTID})
+        self.assertEqual(result.status, orchestration.OK)
+        self.assertEqual([c[:2] for c in gh.calls], [['pr', 'merge']])
+
     def test_flag_off_or_an_old_recorder_skips_nothing(self):
         self.assertEqual(orchestration.directive_merge_skip({'tid': RTID}),
                          '')
