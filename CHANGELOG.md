@@ -17,6 +17,10 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.14 (2026-12-18) — refinement carry-over: no lost needs-human questions on a broken pipe
+
+- **Fix.** `refinement_carryover_append` read the `[needs-human]` items of the carry-over section with `printf | awk '/^### /{exit} …'`. awk stops at the first `### ` line, so with a long section printf can get SIGPIPE, and under a caller's `pipefail` the `|| human=""` threw the items away: the questions were not mirrored into Open Questions and the gate did not hold. The section now goes to awk as a here-string. Seen as a CI failure of `test-refinement-carryover.sh` (`printf: Broken pipe`); not reproduced locally.
+
 ## 0.223.13 / ticket-planner 0.94.1 (2026-12-18) — workspace-claude-md slice 1: one settings reader
 
 Release note: **`/ticket-env-check` now shows the values a run uses.** The

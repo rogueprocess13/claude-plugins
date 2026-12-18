@@ -258,7 +258,9 @@ refinement_carryover_append() {
   # Mirror the [needs-human] items (top-level bullets only — never a test
   # candidate) into Open Questions, where the gate's hold rule reads them.
   local human=""
-  human=$(printf '%s\n' "$section" | awk '/^### /{exit} /^- \[needs-human\] /{print}') || human=""
+  # A here-string, not a pipe: awk exits at the first `### ` and a pipe
+  # would then give printf SIGPIPE, which the `||` turned into no questions.
+  human=$(awk '/^### /{exit} /^- \[needs-human\] /{print}' <<<"$section") || human=""
   _rco_mirror_questions "$notes" "$human" || return 1
   return 0
 }
