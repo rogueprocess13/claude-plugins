@@ -17,6 +17,24 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.8 (2026-12-18) — a hold released by fleetd's re-check still goes through gate reconcile (fleet-controller 0.139.6)
+
+- `detect-resume.sh`: when fleetd's gate-hold probe (`fleetd/gate_hold.py`)
+  finds the entry gate passing on re-check, it appends the gate's own pass
+  line (`GATE|gate|done|`) to the pipeline log. A resume then went straight to
+  IMPLEMENT (`STEP_4`), and the answers the approver wrote in the ticket
+  thread were never read (#942). Now an entry hold followed by a gate pass,
+  with no clean gate reconcile after that hold, resumes at gate reconcile
+  (`STEP_3_5`) when the manifest records a person's approval of the plan as
+  it stands (approved, provenance `human`, stage `Ready`, plan binding
+  intact), the same facts on which a held ticket resumed by hand goes there.
+  Any other case keeps the old route, so the change adds no hold. fleetd's
+  phase dispatch already resumed at `STEP_3_5` (the hold row's stored
+  position); the two now agree.
+- Tests: `fleet-controller/fleetd/tests/test_gate_hold_probe_resume.py` runs
+  `reconcile_hold` with a passing probe and then the real `detect-resume.sh`;
+  `lib/tests/test-detect-resume.sh` `test_gate_probe_release_resumes_at_reconcile`.
+
 ## 0.223.3 (2026-12-18) — verify finds nested repos and says why the stack did not start
 
 - `lib/verify-env-up.sh` finds a repository one level deeper under

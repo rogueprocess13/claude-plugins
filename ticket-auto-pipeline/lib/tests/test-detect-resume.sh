@@ -793,6 +793,10 @@ _gate_held_resume() {
     echo "2026-07-05T10:00:01Z|APPRAISE|appraise|done|complexity=complex"
     echo "2026-07-05T10:00:02Z|GATE|gate|fail|held: complex ticket"
   } >"$tmpdir/logs/${tid}-pipeline.log"
+  # GitHub #942: fleetd's gate-hold probe passed the entry gate on re-check
+  # and appended the gate's pass line (gate_hold.py, `_append`).
+  [ "$hold" != "probe" ] ||
+    echo "2026-07-05T10:00:05Z|GATE|gate|done|auto-approved (complex + semi-auto + approved)" >>"$tmpdir/logs/${tid}-pipeline.log"
   # GitHub #820: the reapprove gate held the pr-iterate loop instead.
   [ "$hold" != "reapprove" ] || {
     echo "2026-07-05T10:00:03Z|GATE|gate|done|approved"
@@ -869,6 +873,28 @@ test_gate_held_policy_approval_stays_held() {
   step=$(_gate_held_resume none)
   [ "$step" = "GATE_STILL_HELD" ] || {
     echo "expected GATE_STILL_HELD with no approval, got $step"
+    return 1
+  }
+}
+
+# GitHub #942: after fleetd's probe released the hold, a person's approval of
+# the current plan still resumes at gate reconcile. Any other approval keeps
+# the old route (STEP_4): the change adds no hold.
+test_gate_probe_release_resumes_at_reconcile() {
+  local step
+  step=$(_gate_held_resume human bound probe)
+  [ "$step" = "STEP_3_5" ] || {
+    echo "human, bound, probe pass: expected STEP_3_5, got $step"
+    return 1
+  }
+  step=$(_gate_held_resume policy bound probe)
+  [ "$step" = "STEP_4" ] || {
+    echo "policy, probe pass: expected STEP_4, got $step"
+    return 1
+  }
+  step=$(_gate_held_resume human edited probe)
+  [ "$step" = "STEP_4" ] || {
+    echo "human, edited plan, probe pass: expected STEP_4, got $step"
     return 1
   }
 }
@@ -1947,6 +1973,7 @@ for fn in \
   test_gate_held_human_approval_resumes_at_reconcile \
   test_gate_held_plan_binding \
   test_gate_held_policy_approval_stays_held \
+  test_gate_probe_release_resumes_at_reconcile \
   test_operator_stop_is_not_a_verify_attempt \
   test_operator_stop_after_real_failures_keeps_count \
   test_verify_attempts_duplicate_terminal_lines_count_once \
