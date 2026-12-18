@@ -547,7 +547,13 @@ _fleet_stop_pinned_tids() {
 
 # ── fleet_dispatch_initiative ────────────────────────────────────────────────────
 # Main entry point: dispatch planned child tickets from an initiative epic.
-# Usage: fleet_dispatch_initiative <initiative_id> [workspace] [--resume]
+# Usage: fleet_dispatch_initiative <initiative_id> [workspace] [--resume] [--by-person]
+#
+# --by-person: the caller is a person's own act (this script run from a
+# terminal, or fleetd's POST /dispatch). The campaign reconcile then passes
+# `person` to fleet_can_restart, so with two users the auto-restart switch,
+# which limits fleetd's own restarts, does not refuse the person's resume.
+# The automatic callers (FLEET_AUTO_DISPATCH) never pass it.
 #
 # Runs under an epic-scoped flock ({queue_file}.{epic}.dispatch.lock) so the
 # check-then-append sequence is atomic across processes (skill session,
@@ -564,11 +570,12 @@ fleet_dispatch_initiative() {
   fi
   local initiative_id="$1"
   local workspace="$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")"
-  local resume=false
+  local resume=false by_person=false
   local arg
   for arg in "${@:2}"; do
     case "$arg" in
     --resume) resume=true ;;
+    --by-person) by_person=true ;;
     *) workspace="$arg" ;;
     esac
   done
@@ -593,7 +600,7 @@ fleet_dispatch_initiative() {
       exit 1
     fi
     declare -f fleet_view_scan >/dev/null 2>&1 && fleet_view_scan "$workspace"
-    _fleet_dispatch_initiative_locked "$initiative_id" "$workspace" "$resume"
+    _fleet_dispatch_initiative_locked "$initiative_id" "$workspace" "$resume" "$by_person"
   ) 9>"$lock_file"
 }
 
@@ -601,6 +608,10 @@ _fleet_dispatch_initiative_locked() {
   local initiative_id="$1"
   local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
   local resume="${3:-false}"
+  local reconcile_person=""
+  if [ "${4:-false}" = "true" ]; then
+    reconcile_person=person
+  fi
   local queue_file
   queue_file=$(_fleet_queue_file "$workspace")
   local max_concurrent="${FLEET_MAX_CONCURRENT:-3}"
@@ -759,7 +770,7 @@ _fleet_dispatch_initiative_locked() {
         FLEET_RECONCILE_EPIC="$initiative_id" \
         FLEET_RECONCILE_DRY_RUN="$dry_run" \
         fleet_reconcile_orphans "$workspace" "$queue_file" "" \
-        "$(_fleet_stop_pinned_tids "$workspace")"
+        "$(_fleet_stop_pinned_tids "$workspace")" "$reconcile_person"
     )
     echo "$reconcile_out"
     if [ "$dry_run" = "true" ]; then
@@ -1333,5 +1344,11 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   fi
   INITIATIVE_ID="${1:-}"
   WORKSPACE="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
-  fleet_dispatch_initiative "$INITIATIVE_ID" "$WORKSPACE"
+  # Run as a script from a person's own shell: a person's command. An agent
+  # session or a fleetd worker (human_terminal_agent_context) gets no mark.
+  if fleet_not_agent; then
+    fleet_dispatch_initiative "$INITIATIVE_ID" "$WORKSPACE" --by-person
+  else
+    fleet_dispatch_initiative "$INITIATIVE_ID" "$WORKSPACE"
+  fi
 fi

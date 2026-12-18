@@ -86,6 +86,31 @@ if ! declare -f flow_lock_path >/dev/null 2>&1; then
   fi
 fi
 
+# human-terminal.sh: the repo's one "agent or fleetd worker?" rule
+# (human_terminal_agent_context), asked before a caller counts as a person
+# (fleet_can_restart, fleet-dispatch.sh's entry point). Not found: nobody
+# counts as a person.
+if ! declare -f human_terminal_agent_context >/dev/null 2>&1; then
+  if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+    if _ht=$(fleet_script_root_lib human-terminal.sh); then source "$_ht/human-terminal.sh"; fi
+  else
+    for _ht in "$_INTERVENE_DIR/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
+      if [ -f "$_ht/human-terminal.sh" ]; then
+        # shellcheck source=../../ticket-auto-pipeline/lib/human-terminal.sh
+        source "$_ht/human-terminal.sh"
+        break
+      fi
+    done
+  fi
+fi
+
+# fleet_not_agent — 0 when human_terminal_agent_context is known and says
+# this is neither an agent session nor a fleetd worker; 1 otherwise.
+fleet_not_agent() {
+  declare -f human_terminal_agent_context >/dev/null 2>&1 || return 1
+  ! human_terminal_agent_context
+}
+
 # fleet-intervene.sh is the fence WRITER for a kill, not a fenced
 # participant — it does not have its own FLEET_GENERATION to be fenced
 # against, so ticket-killed is emitted with FLEET_GENERATION overridden to
@@ -718,18 +743,33 @@ fleet_kill_pipeline() {
 # Checks: FLEET_AUTO_RESTART != false (default-enabled — resume-on-failure is the
 #         feature; a recovery mechanism that is off by default is not a recovery
 #         mechanism), restart count < FLEET_MAX_RESTARTS, no flow.sh mutex held.
-# Usage: fleet_can_restart <tid> [workspace]
+# Usage: fleet_can_restart <tid> [workspace] [person]
+#
+# `person` (third argument): the caller is a person's own act, a dispatch or
+# resume of an epic from a terminal or from fleetd's POST /dispatch. Only
+# those entry points pass it, as an argument, never read from a file or the
+# environment. With two users such a call is not refused by the auto-restart
+# switch, which limits fleetd's own restarts; the flow.sh mutex and the
+# restart cap still apply. An agent session or a fleetd worker
+# (human_terminal_agent_context) never counts as a person. With one user the
+# argument changes nothing.
 fleet_can_restart() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
   local log_file="${workspace}/${tid}-pipeline.log"
+  local by_person=0
+  if [ "${3:-}" = "person" ] && fleet_not_agent; then
+    by_person=1
+  fi
 
   # Check auto-restart enabled. Default is enabled; set FLEET_AUTO_RESTART=false
   # to opt out. (config.sh of the pipeline sets it to false when it is unset,
   # so "enabled" holds only where that file was not sourced.) With two users
-  # unset is off, whatever was sourced.
+  # unset is off, whatever was sourced, and a person's act is not asked.
   local auto_restart="${FLEET_AUTO_RESTART:-true}"
-  if [ -z "${FLEET_AUTO_RESTART:-}" ] && fleet_two_user; then
+  if [ "$by_person" = 1 ] && fleet_two_user; then
+    auto_restart=true
+  elif [ -z "${FLEET_AUTO_RESTART:-}" ] && fleet_two_user; then
     auto_restart=false
   fi
   if [ "$auto_restart" != "true" ]; then

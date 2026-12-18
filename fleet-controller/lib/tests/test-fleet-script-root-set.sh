@@ -224,7 +224,7 @@ lib/fleet-dispatch.sh 5 6
 lib/fleet-env-check.sh 0 3
 lib/fleet-features.sh 0 0
 lib/fleet-feedback.sh 2 3
-lib/fleet-intervene.sh 4 7
+lib/fleet-intervene.sh 5 8
 lib/fleet-log-dir.sh 2 2
 lib/fleet-monitor.sh 2 3
 lib/fleet-notify.sh 3 9

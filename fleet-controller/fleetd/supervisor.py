@@ -10416,12 +10416,18 @@ class Supervisor:
         # never interpolated into shell source (see reconcile_orphaned_tickets).
         # The text is one of two constants. The dry-run switch stays a
         # prefix assignment of the one call (`$2`), so it is not set while
-        # the library is sourced.
+        # the library is sourced. `--by-person`: this is the HTTP control
+        # surface, a person's click or command, never fleetd's own act, so
+        # with two users the campaign reconcile is not refused by the
+        # auto-restart switch (fleet_can_restart). The word is part of the
+        # fixed text, never taken from the request. fleetd is no agent
+        # session, even when it was started from one, so the call does not
+        # carry CLAUDE_CODE_SESSION_ID (human_terminal_agent_context).
         bash_cmd = (
             'source "$1" && '
-            'FLEET_DRY_RUN="$2" '
+            'CLAUDE_CODE_SESSION_ID= FLEET_DRY_RUN="$2" '
             'fleet_dispatch_initiative "$FLEET_DISPATCH_EPIC" '
-            '"$FLEET_DISPATCH_STATE_DIR"'
+            '"$FLEET_DISPATCH_STATE_DIR" --by-person'
         ) + (' --resume' if resume else '')
         rc, stdout, stderr = self._bash_dispatch(
             [bash_cmd, str(dispatch_script),

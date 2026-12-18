@@ -17,7 +17,7 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
-## 0.223.9 (2026-12-18) — bug round B9: fleetd's queue, holds and release records (fleet-controller 0.139.7)
+## 0.223.9 (2026-12-18) — bug round B9: fleetd's queue, holds and release records (fleet-controller 0.139.9)
 
 - Managed only: the queue pass gave up its turn while the ledger was slow and
   began again at the head of the queue, so one entry whose answer was always
@@ -51,6 +51,29 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
   fleetd start tests in `test_supervisor.py` that flaked take a port from
   the OS and read only their own fleetd's health answer, with longer waits;
   `test_pusher.py` takes its port from the OS too.
+## fleet-controller 0.139.8 (2026-12-18) — bug round B11: a person's dispatch is not refused by the auto-restart switch
+
+- With two users, `FLEET_AUTO_RESTART` unset reads as off, and dispatch
+  sources the pipeline's `config.sh`, which sets it to `false`. So
+  `fleet_can_restart` refused a person's own `fleet-dispatch.sh <EPIC>
+  [--resume]` and `POST /dispatch`: the campaign reconcile left every
+  crashed, gate-stopped or held child alone with "auto-restart disabled",
+  although the notices tell the person to resume that way. The switch limits
+  fleetd's own restarts. Now `fleet_dispatch_initiative` takes `--by-person`,
+  passed only by the script's own entry point and by fleetd's
+  `dispatch_epic` (fixed text, never from the request); the campaign
+  reconcile passes `person` to `fleet_can_restart` (an argument, never a
+  file or environment value, and only with an epic scope), which then skips
+  the switch with two users, also when it is set to `false`: with two users
+  the switch no longer blocks a person's resume. The flow.sh mutex and the
+  restart cap still apply. An agent session or a fleetd worker never counts
+  as a person: the script's entry point and `fleet_can_restart` ask the
+  pipeline's `human_terminal_agent_context` (`lib/human-terminal.sh`, now
+  in `fleetd/script_root_files.txt`). `POST /dispatch` keeps the mark:
+  fleetd runs that call without `CLAUDE_CODE_SESSION_ID`.
+- Unchanged: fleetd's start-up and reap reconcile, the monitor's restart and
+  `FLEET_AUTO_DISPATCH` pass no mark and are refused as before. With one user
+  the mark changes nothing: the switch decides, as before.
 
 ## 0.223.8 (2026-12-18) — a hold released by fleetd's re-check still goes through gate reconcile (fleet-controller 0.139.6)
 

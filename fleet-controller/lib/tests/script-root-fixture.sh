@@ -46,6 +46,7 @@ lib/ticket-dir.sh	lib/ticket-dir.sh	resolve_ticket_dir
 lib/pipeline-postmortem.sh	lib/pipeline-postmortem.sh	-
 lib/epic-cleanup-sweep.sh	lib/epic-cleanup-sweep.sh	-
 lib/epic-review-notes.sh	lib/epic-review-notes.sh	-
+lib/human-terminal.sh	lib/human-terminal.sh	human_terminal_agent_context
 ticket-flow/flow.sh	skills/ticket-flow/flow.sh	-
 ticket-create/create.sh	skills/ticket-create/create.sh	-"
 
