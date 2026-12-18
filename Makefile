@@ -332,6 +332,7 @@ test-lib:
 	bash scripts/tests/test-plugin-update-e2e.sh
 	CLAUDE_SKILLS_LIB="$(CURDIR)/ticket-auto-pipeline/lib" \
 	bash ticket-auto-pipeline/lib/tests/test-gate-check.sh
+	bash ticket-auto-pipeline/lib/tests/test-gate-release-idem.sh
 	bash ticket-auto-pipeline/lib/tests/test-autonomy.sh
 	CLAUDE_SKILLS_LIB="$(CURDIR)/ticket-auto-pipeline/lib" \
 	bash ticket-auto-pipeline/lib/tests/test-outcome-label-check.sh
@@ -546,6 +547,9 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_enforce.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_enforce_records.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_enforce_guard.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_enforce_no_recorder.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_queue_take_once.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_gate_release_pairing.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_enforce_merge.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_enforce_start.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_enforce_approvals.py -v

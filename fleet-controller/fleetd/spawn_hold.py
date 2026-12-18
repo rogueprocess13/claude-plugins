@@ -56,6 +56,13 @@ DROPPED_LIMIT = 200
 #: The most notices in `over`; past it the oldest one goes, with a log line.
 OVER_LIMIT = 100
 
+#: Managed: a started ticket whose spawn queue entry fleetd could not remove
+#: yet (`taken`). Shown on `GET /health` once a removal failed.
+QUEUE_ENTRY_NOT_REMOVED = 'QUEUE_ENTRY_NOT_REMOVED'
+#: The most tickets in `taken`.
+TAKEN_LIMIT = 200
+_ISO = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\Z')
+
 #: Holds both full lists, also when each character is written as an escape.
 _FILE_LIMIT = 1048576
 _TID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z')
@@ -89,6 +96,21 @@ def _check(row, now):
     return {'code': row['code'], 'tries': tries, 'since': since,
             'detail': detail if _DETAIL.match(str(detail)) else '',
             'again': min(again, now + RETRY_SECS[-1]), 'told': list(told)}
+
+
+def _check_taken(raw, now):
+    """A `taken` row from the file, or None."""
+    if not isinstance(raw, dict) or not _TID.match(str(raw.get('tid'))):
+        return None
+    entry, at = raw.get('entry'), raw.get('at')
+    fails, since = raw.get('fails'), raw.get('since')
+    if (not isinstance(entry, dict) or entry.get('tid') != raw['tid']
+            or not isinstance(at, str) or not _ISO.match(at)
+            or any(isinstance(v, bool) or not isinstance(v, int)
+                   for v in (fails, since))
+            or fails < 0 or not 0 <= since <= now + 60):
+        return None
+    return {'entry': entry, 'at': at, 'fails': fails, 'since': since}
 
 
 #: Codes of fleetd itself, not of the spawner (two-user-split P4): a name
@@ -345,6 +367,11 @@ class SpawnHolds:
         self._asked_told = {}    # tid -> request id
         self._clicks = set()     # (tid, code, entry) still in the queue
         self._turns = {}         # kind of notice -> the last one tried
+        # tid -> {'entry', 'at', 'fails', 'since'}: the queue entry a ticket
+        # was started from (managed), until it is removed from the queue;
+        # `at` the start's wall-clock time (ISO), `fails` the removals that
+        # failed since, `since` the first of them.
+        self._taken = {}
         self._saved = None
         if not trusted:
             return
@@ -383,9 +410,13 @@ class SpawnHolds:
                                      or {}).items():
                     if _TID.match(tid) and _REQUEST.match(request):
                         self._asked_told[tid] = request
+                for raw in (got.data.get('taken') or [])[:TAKEN_LIMIT]:
+                    row = _check_taken(raw, now)
+                    if row is not None:
+                        self._taken[raw['tid']] = row
         except Exception:  # noqa: BLE001 - no marks: a notice may repeat
             self._rows, self._dropped, self._blocked_told = {}, {}, {}
-            self._asked_told, self._over = {}, []
+            self._asked_told, self._over, self._taken = {}, [], {}
 
     def refused(self, tid, code, detail=''):
         """A start for `tid` failed with this code."""
@@ -589,6 +620,33 @@ class SpawnHolds:
     def any(self):
         return bool(self._rows)
 
+    # ── the queue entries of started tickets (managed) ──
+
+    def take(self, tid, entry, at):
+        """`tid` was started from queue `entry` at `at` (ISO); the entry is
+        still to be removed. Kept over a restart."""
+        if tid in self._taken or len(self._taken) < TAKEN_LIMIT:
+            self._taken[tid] = {'entry': dict(entry), 'at': at, 'fails': 0,
+                                'since': 0}
+
+    def taken(self):
+        """{tid: {'entry', 'at', 'fails', 'since'}} of the entries still to
+        be removed."""
+        return {tid: dict(row) for tid, row in self._taken.items()}
+
+    def taken_removed(self, tids):
+        for tid in tids:
+            self._taken.pop(tid, None)
+
+    def taken_failed(self, tids):
+        """A removal of these entries failed: shown on `GET /health`."""
+        now = int(self._now())
+        for tid in tids:
+            row = self._taken.get(tid)
+            if row is not None:
+                row['fails'] += 1
+                row['since'] = row['since'] or now
+
     def started(self, tid):
         self._rows.pop(tid, None)
 
@@ -615,10 +673,16 @@ class SpawnHolds:
     def health(self):
         """[{tid, code, detail, since, next_try}] of the held tickets: all
         but those that wait on a temporary code for a short time."""
-        return [{'tid': tid, 'code': row['code'], 'detail': row['detail'],
+        rows = [{'tid': tid, 'code': row['code'], 'detail': row['detail'],
                  'since': _iso(row['since']), 'next_try': _iso(row['again'])}
                 for tid, row in sorted(self._rows.items())
                 if self._shown(row)]
+        now = _iso(self._now())
+        rows += [{'tid': tid, 'code': QUEUE_ENTRY_NOT_REMOVED, 'detail': '',
+                  'since': _iso(row['since']), 'next_try': now}
+                 for tid, row in sorted(self._taken.items())
+                 if row['fails']]
+        return rows
 
     def due_notices(self):
         """[(tid, code, text)] not told yet, at most NOTICES_PER_CYCLE."""
@@ -650,12 +714,15 @@ class SpawnHolds:
             data['blocked_told'] = self._blocked_told
         if self._asked_told:
             data['asked_told'] = self._asked_told
+        if self._taken:
+            data['taken'] = [dict(row, tid=tid)
+                             for tid, row in sorted(self._taken.items())]
         text = json.dumps(data, sort_keys=True) + '\n'
         if text == self._saved or (
                 self._saved is None and not self._rows
                 and not self._dropped and not self._over
                 and not self._blocked_told
-                and not self._asked_told
+                and not self._asked_told and not self._taken
                 and not os.path.exists(self._path)):
             return True
         if not worker_file.write_atomic_path(str(self._path), text,
