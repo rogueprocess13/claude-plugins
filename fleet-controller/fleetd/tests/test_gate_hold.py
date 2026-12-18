@@ -22,6 +22,7 @@ the decision made from its exit code, not Linear.
 
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -1178,6 +1179,38 @@ class ApprovalHoldReasonsTest(unittest.TestCase):
         from fleetd import supervisor
         self.assertTrue(gate_hold.REAPPROVE_HOLD_REASONS
                         <= supervisor._GATE_HOLD_APPROVAL_REASONS)
+
+    #: The holds gate-check.sh emits that wait for something other than a
+    #: person's approval (the tracker, the ticket's content), so fleetd
+    #: makes no approval row for them.
+    NOT_APPROVAL = frozenset({
+        'linear-fetch-failed', 'critique-score-below-threshold',
+        'verification-prerequisites-missing',
+        'critique-cross-validation-failed'})
+
+    def _emitted_reasons(self):
+        """Every reason `_gate_emit_held` is called with in gate-check.sh.
+        `_gate_plan_hold`'s `${step}-plan-changed` is written out for the
+        one step other than `gate` it is called with."""
+        text = (TICKET_AUTO_LIB / 'gate-check.sh').read_text()
+        found = set(re.findall(r'_gate_emit_held\s+"([^"]*)"', text))
+        steps = set(re.findall(r'_gate_plan_hold[ \t]+"?([a-z]+)"?', text))
+        self.assertIn('${step}-plan-changed', found)
+        found.discard('${step}-plan-changed')
+        found |= {f'{step}-plan-changed' for step in steps - {'gate'}}
+        self.assertFalse({r for r in found if '$' in r}, found)
+        return found
+
+    def test_gate_checks_approval_holds_are_fleetds(self):
+        """#941: the approval hold reasons gate-check.sh emits and fleetd's
+        `_GATE_HOLD_APPROVAL_REASONS` are the same set. A new hold reason
+        fails here until it is put in one of the two sets."""
+        from fleetd import supervisor
+        emitted = self._emitted_reasons()
+        self.assertEqual(emitted - self.NOT_APPROVAL,
+                         set(supervisor._GATE_HOLD_APPROVAL_REASONS))
+        self.assertTrue(self.NOT_APPROVAL <= emitted,
+                        self.NOT_APPROVAL - emitted)
 
 
 
