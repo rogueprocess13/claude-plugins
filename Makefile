@@ -233,6 +233,7 @@ test-lib:
 	bash fleet-controller/lib/tests/test-fleet-dashboard-spawn-hold.sh
 	bash fleet-controller/lib/tests/test-fleetd-http.sh
 	bash fleet-controller/lib/tests/test-fleet-dispatch.sh
+	bash fleet-controller/lib/tests/test-fleet-start.sh
 	bash fleet-controller/lib/tests/test-fleet-reconcile.sh
 	bash fleet-controller/lib/tests/test-fleet-feedback.sh
 	bash fleet-controller/lib/tests/test-fleet-jq16-empty-input.sh
@@ -559,6 +560,7 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_gate_release_pairing.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_enforce_merge.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_enforce_start.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_start_book.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_queue_waits.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_enforce_approvals.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_risk_versions.py -v

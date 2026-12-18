@@ -377,7 +377,7 @@ _reconcile_entry() {
     '{tid: $tid, reason: $reason, timestamp: $timestamp, restarts: $restarts, dispatch_type: $dispatch_type, generation: $generation}'
 }
 
-# fleet_reconcile_orphans <state_dir> <queue_file> [live_tids] [pinned_tids] [person]
+# fleet_reconcile_orphans <state_dir> <queue_file> [live_tids] [pinned_tids] [person] [mark]
 # Startup reconciliation: glob {state_dir}/*-pipeline.log, skip tickets that
 # are adopted-live (space-separated TID list in $3) or already queued,
 # classify the rest, and re-enqueue `incomplete` tickets via the shared
@@ -407,6 +407,9 @@ _reconcile_entry() {
 # dispatch or resume of the epic, passed by fleet_dispatch_initiative when its
 # caller said --by-person. It goes to fleet_can_restart, so the auto-restart
 # switch does not refuse it (one user or two). fleetd's own scans never pass it.
+# `mark` (sixth argument, with `person` only): the caller also holds the
+# person mark where the entries are written (fleet_not_agent), so each resume
+# entry says `by: person` (dispatch-faults-everywhere R2).
 #
 # Emits one `reconciled <tid> <state>` line per classified ticket for
 # greppability. Never exits non-zero for classification outcomes.
@@ -415,7 +418,7 @@ fleet_reconcile_orphans() {
   local queue_file="$2"
   local live_tids="${3:-}"
   local pinned_tids="${4:-}"
-  local person=""
+  local person="" person_mark="${6:-}"
   if [ "${5:-}" = "person" ] && [ -n "${FLEET_RECONCILE_EPIC:-}" ]; then
     person=person
   fi
@@ -651,6 +654,14 @@ fleet_reconcile_orphans() {
     # a ticket that was never actually restarted.
     local entry
     entry=$(_reconcile_entry "$tid" "$reason" "$state_dir")
+    # A person's dispatch of the epic (sixth argument `mark`, passed by
+    # fleet_dispatch_initiative only with --by-person and fleet_not_agent):
+    # the resume entry says `by: person`, so fleetd gives the ticket fresh
+    # loop limits (dispatch-faults-everywhere R2). Checked again here.
+    if [ "$person_mark" = mark ] && [ "$person" = person ] &&
+      declare -f fleet_not_agent >/dev/null 2>&1 && fleet_not_agent; then
+      entry=$(jq -c '. + {by: "person"}' <<<"$entry")
+    fi
     if _fleet_queue_append "$entry" "$queue_file"; then
       # Restart marker on the ticket's own pipeline log — same marker the
       # live-reap path writes, so both count toward the same cap.

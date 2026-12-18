@@ -219,6 +219,37 @@ class Order(unittest.TestCase):
                          ({'PATH': '/bin'}, {'A': '1'}, {'B': 2}))
 
 
+class NoTokenName(unittest.TestCase):
+    """dispatch-faults-everywhere R2 (design section 5, review S2): a
+    worker's environment carries no name of fleetd's HTTP token, in either
+    mode, also when fleetd's own environment has one. Old code: `inherit`
+    passed it."""
+
+    TOKENS = ('FLEETD_HTTP_TOKEN', 'FLEETD_TOKEN', 'FLEETD_MADE_UP_TOKEN_FILE',
+              'fleetd_http_token')
+
+    def test_both_modes(self):
+        environ = {'PATH': '/bin', 'HOME': '/h',
+                   **{name: 'secret-marker' for name in self.TOKENS}}
+        for mode in (worker_env.MODE_INHERIT, worker_env.MODE_ALLOWLIST):
+            for kind in ('worker',):
+                with self.subTest(mode=mode, kind=kind):
+                    env = build(environ, mode=mode, kind=kind,
+                                fleet_values={'FLEET_GENERATION': '2'},
+                                extra_env={'FLEET_START_POINT': 'T-1:2:6:1'})
+                    self.assertFalse([n for n in env if 'TOKEN' in n.upper()],
+                                     env)
+                    self.assertNotIn('secret-marker', env.values())
+                    self.assertEqual(env['PATH'], '/bin')
+
+    def test_a_helper_and_a_sidecar_keep_it(self):
+        """fleetd's own processes: their environment is as before."""
+        for kind in ('helper', 'sidecar'):
+            env = build({'FLEETD_HTTP_TOKEN': 'x'}, kind=kind,
+                        mode=worker_env.MODE_INHERIT)
+            self.assertEqual(env.get('FLEETD_HTTP_TOKEN'), 'x', kind)
+
+
 class NeverList(unittest.TestCase):
 
     CONTROL = ('SLACK_BOT_TOKEN', 'FLEET_SLACK_CHANNEL', 'slack_made_up',

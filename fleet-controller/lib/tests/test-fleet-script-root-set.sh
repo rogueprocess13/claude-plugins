@@ -239,7 +239,8 @@ lib/run-score-export.sh 1 2
 lib/worker-zone.sh 0 1
 bin/fleetd-start.sh 0 1
 bin/fleet-script-root-build.sh 0 2
-bin/fleet-directive-confirm.sh 0 0"
+bin/fleet-directive-confirm.sh 0 0
+bin/fleet-start.sh 0 0"
 got_table=""
 for f in "$FSR_FLEET_LIB"/*.sh "$FSR_FLEET_LIB"/../bin/*.sh; do
   rel="$(basename "$(dirname "$f")")/$(basename "$f")"

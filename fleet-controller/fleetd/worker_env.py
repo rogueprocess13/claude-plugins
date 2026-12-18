@@ -123,6 +123,20 @@ _NEVER_INHERITED = ('FLEET_PLAYWRIGHT_MCP_CONFIG',
                     # a worker uses its own files plainly.
                     'FLEET_ZONE_TOOL')
 
+# Name patterns a worker never inherits, in either mode
+# (dispatch-faults-everywhere R2): fleetd's HTTP token. fleetd and its
+# scripts read it from its 0600 file, never from the environment, so a copy
+# in fleetd's own environment is passed to no worker. A sidecar (fleetd's
+# own exporter and observer) and a helper keep fleetd's environment.
+_WORKER_NEVER_PATTERNS = ('FLEETD_*TOKEN*',)
+
+
+def _worker_never(name):
+    upper = name.upper()
+    return any(fnmatch.fnmatchcase(upper, pattern)
+               for pattern in _WORKER_NEVER_PATTERNS)
+
+
 # ── The lists (allowlist mode) ──────────────────────────────────────────────
 
 BASE = (
@@ -525,6 +539,9 @@ def build_env(kind, mode, environ, fleet_values, extra_env):
         env = dict(environ)
     for name in _NEVER_INHERITED:
         env.pop(name, None)
+    if kind != KIND_SIDECAR:
+        for name in [n for n in env if _worker_never(n)]:
+            del env[name]
     env.update(fleet_values or {})
     # Never a bare LOG_FILE from fleetd's own environment (GitHub #575).
     env.pop('LOG_FILE', None)

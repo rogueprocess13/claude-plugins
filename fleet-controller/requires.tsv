@@ -63,4 +63,10 @@
 # home folder, so fleet-script-root-build.sh refuses an older source and
 # fleetd refuses a root whose pipeline-version is below this line. Without
 # the setting an older pipeline stays a warning for this line.
-ticket-auto-pipeline	0.203.0
+# ticket-auto-pipeline 0.223.16: fleetd (0.139.15) sets FLEET_START_POINT for
+# the workers of a ticket a person started (dispatch-faults-everywhere R1),
+# and counts its own loop limits from that point. Only that pipeline's
+# lib/start-point.sh, detect-resume.sh and verify-checkpoint.sh read it; an
+# older pipeline counts its limits over the whole log, so fleetd and the
+# router would disagree. Rebuild FLEET_SCRIPT_ROOT after upgrading.
+ticket-auto-pipeline	0.223.16

@@ -47,6 +47,7 @@ from fleetd import helper as _helper
 from fleetd import spawn_backend
 from fleetd import spawn_hold
 from fleetd import spawner_client
+from fleetd import start_book as _start_book
 from fleetd import ticket_workspace as _workspace
 from fleetd import worker_file
 
@@ -2390,7 +2391,7 @@ def _parse_verify_ctl(ctl_lines):
     return reset_ln, synth
 
 
-def _verify_attempt_count(log_lines, ctl_lines=None):
+def _verify_attempt_count(log_lines, ctl_lines=None, reset_line=None):
     """Failed VERIFY attempts — a port of verify-checkpoint.sh's
     `verify_attempt_count` (#573, #572), which detect-resume.sh and
     verify-retry-decide.sh both call.
@@ -2408,6 +2409,10 @@ def _verify_attempt_count(log_lines, ctl_lines=None):
     bracket's route anchor. A FAIL with a hold record still counts.
     """
     reset_ln, synth = _parse_verify_ctl(ctl_lines)
+    if reset_line is not None:
+        # A start point (`resolve_loop_counters`): the reset line of the
+        # shared budget, -1 for none; `reset|` lines count only through it.
+        reset_ln = max(reset_line, 0)
     n = 0
     hasfail = envblk = False
     br = _HeldBracket()
@@ -2446,7 +2451,8 @@ def _verify_attempt_count(log_lines, ctl_lines=None):
 
 
 def resolve_loop_counters(log_lines, ctl_lines=None, noted_lines=None,
-                          since_line=0, since_ts=''):
+                          since_line=0, since_ts='', start_point=0,
+                          whole_lines=None):
     """The four loop-cap counters `evaluate_loop` reads, derived from the log.
 
     Ports `detect-resume.sh`'s four counters exactly — ITERATION,
@@ -2462,19 +2468,45 @@ def resolve_loop_counters(log_lines, ctl_lines=None, noted_lines=None,
     E2b): where a person last started the ticket. The first `since_line`
     lines of the log and the `noted_lines` before `since_ts` do not count.
     A log that is shorter was replaced: all of it counts.
+
+    `start_point` (not managed, dispatch-faults-everywhere R1): the line of
+    a start record `start_book.row_ok` accepted, counted as
+    `detect-resume.sh` and `verify-checkpoint.sh` count from
+    `FLEET_START_POINT`. `log_lines` are then every line of the log as awk
+    and grep read it (`start_book.physical_lines`), `whole_lines` its whole
+    lines, and `ctl_lines` the control file's lines as they are. ITERATION,
+    PR_FEEDBACK_CYCLE and RECONCILE_CYCLE count the lines after the point;
+    VERIFY_ATTEMPTS resets at the line of the shared budget
+    (`start_book.verify_reset`).
     """
-    if 0 < since_line <= len(log_lines):
-        # Emptied, not cut: `ctl_lines` names lines by their number.
-        log_lines = [''] * since_line + list(log_lines[since_line:])
+    if start_point > 0:
+        reset = _start_book.verify_reset(
+            log_lines if whole_lines is None else whole_lines, ctl_lines,
+            start_point, _start_book.cap())
+        log_lines = list(log_lines)
+        counted = log_lines[start_point:]
+        counters = {
+            name: sum(1 for line in counted if _retro_anchored(line, literal))
+            for name, literal in _LOOP_COUNTER_PATTERNS.items()
+        }
+        counters['RECONCILE_CYCLE'] = _distinct_reconcile_cycles(counted)
+        counters['VERIFY_ATTEMPTS'] = _verify_attempt_count(
+            log_lines, ctl_lines, reset_line=reset if reset > 0 else -1)
+    else:
+        if 0 < since_line <= len(log_lines):
+            # Emptied, not cut: `ctl_lines` names lines by their number.
+            log_lines = [''] * since_line + list(log_lines[since_line:])
+        counters = {
+            name: sum(1 for line in log_lines
+                      if _retro_anchored(line, literal))
+            for name, literal in _LOOP_COUNTER_PATTERNS.items()
+        }
+        counters['RECONCILE_CYCLE'] = _distinct_reconcile_cycles(log_lines)
+        counters['VERIFY_ATTEMPTS'] = _verify_attempt_count(log_lines,
+                                                            ctl_lines)
     if since_ts and noted_lines is not None:
         noted_lines = [line for line in noted_lines
                        if line.split('|', 1)[0] >= since_ts]
-    counters = {
-        name: sum(1 for line in log_lines if _retro_anchored(line, literal))
-        for name, literal in _LOOP_COUNTER_PATTERNS.items()
-    }
-    counters['RECONCILE_CYCLE'] = _distinct_reconcile_cycles(log_lines)
-    counters['VERIFY_ATTEMPTS'] = _verify_attempt_count(log_lines, ctl_lines)
     if noted_lines is not None:
         # FLEET_CONTROL_FACTS (control-recorded-facts, slice 7): the two
         # counters fleetd's own review terminals feed are never below what

@@ -119,6 +119,7 @@ spawn_backend.py:_child	1	control: /dev/null
 spawn_backend.py:_is_zombie	1	control: /proc
 spawn_backend.py:read_start_ticks	1	control: /proc
 spawn_hold.py:save	1	control: its own state file
+start_book.py:_stat	1	one-user: the start book's (mtime, size), a cache key only; the file itself is read through worker_file
 store.py:_ensure_schema	1	control: the schema in the plugin
 store.py:_read_new_lines	2	one-user: the checked read is beside it
 store.py:import_legacy_state	2	control: run records and fences in the state directory
@@ -132,6 +133,7 @@ supervisor.py:_emit_verify_failed_retrying	1	control: whether a script or file o
 supervisor.py:_fenced_generation	2	control: files of the state directory (queue, run, fence, exit and stop records, kill requests)
 supervisor.py:_fleet_plugin_version	1	control: plugin.json
 supervisor.py:_held	1	checked: an old pidfile, O_NOFOLLOW, owner judged on the open file
+supervisor.py:_keep_start_since_locked	1	one-user: the spawn queue's (mtime, size), a cache key only; the queue itself is read by its one parser
 supervisor.py:_list_epics	1	control: files of the state directory (queue, run, fence, exit and stop records, kill requests)
 supervisor.py:_merge_poll_sweep	1	control: whether a script or file of a plugin is there
 supervisor.py:_notify_gate_held	1	control: whether a script or file of a plugin is there
