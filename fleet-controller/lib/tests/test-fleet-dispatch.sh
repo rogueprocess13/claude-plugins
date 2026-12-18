@@ -1667,12 +1667,29 @@ test_dispatch_passes_a_persons_mark_to_the_reconcile() {
     }
   done
   rm -rf "$repos_root" "$ws"
-  # The script's own entry point is a person's command.
-  grep -qF 'fleet_dispatch_initiative "$INITIATIVE_ID" "$WORKSPACE" --by-person' \
-    "$LIB_DIR/fleet-dispatch.sh" || {
-    echo "the script's entry point does not pass --by-person" >&2
-    return 1
-  }
+  # The script's own entry point: a person's command from a person's shell;
+  # an agent session or a fleetd worker (human_terminal_agent_context) gets
+  # no mark. The entry block is run as written, with the call stubbed.
+  local entry var
+  entry=$(mktemp)
+  sed -n '/^  INITIATIVE_ID="\${1:-}"$/,/^fi$/p' "$LIB_DIR/fleet-dispatch.sh" | sed '$d' >"$entry"
+  for var in '' CLAUDE_CODE_SESSION_ID FLEET_WORKER_PID FLEET_GENERATION; do
+    want='ARGS EP-1 ws'
+    [ -z "$var" ] && want='ARGS EP-1 ws --by-person'
+    out=$(env -u CLAUDE_CODE_SESSION_ID -u FLEET_WORKER_PID -u FLEET_GENERATION \
+      ${var:+"$var=1"} bash -c "
+      source '$LIB_DIR/fleet-dispatch.sh'
+      fleet_dispatch_initiative() { echo \"ARGS \$*\"; }
+      set -- EP-1 ws
+      source '$entry'
+    " 2>/dev/null)
+    [ "$out" = "$want" ] || {
+      echo "entry point with '${var:-no agent}': got '$out', want '$want'" >&2
+      rm -f "$entry"
+      return 1
+    }
+  done
+  rm -f "$entry"
 }
 
 test_dispatch_dry_run_resume_leaves_queue_untouched() {

@@ -31,6 +31,7 @@ lib/planned-ticket-check.sh
 lib/branch-directive-check.sh
 lib/epic-branch.sh
 lib/control-git.sh
+lib/human-terminal.sh
 lib/dor-check.sh
 lib/exit-path.sh
 lib/planner-context-extract.sh

@@ -366,7 +366,8 @@ class Bash(spr._Base):
     def test_fleetds_own_restarts_stay_refused(self):
         """Two users, switch unset: the start-up scan, an epic scope with no
         mark (auto-dispatch), a mark with no epic scope, a word other than
-        `person`, and a mark inside a fleetd worker are all refused."""
+        `person`, and a mark inside a fleetd worker or an agent session
+        (human_terminal_agent_context) are all refused."""
         self.log()
         self.record()
         cases = {
@@ -381,6 +382,8 @@ class Bash(spr._Base):
                 FLEET_AUTO_RESTART=None, FLEET_WORKER_PID='4242'),
             'worker generation': lambda: self.by_person(
                 FLEET_AUTO_RESTART=None, FLEET_GENERATION='3'),
+            'agent session': lambda: self.by_person(
+                FLEET_AUTO_RESTART=None, CLAUDE_CODE_SESSION_ID='s-1'),
         }
         for name, run in cases.items():
             with self.subTest(name=name):

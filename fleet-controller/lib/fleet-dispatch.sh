@@ -1344,7 +1344,11 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   fi
   INITIATIVE_ID="${1:-}"
   WORKSPACE="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
-  # Run as a script: a person's command (--by-person; fleet_can_restart
-  # still refuses a fleetd worker).
-  fleet_dispatch_initiative "$INITIATIVE_ID" "$WORKSPACE" --by-person
+  # Run as a script from a person's own shell: a person's command. An agent
+  # session or a fleetd worker (human_terminal_agent_context) gets no mark.
+  if fleet_not_agent; then
+    fleet_dispatch_initiative "$INITIATIVE_ID" "$WORKSPACE" --by-person
+  else
+    fleet_dispatch_initiative "$INITIATIVE_ID" "$WORKSPACE"
+  fi
 fi

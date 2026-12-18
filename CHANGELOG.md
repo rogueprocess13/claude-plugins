@@ -30,9 +30,13 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
   `dispatch_epic` (fixed text, never from the request); the campaign
   reconcile passes `person` to `fleet_can_restart` (an argument, never a
   file or environment value, and only with an epic scope), which then skips
-  the switch with two users. The flow.sh mutex and the restart cap still
-  apply, and a fleetd worker (`FLEET_WORKER_PID` or `FLEET_GENERATION` set)
-  never counts as a person.
+  the switch with two users, also when it is set to `false`: with two users
+  the switch no longer blocks a person's resume. The flow.sh mutex and the
+  restart cap still apply. An agent session or a fleetd worker never counts
+  as a person: the script's entry point and `fleet_can_restart` ask the
+  pipeline's `human_terminal_agent_context` (`lib/human-terminal.sh`, now
+  in `fleetd/script_root_files.txt`). `POST /dispatch` keeps the mark:
+  fleetd runs that call without `CLAUDE_CODE_SESSION_ID`.
 - Unchanged: fleetd's start-up and reap reconcile, the monitor's restart and
   `FLEET_AUTO_DISPATCH` pass no mark and are refused as before. With one user
   the mark changes nothing: the switch decides, as before.
