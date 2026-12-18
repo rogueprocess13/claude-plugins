@@ -20,7 +20,7 @@ TID = 'TST-1'
 RISK = {'gate': 'regression-risk', 'provenance': 'human'}
 
 
-class Pairing(unittest.TestCase):
+class _Outbox(unittest.TestCase):
 
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(prefix='fleetd-gate-pair-'))
@@ -45,6 +45,9 @@ class Pairing(unittest.TestCase):
     def held(self):
         rec = sup_mod._find_unreleased_gate_hold(self.dir, TID)
         return None if rec is None else rec['seq']
+
+
+class Pairing(_Outbox):
 
     def test_a_regression_risk_release_leaves_the_entry_hold(self):
         """The issue's reproduction."""
@@ -80,10 +83,52 @@ class Pairing(unittest.TestCase):
         self.emit('gate-released', {'gate': 7})
         self.assertEqual(self.held(), 1)
 
+    def test_a_hold_whose_gate_is_no_text_is_the_entry_gates(self):
+        """Fail closed once: it is a hold, and the entry gate's own release
+        ends it, so the intake does not make it again at every pass."""
+        self.emit('gate-held', {'reason': 'complex-ticket', 'gate': [1]})
+        self.assertEqual(self.held(), 1)
+        self.emit('gate-released', {'provenance': 'human'})
+        self.assertIsNone(self.held())
+
     def test_a_regression_risk_hold_is_not_looked_at(self):
-        self.emit('gate-held', {'reason': 'regression-risk',
+        """The record regression-risk.sh writes."""
+        self.emit('gate-held', {'reason': 'regression-risk-unacknowledged',
                                 'gate': 'regression-risk'})
         self.assertIsNone(self.held())
+
+    def test_a_second_hold_on_the_same_approval(self):
+        """The entry gate keys its release on the approval and the latest
+        hold (`gate-check.sh`, `:h<seq>`), so a second hold gets a release
+        of its own and is not open for ever."""
+        self.emit('gate-held', {'reason': 'complex-ticket'})
+        self.emit('human-approved', {'provenance': 'human'})
+        self.emit('gate-released', {'provenance': 'human'})
+        self.emit('gate-held', {'reason': 'open-human-questions'})
+        self.assertEqual(self.held(), 4)    # until its own release
+        self.emit('gate-released', {'provenance': 'human'})
+        self.assertIsNone(self.held())
+
+
+class ManagedHoldText(_Outbox):
+    """`_last_gate_held_reason` (the managed hold's sentence) pairs the
+    same way."""
+
+    def reason(self):
+        return sup_mod._last_gate_held_reason(self.dir, TID)
+
+    def test_a_risk_release_keeps_the_entry_reason(self):
+        self.emit('gate-held', {'reason': 'complex-ticket'})
+        self.emit('gate-released', RISK)
+        self.assertEqual(self.reason(), 'complex-ticket')
+        self.emit('gate-released', {'provenance': 'human'})
+        self.assertEqual(self.reason(), '')
+
+    def test_a_risk_hold_is_ended_by_its_release(self):
+        self.emit('gate-held', {'reason': 'regression-risk-unacknowledged',
+                                'gate': 'regression-risk'})
+        self.emit('gate-released', RISK)
+        self.assertEqual(self.reason(), '')
 
 
 if __name__ == '__main__':

@@ -3398,15 +3398,31 @@ def _queue_claim_of(found, entry):
     return rest(found) == rest(entry)
 
 
+def _queue_now():
+    """The wall-clock time of a start from the queue, as a click's
+    `timestamp` is written (ISO, seconds)."""
+    return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def _queue_same_start(found, entry, at):
+    """Whether queue entry `found` is the `entry` a ticket was started from
+    at `at`, or that entry as a click rewrote it no later than `at`."""
+    return found == entry or (
+        _queue_claim_of(found, entry)
+        and str(found.get('timestamp', '')) <= str(at))
+
+
 def _remove_consumed_entries(state_dir, consumed_tids, entries=(),
                              wait=None, started=()):
     """Rewrite the spawn queue without entries whose TIDs are in `consumed_tids`,
     and without the very `entries` named (managed: one that a person changed
     since it was read stays). Not written: the file is as it was. `wait`:
     at most this many seconds for the lock (`QueueLockTimeout`, nothing
-    written); None waits as long as it takes. `started` (managed): entries
-    a ticket was started from; each goes also when a click rewrote it after
-    fleetd read it (`_queue_claim_of`), as that click is the same start.
+    written); None waits as long as it takes. `started` (managed): pairs
+    (entry, start time ISO) of the entries tickets were started from; each
+    goes also when a click rewrote it no later than its start
+    (`_queue_claim_of`), as that click is the same start. A click after the
+    start is a new click and stays.
 
     The read-modify-rewrite is serialized against concurrent appends with the
     SAME sidecar lock file the bash append path uses
@@ -3441,8 +3457,8 @@ def _remove_consumed_entries(state_dir, consumed_tids, entries=(),
                         continue
                     if (entry.get('tid', '') not in consumed_tids
                             and entry not in entries
-                            and not any(_queue_claim_of(entry, one)
-                                        for one in started)):
+                            and not any(_queue_same_start(entry, one, at)
+                                        for one, at in started)):
                         kept.append(line)
 
             if kept:
@@ -5071,9 +5087,10 @@ def _outbox_path(state_dir, tid):
 
 def _last_gate_held_reason(state_dir, tid):
     """Managed: the reason of the last `gate-held` record in the ticket's
-    outbox, '' for none or a later release. A worker can write there, so it
-    only chooses one of fleetd's own sentences (`managed_hold_text`)."""
-    reason = ''
+    outbox, '' for none or a later release of its gate (`_outbox_gate`).
+    A worker can write there, so it only chooses one of fleetd's own
+    sentences (`managed_hold_text`)."""
+    reason, gate = '', None
     log = _worker_file.LogLines(_outbox_path(state_dir, tid),
                                 what='outbox read')
     for line in log:
@@ -5083,7 +5100,9 @@ def _last_gate_held_reason(state_dir, tid):
         if rec.get('event') == 'gate-held':
             data = rec.get('data')
             reason = data.get('reason') if isinstance(data, dict) else ''
-        elif rec.get('event') == 'gate-released':
+            gate = _outbox_gate(rec, held=True)
+        elif (rec.get('event') == 'gate-released'
+              and _outbox_gate(rec) == gate):
             reason = ''
     return reason if isinstance(reason, str) and not log.reason else ''
 
@@ -5096,16 +5115,19 @@ def _hold_text(value):
     return value.encode('utf-8', 'replace').decode('utf-8')
 
 
-def _outbox_gate(rec):
+def _outbox_gate(rec, held=False):
     """The gate of a `gate-held` or `gate-released` outbox record:
     `data.gate`, `entry` when it is absent or empty. A gate that is no text
-    is a value equal to no other, so it neither closes nor is closed by
-    another record."""
+    is the entry gate's for a hold (fail closed: the hold is made once and
+    the entry gate's own release ends it) and closes nothing for a
+    release."""
     data = rec.get('data')
     gate = data.get('gate') if isinstance(data, dict) else None
     if gate is None or gate == '':
         return 'entry'
-    return gate if isinstance(gate, str) else object()
+    if isinstance(gate, str):
+        return gate
+    return 'entry' if held else object()
 
 
 def _find_unreleased_gate_hold(state_dir, tid):
@@ -5164,11 +5186,11 @@ def _find_unreleased_gate_hold(state_dir, tid):
             reason = data.get('reason') if isinstance(data, dict) else data
             if reason is not None and not isinstance(reason, str):
                 latest_held = {**rec, 'data': {'reason': ''}}
-                held_gate = _outbox_gate(rec)
+                held_gate = _outbox_gate(rec, held=True)
                 released_after_latest = False
             elif reason in _GATE_HOLD_APPROVAL_REASONS:
                 latest_held = rec
-                held_gate = _outbox_gate(rec)
+                held_gate = _outbox_gate(rec, held=True)
                 released_after_latest = False
         elif (event == 'gate-released' and latest_held is not None
               and _outbox_gate(rec) == held_gate):
@@ -7877,10 +7899,6 @@ class Supervisor:
         # Tickets whose worker the spawner does not start, and the spawn
         # each of them is to repeat. With the local backend both stay empty.
         self._spawn_retry = {}
-        # Managed: tid -> the queue entry it was started from, while that
-        # entry could not be removed (the queue lock was not had in time).
-        # The queue pass takes no entry of these and removes theirs first.
-        self._queue_taken = {}
         # Managed or a bad deployment file only: steps that could not be
         # queued (tid -> (position, entry)), and until when the ledger
         # counts as busy.
@@ -10966,6 +10984,11 @@ class Supervisor:
             return self._consume_queue_locked(cmd_override)
 
     def _consume_queue_locked(self, cmd_override=None):
+        if self._deployment.managed and self._spawn_holds.taken():
+            # Before anything else: an entry a ticket was started from goes
+            # before the ticket can be counted as waiting, also when no
+            # worker may start now.
+            self._queue_remove_locked(())
         if not self._spawn_enabled:
             return set()
         if self._version_drain:
@@ -10993,6 +11016,7 @@ class Supervisor:
         in_memory = self._in_memory()
         managed = self._deployment.managed
         gone, rule = [], None  # entries to remove; what the entry may do
+        taken = set(self._spawn_holds.taken()) if managed else set()
         entries = list(_read_queue_entries(self._state_dir))
         if managed:
             self._blockers.begin_pass()
@@ -11007,7 +11031,7 @@ class Supervisor:
                 break
 
             tid = entry['tid']
-            if managed and tid in self._queue_taken:
+            if managed and tid in taken:
                 continue  # started from it already; it goes below
             if tid in pinned_tids or tid in in_memory:
                 if managed and tid in pins:
@@ -11178,7 +11202,7 @@ class Supervisor:
                 if started:
                     consumed.add(tid)
                     if managed:
-                        self._queue_taken[tid] = entry
+                        self._queue_took_locked(tid, entry)
                     else:
                         gone.append(entry)
                 if self._enforce_busy():
@@ -11226,7 +11250,7 @@ class Supervisor:
                 str(self._state_dir), tid, pid, generation, reason, session_id)
             consumed.add(tid)
             if managed:
-                self._queue_taken[tid] = entry
+                self._queue_took_locked(tid, entry)
             else:
                 gone.append(entry)
             print(
@@ -11234,32 +11258,52 @@ class Supervisor:
                 f"gen={generation})"
             )
 
-        if consumed or gone or (managed and self._queue_taken):
+        if consumed or gone:
             if managed:
-                # By entry: a click that replaced one meanwhile stays. The
-                # entry a ticket was started from goes also when a click
-                # rewrote it during the start: that click is this start,
-                # not a second one. Under the writers' lock, waited for at
-                # most QUEUE_LOCK_WAIT_SECS; a started ticket whose entry
-                # stays is in `_queue_taken` until it goes.
-                taken = dict(self._queue_taken)
-                try:
-                    _remove_consumed_entries(
-                        self._state_dir, (), gone, wait=QUEUE_LOCK_WAIT_SECS,
-                        started=list(taken.values()))
-                    for entry in [*gone, *taken.values()]:
-                        self._spawn_holds.removed(entry['tid'])
-                    for tid in taken:
-                        self._queue_taken.pop(tid, None)
-                except OSError as exc:
-                    # They stay. One that was used starts nothing again.
-                    print(f"fleetd[{os.getpid()}]: queue entries not removed "
-                          f"({type(exc).__name__}: {exc})", file=sys.stderr)
+                self._queue_remove_locked(gone)
             else:
                 _remove_consumed_entries(self._state_dir, consumed)
             self._sync_health()
 
         return consumed
+
+    def _queue_took_locked(self, tid, entry):
+        """Managed: `tid` was started from queue `entry`. Kept (with the
+        start's time, over a restart in the spawn-hold file) until the entry
+        is removed: no pass takes an entry of the ticket before."""
+        self._spawn_holds.take(tid, entry, _queue_now())
+        self._spawn_holds.save()
+
+    def _queue_remove_locked(self, gone):
+        """Managed: remove the dropped entries `gone` by entry (a click that
+        replaced one meanwhile stays) and the entries tickets were started
+        from (`_queue_took_locked`), each also when a click rewrote it no
+        later than its start: that click is this start, not a second one. A
+        later click stays. Under the writers' lock, waited for at most
+        QUEUE_LOCK_WAIT_SECS. A started ticket whose entry stays is
+        retried at each queue pass and shown on `GET /health`
+        (`QUEUE_ENTRY_NOT_REMOVED`). Never raises."""
+        holds = self._spawn_holds
+        taken = holds.taken()
+        if not gone and not taken:
+            return
+        try:
+            _remove_consumed_entries(
+                self._state_dir, (), list(gone), wait=QUEUE_LOCK_WAIT_SECS,
+                started=[(row['entry'], row['at'])
+                         for row in taken.values()])
+        except OSError as exc:
+            # They stay. One that was used starts nothing again.
+            holds.taken_failed(taken)
+            print(f"fleetd[{os.getpid()}]: queue entries not removed "
+                  f"({type(exc).__name__}: {exc})", file=sys.stderr)
+        else:
+            for tid in [*(entry['tid'] for entry in gone), *taken]:
+                holds.removed(tid)
+            holds.taken_removed(taken)
+        holds.save()
+        if taken:
+            self._health_state['spawn_held'] = holds.health()
 
     # ── phase dispatch (task 4.17) ─────────────────────────────────────────
 
