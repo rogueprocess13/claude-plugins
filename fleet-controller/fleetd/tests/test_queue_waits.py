@@ -14,7 +14,11 @@ runs, nothing leaves the machine.
 
 import json
 import os
+import shlex
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -28,6 +32,9 @@ from fleetd import control_state  # noqa: E402
 from fleetd import gate_hold  # noqa: E402
 from fleetd import supervisor as sup_mod  # noqa: E402
 from fleetd.tests import _cycle_trace as ct  # noqa: E402
+
+PLUGIN = HERE.parent.parent
+TAP_LIB = PLUGIN.parent / 'ticket-auto-pipeline' / 'lib'
 
 
 def stamp(offset=0):
@@ -382,6 +389,196 @@ class Switch(unittest.TestCase):
         self.assertLess(at, text.index('HealthServer('))
         self.assertGreater(text.index('self.queue_waits_switch_remove()'),
                            text.index('finally:'))
+
+
+class WayOut(_Case):
+    """dispatch-faults-everywhere B2, task 5.2a: a person's `fleet-start.sh`
+    re-stamps the entry and drops `wait_for_blockers`, so the person's start
+    is the way out of a wait."""
+
+    @unittest.skipUnless(shutil.which('script'), 'needs script(1)')
+    def test_a_waiting_entry_re_stamped_by_fleet_start_starts_next_cycle(self):
+        h = self.harness({'T-2': ['T-1']})
+        self.wait(h, 'T-2')
+        self.assertEqual(self.run_pass(h), [])
+        self.assertEqual(self.queued(h), ['T-2'])
+        repos = Path(tempfile.mkdtemp(prefix='fleet-start-'))
+        self.addCleanup(shutil.rmtree, repos, True)
+        clean = {k: v for k, v in os.environ.items()
+                 if k not in ('CLAUDE_CODE_SESSION_ID', 'FLEET_WORKER_PID',
+                              'FLEET_GENERATION', 'FLEET_CONTROL_STATE_DIR',
+                              'FLEET_STATE_DIR')}
+        clean.update(REPOS_ROOT=str(repos), TICKET_LIB_SYNC_CHECK='off')
+        subprocess.run(
+            ['bash', '-c', 'source "$1" && write_ticket_manifest T-2 E-1 '
+             'bug \'["T-1"]\' >/dev/null', '_',
+             str(TAP_LIB / 'manifest-write.sh')],
+            env=clean, check=True, timeout=30)
+        # A person at a terminal: a pseudo-terminal, no agent names.
+        cmd = ' '.join(shlex.quote(a) for a in (
+            'env', f'FLEET_PIPELINE_LOG_DIR={h.state_dir}',
+            f'FLEET_INSTANCE_ID={sup_mod.FLEET_INSTANCE_ID}',
+            'bash', str(PLUGIN / 'bin' / 'fleet-start.sh'), 'T-2'))
+        done = subprocess.run(['script', '-qec', cmd, '/dev/null'],
+                              env=clean, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        [entry] = sup_mod._read_queue_entries(h.state_dir)
+        self.assertIs(entry['wait_for_blockers'], False)
+        self.assertEqual(entry['by'], 'person')
+        # T-1 is still not done: the person's start goes on anyway.
+        self.assertEqual(self.run_pass(h), ['T-2'])
+        self.assertEqual(self.queued(h), [])
+
+
+class DispatchAnswer(unittest.TestCase):
+    """`dispatch_epic` (POST /dispatch) passes the fixed word
+    `--queue-waits` and returns the waiting and requeued children."""
+
+    def test_the_word_is_fixed_and_the_answer_names_the_waits(self):
+        out = ('  enqueued T-1 (priority=0)\n'
+               '  waiting T-2 (queued; waits for T-1: not yet Done)\n'
+               '  waiting T-3 (queued; waits for T-2: not yet Done)\n'
+               '  requeued T-3\n'
+               'fleet_dispatch: resumed 0 | dead-lettered 0 | blocked 0 | '
+               'not_ready 0 | waiting 2 | requeued 1 | enqueued 1 ticket(s) '
+               'for E-1\n')
+        with ct.Harness('simple') as h:
+            seen = []
+
+            def fake(argv, extra_env=None, **_kw):
+                seen.append((argv, extra_env))
+                return 0, out, ''
+            # A request whose epic id holds the word gets it as a value
+            # only: the command text is the same.
+            for epic in ('E-1', 'E-1 --queue-waits --resume'):
+                with mock.patch.object(h.sup, '_bash_dispatch', fake), \
+                        mock.patch.object(h.sup, '_consume_queue_locked',
+                                          lambda: []):
+                    got = h.sup.dispatch_epic(epic)
+            (text_a, env_a), (text_b, env_b) = seen
+            self.assertEqual(text_a, text_b)
+            self.assertEqual(text_a[0].count('--queue-waits'), 1)
+            self.assertNotIn('--resume', text_a[0])
+            self.assertNotIn('E-1', ' '.join(text_a))
+            self.assertEqual(env_b['FLEET_DISPATCH_EPIC'],
+                             'E-1 --queue-waits --resume')
+        self.assertEqual(got['queued'], ['T-1'])
+        self.assertEqual(got['waiting'], ['T-2', 'T-3'])
+        self.assertEqual(got['requeued'], ['T-3'])
+        self.assertEqual(got['blocked'], [])
+
+    def test_the_http_body_is_read_for_three_keys_only(self):
+        import inspect
+        text = inspect.getsource(sup_mod.HealthHandler._handle_dispatch)
+        self.assertEqual(sorted(set(
+            __import__('re').findall(r"data\.get\('(\w+)'", text))),
+            ['dry_run', 'epic_id', 'resume'])
+
+
+class BlockerRuleParity(unittest.TestCase):
+    """The blocker rule of fleetd when not managed (`blockers.NO_LEDGER`, the
+    script word through `gate_hold.read_merge_state`) and of
+    `fleet_dispatch_initiative` agree, state by state: a child that fleetd
+    would start is one the dispatch queues ready, and one fleetd holds is one
+    the dispatch queues to wait."""
+
+    STATES = ('merged', 'no-pr', 'open', 'closed', 'merged-other-base',
+              'unknown', 'no-log', 'running', 'cancelled')
+
+    def seed(self, root, ws, state):
+        lines = []
+        if state not in ('no-log',):
+            lines.append('2026-01-01T00:00:00Z|META|schema|info|1')
+        if state == 'running':
+            lines.append('2026-01-01T00:00:01Z|EXEC|exec|start|x')
+        if state in ('merged', 'open', 'closed', 'merged-other-base',
+                     'unknown'):
+            lines += [
+                '2026-01-01T00:00:01Z|META|branch-context|info|'
+                'branch=feat/b;base=develop',
+                '2026-01-01T00:00:02Z|META|pr-created|info|'
+                '{"pr":7,"url":null,"repo":"o/r"}']
+        if state not in ('no-log', 'running'):
+            lines.append('2026-01-01T00:00:09Z|META|outcome|info|'
+                         'completed: STEP_6')
+        if lines:
+            (ws / 'B-1-pipeline.log').write_text('\n'.join(lines) + '\n')
+        merge = {'merged': ('merged', 'develop'),
+                 'merged-other-base': ('merged', 'main'),
+                 'open': ('open', ''), 'closed': ('closed', '')}.get(state)
+        if merge:
+            (ws / 'runs.jsonl').write_text(json.dumps(
+                {'kind': 'merge', 'tid': 'B-1', 'pr': 7, 'repo': 'o/r',
+                 'state': merge[0], 'base': merge[1]}) + '\n')
+        script = (
+            'source "$1" && '
+            'write_epic_manifest E-1 epic/x per-ticket manual \'["C-1"]\' '
+            '>/dev/null && stamp_epic_dispatch E-1 >/dev/null && '
+            'write_ticket_manifest C-1 E-1 bug \'["B-1"]\' >/dev/null && '
+            'write_ticket_manifest B-1 E-0 bug \'[]\' >/dev/null')
+        subprocess.run(['bash', '-c', script, '_',
+                        str(TAP_LIB / 'manifest-write.sh')],
+                       env=self.env, check=True, timeout=30)
+        for tid, more in (('C-1', {'ready': {
+                'status': 'ready', 'checked_at': '2026-01-01T00:00:00Z',
+                'missing': [], 'advisory': [], 'waived': {}}}),
+                ('B-1', {'stage': 'Canceled'} if state == 'cancelled'
+                 else {})):
+            path = self.manifest_path(root, tid)
+            data = json.loads(path.read_text())
+            data.update(more)
+            path.write_text(json.dumps(data))
+
+    def manifest_path(self, root, tid):
+        [path] = list(root.glob(f'.ticket-auto/initiatives/*/tickets/{tid}/'
+                                'planner/manifest.json'))
+        return path
+
+    def test_each_state(self):
+        for state in self.STATES:
+            with self.subTest(state=state):
+                tmp = Path(tempfile.mkdtemp(prefix='blocker-parity-'))
+                self.addCleanup(shutil.rmtree, tmp, True)
+                root, ws = tmp / 'repos', tmp / 'logs'
+                root.mkdir()
+                ws.mkdir()
+                self.env = {k: v for k, v in os.environ.items()
+                            if k not in ('CLAUDE_CODE_SESSION_ID',
+                                         'FLEET_WORKER_PID',
+                                         'FLEET_CONTROL_STATE_DIR',
+                                         'FLEET_STATE_DIR')}
+                self.env.update(REPOS_ROOT=str(root),
+                                FLEET_PIPELINE_LOG_DIR=str(ws),
+                                FLEET_INSTANCE_ID='t',
+                                TICKET_LIB_SYNC_CHECK='off',
+                                FLEET_EPIC_BRANCH_SYNC='false',
+                                FLEET_DRY_RUN='true')
+                self.seed(root, ws, state)
+                out = subprocess.run(
+                    ['bash', '-c', 'source "$1" >/dev/null 2>&1; '
+                     'get_issue() { return 1; }; '
+                     'fleet_dispatch_initiative E-1 "$2" --queue-waits',
+                     '_', str(PLUGIN / 'lib' / 'fleet-dispatch.sh'),
+                     str(ws)],
+                    env=self.env, capture_output=True, text=True,
+                    timeout=120).stdout
+                ready = '"tid":"C-1"' in out and 'would enqueue:' in out
+                waits = '  would wait C-1 ' in out
+                self.assertNotEqual(ready, waits, out)
+                with mock.patch.dict(os.environ, self.env, clear=True):
+                    rule = blockers.Blockers(
+                        lambda tid: json.loads(
+                            self.manifest_path(root, tid).read_text()),
+                        lambda tid, timeout: gate_hold.read_merge_state(
+                            tid, ws, lib_dir=TAP_LIB, timeout=30),
+                        pass_secs=60)
+                    rule.begin_pass()
+                    held = rule.open_of('C-1', blockers.NO_LEDGER,
+                                        lambda: [])
+                self.assertEqual(not held, ready, (state, held, out))
+                self.assertEqual(
+                    ready, state in ('merged', 'no-pr'), (state, out))
 
 
 if __name__ == '__main__':

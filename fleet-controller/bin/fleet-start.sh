@@ -8,8 +8,11 @@
 #   {tid, reason: "person-start", by: "person", timestamp, restarts: 0,
 #    dispatch_type: "initial", generation}
 # or, when the ticket already has a queued entry, the same entry with a new
-# `by` and `timestamp` (only the keys fleetd's QUEUE_CLAIM_KEYS name change;
-# every other field stays). Both under the spawn queue's lock. When fleetd
+# `by` and `timestamp` and `wait_for_blockers: false` (only the keys fleetd's
+# QUEUE_CLAIM_KEYS name change; every other field stays). Both under the
+# spawn queue's lock. Dropping `wait_for_blockers` is the way out of a wait
+# (dispatch-faults-everywhere B2): an entry that waited for its blockers
+# starts at fleetd's next queue pass, as slots allow, blockers done or not. When fleetd
 # takes the entry, a fleetd that is not managed keeps a start record and the
 # ticket's loop counters count from there, at most VERIFY_RESET_MAX times in
 # the ticket's life (start_book.py).
@@ -91,7 +94,7 @@ _fs_out=$(
     _fs_tmp="${_fs_queue}.tmp.$$"
     while IFS= read -r _fs_line || [ -n "$_fs_line" ]; do
       if jq -e --arg t "$_fs_tid" 'type == "object" and .tid == $t' <<<"$_fs_line" >/dev/null 2>&1; then
-        jq -c --arg ts "$_fs_now" '. + {by: "person", timestamp: $ts}' <<<"$_fs_line" || {
+        jq -c --arg ts "$_fs_now" '. + {by: "person", timestamp: $ts, wait_for_blockers: false}' <<<"$_fs_line" || {
           rm -f "$_fs_tmp"
           exit 1
         }
@@ -114,7 +117,7 @@ if [ "$_fs_rc" -ne 0 ]; then
   exit 1
 fi
 if [ "$_fs_out" = re-stamped ]; then
-  echo "fleet-start: ${_fs_tid}: its queued entry now carries a person's start (${_fs_now})"
+  echo "fleet-start: ${_fs_tid}: its queued entry now carries a person's start (${_fs_now}); it no longer waits for other tickets"
 else
   echo "fleet-start: ${_fs_tid} queued as a person's start (${_fs_now})"
 fi

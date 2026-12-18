@@ -370,13 +370,13 @@ class OldTextAgainstNew(_Tmp):
                f'source "{script}" && CLAUDE_CODE_SESSION_ID= '
                f'FLEET_DRY_RUN="{word}" '
                f'fleet_dispatch_initiative "$FLEET_DISPATCH_EPIC" '
-               f'"$FLEET_DISPATCH_STATE_DIR" --by-person{flags}']
+               f'"$FLEET_DISPATCH_STATE_DIR" --by-person --queue-waits{flags}']
         names = {'FLEET_DISPATCH_EPIC': value,
                  'FLEET_DISPATCH_STATE_DIR': str(self.tmp / 'state')}
         code, out = self.run_text(new, **names)
         self.assertEqual(code, 0)
         given = [value.encode(), str(self.tmp / 'state').encode(),
-                 b'--by-person']
+                 b'--by-person', b'--queue-waits']
         if resume:
             given.append(b'--resume')
         self.assertEqual(out[:-1], [

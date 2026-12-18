@@ -1619,18 +1619,21 @@ detect_blocked_by() {
     return
   fi
 
-  local blocked_by_json unblocked_count=0 blocker_id
+  local blocked_by_json done_count=0 blocker_count=0 blocker_id
   blocked_by_json=$(get_ticket_manifest_field "$tid" blocked_by 2>/dev/null)
   [ -z "$blocked_by_json" ] && blocked_by_json='[]'
 
   # Merge-aware (GitHub #412): a blocker whose PR is still open, closed
-  # unmerged, or of unknown merge state does not count as Done.
+  # unmerged, or of unknown merge state does not count as Done. Unblocked
+  # only when every blocker is done, not any one of them
+  # (dispatch-faults-everywhere B2).
   while IFS= read -r blocker_id; do
     [ -z "$blocker_id" ] && continue
-    ticket_pipeline_terminal_done "$blocker_id" "$workspace" && unblocked_count=$((unblocked_count + 1))
+    blocker_count=$((blocker_count + 1))
+    ticket_pipeline_terminal_done "$blocker_id" "$workspace" && done_count=$((done_count + 1))
   done < <(echo "$blocked_by_json" | jq -r '.[]?' 2>/dev/null)
 
-  if [ "$unblocked_count" -gt 0 ]; then
+  if [ "$blocker_count" -gt 0 ] && [ "$done_count" -eq "$blocker_count" ]; then
     echo "1"
   else
     echo "0"
@@ -1733,17 +1736,43 @@ _fleet_scan_initiative_dispatch() {
 
   local undispatched=0 not_ready_total=0 initiative_ids="" not_ready_ids=""
   local epic_id
+  # dispatch-faults-everywhere B2: a dispatched child that waits in the queue
+  # for its blockers is `waiting` (told, nothing to do), and one that lost its
+  # entry before it ever started (_fleet_child_lost) is `lost`, a WARN that
+  # the next dispatch of its epic fixes (FLEET_AUTO_DISPATCH does so). A
+  # stopped epic is neither: a stop purges its entries on purpose.
+  local lost_total=0 waiting_total=0 lost_ids="" waiting_ids="" queue_snap="" queue_file=""
+  queue_file=$(_fleet_queue_file "$workspace")
+  queue_snap=$(fleet_queued_snapshot "$workspace" 2>/dev/null) || queue_snap=""
 
   while IFS= read -r epic_id; do
     [ -z "$epic_id" ] && continue
 
     local children_json epic_undispatched=0 epic_not_ready=0 child_id
+    local epic_lost=0 epic_waiting=0 epic_stopped=false queued_field
+    [ -f "$(_fleet_epic_stop_file "$workspace" "$epic_id")" ] && epic_stopped=true
     children_json=$(get_epic_manifest_field "$epic_id" children 2>/dev/null)
     [ -z "$children_json" ] && children_json='[]'
 
     while IFS= read -r child_id; do
       [ -z "$child_id" ] && continue
-      [ "$(get_ticket_manifest_field "$child_id" dispatch 2>/dev/null)" = "true" ] && continue
+      if [ "$(get_ticket_manifest_field "$child_id" dispatch 2>/dev/null)" = "true" ]; then
+        [ "$epic_stopped" = true ] && continue
+        case "$queue_snap" in
+        *"|${child_id}@"*)
+          queued_field="${queue_snap#*|"${child_id}"@}"
+          queued_field="${queued_field%%|*}"
+          [ "${queued_field%@wait}" != "$queued_field" ] && epic_waiting=$((epic_waiting + 1))
+          ;;
+        *)
+          if [ "$queue_snap" != unknown ] && declare -f _fleet_child_lost >/dev/null 2>&1 &&
+            _fleet_child_lost "$child_id" "$workspace" "$queue_file"; then
+            epic_lost=$((epic_lost + 1))
+          fi
+          ;;
+        esac
+        continue
+      fi
 
       # ensure_ticket_readiness self-heals a never-scanned child (computes
       # and caches a verdict on first touch) — never a bare read of a
@@ -1775,6 +1804,14 @@ _fleet_scan_initiative_dispatch() {
       not_ready_total=$((not_ready_total + epic_not_ready))
       not_ready_ids="${not_ready_ids} ${epic_id}(${epic_not_ready})"
     fi
+    if [ "$epic_lost" -gt 0 ]; then
+      lost_total=$((lost_total + epic_lost))
+      lost_ids="${lost_ids} ${epic_id}(${epic_lost})"
+    fi
+    if [ "$epic_waiting" -gt 0 ]; then
+      waiting_total=$((waiting_total + epic_waiting))
+      waiting_ids="${waiting_ids} ${epic_id}(${epic_waiting})"
+    fi
   done <<<"$_epic_ids"
 
   local findings
@@ -1782,17 +1819,33 @@ _fleet_scan_initiative_dispatch() {
   local not_ready_findings
   not_ready_findings=$(echo "$not_ready_ids" | sed 's/^ //')
 
-  if [ "$undispatched" -gt 0 ]; then
-    local msg="${undispatched} undispatched: ${findings}"
-    [ "$not_ready_total" -gt 0 ] && msg="${msg} | ${not_ready_total} not-ready: ${not_ready_findings}"
+  # The B2 counts, each only when it is not 0.
+  local b2=""
+  [ "$lost_total" -gt 0 ] && b2="${b2} | ${lost_total} lost: ${lost_ids# }"
+  [ "$waiting_total" -gt 0 ] && b2="${b2} | ${waiting_total} waiting: ${waiting_ids# }"
+
+  if [ "$undispatched" -gt 0 ] || [ "$lost_total" -gt 0 ]; then
+    local msg=""
+    [ "$undispatched" -gt 0 ] && msg="${undispatched} undispatched: ${findings}"
+    [ "$not_ready_total" -gt 0 ] && msg="${msg:+${msg} | }${not_ready_total} not-ready: ${not_ready_findings}"
+    msg="${msg}${b2}"
+    msg="${msg# | }"
     # fleetd drops the scan's stderr, so the finding says it too.
     if [ "${FLEET_AUTO_DISPATCH:-}" = "true" ] && fleet_two_user; then
       msg="${msg} | ${_FLEET_AUTO_DISPATCH_REFUSED}"
     fi
     echo "{\"severity\":1,\"findings\":\"${msg}\"}"
-    _fleet_initiative_dispatch_auto_dispatch "$workspace" "$initiative_ids"
+    # A lost child is queued again by the same dispatch: an epic with lost
+    # children is swept too, once.
+    local sweep_ids="$initiative_ids" lost_one
+    for lost_one in $lost_ids; do
+      case " ${sweep_ids} " in *" ${lost_one%(*}("*) ;; *) sweep_ids="${sweep_ids} ${lost_one}" ;; esac
+    done
+    _fleet_initiative_dispatch_auto_dispatch "$workspace" "$sweep_ids"
   elif [ "$not_ready_total" -gt 0 ]; then
-    echo "{\"severity\":0,\"findings\":\"${not_ready_total} not-ready: ${not_ready_findings}\"}"
+    echo "{\"severity\":0,\"findings\":\"${not_ready_total} not-ready: ${not_ready_findings}${b2}\"}"
+  elif [ "$waiting_total" -gt 0 ]; then
+    echo "{\"severity\":0,\"findings\":\"${b2# | }\"}"
   else
     echo '{"severity":0,"findings":""}'
   fi

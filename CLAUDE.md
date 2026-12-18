@@ -175,7 +175,7 @@ Pipe-delimited: `ISO|PHASE|STEP|STATUS|MSG`. Statuses: `start`, `done`, `fail`, 
 - A planned-gate exit 0 passes only with a `planned-precheck|done` log line. Exit 0 also means "not planned" and "fetch failed".
 - Logs are never named `*-pipeline.log`, which fleet detectors would read as live pipelines.
 - Every check runs this checkout's `ticket-auto-pipeline/lib`, never the synced `~/.claude/skills/lib`.
-- Side effects are those of fleet dry-run itself: the `ready` cache and `git fetch`.
+- Side effects are those of fleet dry-run itself: the `ready` cache, `git fetch`, and, only when a child is blocked, one `GET /health` to the running fleetd (at most 3 s) to learn whether it holds waiting entries.
 
 Exit 0 PASS/PARTIAL, 1 FAIL, 2 usage. Test: `scripts/tests/test-e2e-preflight.sh`.
 

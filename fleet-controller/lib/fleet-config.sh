@@ -405,6 +405,62 @@ _fleet_control_dir_or() {
   printf '%s\n' "$fallback"
 }
 
+# The first stage of every ticket: `initial_state` of the pipeline's
+# skills/ticket-flow/workflow.json (a test holds the two equal).
+_FLEET_INITIAL_STAGE=Backlog
+
+# _fleet_child_lost <tid> <workspace> <queue_file>: 0 when a child that was
+# dispatched (`dispatch: true`) never started and nothing will start it: its
+# stamp carries `dispatched_at` (a strict ISO time: written by
+# stamp_ticket_dispatch from ticket-auto-pipeline 0.223.19 on, so a child
+# stamped before that, which may have run before manifests had a stage, is
+# never lost), its manifest stage is still the first stage (or none), it has
+# no outbox, no pipeline log and no run file (`{tid}-run.json` or a phase
+# worker's `{tid}-<phase>-run.json`) in the log or state directory, no queue
+# entry and no live worker (design 6.3). Its entry went with a stop, a lost queue
+# file or a dead letter. Anything that may mean the ticket ran is a no: a
+# ticket that ever left the first stage (Done, Canceled, in review) is never
+# lost, even with its log gone. The caller checks that the ticket is not
+# cancelled and its epic is not stopped. Shared by fleet_dispatch_initiative
+# (fleet-dispatch.sh) and the initiative detector (fleet-detect.sh).
+_fleet_child_lost() {
+  local tid="$1" workspace="$2" queue_file="$3" stage="" rc=0 dir dirs logdir f run_file at=""
+  at=$(get_ticket_manifest_field "$tid" dispatched_at 2>/dev/null) || return 1
+  [[ "$at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || return 1
+  stage=$(get_ticket_manifest_field "$tid" stage 2>/dev/null) || rc=$?
+  [ "$rc" -eq 0 ] || return 1
+  [ -z "$stage" ] || [ "$stage" = "$_FLEET_INITIAL_STAGE" ] || return 1
+  logdir=$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-$workspace}" 2>/dev/null) || logdir=""
+  dirs="$workspace"
+  [ -n "$logdir" ] && [ "$logdir" != "$workspace" ] && dirs="$dirs"$'\n'"$logdir"
+  while IFS= read -r dir; do
+    [ -n "$dir" ] || continue
+    for f in "$dir/${tid}-pipeline.log" "$dir/${tid}-outbox.jsonl" "$dir/.${tid}-outbox-origin.json"; do
+      { [ -e "$f" ] || [ -L "$f" ]; } && return 1
+    done
+  done <<<"$dirs"
+  run_file=$(_fleet_run_file "$tid" "$workspace")
+  for f in "$run_file" "${run_file%-run.json}"-*-run.json; do
+    { [ -e "$f" ] || [ -L "$f" ]; } && return 1
+  done
+  # An entry of the ticket (valid JSON lines only, as _queue_has_ticket); a
+  # queue file that is there and cannot be read is a no.
+  if [ -e "$queue_file" ]; then
+    [ -f "$queue_file" ] && [ -r "$queue_file" ] || return 1
+    [ -n "$(jq -R -r --arg t "$tid" 'fromjson? | objects | select(.tid == $t) | .tid' "$queue_file" 2>/dev/null)" ] &&
+      return 1
+  fi
+  # A worker that runs: a whole-ticket worker (`ticket-auto <TID>`, the
+  # pattern of _fleet_tid_live) or a phase worker, whose prompt is
+  # `<skill> <TID> ...` (`ticket-appraise <TID>`, phase_dispatch.py).
+  if command -v pgrep >/dev/null 2>&1 &&
+    pgrep -f "ticket-[a-z-]+ ${tid}([^0-9A-Za-z_-]|$)" >/dev/null 2>&1; then
+    return 1
+  fi
+  if fleet_two_user && fleet_worker_alive "$tid"; then return 1; fi
+  return 0
+}
+
 # The directory for files only fleetd and its own scripts write.
 # Usage: _fleet_control_dir [workspace]
 _fleet_control_dir() {
