@@ -2526,6 +2526,25 @@ def other_plan(tid, repos_root, tickets_root=''):
         r'[^A-Za-z0-9_.-]', '_', redact(names[0]))[:100] if names else '')
 
 
+def started_in_ledger(root):
+    """The tickets the ledger at `root` has a start record of, as fleetd's
+    index reads them (`FactsIndex.starts`, what `Recorder.start_of`
+    answers): a set, empty for no ledger or a fresh one. None when the
+    ledger cannot be read, so nobody can tell. Reads only, with no lock,
+    for a person's command run while fleetd is stopped
+    (`fleetd.clear_holds`)."""
+    try:
+        found = lg.examine(str(root), keep=lg.KEEP_TO_HEAD)
+        if found.state is not None and not found.beyond_head:
+            return None
+        index = FactsIndex(True)
+        for record in found.scan.records:
+            index.add(record)
+        return set(index.starts)
+    except Exception:  # noqa: BLE001 - not known is None
+        return None
+
+
 def read_notes(tid, repos_root, tickets_root=''):
     """notes.md of the ticket as bytes, through the hardened reader, or
     None (no ticket directory, no file, a refused file)."""

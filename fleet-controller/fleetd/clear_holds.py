@@ -9,9 +9,9 @@ itself. Only the hold columns of the held tickets change
 (`store.FleetStore.clear_holds`). An open question or a missing approval is
 not lost: fleetd makes the hold again when it meets it.
 
-In a managed deployment (the ledger was set aside while a person was
-asked) each cleared ticket that no person's queue entry starts again also
-gets the mark fleetd's own hold pass gives such a ticket: `dropped` with
+In a managed deployment each cleared ticket that the decision ledger has
+no start record of (it was set aside while a person was asked) and that no
+person's queue entry starts again also gets the mark fleetd's own hold pass gives such a ticket: `dropped` with
 code `NO_START_RECORD` in fleetd's spawn-hold file, written before the
 rows are cleared. So after fleetd starts the ticket is in `GET /health`
 `dropped`, its person is told to start it again, and it offers Retry,
@@ -81,15 +81,25 @@ def _say(text):
 
 
 def mark_dropped(state_dir, tids, environ=None):
-    """Managed: put the tickets in fleetd's `dropped` list, as
-    `Supervisor._clear_old_holds` does, so that the person of a ticket held
-    for them still finds it once fleetd runs. A ticket a person has clicked
-    since is not told to be clicked again. True when the marks are on the
-    disk (or there is none to write)."""
-    from fleetd import enforce, supervisor  # the queue reader; only here
+    """Managed: put the tickets the ledger has no start record of in
+    fleetd's `dropped` list, as `Supervisor._clear_old_holds` does, so that
+    the person of a ticket held for them still finds it once fleetd runs.
+    A ticket with a start record in this ledger (the way back to a version
+    that does not know a kind of hold, with the live ledger) gets no mark:
+    fleetd makes its hold again. A ticket a person has clicked since is not
+    told to be clicked again. True when the marks are on the disk (or there
+    is none to write); False when they are not, or the ledger cannot be
+    read: then nobody can tell, as fleetd cannot."""
+    from fleetd import enforce, facts, supervisor  # only here
+    started = facts.started_in_ledger(
+        control_state.path('ledger', str(state_dir), environ))
+    if started is None:
+        _say('the decision ledger cannot be read, so it is not known '
+             'which tickets it started')
+        return False
     clicked = {e['tid'] for e in supervisor._read_queue_entries(state_dir)
                if e.get("by") == enforce.PERSON}
-    tids = [tid for tid in tids if tid not in clicked]
+    tids = [tid for tid in tids if tid not in clicked and tid not in started]
     if not tids:
         return True
     holds = spawn_hold.SpawnHolds(
@@ -132,8 +142,8 @@ def _clear(args, environ, locks, deployment=None):
                 # The marks first: cleared rows with no mark would be lost.
                 found = db.clear_holds(dry_run=True)
                 if not mark_dropped(args.state_dir, found, environ):
-                    _say('the dropped marks could not be written: nothing '
-                         'was cleared')
+                    _say('the dropped marks could not be written or the '
+                         'ledger read: nothing was cleared')
                     return FAILED
             tids = db.clear_holds(dry_run=args.dry_run)
     except Exception as exc:  # noqa: BLE001 - said, never a traceback

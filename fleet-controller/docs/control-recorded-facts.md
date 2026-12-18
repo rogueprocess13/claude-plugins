@@ -560,7 +560,8 @@ removes `stop-<epic>.json` from the state directory.
 row of a stopped fleetd and prints the ticket ids. Use it on the way into a
 managed deployment and on the way back to a version that does not know a kind
 of hold. Nothing but the hold columns changes; in a managed deployment
-(0.139.3) each cleared ticket that no person's queue entry starts also gets
+(0.139.3) each cleared ticket that the ledger has no start record of and
+that no person's queue entry starts also gets
 fleetd's own `NO_START_RECORD` mark in the spawn-hold file first, so once
 fleetd runs it is in `dropped` and its person is told to start it again, as
 after fleetd's hold pass (exit 1, nothing cleared, when that mark cannot be
