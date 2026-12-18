@@ -559,7 +559,13 @@ removes `stop-<epic>.json` from the state directory.
 **`python3 -m fleetd.clear_holds <state-dir> [--dry-run]`** clears every hold
 row of a stopped fleetd and prints the ticket ids. Use it on the way into a
 managed deployment and on the way back to a version that does not know a kind
-of hold. Nothing but the hold columns changes. Exit 3: a fleetd runs, or that
+of hold. Nothing but the hold columns changes; in a managed deployment
+(0.139.3) each cleared ticket that the ledger has no start record of and
+that no person's queue entry starts also gets
+fleetd's own `NO_START_RECORD` mark in the spawn-hold file first, so once
+fleetd runs it is in `dropped` and its person is told to start it again, as
+after fleetd's hold pass (exit 1, nothing cleared, when that mark cannot be
+written). Exit 3: a fleetd runs, or that
 is not known. Exit 4: there is no store in that directory. Run it as the owner
 of the state directory, and do not start fleetd meanwhile: it would find its
 lock taken and stop.

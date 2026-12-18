@@ -111,7 +111,8 @@ class Repository(unittest.TestCase):
         counts = {name: len(lines) for name, lines in sites().items()}
         findings = [text.replace('plain writes', 'plain reads').split(
             '. Write into')[0] for text in writes.check(
-                counts, BASELINE.read_text(), base_copy())]
+                counts, BASELINE.read_text(), base_copy(),
+                base_is_head=writes.base_is_head())]
         if findings:
             self.fail('\n'.join(findings) + '\nRead a file a worker can '
                       'write through fleetd/worker_file.py. See the header '

@@ -9,6 +9,14 @@ itself. Only the hold columns of the held tickets change
 (`store.FleetStore.clear_holds`). An open question or a missing approval is
 not lost: fleetd makes the hold again when it meets it.
 
+In a managed deployment each cleared ticket that the decision ledger has
+no start record of (it was set aside while a person was asked) and that no
+person's queue entry starts again also gets the mark fleetd's own hold pass gives such a ticket: `dropped` with
+code `NO_START_RECORD` in fleetd's spawn-hold file, written before the
+rows are cleared. So after fleetd starts the ticket is in `GET /health`
+`dropped`, its person is told to start it again, and it offers Retry,
+instead of falling out of every list. Not managed: no file changes.
+
 Prints the ticket ids, one per line. `--dry-run` prints them and changes
 nothing. Exit 0: done. 1: the store could not be read or written. 2: usage.
 3: a fleetd runs on this store, or it is not known whether one does. 4: there
@@ -27,6 +35,9 @@ from pathlib import Path
 if __package__ in (None, ''):  # run by its path
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from fleetd import assurance  # noqa: E402
+from fleetd import control_state  # noqa: E402
+from fleetd import spawn_hold  # noqa: E402
 from fleetd import store  # noqa: E402
 
 OK, FAILED, USAGE, RUNNING, NO_STORE = 0, 1, 2, 3, 4
@@ -69,7 +80,36 @@ def _say(text):
     print(f'clear_holds: {text}', file=sys.stderr)
 
 
-def main(argv=None, environ=None):
+def mark_dropped(state_dir, tids, environ=None):
+    """Managed: put the tickets the ledger has no start record of in
+    fleetd's `dropped` list, as `Supervisor._clear_old_holds` does, so that
+    the person of a ticket held for them still finds it once fleetd runs.
+    A ticket with a start record in this ledger (the way back to a version
+    that does not know a kind of hold, with the live ledger) gets no mark:
+    fleetd makes its hold again. A ticket a person has clicked since is not
+    told to be clicked again. True when the marks are on the disk (or there
+    is none to write); False when they are not, or the ledger cannot be
+    read: then nobody can tell, as fleetd cannot."""
+    from fleetd import enforce, facts, supervisor  # only here
+    started = facts.started_in_ledger(
+        control_state.path('ledger', str(state_dir), environ))
+    if started is None:
+        _say('the decision ledger cannot be read, so it is not known '
+             'which tickets it started')
+        return False
+    clicked = {e['tid'] for e in supervisor._read_queue_entries(state_dir)
+               if e.get("by") == enforce.PERSON}
+    tids = [tid for tid in tids if tid not in clicked and tid not in started]
+    if not tids:
+        return True
+    holds = spawn_hold.SpawnHolds(
+        control_state.path('spawn-hold', str(state_dir), environ), True)
+    for tid in tids:
+        holds.drop(tid)
+    return holds.save()
+
+
+def main(argv=None, environ=None, deployment=None):
     parser = argparse.ArgumentParser(
         prog='fleetd.clear_holds', allow_abbrev=False,
         description='Clear every hold row of a stopped fleetd.')
@@ -81,13 +121,13 @@ def main(argv=None, environ=None):
         return USAGE
     locks = []
     try:
-        return _clear(args, environ, locks)
+        return _clear(args, environ, locks, deployment)
     finally:
         for fd in locks:
             os.close(fd)
 
 
-def _clear(args, environ, locks):
+def _clear(args, environ, locks, deployment=None):
     for path in pidfiles(args.state_dir, environ):
         if not take(path, locks):
             _say(f'fleetd runs, or it is not known ({path}). Stop it first')
@@ -98,6 +138,13 @@ def _clear(args, environ, locks):
     try:
         with store.FleetStore(store.store_path(args.state_dir),
                               read_only=args.dry_run) as db:
+            if not args.dry_run and _managed(deployment):
+                # The marks first: cleared rows with no mark would be lost.
+                found = db.clear_holds(dry_run=True)
+                if not mark_dropped(args.state_dir, found, environ):
+                    _say('the dropped marks could not be written or the '
+                         'ledger read: nothing was cleared')
+                    return FAILED
             tids = db.clear_holds(dry_run=args.dry_run)
     except Exception as exc:  # noqa: BLE001 - said, never a traceback
         _say(f'{type(exc).__name__}: {exc}')
@@ -105,6 +152,12 @@ def _clear(args, environ, locks):
     for tid in tids:
         print(tid)
     return OK
+
+
+def _managed(deployment):
+    if deployment is None:
+        deployment = assurance.load()
+    return deployment.managed
 
 
 if __name__ == '__main__':
