@@ -377,7 +377,7 @@ _reconcile_entry() {
     '{tid: $tid, reason: $reason, timestamp: $timestamp, restarts: $restarts, dispatch_type: $dispatch_type, generation: $generation}'
 }
 
-# fleet_reconcile_orphans <state_dir> <queue_file> [live_tids]
+# fleet_reconcile_orphans <state_dir> <queue_file> [live_tids] [pinned_tids] [person]
 # Startup reconciliation: glob {state_dir}/*-pipeline.log, skip tickets that
 # are adopted-live (space-separated TID list in $3) or already queued,
 # classify the rest, and re-enqueue `incomplete` tickets via the shared
@@ -403,6 +403,11 @@ _reconcile_entry() {
 # is skipped without dead-lettering — it is not exhausted, just not
 # restartable right now.
 #
+# `person` (fifth argument, with FLEET_RECONCILE_EPIC only): a person's own
+# dispatch or resume of the epic, passed by fleet_dispatch_initiative when its
+# caller said --by-person. It goes to fleet_can_restart, so with two users the
+# auto-restart switch does not refuse it. fleetd's own scans never pass it.
+#
 # Emits one `reconciled <tid> <state>` line per classified ticket for
 # greppability. Never exits non-zero for classification outcomes.
 fleet_reconcile_orphans() {
@@ -410,6 +415,10 @@ fleet_reconcile_orphans() {
   local queue_file="$2"
   local live_tids="${3:-}"
   local pinned_tids="${4:-}"
+  local person=""
+  if [ "${5:-}" = "person" ] && [ -n "${FLEET_RECONCILE_EPIC:-}" ]; then
+    person=person
+  fi
 
   # Where the pipeline logs are. With two users fleetd's directory and the
   # log directory are always two: the logs are scanned, counted and marked in
@@ -595,7 +604,7 @@ fleet_reconcile_orphans() {
     # The reason string is captured and surfaced: a silent skip is how a
     # disabled auto-restart gate goes unnoticed in production.
     local not_restartable_reason
-    if ! not_restartable_reason=$(fleet_can_restart "$tid" "$log_dir" 2>&1); then
+    if ! not_restartable_reason=$(fleet_can_restart "$tid" "$log_dir" "$person" 2>&1); then
       local restarts max_restarts
       restarts=$(_count_restarts "$log_file") || restarts=0
       max_restarts="${FLEET_MAX_RESTARTS:-2}"

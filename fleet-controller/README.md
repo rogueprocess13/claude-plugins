@@ -362,7 +362,7 @@ Rollout: stay on `inherit`, read `<state dir>/worker-env-report.json` (names and
 | Variable | Default | Meaning |
 |----------|---------|---------|
 | `FLEET_DRY_RUN` | false | `true` = log interventions, don't execute |
-| `FLEET_AUTO_RESTART` | split | Unset: crash/orphan reconciliation restarts (`fleet_can_restart` reads unset as `true`), but detection degrades KILL+RESTART to KILL (reads unset as `false`). Set `true` for both; `false` for kill-only With two users unset is `false` everywhere, and only a ticket fleetd started before is restarted |
+| `FLEET_AUTO_RESTART` | split | Unset: crash/orphan reconciliation restarts (`fleet_can_restart` reads unset as `true`), but detection degrades KILL+RESTART to KILL (reads unset as `false`). Set `true` for both; `false` for kill-only With two users unset is `false` everywhere, and only a ticket fleetd started before is restarted; a person's epic dispatch or resume is not refused by it |
 | `FLEET_MAX_RESTARTS` | 2 | Restart attempts before giving up |
 | `FLEET_MAX_CONCURRENT` | 3 | Concurrent pipeline cap for dispatch |
 | `FLEET_KILL_GRACE_SECS` | 10 | Cooperative-shutdown wait before SIGTERM |

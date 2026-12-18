@@ -334,6 +334,72 @@ class Bash(spr._Base):
         self.assertIn('yes', self.bash(ask, two=False))
         self.assertEqual(self.queued(), [])
 
+    # ── a person's dispatch and the auto-restart switch (fleet 0.139.8) ────
+
+    def by_person(self, mark='person', epic='EP-1', **kw):
+        """The campaign reconcile as fleet_dispatch_initiative runs it."""
+        if self.queue.exists():
+            self.queue.unlink()
+        return self.bash(
+            f'FLEET_RECONCILE_EPIC="{epic}" FLEET_RECONCILE_TIDS=T-1 '
+            f'fleet_reconcile_orphans "{self.logs}" "{self.queue}" "" "" '
+            f'"{mark}"', **kw)
+
+    def test_a_persons_dispatch_is_not_refused_by_the_switch(self):
+        """Two users: a person's resume is not asked about auto-restart,
+        whatever the switch says; the restart cap still holds."""
+        self.log()
+        for said in (None, '', 'false'):
+            with self.subTest(said=said):
+                out = self.by_person(FLEET_AUTO_RESTART=said)
+                self.assertEqual(self.queued(), ['T-1'], out)
+                self.log()             # the restart marker is not counted
+        ask = 'unset FLEET_AUTO_RESTART; fleet_can_restart T-1 "{}" {}' \
+              ' && echo yes'
+        self.assertIn('yes', self.bash(ask.format(self.logs, 'person')))
+        self.assertNotIn('yes', self.bash(ask.format(self.logs, '""')))
+        self.log(text=CRASHED + f'{NOW}|META|fleet-restart|info|restart x\n'
+                 * 2)
+        self.assertIn('restart cap reached',
+                      self.bash(ask.format(self.logs, 'person')))
+
+    def test_fleetds_own_restarts_stay_refused(self):
+        """Two users, switch unset: the start-up scan, an epic scope with no
+        mark (auto-dispatch), a mark with no epic scope, a word other than
+        `person`, and a mark inside a fleetd worker are all refused."""
+        self.log()
+        self.record()
+        cases = {
+            'start-up': lambda: self.from_fleetd(FLEET_AUTO_RESTART=None),
+            'epic, no mark': lambda: self.by_person(
+                mark='', FLEET_AUTO_RESTART=None),
+            'mark, no epic': lambda: self.by_person(
+                epic='', FLEET_AUTO_RESTART=None),
+            'other word': lambda: self.by_person(
+                mark='true', FLEET_AUTO_RESTART=None),
+            'worker pid': lambda: self.by_person(
+                FLEET_AUTO_RESTART=None, FLEET_WORKER_PID='4242'),
+            'worker generation': lambda: self.by_person(
+                FLEET_AUTO_RESTART=None, FLEET_GENERATION='3'),
+        }
+        for name, run in cases.items():
+            with self.subTest(name=name):
+                self.assertIn('auto-restart disabled', run())
+                self.assertEqual(self.queued(), [])
+
+    def test_one_user_a_persons_mark_changes_nothing(self):
+        """One user: the switch decides, with or without the mark. Unset is
+        off here: dispatch sources the pipeline's config.sh, which sets it
+        to false, as before."""
+        self.log()
+        for said, queued in (('true', ['T-1']), ('false', []), (None, [])):
+            for mark in ('person', ''):
+                with self.subTest(said=said, mark=mark):
+                    out = self.by_person(mark=mark, two=False,
+                                         FLEET_AUTO_RESTART=said)
+                    self.assertEqual(self.queued(), queued, out)
+                    self.log()
+
     def test_one_user_split_layout_is_left_as_it_is(self):
         self.log()
         self.assertEqual(self.from_fleetd(two=False), '')

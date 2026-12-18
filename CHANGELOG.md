@@ -17,6 +17,26 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## fleet-controller 0.139.8 (2026-12-18) — bug round B11: a person's dispatch is not refused by the auto-restart switch
+
+- With two users, `FLEET_AUTO_RESTART` unset reads as off, and dispatch
+  sources the pipeline's `config.sh`, which sets it to `false`. So
+  `fleet_can_restart` refused a person's own `fleet-dispatch.sh <EPIC>
+  [--resume]` and `POST /dispatch`: the campaign reconcile left every
+  crashed, gate-stopped or held child alone with "auto-restart disabled",
+  although the notices tell the person to resume that way. The switch limits
+  fleetd's own restarts. Now `fleet_dispatch_initiative` takes `--by-person`,
+  passed only by the script's own entry point and by fleetd's
+  `dispatch_epic` (fixed text, never from the request); the campaign
+  reconcile passes `person` to `fleet_can_restart` (an argument, never a
+  file or environment value, and only with an epic scope), which then skips
+  the switch with two users. The flow.sh mutex and the restart cap still
+  apply, and a fleetd worker (`FLEET_WORKER_PID` or `FLEET_GENERATION` set)
+  never counts as a person.
+- Unchanged: fleetd's start-up and reap reconcile, the monitor's restart and
+  `FLEET_AUTO_DISPATCH` pass no mark and are refused as before. With one user
+  the mark changes nothing: the switch decides, as before.
+
 ## 0.223.8 (2026-12-18) — a hold released by fleetd's re-check still goes through gate reconcile (fleet-controller 0.139.6)
 
 - `detect-resume.sh`: when fleetd's gate-hold probe (`fleetd/gate_hold.py`)
