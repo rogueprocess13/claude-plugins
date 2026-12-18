@@ -104,7 +104,7 @@ VE_BRANCH="feat/T-4-fix"
 
 _mk_repo() { # name: a repo under $WS/repos with $VE_BRANCH pushed to its origin
   local r="$WS/repos/$1" o="$WS/origins/$1.git"
-  mkdir -p "$r" "$WS/origins"
+  mkdir -p "$r" "$(dirname "$o")"
   git init -q -b main "$r" 2>/dev/null || git init -q "$r"
   git -C "$r" config user.email t@t
   git -C "$r" config user.name T
@@ -293,6 +293,51 @@ grep -q '|VERIFY|worktree-setup|done|1 worktree(s) ready' "$TAP_LOG" && _ok "no-
 grep -q '|META|verify-worktree-skip|info|platform: no branch' "$TAP_LOG" && _ok "no-branch repo: skip logged" || _ko "no-branch repo: $(cat "$TAP_LOG")"
 _ws_rm
 
+echo "=== stage 2: repos one level deeper under REPOS_ROOT (#989) ==="
+# REPOS_ROOT/<group>/<repo>: a named service resolves to the one repo of that
+# name one level down; the fallback finds such repos too. The worktree and
+# VERIFY_REPO_PATH_<SLUG> stay keyed on the repo's own name.
+_wt_nested() { # label services want-count
+  rc=0
+  (cd "$WS" && bash "$VEU" worktrees "$TID" --branch "$VE_BRANCH" ${2:+--services "$2"} --tickets-root "$WS/tickets") 2>"$WS/err" || rc=$?
+  _same "$1: exit" 0 "$rc"
+  grep -q "|VERIFY|worktree-setup|done|$3 worktree(s) ready" "$TAP_LOG" && _ok "$1: $3 worktree(s)" || _ko "$1: $(cat "$TAP_LOG")"
+}
+_ws_new
+_lock_take
+_mk_repo microservices/svc-a
+_wt_nested "nested named" "svc-a" 1
+! grep -q 'VERIFY_WORKTREE_NONE' "$TAP_LOG" && _ok "nested named: no VERIFY_WORKTREE_NONE" || _ko "nested named: $(cat "$TAP_LOG")"
+[ "$(git -C "$WS/repos/.verify-worktrees/svc-a/$TID" rev-parse HEAD 2>/dev/null)" = "$(git -C "$WS/repos/microservices/svc-a" rev-parse "$VE_BRANCH")" ] &&
+  _ok "nested named: worktree svc-a at the ticket branch" || _ko "nested named: worktree HEAD"
+_same "nested named: env-start contract" "export VERIFY_REPO_PATH_SVC_A=$WS/repos/.verify-worktrees/svc-a/$TID" \
+  "$(REPOS_ROOT="$WS/repos" bash -c 'source "$1/verify-worktree.sh"; verify_worktree_exports "$2"' _ "$WS/lib" "$TID" | grep REPO_PATH)"
+_ws_rm
+
+_ws_new
+_lock_take
+_mk_repo microservices/svc-a
+_mk_repo svc-b
+mkdir -p "$WS/repos/microservices/notes"
+_wt_nested "nested fallback" "" 2
+[ -d "$WS/repos/.verify-worktrees/svc-a/$TID" ] && [ -d "$WS/repos/.verify-worktrees/svc-b/$TID" ] &&
+  _ok "nested fallback: both worktrees exist" || _ko "nested fallback: worktrees missing"
+_ws_rm
+
+_ws_new
+_lock_take
+_mk_repo microservices/svc-a
+_mk_repo endpoints/svc-a
+_wt_nested "ambiguous named" "svc-a" 0
+grep -q '|META|gate-warn|warn|VERIFY_WORKTREE_NONE' "$TAP_LOG" && _ok "ambiguous named: still the VERIFY_WORKTREE_NONE warning" || _ko "ambiguous named: $(cat "$TAP_LOG")"
+grep -q '|META|verify-worktree-skip|info|svc-a: 2 repos with this name' "$TAP_LOG" && _ok "ambiguous named: logged, none chosen" || _ko "ambiguous named: $(cat "$TAP_LOG")"
+! grep -q 'gate-stop' "$TAP_LOG" && [ ! -d "$WS/repos/.verify-worktrees/svc-a" ] && _ok "ambiguous named: no gate-stop, no worktree" || _ko "ambiguous named: $(cat "$TAP_LOG")"
+: >"$TAP_LOG"
+_wt_nested "ambiguous fallback" "" 0
+[ "$(grep -c '|META|verify-worktree-skip|info|.*another repo under REPOS_ROOT has the name svc-a' "$TAP_LOG")" = 2 ] &&
+  _ok "ambiguous fallback: both left out, logged" || _ko "ambiguous fallback: $(cat "$TAP_LOG")"
+_ws_rm
+
 echo "=== stage 3: up parity with Steps 1.6a3 to 1.6c ==="
 for c in $VE_UP_CASES; do
   _ws_new
@@ -309,6 +354,41 @@ for c in $VE_UP_CASES; do
   _same "$c: outbox" "$(cat "$VE_FX/$c.outbox")" "$(_outbox)"
   _ws_rm
 done
+
+echo "=== stage 3: VERIFY_ENV_START_FAILED names why (#993) ==="
+# env-start.sh's last stderr lines ride on the gate-stop line: one line, no
+# pipes, NAME=value redacted, at most 200 chars. The code stays first.
+_ws_new
+_up_case up_envstart_fail
+cat >"$WS/tickets/env-start.sh" <<'STUB'
+#!/usr/bin/env bash
+echo "args: $*" >>"${STUB_CALLS:-/dev/null}"
+echo "starting svc-a" >&2
+printf '\033[31m[env-start] HARD STOP: svc-a port 8080 in use|busy\033[0m\n' >&2
+echo "DB_PASSWORD=hunter2 API_TOKEN='s e c' x" >&2
+head -c 400 /dev/zero | tr '\0' 'z' >&2
+echo >&2
+exit 7
+STUB
+rc=0
+(cd "$WS" && bash "$VEU" up "$TID" --branch "$VE_BRANCH" --tickets-root "$WS/tickets" --local-url "http://localhost:3000") 2>"$WS/err" || rc=$?
+_up_unenv
+_same "start reason: exit" 7 "$rc"
+stop=$(grep '|META|gate-stop|fail|' "$TAP_LOG" | cut -d'|' -f5-)
+case "$stop" in "VERIFY_ENV_START_FAILED — env-start.sh exited 7 — [env-start] HARD STOP: svc-a port 8080 in use/busy DB_PASSWORD=[redacted] API_TOKEN=[redacted] x zzz"*)
+  _ok "start reason: on the gate-stop line"
+  ;;
+*) _ko "start reason: $stop" ;;
+esac
+[ "$(grep -c '|META|gate-stop|fail|' "$TAP_LOG")" = 1 ] && [ "$(grep '|META|gate-stop|' "$TAP_LOG" | awk -F'|' '{print NF}')" = 5 ] &&
+  _ok "start reason: one line, no extra pipe" || _ko "start reason: $(cat "$TAP_LOG")"
+! grep -q -e hunter2 -e 's e c' -e $'\x1b' "$TAP_LOG" && _ok "start reason: values and colour codes stripped" || _ko "start reason: leaked"
+reason=${stop#VERIFY_ENV_START_FAILED — env-start.sh exited 7 — }
+[ "${#reason}" -le 200 ] && _ok "start reason: at most 200 chars" || _ko "start reason: ${#reason} chars"
+grep -q 'hunter2' "$WS/err" && _ok "start reason: env-start stderr still reaches the caller" || _ko "start reason: stderr lost"
+(source "$WS/lib/verify-checkpoint.sh" && [ "$(printf '%s\n' "$stop" | grep -Ec "$VERIFY_ENV_BLOCK_RE")" = 1 ]) &&
+  _ok "start reason: still an env block code" || _ko "start reason: VERIFY_ENV_BLOCK_RE no longer matches"
+_ws_rm
 
 echo "=== stage 3: no env-start.sh means a pre-started stack (#865) ==="
 # With no env-start.sh nothing is started: LOCAL_URL must answer (curl, stubbed

@@ -17,6 +17,26 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.3 (2026-12-18) — verify finds nested repos and says why the stack did not start
+
+- `lib/verify-env-up.sh` finds a repository one level deeper under
+  `REPOS_ROOT` (`REPOS_ROOT/<group>/<repo>`, the depth the ticket-dir resolver
+  accepts) (#989). A named service is still `REPOS_ROOT/<name>` when that is a
+  repository; otherwise it is the one repository of that name one level down.
+  Two such repositories: neither is used, a `META|verify-worktree-skip|info`
+  line says so, and the run takes the existing not-found path. With no
+  services, the fallback also lists repositories inside folders that are not
+  repositories themselves, and leaves out (and logs) two repositories with the
+  same name. The worktree path and `VERIFY_REPO_PATH_<SLUG>` stay keyed on the
+  repository's own name. `VERIFY_WORKTREE_NONE` is still a warning.
+- The `VERIFY_ENV_START_FAILED` gate-stop line now ends with the last three
+  non-empty stderr lines of `env-start.sh` (#993): one line, colour codes and
+  control characters removed, `|` turned into `/`, anything shaped
+  `NAME=value` replaced by `NAME=[redacted]`, at most 200 characters. The code
+  and the `env-start.sh exited <n>` text are unchanged, so
+  `verify-retry-decide.sh` decides as before. `env-start.sh`'s stderr still
+  reaches the caller, now after it ends.
+
 ## fleet-controller 0.139.3 (2026-12-18) — control CLIs and the CI gate
 
 - `fleetd/tests/test_worker_zone_writes.py` (and `test_worker_plain_reads.py`,

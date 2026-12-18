@@ -143,6 +143,23 @@ test_env_block_does_not_reset_earlier_fails() {
   [ "$ok" = 1 ]
 }
 
+test_env_start_reason_keeps_the_decision() {
+  # #993: the gate-stop line now carries env-start.sh's cleaned stderr after
+  # the exit code. The decision and the code read back are unchanged.
+  _setup
+  _line VERIFY 'verify|waiting|Agent launched'
+  _line VERIFY 'verify|fail|FAIL'
+  _line IMPLEMENT 'implement|done|re'
+  _line VERIFY 'verify|waiting|Agent launched'
+  _line META 'gate-stop|fail|VERIFY_ENV_START_FAILED — env-start.sh exited 1 — [env-start] HARD STOP: svc-a port 8080 in use/busy DB_PASSWORD=[redacted]'
+  _line VERIFY 'verify|fail|BLOCK'
+  _decide
+  local ok=1
+  [ "$VERIFY_DECISION" = env-blocked ] && [ "$VERIFY_ATTEMPTS" = 1 ] && [ "$VERIFY_ENV_BLOCK" = VERIFY_ENV_START_FAILED ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
 test_other_gate_stop_still_counts() {
   # A gate-stop that is not an environment code (and the code-name prefix
   # alone) is an ordinary failed attempt.
@@ -352,6 +369,7 @@ _run "#573: duplicate terminal lines are one attempt" test_duplicate_terminal_li
 _run "#865: env block is not an attempt and stops for a person" test_env_block_is_not_an_attempt
 _run "#865: env block then a real FAIL retries as attempt 1" test_env_block_then_real_fail_retries
 _run "#865: env block keeps earlier real attempts" test_env_block_does_not_reset_earlier_fails
+_run "#993: a start reason on the gate-stop keeps the decision" test_env_start_reason_keeps_the_decision
 _run "#865: a non-env gate-stop still counts" test_other_gate_stop_still_counts
 _run "#572/#573: zombie and operator-stop closes are not attempts" test_synthetic_closes_are_not_attempts
 _run "a synthetic close never masks a PASS" test_synthetic_close_after_pass_keeps_advance
