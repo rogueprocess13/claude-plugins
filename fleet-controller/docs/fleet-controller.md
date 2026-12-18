@@ -98,14 +98,14 @@ Each engine scores pipelines 0–3 (OBSERVE/WARN/KILL/KILL+RESTART) and returns 
 **Mechanism**: `grep -l` for feedback markers, cross-referenced with feedback output directory for collection status.
 
 ### 10. Blocked-by Resolution (`detect_blocked_by`)
-**What it catches**: Tickets with `blocked-by:{ID}` label where the blocking ticket is Done.
+**What it catches**: Tickets whose manifest `blocked_by` tickets are all done.
 **Severity**: 1 (WARN, unblocked ticket — ready to proceed).
-**Mechanism**: Label scan for `blocked-by:`, then `get_issue` to check blocker state.
+**Mechanism**: Reads `blocked_by` from the ticket's manifest and checks each blocker with `ticket_pipeline_merge_state`. Since fleet 0.139.17 a ticket is "unblocked" only when every blocker is done (before: any one). The finding starts nothing.
 
 ### 11. Initiative Dispatch (`detect_initiative_dispatch`)
-**What it catches**: `state:execution` epics with undispatched planned child tickets.
-**Severity**: 1 (WARN, undispatched tickets found).
-**Mechanism**: Linear query for epics with `state:execution`, cross-referenced against spawn queue for already-dispatched children.
+**What it catches**: `state:execution` epics with undispatched planned child tickets. Since fleet 0.139.17 also `N lost: <EPIC>(n)` (severity 1) for a dispatched child that lost its queue entry before it ever started, and `N waiting: <EPIC>(n)` (severity 0) for children queued to wait for their blockers. A stopped epic gives neither.
+**Severity**: 1 (WARN, undispatched or lost tickets found).
+**Mechanism**: Reads the epic and ticket manifests, cross-referenced against the spawn queue for already-dispatched children. With `FLEET_AUTO_DISPATCH=true` an undispatched or lost child runs the auto sweep.
 
 ### 12. Epic Branch Ready (`detect_epic_branch_ready`)
 **What it catches**: Directive-carrying `state:execution` epics whose planned children are all Done — the epic is ready for its integration PR.
@@ -223,16 +223,43 @@ an initiative.
 1. **Initiative validation**: queries Linear for the epic, verifies `state:execution` label; stop-file gate (only `--resume` clears)
 2. **Campaign reconcile (Step 1.75)**: runs the shared `fleet_reconcile_orphans` scoped to ALL of the epic's children (`FLEET_RECONCILE_TIDS` = every child identifier from the epic query, regardless of label/state — a mid-flight child is not in Backlog), re-enqueueing incomplete pipelines with reason `campaign-resume from {epic}` (`FLEET_RECONCILE_EPIC`). Dry-run propagates via `FLEET_RECONCILE_DRY_RUN`. Killed pipelines are resumable: `fleet_ticket_terminal_state` classifies a `stopped: fleet-kill` outcome as `incomplete` unless the log carries a `|META|gate-stop|fail|` line. The startup path sets none of these envs and stays global.
 3. **Child enumeration**: Finds child tickets with `planned` label + `Backlog` state
-4. **Dependency resolution**: For each `blocked-by:{ID}` label, checks blocker state via `get_issue`; skipped children are reported as `  blocked {tid}` (never silent)
+4. **Dependency resolution**: For each id in the child manifest's `blocked_by`, checks the blocker with `ticket_pipeline_merge_state` (its log, its pull request, and `Canceled` in its manifest). A child with a blocker that is not done is queued to wait when the running fleetd can hold it, and skipped otherwise (see "Waiting children" below). Neither is silent
+4a. **Lost children**: a child that was dispatched (`dispatch: true` with a `dispatched_at` stamp) but never started and has no queue entry is queued again. See "Waiting children" below
 5. **Capacity check**: **live-only** — `_active_pipeline_count` counts a no-outcome pipeline log only when its worker is pgrep-live or run-registry-alive (registry liveness verifies `/proc/<pid>/stat` start time against the registry's `started_at` — a reused PID reads as dead — falling back to `kill -0` when `/proc` is unavailable); an outcome-bearing log also counts active when the worker survived (a kill outcome written before the kill was verified does not free the slot). Dispatch additionally reserves `_fleet_queued_count_for_epic` slots for the epic's own pending queue entries (`planned-dispatch` or `campaign-resume from {epic}`). A dead log never consumes a slot. The monitor loop's consume path uses the same helper, so fleetd and the monitor agree on capacity — **bounded by their slot sources**: fleetd counts its own child table (`len(self._children)`), the monitor counts pgrep/registry evidence. With both consumers active on one host, fleetd does not count monitor-spawned workers it never adopted, so combined spawns can transiently exceed `FLEET_MAX_CONCURRENT` by the monitor's concurrent count; the helper removes the dead-log jam but does not unify the two slot sources.
 6. **Queue write**: Appends JSONL entries to spawn queue under `flock` serialization; the append itself re-checks the tid under the lock and skips an already-queued entry (idempotent win — the check-then-act `_queue_has_ticket` callers run outside the flock, the append is the last line of defense)
-7. **Summary**: last stdout line is `fleet_dispatch: resumed N | dead-lettered N | blocked N | enqueued N ticket(s) for {epic}` (dry-run: `[DRY-RUN] would resume N | blocked N | would enqueue N ...`); `POST /dispatch` parses the per-tid lines into `resumed`/`blocked` arrays alongside `queued`, and scans both streams for gate-stop markers (`EPIC_BRANCH_UNAVAILABLE`, `epic-branch: failed to push`) — a match sets the response's `gate_stop` key and replaces `message` with that line, since gate-stops return rc 0 and would otherwise read as a clean no-op
+7. **Summary**: last stdout line is `fleet_dispatch: resumed N | dead-lettered N | blocked N | enqueued N ticket(s) for {epic}` (dry-run: `[DRY-RUN] would resume N | blocked N | would enqueue N ...`). Since fleet 0.139.17 it also has `| waiting N`, `| requeued N` and `| person-start N`, each only when it is not 0, before the `enqueued` part; `blocked N` counts only children left out of the queue. `POST /dispatch` parses the per-tid lines into `resumed`/`blocked`/`waiting`/`requeued` arrays alongside `queued`, and scans both streams for gate-stop markers (`EPIC_BRANCH_UNAVAILABLE`, `epic-branch: failed to push`) — a match sets the response's `gate_stop` key and replaces `message` with that line, since gate-stops return rc 0 and would otherwise read as a clean no-op
+
+### Waiting children (fleet 0.139.16 and 0.139.17)
+
+A child whose blockers are not all done is queued with `wait_for_blockers: true` and the reason `planned-dispatch from <EPIC>`, and its manifest is stamped `dispatch: true`. The dispatch prints `  waiting <TID> (queued; waits for <B>: <why>)`. fleetd keeps the entry in the queue. It uses no slot. fleetd starts it when every blocker is done by `ticket_pipeline_merge_state`, in every deployment. So one person's dispatch starts a whole chain in order, with `FLEET_AUTO_DISPATCH` off. Waiting entries are queued outside `FLEET_MAX_CONCURRENT`; fleetd applies the limit when it starts them.
+
+The dispatch writes a waiting entry only when the running fleetd can hold one. It asks once per call, at the first blocked child, in this order:
+
+1. fleetd's own `POST /dispatch` passes the fixed word `--queue-waits`. It is part of fleetd's own command text and never comes from the request.
+2. Otherwise `GET /health` (3 seconds) must list `queue-waits` in `capabilities`. An answer without it (an older fleetd) is a no, and no file can turn it into a yes.
+3. Only when fleetd does not answer: `fleetd-queue-waits.on` in the control directory (the state directory unless `FLEET_CONTROL_STATE_DIR` is set) must name a live `fleetd/__main__.py` process with the start time the file holds. A file left by a crash, or a reused pid, is refused.
+
+Otherwise the child is skipped as before, with `  not queued <TID> (blocked; the running fleetd does not hold waiting entries)` and one line that says why.
+
+**Lost children.** A child is lost when it has `dispatch: true` and a `dispatched_at` stamp (ticket-auto-pipeline 0.223.19 and later write it), its stage is still `Backlog` or none, and it has no outbox, no pipeline log, no run file, no queue entry and no live worker, in an epic that is not stopped. Every dispatch queues a lost child again (waiting or ready, never with the person mark) and prints `  requeued <TID>`. A child without `dispatched_at`, and a child that ever left `Backlog`, is never lost. So a stop followed by `--resume` brings a waiting chain back.
+
+**The ways past a wait.** `bash fleet-controller/bin/fleet-start.sh <TID>`, from a person's terminal, re-stamps the ticket's queued entry with `by: person`, a new `timestamp` and `wait_for_blockers: false`, so the ticket starts at fleetd's next queue pass whether its blockers are done or not (and with fresh loop limits, below). This plugin script is not the workspace's own `fleet-start.sh` that starts fleetd (`docs/process-supervision.md`). Cancelling the waiting ticket (`/ticket-cancel`) drops its entry with one notice. Stopping the epic purges its entries.
+
+**What a person sees.** `GET /health` has `queue_waiting` and a `blocked` list: each waiting ticket, its open blockers with a code, and `since`. `queue_depth` counts only entries that may start. While every slot is taken the queue pass returns early and `blocked` is not refreshed. A wait that needs a person (a cancelled blocker, a closed or misdirected pull request, an unreadable list, a circle) gets one notice per ticket and code. A ticket that waits more than 24 × `FLEET_ABANDON_WARN_HOURS` gets one `LONG_WAIT` notice. The age of a wait is its queue entry's own `timestamp`, so a fleetd restart does not reset it. A waiting entry gives no `queued-wait` row in `detect_abandoned`.
+
+**Rollback.** Before going back to a fleetd older than 0.139.16, stop each epic that has waiting entries (`GET /health` `blocked` lists them), then dispatch it with `--resume` after the downgrade. An older fleetd reads a waiting entry as a normal one and starts it at once.
+
+### A person's start gives fresh loop limits (fleet 0.139.15)
+
+When a fleetd that is not managed takes a queue entry with `by: person`, it writes the audit line `META|ticket-start|info|by=person epoch=<n> from-line=<l>` into the ticket's log and a row in `fleetd-starts.json`. From then on fleetd and the worker's router count `ITERATION`, `PR_FEEDBACK_CYCLE`, `RECONCILE_CYCLE` and `VERIFY_ATTEMPTS` only after line `<l>`. The worker learns the point from `FLEET_START_POINT`, which fleetd sets per spawn (ticket-auto-pipeline `lib/start-point.sh`). The entries with `by: person` come from `fleet_dispatch_initiative --by-person` (the script run from a terminal, and `POST /dispatch`), `fleet_requeue_dead_letter` and `bin/fleet-start.sh`, each only when `fleet_not_agent` holds. fleetd's own restarts, the auto sweep and a call from a Claude session reset nothing. At most `VERIFY_RESET_MAX` (default 2) resets count over the ticket's whole life, shared with `verify-attempts-reset.sh` resets. Past the cap the ticket still starts, with no reset and one notice. A managed fleetd keeps its start records in the ledger instead.
 
 ### Spawn Queue Format
 
 ```jsonl
 {"tid":"CRE-101","reason":"planned-dispatch from INIT-42","timestamp":"2026-07-15T10:00:00Z","restarts":0,"dispatch_type":"initial","generation":1}
 ```
+
+Optional keys: `wait_for_blockers` (`true`: fleetd holds the entry until every blocker is done) and `by` (`person`: a person's start, which gives fresh loop limits). `by`, `timestamp` and `wait_for_blockers` are the keys a re-stamp may change (`QUEUE_CLAIM_KEYS`).
 
 **Location**: `{state_dir}/fleet-{instance}-spawn-queue.jsonl`
 
@@ -290,6 +317,8 @@ All persistent state is workspace-relative — survives host reboot:
 | `{state_dir}/{tid}-fence` | Generation fence marker | JSON: tid, fenced_generation, fenced_at |
 | `{state_dir}/{tid}-last-generation` | Preserved last-known generation (written before a stale registry entry is deleted) | JSON: generation |
 | `{state_dir}/fleet-{instance}-spawn-queue-dead-letter.jsonl` | Entries that could not be enqueued or restarted | JSONL, human-readable and replayable |
+| `{state_dir}/fleetd-starts.json` | A person's start records, not managed (control directory with `FLEET_CONTROL_STATE_DIR`; a worker cannot write it only with the two-user split). Written from the first person's entry on; a row counts only when the log holds the matching audit line | JSON, written and read by fleetd only |
+| `{state_dir}/fleetd-queue-waits.on` | Says that the running fleetd holds waiting entries; written at start, removed at exit (control directory with `FLEET_CONTROL_STATE_DIR`) | `FLEETD_PID=` and `FLEETD_START=` lines |
 
 `state_dir` resolves to `FLEET_STATE_DIR` (env var) or falls back to the workspace directory.
 

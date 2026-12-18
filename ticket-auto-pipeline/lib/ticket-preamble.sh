@@ -178,6 +178,31 @@ _tp_context_field() {
   claude_md_field "$project_dir/CLAUDE.md" "$varname" || true
 }
 
+# _tp_open_blockers <TID> <logs dir> <repos root>
+# Prints the ticket's `blocked_by` ids that are not done by
+# ticket_pipeline_merge_state (the rule fleet dispatch uses), comma-separated,
+# or nothing. Nothing also when the manifest cannot be read: a warning is
+# never a guess. Runs in a subshell, so manifest-read.sh and REPOS_ROOT stay
+# out of the caller. Ids that are not plain ticket ids are skipped.
+_tp_open_blockers() {
+  local tid="$1" logs_dir="$2" repos_root="$3"
+  [ -n "$repos_root" ] && [ -f "$_TP_LIB_DIR/manifest-read.sh" ] || return 0
+  (
+    export REPOS_ROOT="$repos_root"
+    # shellcheck source=manifest-read.sh
+    source "$_TP_LIB_DIR/manifest-read.sh" 2>/dev/null || exit 0
+    _json=$(get_ticket_manifest_field "$tid" blocked_by 2>/dev/null) || exit 0
+    [ -n "$_json" ] || exit 0
+    _open=""
+    while IFS= read -r _b; do
+      [[ "$_b" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ ]] || continue
+      ticket_pipeline_merge_state "$_b" "$logs_dir" >/dev/null 2>&1 && continue
+      _open="${_open:+${_open},}${_b}"
+    done < <(printf '%s\n' "$_json" | jq -r '.[]? | strings' 2>/dev/null)
+    printf '%s' "$_open"
+  )
+}
+
 # Emit `KEY=value` lines for every project-context field.
 # Usage: ticket_preamble_project_context [PROJECT_DIR]
 ticket_preamble_project_context() {
@@ -491,6 +516,10 @@ _tp_log_dir_anchor() {
 #       append DASHBOARD_CMD_LOG / DASHBOARD_CMD_FLEET to the result block. A
 #       /ticket-auto invocation is one process spanning every phase, so each
 #       one is a new run; fleetd never passes this (see the 0.55 comment).
+#       Outside a fleetd worker (no FLEET_WORKER_PID, FLEET_GENERATION or
+#       TICKET_RUN_TRIGGER=fleetd) it also checks the ticket's `blocked_by`:
+#       with a blocker not done, one stderr warning that says how to stop and
+#       `META|blockers|warn|open: <ids>`. It never stops the run.
 #   ANNOUNCE_START=true  record the `START → APPRAISE` phase-transition gate
 #       heartbeat, at most once per heartbeat log.
 # With none of them the fleetd path is byte-identical to before they existed.
@@ -872,6 +901,19 @@ ticket_preamble_run() {
   fi
   if ! grep -q '^[^|]*|META|from-planned|' "$LOG_VIEW" 2>/dev/null; then
     _plog "$LOG_FILE" "META" "from-planned" "info" "$FROM_PLANNED"
+  fi
+
+  # A hand run of a blocked ticket (dispatch-faults-everywhere 6.1): warn,
+  # never stop. Only the manual router outside a fleetd worker; fleetd holds
+  # a waiting queue entry itself, and its path stays byte-identical.
+  if [ "$NEW_RUN" = "true" ] && [ -z "${FLEET_WORKER_PID:-}" ] &&
+    [ -z "${FLEET_GENERATION:-}" ] && [ "${TICKET_RUN_TRIGGER:-}" != "fleetd" ]; then
+    local _tp_open=""
+    _tp_open=$(_tp_open_blockers "$TICKET_ID" "$LOGS_DIR" "${_ctx[REPOS_ROOT]}") || _tp_open=""
+    if [ -n "$_tp_open" ]; then
+      echo "ticket_preamble_run: warning: ${TICKET_ID} is blocked by ${_tp_open}, which are not done. This run goes on. To stop it, press Ctrl-C, or retire the ticket with /ticket-cancel ${TICKET_ID}." >&2
+      _plog "$LOG_FILE" "META" "blockers" "warn" "open: ${_tp_open}"
+    fi
   fi
 
   if [ "$ANNOUNCE_START" = "true" ] &&

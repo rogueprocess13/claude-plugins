@@ -550,6 +550,25 @@ none. The ticket still needs a person's click, and every other rule holds. The
 other way round, a ticket of another ledger that is in `dropped` is not done
 even when it was merged: start the waiting ticket itself.
 
+**Not only when managed** (dispatch-faults-everywhere, fleet 0.139.16 and
+0.139.17). A fleetd that is not managed also holds an entry with
+`wait_for_blockers: true` until its blockers are done. There is no ledger
+then, so every blocker is asked about with `ticket_pipeline_merge_state`, at
+most once a minute; a blocker that is itself queued is not done, with no
+call. A pass spends at most 5 seconds on this (10 when managed), under the
+supervisor's lock. The codes and notices above are the same, except
+`EPIC_STOPPED`: a stop purges the epic's entries instead. Not managed,
+`blocked` rows also have `since`, the entry's own `timestamp`, and a ticket
+that waits more than 24 × `FLEET_ABANDON_WARN_HOURS` gets one `LONG_WAIT`
+notice. A cancelled waiting ticket is dropped with one `TICKET_CANCELLED`
+notice. `fleet_dispatch_initiative` writes waiting entries itself when the
+running fleetd says it can hold them (`docs/fleet-controller.md`, "Waiting
+children"). The way past a wait is
+`bash fleet-controller/bin/fleet-start.sh <TID>` from a person's terminal; a
+managed deployment refuses it and names the dashboard. Not managed, "done"
+rests on the blocker's log and the merge observations, both files a worker
+can write, as the dispatch script's own check always did.
+
 **Initiatives** are started in the dashboard, which queues the tickets it has
 shown. `POST /dispatch` answers 409 `USE_DASHBOARD`, and
 `fleet_dispatch_initiative` returns 4; neither writes anything. Both could also

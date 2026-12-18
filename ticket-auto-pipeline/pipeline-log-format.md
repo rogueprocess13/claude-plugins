@@ -214,6 +214,14 @@ echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|mode-change|warn|auto (was semi-auto)"
 The mode is the strictest `META|autonomy` line (`lib/autonomy.sh`; none is `manual`). A
 stricter new mode also appends `META|autonomy|info|<new>` after `mode-change`.
 
+### Blockers and starts (dispatch-faults-everywhere)
+
+- `META|blockers|warn|open: <ids>`: a hand run (`NEW_RUN=true`, not a fleetd worker) of a ticket
+  whose `blocked_by` ids are not done. A warning only; nothing reads it.
+- `META|ticket-start|info|by=person epoch=<n> from-line=<l>`: fleetd (not managed) took a
+  person's entry; with its record the loop counters count after line `<l>` (`lib/start-point.sh`).
+  Alone it resets nothing, but uses up one `VERIFY_RESET_MAX` reset.
+
 ### Auto-mode entries (auto-mode-no-complexity-hold)
 
 - `GATE|gate|done|auto-approved (<class> + auto, <human|policy>, open_human=<n>)`: entry-gate

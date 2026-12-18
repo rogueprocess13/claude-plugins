@@ -17,6 +17,44 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.20 (2026-12-18) — dispatch-faults-everywhere slice 6: docs and the hand-run warning
+
+- **A hand run of a blocked ticket warns.** `lib/ticket-preamble.sh`, with `NEW_RUN=true` (the manual router) and outside a fleetd worker (no `FLEET_WORKER_PID`, no `FLEET_GENERATION`, `TICKET_RUN_TRIGGER` not `fleetd`), reads the manifest's `blocked_by` and checks each id with `ticket_pipeline_merge_state`, the rule fleet dispatch uses. With a blocker not done it prints one stderr line that names the blockers and says how to stop (`Ctrl-C`, or `/ticket-cancel <ID>`), and writes `META|blockers|warn|open: <ids>`. The run goes on: it never stops, and nothing reads the line. No manifest, no `REPOS_ROOT` or an unreadable manifest: nothing is said. fleetd's phase dispatch and a fleetd worker are byte-identical to before. Tests: four cases in `lib/tests/test-ticket-preamble.sh`.
+- **Docs.** Root, pipeline and fleet-controller `CLAUDE.md` (waiting children, fresh loop limits, the `start-point.sh` row); `pipeline-log-format.md` (`META|blockers`, `META|ticket-start`); fleet-controller `docs/fleet-controller.md` (waiting children, a person's start, `bin/fleet-start.sh`, the queue keys, two state files, the detectors), `docs/control-recorded-facts.md` ("Waiting for other tickets" is no longer managed only), `docs/control-trust-debt.md` (what one user still allows, the waits, `bin/fleet-start.sh`) and `docs/phase-transitions.md` (the queue pass before the first step). No fleet-controller code changed.
+
+### Behaviour change at default settings (dispatch-faults-everywhere, all slices)
+
+Default: no deployment file, `FLEET_PHASE_DISPATCH_ENABLE=false`, `FLEET_AUTO_DISPATCH=false`, `FLEET_CONTROL_FACTS=false`, no `FLEET_CONTROL_STATE_DIR`. fleet-controller 0.139.17 and ticket-auto-pipeline 0.223.20 together.
+
+| What | Before | After |
+|---|---|---|
+| A person's epic dispatch with a child whose blocker is not done, and the running fleetd holds waiting entries | Child skipped, `blocked` line, `dispatch` stays `false`, nothing written down | Child queued with `wait_for_blockers: true`, reason `planned-dispatch from <EPIC>`, `dispatch: true` and `dispatched_at` stamped, line `  waiting <TID> (queued; waits for <B>: <why>)`. It uses no slot and starts by itself when every blocker is done by `ticket_pipeline_merge_state` |
+| The same, the running fleetd is older or none runs | as above | Skipped as before, with `  not queued <TID> (blocked; the running fleetd does not hold waiting entries)` and one line that says why. The dispatch asks `--queue-waits` (fleetd's own call), then `GET /health` `capabilities` (3 seconds; an answer without `queue-waits` is a no), then, only when fleetd does not answer, `fleetd-queue-waits.on` |
+| The same, with `FLEET_AUTO_DISPATCH=true` | Skipped on each sweep, queued on the first sweep after the blocker is done | Queued to wait on the first sweep. Later sweeps find it queued |
+| A queue entry with `wait_for_blockers: true` from anywhere (the external dashboard, a hand edit) | Ignored: the ticket starts at once | Waits |
+| Any other queue entry | No blocker check | No blocker check |
+| A dispatched child that lost its entry before it ever started | n/a | Queued again by the next dispatch (`requeued <TID>`), only with `dispatched_at` in its manifest, stage `Backlog` or none, and no outbox, log, run file, queue entry or live worker. Reported as `lost` until then. A child stamped before 0.223.19, and one that ever left `Backlog`, is never lost |
+| A cancelled waiting ticket | n/a | Its entry is dropped with one `TICKET_CANCELLED` notice |
+| `GET /health` | `queue_depth` | Also `capabilities: ["queue-waits"]`, `queue_waiting`, and `blocked` (each waiting ticket, its open blockers with a code, `since`). `queue_depth` counts entries that may start. While every slot is taken, `blocked` is not refreshed |
+| Slack | nothing | One notice per ticket and code for a wait that needs a person (`blockers.PERSON_TEXT`), and one `LONG_WAIT` notice after 24 × `FLEET_ABANDON_WARN_HOURS` (default 24 hours), aged from the entry's own `timestamp`. Log only when Slack is not set up |
+| `detect_abandoned` | `queued-wait` row for every old entry | No row for a waiting entry |
+| `detect_blocked_by` | "unblocked" when any blocker is done | "unblocked" only when every blocker is done |
+| `/ticket-auto <ID>` by hand on a blocked ticket | runs | Runs, with one stderr warning that says how to stop and `META|blockers|warn|open: <ids>` in the log |
+| Dispatch summary, `POST /dispatch` answer | `blocked N` | `blocked N` counts children left out of the queue. Also `waiting N`, `requeued N`, `person-start N` (each only when not 0), and `waiting` and `requeued` arrays |
+| `by: person` on queue entries | managed only | In every deployment, only when `fleet_not_agent` holds: `fleet_dispatch_initiative --by-person` (its `__main__` from a terminal, and `POST /dispatch`), `fleet_requeue_dead_letter`, and the new `bin/fleet-start.sh <TID>` (an interactive terminal; refused when managed). Called without the mark, a writer writes the entry without `by` and prints one line; the auto sweep stays quiet |
+| fleetd takes a `by: person` entry | counters run on | A start record in `fleetd-starts.json` (within the cap), the audit line `META|ticket-start|info|by=person epoch=<n> from-line=<l>`, and `FLEET_START_POINT=<tid>:<generation>:<l>:<epoch>` for each worker of the ticket. fleetd and the worker's `detect-resume.sh` and `verify-checkpoint.sh` count only after line `<l>`. Kept across fleetd restarts |
+| The cap | n/a | `VERIFY_RESET_MAX` (default 2) resets over the ticket's whole life, shared with `verify-attempts-reset.sh` resets. Past it: the ticket starts with no reset and one notice, `<TID>: limits not reset, the cap of <n> resets is reached (VERIFY_RESET_MAX)` |
+| A `by: person` entry the external dashboard queues | no effect | Resets the limits once, within the cap, when fleetd takes it. An entry queued before this version's `since` resets nothing |
+| fleetd's own restarts, reaps, parks, start-up reconcile, auto dispatch | counters run on | unchanged |
+| New files (state directory; control directory with `FLEET_CONTROL_STATE_DIR`) | none | `fleetd-starts.json`, written the first time the queue holds a person's entry (no file while none comes), and `fleetd-queue-waits.on`, written at start and removed at exit |
+| Cost | none | At most one `ticket_pipeline_merge_state` call per open blocker a minute, and at most 5 seconds of a queue pass under `_state_lock`, only while a waiting entry exists. One `GET /health` call (at most 3 seconds) per dispatch that meets a blocked child |
+
+Managed: no change. Two-user split: as above, but `fleetd-starts.json` and the queue are control's, so a worker cannot make a person's start.
+
+**What one user still allows.** A worker runs as the same Linux user as fleetd. It can write the queue file, or read the 0600 token file and call `POST /dispatch`, and so make a `by: person` entry: that resets its ticket's four loop counters, at most `VERIFY_RESET_MAX` times over the ticket's life. Before, it could reset them all by deleting lines of its own log, so this is not worse. It can also set `wait_for_blockers: false` in the queue file, or plant `fleetd-queue-waits.on` naming a busy older fleetd, and so start a child early, as removing a `blocked_by` edge always could. Details: `fleet-controller/docs/control-trust-debt.md`, section 5.
+
+**Rollback.** Before going back to a fleetd older than 0.139.16, stop each epic that has waiting entries (`GET /health` `blocked` lists them), and dispatch it with `--resume` after the downgrade.
+
 ## fleet-controller 0.139.17, ticket-auto-pipeline 0.223.19 (2026-12-18) — dispatch-faults-everywhere slice B2: dispatch queues a blocked child to wait
 
 - **A blocked child is queued to wait.** `fleet_dispatch_initiative` queues a child whose `blocked_by` tickets are not all done with `wait_for_blockers: true`, reason `planned-dispatch from <EPIC>`, and stamps its manifest `dispatch: true` (before: skipped, nothing written down, looked at again only by the next dispatch). It prints `  waiting <TID> (queued; waits for <B>: <why>)`; a dry run prints `  would wait <TID> (would be queued; ...)` and writes nothing. fleetd (0.139.16 and later) holds the entry, using no slot, and starts it when every blocker is done. One person's dispatch of an epic now starts a whole chain in order, with `FLEET_AUTO_DISPATCH` off.
