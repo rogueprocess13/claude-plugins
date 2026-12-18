@@ -17,6 +17,12 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.16 / fleet-controller 0.139.14 (2026-12-18) — dispatch-faults-everywhere slice R3: the router can count from a start point
+
+- **New `lib/start-point.sh`.** `start_point_line <tid> <log>` reads `FLEET_START_POINT=<tid>:<generation>:<line>:<epoch>` and prints `<line>` only inside a fleetd worker (`FLEET_WORKER_PID`), in a deployment that is not managed, for the ticket being counted, for the worker's own `FLEET_GENERATION`, for a line within the log's whole lines, when the first `META|ticket-start` line after that point has status `info` and names `from-line=<line>` and `epoch=<epoch>`, and when the epoch and the number of earlier `META|ticket-start` lines stay within `VERIFY_RESET_MAX`. Otherwise it prints `0`. The rule is a numbered table in the file's header; fleetd will mirror it as `start_book.row_ok`, over the shared case table `lib/tests/fixtures/start-point/rows.tsv`.
+- **`detect-resume.sh`** counts `ITERATION`, `PR_FEEDBACK_CYCLE` and `RECONCILE_CYCLE` over the log lines after the start point. **`verify-checkpoint.sh`** (`verify_attempt_count`, hence `VERIFY_ATTEMPTS` and `verify-retry-decide.sh`, and the checkpoint scope) takes the start point and the `reset|` lines of `<log>.verify-ctl` under one budget of `VERIFY_RESET_MAX` reset points, in order of log position, a `reset|` line first on a tie (`start_point_verify_reset`; cases in `lib/tests/fixtures/start-point/budget.tsv`).
+- **Inert.** Nothing sets `FLEET_START_POINT` yet: fleetd sets it from slice R1 on. With the name unset every counter is as before (the frozen `test-control-facts-off-detect-resume.sh` fixture is unchanged); a managed deployment ignores it.
+- **fleet-controller 0.139.14.** `FLEET_START_POINT` is never inherited (`worker_env._NEVER_INHERITED`): a value in fleetd's own environment reaches no worker or sidecar in either mode, and no helper (`worker_env._HELPER_DROPPED`, so `helper.environ_with` drops it too); the name is on no list. R1 adds it per spawn.
 ## 0.223.15 / fleet-controller 0.139.13 (2026-12-18) — workspace-claude-md slice 3: the generator
 
 Inert: nothing in the pipeline runs the generator, and a wiki without

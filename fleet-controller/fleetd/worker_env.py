@@ -105,6 +105,12 @@ _NEVER_INHERITED = ('FLEET_PLAYWRIGHT_MCP_CONFIG',
                     # (a sidecar, or a value left in the service unit) would
                     # point a reader at facts fleetd does not keep.
                     'FLEET_CONTROL_FACTS_DIR',
+                    # dispatch-faults-everywhere: where a person last
+                    # started the ticket (the pipeline's start-point.sh).
+                    # Only the spawn code may set it, per spawn and with
+                    # that spawn's generation; a copy from fleetd's own
+                    # environment never reaches a worker or a sidecar.
+                    'FLEET_START_POINT',
                     # control-recorded-facts slice 5 (D12): fleetd sets
                     # them for its own merge-poll helper only. A leftover
                     # value would make a worker's finalize sweep judge
@@ -210,6 +216,12 @@ def never_rule(name):
         if fnmatch.fnmatchcase(upper, pattern):
             return RULE_CONTROL_SECRET
     return None
+
+
+# Names a helper never gets from fleetd's own environment either. Most of
+# `_NEVER_INHERITED` is for workers only (a helper needs the script root, for
+# one); these are set per spawn and mean nothing in another process.
+_HELPER_DROPPED = ('FLEET_START_POINT',)
 
 
 # ── The helper kind's lists (`narrow` mode) ─────────────────────────────────
@@ -493,13 +505,15 @@ def build_env(kind, mode, environ, fleet_values, extra_env):
     pair is never in the result: the spawn backend sets it.
 
     kind: a sidecar gets the `inherit` start set whatever the mode. A
-    helper gets all of `environ` plus `fleet_values` and `extra_env`, values
-    as given, in both modes: a worker mode does not change a helper, and
+    helper gets all of `environ` but `_HELPER_DROPPED`, plus `fleet_values`
+    and `extra_env`, values as given, in both modes: a worker mode does not change a helper, and
     `helper.py` narrows what this returns when `FLEET_HELPER_ENV_MODE` says
     so (`narrow_helper_env`).
     """
     if kind == KIND_HELPER:
         env = dict(environ)
+        for name in _HELPER_DROPPED:
+            env.pop(name, None)
         env.update(fleet_values or {})
         env.update(extra_env or {})
         return env
