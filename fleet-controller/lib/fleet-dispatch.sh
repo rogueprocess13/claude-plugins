@@ -463,9 +463,13 @@ _fleet_queue_append() {
 # whole purpose: distinguishing a stale leftover entry for a genuinely
 # finished ticket from an intentional requeue.
 #
-# In a managed deployment the entry also says `by: person` and gets the time
-# of this call: fleetd starts a ticket only for a person, and an entry's time
-# is what tells a new start from a used one. Elsewhere neither is written.
+# Run by a person (fleet_not_agent: no agent session, no fleetd worker), the
+# entry also says `by: person` and gets the time of this call, in every
+# deployment (dispatch-faults-everywhere R2). Managed, fleetd starts a ticket
+# only for a person; not managed, fleetd gives the ticket fresh loop limits
+# for it (start_book.py). An entry's time is what tells a new start from a
+# used one. Without the mark the entry has neither, and one stderr line says
+# that the start gives no fresh limits.
 #
 # Exit codes and dead-letter behavior are identical to _fleet_queue_append
 # (0 = appended, 1 = re-dead-lettered — queue contention, not resolved by the
@@ -474,8 +478,10 @@ fleet_requeue_dead_letter() {
   local entry="$1"
   local queue_file="$2"
   local stamped add='{override_terminal: true}'
-  if fleet_managed; then
+  if fleet_not_agent; then
     add='{override_terminal: true, by: "person", timestamp: (now | strftime("%Y-%m-%dT%H:%M:%SZ"))}'
+  else
+    fleet_no_person_mark_say "fleet_requeue_dead_letter"
   fi
   stamped=$(echo "$entry" | jq -c ". + $add" 2>/dev/null)
   if [ -z "$stamped" ]; then
@@ -483,6 +489,21 @@ fleet_requeue_dead_letter() {
     return 1
   fi
   _fleet_queue_append "$stamped" "$queue_file" "requeue-contention-exhausted"
+}
+
+# fleet_person_mark <entry_json> — the entry with `by: "person"` and the time
+# of this call (ISO, seconds), as a person's start is written: fleetd takes
+# it as a start (enforce.start_rule `record`). Only for a caller with the
+# person mark and fleet_not_agent; prints nothing on malformed input.
+fleet_person_mark() {
+  printf '%s' "$1" | jq -c '. + {by: "person", timestamp: (now | strftime("%Y-%m-%dT%H:%M:%SZ"))}' 2>/dev/null
+}
+
+# fleet_no_person_mark_say <who> — the one line a writer without the person
+# mark prints (stderr): its entries start the ticket but give no fresh loop
+# limits.
+fleet_no_person_mark_say() {
+  echo "${1}: no person's mark (an agent session, a fleetd worker or an automatic call): the queued start gives no fresh loop limits. A person starts with fresh limits from their own terminal (fleet-start.sh, fleet-dispatch.sh) or the dashboard." >&2
 }
 
 # Source fleet-reconcile.sh for the campaign-resume hook (Step 1.75) and its
@@ -608,9 +629,12 @@ _fleet_dispatch_initiative_locked() {
   local initiative_id="$1"
   local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
   local resume="${3:-false}"
-  local reconcile_person=""
+  local reconcile_person="" person_mark=false
   if [ "${4:-false}" = "true" ]; then
     reconcile_person=person
+    # The entries say `by: person` only while the mark still holds where
+    # they are written (dispatch-faults-everywhere R2).
+    fleet_not_agent && person_mark=true
   fi
   local queue_file
   queue_file=$(_fleet_queue_file "$workspace")
@@ -770,7 +794,8 @@ _fleet_dispatch_initiative_locked() {
         FLEET_RECONCILE_EPIC="$initiative_id" \
         FLEET_RECONCILE_DRY_RUN="$dry_run" \
         fleet_reconcile_orphans "$workspace" "$queue_file" "" \
-        "$(_fleet_stop_pinned_tids "$workspace")" "$reconcile_person"
+        "$(_fleet_stop_pinned_tids "$workspace")" "$reconcile_person" \
+        "$([ "$person_mark" = true ] && echo mark)"
     )
     echo "$reconcile_out"
     if [ "$dry_run" = "true" ]; then
@@ -1028,6 +1053,9 @@ _fleet_dispatch_initiative_locked() {
       --argjson generation 1 \
       --arg dispatch_type "initial" \
       '{tid: $tid, reason: $reason, timestamp: $timestamp, restarts: $restarts, dispatch_type: $dispatch_type, generation: $generation}')
+    if [ "$person_mark" = true ]; then
+      entry=$(jq -c '. + {by: "person"}' <<<"$entry")
+    fi
 
     if [ "$dry_run" = "true" ]; then
       echo "[DRY-RUN] would enqueue: ${entry}"
@@ -1048,6 +1076,11 @@ _fleet_dispatch_initiative_locked() {
     fi
     enqueued=$((enqueued + 1))
   done <<<"$sorted"
+
+  if [ "$dry_run" != "true" ] && [ "$person_mark" != true ] &&
+    [ $((enqueued + resume_count)) -gt 0 ]; then
+    fleet_no_person_mark_say "fleet_dispatch ${initiative_id}"
+  fi
 
   # Summary is the LAST stdout line — the supervisor's dispatch_epic keeps it
   # as `message` and parses the per-tid `  resumed`/`  blocked`/`  enqueued`

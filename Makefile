@@ -231,6 +231,7 @@ test-lib:
 	bash fleet-controller/lib/tests/test-fleet-dashboard-spawn-hold.sh
 	bash fleet-controller/lib/tests/test-fleetd-http.sh
 	bash fleet-controller/lib/tests/test-fleet-dispatch.sh
+	bash fleet-controller/lib/tests/test-fleet-start.sh
 	bash fleet-controller/lib/tests/test-fleet-reconcile.sh
 	bash fleet-controller/lib/tests/test-fleet-feedback.sh
 	bash fleet-controller/lib/tests/test-fleet-jq16-empty-input.sh

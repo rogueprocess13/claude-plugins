@@ -867,24 +867,45 @@ test_managed_refuses_an_initiative() {
   [ "$rc" != 4 ] && ! grep -q 'in the dashboard' <<<"$out"
 }
 
-# A person's requeue begins a run when managed: it says who, and when.
-# Without it the entry is, byte for byte, what it always was.
-test_requeue_says_by_person_only_when_managed() {
-  local ws mode entry plain='{"tid":"CRE-200","timestamp":"2026-01-01T00:00:00Z","override_terminal":true}'
+# A person's requeue says who, and when, in every deployment
+# (dispatch-faults-everywhere R2): fleetd gives the ticket fresh loop limits
+# for it when not managed, and starts it at all only for a person when
+# managed. An agent session or a fleetd worker gets the entry as it always
+# was, byte for byte, and one line that says it gives no fresh limits.
+test_requeue_says_by_person_for_a_person() {
+  local ws var out entry plain='{"tid":"CRE-200","timestamp":"2026-01-01T00:00:00Z","override_terminal":true}'
   ws=$(_setup_workspace)
   entry='{"tid":"CRE-200","timestamp":"2026-01-01T00:00:00Z"}'
-  bash -c "source '$LIB_DIR/fleet-dispatch.sh'
+  local unset_all=(env -u CLAUDE_CODE_SESSION_ID -u FLEET_WORKER_PID -u FLEET_GENERATION)
+  "${unset_all[@]}" bash -c "source '$LIB_DIR/fleet-dispatch.sh'
     _FLEET_DEPLOYMENT_FILE=/nonexistent
     fleet_requeue_dead_letter '$entry' '$ws/none'" >/dev/null 2>&1
-  _as_deployment 'two_user=1 managed=0 code=-' \
+  _as_deployment_person() { "${unset_all[@]}" bash -c "
+    source '$LIB_DIR/fleet-dispatch.sh'
+    _FLEET_DEPLOYMENT_FILE=/dev/null
+    _fleet_spawner_run() { echo '$1'; }
+    $2"; }
+  _as_deployment_person 'two_user=1 managed=0 code=-' \
     "fleet_requeue_dead_letter '$entry' '$ws/two'" >/dev/null 2>&1
-  _as_deployment 'two_user=1 managed=1 code=-' \
+  _as_deployment_person 'two_user=1 managed=1 code=-' \
     "fleet_requeue_dead_letter '$entry' '$ws/managed'" >/dev/null 2>&1
-  local ok=0
-  [ "$(cat "$ws/none")" = "$plain" ] && [ "$(cat "$ws/two")" = "$plain" ] &&
+  local ok=0 f
+  for f in none two managed; do
     jq -e '.by == "person" and .override_terminal and
-      (.timestamp | fromdateiso8601) > (now - 60)' "$ws/managed" >/dev/null || ok=1
-  [ "$ok" = 0 ] || tail -n +1 "$ws"/* >&2
+      (.timestamp | fromdateiso8601) > (now - 60)' "$ws/$f" >/dev/null || {
+      echo "$f: $(cat "$ws/$f" 2>/dev/null)" >&2
+      ok=1
+    }
+  done
+  for var in CLAUDE_CODE_SESSION_ID FLEET_WORKER_PID FLEET_GENERATION; do
+    out=$("${unset_all[@]}" "$var=1" bash -c "source '$LIB_DIR/fleet-dispatch.sh'
+      _FLEET_DEPLOYMENT_FILE=/nonexistent
+      fleet_requeue_dead_letter '$entry' '$ws/agent-$var'" 2>&1 >/dev/null)
+    [ "$(cat "$ws/agent-$var")" = "$plain" ] && grep -q 'gives no fresh loop limits' <<<"$out" || {
+      echo "$var: $(cat "$ws/agent-$var" 2>/dev/null) / $out" >&2
+      ok=1
+    }
+  done
   rm -rf "$ws"
   return "$ok"
 }
@@ -1692,6 +1713,51 @@ test_dispatch_passes_a_persons_mark_to_the_reconcile() {
   rm -f "$entry"
 }
 
+# dispatch-faults-everywhere R2: a person's dispatch (--by-person, with the
+# mark still holding where the entries are written) queues every new child
+# and every campaign resume with `by: person`, so fleetd gives each fresh
+# loop limits. Without --by-person, or in an agent session or a fleetd worker
+# with it, the entries carry no `by`, and one stderr line says so.
+test_dispatch_marks_a_persons_entries() {
+  local ws repos_root flag var want err queue_file n=0
+  for case in 'by-person:' ':' 'by-person:CLAUDE_CODE_SESSION_ID' \
+    'by-person:FLEET_WORKER_PID' 'by-person:FLEET_GENERATION'; do
+    flag=${case%%:*} var=${case#*:}
+    n=$((n + 1))
+    ws=$(_setup_workspace)
+    repos_root=$(mktemp -d)
+    _test_plog "$ws" "TEST-1"
+    queue_file="${ws}/fleet-test-mark${n}-spawn-queue.jsonl"
+    err=$(env -u CLAUDE_CODE_SESSION_ID -u FLEET_WORKER_PID -u FLEET_GENERATION \
+      ${var:+"$var=1"} bash -c "
+      FLEET_INSTANCE_ID=test-mark${n} REPOS_ROOT='$repos_root'
+      FLEET_AUTO_RESTART=true
+      TICKET_FLOW_LOCK_DIR='$ws/no-flow-locks'
+      FLEET_PIPELINE_LOG_DIR='$ws'
+      source '$LIB_DIR/fleet-dispatch.sh'
+      $(declare -f _seed_epic _seed_readiness _seed_child _seed_campaign_fixture _mock_epic_no_directive)
+      _seed_campaign_fixture '$repos_root'
+      _mock_epic_no_directive
+      fleet_dispatch_initiative 'INIT-42' '$ws' ${flag:+--$flag} >/dev/null
+    " 2>&1 || true)
+    want='[]'
+    [ "$flag" = by-person ] && [ -z "$var" ] && want='["person","person"]'
+    local got
+    got=$(jq -sc '[.[] | select(.tid == "TEST-1" or .tid == "TEST-2")] |
+      if length == 2 then [.[].by // empty] else "entries: \(length)" end' "$queue_file" 2>/dev/null)
+    local said=0
+    grep -q 'gives no fresh loop limits' <<<"$err" && said=1
+    if [ "$got" != "$want" ] || { [ "$want" = '[]' ] && [ "$said" != 1 ]; } ||
+      { [ "$want" != '[]' ] && [ "$said" != 0 ]; }; then
+      echo "case '$case': by=$got (want $want), line=$said; queue: $(cat "$queue_file" 2>/dev/null)" >&2
+      rm -rf "$repos_root" "$ws"
+      return 1
+    fi
+    rm -rf "$repos_root" "$ws"
+  done
+  return 0
+}
+
 test_dispatch_dry_run_resume_leaves_queue_untouched() {
   local ws repos_root
   ws=$(_setup_workspace)
@@ -1973,7 +2039,8 @@ _run "queue_entry_survives_restart" test_queue_entry_survives_simulated_restart
 _run "dead_letter_on_exhausted_retries" test_dead_letter_on_exhausted_retries
 _run "requeue_dead_letter_stamps_override_terminal" test_requeue_dead_letter_stamps_override_terminal
 _run "managed_refuses_an_initiative" test_managed_refuses_an_initiative
-_run "requeue_says_by_person_only_when_managed" test_requeue_says_by_person_only_when_managed
+_run "requeue_says_by_person_for_a_person" test_requeue_says_by_person_for_a_person
+_run "dispatch_marks_a_persons_entries" test_dispatch_marks_a_persons_entries
 _run "requeue_dead_letter_rejects_malformed_entry" test_requeue_dead_letter_rejects_malformed_entry
 _run "contended_append_retried_then_dead_lettered" test_contended_append_retried_then_dead_lettered
 _run "contended_append_retried_and_lands" test_contended_append_retried_and_lands
