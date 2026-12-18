@@ -795,8 +795,13 @@ _gate_held_resume() {
   } >"$tmpdir/logs/${tid}-pipeline.log"
   # GitHub #942: fleetd's gate-hold probe passed the entry gate on re-check
   # and appended the gate's pass line (gate_hold.py, `_append`).
-  [ "$hold" != "probe" ] ||
+  case "$hold" in probe | probe-reconcile-held)
     echo "2026-07-05T10:00:05Z|GATE|gate|done|auto-approved (complex + semi-auto + approved)" >>"$tmpdir/logs/${tid}-pipeline.log"
+    ;;
+  esac
+  # ...then gate reconcile (STEP_3_5) held again on a new question.
+  [ "$hold" != "probe-reconcile-held" ] ||
+    echo "2026-07-05T10:00:06Z|GATE|reconcile|done|cycle#1|held: 1 question still open" >>"$tmpdir/logs/${tid}-pipeline.log"
   # GitHub #820: the reapprove gate held the pr-iterate loop instead.
   [ "$hold" != "reapprove" ] || {
     echo "2026-07-05T10:00:03Z|GATE|gate|done|approved"
@@ -895,6 +900,19 @@ test_gate_probe_release_resumes_at_reconcile() {
   step=$(_gate_held_resume human edited probe)
   [ "$step" = "STEP_4" ] || {
     echo "human, edited plan, probe pass: expected STEP_4, got $step"
+    return 1
+  }
+  # Reconcile then held again and re-claim cleared the approval: the hold
+  # stands (GATE_HELD, resolved to GATE_STILL_HELD), never IMPLEMENT.
+  step=$(_gate_held_resume none bound probe-reconcile-held)
+  [ "$step" = "GATE_STILL_HELD" ] || {
+    echo "probe pass, reconcile held, approval cleared: expected GATE_STILL_HELD, got $step"
+    return 1
+  }
+  # A person approved again: back to gate reconcile, as on the manual path.
+  step=$(_gate_held_resume human bound probe-reconcile-held)
+  [ "$step" = "STEP_3_5" ] || {
+    echo "probe pass, reconcile held, approved again: expected STEP_3_5, got $step"
     return 1
   }
 }

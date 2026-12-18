@@ -30,7 +30,9 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
   intact), the same facts on which a held ticket resumed by hand goes there.
   Any other case keeps the old route, so the change adds no hold. fleetd's
   phase dispatch already resumed at `STEP_3_5` (the hold row's stored
-  position); the two now agree.
+  position); the two now agree. A gate-reconcile hold after the last gate
+  pass resumes as a hold (`GATE_HELD`), not at IMPLEMENT, so a reconcile
+  that holds again after a probe release stays held as on the manual path.
 - Tests: `fleet-controller/fleetd/tests/test_gate_hold_probe_resume.py` runs
   `reconcile_hold` with a passing probe and then the real `detect-resume.sh`;
   `lib/tests/test-detect-resume.sh` `test_gate_probe_release_resumes_at_reconcile`.

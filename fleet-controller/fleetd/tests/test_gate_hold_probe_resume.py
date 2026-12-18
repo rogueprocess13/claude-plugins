@@ -14,6 +14,7 @@ writes for a complex ticket a person approved in semi-auto mode
 test may reach.
 """
 
+import json
 import os
 import shutil
 import subprocess
@@ -138,6 +139,22 @@ class ProbeReleaseResumeTest(unittest.TestCase):
         self._write_log(f'{T}3Z|GATE|gate|fail|held: complex ticket')
         self._probe_release()
         self.assertEqual(self._resume_step(), 'STEP_3_5')
+
+    def test_reconcile_hold_after_the_probe_stays_held(self):
+        """Probe pass, STEP_3_5, reconcile holds on a new question and
+        `re-claim` clears the approval: the hold stands, never STEP_4."""
+        self._write_log(f'{T}3Z|GATE|gate|fail|held: complex ticket')
+        self._probe_release()
+        self.assertEqual(self._resume_step(), 'STEP_3_5')
+        with self.log.open('a') as fh:
+            fh.write(f'{T}6Z|GATE|reconcile|done|cycle#1|held: '
+                     '1 question still open\n')
+        manifest = next(self.repos.rglob('planner/manifest.json'))
+        data = json.loads(manifest.read_text())
+        data.update({'approved': False, 'approval_provenance': None})
+        manifest.write_text(json.dumps(data))
+        # GATE_HELD with no approval resolves to GATE_STILL_HELD.
+        self.assertEqual(self._resume_step(), 'GATE_STILL_HELD')
 
     def test_phase_dispatch_resumes_at_the_rows_position(self):
         """fleetd's phase dispatch resumes at the hold row's stored position

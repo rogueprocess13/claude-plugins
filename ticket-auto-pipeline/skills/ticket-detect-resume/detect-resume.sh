@@ -314,6 +314,17 @@ _entry_hold_released_unreconciled() {
     { [ -z "$ln_clean" ] || [ "$ln_clean" -lt "$ln_hold" ]; }
 }
 
+# _reconcile_hold_after_pass <LOG> — rc 0 when a gate-reconcile hold
+# (GATE|reconcile|done|…held:) comes after the log's last gate pass
+# (GATE|gate|done| or GATE|reconcile|done|clean). rc 1 when there is no
+# pass, no such hold, or the pass is the later one. Never fails.
+_reconcile_hold_after_pass() {
+  local log_view="$1" ln_pass ln_rec
+  ln_pass=$(grep -nE '^[^|]*\|GATE\|(gate\|done\||reconcile\|done\|clean)' "$log_view" 2>/dev/null | tail -1 | cut -d: -f1 || true)
+  ln_rec=$(grep -nE '^[^|]*\|GATE\|reconcile\|done\|.*held:' "$log_view" 2>/dev/null | tail -1 | cut -d: -f1 || true)
+  [ -n "$ln_pass" ] && [ -n "$ln_rec" ] && [ "$ln_rec" -gt "$ln_pass" ]
+}
+
 # _person_approved_current_plan — rc 0 when the manifest records a person's
 # approval (approved, provenance human, stage Ready) bound to the plan as it
 # stands: the facts on which a held ticket resumes at gate reconcile below.
@@ -324,7 +335,7 @@ _person_approved_current_plan() {
   [ "$(get_ticket_manifest_field "$TICKET_ID" approved 2>/dev/null)" = "true" ] || return 1
   [ "$(get_ticket_manifest_field "$TICKET_ID" approval_provenance 2>/dev/null)" = "human" ] || return 1
   [ "$(get_ticket_manifest_field "$TICKET_ID" stage 2>/dev/null)" = "Ready" ] || return 1
-  plan_binding_check "$TICKET_ID" >/dev/null 2>&1
+  plan_binding_check "$TICKET_ID" --log-file "$LOG_FILE" >/dev/null 2>&1
 }
 
 # _last_entry_hold_text <LOG> — the message of the log's last entry-gate
@@ -440,6 +451,11 @@ else
     # after an earlier pass and nothing was implemented since. The branch
     # below would match the earlier pass and skip the hold; here the later
     # line decides. semi-auto and manual keep the order below.
+    RESUME_STEP="GATE_HELD"
+  elif _reconcile_hold_after_pass "$LOG_VIEW"; then
+    # GitHub #942: gate reconcile held again after the last gate pass (a
+    # pass fleetd's probe appended, then STEP_3_5 below). The pass line must
+    # not skip that hold: resolved like a reconcile hold with no pass.
     RESUME_STEP="GATE_HELD"
   elif _entry_hold_released_unreconciled "$LOG_VIEW" && _person_approved_current_plan; then
     # GitHub #942: fleetd's gate-hold probe released an entry hold on a
