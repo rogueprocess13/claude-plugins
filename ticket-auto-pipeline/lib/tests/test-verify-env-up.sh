@@ -324,18 +324,48 @@ _wt_nested "nested fallback" "" 2
   _ok "nested fallback: both worktrees exist" || _ko "nested fallback: worktrees missing"
 _ws_rm
 
+# _wt_stop label services: no worktree made while a repo holds the ticket's
+# commits — a VERIFY_WORKTREE_NONE gate-stop, lock released, exit 1 (#989).
+_wt_stop() {
+  rc=0
+  (cd "$WS" && bash "$VEU" worktrees "$TID" --branch "$VE_BRANCH" ${2:+--services "$2"} --tickets-root "$WS/tickets") 2>"$WS/err" || rc=$?
+  _same "$1: exit" 1 "$rc"
+  grep -q '|META|gate-stop|fail|VERIFY_WORKTREE_NONE — ' "$TAP_LOG" && ! grep -q '|META|gate-warn|warn|VERIFY_WORKTREE_NONE' "$TAP_LOG" &&
+    _ok "$1: VERIFY_WORKTREE_NONE gate-stop" || _ko "$1: $(cat "$TAP_LOG")"
+  ! grep -q '|VERIFY|worktree-setup|done|' "$TAP_LOG" && ! _lock_held &&
+    _ok "$1: stopped, lock released" || _ko "$1: $(cat "$TAP_LOG")"
+}
 _ws_new
 _lock_take
 _mk_repo microservices/svc-a
 _mk_repo endpoints/svc-a
-_wt_nested "ambiguous named" "svc-a" 0
-grep -q '|META|gate-warn|warn|VERIFY_WORKTREE_NONE' "$TAP_LOG" && _ok "ambiguous named: still the VERIFY_WORKTREE_NONE warning" || _ko "ambiguous named: $(cat "$TAP_LOG")"
+_wt_stop "ambiguous named" "svc-a"
 grep -q '|META|verify-worktree-skip|info|svc-a: 2 repos with this name' "$TAP_LOG" && _ok "ambiguous named: logged, none chosen" || _ko "ambiguous named: $(cat "$TAP_LOG")"
-! grep -q 'gate-stop' "$TAP_LOG" && [ ! -d "$WS/repos/.verify-worktrees/svc-a" ] && _ok "ambiguous named: no gate-stop, no worktree" || _ko "ambiguous named: $(cat "$TAP_LOG")"
+[ ! -d "$WS/repos/.verify-worktrees/svc-a" ] && _ok "ambiguous named: no worktree" || _ko "ambiguous named: worktree made"
 : >"$TAP_LOG"
-_wt_nested "ambiguous fallback" "" 0
+_lock_take
+_wt_stop "ambiguous fallback" ""
 [ "$(grep -c '|META|verify-worktree-skip|info|.*another repo under REPOS_ROOT has the name svc-a' "$TAP_LOG")" = 2 ] &&
   _ok "ambiguous fallback: both left out, logged" || _ko "ambiguous fallback: $(cat "$TAP_LOG")"
+_ws_rm
+
+echo "=== stage 2: VERIFY_WORKTREE_NONE stops only for a touched repo (#989) ==="
+_ws_new
+_lock_take
+_mk_repo svc-a
+_wt_stop "touched repo, wrong service named" "nope"
+grep -q 'VERIFY_WORKTREE_NONE — feat/T-4-fix has commits in svc-a ' "$TAP_LOG" && _ok "touched repo: the stop names the repo" || _ko "touched repo: $(cat "$TAP_LOG")"
+_ws_rm
+
+_ws_new
+_lock_take
+_mk_repo svc-a
+# The ticket branch exists but holds nothing its base does not: untouched.
+git -C "$WS/repos/svc-a" push -q -f origin "main:$VE_BRANCH" 2>/dev/null
+git -C "$WS/repos/svc-a" branch -qf "$VE_BRANCH" main
+_wt_nested "branch with no commits" "nope" 0
+grep -q '|META|gate-warn|warn|VERIFY_WORKTREE_NONE' "$TAP_LOG" && ! grep -q 'gate-stop' "$TAP_LOG" &&
+  _ok "branch with no commits: still only the warning" || _ko "branch with no commits: $(cat "$TAP_LOG")"
 _ws_rm
 
 echo "=== stage 3: up parity with Steps 1.6a3 to 1.6c ==="
