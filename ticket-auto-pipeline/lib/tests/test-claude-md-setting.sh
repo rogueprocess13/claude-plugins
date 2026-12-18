@@ -282,8 +282,7 @@ test_pwd_never_used() {
   _gen "$w/git/tickets" "$_TICKETS_FIELDS"
   # A repository folder with a CLAUDE.md, no REPOS_ROOT, no FLEETD_WORKSPACE.
   (cd "$w/git/tickets" && _same_as_old "$(_expect_default)") || ok=0
-  (cd "$w/git/tickets" && bash -c 'source "$1/claude-md-field.sh"; workspace_tickets_root; echo "rc=$?"' _ "$LIB_DIR") |
-    grep -qx 'rc=1' || ok=0
+  [ "$(cd "$w/git/tickets" && bash -c 'source "$1/claude-md-field.sh"; workspace_tickets_root; echo "rc=$?"' _ "$LIB_DIR")" = rc=1 ] || ok=0
   [ "$ok" -eq 1 ]
 }
 
