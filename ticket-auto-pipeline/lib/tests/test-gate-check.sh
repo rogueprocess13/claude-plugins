@@ -132,6 +132,7 @@ FLOWEOF
   # logged as a trailing `|idem=KEY` field.
   emit_event() {
     local _idem=""
+    echo "$*" >>"${_ws}/emit-attempts.log" # every call, before the --idem check
     if [ "${1:-}" = "--idem" ]; then
       _idem="$2"
       shift 2
@@ -141,9 +142,16 @@ FLOWEOF
       echo "$_idem" >>"${_ws}/emit-idem.log"
     fi
     echo "emit_event|$1|$2|$3${_idem:+|idem=$_idem}" >>"${_ws}/emit-calls.log"
+    # The record also goes to the outbox the gate reads (open hold, release
+    # key), as the real emit_event writes it, so a release closes its hold.
+    local _seq
+    _seq=$(($(wc -l <"${_ws}/outbox.jsonl" 2>/dev/null || echo 0) + 1))
+    jq -nc --argjson s "$_seq" --arg t "$1" --arg e "$2" --argjson d "$3" --arg i "$_idem" \
+      '{seq: $s, tid: $t, ts: "2026-06-05T10:00:00Z", event: $e, data: $d, idem: (if $i == "" then null else $i end)}' \
+      >>"${_ws}/outbox.jsonl" 2>/dev/null || true
   }
-  # The outbox the gate reads (open hold, release key). The stub above does
-  # not write it; a test that needs an open hold seeds it (_seed_entry_hold).
+  # The outbox the gate reads. A test that needs a hold from an earlier run
+  # seeds it (_seed_entry_hold).
   _events_outbox_file() { echo "${_ws}/outbox.jsonl"; }
 }
 
@@ -5385,7 +5393,8 @@ test_semi_auto_simple_releases_only_an_open_hold() {
   _gate_entry >/dev/null 2>&1 || rc3=$?
   n1=$(grep -c '|gate-released|' "${_ws}/emit-calls.log" 2>/dev/null || true)
   [ "$rc1$rc2$rc3" = "000" ] && [ "$n0" = "0" ] && [ "$n1" = "1" ] &&
-    [ "$(grep -c '|GATE|gate|done|auto-approved$' "$LOG_FILE")" = "3" ] || {
+    [ "$(grep -c '|GATE|gate|done|auto-approved$' "$LOG_FILE")" = "3" ] &&
+    [ "$(grep -c ' gate-released ' "${_ws}/emit-attempts.log")" = "1" ] || {
     ok=1
     echo "rc=$rc1$rc2$rc3 releases: $n0 then $n1: $(cat "${_ws}/emit-calls.log" 2>/dev/null)"
   }
@@ -5412,7 +5421,8 @@ test_reapprove_releases_only_an_open_hold() {
   n1=$(grep -c '|gate-released|' "${_ws}/emit-calls.log" 2>/dev/null || true)
   [ "$rc" = "0" ] && [ "$n0" = "0" ] && [ "$n1" = "1" ] &&
     grep -qx 'emit_event|CRE-47|gate-released|{"provenance":"policy"}|idem=CRE-47:gate-released:h5' "${_ws}/emit-calls.log" &&
-    [ "$(grep -c '|GATE|reapprove|done|' "$LOG_FILE")" = "3" ] || {
+    [ "$(grep -c '|GATE|reapprove|done|' "$LOG_FILE")" = "3" ] &&
+    [ "$(grep -c ' gate-released ' "${_ws}/emit-attempts.log")" = "1" ] || {
     ok=1
     echo "rc=$rc releases: $n0 then $n1: $(cat "${_ws}/emit-calls.log" 2>/dev/null)"
   }
