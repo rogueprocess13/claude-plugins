@@ -17,6 +17,34 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.12 (2026-12-18) — workspace-claude-md slice 2: the pipeline's wiki commit leaves `core/` to a person
+
+Inert for a wiki without `core/`: no path is excluded and the log lines are
+the same as before.
+
+- **`wiki-lock.sh commit --exclude P`.** A path equal to `P` or under `P/` is
+  never staged or committed, also when it is new or named by `--include`. The
+  filter is an exact prefix compare in bash, so it works under
+  `GIT_LITERAL_PATHSPECS=1` and `core` leaves `core2/` alone. Each dropped
+  path is printed as `WIKI_LOCK_EXCLUDED=<path>`; case is ignored. Fail
+  closed: every path is normalized (`./`, `//`) before the test; a name with
+  a newline, tab or CR (which could split the dirty-path list into a forged
+  `./core/...` path), an absolute path or a `..` component is never staged
+  and is printed as `WIKI_LOCK_REFUSED=<%q form>`; after `git add` the staged
+  paths are checked again, and an excluded one is unstaged and the commit
+  refused (exit 8).
+- **`wiki-finalize.sh` passes `--exclude core`.** A run's change under `core/`
+  stays in the working tree and one line names it:
+  `MAINTENANCE|wiki-commit|warn|core/ left for a person: <paths>` (first 3,
+  `+K more`). The run's other changes are committed; exit codes are
+  unchanged. A refused name is logged escaped in one
+  `wiki-commit|warn|unsafe path names left uncommitted` line; exit 8 is
+  `wiki-commit|fail`.
+- **`wiki-check.sh` never reports `core/workspace.json`**, also with
+  `--file` (physical paths compared); `core/rules.md` is checked as a page.
+- **Docs.** `docs/wiki-manifest.md` describes the optional `core/` and `ops/`
+  folders. The manifest stays at `schema_version` 1.
+
 ## 0.223.10 (2026-12-18) — bug round B10: verify rules, a VERIFY BLOCK holds for a person, VERIFY_WORKTREE_NONE stops for a touched repo (fleet-controller 0.139.12)
 
 All three change default behaviour, approved by the owner on 2026-12-18.
