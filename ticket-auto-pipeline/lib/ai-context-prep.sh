@@ -60,6 +60,8 @@ done
 source "$_AP_DIR/ticket-env.sh" "$_tid"
 # shellcheck source=corrections-parse.sh
 source "$_AP_DIR/corrections-parse.sh"
+# shellcheck source=notes-field.sh
+source "$_AP_DIR/notes-field.sh"
 set +eo pipefail # corrections-parse.sh sets them at file scope
 
 _corr=$(get_corrections "$_td/notes.md" 2>/dev/null) || _corr="CORRECTION_COUNT=0"
@@ -74,26 +76,8 @@ if [ -z "$_wt" ] || [ -z "$_br" ]; then
   fi
 fi
 
-# Split a comma-separated list. A value that is a directory is taken whole.
-# Of an item that is not one, only the first word counts (`<path> (gateway)`).
-_wts=()
-if [ -d "$_wt" ]; then
-  _wts=("$_wt")
-else
-  IFS=',' read -r -a _items <<<"$_wt"
-  for _w in "${_items[@]}"; do
-    _w="${_w//\`/}"
-    _w="${_w#"${_w%%[![:space:]]*}"}"
-    _w="${_w%"${_w##*[![:space:]]}"}"
-    [ -d "$_w" ] || _w="${_w%%[[:space:]]*}"
-    [ -n "$_w" ] || continue
-    for _seen in "${_wts[@]}"; do
-      if [ "$_seen" = "$_w" ]; then continue 2; fi
-    done
-    _wts+=("$_w")
-  done
-  _wt="${_wts[0]:-}"
-fi
+mapfile -t _wts < <(worktree_list "$_wt")
+_wt="${_wts[0]:-}"
 
 # Several worktrees: keep the usable ones, name the others.
 _ok_wt=() _ok_br=() _bad=()

@@ -118,11 +118,11 @@ source ~/.claude/skills/lib/ticket-env.sh {TICKET_ID}
 source "$HOME/.claude/skills/lib/worktree.sh"
 WORKTREE_PATH=$(worktree_path "$TICKET_ID" "{repo-slug}")
 if [ ! -d "$WORKTREE_PATH/.git" ] && [ ! -f "$WORKTREE_PATH/.git" ]; then
-  # Worktree missing (e.g. GC'd) — fall back to the checkpoint notes.md recorded at
-  # implement time (`### ... — pre-implementation checkpoint`, `Worktree:` field).
-  WORKTREE_PATH=$(bash ~/.claude/skills/lib/notes-field.sh worktree {ticket-dir})
+  # Worktree missing (e.g. GC'd) — fall back to notes.md's pre-implementation checkpoint.
+  WORKTREE_PATH=$(bash ~/.claude/skills/lib/notes-field.sh worktree {ticket-dir} "{repo-slug}")
 fi
-GH_REPO=$(git -C "$WORKTREE_PATH" remote get-url origin 2>/dev/null | sed -E 's#^(git@github\.com:|https://github\.com/)##; s#\.git$##')
+# An empty -C would read the cwd (the tickets repo).
+GH_REPO=$(git -C "${WORKTREE_PATH:-/none}" remote get-url origin 2>/dev/null | sed -E 's#^(git@github\.com:|https://github\.com/)##; s#\.git$##')
 if [ -z "$GH_REPO" ]; then
   echo "Cannot resolve the code repo for {TICKET-ID} — no worktree and no checkpoint entry in notes.md." >&2
   exit 1

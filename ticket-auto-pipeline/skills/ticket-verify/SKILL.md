@@ -640,8 +640,8 @@ Verification passed on localhost — the implementation is confirmed working. No
 2. For each affected repo, check if a PR already exists for this branch, then open one against `$BASE_BRANCH`:
    ```bash
    source ~/.claude/skills/lib/ticket-env.sh {TICKET_ID}
-   # notes.md checkpoint, else the path formula
-   WORKTREE_PATH=$(bash ~/.claude/skills/lib/notes-field.sh worktree {ticket-dir})
+   # checkpoint or path formula
+   WORKTREE_PATH=$(bash ~/.claude/skills/lib/notes-field.sh worktree {ticket-dir} "{repo-slug}")
    if [ -z "$WORKTREE_PATH" ]; then
      source "$HOME/.claude/skills/lib/worktree.sh"
      WORKTREE_PATH=$(worktree_path "$TICKET_ID" "{repo-slug}")

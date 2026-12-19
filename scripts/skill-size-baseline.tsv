@@ -97,7 +97,7 @@ ticket-auto-pipeline/skills/ticket-plan-review/SKILL.md	4037	65
 # allow-growth: review-finding-rule — Step 2b names the tag, severity, NOTES and THRESHOLD fields of parse; the work list is the GAP rows and session-file rows are all gaps (+144 bytes)
 ticket-auto-pipeline/skills/ticket-pr-iterate/SKILL.md	10035	228
 # allow-growth: #858 — Step 5 adds one row per match region from design-ref.sh review (+441 bytes, 0.179.0)
-ticket-auto-pipeline/skills/ticket-pr-review/SKILL.md	19881	360
+ticket-auto-pipeline/skills/ticket-pr-review/SKILL.md	19878	360
 ticket-auto-pipeline/skills/ticket-prescan/SKILL.md	17107	265
 # allow-growth: epic-walkthrough — one usage line for `--epic <EPIC-ID>` (+133 bytes)
 ticket-auto-pipeline/skills/ticket-record-stitch/SKILL.md	2038	32
@@ -106,7 +106,7 @@ ticket-auto-pipeline/skills/ticket-reproduce/SKILL.md	14032	370
 ticket-auto-pipeline/skills/ticket-retro/SKILL.md	18240	356
 ticket-auto-pipeline/skills/ticket-setup/SKILL.md	4615	86
 # exception: floor ~45-60 KB (REMEDIATION_BRIEF contract, browser flow)
-ticket-auto-pipeline/skills/ticket-verify/SKILL.md	57174	899
+ticket-auto-pipeline/skills/ticket-verify/SKILL.md	57172	899
 ticket-auto-pipeline/skills/wiki-maintenance/SKILL.md	19634	322
 ticket-auto-pipeline/skills/wiki-note/SKILL.md	3792	44
 # allow-growth: the agent may read the neighbour specs its prompt lists, read-only, so assumptions match them (rehearsal F84)
