@@ -22,7 +22,8 @@
 #          HAS_HOOKS or UNSTABLE)
 #        - no conflict markers in the diffs (conflict-marker-scan.sh)
 #   3. merge in the order recorded, squash, with the head commit that was
-#      checked: a push in between is refused by GitHub. After each merge
+#      checked: a push in between is refused by GitHub. GitHub takes no base
+#      there, so commit and base are read once more just before. After each merge
 #      META|pr-merged|info|<owner/repo>#<n> is written. The first merge that
 #      fails ends the run; the next call starts at 1 and does the rest.
 #
@@ -120,13 +121,13 @@ esac
 [ -n "$_psm_open" ] || _psm_out already "$_psm_merged" 0
 
 # 2. Every open one, before any merge.
-# _psm_state <repo> <n> — "<mergeStateStatus>\t<head commit>". GitHub answers
+# _psm_state <repo> <n> — "<mergeStateStatus>\t<head commit>\t<base>". GitHub answers
 # UNKNOWN while it computes the first answer.
 _psm_state() {
   local i out=""
   for i in 1 2 3; do
-    out=$(_psm_gh pr view "$2" --repo "$1" --json mergeStateStatus,headRefOid 2>/dev/null |
-      jq -r '[.mergeStateStatus, .headRefOid] | @tsv' 2>/dev/null) || out=""
+    out=$(_psm_gh pr view "$2" --repo "$1" --json mergeStateStatus,headRefOid,baseRefName 2>/dev/null |
+      jq -r '[.mergeStateStatus, .headRefOid, .baseRefName] | @tsv' 2>/dev/null) || out=""
     case "$out" in
     UNKNOWN* | "") [ "$i" = 3 ] || sleep "${_PSM_RETRY_SLEEP:-2}" ;;
     *) break ;;
@@ -171,13 +172,13 @@ while IFS=$'\t' read -r _psm_r _psm_n _psm_st _psm_b _psm_h _; do
   if [ -z "$_psm_why" ]; then
     # The commit is read before its checks and diff. A push after this line is
     # refused at the merge, which names this commit.
-    IFS=$'\t' read -r _psm_ms _psm_sha <<<"$(_psm_state "$_psm_r" "$_psm_n")"
+    IFS=$'\t' read -r _psm_ms _psm_sha _psm_b <<<"$(_psm_state "$_psm_r" "$_psm_n")"
     _psm_seen=$(awk -v p="$_psm_r#$_psm_n" 'tolower($1) == tolower(p) { s = $2 " " $3 } END { print s }' <<<"$_psm_reviewed")
     case "$_psm_ms" in
     CLEAN | HAS_HOOKS | UNSTABLE)
       if ! [[ "$_psm_sha" =~ ^[0-9a-f]{40}$ ]]; then
         _psm_why="its head commit could not be read"
-      elif [ "$_psm_sha $_psm_b" != "$_psm_seen" ]; then
+      elif [ "$_psm_b" != "$_psm_base" ] || [ "$_psm_sha $_psm_b" != "$_psm_seen" ]; then
         _psm_why="its head commit or base is not the one that was reviewed; review it again"
       else
         _psm_why=$(_psm_checks "$_psm_r" "$_psm_n")
@@ -205,6 +206,9 @@ bash "$_PSM_DIR/pr-set.sh" diff "${_psm_args[@]}" |
 # 3. Merge. What is in is named as it goes, so a failure can say it.
 while IFS=$'\t' read -r _psm_r _psm_n _psm_sha; do
   [ -n "$_psm_r" ] || continue
+  IFS=$'\t' read -r _ _psm_now _psm_b <<<"$(_psm_state "$_psm_r" "$_psm_n")"
+  [ "$_psm_now $_psm_b" = "$_psm_sha $_psm_base" ] ||
+    _psm_out failed "$_psm_r#$_psm_n changed during the merge; merged: ${_psm_merged:-none}; not merged: $_psm_open" 4
   if ! _psm_gh api "repos/$_psm_r/pulls/$_psm_n/merge" -X PUT -f merge_method=squash -f sha="$_psm_sha" >/dev/null 2>&1; then
     _psm_out failed "the merge of $_psm_r#$_psm_n failed; merged: ${_psm_merged:-none}; not merged: $_psm_open" 4
   fi

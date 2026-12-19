@@ -200,10 +200,14 @@ test_the_review_records_the_commits_it_read() {
   _ps diff --record
   [ "$RC" = 1 ] && grep -q 'head commit cannot be read' "$WS/err" || ok=0
   sha=$(printf '%040d' 5)
+  echo other >"$WS/base"
   echo "$sha" >"$WS/gh/o_api_7"
   echo "$sha" >"$WS/gh/o_web_9"
   # The stub has one answer per pull request; give the set's read its own.
-  sed -i 's#^"pr view") .*#"pr view") case "$*" in *headRefOid*) echo '"$sha"' ;; *) echo "{\\"state\\":\\"OPEN\\",\\"baseRefName\\":\\"develop\\",\\"headRefName\\":\\"feat/x\\",\\"isCrossRepository\\":false}" ;; esac ;;#' "$WS/bin/gh"
+  sed -i 's#^"pr view") .*#"pr view") case "$*" in *headRefOid*) echo '"$sha"' \$(cat '"$WS/base"') ;; *) echo "{\\"state\\":\\"OPEN\\",\\"baseRefName\\":\\"develop\\",\\"headRefName\\":\\"feat/x\\",\\"isCrossRepository\\":false}" ;; esac ;;#' "$WS/bin/gh"
+  _ps diff --record
+  [ "$RC" = 1 ] && grep -q 'changed during the review' "$WS/err" || ok=0
+  echo develop >"$WS/base"
   _ps diff --record
   [ "$RC" = 0 ] && grep -q "|o/api#7 $sha develop\$" "$WS/log" || ok=0
   _teardown

@@ -63,7 +63,7 @@ esac
 case "\$1 \$2" in
 "pr view")
   case "\$*" in
-  *mergeStateStatus*) echo "{\"mergeStateStatus\":\"\$(cat "\$d/mergeable")\",\"headRefOid\":\"\$(cat "\$d/sha")\"}" ;;
+  *mergeStateStatus*) echo "{\"mergeStateStatus\":\"\$(cat "\$d/mergeable")\",\"headRefOid\":\"\$(cat "\$d/sha")\",\"baseRefName\":\"\$(cat "\$d/base")\"}" ;;
   *) echo "{\"state\":\"\$(cat "\$d/state")\",\"baseRefName\":\"\$(cat "\$d/base")\",\"headRefName\":\"\$(cat "\$d/head")\",\"isCrossRepository\":false}" ;;
   esac
   ;;
@@ -72,6 +72,7 @@ case "\$1 \$2" in
 *)
   [ ! -e "\$d/merge-fails" ] && [ "\${!#}" = "sha=\$(cat "\$d/sha")" ] && [ "\$(cat "\$d/state")" = OPEN ] || exit 1
   echo MERGED >"\$d/state"
+  [ ! -e "$WS/after-merge" ] || . "$WS/after-merge"
   ;;
 esac
 EOF
@@ -255,6 +256,15 @@ test_a_failure_in_between_is_finished_by_the_next_call() {
   : >"$WS/calls"
   _sm
   [ "$RC" = 0 ] && grep -qx SET_RESULT=already <<<"$OUT" && [ -z "$(_merges)" ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+test_a_base_changed_between_two_merges_stops() {
+  _two
+  echo "echo other >'$WS/gh/o_web_12/base'" >"$WS/after-merge"
+  _sm
+  local ok=1
+  [ "$RC" = 4 ] && [ "$(_merges)" = api7 ] && _reason 'o/web#12 changed during the merge; merged: o/api#7; not merged: o/web#12$' || ok=0
   _teardown
   [ "$ok" = 1 ]
 }

@@ -79,8 +79,8 @@ case "\$1 \$2" in
 "pr checks") cat "$_ws/checks.out"; exit $1 ;;
 "pr view")
   case "\$*" in
+  *mergeStateStatus*) echo '{"mergeStateStatus":"CLEAN","headRefOid":"1111111111111111111111111111111111111111","baseRefName":"main"}' ;;
   *baseRefName*) echo '{"state":"OPEN","baseRefName":"main","headRefName":"feat","isCrossRepository":false}' ;;
-  *mergeStateStatus*) echo '{"mergeStateStatus":"CLEAN","headRefOid":"1111111111111111111111111111111111111111"}' ;;
   *) echo feat ;;
   esac
   exit 0

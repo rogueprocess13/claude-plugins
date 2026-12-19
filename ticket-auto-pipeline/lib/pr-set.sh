@@ -56,6 +56,8 @@ _ps_die() {
   exit 1
 }
 _ps_gh() { GH_PROMPT_DISABLED=1 GH_PAGER=cat gh "$@"; }
+# _ps_head_base <repo> <n> — "<head commit> <base>", from GitHub.
+_ps_head_base() { _ps_gh pr view "$2" --repo "$1" --json headRefOid,baseRefName --jq '.headRefOid + " " + .baseRefName' </dev/null 2>/dev/null; }
 
 _ps_cmd="${1:-}" _ps_tid="${2:-}" _ps_log="${LOG_FILE:-${TAP_LOG:-}}" _ps_file=""
 case "$_ps_cmd" in list | diff | comment | check-rows) ;; *) _ps_usage ;; esac
@@ -160,12 +162,16 @@ diff)
       _ps_sha=$(git -C "$_ps_w" rev-parse --verify -q "refs/remotes/origin/$_ps_h^{commit}") || _ps_sha=""
       git -C "$_ps_w" diff "refs/remotes/origin/$_ps_b...refs/remotes/origin/$_ps_h" -- || _ps_die "$_ps_r#$_ps_n: git diff failed"
     else
-      # The commit first: a push after it makes the record too old, never too new.
-      [ "$_ps_record" = 0 ] || _ps_sha=$(_ps_gh pr view "$_ps_n" --repo "$_ps_r" --json headRefOid --jq .headRefOid </dev/null 2>/dev/null) || _ps_sha=""
+      [ "$_ps_record" = 0 ] || _ps_at=$(_ps_head_base "$_ps_r" "$_ps_n") || _ps_at=""
       _ps_gh pr diff "$_ps_n" --repo "$_ps_r" </dev/null || _ps_die "$_ps_r#$_ps_n: the diff cannot be read"
+      # Nothing moved while the diff was read, and the base is the one listed.
+      if [ "$_ps_record" = 1 ]; then
+        _ps_now=$(_ps_head_base "$_ps_r" "$_ps_n") || _ps_now=""
+        [ "$_ps_at" != "$_ps_now" ] || [ "${_ps_at#* }" != "$_ps_b" ] || _ps_sha="${_ps_at%% *}"
+      fi
     fi
     if [ "$_ps_record" = 1 ]; then
-      [[ "$_ps_sha" =~ ^[0-9a-f]{40}$ ]] || _ps_die "$_ps_r#$_ps_n: its head commit cannot be read"
+      [[ "$_ps_sha" =~ ^[0-9a-f]{40}$ ]] || _ps_die "$_ps_r#$_ps_n: its head commit cannot be read, or it changed during the review; read the diffs again"
       wz_append "$_ps_log" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|pr-reviewed|info|$_ps_r#$_ps_n $_ps_sha $_ps_b" ||
         _ps_die "$_ps_r#$_ps_n: the reviewed commit was not recorded"
     fi
