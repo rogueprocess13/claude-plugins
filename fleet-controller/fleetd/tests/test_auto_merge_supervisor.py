@@ -61,10 +61,27 @@ case "$1 $2" in
 "api user") echo pipeline-bot; exit 0 ;;
 "pr view")
   [ ! -e "@FAIL@" ] || exit 1
-  if [ -n "$filter" ]; then jq -r "$filter" "@PR@"; else cat "@PR@"; fi
+  # `@PR@.<repo name>` holds what differs for a pull request of that repo.
+  own="@PR@.${5##*/}"
+  [ "$4" = --repo ] && [ -e "$own" ] || own=/dev/null
+  jq -s --arg sha "$(printf '%040d' "$3")" '{mergeStateStatus: "CLEAN",
+    headRefOid: $sha} + .[0] + (.[1] // {})' "@PR@" "$own" |
+    if [ -n "$filter" ]; then jq -r "$filter"; else cat; fi
+  exit 0
+  ;;
+"pr checks")
+  if [ -e "@PR@.${5##*/}.checks" ]; then cat "@PR@.${5##*/}.checks"
+  else echo '[{"name":"ci","state":"SUCCESS","bucket":"pass"}]'; fi
   exit 0
   ;;
 "pr merge") [ ! -e "@MERGE_FAIL@" ] || exit 1; exit 0 ;;
+"api repos/"*/merge)
+  repo="${2%/pulls/*}"
+  own="@PR@.${repo##*/}"
+  [ ! -e "$own.merge-fails" ] || exit 1
+  echo '{"state":"MERGED","mergedAt":"2026-11-01T00:00:00Z"}' >"$own"
+  exit 0
+  ;;
 esac
 exit 0
 '''
@@ -138,8 +155,10 @@ class _Base(unittest.TestCase):
 
     def _pr(self, state='OPEN', comments=(), head='feat'):
         self.pr_json.write_text(json.dumps(
-            {'headRefName': head, 'state': state,
-             'comments': list(comments)}))
+            {'headRefName': head, 'state': state, 'baseRefName': 'main',
+             'isCrossRepository': False, 'comments': list(comments)}))
+        for path in self.root.glob('pr.json.*'):
+            path.unlink()
 
     def _ticket(self, score='simple', requested='auto', logmode='auto',
                 outcome='Smooth', case=''):
@@ -292,7 +311,8 @@ class MergeRuleTableTest(_Base):
                                   'PR_UNVERIFIED: ', log)
                     continue
                 self._reap(verdict=self.VERDICT.get(case, 'PASS'))
-                merges = self._gh_calls('pr merge')
+                merges = (self._gh_calls('pr merge')
+                          + self._gh_calls('api repos/'))
                 log = self._log()
                 self.assertEqual(bool(merges), want == 'yes', log)
                 self.assertEqual(
@@ -322,10 +342,11 @@ class MergeRuleTableTest(_Base):
                         if case == 'multi-repo-none' else
                         {'pr view 12 --repo acme/api',
                          'pr view 12 --repo acme/web'}, log)
-                if case in ('multi-repo', 'multi-repo-older'):
+                if case in _merge_rule.MERGE_SET:
                     self.assertEqual(
-                        merges, ['pr merge 12 --repo acme/web --squash '
-                                 '--auto'])
+                        [m.split(' -X')[0] for m in merges],
+                        [f'api repos/{repo}/pulls/{number}/merge'
+                         for number, repo in _merge_rule.PR_CREATED[case]])
                     self.assertIn('pr view 12 --repo acme/web --json '
                                   'headRefName,state', self._gh_calls())
 
@@ -366,6 +387,202 @@ class MergeRuleTableTest(_Base):
         self.assertIn('|META|pr-auto-merge|skip|PR_HEAD_MISMATCH',
                       self._log())
         self.assertEqual(self._gh_calls('pr merge'), [])
+
+
+# ── #1075: every pull request of a ticket with several repositories ─────────
+
+class _SetMergeCases:
+    """`run_auto_merge` and the deferral for a set, the real
+    `pr-set-merge.sh` behind them. The same with FLEET_CONTROL_FACTS on and
+    off."""
+
+    API, WEB = 'api repos/acme/api/pulls/7', 'api repos/acme/web/pulls/12'
+
+    def _own(self, repo, **fields):
+        (self.root / f'pr.json.{repo}').write_text(json.dumps(fields))
+
+    def _checks(self, repo, bucket):
+        (self.root / f'pr.json.{repo}.checks').write_text(json.dumps(
+            [{'name': 'ci', 'state': bucket.upper(), 'bucket': bucket}]))
+
+    def _merges(self):
+        return [c.split('/merge')[0] for c in self._gh_calls('api repos/')]
+
+    def _again(self):
+        entry = self.sup._merge_deferred[TID]
+        self.sup._merge_deferred_pass(now=entry['next'] + 1)
+
+    def _open(self, text):
+        """The first answer: nothing (more) merged, and tried again."""
+        self.assertIn('|META|pr-auto-merge|skip|MERGE_SET_OPEN: ', self._log())
+        self.assertIn(text, self._log())
+        self.assertNotIn('|META|pr-auto-merge|done|', self._log())
+        self.assertIn(TID, self.sup._merge_deferred)
+
+    def _done(self):
+        self.assertIn('|META|pr-auto-merge|done|12', self._log())
+        self.assertNotIn(TID, self.sup._merge_deferred)
+        self.assertEqual(self._gh_calls('pr merge'), [])
+
+    def test_checks_that_still_run_merge_none_until_they_pass(self):
+        self._ticket(case='multi-repo')
+        self._checks('web', 'pending')
+        self._reap()
+        self._open('acme/web#12: its checks are still running')
+        self.assertEqual(self._merges(), [])
+        self._checks('web', 'pass')
+        self._again()
+        self.assertEqual(self._merges(), [self.API, self.WEB])
+        self._done()
+
+    def test_red_checks_on_one_merge_none(self):
+        self._ticket(case='multi-repo-older')
+        self._checks('api', 'fail')
+        self._reap()
+        self._open('acme/api#7: its checks did not pass')
+        self.assertEqual(self._merges(), [])
+
+    def test_a_merge_that_fails_is_finished_by_the_next_try(self):
+        self._ticket(case='multi-repo')
+        (self.root / 'pr.json.web.merge-fails').write_text('')
+        self._reap()
+        self._open('merged: acme/api#7; not merged: acme/web#12')
+        (self.root / 'pr.json.web.merge-fails').unlink()
+        self._again()
+        self.assertEqual(self._merges(), [self.API, self.WEB, self.WEB])
+        self._done()
+
+    def test_fleetds_own_rules_hold_for_each_pull_request(self):
+        for fields, code in (({'headRefName': 'other'}, 'PR_HEAD_MISMATCH'),
+                             ({'state': 'CLOSED'}, 'acme/api')):
+            with self.subTest(fields=fields):
+                post_dispatch.close(str(self.state_dir), TID)
+                self.sup._merge_deferred.clear()
+                self._ticket(case='multi-repo')
+                self._own('api', **fields)
+                self._reap()
+                self._open(code)
+                self.assertEqual(self._merges(), [])
+
+    def test_all_merged_already_is_observed(self):
+        self._ticket(case='multi-repo')
+        for repo in ('api', 'web'):
+            self._own(repo, state='MERGED', mergedAt='2026-11-01T00:00:00Z')
+        self._reap()
+        self.assertIn('|META|auto-merge|info|observed: merged by worker',
+                      self._log())
+        self.assertEqual(self._merges(), [])
+        self.assertNotIn(TID, self.sup._merge_deferred)
+
+    def test_a_restart_during_the_reads_merges_none(self):
+        self._ticket(case='multi-repo')
+        with mock.patch.object(
+                orchestration, 'superseded_reason',
+                side_effect=lambda ctx: 'the ticket is stopped'
+                if self._gh_calls('pr view') else ''):
+            self._reap()
+        self.assertEqual(self._merges(), [])
+        self.assertIn('not merging acme/api#7, acme/web#12', self._log())
+
+    def test_a_stop_between_two_merges_leaves_the_second(self):
+        self._ticket(case='multi-repo')
+        with mock.patch.object(
+                orchestration, 'superseded_reason',
+                side_effect=lambda ctx: 'the ticket is stopped'
+                if self._merges() else ''):
+            self._reap()
+        self.assertEqual(self._merges(), [self.API])
+        self.assertIn('|META|pr-merged|info|acme/api#7', self._log())
+        self.assertIn('the ticket is stopped, not merging acme/web#12',
+                      self._log())
+
+    def test_a_hold_between_two_merges_leaves_the_second(self):
+        self._ticket(case='multi-repo')
+        with mock.patch.object(
+                orchestration, 'directive_merge_skip',
+                side_effect=lambda ctx: 'the epic changed'
+                if self._merges() else ''):
+            self._reap()
+        self.assertEqual(self._merges(), [self.API])
+        self.assertIn('|skip|DIRECTIVE_CHANGED: ', self._log())
+
+    def test_a_push_after_the_checks_is_not_merged(self):
+        self._ticket(case='multi-repo')
+        real = orchestration._check_set
+
+        def _then_push(*args):
+            answer = real(*args)
+            self._own('web', headRefOid='b' * 40)
+            return answer
+        with mock.patch.object(orchestration, '_check_set',
+                               side_effect=_then_push):
+            self._reap()
+        self._open('acme/web#12 changed after the checks; merged: acme/api#7')
+        self.assertEqual(self._merges(), [self.API])
+
+    def test_after_a_day_a_person_is_told_once(self):
+        self._ticket(case='multi-repo')
+        self._checks('web', 'fail')
+        self._reap()
+        entry = self.sup._merge_deferred[TID]
+        posted = []
+        with mock.patch.object(self.sup, '_notify_control',
+                               side_effect=lambda t, x:
+                               posted.append(x) or True):
+            for _ in range(2):
+                self.sup._merge_deferred_pass(
+                    now=entry['first'] + sup_mod.MERGE_DEFER_MAX_AGE_S + 1)
+        self.assertEqual(len(posted), 1)
+        self.assertIn('could not merge every pull request', posted[0])
+        self.assertIn(f'Merge every pull request of {TID} that is still '
+                      f'open', posted[0])
+        self.assertIn('last answer: MERGE_SET_OPEN: acme/web#12: its checks '
+                      'did not pass', self._log())
+        self.assertNotIn(TID, self.sup._merge_deferred)
+
+
+class SetMergeTest(_SetMergeCases, _Base):
+    """FLEET_CONTROL_FACTS off."""
+
+
+class SetMergeControlTest(_SetMergeCases, _Base):
+    """FLEET_CONTROL_FACTS on, both pull requests verified."""
+
+    def setUp(self):
+        super().setUp()
+        self.facts = _Facts()
+        self.facts.verified |= {('acme/api', 7), ('acme/web', 12)}
+        self.sup._facts = self.facts
+        sup_mod._control_lines.install(
+            lambda tid, kind, line, extra: self.facts.line_written(
+                tid, kind, line, extra),
+            lambda tid, kind: self.facts.line_notes(tid, kind))
+        self.addCleanup(sup_mod._control_lines.uninstall)
+        env = mock.patch.dict(os.environ, {
+            'FLEET_PIPELINE_LOG_DIR': str(self.tickets / 'logs')})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_one_not_verified_merges_none_and_keeps_its_code(self):
+        self.facts.verified.remove(('acme/api', 7))
+        self._ticket(case='multi-repo')
+        self._reap()
+        self.assertIn('|skip|PR_UNVERIFIED: acme/api: ', self._log())
+        self.assertEqual(self._merges(), [])
+        self.assertIn(TID, self.sup._merge_deferred)
+
+    def test_a_restart_takes_the_deferral_up_again(self):
+        self._ticket(case='multi-repo')
+        self._checks('web', 'pending')
+        self._reap()
+        self.sup._merge_deferred.clear()
+        self.sup._merge_deferred_rebuilt = False
+        (self.root / 'scratch' / f'ticket-auto-{TID}-env.sh').write_text(
+            self.env_file.read_text())
+        self._checks('web', 'pass')
+        self.sup._merge_deferred_pass()
+        self.assertEqual(self._merges(), [self.API, self.WEB])
+        self._done()
 
 
 # ── #1012: the PR-review bracket fleetd opens at the spawn ──────────────────
@@ -1395,7 +1612,7 @@ class DeferredMergeTest(_Base):
             'FLEET_PIPELINE_LOG_DIR': str(self.tickets / 'logs')})
         env.start()
         self.addCleanup(env.stop)
-        self._ticket(case='multi-repo')
+        self._ticket(case='one-repo')
         self.pr_json.write_text(json.dumps(
             {'headRefName': 'feat', 'state': 'OPEN', 'baseRefName': 'main',
              'isCrossRepository': False, 'comments': []}))
@@ -2266,7 +2483,7 @@ class DeferredMergeTest(_Base):
             with self.subTest(code=code):
                 self.facts.lines.clear()
                 self.sup._merge_given_up.clear()
-                self._ticket(case='multi-repo')
+                self._ticket(case='one-repo')
                 with open(self.log_file, 'a') as fh:
                     fh.write(self._deferral_line())
                 posted = self._settle(f'{code}: PR 12 is not it')
@@ -2292,7 +2509,7 @@ class DeferredMergeTest(_Base):
         # details carry no code prefix; the result's code does.
         for name, edit, code in (
                 ('outcome', lambda: self._ticket(outcome='Rough',
-                                                 case='multi-repo'),
+                                                 case='one-repo'),
                  'NOT_ELIGIBLE'),
                 ('merge policy', lambda: self.env_file.write_text(
                     self.env_file.read_text().replace(
@@ -2301,7 +2518,7 @@ class DeferredMergeTest(_Base):
             with self.subTest(case=name):
                 self.facts.lines.clear()
                 self.sup._merge_given_up.clear()
-                self._ticket(case='multi-repo')
+                self._ticket(case='one-repo')
                 edit()
                 with open(self.log_file, 'a') as fh:
                     fh.write(self._deferral_line())
@@ -2489,7 +2706,7 @@ class DeferredMergeTest(_Base):
         self.assertIn('<!channel>', self._log())
         self.facts.lines.clear()
         self.sup._merge_given_up.clear()
-        self._ticket(case='multi-repo')
+        self._ticket(case='one-repo')
         with open(self.log_file, 'a') as fh:
             fh.write(self._deferral_line())
         posted = self._settle('<!channel>: whatever')
@@ -2497,7 +2714,7 @@ class DeferredMergeTest(_Base):
         self.assertNotIn('<!channel>', posted[0][1])
         self.facts.lines.clear()
         self.sup._merge_given_up.clear()
-        self._ticket(case='multi-repo')
+        self._ticket(case='one-repo')
         with open(self.log_file, 'a') as fh:
             fh.write(self._deferral_line())
         posted = self._settle('gh pr merge 12 <!here> failed',
@@ -2623,7 +2840,7 @@ class DirectiveDeferredMergeTest(_Base):
             'FLEET_PIPELINE_LOG_DIR': str(self.tickets / 'logs')})
         env.start()
         self.addCleanup(env.stop)
-        self._ticket(case='multi-repo')
+        self._ticket(case='one-repo')
         self.pr_json.write_text(json.dumps(
             {'headRefName': 'feat', 'state': 'OPEN', 'baseRefName': 'main',
              'isCrossRepository': False, 'comments': []}))

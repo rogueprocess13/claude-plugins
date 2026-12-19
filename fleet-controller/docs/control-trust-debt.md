@@ -85,7 +85,7 @@ Never, from any list: the worker never-list, `LD_*`, `PYTHON*`, `BASH_ENV`, `ENV
 | Group | Names | Helper rows |
 |---|---|---|
 | `tracker` | tracker key and team | `ticket-preamble`, `pipeline-finalize`, `detect-resume`, `gate-check`, `fleet-env-check`, `fleet-notify` (the regression-risk comment), `fleet-detect`, `fleet-reconcile`, `fleet-dispatch`, `merge-poll` (its `merge-observed` transition drains the outbox), `flow-run`, `flow-needs-info`, `needs-info-clear`, `tracker-read`, `tracker-comment`, `board-driver`, `directive-fetch` |
-| `github` | GitHub tokens, host and settings folder names | `gh`, `pr-verify`, `router-step`, `merge-poll`, `pipeline-finalize`, `detect-resume`, `fleet-env-check`, `fleet-detect` (the epic pull request), `fleet-dispatch`, `prescan-run`, `gitnexus-refresh` |
+| `github` | GitHub tokens, host and settings folder names | `gh`, `pr-set-merge`, `pr-verify`, `router-step`, `merge-poll`, `pipeline-finalize`, `detect-resume`, `fleet-env-check`, `fleet-detect` (the epic pull request), `fleet-dispatch`, `prescan-run`, `gitnexus-refresh` |
 | `slack` | bot token and channel | `fleet-notify`, `fleet-detect`, `fleet-reconcile`, `fleet-dispatch`, `fleet-env-check` |
 | `slack-channel` | channel name only | `ticket-preamble` |
 | `score-export` | Langfuse key pair | `run-score-export` |
@@ -129,6 +129,7 @@ Debt: the `FLEET_`/`TICKET_` pass is by prefix, not by name. A credential stored
 | Worktree release (`run_worktree`) | `git worktree` calls |
 | `fleet-dispatch.sh`, `epic-branch.sh` | branch create, sync and push in every working repository |
 | `run_auto_merge` (`_gh`) | `gh pr view`, `gh pr merge`; the repository name comes from the log |
+| `pr-set-merge.sh --control` (row `pr-set-merge`, 0.139.18) | `gh pr view`, `gh pr checks`, `gh pr diff`, and the files and blobs of a very large pull request; fleetd makes the merge calls itself (`_gh`). The reviewed commit comes from the log. The repository names come from the log and must be the ones fleetd judged |
 | `merge-poll.sh` | `gh pr view` |
 | `facts.read_pr_gh` (`pr-verify` row; `FLEET_CONTROL_FACTS` only, fleet 0.109.0) | `gh pr view --repo=<r>`, run in fleetd's own folder, not a worker repository; the repository name comes from the log |
 

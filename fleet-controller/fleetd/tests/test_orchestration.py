@@ -540,11 +540,18 @@ class TestMergeRuleParity(unittest.TestCase):
 
         def fake_gh(args, timeout, env=None):
             calls.append(args)
+            if 'headRefOid,baseRefName' in args:
+                return 'a' * 40 + ' main'
             if args[:2] == ['pr', 'view']:
                 return _merge_rule.pr_view_json(case_now[0])
             return ''
 
+        # The script of a set runs for real in test_auto_merge_supervisor.py.
+        real_set = orchestration._check_set
         orchestration._gh = fake_gh
+        orchestration._check_set = (
+            lambda ctx, inputs, pairs, lib, base: (
+                [(r, n, 'a' * 40, 'main') for r, n in pairs], ''))
         try:
             for score, req, logmode, outcome, want, case in rows:
                 with self.subTest(score=score, requested=req, log=logmode,
@@ -564,7 +571,8 @@ class TestMergeRuleParity(unittest.TestCase):
                         ctx['control_facts'] = _ControlStub(None)
                     result = orchestration.run_auto_merge(
                         {'kind': 'auto_merge'}, ctx, lib_dir=TICKET_AUTO_LIB)
-                    merges = [a for a in calls if a[:2] == ['pr', 'merge']]
+                    merges = [a for a in calls if a[:2] == ['pr', 'merge']
+                              or a[0] == 'api']
                     self.assertEqual(bool(merges), want == 'yes')
                     self.assertEqual(result.status == orchestration.OK,
                                      want in ('yes', 'observed'))
@@ -578,12 +586,15 @@ class TestMergeRuleParity(unittest.TestCase):
                     if case in _merge_rule.REPO_UNKNOWN:
                         self.assertIn('|META|pr-auto-merge|skip|'
                                       'MERGE_INPUT_MISSING: repo, ', text)
-                    if case in ('multi-repo', 'multi-repo-older'):
+                    if case in _merge_rule.MERGE_SET:
                         self.assertEqual(
-                            merges, [['pr', 'merge', '12', '--repo',
-                                      'acme/web', '--squash', '--auto']])
+                            [m[1] for m in merges],
+                            [f'repos/{repo}/pulls/{number}/merge'
+                             for number, repo
+                             in _merge_rule.PR_CREATED[case]])
         finally:
             orchestration._gh = real_gh
+            orchestration._check_set = real_set
 
 
 class _ControlStub:

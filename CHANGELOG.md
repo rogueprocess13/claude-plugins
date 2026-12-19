@@ -17,6 +17,22 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.29 (2026-12-19) — fleetd merges every pull request of a ticket
+
+With fleet-controller 0.139.18.
+
+- Under phase dispatch fleetd merges all pull requests of a ticket with
+  several repositories (#1075, part 3), or none. It merged only the one that
+  the last review step named. fleetd judges each by its own rules, then runs
+  `pr-set-merge.sh --control`, which checks CI, conflicts and the reviewed
+  commit of all of them first. Before each merge call fleetd asks again
+  whether the ticket was stopped or held.
+- When one cannot be merged yet, the log says `MERGE_SET_OPEN` and fleetd
+  tries again after 1 minute, then at growing intervals up to 15 minutes.
+  After 24 hours a person gets one notice. This also works with
+  `FLEET_CONTROL_FACTS` off; there a restart of fleetd ends the waiting.
+- A ticket with one pull request is merged as before.
+
 ## 0.223.28 (2026-12-19) — every pull request of a ticket is merged
 
 - A ticket with pull requests in several repositories (#1075, part 2) is

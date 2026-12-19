@@ -35,11 +35,15 @@ def rows():
 
 # The `META|pr-created` records of the multi-repository cases, in log order.
 PR_CREATED = {
+    # Not in the table: one pull request with its repository recorded.
+    'one-repo': ((12, 'acme/web'),),
     'multi-repo': ((7, 'acme/api'), (12, 'acme/web')),
     'multi-repo-older': ((12, 'acme/web'), (7, 'acme/api')),
     'multi-repo-none': ((7, 'acme/api'), (9, 'acme/web')),
     'multi-repo-same-number': ((12, 'acme/api'), (12, 'acme/web')),
 }
+# The cases with a set of pull requests to merge (#1075).
+MERGE_SET = ('multi-repo', 'multi-repo-older')
 REPO_UNKNOWN = ('multi-repo-none', 'multi-repo-same-number')
 
 
@@ -65,7 +69,12 @@ def head_lines(logmode, outcome, case=''):
 
 def agent_lines(case=''):
     """The lines the review agent itself writes inside its bracket."""
-    return [] if case == 'no-pr' else [f'{TS}1Z|PR-REVIEW|checkout-pr|done|12']
+    if case == 'no-pr':
+        return []
+    # What the review of a set records: commit and base of each.
+    return [f'{TS}1Z|META|pr-reviewed|info|{repo}#{number} {number:040d} main'
+            for number, repo in PR_CREATED.get(case, ())
+            if case in MERGE_SET] + [f'{TS}1Z|PR-REVIEW|checkout-pr|done|12']
 
 
 def log_lines(logmode, outcome, case='', review=True, bracket=True):

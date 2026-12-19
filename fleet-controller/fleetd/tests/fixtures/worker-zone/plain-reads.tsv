@@ -67,9 +67,13 @@ observer.py:discover	1	control: whether a stream already read is still there
 observer.py:poll_once	1	control: the exit record, in fleetd's own folder with two users
 observer.py:read_new_lines	2	one-user: the checked read is beside it
 openat2.py:available	1	control: /
+# allow-growth: whether the pipeline's own pr-set-merge.sh is installed (#1075)
+orchestration.py:_check_set	1	control: the pipeline's own pr-set-merge.sh
 orchestration.py:_pr_repo	1	control: whether a script or file of a plugin is there
 orchestration.py:_review_route	1	control: whether a script or file of a plugin is there
 orchestration.py:effective_autonomy	1	control: whether a script or file of a plugin is there
+# allow-growth: whether the pipeline's own manifest-read.sh is installed (#1075)
+orchestration.py:pr_refs	1	control: the pipeline's own manifest-read.sh
 orchestration.py:run_bash_item	1	control: whether a script or file of a plugin is there
 orchestration.py:run_finalize	1	control: whether a script or file of a plugin is there
 orchestration.py:run_flow_trigger	1	control: whether a script or file of a plugin is there

@@ -1142,6 +1142,11 @@ found flag-on defects only. With the setting off nothing below changes.
   record keeps the first deferral time its notes hold. With no repository
   in the log the skip says so, and the 24 h notice ends with the last
   answer.
+- **`MERGE_SET_OPEN` is a deferral too** (fleet-controller 0.139.18, #1075):
+  a ticket with pull requests in several repositories, of which at least one
+  cannot be merged now. Each must be in fleetd's verified set; one that is
+  not gives `PR_UNVERIFIED` for the ticket, and none is merged. The give-up
+  names no pull request for merge-poll to watch, because there are several.
 - **A ledger fault before the first read** (design D4, as at the gate). A
   ledger that faults before fleetd has read it once (for example
   `LEDGER_BUSY`, or an unreadable ledger) means today's inputs for the merge
