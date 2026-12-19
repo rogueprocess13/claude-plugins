@@ -28,6 +28,30 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
   a list item, indented, or after `export` must move it to the start of the
   line; `/ticket-env-check` reports `UAT_URL` as missing until then.
 
+## 0.223.24 (2026-12-19) — a multi-repo ticket is merged only when every PR is
+
+- `ticket_pipeline_merge_state` (#1075, part 1): a ticket with pull requests
+  in two repositories was judged by the last one recorded. With that one
+  merged and the other still open, it released the tickets that wait on it
+  and could count as done for its epic. Now the latest pull request of each
+  recorded repository must be merged.
+- `merge-poll.sh` reads each of them from GitHub, and
+  `merge-poll.sh --observe` takes each of them.
+- `--observe` closes such a ticket only when GitHub says now that every one is
+  merged, and a `manual-merge` line in its log counts only for the
+  `<owner/repo>#<n>` it names.
+- A pull request recorded by mistake is left out with
+  `META|manual-merge|info|not-needed <owner/repo>#<n>` in the ticket log.
+- A ticket with one repository is judged exactly as before.
+- Upgrade note: a multi-repo ticket that ended more than 14 days ago is no
+  longer polled. If a ticket still waits on it, record each merge with
+  `merge-poll.sh --observe`.
+- With `FLEET_CONTROL_FACTS=true` outside a managed deployment, fleetd's
+  sweep reads only the pull request of the run record: such a ticket waits
+  until a person records the others with `--observe`.
+- Not fixed here: `ticket-pr-review` and the auto-merge still review and
+  merge one pull request, so a person merges the others (#1075, part 2).
+
 ## 0.223.23 (2026-12-19) — opening and finding the PRs of a multi-repo ticket
 
 - `ticket-verify` (the step that opens the pull requests) read the whole
