@@ -731,26 +731,23 @@ spawn_agent_post TICKET_ID={TICKET-ID} RESULT=done MSG="cycle#$(({PR_FEEDBACK_CY
 
 ### STEP_6 — Report
 
-Retro auto-trigger check (bash only):
+Merge what is left of a multi-repo ticket (#1075; nothing for any other), then the retro auto-trigger check (bash only):
 ```bash
+bash ~/.claude/skills/lib/auto-merge.sh --set-only --complexity "{COMPLEXITY}" "{TICKET_ID}" "{LOG_FILE}" || true
 bash ~/.claude/skills/lib/router-step.sh retro-check --log-file "{LOG_FILE}" --hb-log-file "{HB_LOG_FILE}"
 ```
 
 It prints `NEEDS_RETRO=true|false`, `DRIFT` and `RETRO_REASONS`. Any one of five conditions sets `NEEDS_RETRO=true`: a gate-stop; no VERIFY `PASS` plus PR-REVIEW `OK`/`PASS`/`N/A` marker; a non-designed heartbeat fallback (also logs `META|drift|warn`); `VERIFY_EXHAUSTED`; or a VERIFY fail line. The script header lists them in full. If `NEEDS_RETRO=true`, spawn the `ticket-retro` agent. Then release the worktree (non-fatal):
 
 ```bash
-# Release worktree — non-fatal: a failed removal warns but never halts the pipeline.
-# Ordered after STEP_5 (ticket-document + wiki-maintenance) so document agents still
-# have access to the worktree for git diff/log operations.
+# After STEP_5: the document agents still need the worktree.
 if [ -n "${WORKTREE_ROOT:-}" ] && [ -f "$HOME/.claude/skills/lib/worktree.sh" ]; then
   source "$HOME/.claude/skills/lib/worktree.sh"
   release_worktree "{TICKET_ID}" || \
     bash ~/.claude/skills/lib/plog.sh --log-file "{LOG_FILE}" META worktree-release warn "release_worktree failed for {TICKET_ID}"
 fi
 
-# META|outcome is written by pipeline-finalize.sh (Step 0.65) — called at
-# every exit point (gate-stop, gate-held, exhaustion, router-error, STEP_6).
-# Tail-check idempotency guard prevents double-writing on crash-resume.
+# META|outcome is written by pipeline-finalize.sh (Step 0.65), at every exit point.
 ```
 
 ### Default case — Unknown RESUME_STEP

@@ -30,6 +30,9 @@
 #          (pr-review-pass-merge-pending; merge-poll.sh fires merge-observed
 #          after fleetd merges), except per-ticket with a UAT target, which
 #          stays pr-review-pass-uat as with the flag off.
+#          A ticket with pull requests in several repositories (#1075) is
+#          deferred the same way: they are merged after this step, and the
+#          ticket must not show Done while one is open.
 # flow-run.sh is called exactly once.
 #
 # Environment: UAT_POLICY / AUTONOMY / MERGE_POLICY as the ticket env file
@@ -41,6 +44,7 @@
 #   META|uat-decision|info|trigger=<trigger>; merge pending: <reason>   (merge pending only)
 #   META|uat-decision|info|trigger=<trigger>; merge deferred to fleetd: <reason>
 #                                         (control facts on, PR_UNVERIFIED only)
+#   META|uat-decision|info|trigger=<trigger>; merge deferred: pull requests in several repositories
 # flow-run.sh writes its own failure records (META|flow-error, or
 # META|gate-stop|fail|VERDICT_GATE_BLOCKED on exit 11).
 #
@@ -126,6 +130,13 @@ else
   fi
   [ -z "$_prt_reason" ] || _prt_pending=(--merge-pending)
   [ -z "$_prt_deferred" ] || _prt_pending=(--merge-deferred)
+  # A log that cannot be read counts as several: never Done too early.
+  _prt_set=""
+  if [ -z "$_prt_reason$_prt_deferred" ] && [ -n "$_prt_log_file" ]; then
+    declare -f ticket_pipeline_pr_refs >/dev/null 2>&1 || source "$_PRT_DIR/manifest-read.sh"
+    _prt_set=$(ticket_pipeline_pr_refs "$_prt_log_file") || _prt_set=unreadable
+    [ -z "$_prt_set" ] || _prt_pending=(--merge-deferred)
+  fi
 
   _prt_trigger=$(uat_decide_trigger --policy "$_prt_policy" "${_prt_pending[@]}")
 
@@ -136,6 +147,8 @@ else
     _prt_plog META uat-decision info "trigger=${_prt_trigger}; merge pending: ${_prt_reason}"
   elif [ -n "$_prt_deferred" ]; then
     _prt_plog META uat-decision info "trigger=${_prt_trigger}; merge deferred to fleetd: ${_prt_deferred}"
+  elif [ -n "$_prt_set" ]; then
+    _prt_plog META uat-decision info "trigger=${_prt_trigger}; merge deferred: pull requests in several repositories"
   fi
 fi
 

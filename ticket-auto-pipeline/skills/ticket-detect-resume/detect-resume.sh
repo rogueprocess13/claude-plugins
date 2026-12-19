@@ -376,6 +376,11 @@ else
   # normal backward-scan below exactly as before.
   if _log_effectively_done "$LOG_VIEW"; then
     RESUME_STEP="done"
+    # A multi-repo ticket whose last merge attempt left a pull request open
+    # (#1075): STEP_6 starts with that merge.
+    if grep '^[^|]*|META|pr-auto-merge|' "$LOG_VIEW" | tail -1 | grep '|skip|MERGE_SET_' >/dev/null; then
+      RESUME_STEP="STEP_6"
+    fi
   # Phase order: APPRAISE → REPRODUCE → EXEC → GATE → IMPLEMENT → VERIFY → PR-REVIEW → MAINTENANCE → REPORT
   # Check from latest phase backward.
   elif grep -q '^[^|]*|MAINTENANCE|maintenance|done|' "$LOG_VIEW"; then

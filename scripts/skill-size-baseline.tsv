@@ -71,7 +71,7 @@ ticket-auto-pipeline/skills/ticket-audit-exec/SKILL.md	8285	185
 ticket-auto-pipeline/skills/ticket-audit/SKILL.md	14729	301
 # exception: router floor ~22-26 KB (spawn bracketing, Agent-tool instruction, dispatch table, verdict rules)
 # allow-growth: #865 — STEP_4_5 env-blocked branch: an env stop halts for a person, never re-implements (+350 bytes, 0.178.0)
-ticket-auto-pipeline/skills/ticket-auto/SKILL.md	42331	758
+ticket-auto-pipeline/skills/ticket-auto/SKILL.md	42217	755
 ticket-auto-pipeline/skills/ticket-batch-appraise/SKILL.md	4821	134
 ticket-auto-pipeline/skills/ticket-batch-verify/SKILL.md	9396	207
 ticket-auto-pipeline/skills/ticket-cancel/SKILL.md	2076	30

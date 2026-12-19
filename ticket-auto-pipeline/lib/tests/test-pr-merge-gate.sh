@@ -77,7 +77,14 @@ _stub_gh() {
 printf '%s\n' "\$*" >>"$_ws/gh.calls"
 case "\$1 \$2" in
 "pr checks") cat "$_ws/checks.out"; exit $1 ;;
-"pr view") echo feat; exit 0 ;;
+"pr view")
+  case "\$*" in
+  *baseRefName*) echo '{"state":"OPEN","baseRefName":"main","headRefName":"feat","isCrossRepository":false}' ;;
+  *mergeStateStatus*) echo '{"mergeStateStatus":"CLEAN","headRefOid":"1111111111111111111111111111111111111111"}' ;;
+  *) echo feat ;;
+  esac
+  exit 0
+  ;;
 esac
 case "\$*" in
 *"/merge -X PUT"*) exit $3 ;;
@@ -578,7 +585,7 @@ test_merge_rule_table_both_bash_paths() {
       [ "$want" != yes ] || exp="0"
       case "$tcase" in
       multi-repo | multi-repo-older)
-        # A dry run: the merge call would carry the same --repo arguments.
+        # A dry run: every pull request was read in its own repository.
         if ! grep -q '^pr view 12 --repo acme/web ' "$_ws/gh.calls"; then
           echo "  $tcase: the head was not read from acme/web" >&2
           ok=0

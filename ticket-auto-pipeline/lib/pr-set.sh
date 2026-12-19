@@ -22,13 +22,16 @@
 #             no worktree or the branches cannot be fetched (a merged branch).
 # comment     posts FILE as a comment on every open pull request.
 # check-rows  every row of pr-review-rows.tsv that is not ✅ must start its
-#             requirement with `[<owner/repo>]`, one of the set.
+#             requirement with `[<owner/repo>]`, one of the set. Exit 3 when
+#             a gap (lib/pr-review-severity.sh) names a repository whose pull
+#             request is merged: new commits there would reach no one.
 #
 # Exit codes: 0 ok; 1 refused, with the reason on stderr — a pull request
 # cannot be read, comes from a fork, a diff or a comment failed, a row names
 # no repository, or a worktree of the ticket has commits and its repository
 # has no recorded pull request (also for a ticket with one recorded
-# repository); 2 usage.
+# repository); 2 usage;
+# 3 a gap in a merged repository (check-rows).
 #
 # -u (nounset) intentionally omitted: Claude Code shell snapshots inject
 # ZSH_VERSION references that trigger false-positive "unbound variable"
@@ -87,10 +90,12 @@ _ps_wts=$(_ps_worktrees)
 # A changed repository with no recorded pull request would go unreviewed.
 # Needs one record at least: with none, the caller finds the pull request
 # itself, as before.
-_ps_recorded=$(grep '|META|pr-created|info|' "$_ps_log" 2>/dev/null | _mr_field5 |
+wz_view "$_ps_log" || _ps_die "the log of $_ps_tid cannot be read"
+_ps_view="$_WZ_PATH"
+_ps_recorded=$(grep '|META|pr-created|info|' "$_ps_view" 2>/dev/null | _mr_field5 |
   jq -Rr 'fromjson? | objects | .repo // empty | strings | ascii_downcase' 2>/dev/null | sort -u) || _ps_recorded=""
 if [ -n "$_ps_recorded" ] && [ -n "$_ps_wts" ]; then
-  _ps_base=$(grep '|META|branch-context|info|' "$_ps_log" 2>/dev/null | tail -1 | _mr_field5 |
+  _ps_base=$(grep '|META|branch-context|info|' "$_ps_view" 2>/dev/null | tail -1 | _mr_field5 |
     tr ';' '\n' | sed -n 's/^base=//p' | head -1) || _ps_base=""
   _ps_base="${_ps_base:-${BASE_BRANCH:-develop}}"
   while IFS=$'\t' read -r _ps_r _ps_w; do
@@ -106,7 +111,8 @@ fi
 
 # One read per pull request; any that cannot be read refuses the whole set.
 _ps_set="" _ps_primary="" _ps_last_open=""
-_ps_latest=$(ticket_pipeline_pr_ref "$_ps_log" | cut -f2,3) || _ps_latest=""
+_ps_latest=$(ticket_pipeline_pr_ref "$_ps_log") || _ps_latest=""
+_ps_latest=$(cut -f2,3 <<<"$_ps_latest")
 while IFS=$'\t' read -r _ _ps_n _ps_r; do
   [[ "$_ps_r" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || _ps_die "a recorded repository is not a plain owner/repo"
   _ps_j=$(_ps_gh pr view "$_ps_n" --repo "$_ps_r" --json state,baseRefName,headRefName,isCrossRepository 2>/dev/null) ||
@@ -166,6 +172,19 @@ check-rows)
     { r = $2; sub(/^ +/, "", r); p = substr(r, 1, index(r, "]")); if (!(tolower(p) in known)) print $1 }
   ' <(printf '%s' "$_ps_set") "$_ps_file" | paste -sd, -)
   [ -z "$_ps_bad" ] || _ps_die "row(s) $_ps_bad: start the requirement with [owner/repo], the repository to change"
+  # shellcheck source=pr-review-severity.sh
+  source "$_PS_DIR/pr-review-severity.sh"
+  pr_review_severity_resolve
+  _ps_rows=$(pr_review_severity_rows "$_ps_file" "$PR_REVIEW_FIX_THRESHOLD") || exit 1
+  _ps_bad=$(awk -F'\t' '
+    NR == FNR { if ($3 == "MERGED") merged["[" tolower($1) "]"] = 1; next }
+    $4 != "GAP" { next }
+    { r = $7; sub(/^ +/, "", r); if (tolower(substr(r, 1, index(r, "]"))) in merged) print $2 }
+  ' <(printf '%s' "$_ps_set") <(printf '%s\n' "$_ps_rows") | paste -sd, -)
+  [ -z "$_ps_bad" ] || {
+    echo "pr-set: MERGED_REPO: row(s) $_ps_bad need a change in a repository whose pull request is already merged; a person decides" >&2
+    exit 3
+  }
   ;;
 esac
 exit 0

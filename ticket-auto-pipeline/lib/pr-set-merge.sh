@@ -1,0 +1,198 @@
+#!/usr/bin/env bash
+# pr-set-merge.sh — merge every pull request of a multi-repo ticket
+# (GitHub #1075). Called by pr-merge-gate.sh (ticket-pr-review Step 6b) and
+# auto-merge.sh after they have applied the merge rule; it decides nothing
+# about who may merge.
+#
+# Usage: pr-set-merge.sh --log-file L --pr OWNER/REPO:N [--head BRANCH]
+#                        [--integration BRANCH] [--dry-run] <TICKET-ID>
+#
+# Two repositories cannot be merged in one step, so this can be repeated:
+#   1. read every pull request of the set from GitHub (pr-set.sh list).
+#      Merged: skipped. Closed: nothing is merged.
+#   2. check every open one. One that fails: nothing is merged.
+#        - --pr is in the set
+#        - head is the ticket branch the log records (else --head) and never
+#          the integration branch; base is the base the log records
+#        - FLEET_CONTROL_FACTS on: in fleetd's verified set
+#        - every check is in bucket pass or skipping, or there are none
+#        - GitHub says it can be merged now (mergeStateStatus CLEAN,
+#          HAS_HOOKS or UNSTABLE)
+#        - no conflict markers in the diffs (conflict-marker-scan.sh)
+#   3. merge in the order recorded, squash, with the head commit that was
+#      checked: a push in between is refused by GitHub. After each merge
+#      META|pr-merged|info|<owner/repo>#<n> is written. The first merge that
+#      fails ends the run; the next call starts at 1 and does the rest.
+#
+# Stdout: SET_RESULT=none|merged|already|blocked|failed and SET_REASON=<one
+# line: fixed words and owner/repo#N only>.
+#   none     the ticket has no set: the caller goes on with its one PR
+#   already  every one was merged before this call
+#   failed   a merge call failed; the reason names what is in and what is not
+# Exit codes: 0 merged, already (or would merge, with --dry-run); 3 blocked;
+# 4 failed; 5 none; 2 usage.
+#
+# -u (nounset) intentionally omitted: Claude Code shell snapshots inject
+# ZSH_VERSION references that trigger false-positive "unbound variable"
+# errors in this bash version when nounset is active.
+set -eo pipefail
+
+_PSM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=manifest-read.sh
+source "$_PSM_DIR/manifest-read.sh"
+
+_psm_usage() {
+  echo "Usage: pr-set-merge.sh --log-file L --pr OWNER/REPO:N [--head B] [--integration B] [--dry-run] <TICKET-ID>" >&2
+  exit 2
+}
+# _psm_out <result> <reason> <rc>
+_psm_out() {
+  printf 'SET_RESULT=%s\nSET_REASON=%s\n' "$1" "$2"
+  exit "$3"
+}
+_psm_gh() { GH_PROMPT_DISABLED=1 GH_PAGER=cat gh "$@" </dev/null; }
+
+_psm_log="" _psm_pr="" _psm_head="" _psm_int="" _psm_dry=0 _psm_tid=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+  --dry-run)
+    _psm_dry=1
+    shift
+    ;;
+  --log-file | --pr | --head | --integration)
+    [ $# -ge 2 ] || _psm_usage
+    case "$1" in
+    --log-file) _psm_log="$2" ;;
+    --pr) _psm_pr="$2" ;;
+    --head) _psm_head="$2" ;;
+    --integration) _psm_int="$2" ;;
+    esac
+    shift 2
+    ;;
+  -*) _psm_usage ;;
+  *)
+    [ -z "$_psm_tid" ] || _psm_usage
+    _psm_tid="$1"
+    shift
+    ;;
+  esac
+done
+[ -n "$_psm_tid" ] && [ -n "$_psm_log" ] && [[ "$_psm_pr" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+:[0-9]+$ ]] || _psm_usage
+
+_psm_refs=$(ticket_pipeline_pr_refs "$_psm_log") || _psm_out blocked "the pipeline log cannot be read" 3
+[ -n "$_psm_refs" ] || _psm_out none "" 5
+
+# 1. Every pull request, from GitHub. pr-set.sh says on stderr why it refuses.
+_psm_set=$(bash "$_PSM_DIR/pr-set.sh" list "$_psm_tid" --log-file "$_psm_log") && [ -n "$_psm_set" ] ||
+  _psm_out blocked "the ticket's pull requests could not be read" 3
+
+wz_view "$_psm_log" || _psm_out blocked "the pipeline log cannot be read" 3
+_psm_ctx=$(grep '^[^|]*|META|branch-context|info|' "$_WZ_PATH" 2>/dev/null | tail -1 | _mr_field5 | tr ';' '\n') || _psm_ctx=""
+_psm_base=$(sed -n 's/^base=//p' <<<"$_psm_ctx" | head -1)
+_psm_want=$(sed -n 's/^ticket=//p' <<<"$_psm_ctx" | head -1)
+[ -n "$_psm_int" ] || _psm_int=$(sed -n 's/^integration=//p' <<<"$_psm_ctx" | head -1)
+_psm_want="${_psm_want:-$_psm_head}"
+[ -n "$_psm_want" ] || _psm_out blocked "no ticket branch recorded" 3
+
+# shellcheck source=branch-resolve.sh
+source "$_PSM_DIR/branch-resolve.sh"
+_merge_cf_load "$_psm_tid" "$_psm_log"
+
+_psm_merged="" _psm_open="" _psm_all="" _psm_closed=""
+while IFS=$'\t' read -r _psm_r _psm_n _psm_st _; do
+  _psm_all+=" ${_psm_r,,}:$_psm_n "
+  case "$_psm_st" in
+  MERGED) _psm_merged+="${_psm_merged:+, }$_psm_r#$_psm_n" ;;
+  OPEN) _psm_open+="${_psm_open:+, }$_psm_r#$_psm_n" ;;
+  *) _psm_closed+="${_psm_closed:+, }$_psm_r#$_psm_n" ;;
+  esac
+done <<<"$_psm_set"
+_psm_in="${_psm_merged:+ (already merged: $_psm_merged)}"
+[ -z "$_psm_closed" ] || _psm_out blocked "$_psm_closed is closed and not merged$_psm_in" 3
+case "$_psm_all" in
+*" ${_psm_pr,,} "*) ;;
+*) _psm_out blocked "${_psm_pr/:/#} is not one of the ticket's recorded pull requests" 3 ;;
+esac
+[ -n "$_psm_open" ] || _psm_out already "$_psm_merged" 0
+
+# 2. Every open one, before any merge.
+# _psm_state <repo> <n> — "<mergeStateStatus>\t<head commit>". GitHub answers
+# UNKNOWN while it computes the first answer.
+_psm_state() {
+  local i out=""
+  for i in 1 2 3; do
+    out=$(_psm_gh pr view "$2" --repo "$1" --json mergeStateStatus,headRefOid 2>/dev/null |
+      jq -r '[.mergeStateStatus, .headRefOid] | @tsv' 2>/dev/null) || out=""
+    case "$out" in
+    UNKNOWN* | "") [ "$i" = 3 ] || sleep "${_PSM_RETRY_SLEEP:-2}" ;;
+    *) break ;;
+    esac
+  done
+  printf '%s\n' "$out"
+}
+# _psm_checks <repo> <n> — prints what stops the merge, or nothing.
+_psm_checks() {
+  local out rc=0 bad
+  out=$(_psm_gh pr checks "$2" --repo "$1" --json name,state,bucket 2>&1) || rc=$?
+  [ "$rc" = 0 ] || ! grep -qi "no checks reported" <<<"$out" || return 0
+  # gh exits 8 while checks run, and 1 when one failed: the JSON still says.
+  if ! jq -es 'length == 1 and (.[0] | type == "array")' >/dev/null 2>&1 <<<"$out"; then
+    echo "its checks could not be read"
+    return 0
+  fi
+  bad=$(jq -r '[.[] | (.bucket // "") | select(IN("pass", "skipping") | not)]
+    | if length == 0 then "" elif all(. == "pending") then "its checks are still running"
+      else "its checks did not pass" end' <<<"$out" 2>/dev/null) || bad="its checks could not be read"
+  printf '%s' "$bad"
+}
+_psm_todo=""
+while IFS=$'\t' read -r _psm_r _psm_n _psm_st _psm_b _psm_h _; do
+  [ "$_psm_st" = OPEN ] || continue
+  _psm_why=""
+  if [ -n "$_psm_int" ] && [ "$_psm_h" = "$_psm_int" ]; then
+    _psm_why="it is an integration pull request"
+  elif [ "$_psm_h" != "$_psm_want" ]; then
+    _psm_why="its head is not the ticket branch"
+  elif [ -n "$_psm_base" ] && [ "$_psm_b" != "$_psm_base" ]; then
+    _psm_why="its base is not the base recorded for the ticket"
+  elif [ "$_MERGE_CF" != off ] && { [ "$_MERGE_CF" != ok ] || ! _merge_cf_pr_listed "$_psm_r" "$_psm_n"; }; then
+    _psm_why="it is not in fleetd's verified set (PR_UNVERIFIED)"
+  else
+    _psm_why=$(_psm_checks "$_psm_r" "$_psm_n")
+  fi
+  if [ -z "$_psm_why" ]; then
+    IFS=$'\t' read -r _psm_ms _psm_sha <<<"$(_psm_state "$_psm_r" "$_psm_n")"
+    case "$_psm_ms" in
+    CLEAN | HAS_HOOKS | UNSTABLE) [[ "$_psm_sha" =~ ^[0-9a-f]{40}$ ]] || _psm_why="its head commit could not be read" ;;
+    DIRTY) _psm_why="it has conflicts with its base" ;;
+    BEHIND) _psm_why="it is behind its base" ;;
+    BLOCKED) _psm_why="a rule of the repository blocks the merge" ;;
+    DRAFT) _psm_why="it is a draft" ;;
+    *) _psm_why="GitHub does not say whether it can be merged" ;;
+    esac
+  fi
+  [ -z "$_psm_why" ] || _psm_out blocked "$_psm_r#$_psm_n: $_psm_why$_psm_in" 3
+  _psm_todo+="$_psm_r"$'\t'"$_psm_n"$'\t'"$_psm_sha"$'\n'
+done <<<"$_psm_set"
+
+_psm_rc=0
+_psm_args=("$_psm_tid" --log-file "$_psm_log")
+bash "$_PSM_DIR/pr-set.sh" diff "${_psm_args[@]}" |
+  bash "$_PSM_DIR/conflict-marker-scan.sh" >&2 || _psm_rc=$?
+[ "$_psm_rc" = 0 ] || _psm_out blocked "a diff has conflict markers or could not be read$_psm_in" 3
+
+[ "$_psm_dry" = 0 ] || _psm_out merged "dry-run: would merge $_psm_open$_psm_in" 0
+
+# 3. Merge. What is in is named as it goes, so a failure can say it.
+while IFS=$'\t' read -r _psm_r _psm_n _psm_sha; do
+  [ -n "$_psm_r" ] || continue
+  if ! _psm_gh api "repos/$_psm_r/pulls/$_psm_n/merge" -X PUT -f merge_method=squash -f sha="$_psm_sha" >/dev/null 2>&1; then
+    _psm_out failed "the merge of $_psm_r#$_psm_n failed; merged: ${_psm_merged:-none}; not merged: $_psm_open" 4
+  fi
+  _psm_merged+="${_psm_merged:+, }$_psm_r#$_psm_n"
+  _psm_open="${_psm_open#"$_psm_r#$_psm_n"}"
+  _psm_open="${_psm_open#, }"
+  wz_append "$_psm_log" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|pr-merged|info|$_psm_r#$_psm_n" ||
+    echo "pr-set-merge: $_psm_r#$_psm_n is merged, but the log line was not written" >&2
+done <<<"${_psm_todo%$'\n'}"
+_psm_out merged "$_psm_merged" 0

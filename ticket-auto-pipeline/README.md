@@ -538,6 +538,8 @@ The thin router calls `detect-resume.sh` directly as bash (no Claude agent spawn
 - The only plan-time stop left is a `[needs-human]` question an agent writes. The gate's done line carries `open_human=<n>`, so the number of such questions can be counted.
 - Fleet: upgrade fleetd and the worker plugin cache together. A new fleetd with an old worker cache can close a hold row for a ticket the old gate still holds.
 
+A ticket with pull requests in several repositories is merged as a whole: all of them are checked first, and one that fails its checks or has a conflict stops the merge of every one. The merges then run one after the other. If one fails in between, the log and the pull request comment name what is merged and what is not, the ticket is not set to Done, and a new `/ticket-auto` run merges the rest. fleetd's own merge step does not do this yet: it merges the reviewed pull request only.
+
 Auto-merge by the router (`lib/auto-merge.sh`) fires in `--auto` and `--semi-auto` (never in `--manual`) when the mode allows it, the confirmed Linear outcome label was `Smooth`, and the complexity was `simple`, or `complex` under the `auto` rule above. The PR-review agent's own merge (ticket-pr-review Step 6b) follows the same complexity rule through `merge_blocked_reason`: outside that one `auto` + `Smooth` case a complex ticket's PR, or one whose complexity cannot be read, is left for a human to merge, whatever the epic's Merge Policy. The outcome is read from the `META|outcome-label|info|` pipeline-log line written by `outcome-label-check.sh` — the authoritative, Linear-confirmed label — not from the implement phase's own terminal line.
 
 ## Fast-path confidence threshold
