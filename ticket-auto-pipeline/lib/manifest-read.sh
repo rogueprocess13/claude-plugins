@@ -519,7 +519,8 @@ ticket_pipeline_pr_refs() {
 # merged-other-base, open, unknown that one of them is. The log's own
 # `merge-decision|done|merged` names no pull request: it counts for the one
 # the last `checkout-pr` before it names, and not at all when two
-# repositories use that number.
+# repositories use that number. A `manual-merge` or `pr-merged` line counts
+# only for the pull request it names as <owner/repo>#<n>.
 _mr_multi_merge_state() {
   local tid="$1" workspace="$2" log_view="$3" refs="$4"
   local runs_file="$workspace/runs.jsonl" runs_view want_base
@@ -552,11 +553,15 @@ _mr_multi_merge_state() {
     elif [ -z "$state" ]; then
       uniq=$(printf '%s\n' "$refs" | cut -f2 | grep -cx -- "$pr") || uniq=0
       state=unknown
-      if awk -F'|' -v from="$ln" -v n="$pr" -v uniq="$uniq" '
+      if awk -F'|' -v from="$ln" -v n="$pr" -v uniq="$uniq" -v want="$repo#$pr" '
+        function names(msg, w, i, c) {
+          c = split(tolower(msg), w, /[ \t,;()]+/)
+          for (i = 1; i <= c; i++) if (w[i] == tolower(want)) return 1
+          return 0
+        }
         $2 == "PR-REVIEW" && $3 == "checkout-pr" && $4 == "done" { cur = $5; gsub(/[^0-9]/, "", cur) }
         NR <= from { next }
-        $2 == "META" && $3 == "pr-merged" { ok = 1 }
-        $2 == "META" && $3 == "manual-merge" && $5 !~ /^not-needed / { ok = 1 }
+        $2 == "META" && ($3 == "pr-merged" || $3 == "manual-merge") && $5 !~ /^not-needed/ && names($5) { ok = 1 }
         $2 == "PR-REVIEW" && $3 == "merge-decision" && $4 == "done" && $5 ~ /^merged/ && uniq == 1 && cur == n { ok = 1 }
         END { exit !ok }' "$log_view" 2>/dev/null; then
         state=merged
@@ -776,8 +781,11 @@ ticket_pipeline_merge_state() {
   esac
 
   # ── 2. the pipeline's own merge record, after the PR reference ──────────
+  # (`manual-merge|info|not-needed ...` leaves a pull request out; it is no
+  # merge record, #1075.)
   if grep -qE '\|PR-REVIEW\|merge-decision\|done\|merged|\|META\|(manual-merge|pr-merged)\|' \
-    < <(tail -n "+$((pr_ln + 1))" "$log_view" 2>/dev/null); then
+    < <(tail -n "+$((pr_ln + 1))" "$log_view" 2>/dev/null |
+      grep -vE '\|META\|manual-merge\|[a-z]*\|not-needed'); then
     echo "merged"
     return 0
   fi

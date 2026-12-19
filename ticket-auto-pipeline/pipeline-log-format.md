@@ -644,8 +644,8 @@ or a human `META|manual-merge`/`META|pr-merged` line after the PR reference. An
 `unknown-repo`, no events), keeps dependents blocked. A completed run with no
 PR is finished, as before. A `run` event's `pr` falls back to the whole log
 when its window names none and borrows `repo` from an earlier `pr-created`.
-Two or more repositories recorded: the latest PR of each must be merged. A person
-leaves one out: `META|manual-merge|info|not-needed o/r#N` (#1075).
+With two or more repositories, the latest PR of each must be merged and a merge
+line must name `o/r#N`; `META|manual-merge|info|not-needed o/r#N` skips one.
 
 `human_hold_requested`/`human_hold_parse_status` (human-hold-protocol task 8.1) are
 scoped to the same run window as the counters above: `true`/`"ok"` when the run's own

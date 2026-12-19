@@ -973,17 +973,23 @@ test_multi_repo_other_merge_does_not_end_the_candidate() {
 }
 
 # A person's --observe takes any pull request the ticket needs, and closes
-# the ticket with the last one.
+# only when GitHub says now that every one is merged: a planted `merged`
+# record of the other one does not count. Its record does not end the polling
+# of the pull request the run event names.
 test_observe_multi_repo_takes_each_pair() {
   _setup
   _close_setup
   local ok=1 rc=0
   _close_ticket MUL-3 pr-review-pass-merge-pending
   _second_pr MUL-3
-  _gh_by_pr MERGED MERGED
+  echo '{"kind":"merge","tid":"MUL-3","pr":7,"repo":"acme/repo","state":"merged","multi":true,"base":"epic/x","observed_at":"2026-09-02T00:00:00Z"}' >>"$_ws/logs/runs.jsonl"
+  _gh_by_pr OPEN MERGED
   human_terminal_require() { return 0; }
-  merge_poll_observe_pair MUL-3 o/web 22 "$_ws/logs/runs.jsonl" >/dev/null 2>&1 || rc=$?
+  merge_poll_observe_pair MUL-3 o/web 22 "$_ws/logs/runs.jsonl" >/dev/null 2>"$_ws/err" || rc=$?
   [ "$rc" = 1 ] && [ "$(_stage MUL-3)" = Review ] || ok=0
+  grep -q 'also needs acme/repo#7' "$_ws/err" || ok=0
+  merge_poll_candidates "$_ws/logs/runs.jsonl" | jq -e 'any(.[]; .tid == "MUL-3")' >/dev/null || ok=0
+  _gh_by_pr MERGED MERGED
   rc=0
   merge_poll_observe_pair MUL-3 o/web 7 "$_ws/logs/runs.jsonl" >/dev/null 2>&1 || rc=$?
   [ "$rc" = 1 ] || ok=0

@@ -742,7 +742,9 @@ _merge_poll_shuffle() {
 #   3. The pull request is read from GitHub (merge_poll_one) and that
 #      observation is appended to runs.jsonl (a pr-merged event when it is
 #      merged). When the fresh read is not `merged`, exit 1 ("not merged
-#      yet") and nothing is closed, whatever runs.jsonl already holds.
+#      yet") and nothing is closed, whatever runs.jsonl already holds. Every
+#      other pull request of a multi-repo ticket is read the same way, and
+#      one that is not merged means nothing is closed.
 #   4. Only then merge_poll_close_merged runs for the ticket. The fresh
 #      `merged` observation is what ticket_pipeline_merge_state reads first
 #      (over an earlier `open` or `closed` one and any META|manual-merge
@@ -823,6 +825,11 @@ merge_poll_observe_pair() {
       echo "merge-poll: $repo#$n could not be read from GitHub; nothing recorded" >&2
       exit 3
     fi
+    # `multi` on a multi-repo ticket: this merge must not end the polling of
+    # the pull request the run event names.
+    if [ "$(grep -c . <<<"$needed")" -ge 2 ]; then
+      ev=$(jq -c '. + {multi: true}' <<<"$ev") || exit 3
+    fi
     # The fresh observation must be in the file afterwards (R8-2):
     # runs_append returns 0 on a lock timeout or a failed write, and then an
     # older `merged` record (which a worker can write) would decide the
@@ -846,9 +853,25 @@ merge_poll_observe_pair() {
           "$(jq -nc --argjson pr "$n" --arg sha "$(jq -r '.merge_sha // empty' <<<"$ev")" \
             '{pr: $pr, sha: (if $sha == "" then null else $sha end)}')" 2>/dev/null || true
       fi
+      # A multi-repo ticket: GitHub's fresh answer for every other pull
+      # request too, never what runs.jsonl holds (#1075).
+      local all_merged=true o_n o_repo o_ev o_state
+      while IFS=$'\t' read -r o_n o_repo; do
+        [ -n "$o_repo" ] && [ "$o_repo#$o_n" != "$repo#$n" ] || continue
+        [ "$(grep -c . <<<"$needed")" -ge 2 ] || continue
+        o_ev=$(merge_poll_one "$tid" "$o_n" "$o_repo") || o_ev=""
+        o_state=$(jq -r '.state // empty' <<<"$o_ev" 2>/dev/null) || o_state=""
+        [ -z "$o_ev" ] || runs_append "$runs_file" "$(jq -c '. + {multi: true}' <<<"$o_ev")" || true
+        if [ "$o_state" != merged ]; then
+          all_merged=false
+          echo "merge-poll: $tid also needs $(_merge_poll_plain_repo "$o_repo")#$o_n, which is not merged (GitHub says ${o_state:-unreadable}); nothing closed. Run this again after it is merged." >&2
+        fi
+      done <<<"$needed"
       # GitHub's fresh answer is `merged` for exactly the log's pull
-      # request: only now may anything close.
-      merge_poll_close_merged "$runs_file" "$tid" || true
+      # request(s): only now may anything close.
+      if [ "$all_merged" = true ]; then
+        merge_poll_close_merged "$runs_file" "$tid" || true
+      fi
     fi
     merge_state=$(ticket_pipeline_merge_state "$tid" "$workspace" 2>/dev/null) || true
     stage=$(get_ticket_manifest_field "$tid" stage 2>/dev/null) || stage=""

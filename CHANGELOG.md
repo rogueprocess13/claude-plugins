@@ -26,6 +26,9 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
   recorded repository must be merged.
 - `merge-poll.sh` reads each of them from GitHub, and
   `merge-poll.sh --observe` takes each of them.
+- `--observe` closes such a ticket only when GitHub says now that every one is
+  merged, and a `manual-merge` line in its log counts only for the
+  `<owner/repo>#<n>` it names.
 - A pull request recorded by mistake is left out with
   `META|manual-merge|info|not-needed <owner/repo>#<n>` in the ticket log.
 - A ticket with one repository is judged exactly as before.

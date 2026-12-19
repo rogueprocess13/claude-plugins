@@ -386,6 +386,20 @@ _ms_expect "a PR marked not-needed is left out" M-6 merged 0
 _ms_reset
 _ms_log M-7 "$_MS_CTX" "$(_mp_pr 1 a 11)" "$(_mp_pr 2 b 22)" '2026-01-02T00:00:00Z|META|manual-merge|info|not-needed o/b#22' "$_MS_DONE"
 _ms_expect "not-needed is no merge record for the other PR" M-7 unknown 1
+# Neither path reads not-needed as a merge: every PR left out, and one repo.
+_ms_log M-7 '2026-01-02T00:00:01Z|META|manual-merge|info|not-needed o/a#11'
+_ms_expect "every PR left out releases nothing" M-7 unknown 1
+_ms_reset
+_ms_log M-9 "$_MS_CTX" "$(_mp_pr 1 a 11)" '2026-01-02T00:00:00Z|META|manual-merge|info|not-needed o/a#11' "$_MS_DONE"
+_ms_expect "one repo: not-needed is no merge record" M-9 unknown 1
+# A person's merge line counts for the PR it names, and for no other.
+_ms_reset
+_ms_log M-10 "$_MS_CTX" "$(_mp_pr 1 a 11)" "$(_mp_pr 2 b 22)" "$_MS_DONE" '2026-01-02T00:00:00Z|META|manual-merge|info|merged by a person'
+_ms_expect "a merge line that names no PR counts for none" M-10 unknown 1
+_ms_log M-10 '2026-01-02T00:00:01Z|META|manual-merge|info|o/b#22 merged' '2026-01-02T00:00:02Z|META|manual-merge|info|o/a#110 merged'
+_ms_expect "a merge line counts only for the PR it names" M-10 unknown 1
+_ms_log M-10 '2026-01-02T00:00:03Z|META|pr-merged|info|O/A#11'
+_ms_expect "each PR named as merged -> released" M-10 merged 0
 # One repository: no list, so the ordinary rule decides.
 _ms_reset
 _ms_log M-8 "$_MS_CTX" "$(_mp_pr 1 a 11)" "$(_mp_pr 2 a 12)" "$_MS_DONE"
