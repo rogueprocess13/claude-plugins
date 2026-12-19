@@ -913,6 +913,122 @@ test_observe_releases_dependents_over_open_and_closed() {
   [ "$ok" = 1 ]
 }
 
+# GitHub #1075: a second repository's PR (o/web#22, the older record) is read
+# too. The ticket closes and releases its dependents only once both are merged.
+_gh_by_pr() { # <state of 7> <state of 22>
+  cat >"$_ws/bin/gh" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >>"$_ws/gh.calls"
+s=$1
+[ "\$3" = 22 ] && s=$2
+[ "\$s" = MERGED ] && m='"2026-09-02T00:00:00Z"' || m=null
+echo "{\"state\":\"\$s\",\"mergedAt\":\$m,\"mergeCommit\":null,\"baseRefName\":\"epic/x\"}"
+EOF
+  chmod +x "$_ws/bin/gh"
+}
+_second_pr() { sed -i '1a 2026-01-01T00:00:01Z|META|pr-created|info|{"pr":22,"url":"https://github.com/o/web/pull/22","repo":"o/web"}' "$_ws/logs/$1-pipeline.log"; }
+test_multi_repo_closes_only_when_every_pr_is_merged() {
+  _setup
+  _close_setup
+  local ok=1
+  _close_ticket MUL-1 pr-review-pass-merge-pending
+  _second_pr MUL-1
+  _gh_by_pr MERGED OPEN
+  _sweep
+  _sweep
+  [ "$(_stage MUL-1)" = Review ] || ok=0
+  [ "$(ticket_pipeline_merge_state MUL-1 "$_ws/logs")" = open ] || ok=0
+  grep -q '^pr view 22 --repo o/web ' "$_ws/gh.calls" || ok=0
+  # Within the interval it is not read again.
+  : >"$_ws/gh.calls"
+  merge_poll_sweep "$_ws/logs/runs.jsonl"
+  [ ! -s "$_ws/gh.calls" ] || ok=0
+  _gh_by_pr MERGED MERGED
+  _sweep
+  [ "$(_stage MUL-1)" = Done ] && ticket_pipeline_terminal_done MUL-1 "$_ws/logs" || ok=0
+  # Both on record: nothing is read any more.
+  : >"$_ws/gh.calls"
+  _sweep
+  [ ! -s "$_ws/gh.calls" ] || ok=0
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
+# The other way round: the second repository's merge, seen first, must not end
+# the polling of the PR the run event names.
+test_multi_repo_other_merge_does_not_end_the_candidate() {
+  _setup
+  _close_setup
+  local ok=1
+  _close_ticket MUL-2 pr-review-pass-merge-pending
+  _second_pr MUL-2
+  _gh_by_pr OPEN MERGED
+  _sweep
+  [ "$(_stage MUL-2)" = Review ] || ok=0
+  _gh_by_pr MERGED MERGED
+  _sweep
+  [ "$(_stage MUL-2)" = Done ] || ok=0
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
+# A person's --observe takes any pull request the ticket needs, and closes
+# only when GitHub says now that every one is merged: a planted `merged`
+# record of the other one does not count. Its record does not end the polling
+# of the pull request the run event names.
+test_observe_multi_repo_takes_each_pair() {
+  _setup
+  _close_setup
+  local ok=1 rc=0
+  _close_ticket MUL-3 pr-review-pass-merge-pending
+  _second_pr MUL-3
+  echo '{"kind":"merge","tid":"MUL-3","pr":7,"repo":"acme/repo","state":"merged","multi":true,"base":"epic/x","observed_at":"2026-09-02T00:00:00Z"}' >>"$_ws/logs/runs.jsonl"
+  _gh_by_pr OPEN MERGED
+  human_terminal_require() { return 0; }
+  merge_poll_observe_pair MUL-3 o/web 22 "$_ws/logs/runs.jsonl" >/dev/null 2>"$_ws/err" || rc=$?
+  [ "$rc" = 1 ] && [ "$(_stage MUL-3)" = Review ] || ok=0
+  grep -q 'also needs acme/repo#7' "$_ws/err" || ok=0
+  merge_poll_candidates "$_ws/logs/runs.jsonl" | jq -e 'any(.[]; .tid == "MUL-3")' >/dev/null || ok=0
+  _gh_by_pr MERGED MERGED
+  rc=0
+  merge_poll_observe_pair MUL-3 o/web 7 "$_ws/logs/runs.jsonl" >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 1 ] || ok=0
+  rc=0
+  merge_poll_observe_pair MUL-3 acme/repo 7 "$_ws/logs/runs.jsonl" >/dev/null 2>&1 || rc=$?
+  unset -f human_terminal_require
+  [ "$rc" = 0 ] && [ "$(_stage MUL-3)" = Done ] || ok=0
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
+# The other pull request: a repository that is no plain owner/repo never
+# reaches gh, and a fresh answer that was not written closes nothing, though
+# an older `merged` record of it is in the file.
+test_observe_multi_repo_other_pair_fails_closed() {
+  _setup
+  _close_setup
+  local ok=1 rc=0
+  human_terminal_require() { return 0; }
+  _close_ticket MUL-4 pr-review-pass-merge-pending
+  sed -i '1a 2026-01-01T00:00:01Z|META|pr-created|info|{"pr":22,"repo":"evil.example/o/web"}' "$_ws/logs/MUL-4-pipeline.log"
+  _gh_by_pr MERGED MERGED
+  merge_poll_observe_pair MUL-4 acme/repo 7 "$_ws/logs/runs.jsonl" >/dev/null 2>"$_ws/err" || rc=$?
+  [ "$rc" = 1 ] && [ "$(_stage MUL-4)" = Review ] || ok=0
+  ! grep -q evil "$_ws/gh.calls" && ! grep -q evil "$_ws/err" || ok=0
+  _close_ticket MUL-5 pr-review-pass-merge-pending
+  _second_pr MUL-5
+  echo '{"kind":"merge","tid":"MUL-5","pr":22,"repo":"o/web","state":"merged","multi":true,"base":"epic/x","observed_at":"2026-09-02T00:00:00Z"}' >>"$_ws/logs/runs.jsonl"
+  eval "_real_$(declare -f runs_append)"
+  runs_append() { case "$2" in *o/web*) return 0 ;; *) _real_runs_append "$@" ;; esac }
+  rc=0
+  merge_poll_observe_pair MUL-5 acme/repo 7 "$_ws/logs/runs.jsonl" >/dev/null 2>"$_ws/err" || rc=$?
+  eval "$(declare -f _real_runs_append | sed '1s/_real_//')"
+  unset -f human_terminal_require _real_runs_append
+  [ "$rc" = 1 ] && [ "$(_stage MUL-5)" = Review ] && grep -q 'not written' "$_ws/err" || ok=0
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
 # R6-1: the log names PR 7, the person merged the ticket's real PR 9. The
 # observation of 9 alone closes nothing (rc 1, still Review); once the log
 # records PR 9 (META|pr-created) the same step closes it.
@@ -1165,6 +1281,10 @@ for fn in \
   test_control_given_up_reads_are_capped_per_sweep \
   test_observe_releases_dependents_over_open_and_closed \
   test_observe_another_pull_request_needs_pr_created \
+  test_multi_repo_closes_only_when_every_pr_is_merged \
+  test_multi_repo_other_merge_does_not_end_the_candidate \
+  test_observe_multi_repo_takes_each_pair \
+  test_observe_multi_repo_other_pair_fails_closed \
   test_observe_refused_outside_a_persons_terminal \
   test_observe_planted_merged_record_with_github_open_closes_nothing \
   test_observe_refuses_a_pull_request_the_log_does_not_name \

@@ -233,6 +233,9 @@ _merge_poll_slurp() {
 # Order in the file is used as the chronology proxy — runs.jsonl is
 # append-only, so file position is monotonic with observation time.
 #
+# A merge event with `multi: true` is of another pull request of a multi-repo
+# ticket (_merge_poll_observe_others) and never ends this candidate.
+#
 # Under the control rules (FLEET_CONTROL_FACTS_DIR set), a terminal merge
 # record ends the candidate only when MERGE_POLL_CONTROL_FILE holds the same
 # observation (tid, repo, pr, state, observed_at), whether or not the pair
@@ -265,7 +268,7 @@ merge_poll_candidates() {
         . as $events
         | ($events | map(select(.kind == "run")) | sort_by(._idx) | last) as $run
         | if ($run == null) or ($run.pr == null) then empty else
-          ($events | map(select(.kind == "merge")) | sort_by(._idx)) as $merges
+          ($events | map(select(.kind == "merge" and .multi != true)) | sort_by(._idx)) as $merges
           | ($merges | map(select(._idx > $run._idx))) as $later
           | if ($later | map(select(.state == "merged" or .state == "closed" or .state == "stale" or .state == "unknown-repo"))
               | map(select(($ctl | not) or
@@ -440,6 +443,8 @@ merge_poll_sweep() {
     return 0
   fi
   _merge_poll_observe "$@" || true
+  # Under the control rules fleetd names every pull request to read itself.
+  _merge_poll_control || _merge_poll_observe_others "$@" || true
   merge_poll_close_merged "$@" || true
   return 0
 }
@@ -535,16 +540,81 @@ _merge_poll_observe() {
   return 0
 }
 
-# _merge_poll_record <runs file> <tid> <pr number> <repo> — one read of the
+# _merge_poll_observe_others <runs file> [TID] — the other pull requests of a
+# multi-repo ticket (GitHub #1075). The `run` event names one; each other one
+# ticket_pipeline_pr_refs names in the ticket's log (beside the runs file) is
+# read too and recorded with `multi: true`, since ticket_pipeline_merge_state
+# needs all of them merged. Same limits as a candidate: not once it is merged
+# (or was closed after the run), not within MERGE_POLL_MIN_INTERVAL_SECS, not
+# when the run ended more than MERGE_POLL_MAX_AGE_DAYS ago. At most
+# MERGE_POLL_OTHERS_PER_SWEEP are read per sweep, in a random order, so they
+# cannot use up the caller's time limit. Always rc 0.
+MERGE_POLL_OTHERS_PER_SWEEP=4
+_merge_poll_observe_others() {
+  local runs_file="$1" only_tid="${2:-}" runs_view workspace now_epoch
+  [ -n "$runs_file" ] && [ -f "$runs_file" ] && wz_view "$runs_file" || return 0
+  runs_view="$_WZ_PATH"
+  declare -f ticket_pipeline_pr_refs >/dev/null 2>&1 || return 0
+  workspace=$(cd "$(dirname "$runs_file")" 2>/dev/null && pwd) || return 0
+  now_epoch=$(date +%s)
+
+  local t ended main log refs n r at seen due="" read_n=0
+  while IFS=$'\t' read -r t ended main; do
+    [ -n "$t" ] || continue
+    [ -z "$only_tid" ] || [ "$t" = "$only_tid" ] || continue
+    if [ "$ended" != - ]; then
+      at=$(date -d "$ended" +%s 2>/dev/null) || at=0
+      [ "$at" -eq 0 ] || [ $((now_epoch - at)) -le $((MERGE_POLL_MAX_AGE_DAYS * 86400)) ] || continue
+    fi
+    log="$workspace/$t-pipeline.log"
+    [ -f "$log" ] && [ ! -L "$log" ] || continue
+    refs=$(ticket_pipeline_pr_refs "$log") || continue
+    while IFS=$'\t' read -r _ n r; do
+      [ -n "$r" ] && [ "$r#$n" != "$main" ] || continue
+      [[ "$r" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || continue
+      seen=$(jq -rRs --arg t "$t" --arg r "$r" --arg n "$n" --arg ended "$ended" '
+        [split("\n")[] | fromjson? | objects
+          | select(.kind == "merge" and .tid == $t and .repo == $r and ((.pr // "") | tostring) == $n)]
+        | if any(.[]; .state == "merged"
+            or (.state == "closed" and ((.observed_at // "") | tostring) >= $ended))
+          then "terminal"
+          else (map(.observed_at // "" | strings) | max // "") end' "$runs_view" 2>/dev/null) || seen=""
+      [ "$seen" != terminal ] || continue
+      if [ -n "$seen" ]; then
+        at=$(date -d "$seen" +%s 2>/dev/null) || at=0
+        [ "$at" -eq 0 ] || [ $((now_epoch - at)) -ge "$MERGE_POLL_MIN_INTERVAL_SECS" ] || continue
+      fi
+      due="$due$t"$'\t'"$r"$'\t'"$n"$'\n'
+    done <<<"$refs"
+  done < <(jq -rRs '
+    [split("\n")[] | fromjson? | objects | select(.kind == "run")
+      | select((.tid // "") | strings | test("^[A-Za-z0-9_-]+$"))]
+    | group_by(.tid)[] | last
+    | [.tid, ((.ended_at // "-") | tostring),
+       (if .pr == null then "-" else "\(.pr.repo? // "")#\(.pr.pr? // "")" end)] | @tsv' "$runs_view" 2>/dev/null || true)
+  [ -n "$due" ] || return 0
+  while IFS=$'\t' read -r t r n; do
+    [ -n "$t" ] && [ "$read_n" -lt "$MERGE_POLL_OTHERS_PER_SWEEP" ] || break
+    read_n=$((read_n + 1))
+    _merge_poll_record "$runs_file" "$t" "$n" "$r" multi || true
+  done < <(printf '%s' "$due" | _merge_poll_shuffle)
+  return 0
+}
+
+# _merge_poll_record <runs file> <tid> <pr number> <repo> [multi] — one read of the
 # pull request (merge_poll_one); its observation goes to the control file
 # first (control rules on: when that append fails nothing else is
-# written, rc 1), then to runs.jsonl, and a merged one emits pr-merged.
+# written, rc 1), then to runs.jsonl, and a merged one emits pr-merged. With
+# `multi` the event carries `multi: true`.
 # rc 1 when nothing was recorded.
 _merge_poll_record() {
   local runs_file="$1" c_tid="$2" c_pr_num="$3" c_pr_repo="$4"
   local merge_event
   merge_event=$(merge_poll_one "$c_tid" "$c_pr_num" "$c_pr_repo") || return 1
   [ -n "$merge_event" ] || return 1
+  if [ "${5:-}" = multi ]; then
+    merge_event=$(jq -c '. + {multi: true}' <<<"$merge_event") || return 1
+  fi
   if _merge_poll_control; then
     # The control copy (D12), written first: what merge_poll_close_merged
     # closes from. When it fails nothing else is written, and the
@@ -666,12 +736,15 @@ _merge_poll_shuffle() {
 #   2. The ticket log's pull request (ticket_pipeline_pr_ref: the latest
 #      META|pr-created, else PR-REVIEW|checkout-pr) must be exactly NUMBER,
 #      and its repository (that record's repo, else ticket_pipeline_pr_repo)
-#      exactly OWNER/REPO. Otherwise exit 1, nothing read or written: record
+#      exactly OWNER/REPO (a multi-repo ticket: one of the pairs
+#      ticket_pipeline_pr_refs names). Otherwise exit 1, nothing read or written: record
 #      the merged one first (META|pr-created {"pr":N,"repo":"o/r"}).
 #   3. The pull request is read from GitHub (merge_poll_one) and that
 #      observation is appended to runs.jsonl (a pr-merged event when it is
 #      merged). When the fresh read is not `merged`, exit 1 ("not merged
-#      yet") and nothing is closed, whatever runs.jsonl already holds.
+#      yet") and nothing is closed, whatever runs.jsonl already holds. Every
+#      other pull request of a multi-repo ticket is read the same way, and
+#      one that is not merged means nothing is closed.
 #   4. Only then merge_poll_close_merged runs for the ticket. The fresh
 #      `merged` observation is what ticket_pipeline_merge_state reads first
 #      (over an earlier `open` or `closed` one and any META|manual-merge
@@ -727,6 +800,19 @@ merge_poll_observe_pair() {
       log_repo=$(ticket_pipeline_pr_repo "$workspace/$tid-pipeline.log" "$log_n" 2>/dev/null |
         awk -F'\t' '$1 == "one" { print $2 }') || log_repo=""
     fi
+    # A multi-repo ticket: any pull request it needs (#1075). Not when one of
+    # the recorded repositories is no plain owner/repo: then the rule above.
+    local needed
+    # A list that cannot be read is never "no other pull request".
+    needed=$(ticket_pipeline_pr_refs "$workspace/$tid-pipeline.log" 2>/dev/null) || {
+      echo "merge-poll: the pull requests of $tid cannot be read from its log; nothing read or recorded" >&2
+      exit 3
+    }
+    needed=$(cut -f2,3 <<<"$needed")
+    if grep -qxF -- "$n"$'\t'"$repo" <<<"$needed" &&
+      ! grep -qvE $'^[0-9]+\t[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$' <<<"$needed"; then
+      log_n="$n" log_repo="$repo"
+    fi
     if [ "$log_n" != "$n" ] || [ "$log_repo" != "$repo" ]; then
       local named
       if [ -z "$log_n" ] || [ -z "$log_repo" ]; then
@@ -744,18 +830,17 @@ merge_poll_observe_pair() {
       echo "merge-poll: $repo#$n could not be read from GitHub; nothing recorded" >&2
       exit 3
     fi
+    # `multi` on a multi-repo ticket: this merge must not end the polling of
+    # the pull request the run event names.
+    if [ "$(grep -c . <<<"$needed")" -ge 2 ]; then
+      ev=$(jq -c '. + {multi: true}' <<<"$ev") || exit 3
+    fi
     # The fresh observation must be in the file afterwards (R8-2):
     # runs_append returns 0 on a lock timeout or a failed write, and then an
     # older `merged` record (which a worker can write) would decide the
     # merge state. Not on record: nothing closes.
     # A refused file counts as 0 both times: nothing closes.
-    local before after
-    wz_view "$runs_file" || true
-    before=$(grep -cxF -- "$ev" "$_WZ_PATH" 2>/dev/null) || before=0
-    runs_append "$runs_file" "$ev"
-    wz_view "$runs_file" || true
-    after=$(grep -cxF -- "$ev" "$_WZ_PATH" 2>/dev/null) || after=0
-    if [ "$after" -le "$before" ]; then
+    if ! _merge_poll_append_seen "$runs_file" "$ev"; then
       echo "merge-poll: the observation of $repo#$n was not written to $runs_file; nothing closed. Run this again." >&2
       exit 3
     fi
@@ -767,9 +852,31 @@ merge_poll_observe_pair() {
           "$(jq -nc --argjson pr "$n" --arg sha "$(jq -r '.merge_sha // empty' <<<"$ev")" \
             '{pr: $pr, sha: (if $sha == "" then null else $sha end)}')" 2>/dev/null || true
       fi
+      # A multi-repo ticket: GitHub's fresh answer for every other pull
+      # request too, never what runs.jsonl holds (#1075).
+      local all_merged=true o_n o_repo o_ev o_state
+      while IFS=$'\t' read -r o_n o_repo; do
+        [ -n "$o_repo" ] && [ "$o_repo#$o_n" != "$repo#$n" ] || continue
+        [ "$(grep -c . <<<"$needed")" -ge 2 ] || continue
+        # Only a plain owner/repo reaches gh; anything else stays not merged.
+        o_ev="" o_state=""
+        if [[ "$o_repo" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && [[ "$o_n" =~ ^[1-9][0-9]*$ ]]; then
+          o_ev=$(merge_poll_one "$tid" "$o_n" "$o_repo") || o_ev=""
+        fi
+        if [ -n "$o_ev" ] && o_ev=$(jq -c '. + {multi: true}' <<<"$o_ev" 2>/dev/null); then
+          o_state=$(jq -r '.state // empty' <<<"$o_ev" 2>/dev/null) || o_state=""
+          _merge_poll_append_seen "$runs_file" "$o_ev" || o_state="$o_state, but that was not written to the runs file"
+        fi
+        if [ "$o_state" != merged ]; then
+          all_merged=false
+          echo "merge-poll: $tid also needs $(_merge_poll_plain_repo "$o_repo")#$o_n, which is not merged (GitHub says ${o_state:-unreadable}); nothing closed. Run this again after it is merged." >&2
+        fi
+      done <<<"$needed"
       # GitHub's fresh answer is `merged` for exactly the log's pull
-      # request: only now may anything close.
-      merge_poll_close_merged "$runs_file" "$tid" || true
+      # request(s): only now may anything close.
+      if [ "$all_merged" = true ]; then
+        merge_poll_close_merged "$runs_file" "$tid" || true
+      fi
     fi
     merge_state=$(ticket_pipeline_merge_state "$tid" "$workspace" 2>/dev/null) || true
     stage=$(get_ticket_manifest_field "$tid" stage 2>/dev/null) || stage=""
@@ -795,6 +902,18 @@ merge_poll_observe_pair() {
     fi
     exit 1
   )
+}
+
+# _merge_poll_append_seen <runs file> <event> — append and check that it is in
+# the file afterwards (R8-2). rc 1 when it is not.
+_merge_poll_append_seen() {
+  local before after
+  wz_view "$1" || true
+  before=$(grep -cxF -- "$2" "$_WZ_PATH" 2>/dev/null) || before=0
+  runs_append "$1" "$2" || true
+  wz_view "$1" || true
+  after=$(grep -cxF -- "$2" "$_WZ_PATH" 2>/dev/null) || after=0
+  [ "$after" -gt "$before" ]
 }
 
 # _merge_poll_plain_repo <text> — the text when it is a plain owner/repo,
