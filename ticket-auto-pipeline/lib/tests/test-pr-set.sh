@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+# test-pr-set.sh — lib/pr-set.sh: the pull requests of a multi-repo ticket
+# (GitHub #1075). Real git worktrees; `gh` is a stub with one JSON file per
+# pull request, and `git fetch` is a stub (the origins are GitHub URLs).
+# Usage: bash test-pr-set.sh [test_name_filter]
+# -u (nounset) intentionally omitted: Claude Code shell snapshots inject
+# ZSH_VERSION references that trigger false-positive "unbound variable"
+# errors in this bash version when nounset is active.
+set -eo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PS="$(cd "$SCRIPT_DIR/.." && pwd)/pr-set.sh"
+unset LOG_FILE TAP_LOG BASE_BRANCH FLEET_CONTROL_FACTS_DIR FLEET_CONTROL_STATE_DIR
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+REAL_GIT=$(command -v git)
+PASS=0
+FAIL=0
+FILTER="${1:-}"
+_run() {
+  [ -z "$FILTER" ] || [[ "$1" == *"$FILTER"* ]] || return 0
+  if "$1"; then
+    echo "PASS: $1"
+    PASS=$((PASS + 1))
+  else
+    echo "FAIL: $1"
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+# _wt <repo> — a worktree of o/<repo>: develop, and one commit on feat/x.
+_wt() {
+  local d="$WS/root/.ticket-auto/worktrees/T-1/$1"
+  git init -q -b develop "$d"
+  git -C "$d" remote add origin "https://github.com/o/$1.git"
+  git -C "$d" config user.email t@example.com
+  git -C "$d" config user.name t
+  git -C "$d" commit -q --allow-empty -m base
+  git -C "$d" update-ref refs/remotes/origin/develop HEAD
+  git -C "$d" checkout -q -b feat/x
+  echo "change in $1" >"$d/$1.txt"
+  git -C "$d" add . && git -C "$d" commit -q -m change
+  git -C "$d" update-ref refs/remotes/origin/feat/x HEAD
+}
+_pr() { echo "2026-01-01T00:00:0$1Z|META|pr-created|info|{\"pr\":$3,\"url\":\"https://github.com/o/$2/pull/$3\",\"repo\":\"o/$2\"}" >>"$WS/log"; }
+_gh() { printf '{"state":"%s","baseRefName":"develop","headRefName":"feat/x","isCrossRepository":%s}\n' "$3" "${4:-false}" >"$WS/gh/o_$1_$2"; }
+_setup() {
+  WS=$(cd "$(mktemp -d)" && pwd -P)
+  mkdir -p "$WS/root" "$WS/bin" "$WS/gh"
+  echo '2026-01-01T00:00:00Z|META|branch-context|info|base=develop;integration=;ticket=feat/x' >"$WS/log"
+  : >"$WS/calls"
+  cat >"$WS/bin/gh" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >>"$WS/calls"
+case "\$1 \$2" in
+"pr view") cat "$WS/gh/\${5/\//_}_\$3" ;;
+"pr diff") echo "gh diff of \$5#\$3" ;;
+"api "*) [ ! -e "$WS/gh/no-comment" ] || ! grep -q "\$2" "$WS/gh/no-comment" ;;
+*) exit 1 ;;
+esac
+EOF
+  printf '#!/usr/bin/env bash\nfor a in "$@"; do [ "$a" != fetch ] || exit "$(cat "%s/fetch-rc" 2>/dev/null || echo 0)"; done\nexec "%s" "$@"\n' "$WS" "$REAL_GIT" >"$WS/bin/git"
+  chmod +x "$WS/bin/gh" "$WS/bin/git"
+}
+_teardown() { rm -rf "$WS"; }
+_two() {
+  _setup
+  _wt api && _wt web
+  _pr 1 api 7 && _pr 2 web 9
+  _gh api 7 OPEN && _gh web 9 OPEN
+}
+_ps() {
+  local cmd="$1"
+  shift
+  RC=0
+  OUT=$(PATH="$WS/bin:$PATH" REPOS_ROOT="$WS/root" bash "$PS" "$cmd" T-1 --log-file "$WS/log" "$@" 2>"$WS/err") || RC=$?
+}
+
+test_one_repository_prints_nothing_and_asks_nothing() {
+  _setup
+  _wt api && _pr 1 api 6 && _pr 2 api 7
+  local ok=1 c
+  echo body >"$WS/body"
+  for c in "list" "diff" "comment --body $WS/body" "check-rows --rows $WS/body"; do
+    # shellcheck disable=SC2086 # the words of one command line
+    _ps $c
+    [ "$RC" = 0 ] && [ -z "$OUT" ] || ok=0
+  done
+  [ ! -s "$WS/calls" ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+test_list_names_each_with_its_worktree_and_one_primary() {
+  _two
+  _ps list
+  local w="$WS/root/.ticket-auto/worktrees/T-1" ok=1
+  [ "$RC" = 0 ] && [ "$OUT" = "o/api"$'\t'"7"$'\t'"OPEN"$'\t'"develop"$'\t'"feat/x"$'\t'"$w/api"$'\t'"-"$'\n'"o/web"$'\t'"9"$'\t'"OPEN"$'\t'"develop"$'\t'"feat/x"$'\t'"$w/web"$'\t'"primary" ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+test_primary_is_an_open_one_when_the_latest_is_merged() {
+  _two
+  _gh web 9 MERGED
+  _ps list
+  local ok=1
+  [ "$(grep -c primary <<<"$OUT")" = 1 ] && grep -q '^o/api.*primary$' <<<"$OUT" || ok=0
+  _gh api 7 MERGED
+  _ps list
+  grep -q '^o/web.*primary$' <<<"$OUT" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+test_diff_has_both_repositories() {
+  _two
+  _ps diff
+  local ok=1
+  [ "$RC" = 0 ] && grep -q '^=== o/api#7 ' <<<"$OUT" && grep -q '^+change in api' <<<"$OUT" && grep -q '^+change in web' <<<"$OUT" || ok=0
+  # Branches that cannot be fetched: GitHub's diff, never an old local one.
+  echo 1 >"$WS/fetch-rc"
+  _ps diff
+  [ "$RC" = 0 ] && grep -q '^gh diff of o/web#9' <<<"$OUT" && ! grep -q '^+change' <<<"$OUT" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+test_an_unreadable_or_forked_pull_request_refuses_the_set() {
+  _two
+  local ok=1
+  _gh web 9 OPEN true
+  _ps list
+  [ "$RC" = 1 ] && [ -z "$OUT" ] || ok=0
+  rm "$WS/gh/o_web_9"
+  _ps diff
+  [ "$RC" = 1 ] && [ -z "$OUT" ] && grep -q 'o/web#9 cannot be read' "$WS/err" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+test_a_changed_worktree_without_a_pull_request_refuses() {
+  _setup
+  _wt api && _wt web && _pr 1 api 7 && _gh api 7 OPEN
+  local ok=1
+  _ps list
+  [ "$RC" = 1 ] && grep -q 'PR_NOT_RECORDED: o/web has 1 commit' "$WS/err" || ok=0
+  # No commits of its own: nothing to review there.
+  git -C "$WS/root/.ticket-auto/worktrees/T-1/web" reset -q --hard refs/remotes/origin/develop
+  _ps list
+  [ "$RC" = 0 ] && [ -z "$OUT" ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+test_comment_goes_to_every_open_one_and_a_failure_is_named() {
+  _two
+  local ok=1
+  echo body >"$WS/body"
+  _ps comment --body "$WS/body"
+  [ "$RC" = 0 ] && [ "$(grep -c '^api repos/o/.*/comments' "$WS/calls")" = 2 ] || ok=0
+  echo repos/o/api/issues/7/comments >"$WS/gh/no-comment"
+  _ps comment --body "$WS/body"
+  [ "$RC" = 1 ] && grep -q 'not posted on: o/api#7$' "$WS/err" && grep -q 'posted o/web#9' <<<"$OUT" || ok=0
+  _gh api 7 MERGED
+  _ps comment --body "$WS/body"
+  [ "$RC" = 0 ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+test_check_rows_wants_a_repository_on_each_finding() {
+  _two
+  local ok=1
+  printf '1\tlogin works\t✅\n2\t[o/web] the button\t⚠️\tmajor\n3\t[O/API] the route\t❌\tmajor\n' >"$WS/rows"
+  _ps check-rows --rows "$WS/rows"
+  [ "$RC" = 0 ] || ok=0
+  printf '4\tthe route\t❌\tmajor\n5\t[o/other] x\t⚠️\tnit\n' >>"$WS/rows"
+  _ps check-rows --rows "$WS/rows"
+  [ "$RC" = 1 ] && grep -q 'row(s) 4,5:' "$WS/err" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+test_usage_is_2() {
+  _setup
+  local ok=1
+  _ps nothing
+  [ "$RC" = 2 ] || ok=0
+  _ps comment
+  [ "$RC" = 2 ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+for t in $(declare -F | awk '{print $3}' | grep '^test_'); do _run "$t"; done
+echo "Results: $PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]

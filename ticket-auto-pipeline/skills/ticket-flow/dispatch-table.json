@@ -718,6 +718,7 @@
     "ticket-pr-review": {
       "files": [
         "plugin:skills/ticket-pr-review/SKILL.md",
+        "plugin:skills/ticket-pr-review/references/multi-repo.md",
         "plugin:agents/ticket-pr-review-agent.md",
         "lib:skill-preamble-auto.md",
         "plugin:skills/adr-gate/references/gate.md",

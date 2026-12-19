@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# pr-set.sh — the pull requests of a ticket that changed several repositories
+# (GitHub #1075), for ticket-pr-review and ticket-pr-iterate.
+#
+# Usage: pr-set.sh list       <TICKET-ID> --log-file L
+#        pr-set.sh diff       <TICKET-ID> --log-file L
+#        pr-set.sh comment    <TICKET-ID> --log-file L --body FILE
+#        pr-set.sh check-rows <TICKET-ID> --log-file L --rows FILE
+#
+# The set is ticket_pipeline_pr_refs (lib/manifest-read.sh): the latest
+# recorded pull request of each repository. An ordinary ticket has no set:
+# every command then prints nothing and exits 0, and the caller goes on with
+# its one pull request.
+#
+# list        one line per pull request, in the order recorded, tab-separated:
+#               <owner/repo> <number> <state> <base> <head> <worktree|-> <primary|->
+#             state, base and head are read from GitHub. `primary` is the one
+#             for the steps that take a single pull request: the ticket's
+#             latest one, or the last open one when that is not open.
+# diff        `=== <owner/repo>#<n> (<worktree|->) ===` and the diff, for each.
+#             From the worktree after a fetch; from `gh pr diff` when there is
+#             no worktree or the branches cannot be fetched (a merged branch).
+# comment     posts FILE as a comment on every open pull request.
+# check-rows  every row of pr-review-rows.tsv that is not ✅ must start its
+#             requirement with `[<owner/repo>]`, one of the set.
+#
+# Exit codes: 0 ok; 1 refused, with the reason on stderr — a pull request
+# cannot be read, comes from a fork, a diff or a comment failed, a row names
+# no repository, or a worktree of the ticket has commits and its repository
+# has no recorded pull request (also for a ticket with one recorded
+# repository); 2 usage.
+#
+# -u (nounset) intentionally omitted: Claude Code shell snapshots inject
+# ZSH_VERSION references that trigger false-positive "unbound variable"
+# errors in this bash version when nounset is active.
+set -eo pipefail
+
+_PS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=manifest-read.sh
+source "$_PS_DIR/manifest-read.sh"
+# shellcheck source=pr-evidence.sh
+source "$_PS_DIR/pr-evidence.sh"
+
+_ps_usage() {
+  sed -n '5,8p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  exit 2
+}
+_ps_die() {
+  echo "pr-set: $*" >&2
+  exit 1
+}
+_ps_gh() { GH_PROMPT_DISABLED=1 GH_PAGER=cat gh "$@"; }
+
+_ps_cmd="${1:-}" _ps_tid="${2:-}" _ps_log="${LOG_FILE:-${TAP_LOG:-}}" _ps_file=""
+case "$_ps_cmd" in list | diff | comment | check-rows) ;; *) _ps_usage ;; esac
+[[ "$_ps_tid" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || _ps_usage
+shift 2
+while [ $# -gt 0 ]; do
+  [ $# -ge 2 ] || _ps_usage
+  case "$_ps_cmd $1" in
+  *" --log-file") case "$2" in "" | "{"*"}") ;; *) _ps_log="$2" ;; esac ;;
+  "comment --body" | "check-rows --rows") _ps_file="$2" ;;
+  *) _ps_usage ;;
+  esac
+  shift 2
+done
+case "$_ps_cmd" in comment | check-rows) [ -n "$_ps_file" ] && [ -r "$_ps_file" ] || _ps_usage ;; esac
+[ -n "$_ps_log" ] && [ -f "$_ps_log" ] || exit 0
+
+_ps_refs=$(ticket_pipeline_pr_refs "$_ps_log") || _ps_die "the log of $_ps_tid cannot be read"
+
+# _ps_worktrees — "<owner/repo>\t<path>" per worktree of the ticket.
+_ps_worktrees() {
+  local wt slug
+  [ -n "${REPOS_ROOT:-}" ] || return 0
+  for wt in "$REPOS_ROOT/.ticket-auto/worktrees/$_ps_tid"/*/; do
+    [ -d "$wt" ] || continue
+    slug=$(_pe_origin_slug "${wt%/}") || {
+      echo "pr-set: ${wt%/} has no GitHub origin; its changes are not checked" >&2
+      continue
+    }
+    printf '%s\t%s\n' "$slug" "${wt%/}"
+  done
+}
+_ps_wts=$(_ps_worktrees)
+
+# A changed repository with no recorded pull request would go unreviewed.
+# Needs one record at least: with none, the caller finds the pull request
+# itself, as before.
+_ps_recorded=$(grep '|META|pr-created|info|' "$_ps_log" 2>/dev/null | _mr_field5 |
+  jq -Rr 'fromjson? | objects | .repo // empty | strings | ascii_downcase' 2>/dev/null | sort -u) || _ps_recorded=""
+if [ -n "$_ps_recorded" ] && [ -n "$_ps_wts" ]; then
+  _ps_base=$(grep '|META|branch-context|info|' "$_ps_log" 2>/dev/null | tail -1 | _mr_field5 |
+    tr ';' '\n' | sed -n 's/^base=//p' | head -1) || _ps_base=""
+  _ps_base="${_ps_base:-${BASE_BRANCH:-develop}}"
+  while IFS=$'\t' read -r _ps_r _ps_w; do
+    ! grep -qxF -- "${_ps_r,,}" <<<"$_ps_recorded" || continue
+    _ps_n=$(git -C "$_ps_w" rev-list --count "refs/remotes/origin/$_ps_base..HEAD" 2>/dev/null) || {
+      echo "pr-set: $_ps_r: cannot compare with origin/$_ps_base; its changes are not checked" >&2
+      continue
+    }
+    [ "$_ps_n" -eq 0 ] || _ps_die "PR_NOT_RECORDED: $_ps_r has $_ps_n commit(s) for $_ps_tid and no recorded pull request. Open it and record it (pr-evidence.sh record), then review again."
+  done <<<"$_ps_wts"
+fi
+[ -n "$_ps_refs" ] || exit 0
+
+# One read per pull request; any that cannot be read refuses the whole set.
+_ps_set="" _ps_primary="" _ps_last_open=""
+_ps_latest=$(ticket_pipeline_pr_ref "$_ps_log" | cut -f2,3) || _ps_latest=""
+while IFS=$'\t' read -r _ _ps_n _ps_r; do
+  [[ "$_ps_r" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || _ps_die "a recorded repository is not a plain owner/repo"
+  _ps_j=$(_ps_gh pr view "$_ps_n" --repo "$_ps_r" --json state,baseRefName,headRefName,isCrossRepository 2>/dev/null) ||
+    _ps_die "$_ps_r#$_ps_n cannot be read from GitHub"
+  _ps_v=$(jq -r 'select(.isCrossRepository == false) | [.state, .baseRefName, .headRefName] | @tsv' <<<"$_ps_j" 2>/dev/null) || _ps_v=""
+  IFS=$'\t' read -r _ps_st _ps_b _ps_h <<<"$_ps_v"
+  [[ "$_ps_st" =~ ^(OPEN|MERGED|CLOSED)$ ]] && [[ "$_ps_b" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] && [[ "$_ps_h" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] ||
+    _ps_die "$_ps_r#$_ps_n comes from a fork, or GitHub's answer is not usable"
+  _ps_w=$(awk -F'\t' -v r="${_ps_r,,}" 'tolower($1) == r { print $2; exit }' <<<"$_ps_wts")
+  _ps_set+="$_ps_r"$'\t'"$_ps_n"$'\t'"$_ps_st"$'\t'"$_ps_b"$'\t'"$_ps_h"$'\t'"${_ps_w:--}"$'\n'
+  [ "$_ps_st" != OPEN ] || _ps_last_open="$_ps_r#$_ps_n"
+  if [ "$_ps_n"$'\t'"$_ps_r" = "$_ps_latest" ]; then
+    _ps_primary="$_ps_r#$_ps_n"
+    [ "$_ps_st" = OPEN ] || _ps_latest_done=1
+  fi
+done < <(sort -n <<<"$_ps_refs")
+if [ -n "$_ps_last_open" ] && { [ -z "$_ps_primary" ] || [ -n "${_ps_latest_done:-}" ]; }; then
+  _ps_primary="$_ps_last_open"
+fi
+[ -n "$_ps_primary" ] || _ps_primary=$(tail -1 <<<"${_ps_set%$'\n'}" | awk -F'\t' '{ print $1 "#" $2 }')
+
+case "$_ps_cmd" in
+list)
+  while IFS= read -r _ps_l; do
+    IFS=$'\t' read -r _ps_r _ps_n _ <<<"$_ps_l"
+    [ "$_ps_r#$_ps_n" = "$_ps_primary" ] && _ps_m=primary || _ps_m=-
+    printf '%s\t%s\n' "$_ps_l" "$_ps_m"
+  done <<<"${_ps_set%$'\n'}"
+  ;;
+diff)
+  while IFS=$'\t' read -r _ps_r _ps_n _ _ps_b _ps_h _ps_w; do
+    echo "=== $_ps_r#$_ps_n ($_ps_w) ==="
+    if [ "$_ps_w" != - ] &&
+      git -C "$_ps_w" fetch -q origin "+refs/heads/$_ps_b:refs/remotes/origin/$_ps_b" "+refs/heads/$_ps_h:refs/remotes/origin/$_ps_h" </dev/null >/dev/null 2>&1; then
+      git -C "$_ps_w" diff "refs/remotes/origin/$_ps_b...refs/remotes/origin/$_ps_h" -- || _ps_die "$_ps_r#$_ps_n: git diff failed"
+    else
+      _ps_gh pr diff "$_ps_n" --repo "$_ps_r" </dev/null || _ps_die "$_ps_r#$_ps_n: the diff cannot be read"
+    fi
+  done <<<"${_ps_set%$'\n'}"
+  ;;
+comment)
+  _ps_bad=""
+  while IFS=$'\t' read -r _ps_r _ps_n _ps_st _; do
+    [ "$_ps_st" = OPEN ] || continue
+    if _ps_gh api "repos/$_ps_r/issues/$_ps_n/comments" -F body=@"$_ps_file" </dev/null >/dev/null 2>&1; then
+      echo "posted $_ps_r#$_ps_n"
+    else
+      _ps_bad+=" $_ps_r#$_ps_n"
+    fi
+  done <<<"${_ps_set%$'\n'}"
+  [ -z "$_ps_bad" ] || _ps_die "the comment was not posted on:$_ps_bad"
+  ;;
+check-rows)
+  _ps_bad=$(awk -F'\t' '
+    NR == FNR { known["[" tolower($1) "]"] = 1; next }
+    NF < 3 || $3 ~ /✅/ { next }
+    { r = $2; sub(/^ +/, "", r); p = substr(r, 1, index(r, "]")); if (!(tolower(p) in known)) print $1 }
+  ' <(printf '%s' "$_ps_set") "$_ps_file" | paste -sd, -)
+  [ -z "$_ps_bad" ] || _ps_die "row(s) $_ps_bad: start the requirement with [owner/repo], the repository to change"
+  ;;
+esac
+exit 0
