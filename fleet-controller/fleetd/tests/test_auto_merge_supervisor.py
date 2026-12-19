@@ -311,9 +311,17 @@ class MergeRuleTableTest(_Base):
                 if case in _merge_rule.REPO_UNKNOWN:
                     self.assertIn('|META|pr-auto-merge|skip|'
                                   'MERGE_INPUT_MISSING: repo, ', log)
-                    # Nor does the feedback check ask GitHub about it.
-                    self.assertEqual(self._gh_calls('pr '), [])
-                    self.assertIn('|META|pr-feedback-check|warn|', log)
+                    # The feedback check reads the recorded pull requests
+                    # (#1075), each in its own repository; GitHub is never
+                    # asked about a number without one.
+                    calls = self._gh_calls('pr ')
+                    self.assertEqual(
+                        {c.split(' --json')[0] for c in calls},
+                        {'pr view 7 --repo acme/api',
+                         'pr view 9 --repo acme/web'}
+                        if case == 'multi-repo-none' else
+                        {'pr view 12 --repo acme/api',
+                         'pr view 12 --repo acme/web'}, log)
                 if case in ('multi-repo', 'multi-repo-older'):
                     self.assertEqual(
                         merges, ['pr merge 12 --repo acme/web --squash '
