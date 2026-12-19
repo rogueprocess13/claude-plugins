@@ -17,6 +17,14 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.30 (2026-12-19) — the reasons in an openspec plan reach the wiki
+
+- `ticket-document` now reads the `design.md` of an openspec plan. It takes
+  over a decision only when the diff shows that it was built, with the reason
+  in one line and the file that shows it. `wiki-maintenance` already moves
+  such decisions into the wiki.
+- `ai-context-prep.sh` prints `DESIGN_PATH` for such a plan.
+
 ## 0.223.29 (2026-12-19) — fleetd merges every pull request of a ticket
 
 With fleet-controller 0.139.18.
