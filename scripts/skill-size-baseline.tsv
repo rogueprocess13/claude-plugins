@@ -81,7 +81,7 @@ ticket-auto-pipeline/skills/ticket-create/SKILL.md	6858	71
 # allow-growth: planner-decisions-report slice B2+3 — Check 3 says ## Decisions bullets are records, not assumed test data (0.169.0)
 ticket-auto-pipeline/skills/ticket-critique/SKILL.md	19144	422
 ticket-auto-pipeline/skills/ticket-detect-resume/SKILL.md	1296	20
-ticket-auto-pipeline/skills/ticket-document/SKILL.md	7046	142
+ticket-auto-pipeline/skills/ticket-document/SKILL.md	7049	142
 # allow-growth: offer to create missing Linear board labels once LINEAR_API_KEY is loaded
 # allow-growth: auto-mode-no-complexity-hold — the TICKET_AUTONOMY row says which mode holds complex tickets (+54 bytes, 0.185.0)
 ticket-auto-pipeline/skills/ticket-env-check/SKILL.md	5452	86

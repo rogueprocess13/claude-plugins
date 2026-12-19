@@ -55,7 +55,7 @@ ticket-appraise:conditional	47243
 # allow-growth: review-finding-rule — the pr-review-severity and review-notes entry and the two runs.jsonl keys in pipeline-log-format.md (+927 bytes, 0.183.0)
 # allow-growth: auto-mode-no-complexity-hold — the Auto-mode entries section (auto gate done line, POLICY_APPROVAL_NOT_RECORDED, recorded risk line) and the strictest-mode sentence in pipeline-log-format.md (+763 bytes, 0.185.0)
 # allow-growth: dispatch-faults-everywhere slice 6 — the META|blockers and META|ticket-start entries in pipeline-log-format.md (+483 bytes, 0.223.20)
-ticket-document	82848
+ticket-document	82851
 # allow-growth: #920 — Step 6 appends the amendment through gate-reconcile-finish.sh amend so the approval binding holds (0.176.0)
 ticket-gate-reconcile	7220
 # allow-growth: cancel transition (#770) — the Cancel entries section in pipeline-log-format.md and the exit-14 row in ticket-flow/SKILL.md (+659 bytes, 0.129.0)
