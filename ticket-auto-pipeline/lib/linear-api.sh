@@ -1054,7 +1054,8 @@ get_parent_with_children() {
 # resolve_uat_url [project_dir]
 # Echoes the configured UAT environment URL. Resolution order:
 #   1. UAT_URL environment variable
-#   2. a UAT_URL line in project_dir/CLAUDE.md (default: current directory)
+#   2. a UAT_URL line in project_dir/CLAUDE.md (default: current directory),
+#      read with claude_md_field: at the start of the line only
 # Exit 0 when a URL was resolved (echoed on stdout), 1 when none is configured.
 #
 # Factored out of env-check.sh, which is a reporting script with top-level
@@ -1072,14 +1073,11 @@ resolve_uat_url() {
   local claude_md="$project_dir/CLAUDE.md"
   [ -f "$claude_md" ] || return 1
 
+  # The grammar every CLAUDE.md reader shares, and no looser one: UAT_URL= in
+  # the middle of a line (prose, text a model or a ticket put there) is not a
+  # setting.
   local val=""
-  # Anchored form first (claude_md_field — the grammar every CLAUDE.md reader
-  # shares), then the looser inline form this resolver also accepts.
   val=$(claude_md_field "$claude_md" UAT_URL || true)
-  if [ -z "$val" ]; then
-    val=$(grep -oP 'UAT_URL[=:]\s*\K\S+' "$claude_md" 2>/dev/null | head -1 | tr -d '`' | tr -d ' ' || true)
-  fi
-
   [ -n "$val" ] || return 1
   echo "$val"
   return 0

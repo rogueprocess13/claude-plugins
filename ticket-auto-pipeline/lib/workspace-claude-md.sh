@@ -25,6 +25,12 @@
 #                        approval pending, unmanaged
 #   preview              one JSON object for a dashboard (no terminal, writes
 #                        nothing outside a private temp folder)
+#   preview --issue-code the same object plus a one-time code for `accept`;
+#                        never in an agent context
+#   accept --code-stdin --by NAME
+#                        a caller with no terminal (a dashboard) passes the
+#                        code a person typed; approval and file are written
+#                        only while everything is as that preview showed it
 #   --dry-run            the difference only
 #   render               a person in a terminal sees the whole text and types
 #                        the first 12 hex characters of `inputs`; then the
@@ -36,11 +42,20 @@
 #
 # Approval file: $WORKSPACE_APPROVAL_DIR (default
 # ~/.claude/state/ticket-auto/workspace-approval)/<project>.json, holding
-# {"v":1,"inputs":<h>,"provenance":"human","at":<ts>,"by":<user>}, written
-# only by a person's render. Anything else (a bare hash, another provenance,
+# {"v":1,"inputs":<h>,"provenance":<p>,"at":<ts>,"by":<user>}, written only by
+# a person's render (`human`) or by accept (`dashboard`). Anything else (a bare hash, another provenance,
 # a link, an unreadable or malformed file) is no approval. A process that
 # writes that file, or opens its own pseudo-terminal, passes: the same limit
 # as approve.sh.
+#
+# Accept code: 60 random bits, valid WCM_CODE_TTL seconds, for one use and at
+# most WCM_CODE_TRIES wrong answers. <project>.accept-code beside the approval
+# file (mode 0600) holds its salted hash and the hashes of what the preview
+# showed, never the code. The code is read from standard input, only with
+# --code-stdin and only from a pipe or socket; an argument would be visible in
+# the process list. The limit above holds here too, and more plainly: a
+# process of the same Linux user that unsets the agent variables can issue
+# itself a code.
 #
 # Managed deployment (lib/human-terminal.sh managed_here): this script never
 # writes; `render` prints where to decide, `--unattended` is refused, the
@@ -80,6 +95,9 @@ WCM_TEMPLATE_NAME=workspace-claude-md.tmpl
 WCM_FIELDS=(LOCAL_URL UAT_URL BE_TEST_CMD BE_TEST_RUNNER FE_TEST_CMD BE_SERVICES VERIFY_SERVED_PORTS
   DESIGN_ROOT SLACK_CHANNEL RECORD_ALLOWED RECORD_UAT_SYNTHETIC RECORD_BOARD_URL
   PR_REVIEW_FIX_SEVERITY FAST_PATH_CONFIDENCE_THRESHOLD)
+# The accept code: seconds it is valid, wrong answers before it is deleted.
+WCM_CODE_TTL=900
+WCM_CODE_TRIES=5
 # sha256 of every template this plugin shipped. A new template adds a line;
 # test-workspace-claude-md.sh fails when the shipped one is not listed.
 WCM_SHIPPED_TEMPLATES=(
@@ -174,8 +192,142 @@ if is_json == "1":
         sys.exit(1)
 '
 
+# Reads the typed code from standard input: a pipe or a socket, never a
+# terminal or a file, one line of at most 64 bytes within 5 seconds. Prints it
+# in its one form (capitals, no dashes or spaces, O as 0, I and L as 1).
+# Exit 0 read, 3 not a pipe or socket, 4 nothing came in time or too long,
+# 5 not in the form of a code.
+# shellcheck disable=SC2016
+WCM_CODE_READ='
+import os, re, select, stat, sys, time
+mode = os.fstat(0).st_mode
+if not (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode)):
+    sys.exit(3)
+data, end = b"", time.monotonic() + 5
+while b"\n" not in data:
+    if len(data) > 64 or not select.select([0], [], [], max(0, end - time.monotonic()))[0]:
+        sys.exit(4)
+    part = os.read(0, 65)
+    if not part:
+        break
+    data += part
+line, _, rest = data.partition(b"\n")
+if len(line) > 64 or rest.strip():
+    sys.exit(4)
+text = line.decode("ascii", "replace").upper()
+text = re.sub(r"[-\s]", "", text).translate(str.maketrans("OIL", "011"))
+if not re.fullmatch(r"[0-9A-HJKMNP-TV-Z]{12}", text):
+    sys.exit(5)
+print(text)
+'
+
+# Takes the lock of the approval folder on descriptor 9, which the script
+# holds until it ends. Waits 10 seconds. Exit 0 held, 1 not.
+WCM_LOCK='
+import fcntl, sys, time
+for _ in range(100):
+    try:
+        fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        sys.exit(0)
+    except BlockingIOError:
+        time.sleep(0.1)
+    except OSError:
+        break
+sys.exit(1)
+'
+
+# The code record. Runs with the lock held.
+#   issue <folder> <name> <ttl> <tickets> <inputs> <current> <file>
+#       replaces the record; prints the code and the time it ends
+#   take  <folder> <name> <ttl> <tries>   (the typed code on standard input)
+#       right code: deletes the record, then prints its four hashes
+# Exit 0 done; 3 no record; 4 ended; 5 wrong (prints the tries left); 6 wrong
+# and the record is deleted; 7 not a record; 1 the folder could not be written.
+# shellcheck disable=SC2016
+WCM_CODE_STORE='
+import hashlib, hmac, json, os, re, secrets, stat, sys, time
+op, base, name, ttl = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+KEYS = ("tickets", "inputs", "current", "file")
+now = int(time.time())
+def digest(salt, code):
+    return hashlib.sha256((salt + ":" + code).encode()).hexdigest()
+def store(record):
+    tmp = "." + name + "." + secrets.token_hex(8)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=folder)
+    try:
+        with os.fdopen(fd, "w") as out:
+            json.dump(record, out)
+        os.rename(tmp, name, src_dir_fd=folder, dst_dir_fd=folder)
+    except OSError:
+        os.unlink(tmp, dir_fd=folder)
+        raise
+try:
+    folder = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    if op == "issue":
+        code = "".join(secrets.choice("0123456789ABCDEFGHJKMNPQRSTVWXYZ") for _ in range(12))
+        salt = secrets.token_hex(16)
+        record = {"v": 1, "salt": salt, "code_sha256": digest(salt, code), "issued_at": now, "wrong": 0}
+        record.update(zip(KEYS, sys.argv[5:9]))
+        store(record)
+        print("-".join((code[:4], code[4:8], code[8:])), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + ttl)))
+        sys.exit(0)
+    tries = int(sys.argv[5])
+    typed = sys.stdin.read().strip()
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=folder)
+    except FileNotFoundError:
+        sys.exit(3)
+    except OSError:
+        sys.exit(7)
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
+        sys.exit(7)
+    try:
+        record = json.loads(os.read(fd, 4096))
+        hexes = [record["code_sha256"]] + [record[k] for k in KEYS]
+        good = record["v"] == 1 and type(record["issued_at"]) is int and type(record["wrong"]) is int \
+            and record["wrong"] >= 0 and isinstance(record["salt"], str) \
+            and all(isinstance(h, str) and re.fullmatch("[0-9a-f]{64}", h) for h in hexes)
+    except (ValueError, KeyError, TypeError):
+        good = False
+    if not good:
+        sys.exit(7)
+    if not record["issued_at"] <= now < record["issued_at"] + ttl:
+        os.unlink(name, dir_fd=folder)
+        sys.exit(4)
+    if record["wrong"] >= tries:
+        os.unlink(name, dir_fd=folder)
+        sys.exit(6)
+    if not hmac.compare_digest(digest(record["salt"], typed), record["code_sha256"]):
+        record["wrong"] += 1
+        if record["wrong"] >= tries:
+            os.unlink(name, dir_fd=folder)
+            sys.exit(6)
+        store(record)
+        print(tries - record["wrong"])
+        sys.exit(5)
+    os.unlink(name, dir_fd=folder)
+    print(*hexes[1:])
+except OSError:
+    sys.exit(1)
+'
+
+# A name given with --by: 1 to 64 characters of plain text.
+# shellcheck disable=SC2016
+WCM_BY='
+import sys
+try:
+    text = sys.stdin.buffer.read().decode("utf-8")
+except UnicodeDecodeError:
+    sys.exit(1)
+ok = 0 < len(text) <= 64 and text == text.strip() and text.isprintable() and not any(unseen(c) for c in text)
+sys.exit(0 if ok else 1)
+'
+
 MODE=""
 TMP=""
+JSON=0
+STOP_NOTE=""
 
 usage() {
   cat <<'EOF'
@@ -184,6 +336,10 @@ Usage: workspace-claude-md.sh <mode> [--tickets DIR]
 Modes:
   check                print current, stale, hand-edited, approval pending or unmanaged
   preview              print one JSON object (no terminal needed, writes nothing)
+  preview --issue-code the same, with a one-time code for accept
+  accept --code-stdin --by NAME
+                       for a dashboard: the code a person typed, on a pipe;
+                       writes the approval and the file, prints the new preview
   --dry-run            show the difference only
   render               a person sees the whole text, types the id, then it is written
   render --unattended  write only with a valid approval of the current inputs
@@ -206,12 +362,25 @@ refuse() {
   local detail
   # A key name comes from a worker-written file: printable ASCII only.
   detail=$(printf '%s' "$2" | LC_ALL=C tr -c ' -~' '?')
-  if [ "$MODE" = preview ]; then
-    jq -nc --arg code "$1" --arg detail "$detail" '{v: 1, state: "refused", code: $code, detail: $detail}'
+  if [ "$MODE" = preview ] || [ "$MODE" = accept ]; then
+    refused_json "$1" "$detail"
   else
     echo "workspace-claude-md: $1: $detail" >&2
   fi
   exit 2
+}
+
+refused_json() {
+  jq -nc --arg code "$1" --arg detail "$2" '{v: 1, state: "refused", code: $code, detail: $detail}'
+}
+
+# deny <CODE> <detail> — a refusal of accept or --issue-code that is not an
+# input error: JSON on stdout, the same words on stderr, exit 1. Never the
+# typed code.
+deny() {
+  refused_json "$1" "$2"
+  echo "workspace-claude-md: $1: $2" >&2
+  exit 1
 }
 
 # check_invisible <file> <name> <json: 1 or 0> — refuse INVISIBLE_CHAR.
@@ -232,6 +401,7 @@ check_invisible() {
 
 # stop <message> — a refusal that is not an input error: exit 1.
 stop() {
+  [ "$JSON" = 0 ] || deny NOT_WRITTEN "$*$STOP_NOTE"
   echo "workspace-claude-md: $*" >&2
   exit 1
 }
@@ -536,7 +706,7 @@ read_approval() {
     ;;
   esac
   if jq -e 'type == "object" and .v == 1 and (.inputs | type == "string" and test("^[0-9a-f]{64}$"))
-      and .provenance == "human" and (.at | type == "string" and length > 0)' "$TMP/approval" >/dev/null 2>&1; then
+      and (.provenance == "human" or .provenance == "dashboard") and (.at | type == "string" and length > 0)' "$TMP/approval" >/dev/null 2>&1; then
     APPROVAL_FILE=valid
     [ "$(jq -r .inputs "$TMP/approval")" != "$INPUTS" ] || APPROVED=true
   else
@@ -571,9 +741,10 @@ show_diff() {
 
 # ── Writes (standalone only) ────────────────────────────────────────────────
 
-write_target() {
-  local rc=0 tmp
-  # The file must still be the one that was compared.
+# The file must still be the one that was compared.
+target_unchanged() {
+  local rc=0
+  rm -f "$TMP/now"
   read_in "$TICKETS" CLAUDE.md "$TMP/now" || rc=$?
   if [ "$FILE" = missing ]; then
     [ "$rc" = 3 ] || stop "CLAUDE.md appeared while rendering; nothing was written. Run again."
@@ -582,6 +753,11 @@ write_target() {
       stop "CLAUDE.md changed while rendering; nothing was written. Run again."
     fi
   fi
+}
+
+write_target() {
+  local tmp
+  target_unchanged
   tmp=$(mktemp "$TICKETS/.CLAUDE.md.XXXXXX")
   if ! { cat "$TMP/new" >"$tmp" && chmod 644 "$tmp" && mv -f -T "$tmp" "$TICKETS/CLAUDE.md"; }; then
     rm -f "$tmp"
@@ -589,16 +765,93 @@ write_target() {
   fi
 }
 
+# write_approval <provenance> <by> — rc 1 when it could not be written.
 write_approval() {
   local tmp
-  (umask 077 && mkdir -p "$APPROVAL_DIR")
-  tmp=$(mktemp "$APPROVAL_DIR/.approval.XXXXXX")
-  if ! { jq -n --arg h "$INPUTS" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg by "$(id -un 2>/dev/null || echo unknown)" \
-    '{v: 1, inputs: $h, provenance: "human", at: $at, by: $by}' >"$tmp" &&
+  (umask 077 && mkdir -p "$APPROVAL_DIR") || return 1
+  tmp=$(mktemp "$APPROVAL_DIR/.approval.XXXXXX") || return 1
+  if ! { jq -n --arg h "$INPUTS" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg p "$1" --arg by "$2" \
+    '{v: 1, inputs: $h, provenance: $p, at: $at, by: $by}' >"$tmp" &&
     mv -f -T "$tmp" "$APPROVAL_DIR/$APPROVAL_NAME"; }; then
     rm -f "$tmp"
-    stop "the file was written but the approval could not be recorded in $APPROVAL_DIR"
+    return 1
   fi
+}
+
+# The write of an approved text, for `render --unattended` and `accept`: the
+# caller has checked the approval. rc 1 when the file already has the text.
+write_approved() {
+  ! same || return 1
+  write_target
+}
+
+# ── The accept code ─────────────────────────────────────────────────────────
+
+# One lock for the approval folder, held until the script ends. The folder
+# itself is locked, so there is no lock file to plant a link at.
+lock_approvals() {
+  { (umask 077 && mkdir -p "$APPROVAL_DIR") && exec 9<"$APPROVAL_DIR"; } 2>/dev/null ||
+    deny APPROVAL_DIR "the approval folder cannot be made or opened; nothing was written"
+  python3 -I -c "$WCM_LOCK" 2>/dev/null ||
+    deny BUSY "another accept or preview --issue-code is running; nothing was written. Try again."
+}
+
+# What CLAUDE.md is now, for the code record.
+current_sha() { if [ "$FILE" = missing ]; then printf missing; else cat "$TMP/old"; fi | sha; }
+
+# Prints why a code could write nothing here, or nothing.
+accept_block() {
+  if [ "$FILE" = edited ]; then
+    echo "HAND_EDITED the generated part was edited by hand; move the change to core/ in the wiki, restore or delete CLAUDE.md"
+  elif [ "$TEMPLATE_KNOWN" != true ]; then
+    echo "TEMPLATE_UNKNOWN the template is not one this plugin shipped; a person can render in a terminal"
+  elif [ "$STATE" = current ]; then
+    echo "CURRENT CLAUDE.md is current and approved"
+  fi
+}
+
+# Sets CODE_JSON, the keys that --issue-code adds to the preview.
+issue_code() {
+  local out why
+  why=$(accept_block)
+  if [ -n "$why" ]; then
+    jq -n --arg why "${why%% *}" '{code: null, code_expires_at: null, code_refused: $why}' >"$TMP/code-keys"
+    return
+  fi
+  lock_approvals
+  out=$(python3 -I -c "$WCM_CODE_STORE" issue "$APPROVAL_DIR" "${APPROVAL_NAME%.json}.accept-code" "$WCM_CODE_TTL" \
+    "$(printf '%s' "$TICKETS" | sha)" "$INPUTS" "$(current_sha)" "$FILE_SHA" 2>/dev/null) ||
+    deny APPROVAL_DIR "the code could not be stored in the approval folder; no code was issued"
+  # Through a pipe: an argument of jq would be in the process list.
+  printf '%s' "$out" | jq -R 'split(" ") | {code: .[0], code_expires_at: .[1], code_refused: null}' >"$TMP/code-keys"
+}
+
+# Checks the typed code and uses it up, then compares what its preview showed
+# with what is there now. Returns only when all of it is the same.
+take_code() {
+  local rc=0 out was_tickets was_inputs was_current was_file now changed=""
+  out=$(printf '%s' "$TYPED" | python3 -I -c "$WCM_CODE_STORE" take "$APPROVAL_DIR" \
+    "${APPROVAL_NAME%.json}.accept-code" "$WCM_CODE_TTL" "$WCM_CODE_TRIES" 2>/dev/null) || rc=$?
+  case "$rc" in
+  0) ;;
+  3) deny CODE_NONE "there is no open code: none was issued, or it was used. Nothing was written; make a new preview." ;;
+  4) deny CODE_EXPIRED "the code has expired. Nothing was written; make a new preview." ;;
+  5) deny CODE_WRONG "that is not the code of the last preview; $out tries left. Nothing was written." ;;
+  6) deny CODE_LOCKED "too many wrong codes; the code was deleted. Nothing was written; make a new preview." ;;
+  7) deny CODE_NONE "the stored code is not readable. Nothing was written; make a new preview." ;;
+  *) deny APPROVAL_DIR "the code could not be checked in the approval folder. Nothing was written." ;;
+  esac
+  read -r was_tickets was_inputs was_current was_file <<<"$out"
+  now=$(current_sha)
+  [ "$was_tickets" = "$(printf '%s' "$TICKETS" | sha)" ] || changed="TICKETS_CHANGED the tickets folder is another one"
+  [ "$was_file" = "$FILE_SHA" ] || changed="BUILD_CHANGED the text to write (the template, REPOS_ROOT or WIKI_ROOT)"
+  [ "$was_current" = "$now" ] || changed="FILE_CHANGED the present CLAUDE.md"
+  if [ "$was_inputs" != "$INPUTS" ]; then
+    [ "$was_current" = "$now" ] && changed="" || changed=" and the present CLAUDE.md"
+    changed="INPUTS_CHANGED core/ in the wiki$changed"
+  fi
+  [ -z "$changed" ] ||
+    deny "${changed%% *}" "changed since the preview: ${changed#* }. Nothing was written and the code is used up; make a new preview."
 }
 
 # ── Modes ───────────────────────────────────────────────────────────────────
@@ -614,6 +867,7 @@ mode_preview() {
   carried=$(jq -R . <"$TMP/carried" | jq -sc .)
   settings=$(jq -R . <"$TMP/tail-settings" | jq -sc .)
   show_diff >"$diff_file"
+  [ "$ISSUE" = 0 ] || issue_code
   jq -n --arg state "$STATE" --arg inputs "$INPUTS" --arg template "$TEMPLATE_SHA" \
     --argjson known "$TEMPLATE_KNOWN" --arg gen "$GEN_SHA" --arg file "$FILE_SHA" \
     --arg tail "$TAIL_SHA" --argjson settings "$settings" --argjson approved "$APPROVED" \
@@ -624,8 +878,34 @@ mode_preview() {
       gen_sha256: $gen, file_sha256: $file, tail_sha256: $tail, tail_settings: $settings,
       approved: $approved, approval_file: $approval_file, first_switch: $first,
       carried_blocks: $carried, input_sha256: {"workspace.json": $ws, "rules.md": $rules},
-      text: $text, diff: $diff}'
+      text: $text, diff: $diff}' >"$TMP/preview"
+  if [ "$ISSUE" = 1 ]; then
+    jq -s '.[0] + .[1]' "$TMP/preview" "$TMP/code-keys"
+  else
+    cat "$TMP/preview"
+  fi
   state_rc
+}
+
+# accept: the person has seen the preview elsewhere and typed its code.
+mode_accept() {
+  local why
+  lock_approvals
+  take_code
+  why=$(accept_block)
+  [ -z "$why" ] || deny "${why%% *}" "${why#* }. Nothing was written."
+  target_unchanged
+  write_approval dashboard "$BY" ||
+    deny APPROVAL_DIR "the approval could not be recorded; nothing was written"
+  STOP_NOTE=" (the approval of core/ is recorded)"
+  write_approved || true
+  # The new state, from the file that is there now.
+  rm -f "$TMP/old" "$TMP/old-text" "$TMP/approval"
+  inspect
+  compose
+  read_approval
+  decide_state
+  mode_preview
 }
 
 refuse_if_edited() {
@@ -650,12 +930,11 @@ mode_unattended() {
     echo "approval pending: replacing a hand-written CLAUDE.md needs a person. Run render in a terminal."
     exit 1
   fi
-  if same; then
+  if write_approved; then
+    echo "written: $TICKETS/CLAUDE.md"
+  else
     echo "current"
-    return
   fi
-  write_target
-  echo "written: $TICKETS/CLAUDE.md"
 }
 
 # Everything a person sees before the question: the whole text, through one
@@ -737,15 +1016,18 @@ mode_render() {
     exit 1
   fi
   same || write_target
-  write_approval
+  write_approval human "$(id -un 2>/dev/null || echo unknown)" ||
+    stop "the file was written but the approval could not be recorded in $APPROVAL_DIR"
   echo "written: $TICKETS/CLAUDE.md"
 }
 
 main() {
-  local unattended=0 tickets=""
+  local unattended=0 tickets="" code_stdin=0 rc=0
+  ISSUE=0
+  BY=""
   while [ $# -gt 0 ]; do
     case "$1" in
-    render | check | preview)
+    render | check | preview | accept)
       [ -z "$MODE" ] || die_usage "more than one mode"
       MODE=$1
       ;;
@@ -754,6 +1036,14 @@ main() {
       MODE=dry-run
       ;;
     --unattended) unattended=1 ;;
+    --issue-code) ISSUE=1 ;;
+    --code-stdin) code_stdin=1 ;;
+    --code | --code=*) die_usage "a code is not taken as an argument, which the process list shows; use --code-stdin" ;;
+    --by)
+      [ $# -ge 2 ] || die_usage "--by needs a name"
+      BY=$2
+      shift
+      ;;
     --tickets)
       [ $# -ge 2 ] || die_usage "--tickets needs a folder"
       tickets=$2
@@ -772,6 +1062,12 @@ main() {
     exit 2
   }
   [ "$unattended" = 0 ] || [ "$MODE" = render ] || die_usage "--unattended goes with render"
+  [ "$ISSUE" = 0 ] || [ "$MODE" = preview ] || die_usage "--issue-code goes with preview"
+  if [ "$MODE" = accept ]; then
+    [ "$code_stdin" = 1 ] && [ -n "$BY" ] || die_usage "accept needs --code-stdin and --by NAME"
+  else
+    [ "$code_stdin" = 0 ] && [ -z "$BY" ] || die_usage "--code-stdin and --by go with accept"
+  fi
   command -v jq >/dev/null 2>&1 || die_usage "jq is not installed"
   command -v python3 >/dev/null 2>&1 || die_usage "python3 is not installed"
 
@@ -788,6 +1084,24 @@ main() {
       managed_refuse "the workspace CLAUDE.md" || exit 1
       human_terminal_require workspace-claude-md "approve a workspace render" || exit 1
     fi
+  elif [ "$MODE" = accept ] || [ "$ISSUE" = 1 ]; then
+    JSON=1
+    ! human_terminal_agent_context ||
+      deny AGENT_CONTEXT "refusing to issue or accept a code in an agent or fleetd-worker context. Nothing was written."
+    [ "$MANAGED" = 0 ] ||
+      deny MANAGED "this deployment is managed: fleetd writes the tickets CLAUDE.md after a decision in the dashboard. Nothing was written."
+  fi
+  if [ "$MODE" = accept ]; then
+    printf '%s' "$BY" | python3 -I -c "$UNSEEN_CHARS_PY$WCM_BY" 2>/dev/null ||
+      refuse BY_INVALID "--by must be 1 to 64 characters of plain text"
+    unset TYPED # drops an export mark, so that no child gets it
+    TYPED=$(python3 -I -c "$WCM_CODE_READ" 2>/dev/null) || rc=$?
+    case "$rc" in
+    0) ;;
+    3) refuse CODE_SOURCE "standard input must be a pipe or a socket, not a terminal or a file" ;;
+    5) deny CODE_WRONG "that does not have the form of a code (12 letters and digits); no try was counted. Nothing was written." ;;
+    *) refuse CODE_SOURCE "no single line with a code came on standard input" ;;
+    esac
   fi
 
   [ -n "$tickets" ] || tickets=$PWD
@@ -811,6 +1125,7 @@ main() {
     check) echo unmanaged ;;
     preview) jq -nc '{v: 1, state: "unmanaged"}' ;;
     dry-run) echo "unmanaged: no core/workspace.json in WIKI_ROOT" ;;
+    accept) refuse UNMANAGED "no core/workspace.json in WIKI_ROOT; nothing to write" ;;
     render)
       echo "workspace-claude-md: unmanaged: no core/workspace.json in WIKI_ROOT; nothing to render." >&2
       exit 2
@@ -837,6 +1152,7 @@ main() {
   case "$MODE" in
   check) mode_check ;;
   preview) mode_preview ;;
+  accept) mode_accept ;;
   dry-run) show_diff | marks ;;
   render) if [ "$unattended" = 1 ]; then mode_unattended; else mode_render; fi ;;
   esac

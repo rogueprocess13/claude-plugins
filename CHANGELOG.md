@@ -32,6 +32,36 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 - Not here: the pipeline still merges one of the pull requests. Merging all
   of them is the next change.
 
+## 0.223.26 (2026-12-19) — approve the workspace CLAUDE.md from a dashboard
+
+- `lib/workspace-claude-md.sh preview --issue-code` prints the preview with a
+  one-time code, and `accept --code-stdin --by NAME` takes the code a person
+  typed, records the approval and writes the file. For a program with no
+  terminal, which `render` needs.
+- The code has 60 random bits, is valid for 15 minutes, works once and is
+  deleted after five wrong tries. Only its salted hash is stored. It is read
+  from a pipe or a socket, never from an argument.
+- `accept` writes nothing when `core/`, the present `CLAUDE.md`, the template,
+  a machine path or the tickets folder changed since the preview, and says
+  which.
+- The approval file has a new `provenance`, `dashboard`. Only this script
+  reads that file; an older plugin version takes it as no approval.
+- Both are refused in an agent context and in a managed deployment. Where the
+  caller and a worker are one Linux user this is not a protection:
+  `docs/workspace-claude-md.md`, "Approving from a dashboard".
+- `preview` without the flag, `render` and `render --unattended` are unchanged.
+
+## 0.223.25 (2026-12-19) — UAT_URL is read only as a setting line
+
+- `resolve_uat_url` (`lib/linear-api.sh`) fell back to a search for
+  `UAT_URL=` or `UAT_URL:` anywhere in a line of `CLAUDE.md`, so a sentence
+  such as "see UAT_URL=https://x.example" counted as the UAT address. It now
+  reads with `claude_md_field` only: `KEY = value` or `KEY: value` at the
+  start of the line, backticks allowed.
+- Every form the docs show is still read. A project that wrote the setting as
+  a list item, indented, or after `export` must move it to the start of the
+  line; `/ticket-env-check` reports `UAT_URL` as missing until then.
+
 ## 0.223.24 (2026-12-19) — a multi-repo ticket is merged only when every PR is
 
 - `ticket_pipeline_merge_state` (#1075, part 1): a ticket with pull requests

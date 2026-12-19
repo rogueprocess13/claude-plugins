@@ -115,6 +115,8 @@ file with the right hash is `current` when the bytes are equal, else `stale`.
 |---|---|---|
 | `check` | anyone | prints the state |
 | `preview` | anyone, no terminal needed | one JSON object; writes nothing outside a private temp folder |
+| `preview --issue-code` | a dashboard, never an agent context | the same object with a one-time code for `accept` (below); writes only the code record |
+| `accept --code-stdin --by NAME` | a dashboard, never an agent context | a person typed the code of the last preview: records the approval, writes the file, prints the new preview |
 | `--dry-run` | anyone | the difference |
 | `render` | a person in a terminal | shows the whole new generated part, the difference, the carried blocks, the tail and the settings in the tail (through `/usr/bin/less` (else `/bin/less`, never a `PATH` search) with `LESSSECURE=1` and no input preprocessor when longer than the screen, never the person's `PAGER`; every invisible character as a mark), then a fixed summary straight to the terminal (line counts, changed lines, field names, tail settings, `inputs`, `template`), then asks for the first 12 hex characters of `inputs`. When `RECORD_ALLOWED` includes `uat`, the line "This approval enables recording against UAT" is directly above the question. Any other answer writes nothing |
 | `render --unattended` | a person's own scheduled command | writes only with a valid approval of the current `inputs`, never over a file without a marker |
@@ -125,20 +127,91 @@ done or current, 1 refused or not current, 2 usage or input error.
 `render` is refused with exit 1 in an agent context (`CLAUDE_CODE_SESSION_ID`,
 `FLEET_WORKER_PID` or `FLEET_GENERATION` set) and without `/dev/tty`, and the
 answer is read from the terminal, never from standard input
-(`lib/human-terminal.sh`). `--unattended` is refused in an agent context.
+(`lib/human-terminal.sh`). `--unattended`, `--issue-code` and `accept` are
+refused in an agent context.
 
 ### The approval file
 
 `$WORKSPACE_APPROVAL_DIR` (default
 `~/.claude/state/ticket-auto/workspace-approval`)`/<project>.json`, written
-only by a person's `render`:
+only by a person's `render` (`human`) or by `accept` (`dashboard`):
 
 ```json
 {"v": 1, "inputs": "<64 hex>", "provenance": "human", "at": "2026-12-18T10:00:00Z", "by": "<user>"}
 ```
 
 Anything else is no approval: a bare hash, another `provenance`, a link, a
-file that is not regular, unreadable or malformed.
+file that is not regular, unreadable or malformed. This script is the only
+reader of the file: `check`, `preview` and `render --unattended` take both
+values alike. A plugin older than 0.223.26 takes only `human`, so a
+`dashboard` approval is `approval pending` there. No ticket approval accepts
+either one: that is another record.
+
+### Approving from a dashboard
+
+For a program with no terminal that shows the preview to a person:
+
+1. `preview --issue-code` prints the preview with three more keys:
+
+   | Key | Value |
+   |---|---|
+   | `code` | `XXXX-XXXX-XXXX`, or `null` when there is nothing to accept |
+   | `code_expires_at` | a UTC time, or `null` |
+   | `code_refused` | `null`, or why there is no code: `CURRENT` (nothing to approve or write), `HAND_EDITED`, `TEMPLATE_UNKNOWN` |
+
+   The exit code is the state's, as for `preview`: 1 is normal here. Show the
+   whole `text` and `diff`, escaped, and then the code. For a first switch
+   (`first_switch`), say that the hand-written text is replaced.
+2. The person types the code.
+3. `accept --code-stdin --by NAME`, with the code on standard input, through a
+   pipe or a socket. On success it prints the preview JSON of the new state
+   (`current`, exit 0).
+
+```bash
+printf '%s\n' "$typed" | bash ~/.claude/skills/lib/workspace-claude-md.sh \
+  accept --code-stdin --by "$name" --tickets "$tickets"
+```
+
+The code has 60 random bits, is valid for 15 minutes, and works once. A new
+one replaces the last one. Case, spaces and dashes do not matter; `O` is read
+as `0`, `I` and `L` as `1`. After five wrong codes it is deleted.
+`<project>.accept-code` in the approval folder (mode 0600) holds its salted
+hash and the hashes of what the preview showed: `inputs`, `file_sha256`, the
+present `CLAUDE.md` and the tickets folder.
+
+`accept` builds the text again itself. Under a lock it checks the code, deletes
+it, and compares the four hashes. Only when all are the same does it write the
+approval and then, with the code of `render --unattended`, the file. Unlike
+`--unattended` it makes the first switch from a hand-written file, because the
+person saw the difference and that exact file is one of the hashes. It never
+writes over a hand-edited generated part or with an unknown template.
+
+Why standard input: an argument is in the process list while the command
+runs, and an environment variable goes to every child process. A file would
+stay on the disk. `--code-stdin` must be given, and a terminal or a file on
+standard input is refused. There is no `--code` argument.
+
+A refusal is one JSON object, `{"v": 1, "state": "refused", "code", "detail"}`,
+and never holds the typed code (`code` is the reason here):
+
+| Exit | `code` | Meaning |
+|---|---|---|
+| 1 | `INPUTS_CHANGED`, `FILE_CHANGED`, `BUILD_CHANGED`, `TICKETS_CHANGED` | what changed since the preview: `core/`, the present `CLAUDE.md`, the template or a machine path, the tickets folder. The code is used up |
+| 1 | `CODE_WRONG`, `CODE_EXPIRED`, `CODE_LOCKED`, `CODE_NONE` | wrong (the detail says how many tries are left), too old, five wrong tries, none open or already used |
+| 1 | `AGENT_CONTEXT`, `MANAGED` | not allowed here |
+| 1 | `HAND_EDITED`, `TEMPLATE_UNKNOWN`, `CURRENT` | nothing `accept` may write |
+| 1 | `BUSY`, `APPROVAL_DIR`, `NOT_WRITTEN` | another call holds the lock for 10 seconds, the approval folder failed, the file could not be written (the detail says when the approval is recorded) |
+| 2 | `CODE_SOURCE`, `BY_INVALID`, `UNMANAGED`, or a code of `preview` | an input error; the code is not used up |
+
+`--by` is 1 to 64 characters of plain text. The script cannot check it: it is
+what the caller says.
+
+**This is not a protection where the caller and a worker are one Linux user.**
+The code proves that the text was shown and typed for, to a caller that
+follows these steps. A process of the same user that unsets the agent
+variables can issue itself a code and accept it under any name, as it can
+write the approval file itself. It is one only where the approval folder and
+the tickets file are out of a worker's reach.
 
 ### Preview JSON
 
@@ -183,7 +256,8 @@ tickets `CLAUDE.md`, the approval file) is read once by a `python3 -I` reader:
 no link followed below the named folder, a regular file of at most 1 MiB, no
 wait on a named pipe. `core/` must not be a link. A write goes to a temporary
 file with a random name beside the target and is renamed over it, after the
-current file was read again and compared. The script runs no `git` and does
+current file was read again and compared. The code record is read and replaced
+without following a link. The script runs no `git` and does
 not `source` or `eval` wiki text.
 
 ## What it does not protect
@@ -193,6 +267,7 @@ not `source` or `eval` wiki text.
 | An agent session or fleet worker approves by mistake | No: agent-context check, `/dev/tty`, typed id after the whole text | No: the script never writes |
 | A worker passes a hash to make the script write | No: there is no such argument; `--unattended` refuses agents | No |
 | A worker writes the approval file, or sets `WORKSPACE_APPROVAL_DIR` to a folder it wrote | Passes. A process that writes that file, or opens its own pseudo-terminal, is not stopped (the same limit as `approve.sh`) | Not read |
+| A worker issues itself an accept code | Refused in an agent context. A worker that unsets the variables passes, unless another Linux user owns the approval folder | No: the script issues and accepts none |
 | A worker rewrites the tickets file after the render | Not prevented. `check` reports `hand-edited` unless the worker also recomputes the marker | The same |
 | A worker edits the tail | Not prevented and not approved. The settings readers never read the tail; `check` and `preview` name tail settings | The same |
 | A worker swaps the synced template | `preview` reports `template_known: false`; `--unattended` writes nothing | The same |
