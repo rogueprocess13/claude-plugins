@@ -34,7 +34,7 @@ tickets host has no outboxes at all, so the pusher has nothing to replay.
 **2026-12-19:** headings of Steps 10, 12, 18, 24, 27, 29, 30, 32 and 34 brought in line with `main`; Steps
 31–34 added to this file. What is left, in short. **Live checks (owner):** Step 26 (the combined pass; two
 planner runs, then a feature ticket and a bug ticket), Step 29 C.1 and C.2, Step 30, Step 32 (two
-tickets), Step 33. **Code:** Step 31, Step 24 items 2 and 3,
+tickets), Step 33, Step 35 (one two-repository ticket). **Code:** Step 31, Step 24 items 2 and 3,
 Step 32 slices 6a and 6b. Older steps were not reviewed again.
 
 Last reviewed in full: 2026-11-09 (see the 2026-11-09 housekeeping note below). Earlier: 2026-09-23 (Step 7 Track A merged and archived — all 3 changes landed, PRs #385/#386;
@@ -3552,18 +3552,18 @@ Also, found while Phase 10 was built and with no issue yet: the second look at t
 
 ---
 
-## Step 35 — Review and merge every pull request of a multi-repo ticket — added 2026-12-19, started (#1075 part 2; plan: openspec change `multi-repo-review-and-merge`)
+## Step 35 — Review and merge every pull request of a multi-repo ticket — added 2026-12-19, code MERGED 2026-12-19 (#1080, #1081, #1082; pipeline 0.223.29, fleet 0.139.18; openspec change `multi-repo-review-and-merge`). Left: the owner's live check, then close #1075 and archive
 
-Part 1 (PR #1076, pipeline 0.223.24): a ticket counts as merged only when the latest pull request of every repository is. The review still reads one of them, and the pipeline merges one of several.
+Part 1 (PR #1076, pipeline 0.223.24): a ticket counts as merged only when the latest pull request of every repository is. At that time the review still read one of them, and the pipeline merged one of several.
 
 Owner's decisions, 2026-12-19: ticket-auto does the merges, on multi-repo tickets too; no size limit on the combined review.
 
-- [ ] Pull request 1, review all: one verdict over all the diffs, each finding names its repository, `ticket-pr-iterate` changes the right worktree, `pr-feedback-check.sh` is finished only when none is open.
-- [ ] Pull request 2, merge all: check every one first, merge none if one fails, then merge in order. Each pass reads GitHub again and skips what is merged, so a run that stopped half way is finished by the next pass.
-- [ ] Pull request 3, the same in fleetd's `run_auto_merge`.
-- [ ] Owner's live check on a real two-repository ticket.
+- [x] Pull request 1, review all (#1080, pipeline 0.223.27): one verdict over all the diffs, each finding names its repository, `ticket-pr-iterate` changes the right worktree, `pr-feedback-check.sh` is finished only when none is open.
+- [x] Pull request 2, merge all (#1081, pipeline 0.223.28): check every one first, merge none if one fails, then merge in order. Each pass reads GitHub again and skips what is merged, so a run that stopped half way is finished by the next pass.
+- [x] Pull request 3, the same in fleetd's `run_auto_merge` (#1082, fleet 0.139.18 with pipeline 0.223.29). fleetd tries again for 24 hours while one cannot be merged, then tells a person.
+- [ ] Owner's live check on a real two-repository ticket. So far the code ran only against a simulated GitHub. Upgrade both plugins together first and rebuild `FLEET_SCRIPT_ROOT` where it is used.
 
-**Order:** before Step 31. It fixes a wrong result on tickets that run today.
+Known limits: with `FLEET_CONTROL_FACTS` off, a restart of fleetd ends its tries and a person merges the rest; a merge that fails half way leaves the first pull request merged until a later try; fleetd does not merge a pull request with more than 3000 files; one base branch name per ticket.
 
 ---
 
