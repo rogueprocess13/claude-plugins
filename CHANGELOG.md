@@ -17,6 +17,25 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.26 (2026-12-19) — approve the workspace CLAUDE.md from a dashboard
+
+- `lib/workspace-claude-md.sh preview --issue-code` prints the preview with a
+  one-time code, and `accept --code-stdin --by NAME` takes the code a person
+  typed, records the approval and writes the file. For a program with no
+  terminal, which `render` needs.
+- The code has 60 random bits, is valid for 15 minutes, works once and is
+  deleted after five wrong tries. Only its salted hash is stored. It is read
+  from a pipe or a socket, never from an argument.
+- `accept` writes nothing when `core/`, the present `CLAUDE.md`, the template,
+  a machine path or the tickets folder changed since the preview, and says
+  which.
+- The approval file has a new `provenance`, `dashboard`. Only this script
+  reads that file; an older plugin version takes it as no approval.
+- Both are refused in an agent context and in a managed deployment. Where the
+  caller and a worker are one Linux user this is not a protection:
+  `docs/workspace-claude-md.md`, "Approving from a dashboard".
+- `preview` without the flag, `render` and `render --unattended` are unchanged.
+
 ## 0.223.25 (2026-12-19) — UAT_URL is read only as a setting line
 
 - `resolve_uat_url` (`lib/linear-api.sh`) fell back to a search for

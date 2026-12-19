@@ -743,6 +743,311 @@ OUT=$(FLEET_GENERATION=3 bash "$R" render --unattended --tickets "$P/tickets" 2>
 RC=$?
 t "--unattended with FLEET_GENERATION: refused" test "$RC" = 1 -a ! -e "$C"
 
+# ── The accept code: preview --issue-code and accept (a dashboard) ─────────
+A="$P/approval" # set again by dsetup
+dsetup() {
+  setup
+  A="$P/approval"
+  CF="$A/Sample_Shop.accept-code"
+}
+issue() { # sets OUT, RC and CODE
+  OUT=$(bash "$R" preview --issue-code --tickets "$P/tickets" 2>/dev/null)
+  RC=$?
+  CODE=$(jq -r '.code // ""' <<<"$OUT")
+}
+dash() { # <code> [env words] — what a dashboard runs; OUT is stdout, ERR stderr
+  local code="$1"
+  shift
+  OUT=$(printf '%s\n' "$code" | env "$@" bash "$R" accept --code-stdin --by "Sam Sample" --tickets "$P/tickets" 2>"$P/err")
+  RC=$?
+  ERR=$(cat "$P/err")
+}
+refused_as() { test "$RC" = "${2:-1}" -a "$(jq -r '[.state, .code] | join(" ")' <<<"$OUT")" = "refused $1"; }
+wrong_of() { if [ "$1" = 0000-0000-0000 ]; then echo 1111-1111-1111; else echo 0000-0000-0000; fi; }
+
+dsetup
+plain=$(bash "$R" preview --tickets "$P/tickets")
+issue
+t "--issue-code: a code of 60 bits, the state's exit code" test "$RC" = 1 -a -n "$(grep -P '^([0-9A-HJKMNP-TV-Z]{4}-){2}[0-9A-HJKMNP-TV-Z]{4}$' <<<"$CODE")"
+t "... the rest is the plain preview, byte for byte" \
+  test "$(jq 'del(.code, .code_expires_at, .code_refused)' <<<"$OUT")" = "$plain"
+t "... it expires 15 minutes from now" test "$(($(date -d "$(jq -r .code_expires_at <<<"$OUT")" +%s) - $(date +%s)))" -gt 880
+t "... the record is mode 0600" test "$(stat -c %a "$CF")" = 600
+t "... and does not hold the code" not grep -rqiF -e "$CODE" -e "${CODE//-/}" "$A"
+t "... nothing else is written" test ! -e "$C" -a "$(approvals)" = 1
+first=$CODE
+issue
+t "two codes differ" test "$first" != "$CODE"
+dash "$first"
+t "a replaced code is refused" refused_as CODE_WRONG
+t "... and writes nothing" test ! -e "$C" -a ! -e "$A/Sample_Shop.json"
+t "... and no message holds a code" not grep -qF -e "$first" -e "${first//-/}" -e "$CODE" <<<"$OUT$ERR"
+want=$(jq -r .file_sha256 <<<"$plain")
+dash "$CODE"
+t "the right code writes the file the preview showed" test "$RC" = 0 -a "$(sha256sum <"$C" | cut -d' ' -f1)" = "$want"
+t "... prints the preview JSON with the new state" test "$(jq -c '[.state, .approved, .approval_file, .diff]' <<<"$OUT")" = '["current",true,"valid",""]'
+t "... prints the preview JSON with the new state (2)" keys_are "$ALL"
+t "... records provenance dashboard and the name" \
+  jqe --arg h "$(jq -r .inputs <<<"$plain")" '.v == 1 and .provenance == "dashboard" and .by == "Sam Sample" and .inputs == $h and (.at | length > 0)' "$A/Sample_Shop.json"
+t "... the file has mode 644" test "$(stat -c %a "$C")" = 644
+t "... no code and no temporary file is left" test "$(find "$A" "$P/tickets" -type f | wc -l)" = 2
+run check
+t "... check says current" test "$RC" = 0 -a "$OUT" = current
+before=$(listing "$P/tickets" "$A")
+dash "$CODE"
+t "a used code is refused" refused_as CODE_NONE
+t "... and writes nothing" test "$before" = "$(listing "$P/tickets" "$A")"
+issue
+t "nothing to accept: no code, reason CURRENT, exit 0" test "$RC" = 0 -a "$(jq -c '[.code, .code_refused]' <<<"$OUT")" = '[null,"CURRENT"]' -a ! -e "$CF"
+rm "$C"
+run render --unattended
+t "render --unattended writes with a dashboard approval" test "$RC" = 0 -a "$(sha256sum <"$C" | cut -d' ' -f1)" = "$want"
+
+# The code as a person may type it; the tail
+printf '\n<!-- tool:x START -->\nkept \t text\n<!-- tool:x END -->\nno newline at the end' >>"$C"
+grep -A99 -F 'workspace-claude-md END' "$C" | tail -n +2 >"$P/block"
+tail -c 60 "$C" >"$P/tail-bytes"
+echo "- A dashboard rule." >>"$P/wiki/core/rules.md"
+issue
+dash " $(tr 'A-Z01' 'a-zoi' <<<"${CODE//-/ }") "
+t "lower case, spaces, o for 0 and i for 1 are accepted" test "$RC" = 0
+t "... the new rule is live" grep -qxF -- "- A dashboard rule." "$C"
+t "... the tail is kept byte for byte" cmp -s <(tail -c 60 "$C") "$P/tail-bytes"
+t "... all of it" test "$(jq -r .tail_sha256 <<<"$OUT")" = "$(sed '1,/workspace-claude-md END/d' "$C" | sha256sum | cut -d' ' -f1)"
+run check
+t "... check says current" test "$OUT" = current
+
+# Something changed between the preview and the code
+changed() { # <name> <code in the JSON> <words in the detail>
+  local was
+  was=$(listing "$P/tickets")
+  dash "$CODE"
+  t "$1: refused, $2" refused_as "$2"
+  t "... the message names it" grep -qF -- "$3" <<<"$ERR"
+  t "... nothing is written" test "$was" = "$(listing "$P/tickets")" -a "$(cat "$A/Sample_Shop.json" 2>/dev/null)" = "$KEEP"
+  t "... the code is used up" test ! -e "$CF"
+}
+live() { # a file accepted once, then a new rule and a new code
+  dsetup
+  issue
+  dash "$CODE"
+  echo "- Second rule." >>"$P/wiki/core/rules.md"
+  issue
+  KEEP=$(cat "$A/Sample_Shop.json")
+}
+live
+echo "- Third rule." >>"$P/wiki/core/rules.md"
+changed "core/ changed" INPUTS_CHANGED "core/ in the wiki"
+t "... and only that" not grep -qF "present CLAUDE.md" <<<"$ERR"
+live
+echo "a line of another tool" >>"$C"
+changed "the tail changed" FILE_CHANGED "the present CLAUDE.md"
+live
+sed -i 's/^## Purpose$/## My purpose/' "$C"
+changed "the generated part was edited" FILE_CHANGED "the present CLAUDE.md"
+live
+rm "$C"
+changed "CLAUDE.md was deleted" FILE_CHANGED "the present CLAUDE.md"
+live
+echo "- Third rule." >>"$P/wiki/core/rules.md"
+echo "a line of another tool" >>"$C"
+changed "both changed" INPUTS_CHANGED "core/ in the wiki and the present CLAUDE.md"
+live
+mkdir "$P/otherwiki"
+cp -r "$P/wiki/." "$P/otherwiki"
+export WIKI_ROOT="$P/otherwiki"
+changed "another WIKI_ROOT with the same inputs" BUILD_CHANGED "WIKI_ROOT"
+unset WIKI_ROOT
+dsetup
+KEEP=""
+issue
+mkdir "$P/tickets2"
+OUT=$(printf '%s' "$CODE" | bash "$R" accept --code-stdin --by x --tickets "$P/tickets2" 2>/dev/null)
+RC=$?
+t "a code of another tickets folder is refused" refused_as TICKETS_CHANGED
+t "... nothing is written there" test -z "$(ls -A "$P/tickets2")"
+
+# Expired, wrong, locked, planted records
+dsetup
+issue
+jq '.issued_at -= 901' "$CF" >"$P/j" && cat "$P/j" >"$CF"
+dash "$CODE"
+t "an expired code is refused" refused_as CODE_EXPIRED
+t "... and deleted, nothing written" test ! -e "$CF" -a ! -e "$C" -a "$(approvals)" = 0
+issue
+jq '.issued_at += 5000' "$CF" >"$P/j" && cat "$P/j" >"$CF"
+dash "$CODE"
+t "a code from the future is refused" refused_as CODE_EXPIRED
+issue
+W=$(wrong_of "$CODE")
+for i in 1 2 3 4; do dash "$W"; done
+t "four wrong codes: one try left" refused_as CODE_WRONG
+t "four wrong codes: one try left (2)" grep -qF "1 tries left" <<<"$ERR"
+dash "12"
+t "a code of the wrong form is refused and not counted" refused_as CODE_WRONG
+t "a code of the wrong form is refused and not counted (2)" test "$(jq .wrong "$CF")" = 4
+dash "$W"
+t "the fifth wrong code deletes the code" refused_as CODE_LOCKED
+t "the fifth wrong code deletes the code (2)" test ! -e "$CF"
+dash "$CODE"
+t "... then the right one is refused too" refused_as CODE_NONE
+t "... nothing was written" test ! -e "$C" -a "$(approvals)" = 0
+issue
+W=$(wrong_of "$CODE")
+for i in 1 2 3 4 5 6 7 8; do
+  (printf '%s\n' "$W" | bash "$R" accept --code-stdin --by x --tickets "$P/tickets" 2>/dev/null | jq -r .code >"$P/w$i") &
+done
+wait
+t "eight wrong codes at once: five are counted, then none is open" \
+  test "$(cat "$P"/w[1-8] | sort | uniq -c | xargs)" = "1 CODE_LOCKED 3 CODE_NONE 4 CODE_WRONG"
+issue
+mv "$CF" "$P/planted"
+ln -s "$P/planted" "$CF"
+dash "$CODE"
+t "a link at the code record is not followed" refused_as CODE_NONE
+t "a link at the code record is not followed (2)" test ! -e "$C" -a -L "$CF"
+issue
+t "... a new code replaces the link, not its target" test ! -L "$CF" -a "$(jq -r .code_sha256 "$P/planted")" != "$(jq -r .code_sha256 "$CF")"
+echo '{"v":1}' >"$CF"
+dash "$CODE"
+t "a malformed record is no code" refused_as CODE_NONE
+t "a malformed record is no code (2)" test ! -e "$C"
+
+# Two accepts at the same time
+for i in 1 2 3; do
+  dsetup
+  issue
+  for k in a b; do
+    (
+      printf '%s\n' "$CODE" | bash "$R" accept --code-stdin --by "$k" --tickets "$P/tickets" >"$P/$k" 2>/dev/null
+      echo $? >"$P/$k.rc"
+    ) &
+  done
+  wait
+  t "two accepts at once ($i): one writes, one is refused" \
+    test "$(cat "$P/a.rc" "$P/b.rc" | sort | xargs)" = "0 1" -a "$(jq -r '.code // .state' "$P/a" "$P/b" | sort | xargs)" = "CODE_NONE current"
+done
+
+# The lock: while another call holds it, accept waits and then gives up
+dsetup
+issue
+python3 -c 'import fcntl, os, sys, time
+fd = os.open(sys.argv[1], os.O_RDONLY)
+fcntl.flock(fd, fcntl.LOCK_EX)
+open(sys.argv[2], "w").close()
+time.sleep(60)' "$A" "$P/locked" &
+holder=$!
+for _ in $(seq 100); do [ -e "$P/locked" ] || sleep 0.1; done
+dash "$CODE"
+t "a held lock: accept is refused" refused_as BUSY
+t "... nothing written, the code still open" test ! -e "$C" -a -e "$CF"
+kill "$holder"
+wait "$holder" 2>/dev/null
+dash "$CODE"
+t "... and works once the lock is free" test "$RC" = 0 -a -f "$C"
+
+# Where the code comes from, and the name
+dsetup
+issue
+OUT=$(bash "$R" accept --code "$CODE" --by x --tickets "$P/tickets" 2>&1)
+RC=$?
+t "--code as an argument is a usage error that does not repeat it" test "$RC" = 2
+t "--code as an argument is a usage error that does not repeat it (2)" has "code-stdin"
+t "--code as an argument is a usage error that does not repeat it (3)" not has "$CODE"
+OUT=$(bash "$R" accept --by x --tickets "$P/tickets" 2>&1 <<<"$CODE")
+t "standard input is not read without --code-stdin" test "$?" = 2
+printf '%s\n' "$CODE" >"$P/codefile"
+OUT=$(bash "$R" accept --code-stdin --by x --tickets "$P/tickets" 2>/dev/null <"$P/codefile")
+RC=$?
+t "a file on standard input is refused" refused_as CODE_SOURCE 2
+OUT=$(bash "$R" accept --code-stdin --by x --tickets "$P/tickets" 2>/dev/null </dev/null)
+RC=$?
+t "/dev/null on standard input is refused" refused_as CODE_SOURCE 2
+for by in '' $'two\nlines' $'zero\xe2\x80\x8bwidth' $'esc\x1b[31m' ' space' "$(printf 'x%.0s' $(seq 65))"; do
+  OUT=$(printf '%s' "$CODE" | bash "$R" accept --code-stdin --by "$by" --tickets "$P/tickets" 2>/dev/null)
+  RC=$?
+  t "--by $(printf '%q' "${by:0:20}") is refused" test "$RC" = 2
+done
+t "... nothing written, the code still open" test ! -e "$C" -a -e "$CF"
+OUT=$(
+  python3 - "$R" "$P/tickets" "$CODE" 2>/dev/null <<'EOF'
+import socket, subprocess, sys
+ours, theirs = socket.socketpair()
+p = subprocess.Popen(["bash", sys.argv[1], "accept", "--code-stdin", "--by", "Zoë", "--tickets", sys.argv[2]], stdin=theirs)
+theirs.close()
+ours.sendall(sys.argv[3].encode())
+ours.close()
+sys.exit(p.wait())
+EOF
+)
+RC=$?
+t "a socket on standard input and a name outside ASCII work" test "$RC" = 0 -a "$(jq -r .by "$A/Sample_Shop.json")" = "Zoë"
+run preview --code-stdin
+t "--code-stdin goes with accept only" test "$RC" = 2
+run check --issue-code
+t "--issue-code goes with preview only" test "$RC" = 2
+
+# Agent contexts
+for v in CLAUDE_CODE_SESSION_ID=s1 FLEET_WORKER_PID=1 FLEET_GENERATION=3; do
+  dsetup
+  OUT=$(env "$v" bash "$R" preview --issue-code --tickets "$P/tickets" 2>/dev/null)
+  RC=$?
+  t "--issue-code with ${v%%=*}: refused, no code" refused_as AGENT_CONTEXT
+  t "--issue-code with ${v%%=*}: refused, no code (2)" test "$(approvals)" = 0
+  issue
+  dash "$CODE" "$v"
+  t "accept with ${v%%=*}: refused, nothing written" refused_as AGENT_CONTEXT
+  t "accept with ${v%%=*}: refused, nothing written (2)" test ! -e "$C" -a ! -e "$A/Sample_Shop.json"
+done
+
+# What accept does not replace, and the first switch
+dsetup
+issue
+dash "$CODE"
+sed -i 's/^## Purpose$/## My purpose/' "$C"
+issue
+t "a hand-edited file: no code, HAND_EDITED" test "$(jq -c '[.code, .code_refused]' <<<"$OUT")" = '[null,"HAND_EDITED"]' -a ! -e "$CF"
+dsetup
+printf '# CLAUDE.md\n\nOld text.\n\n<!-- tool:x START -->\nkept\n<!-- tool:x END -->\n' >"$C"
+issue
+echo "One more hand-written line." >>"$C"
+KEEP=""
+changed "first switch, the hand-written file changed" FILE_CHANGED "the present CLAUDE.md"
+issue
+t "the first switch says so in the preview" test "$(jq -c '[.first_switch, .carried_blocks]' <<<"$OUT")" = '[true,["tool:x"]]'
+dash "$CODE"
+t "... and accept makes it, with the block kept" test "$RC" = 0 -a "$(grep -cxF -e kept -e 'Old text.' "$C")" = 1
+L4="$ROOT/lib4"
+lib_copy "$L4"
+echo "One more line." >>"$L4/workspace-claude-md.tmpl"
+dsetup
+OUT=$(bash "$L4/workspace-claude-md.sh" preview --issue-code --tickets "$P/tickets" 2>/dev/null)
+t "an unknown template: no code" test "$(jq -c '[.code, .code_refused]' <<<"$OUT")" = '[null,"TEMPLATE_UNKNOWN"]' -a "$(approvals)" = 0
+issue
+OUT=$(printf '%s' "$CODE" | bash "$L4/workspace-claude-md.sh" accept --code-stdin --by x --tickets "$P/tickets" 2>/dev/null)
+RC=$?
+t "... and a template swapped after the preview is refused" refused_as BUILD_CHANGED
+t "... and a template swapped after the preview is refused (2)" test ! -e "$C"
+rm "$P/wiki/core/workspace.json"
+dash "$CODE"
+t "accept without core/workspace.json: UNMANAGED, exit 2" refused_as UNMANAGED 2
+dsetup
+chmod 555 "$A"
+issue
+t "a folder that cannot be written: no code" refused_as APPROVAL_DIR
+chmod 755 "$A"
+issue
+chmod 555 "$A"
+dash "$CODE"
+t "... and no accept without using the code up" refused_as APPROVAL_DIR
+t "... and no accept without using the code up (2)" test ! -e "$C"
+chmod 755 "$A"
+chmod 555 "$P/tickets"
+dash "$CODE"
+t "a tickets folder that cannot be written: refused, says the approval is recorded" refused_as NOT_WRITTEN
+t "a tickets folder that cannot be written: refused, says the approval is recorded (2)" grep -qF "approval of core/ is recorded" <<<"$ERR"
+chmod 755 "$P/tickets"
+
 # ── Managed: a fake deployment file (the worker-zone.sh test hook) ─────────
 setup
 LM="$ROOT/libm"
@@ -757,6 +1062,13 @@ runr "$LM/workspace-claude-md.sh" render --unattended --approved-inputs "$(jq -r
 t "managed: a worker passing the hash writes nothing" test "$RC" != 0 -a ! -e "$C"
 runr "$LM/workspace-claude-md.sh" preview
 t "managed: preview approved null, approval file not read" test "$(jq -c '[.approved, .approval_file]' <<<"$OUT")" = '[null,"not-read"]'
+runr "$LM/workspace-claude-md.sh" preview --issue-code
+t "managed: no code is issued" test "$RC" = 1 -a "$(find "$P/approval" -type f | wc -l)" = 1
+t "managed: no code is issued (2)" has MANAGED
+OUT=$(echo 0000-0000-0000 | bash "$LM/workspace-claude-md.sh" accept --code-stdin --by x --tickets "$P/tickets" 2>/dev/null)
+RC=$?
+t "managed: accept is refused and writes nothing" refused_as MANAGED
+t "managed: accept is refused and writes nothing (2)" test ! -e "$C"
 if need_tty "managed render"; then
   person_with "$LM/workspace-claude-md.sh" "$(idof)"
   t "managed: a person's render writes nothing and says where to decide" test "$RC" = 1 -a ! -e "$C" && has "dashboard"
