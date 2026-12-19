@@ -3552,16 +3552,18 @@ Also, found while Phase 10 was built and with no issue yet: the second look at t
 
 ---
 
-## Step 35 — Review every pull request of a multi-repo ticket — added 2026-12-19, PROPOSED, not approved (#1075 part 2; plan: openspec change `multi-repo-review-and-merge`)
+## Step 35 — Review and merge every pull request of a multi-repo ticket — added 2026-12-19, started (#1075 part 2; plan: openspec change `multi-repo-review-and-merge`)
 
-Part 1 (PR #1076, pipeline 0.223.24): a ticket counts as merged only when the latest pull request of every repository is. The review still reads one of them, and the pipeline can still merge one of several.
+Part 1 (PR #1076, pipeline 0.223.24): a ticket counts as merged only when the latest pull request of every repository is. The review still reads one of them, and the pipeline merges one of several.
 
-- [ ] Owner's decision: a person does every merge of a multi-repo ticket (recommended), and the size limit for a combined diff.
-- [ ] Pull request 1, stop the half merge: one answer in `merge_blocked_reason` and fleetd's copy; `pr-feedback-check.sh` is finished only when all are merged.
-- [ ] Pull request 2, review all: one verdict over all the diffs, each finding names its repository, a size limit, `ticket-pr-iterate` changes the right worktree.
-- [ ] Owner's live check on a real two-repository ticket. After it, decide whether the pipeline should merge several at all (behind a flag, off by default).
+Owner's decisions, 2026-12-19: ticket-auto does the merges, on multi-repo tickets too; no size limit on the combined review.
 
-**Order:** before Step 31. It is small, and it fixes a wrong result on tickets that run today. It changes the review skill, the merge rule and one fleetd function, which Steps 31 and 32 do not plan to touch.
+- [ ] Pull request 1, review all: one verdict over all the diffs, each finding names its repository, `ticket-pr-iterate` changes the right worktree, `pr-feedback-check.sh` is finished only when none is open.
+- [ ] Pull request 2, merge all: check every one first, merge none if one fails, then merge in order. Each pass reads GitHub again and skips what is merged, so a run that stopped half way is finished by the next pass.
+- [ ] Pull request 3, the same in fleetd's `run_auto_merge`.
+- [ ] Owner's live check on a real two-repository ticket.
+
+**Order:** before Step 31. It fixes a wrong result on tickets that run today.
 
 ---
 
