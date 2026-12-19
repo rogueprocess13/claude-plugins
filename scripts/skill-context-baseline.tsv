@@ -88,7 +88,7 @@ ticket-pr-iterate:conditional	11566
 # allow-growth: review-finding-rule — the pr-review-severity and review-notes entry and the two runs.jsonl keys in pipeline-log-format.md (+927 bytes, 0.183.0)
 # allow-growth: auto-mode-no-complexity-hold — the Auto-mode entries section (auto gate done line, POLICY_APPROVAL_NOT_RECORDED, recorded risk line) and the strictest-mode sentence in pipeline-log-format.md (+763 bytes, 0.185.0)
 # allow-growth: dispatch-faults-everywhere slice 6 — the META|blockers and META|ticket-start entries in pipeline-log-format.md (+483 bytes, 0.223.20)
-ticket-pr-review	135108
+ticket-pr-review	135102
 ticket-pr-review:conditional	11566
 # allow-growth: cancel transition (#770) — the Cancel entries section in pipeline-log-format.md and the exit-14 row in ticket-flow/SKILL.md (+582 bytes, 0.129.0)
 # allow-growth: Regression Risk gate (#771) — the REGRESSION_RISK_UNACKNOWLEDGED gate-stop row in pipeline-log-format.md (+220 bytes, 0.132.0)

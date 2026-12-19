@@ -148,7 +148,7 @@ test_skill_blocks_on_multi_repo_ticket() {
     out=$(_block ticket-pr-review "$r") && _eq "$out" "$ws/w/$r|o/$r" || return 1
   done
   # A repo that is not listed: never the tickets repo the skill runs in.
-  out=$(_block ticket-pr-review nosuch) && _eq "$out" "|"
+  out=$(_block ticket-pr-review nosuch) && _eq "$out" "/none|"
 }
 _run "ticket-verify and ticket-pr-review resolve each repo of a list" test_skill_blocks_on_multi_repo_ticket
 
