@@ -1529,7 +1529,7 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
 
 
 # Seconds for `pr-set-merge.sh`: it reads each pull request, its checks and
-# its diff, then merges. One that is stopped here is finished by the next try.
+# its diff, and merges nothing.
 MERGE_SET_TIMEOUT = 240
 
 
@@ -1538,7 +1538,9 @@ def _merge_set(ctx, inputs, pairs, lib, timeout):
     repositories (#1075). The ticket's own rules hold already. Each pull
     request is judged by the same rules as a single one (`_judge_live`);
     then `pr-set-merge.sh --control` checks CI, conflicts and the reviewed
-    commit of all of them and merges in the order recorded, or merges none.
+    commit of all of them. Only then they are merged, in the order recorded.
+    Before each merge call the ticket is asked again whether it is held or
+    superseded, as before a single one.
 
     Whatever keeps one of them open is a `MERGE_SET_OPEN` skip, a deferral:
     the supervisor tries again, and the next try merges the rest. The three
@@ -1553,8 +1555,8 @@ def _merge_set(ctx, inputs, pairs, lib, timeout):
     if _pr_name(inputs).lower() not in [n.lower() for n in names]:
         return left(f'{_pr_name(inputs)} is not one of the ticket\'s '
                     f'recorded pull requests')
-    to_merge = False
-    for repo, number in pairs:
+    to_merge, bases = [], set()
+    for (repo, number), name in zip(pairs, names):
         one = inputs._replace(repo=repo, pr_raw=number, live=None)
         decision, one = _judge_live(ctx, one, decide_merge(one), timeout)
         if decision.action == MERGE_SKIP:
@@ -1562,22 +1564,39 @@ def _merge_set(ctx, inputs, pairs, lib, timeout):
             if decision.code in MERGE_DEFER_CODES:
                 return left(f'{repo}: {decision.reason}', decision.code)
             return left(f'{repo}: {decision.code}: {decision.reason}')
-        to_merge = to_merge or decision.action == MERGE
+        if decision.action == MERGE:
+            to_merge.append(name)
+            # '' with the flag off: the live base is not read there.
+            bases.add((one.live or {}).get('base') or '')
+    if len(bases) > 1:
+        return left('its open pull requests have different bases')
     if to_merge:
-        waits = _held_before_merge(ctx, inputs)
-        if waits is not None:
-            return _merge_skipped(ctx, waits, log_file, inputs.tid)
-        stale = superseded_reason(ctx)
-        if stale:
-            _append(log_file, f'|META|pr-auto-merge|warn|superseded: '
-                              f'{_one_line(stale)}, not merging '
-                              f'{", ".join(names)}',
-                    note=_control_lines.MERGE_ATTEMPT, tid=inputs.tid,
-                    **noted)
-            return StepResult('auto_merge', SUPERSEDED, stale, False, None)
-        reason = _run_set_merge(ctx, inputs, pairs, lib)
+        checked, reason = _check_set(ctx, inputs, pairs, lib,
+                                     ''.join(bases))
+        if not reason and [c[0] for c in checked] != to_merge:
+            reason = 'the open pull requests changed during the checks'
         if reason:
             return left(reason)
+        merged = [n for n in names if n not in to_merge]
+        for index, (name, sha, base) in enumerate(checked):
+            rest = ', '.join(to_merge[index:])
+            waits = _held_before_merge(ctx, inputs)
+            if waits is not None:
+                return _merge_skipped(ctx, waits, log_file, inputs.tid)
+            stale = superseded_reason(ctx)
+            if stale:
+                _append(log_file, f'|META|pr-auto-merge|warn|superseded: '
+                                  f'{_one_line(stale)}, not merging {rest}',
+                        note=_control_lines.MERGE_ATTEMPT, tid=inputs.tid,
+                        **noted)
+                return StepResult('auto_merge', SUPERSEDED, stale, False,
+                                  None)
+            why = _merge_checked(ctx, name, sha, base, timeout)
+            if why:
+                return left(f'{why}; merged: {", ".join(merged) or "none"}; '
+                            f'not merged: {rest}')
+            merged.append(name)
+            _append(log_file, f'|META|pr-merged|info|{name}')
         _append(log_file, f'|META|pr-auto-merge|done|{inputs.pr_raw}',
                 note=_control_lines.MERGE_ATTEMPT, tid=inputs.tid, **noted)
     named = bool((ctx or {}).get('enforce_merge'))
@@ -1593,30 +1612,54 @@ def _merge_set(ctx, inputs, pairs, lib, timeout):
                       + ', '.join(names), False, 0)
 
 
-def _run_set_merge(ctx, inputs, pairs, lib):
-    """Run `pr-set-merge.sh`; '' when every pull request is merged, else why
-    not, in the script's own words (fixed text and `owner/repo#N`)."""
+def _check_set(ctx, inputs, pairs, lib, base):
+    """Run `pr-set-merge.sh --control`, which merges nothing:
+    `([(name, head commit, base), ...], '')` for the open pull requests when
+    all can be merged, else `([], why)` in the script's own words (fixed
+    text and `owner/repo#N`)."""
     script = lib / 'pr-set-merge.sh'
     if not script.is_file():
-        return 'pr-set-merge.sh is not installed (an older pipeline)'
+        return [], 'pr-set-merge.sh is not installed (an older pipeline)'
     args = ['bash', str(script), '--log-file', str(inputs.log_file),
             '--pr', f'{inputs.repo}:{inputs.pr_raw}',
             '--head', inputs.ticket_branch,
-            '--control', ','.join(f'{r}:{n}' for r, n in pairs), inputs.tid]
+            '--control', ','.join(f'{r}:{n}' for r, n in pairs)]
+    if base:
+        args += ['--base', base]
     try:
         proc = _helper.run_helper(
-            'pr-set-merge', args, capture_output=True, text=True,
-            timeout=MERGE_SET_TIMEOUT,
+            'pr-set-merge', args + [inputs.tid], capture_output=True,
+            text=True, timeout=MERGE_SET_TIMEOUT,
             env=_item_env(ctx, {'kind': 'auto_merge'}))
     except (subprocess.TimeoutExpired, OSError) as exc:
-        return (f'pr-set-merge.sh did not finish ({type(exc).__name__}); '
-                f'some can be merged')
-    found = dict(re.findall(r'^(SET_[A-Z]+)=(.*)$', proc.stdout or '', re.M))
+        return [], f'pr-set-merge.sh did not finish ({type(exc).__name__})'
+    out = proc.stdout or ''
+    found = dict(re.findall(r'^(SET_RE[A-Z]+)=(.*)$', out, re.M))
     if proc.returncode == 0 and found.get('SET_RESULT') in ('merged',
                                                             'already'):
-        return ''
-    return (found.get('SET_REASON')
-            or f'pr-set-merge.sh gave no answer (exit {proc.returncode})')
+        return [(f'{repo}#{number}', sha, at) for repo, number, sha, at
+                in re.findall(r'^SET_PR=(\S+) (\d+) ([0-9a-f]{40}) (\S+)$',
+                              out, re.M)], ''
+    return [], (found.get('SET_REASON') or
+                f'pr-set-merge.sh gave no answer (exit {proc.returncode})')
+
+
+def _merge_checked(ctx, name, sha, base, timeout):
+    """Merge one pull request at the commit that was checked; '' or why
+    not. Its commit and base are read once more: the merge call can name the
+    commit and not the base."""
+    repo, _, number = name.partition('#')
+    env = _item_env(ctx, {'kind': 'auto_merge'})
+    now = _gh(['pr', 'view', number, '--repo', repo, '--json',
+               'headRefOid,baseRefName', '--jq',
+               '.headRefOid + " " + .baseRefName'], timeout, env)
+    if now != f'{sha} {base}':
+        return f'{name} changed after the checks'
+    if _gh(['api', f'repos/{repo}/pulls/{number}/merge', '-X', 'PUT',
+            '-f', 'merge_method=squash', '-f', f'sha={sha}'],
+           timeout, env) is None:
+        return f'the merge of {name} failed'
+    return ''
 
 
 def _control_pr_contradiction(ctx, inputs, decision):

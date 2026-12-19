@@ -296,7 +296,7 @@ test_control_facts_want_every_one_verified() {
 }
 
 # fleetd's call: exactly the pull requests it judged, and no worktree.
-test_control_mode_merges_the_judged_set_without_a_worktree() {
+test_control_mode_checks_the_judged_set_without_a_worktree() {
   _two
   local ok=1
   printf '#!/usr/bin/env bash\necho "$*" >>"%s/git.calls"\nexit 1\n' "$WS" >"$WS/bin/git"
@@ -310,7 +310,59 @@ test_control_mode_merges_the_judged_set_without_a_worktree() {
   rm "$WS/gh/o_api_7/diff"
   # The facts file is not asked: fleetd did that itself.
   FLEET_CONTROL_FACTS_DIR="$WS/no-facts" _sm --control o/web:12,o/api:7
-  [ "$RC" = 0 ] && [ "$(_merges)" = api7,web12 ] && ! grep -v "rev-parse --show-toplevel$" "$WS/git.calls" || ok=0
+  [ "$RC" = 0 ] && [ -z "$(_merges)" ] &&
+    [ "$(grep '^SET_PR=' <<<"$OUT")" = "$(printf 'SET_PR=o/%s %s %040d main\n' api 7 7 web 12 12)" ] && ! grep -v "rev-parse --show-toplevel$" "$WS/git.calls" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# What fleetd judged wins over the log, which a worker writes.
+test_control_mode_takes_branch_and_base_from_fleetd() {
+  _two
+  local ok=1
+  _sm --control o/web:12,o/api:7 --head other
+  [ "$RC" = 3 ] && _reason 'not the ticket branch' || ok=0
+  _sm --control o/web:12,o/api:7 --head feat --base epic/x
+  [ "$RC" = 3 ] && _reason 'not the base recorded' || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# A diff that cannot be read blocks; one GitHub finds too large is read file
+# by file, and a file without a patch as a whole.
+test_control_mode_scans_a_diff_of_any_size() {
+  _two
+  local ok=1 d="$WS/gh/o_api_7" sha=1111111111111111111111111111111111111111
+  mv "$WS/bin/gh" "$WS/bin/gh-base"
+  cat >"$WS/bin/gh" <<EOF
+#!/usr/bin/env bash
+case "\$*" in
+"pr diff 7 "*) cat "$d/diff-err" >&2; exit 1 ;;
+"pr view 7 "*changedFiles*) cat "$d/total" ;;
+"api --paginate repos/o/api/pulls/7/files"*) cat "$d/files" ;;
+"api repos/o/api/git/blobs/$sha "*) cat "$d/blob" ;;
+*) exec "$WS/bin/gh-base" "\$@" ;;
+esac
+EOF
+  chmod +x "$WS/bin/gh"
+  echo 'HTTP 502' >"$d/diff-err"
+  _sm --control o/web:12,o/api:7
+  [ "$RC" = 3 ] && _reason 'could not be read' || ok=0
+  echo 'HTTP 406: the diff exceeded the maximum number of lines' >"$d/diff-err"
+  printf '%s\n' '{"filename":"a","status":"modified","sha":"x","changes":1,"patch":"@@ -1 +1 @@\n+ok"}' \
+    "{\"filename\":\"big\",\"status\":\"added\",\"sha\":\"$sha\",\"changes\":9,\"patch\":null}" >"$d/files"
+  echo 2 >"$d/total"
+  echo fine >"$d/blob"
+  _sm --control o/web:12,o/api:7
+  [ "$RC" = 0 ] || ok=0
+  printf '%s\n' '<<<<<<< HEAD' '=======' '>>>>>>> c' >"$d/blob"
+  _sm --control o/web:12,o/api:7
+  [ "$RC" = 3 ] && _reason 'conflict markers' || ok=0
+  # GitHub listed fewer files than the pull request has.
+  echo fine >"$d/blob"
+  echo 3 >"$d/total"
+  _sm --control o/web:12,o/api:7
+  [ "$RC" = 3 ] || ok=0
   _teardown
   [ "$ok" = 1 ]
 }

@@ -17,7 +17,7 @@ lib-script	(a read-only lib script; callers name their own id)	control	none	-	in
 phase-route	phase-route.sh	control	none	-	inherit	30	pipeline log	-
 pr-repo	manifest-read.sh ticket_pipeline_pr_repo	control	none	MR_LIB MR_LOG MR_PR	inherit	30	pipeline log; manifest	-
 pr-refs	manifest-read.sh ticket_pipeline_pr_refs	control	none	MR_LIB MR_LOG	inherit	30	pipeline log	-
-pr-set-merge	pr-set-merge.sh --control	control	github	-	inherit	240	pipeline log	pipeline log
+pr-set-merge	pr-set-merge.sh --control	control	github	-	inherit	240	pipeline log	-
 gh	gh	control	github	GH_PROMPT_DISABLED GH_PAGER	inherit	120	-	-
 pr-verify	gh pr view <n> --repo=<r> --json headRefName,baseRefName,state,isCrossRepository (facts.read_pr_gh; FLEET_CONTROL_FACTS only)	control	github	GH_PROMPT_DISABLED GH_PAGER	inherit	30	-	-
 directive-fetch	directive-fetch.sh <TID> (facts.read_directive; FLEET_CONTROL_FACTS only)	control	tracker	-	inherit	30	-	-

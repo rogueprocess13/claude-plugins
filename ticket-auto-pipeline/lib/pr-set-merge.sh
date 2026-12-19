@@ -6,7 +6,7 @@
 #
 # Usage: pr-set-merge.sh --log-file L --pr OWNER/REPO:N [--head BRANCH]
 #                        [--integration BRANCH] [--dry-run]
-#                        [--control OWNER/REPO:N,...] <TICKET-ID>
+#                        [--control OWNER/REPO:N,... [--base BRANCH]] <TICKET-ID>
 #
 # Two repositories cannot be merged in one step, so this can be repeated:
 #   1. read every pull request of the set from GitHub (pr-set.sh list).
@@ -28,12 +28,14 @@
 #      META|pr-merged|info|<owner/repo>#<n> is written. The first merge that
 #      fails ends the run; the next call starts at 1 and does the rest.
 #
-# --control: fleetd calls (orchestration.run_auto_merge). It has judged each
-# pull request by its own record, so the set must be exactly this list and no
-# facts file is read. No worktree is read: the diffs
-# for the marker scan come from GitHub. One GitHub does not give (it has a
-# size limit) is not scanned, with a line on stderr; the review's own merge
-# step scans it in the worktree.
+# --control: fleetd calls (orchestration._merge_set). The script then only
+# checks and merges nothing: fleetd makes each merge call itself, so that it
+# can ask before every one whether the ticket was stopped or held. fleetd has
+# judged each pull request by its own record, so the set must be exactly this
+# list, no facts file is read, and --head and --base win over the log. No
+# worktree is read: the diffs for the marker scan come from GitHub, and one
+# that cannot be read blocks. Prints one line per pull request to merge:
+#   SET_PR=<owner/repo> <n> <head commit> <base>
 #
 # Stdout: SET_RESULT=none|merged|already|blocked|failed and SET_REASON=<one
 # line: fixed words and owner/repo#N only>.
@@ -53,7 +55,7 @@ _PSM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$_PSM_DIR/manifest-read.sh"
 
 _psm_usage() {
-  echo "Usage: pr-set-merge.sh --log-file L --pr OWNER/REPO:N [--head B] [--integration B] [--dry-run] [--control LIST] <TICKET-ID>" >&2
+  echo "Usage: pr-set-merge.sh --log-file L --pr OWNER/REPO:N [--head B] [--integration B] [--dry-run] [--control LIST [--base B]] <TICKET-ID>" >&2
   exit 2
 }
 # _psm_out <result> <reason> <rc>
@@ -63,20 +65,21 @@ _psm_out() {
 }
 _psm_gh() { GH_PROMPT_DISABLED=1 GH_PAGER=cat gh "$@" </dev/null; }
 
-_psm_log="" _psm_pr="" _psm_head="" _psm_int="" _psm_dry=0 _psm_tid="" _psm_control=""
+_psm_log="" _psm_pr="" _psm_head="" _psm_int="" _psm_dry=0 _psm_tid="" _psm_control="" _psm_bind=""
 while [ $# -gt 0 ]; do
   case "$1" in
   --dry-run)
     _psm_dry=1
     shift
     ;;
-  --log-file | --pr | --head | --integration | --control)
+  --log-file | --pr | --head | --integration | --control | --base)
     [ $# -ge 2 ] || _psm_usage
     case "$1" in
     --log-file) _psm_log="$2" ;;
     --pr) _psm_pr="$2" ;;
     --head) _psm_head="$2" ;;
     --integration) _psm_int="$2" ;;
+    --base) _psm_bind="$2" ;;
     --control)
       [ -n "$2" ] || _psm_usage
       _psm_control="${2,,}"
@@ -125,6 +128,10 @@ _psm_ctx=$(grep '^[^|]*|META|branch-context|info|' "$_WZ_PATH" 2>/dev/null | tai
 _psm_base=$(sed -n 's/^base=//p' <<<"$_psm_ctx" | head -1)
 _psm_want=$(sed -n 's/^ticket=//p' <<<"$_psm_ctx" | head -1)
 [ -n "$_psm_int" ] || _psm_int=$(sed -n 's/^integration=//p' <<<"$_psm_ctx" | head -1)
+if [ -n "$_psm_control" ]; then
+  _psm_want="${_psm_head:-$_psm_want}"
+  _psm_base="${_psm_bind:-$_psm_base}"
+fi
 _psm_want="${_psm_want:-$_psm_head}"
 [ -n "$_psm_want" ] || _psm_out blocked "no ticket branch recorded" 3
 [ -n "$_psm_base" ] || _psm_out blocked "no base branch recorded" 3
@@ -229,26 +236,58 @@ done <<<"$_psm_set"
 
 _psm_rc=0
 _psm_args=("$_psm_tid" --log-file "$_psm_log")
+# _psm_gh_diff <repo> <n> — the diff from GitHub; not 0 when a part of it could
+# not be read. GitHub refuses a very large diff (HTTP 406): then file by file,
+# and a file without a patch is read whole, every line as an added one.
+_psm_gh_diff() {
+  local d err files total f sha
+  if d=$(_psm_gh pr diff "$2" --repo "$1" 2>/dev/null); then
+    printf '%s\n' "$d"
+    return 0
+  fi
+  err=$(_psm_gh pr diff "$2" --repo "$1" 2>&1 >/dev/null) || true
+  [[ "$err" == *"HTTP 406"* ]] || return 1
+  total=$(_psm_gh pr view "$2" --repo "$1" --json changedFiles --jq .changedFiles 2>/dev/null) || return 1
+  files=$(_psm_gh api --paginate "repos/$1/pulls/$2/files?per_page=100" \
+    --jq '.[] | {filename, status, sha, changes, patch} | @json' 2>/dev/null) || return 1
+  [ -n "$files" ] && [ "$(wc -l <<<"$files")" = "$total" ] || return 1
+  while IFS= read -r f; do
+    jq -r '(.filename | @json) as $n | "diff --git \($n) \($n)\n+++ \($n)\n@@ @@\n\(.patch // "")"' <<<"$f" || return 1
+    sha=$(jq -r 'if .patch != null or .status == "removed"
+        or (.changes == 0 and (.status | IN("renamed", "copied", "unchanged"))) then ""
+      else .sha // "none" end' <<<"$f") || return 1
+    [ -n "$sha" ] || continue
+    [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
+    _psm_gh api "repos/$1/git/blobs/$sha" -H "Accept: application/vnd.github.raw" 2>/dev/null |
+      LC_ALL=C sed 's/^/+/' || return 1
+    echo
+  done <<<"$files"
+}
 # _psm_diffs — every diff; with --control those of the open ones, from GitHub.
 _psm_diffs() {
-  local r n d
+  local r n
   if [ -z "$_psm_control" ]; then
     bash "$_PSM_DIR/pr-set.sh" diff "${_psm_args[@]}"
     return
   fi
   while IFS=$'\t' read -r r n _; do
     [ -n "$r" ] || continue
-    if d=$(_psm_gh pr diff "$n" --repo "$r" 2>/dev/null); then
-      printf '%s\n' "$d"
-    else
-      echo "pr-set-merge: $r#$n: GitHub gives no diff; not scanned for conflict markers" >&2
-    fi
+    _psm_gh_diff "$r" "$n" || {
+      echo "pr-set-merge: $r#$n: its diff could not be read" >&2
+      return 1
+    }
   done <<<"$_psm_todo"
 }
 _psm_diffs |
   bash "$_PSM_DIR/conflict-marker-scan.sh" >&2 || _psm_rc=$?
 [ "$_psm_rc" = 0 ] || _psm_out blocked "a diff has conflict markers or could not be read$_psm_in" 3
 
+if [ -n "$_psm_control" ]; then
+  while IFS=$'\t' read -r _psm_r _psm_n _psm_sha; do
+    [ -z "$_psm_r" ] || echo "SET_PR=$_psm_r $_psm_n $_psm_sha $_psm_base"
+  done <<<"$_psm_todo"
+  _psm_dry=1
+fi
 [ "$_psm_dry" = 0 ] || _psm_out merged "dry-run: would merge $_psm_open$_psm_in" 0
 
 # 3. Merge. What is in is named as it goes, so a failure can say it.

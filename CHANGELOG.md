@@ -25,7 +25,8 @@ With fleet-controller 0.139.18.
   several repositories (#1075, part 3), or none. It merged only the one that
   the last review step named. fleetd judges each by its own rules, then runs
   `pr-set-merge.sh --control`, which checks CI, conflicts and the reviewed
-  commit of all of them first.
+  commit of all of them first. Before each merge call fleetd asks again
+  whether the ticket was stopped or held.
 - When one cannot be merged yet, the log says `MERGE_SET_OPEN` and fleetd
   tries again after 1 minute, then at growing intervals up to 15 minutes.
   After 24 hours a person gets one notice. This also works with

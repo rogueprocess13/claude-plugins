@@ -484,6 +484,42 @@ class _SetMergeCases:
         self.assertEqual(self._merges(), [])
         self.assertIn('not merging acme/api#7, acme/web#12', self._log())
 
+    def test_a_stop_between_two_merges_leaves_the_second(self):
+        self._ticket(case='multi-repo')
+        with mock.patch.object(
+                orchestration, 'superseded_reason',
+                side_effect=lambda ctx: 'the ticket is stopped'
+                if self._merges() else ''):
+            self._reap()
+        self.assertEqual(self._merges(), [self.API])
+        self.assertIn('|META|pr-merged|info|acme/api#7', self._log())
+        self.assertIn('the ticket is stopped, not merging acme/web#12',
+                      self._log())
+
+    def test_a_hold_between_two_merges_leaves_the_second(self):
+        self._ticket(case='multi-repo')
+        with mock.patch.object(
+                orchestration, 'directive_merge_skip',
+                side_effect=lambda ctx: 'the epic changed'
+                if self._merges() else ''):
+            self._reap()
+        self.assertEqual(self._merges(), [self.API])
+        self.assertIn('|skip|DIRECTIVE_CHANGED: ', self._log())
+
+    def test_a_push_after_the_checks_is_not_merged(self):
+        self._ticket(case='multi-repo')
+        real = orchestration._check_set
+
+        def _then_push(*args):
+            answer = real(*args)
+            self._own('web', headRefOid='b' * 40)
+            return answer
+        with mock.patch.object(orchestration, '_check_set',
+                               side_effect=_then_push):
+            self._reap()
+        self._open('acme/web#12 changed after the checks; merged: acme/api#7')
+        self.assertEqual(self._merges(), [self.API])
+
     def test_after_a_day_a_person_is_told_once(self):
         self._ticket(case='multi-repo')
         self._checks('web', 'fail')
