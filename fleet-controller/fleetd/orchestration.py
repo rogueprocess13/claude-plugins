@@ -1551,7 +1551,7 @@ def _merge_set(ctx, inputs, pairs, lib, timeout):
     def left(reason, code=MERGE_SET_OPEN):
         return _merge_skipped(ctx, _skip(code, reason), log_file, inputs.tid)
 
-    names = [f'{repo}#{number}' for repo, number in pairs]
+    names = ['%s#%s' % pair for pair in pairs]
     if _pr_name(inputs).lower() not in [n.lower() for n in names]:
         return left(f'{_pr_name(inputs)} is not one of the ticket\'s '
                     f'recorded pull requests')
@@ -1573,12 +1573,13 @@ def _merge_set(ctx, inputs, pairs, lib, timeout):
     if to_merge:
         checked, reason = _check_set(ctx, inputs, pairs, lib,
                                      ''.join(bases))
-        if not reason and [c[0] for c in checked] != to_merge:
+        if not reason and ['%s#%s' % c[:2] for c in checked] != to_merge:
             reason = 'the open pull requests changed during the checks'
         if reason:
             return left(reason)
         merged = [n for n in names if n not in to_merge]
-        for index, (name, sha, base) in enumerate(checked):
+        for index, (repo, number, sha, base) in enumerate(checked):
+            name = to_merge[index]
             rest = ', '.join(to_merge[index:])
             waits = _held_before_merge(ctx, inputs)
             if waits is not None:
@@ -1591,7 +1592,7 @@ def _merge_set(ctx, inputs, pairs, lib, timeout):
                         **noted)
                 return StepResult('auto_merge', SUPERSEDED, stale, False,
                                   None)
-            why = _merge_checked(ctx, name, sha, base, timeout)
+            why = _merge_checked(ctx, repo, number, sha, base, timeout)
             if why:
                 return left(f'{why}; merged: {", ".join(merged) or "none"}; '
                             f'not merged: {rest}')
@@ -1614,7 +1615,7 @@ def _merge_set(ctx, inputs, pairs, lib, timeout):
 
 def _check_set(ctx, inputs, pairs, lib, base):
     """Run `pr-set-merge.sh --control`, which merges nothing:
-    `([(name, head commit, base), ...], '')` for the open pull requests when
+    `([(repo, number, head commit, base), ...], '')` for the open pull requests when
     all can be merged, else `([], why)` in the script's own words (fixed
     text and `owner/repo#N`)."""
     script = lib / 'pr-set-merge.sh'
@@ -1637,18 +1638,17 @@ def _check_set(ctx, inputs, pairs, lib, base):
     found = dict(re.findall(r'^(SET_RE[A-Z]+)=(.*)$', out, re.M))
     if proc.returncode == 0 and found.get('SET_RESULT') in ('merged',
                                                             'already'):
-        return [(f'{repo}#{number}', sha, at) for repo, number, sha, at
-                in re.findall(r'^SET_PR=(\S+) (\d+) ([0-9a-f]{40}) (\S+)$',
-                              out, re.M)], ''
+        return re.findall(r'^SET_PR=(\S+) (\d+) ([0-9a-f]{40}) (\S+)$',
+                          out, re.M), ''
     return [], (found.get('SET_REASON') or
                 f'pr-set-merge.sh gave no answer (exit {proc.returncode})')
 
 
-def _merge_checked(ctx, name, sha, base, timeout):
+def _merge_checked(ctx, repo, number, sha, base, timeout):
     """Merge one pull request at the commit that was checked; '' or why
     not. Its commit and base are read once more: the merge call can name the
     commit and not the base."""
-    repo, _, number = name.partition('#')
+    name = '%s#%s' % (repo, number)
     env = _item_env(ctx, {'kind': 'auto_merge'})
     now = _gh(['pr', 'view', number, '--repo', repo, '--json',
                'headRefOid,baseRefName', '--jq',

@@ -551,7 +551,7 @@ class TestMergeRuleParity(unittest.TestCase):
         orchestration._gh = fake_gh
         orchestration._check_set = (
             lambda ctx, inputs, pairs, lib, base: (
-                [(f'{r}#{n}', 'a' * 40, 'main') for r, n in pairs], ''))
+                [(r, n, 'a' * 40, 'main') for r, n in pairs], ''))
         try:
             for score, req, logmode, outcome, want, case in rows:
                 with self.subTest(score=score, requested=req, log=logmode,
