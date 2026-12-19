@@ -31,7 +31,13 @@ anchored outbox and moved a throwaway TetrisOne ticket in Linear, a router from 
 refused. Open: 6.4's worker-environ check rides on the next real dispatch. ARCH-9 task 0.2: the
 tickets host has no outboxes at all, so the pusher has nothing to replay.
 
-Last reviewed: 2026-11-09 (see the 2026-11-09 housekeeping note below). Earlier: 2026-09-23 (Step 7 Track A merged and archived — all 3 changes landed, PRs #385/#386;
+**2026-12-19:** headings of Steps 10, 12, 18, 24, 27, 29, 30, 32 and 34 brought in line with `main`; Steps
+31–34 added to this file. What is left, in short. **Live checks (owner):** Step 26 (the combined pass; two
+planner runs, then a feature ticket and a bug ticket), Step 29 C.1 and C.2, Step 30, Step 32 (two
+tickets), Step 33. **Code:** #1061 and the rest of #1007 (Step 34), Step 31, Step 24 items 2 and 3,
+Step 32 slices 6a and 6b. Older steps were not reviewed again.
+
+Last reviewed in full: 2026-11-09 (see the 2026-11-09 housekeeping note below). Earlier: 2026-09-23 (Step 7 Track A merged and archived — all 3 changes landed, PRs #385/#386;
 CI green on #386. Step 7b Track B Phase B1 merged and archived — PR #388, plus a CI-caught
 shell-flags fix. Phase B2 (pusher/drivers) merged and archived — PR #392, CI green
 (`lint-and-test: pass`), specs synced to main tree, version-bumped to ticket-auto-pipeline 0.51.0 /
@@ -1066,7 +1072,7 @@ skip the checks. Both were implemented and merged on 2026-10-03.
 
 ---
 
-## Step 10 — Slack-interactive planning (grill-me + ticket-planner driven by dexter) — proposed, not started
+## Step 10 — Slack-interactive planning (grill-me + ticket-planner driven by dexter) — DONE: this repository's part merged 2026-10-11 (PR #502), the dexter change finished and archived 2026-10-23
 
 Goal: dexter starts a planning run, and the client and the operator take part only through Slack
 (no terminal), over hours or days. Pattern: the plugin writes its questions, the process exits,
@@ -1104,8 +1110,8 @@ agents on 2026-10-11.
         never answer an operator question.
       - grill-me headless rounds need the same `--id` on every call (or the same brief), since the
         work directory is derived from it.
-- [ ] 2. **dexter: `slack-interactive-planning`** (in the dexter repo, proposed and validated
-      2026-10-11, 0/34 tasks). It depends on item 1 being released and the plugin pins bumped to
+- [x] 2. **dexter: `slack-interactive-planning`** (in the dexter repo; finished and archived
+      2026-10-23, 36/36 tasks). The notes below are from the proposal. It depends on item 1 being released and the plugin pins bumped to
       ticket-planner ≥ 0.16.0, grill-me ≥ 0.2.0 and ticket-auto-pipeline ≥ 0.63.0.
       Dexter pins ticket-planner at 0.15.1 and does not list grill-me at all.
       - **New `plugin_segment` step type:** deterministic. It runs one allowed plugin step under
@@ -1181,7 +1187,7 @@ defaulting to generate when headless.
 
 ---
 
-## Step 12 — Planner output that dispatches first time — proposed 2026-10-22, not started
+## Step 12 — Planner output that dispatches first time — items 1–7 MERGED (2026-10-22 to 2026-11-12); live checks (item 0 and those of items 4–7) open, see Step 26 A
 
 Source: a planner feedback report from a 13-ticket epic on a client project (2026-10-22). The
 planner finished cleanly, but 0 of 13 tickets could enqueue. Two weeks of manual work followed:
@@ -1954,7 +1960,7 @@ ticket-auto 635s, fleet-controller 240s, the rest < 40s.
 
 ---
 
-## Step 18 — Context-withheld ("goldfish") review, borrowed from EGM — proposed 2026-11-11, not started
+## Step 18 — Context-withheld ("goldfish") review, borrowed from EGM — all 3 items MERGED 2026-11-12 (#699, #705, #712, #714; the goldfish lens is off by default); live checks and the default decision open
 
 Source: [google/elephant-goldfish-model](https://github.com/google/elephant-goldfish-model)
 (Apache-2.0), evaluated 2026-11-11. Its core idea: a reviewer that never saw how a document was
@@ -2633,7 +2639,7 @@ backfill seeds tracker-label approvals as `policy`, operator text names `approve
 - [ ] Old issue body revisions (#761–#774, one #667 comment) still show internal ticket ids in the public
       edit history. GitHub has no API for it: delete in the web UI ("edited" dropdown).
 
-## Step 24 — QA beyond the happy path: negative tests and other routes on bug fixes — proposed 2026-11-22, not started
+## Step 24 — QA beyond the happy path: negative tests and other routes on bug fixes — item 1 MERGED (PR #815, 0.143.0, warn only), live check open; items 2 and 3 not started
 
 Why: VERIFY proves the acceptance criteria on the happy path. A human QA person also tries bad input,
 the same page reached by another route, and the old bug coming back. Web research (2026-11-22) agreed:
@@ -2772,7 +2778,7 @@ Step 24 #1 enforce decision (~10 tickets of counts), Step 20 A persona plans (2 
 with persona flags, compared to a plan from before — run after A so flags are not mixed), Step 21
 E2/E3 and M6.
 
-## Step 27 — Reviewer evals: prompt regression guard + recall numbers — BUILT 2026-12-03 on `feat/reviewer-eval-harness` (openspec `reviewer-eval-harness`, pipeline 0.180.0); first stamp committed; PR #939 open; openspec change archived; recall run (8.4) open
+## Step 27 — Reviewer evals: prompt regression guard + recall numbers — MERGED 2026-12-03 (PR #939, pipeline 0.180.0); openspec change archived; recall run (8.4) open
 
 Started as "borrow `claude plugin eval` from `michaelmarconi/agentic-engineering`". Two web research
 passes and a five-agent plan review (`openspec/changes/archive/2026-12-03-reviewer-eval-harness/review.md`) cut it down
@@ -2818,7 +2824,7 @@ live run is removed (table below). How it works day to day: root `CLAUDE.md` § 
       `make eval` refused it. Run evals in your own terminal, or prefix the `!` command with
       `EVAL_AGENT_BUDGET_USD=<n>`.
 - [x] PR #939 opened and the openspec change archived 2026-12-03 (with 8.4 open, tracked above).
-- [ ] Merge PR #939.
+- [x] Merge PR #939 — merged 2026-12-03.
 
 **What it clears in Step 26 (corrected; legend: E eval, E½ eval clears the quality half, R replay
 tier, R½ replay covers part, L stays live):**
@@ -3100,7 +3106,7 @@ change 1. All nine are open.
 - [x] #948. A human hold's release event and its log marker are written by different code and can disagree.
 - [x] #949. ticket-gate-reconcile Step 8 calls `clean` for a `clean-recorded` decision (one SKILL.md line).
 
-## Step 29 — Clean plugin updates: shared scripts stay in step with the installed plugins — added 2026-12-05; stopgap MERGED (PR #957); PR A MERGED (PR #958, pipeline 0.188.0, fleet 0.74.0, planner 0.92.0, grill-me 0.8.0); PR B open (pipeline 0.189.0, fleet 0.75.0, planner 0.93.0, grill-me 0.9.0)
+## Step 29 — Clean plugin updates: shared scripts stay in step with the installed plugins — added 2026-12-05; stopgap (PR #957), PR A (PR #958) and PR B (PR #960, pipeline 0.189.0, fleet 0.75.0, planner 0.93.0, grill-me 0.9.0) all MERGED by 2026-12-07; live checks C.1 and C.2 open
 
 **The problem.** The plugins copy their shared scripts into `~/.claude/skills/` only when a session
 starts, and no hook fires when a plugin is updated or reloaded. A long-lived supervisor (fleetd)
@@ -3130,8 +3136,7 @@ Openspec change: `installed-root-resolution` (PR A and PR B). Later change: `sha
     `META|version-change|warn|<old> -> <new>` line. Nothing is blocked.
   - Upgrade note: after upgrading to these versions start one new session and restart fleetd.
     Leftovers from before these versions are not removed automatically.
-- [ ] **PR B "one resolver, fleetd notices it is behind", open**, branch
-      `feat/plugin-root-resolver`.
+- [x] **PR B "one resolver, fleetd notices it is behind", MERGED 2026-12-07 (PR #960).**
   - One resolver `plugin_root <plugin>` in bash and Python with a parity test; every older lookup
     is a wrapper over it. It never returns a cache folder the install record does not list.
   - fleetd compares its own version with the installed one (`FLEETD_VERSION_CHECK`, default
@@ -3148,7 +3153,7 @@ Openspec change: `installed-root-resolution` (PR A and PR B). Later change: `sha
 **Open items**
 
 - [ ] Live check C.1 (update the plugins in an open session, reload, start a ticket) and C.2 (update
-      `fleet-controller` under a running fleetd). C.2 needs PR B.
+      `fleet-controller` under a running fleetd).
 - [ ] Old leftovers in the shared folder are not removed by the first run: with no previous stamp a
       sync removes nothing. A person deletes them by hand, once.
 - [ ] Copying is not guarded against a half-extracted install; only removal is. The next sync from
@@ -3166,7 +3171,19 @@ Openspec change: `installed-root-resolution` (PR A and PR B). Later change: `sha
       is recorded (`META|version-change`), not prevented, until the launchers change.
 - [ ] `skill-fingerprints.json` is still refreshed only at session start.
 
-## Step 30 — Trusted control plane (Phase 1 code merged, live check open; Phases 2, 3 and 4 built; Phase 8 library built; Phase 9 started) — added 2026-12-05, updated 2026-12-11
+## Step 30 — Trusted control plane — added 2026-12-05, updated 2026-12-19; Phases 1–4, 8, 9 and 10 and this repository's part of the two-user split MERGED; the owner's live checks open
+
+**Status 2026-12-19** (the sections below are the history; where they differ, this wins):
+
+- Phase 9 (`control-recorded-facts`): all slices merged, closing docs #1017, coverage-gap fixes #1018.
+- Two-user split, this repository's part: P1–P9 merged (#1020, #1022–#1024, #1026–#1029, #1031,
+  #1034–#1036).
+- Phase 10 (`control-enforcement`): merged (#1038–#1045).
+- Left for the owner: a GitHub rule that needs a person's review, with a worker token that cannot
+  bypass it; one real ticket on a managed Dexter; the live run with `FLEET_CONTROL_FACTS` on (one
+  `auto` ticket to a pull request with no hold, one `semi-auto` hold and approval, one honest
+  reconcile answer); one directive change confirmed live; then when `FLEET_CONTROL_FACTS` defaults
+  to on outside a managed deployment. Phase 1's live check is still open too.
 
 **The problem.** The supervisor, the dashboard, the chat bridge and every worker run as one user,
 so a worker can write a person's approval itself. Every gate reads files the worker owns.
@@ -3469,6 +3486,70 @@ file conflict.
   orphans that hang the pipe).
 - `make check-generated` must stay green — none of the steps above touches
   `dispatch-table.json` except Step 2 item 1, which must regenerate `ticket-auto/SKILL.md`.
+
+---
+
+## Step 31 — Reasons in openspec plans reach the wiki — added 2026-12-16, not started; unblocked (Phase 10 of Step 30 is merged)
+
+Owner's point: what is valuable in an openspec plan belongs in the wiki. Agents read the wiki, and a finished plan says what was planned, not what was built.
+
+- **Gap today.** `ticket-document` writes `ai-context.md` from the diff and `notes.md`. It extracts `PLAN_PATH`, but nothing tells it to read the change's `design.md`. `wiki-maintenance` (Step 2.5) promotes findings from `ai-context.md` only. A reason that is only in `design.md` is lost to later agents.
+- **Change.** For an openspec ticket, `ticket-document` reads `design.md` and takes over only the decisions that match what was built (check against the diff). They go in `## Decisions`, with the reason in one line. `wiki-maintenance` then needs no change.
+- **Not in `ticket-retro`.** Retro looks at pipeline failures and proposes skill fixes.
+- **After that, once.** One pass over the finished openspec changes of a project, same rule, into the wiki. By hand or as a one-off skill; decide when the first part works.
+- **Openspec stays in the backup.** A running ticket needs its plan, and an approval is bound to the plan's exact text.
+
+---
+
+## Step 32 — Generate the workspace CLAUDE.md from the wiki — added 2026-12-16; slices 1–5 MERGED 2026-12-18 (openspec change `workspace-claude-md`: #1059, #1060, #1063, #1065, #1066; pipeline 0.223.18). Left: two ordinary ticket runs on the generated file (owner), the managed slices 6a and 6b, then archive
+
+Source: `HANDOFF-2026-12-15-wiki-generated-claude-md.md` (repo root, untracked). Read it first, whole, at the start of the work: it was added to on 2026-12-16 (read again the same day). The contract is draft 2, which the pilot proved, plus "Draft 3 changes" at its end, which are not built yet; **where they differ, draft 3 wins**. This repo is public: no customer or project names.
+
+- **Start:** the openspec proposal can be written now. **Release** waits for two normal ticket runs of the pilot on the generated file.
+- **Parts:** `lib/workspace-claude-md.sh` (from the pilot script, its template and 76 tests; ask the owner for the path), a drift row in `env-check.sh`, a render path in `ticket-setup`, a `wiki-note` skill, `wiki-finalize.sh` protecting `core/`, five readers that take settings from the wrong CLAUDE.md.
+- **Why after Phase 10:** the render approval is a file a worker can write today. Phase 10 decides where an approval of a person is recorded, and this should use that place.
+- Step 31 writes to the wiki too: decide both together, so that there is one route into the wiki.
+- **Only the claude-plugins part** (owner, 2026-12-16): another agent does the Dexter part.
+- **Requests from Dexter, accepted by the owner (draft 3):**
+  1. A preview that needs no terminal, writes nothing and prints JSON: state, `inputs` hash, full new text, difference. Dexter's own proposal waits for this release.
+  2. The template is hashed apart (`template=` in the marker line), so a plugin update does not ask for a new approval. A draft 2 marker line must still be recognised.
+  3. Only `<!-- name START -->` to `<!-- name END -->` blocks are carried over at the first switch; Dexter writes its own again.
+  4. `CLAUDE_CODE_DISABLE_AUTO_MEMORY` on fleetd's worker list. This one does not wait for Step 32: it goes with slice E1 of Phase 10, because the two-user split needs it.
+- Check the handoff's line-level claims against `main` again: it was read at 70d2f13e.
+
+---
+
+## Step 33 — Two dispatch faults in today's fleetd — added 2026-12-16, DONE 2026-12-18 (openspec change `dispatch-faults-everywhere`: #1064 R3, #1067 R1+R2, #1068 B1, #1069 B2, #1070 docs; fleet 0.139.17, pipeline 0.223.20). Left: the owner's live check (tasks section 7), O4 (children over capacity) as a follow-up, the `.verify-ctl` catalogue issue
+
+Found while Phase 10 was designed, by reading the code at 9e76cda6; not reproduced on a run. Phase 10 closes both in a managed deployment only (`openspec/changes/control-enforcement/design.md`, 3.4, 3.5 and 19). Every other deployment still has them.
+
+1. **Children can start before their blockers are done.** Dexter queues every child of an initiative that never ran, and fleetd's queue pass, the preamble and the gate never read `blocked_by`. `fleet_dispatch_initiative` skips a blocked child and remembers nothing, so without auto-dispatch nobody starts it later.
+2. **A restarted ticket keeps its old failure counts.** All four loop counters run over the whole log (`phase_dispatch.py`), so a ticket that a person starts again after three failed verifies stops at its first failure.
+
+Decide: use Phase 10's rules in every deployment. That changes behaviour with every flag at its default, so it is the owner's decision.
+
+---
+
+## Step 34 — Round of bug fixes: the open GitHub issues — added 2026-12-16, round DONE 2026-12-18 (PRs #1047–#1058); left: #1061, the rest of #1007, and #773
+
+**Status 2026-12-19** (the gate-hold items read in the code on `main`; the others taken from the merged
+PRs and the CHANGELOG):
+
+- [x] Gate-hold records: #942 (#1054), #945 (#1048), #946 and #949 (#1052), #947 (#1051), #948 (#1056).
+- [x] #941 (fixed earlier by #954; drift test in #1056), #944 (#1050), #989 (#1049, #1058), #993 (#1049),
+      #1005, #1006 and #1009 (#1058), #1008 (#1051), #1025 (#1053).
+- [x] #988, the nightly failure (#1047): the scheduled runs of 2026-12-16 to 2026-12-19 passed.
+- [x] The second look at the Branch Directive in `run_auto_merge`, described below (#1050).
+- [ ] #1007: the crash on a multi-repo worktree list is fixed (#1051); context for every worktree, not
+      only the first, is not built.
+- [ ] #1061: an ADR written before the wiki lock is left out of the ticket's own wiki commit. Not started.
+- [ ] #773: needs a rehearsal and a live run, not code. Ask before closing it.
+
+The original entry:
+
+Open on 2026-12-16: #773, #941, #942, #944 to #949, #988, #989, #993, #1005 to #1009, #1025. Read each issue and check it against `main` first; some may be fixed already. Start with those that hit a real ticket: #989 (verify can test the wrong code), #1006 (a blocked verify goes back to implement instead of asking a person), #941 (no message for a ticket held on an open question), and the nightly failure #988. #773 was left open by design: ask before closing it.
+
+Also, found while Phase 10 was built and with no issue yet: the second look at the epic's Branch Directive in `run_auto_merge`, after the GitHub reads, never runs in any deployment since #1014 (confirmed by a second reader; `orchestration.py:1409-1414`; it tests for `MERGE_LIVE`, which cannot occur there). A looser directive seen during that read then does not stop the merge. Phase 10 slice E2a fixes it for managed deployments only.
 
 ---
 
