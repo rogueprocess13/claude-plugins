@@ -27,6 +27,11 @@
 #      scaffolds are committed while they are not yet in HEAD, though
 #      bootstrap wrote them before the lock was taken): 0 ok; 6 nothing of this run's; 5 lock not held
 #      -> wiki-commit|fail; anything else -> wiki-commit|fail|git commit failed.
+#      Each ADR under decisions/ whose frontmatter `ticket:` is T goes in as
+#      `--include-with <adr> decisions/index.md` (#1061): an earlier phase of
+#      this ticket wrote both before the lock was taken. Another ticket's ADR
+#      stays out; the index is generated from the whole store, so it may list
+#      that ADR before its own ticket commits it.
 #      A path of this run under core/ is never committed (it belongs to a
 #      person, workspace-claude-md): wiki-commit|warn|core/ left for a
 #      person: <paths> (first 3, +K more). No core/ change, no line. A
@@ -148,6 +153,20 @@ _wf_save() {
   printf ' — full output: %s' "$path"
 }
 
+# _wf_own_adrs: the wiki-relative path of each ADR this ticket wrote, one per
+# line. A subshell, since adr-store.sh sets -e and pipefail when sourced.
+_wf_own_adrs() (
+  [ -d "$_WF_ROOT/decisions" ] && [ -f "$_WF_DIR/adr-store.sh" ] || exit 0
+  # shellcheck source=./adr-store.sh
+  source "$_WF_DIR/adr-store.sh"
+  set +eo pipefail
+  while IFS= read -r -d '' f; do
+    if [ "$(_adr_fm_get "$(_adr_extract_frontmatter "$f")" ticket)" = "$_WF_TID" ]; then
+      printf 'decisions/%s\n' "${f##*/}"
+    fi
+  done < <(find "$_WF_ROOT/decisions" -maxdepth 1 -type f -name '[0-9][0-9][0-9][0-9]-*.md' -print0 2>/dev/null)
+)
+
 _WF_ROOT_ABS=""
 [ -z "$_WF_ROOT" ] || [ ! -d "$_WF_ROOT" ] || _WF_ROOT_ABS=$(cd "$_WF_ROOT" && pwd)
 
@@ -206,12 +225,17 @@ else
     # the lock, so the baseline would keep them out of every commit.
     # --include commits each while it is not yet in HEAD
     # (app-knowledge-in-wiki).
+    # --include-with: this ticket's own ADRs, with the index (#1061).
+    _wf_adr_args=()
+    while IFS= read -r _wf_adr; do
+      [ -z "$_wf_adr" ] || _wf_adr_args+=(--include-with "$_wf_adr" decisions/index.md)
+    done < <(_wf_own_adrs)
     # --exclude core: core/ (workspace.json, rules.md) belongs to a person
     # (workspace-claude-md). A run's change there stays in the working tree
     # and is named in one warn line; the rest is committed as before.
     _wcommit_out=$(bash "$_wlock" commit --wiki-root "$_WF_ROOT" --ticket "$_WF_TID" --message "$_WF_MSG" \
       --include .wiki-manifest.json --include app/navigation.md \
-      --include app/knowledge.md --exclude core) || _wcommit_rc=$?
+      --include app/knowledge.md "${_wf_adr_args[@]}" --exclude core) || _wcommit_rc=$?
     [ -z "$_wcommit_out" ] || printf '%s\n' "$_wcommit_out"
     case "$_wcommit_rc" in
     0) ;;
