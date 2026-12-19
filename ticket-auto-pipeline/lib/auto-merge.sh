@@ -4,7 +4,8 @@
 # Usage:
 #   auto-merge.sh [--complexity simple|complex] [--autonomy MODE]
 #                 [--merge-policy POLICY] [--integration-branch BRANCH]
-#                 [--env-file FILE] [--dry-run] <TICKET-ID> <LOG-FILE>
+#                 [--env-file FILE] [--dry-run] [--set-only]
+#                 <TICKET-ID> <LOG-FILE>
 #
 # Replaces the inline "Auto-merge logic" block in ticket-auto/SKILL.md, which
 # (a) never consulted MERGE_POLICY — an epic declaring `Merge Policy: manual`
@@ -40,6 +41,11 @@
 #      INTEGRATION_BRANCH when one is set (INTEGRATION_PR_GUARD), and equal
 #      the ticket branch (PR_HEAD_MISMATCH). Every miss skips, never merges.
 #   6. gh pr merge <n> --squash --auto.
+# A ticket with pull requests in several repositories (#1075): after step 4
+# pr-set-merge.sh checks and merges all of them in place of steps 5 and 6.
+# --set-only: such a ticket only; any other is skipped with nothing logged.
+# The router calls it once more before its last step, for checks that were
+# still running and for a set that is merged in part.
 #
 # Inputs: flags win over the agent env file ($(ticket_tmp_dir)/ticket-auto-<TID>-env.sh,
 # or --env-file), which wins over the process environment. The env file is
@@ -104,7 +110,7 @@ _AM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _AM_ENV_NAMES="REPOS_ROOT UAT_URL BASE_BRANCH INTEGRATION_BRANCH TICKET_BRANCH UAT_POLICY AUTONOMY MERGE_POLICY TAP_LOG"
 
 _am_usage() {
-  echo "Usage: auto-merge.sh [--complexity C] [--autonomy A] [--merge-policy P] [--integration-branch B] [--env-file F] [--dry-run] <TICKET-ID> <LOG-FILE>" >&2
+  echo "Usage: auto-merge.sh [--complexity C] [--autonomy A] [--merge-policy P] [--integration-branch B] [--env-file F] [--dry-run] [--set-only] <TICKET-ID> <LOG-FILE>" >&2
   exit 2
 }
 
@@ -126,7 +132,7 @@ _am_last_msg() {
 }
 
 main() {
-  local f_complexity="" f_autonomy="" f_policy="" f_integration="" env_file="" dry_run=0
+  local f_complexity="" f_autonomy="" f_policy="" f_integration="" env_file="" dry_run=0 set_only=0
   local set_c=0 set_a=0 set_p=0 set_i=0
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -143,6 +149,10 @@ main() {
       ;;
     --dry-run)
       dry_run=1
+      shift
+      ;;
+    --set-only)
+      set_only=1
       shift
       ;;
     --)
@@ -200,6 +210,19 @@ main() {
   source "$_AM_DIR/branch-resolve.sh" 2>/dev/null || true
   if ! declare -f merge_blocked_reason >/dev/null 2>&1; then
     _am_out skipped "merge_blocked_reason unavailable"
+    return 3
+  fi
+
+  # The pull requests of a multi-repo ticket; empty for any other.
+  local refs=""
+  if declare -f ticket_pipeline_pr_refs >/dev/null 2>&1; then
+    refs=$(ticket_pipeline_pr_refs "$_AM_LOG") || {
+      _am_out skipped "pipeline log not readable"
+      return 3
+    }
+  fi
+  if [ "$set_only" = 1 ] && [ -z "$refs" ]; then
+    _am_out skipped "not a multi-repo ticket"
     return 3
   fi
 
@@ -351,6 +374,37 @@ main() {
     [ "$_MERGE_CF" != ok ] || ! _merge_cf_pr_listed "${ref#*$'\t'}" "$pr_num"; }; then
     _am_log skip "PR_UNVERIFIED: PR ${pr_num} is not in fleetd's verified set, not auto-merging"
     _am_out skipped "PR ${pr_num} not verified by fleetd"
+    return 3
+  fi
+
+  # 4d. Several repositories: all of them, or none when one fails a check.
+  if [ -n "$refs" ]; then
+    local set_out set_rc=0 set_reason set_args=()
+    [ "$dry_run" = 0 ] || set_args=(--dry-run)
+    set_out=$(bash "$_AM_DIR/pr-set-merge.sh" --log-file "$_AM_LOG" --pr "${ref#*$'\t'}:${pr_num}" \
+      --head "$ticket_branch" --integration "${INTEGRATION_BRANCH:-}" "${set_args[@]}" "$tid") || set_rc=$?
+    set_reason=$(sed -n 's/^SET_REASON=//p' <<<"$set_out")
+    case "$set_rc" in
+    0)
+      # Merged before this call: logged once, so that a resume does not come
+      # back for a set that was left open and is merged since.
+      if [ "$dry_run" = 0 ]; then
+        if grep -qx 'SET_RESULT=merged' <<<"$set_out" ||
+          { wz_view "$_AM_LOG" && awk -F'|' '$2 == "META" && $3 == "pr-auto-merge" { l = $4 "|" $5 } END { exit l !~ /^skip[|]MERGE_SET_/ }' "$_WZ_PATH"; }; then
+          _am_log "done" "$pr_num"
+        fi
+      fi
+      _am_out merged "$set_reason"
+      return 0
+      ;;
+    4)
+      _am_log skip "MERGE_SET_PARTIAL: $set_reason"
+      _am_out failed "$set_reason"
+      return 4
+      ;;
+    esac
+    _am_log skip "MERGE_SET_BLOCKED: ${set_reason:-the pull requests could not be checked}"
+    _am_out skipped "${set_reason:-the pull requests could not be checked}"
     return 3
   fi
 

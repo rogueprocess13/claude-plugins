@@ -90,7 +90,8 @@ ticket-pr-iterate:conditional	11566
 # allow-growth: dispatch-faults-everywhere slice 6 — the META|blockers and META|ticket-start entries in pipeline-log-format.md (+483 bytes, 0.223.20)
 ticket-pr-review	135096
 # allow-growth: review-every-repo — references/multi-repo.md, read only for a ticket with pull requests in several repositories (+1760 bytes, 0.223.27)
-ticket-pr-review:conditional	13326
+# allow-growth: #1075 — multi-repo.md Steps 5, 6a and 6b: all pull requests are merged, or none; a gap in a merged repository stops for a person
+ticket-pr-review:conditional	13700
 # allow-growth: cancel transition (#770) — the Cancel entries section in pipeline-log-format.md and the exit-14 row in ticket-flow/SKILL.md (+582 bytes, 0.129.0)
 # allow-growth: Regression Risk gate (#771) — the REGRESSION_RISK_UNACKNOWLEDGED gate-stop row in pipeline-log-format.md (+220 bytes, 0.132.0)
 # allow-growth: pre-fix-fails-gate — the META|pre-fix-fails entry in pipeline-log-format.md, less SKILL.md trims (+389 bytes, 0.143.0)

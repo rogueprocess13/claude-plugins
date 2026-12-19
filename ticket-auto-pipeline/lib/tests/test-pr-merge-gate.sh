@@ -77,7 +77,14 @@ _stub_gh() {
 printf '%s\n' "\$*" >>"$_ws/gh.calls"
 case "\$1 \$2" in
 "pr checks") cat "$_ws/checks.out"; exit $1 ;;
-"pr view") echo feat; exit 0 ;;
+"pr view")
+  case "\$*" in
+  *mergeStateStatus*) echo '{"mergeStateStatus":"CLEAN","headRefOid":"1111111111111111111111111111111111111111","baseRefName":"main"}' ;;
+  *baseRefName*) echo '{"state":"OPEN","baseRefName":"main","headRefName":"feat","isCrossRepository":false}' ;;
+  *) echo feat ;;
+  esac
+  exit 0
+  ;;
 esac
 case "\$*" in
 *"/merge -X PUT"*) exit $3 ;;
@@ -487,6 +494,7 @@ _bp_review_lines() {
   for pair in "$@"; do
     printf '2026-10-01T00:00:00Z|META|pr-created|info|{"pr":%s,"url":"https://github.com/%s/pull/%s","repo":"%s"}\n' \
       "${pair%%:*}" "${pair#*:}" "${pair%%:*}" "${pair#*:}"
+    echo "2026-10-01T00:00:01Z|META|pr-reviewed|info|${pair#*:}#${pair%%:*} 1111111111111111111111111111111111111111 main"
   done
   echo '2026-10-01T00:00:01Z|PR-REVIEW|pr-review|waiting|Agent launched — Review the PR'
   [ "$c" = no-pr ] || echo '2026-10-01T00:00:01Z|PR-REVIEW|checkout-pr|done|12'
@@ -578,7 +586,7 @@ test_merge_rule_table_both_bash_paths() {
       [ "$want" != yes ] || exp="0"
       case "$tcase" in
       multi-repo | multi-repo-older)
-        # A dry run: the merge call would carry the same --repo arguments.
+        # A dry run: every pull request was read in its own repository.
         if ! grep -q '^pr view 12 --repo acme/web ' "$_ws/gh.calls"; then
           echo "  $tcase: the head was not read from acme/web" >&2
           ok=0
@@ -613,6 +621,16 @@ test_script_uses_shared_rule_and_scanner() {
   grep -q 'merge_blocked_reason "\${_pmg_mbr_args\[@\]}" "\$_pmg_tid"' "$PMG" &&
     grep -q '_pmg_mbr_args=(--log-file "\$_pmg_log_file")' "$PMG" &&
     ! grep -q 'skip-complexity' "$PMG" && grep -q 'conflict-marker-scan.sh' "$PMG"
+}
+
+test_failing_check_named_like_no_checks_blocks() {
+  _setup
+  _stub_gh 1 '[{"name":"no checks reported","state":"FAILURE","bucket":"fail"}]' 0
+  _pmg
+  local ok=1
+  [ "$_rc" = 3 ] && ! _merge_called || ok=0
+  _teardown
+  [ "$ok" = 1 ]
 }
 
 test_usage_errors_log_nothing() {

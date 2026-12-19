@@ -28,6 +28,11 @@
 #      Control facts on: a reason that is only PR_UNVERIFIED (also a --pr
 #      pair that differs from the log's) skips with its log line and no PR
 #      comment; fleetd's merge decides once it has verified the pull request.
+#   1b. A ticket with pull requests in several repositories (#1075): when the
+#      rule allows the merge, pr-set-merge.sh checks and merges all of them in
+#      place of steps 2 to 4. Merged only when every one is:
+#        PR-REVIEW|merge-decision|done|blocked: <reason>
+#        PR-REVIEW|merge-decision|fail|<reason>   (some may be merged)
 #   2. `gh pr checks --json name,state,bucket` (#365: there is no status or
 #      conclusion field). A checkless PR exits non-zero with "no checks
 #      reported" — that alone is not a failure. Any other non-zero exit, output
@@ -176,11 +181,41 @@ Merge it yourself once you're ready:
 gh pr merge ${_pmg_pr} --repo ${_pmg_repo} --squash"
 fi
 
+# 1b. Several repositories: all of them, or the reason why not.
+_pmg_set_rc=5
+_pmg_set_out=""
+if [ -n "$_pmg_log_file" ]; then
+  _pmg_set_rc=0
+  _pmg_set_out=$(bash "$_PMG_DIR/pr-set-merge.sh" --log-file "$_pmg_log_file" --pr "${_pmg_repo}:${_pmg_pr}" \
+    --head "$_pmg_head" "$_pmg_tid") || _pmg_set_rc=$?
+fi
+_pmg_set_reason=$(sed -n 's/^SET_REASON=//p' <<<"$_pmg_set_out")
+case "$_pmg_set_rc" in
+0) _pmg_finish merged "" done "merged" 0 ;;
+5) ;; # one repository: the steps below
+4)
+  _pmg_finish failed "$_pmg_set_reason" fail "$_pmg_set_reason" 4 \
+    "⛔ ${_pmg_tid}: not every pull request of this ticket is merged.
+
+${_pmg_set_reason}.
+
+The next run of the pipeline merges the rest. The ticket stays open until all are merged."
+  ;;
+*)
+  _pmg_set_reason="${_pmg_set_reason:-the pull requests could not be checked}"
+  _pmg_finish blocked "$_pmg_set_reason" done "blocked: $_pmg_set_reason" 3 \
+    "⛔ ${_pmg_tid} has pull requests in several repositories, and they are merged together — merge blocked.
+
+${_pmg_set_reason}."
+  ;;
+esac
+
 # 2. CI checks.
 _pmg_checks_rc=0
 _pmg_checks_json=$(gh pr checks "$_pmg_pr" --repo "$_pmg_repo" --json name,state,bucket 2>&1) || _pmg_checks_rc=$?
 _pmg_checks_none=false
-if [ "$_pmg_checks_rc" -ne 0 ] && grep -qi "no checks reported" <<<"$_pmg_checks_json"; then
+# Anchored: gh's own message, not a check of that name inside the JSON.
+if [ "$_pmg_checks_rc" -ne 0 ] && grep -qi "^no checks reported" <<<"$_pmg_checks_json"; then
   _pmg_checks_none=true
 fi
 

@@ -17,6 +17,24 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.28 (2026-12-19) — every pull request of a ticket is merged
+
+- A ticket with pull requests in several repositories (#1075, part 2) is
+  merged as a whole. New `lib/pr-set-merge.sh`, used by the review's merge
+  step and by `auto-merge.sh`, checks all of them first; one failure merges
+  nothing. One was merged before and the others were left open.
+- A merge that fails in between is finished by the next attempt: after the
+  review, at the end of the run (`auto-merge.sh --set-only`) or in a new run.
+  The message names what is merged and what is not.
+- Such a ticket is not set to Done before every pull request is merged.
+- Only the commits that the review read are merged. A later push needs a new
+  review (`/ticket-pr-review`).
+- A finding that needs new code in an already merged repository stops for a
+  person.
+- A failing check whose name holds `no checks reported` no longer counts as
+  "no checks" in the review's merge step, for any ticket.
+- Limit: fleetd's own merge step still merges the reviewed pull request only.
+
 ## 0.223.27 (2026-12-19) — one review over every pull request of a ticket
 
 - `ticket-pr-review` on a ticket with pull requests in several repositories

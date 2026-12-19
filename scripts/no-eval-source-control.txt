@@ -48,6 +48,8 @@ ticket-auto-pipeline/hooks/sync-contract.sh
 ticket-auto-pipeline/lib/audit-ac-testability.sh
 ticket-auto-pipeline/lib/audit-test-data-check.sh
 ticket-auto-pipeline/lib/auto-merge.sh
+ticket-auto-pipeline/lib/pr-set-merge.sh
+ticket-auto-pipeline/lib/pr-set.sh
 ticket-auto-pipeline/lib/autonomy.sh
 ticket-auto-pipeline/lib/board-cursor.sh
 ticket-auto-pipeline/lib/board-drivers/linear.sh
