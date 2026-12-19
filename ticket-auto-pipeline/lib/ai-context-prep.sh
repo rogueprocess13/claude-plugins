@@ -10,9 +10,9 @@
 # Sources the ticket's env file (ticket-env.sh) for BASE_BRANCH/BASE_REF and
 # the pipeline log. An empty --worktree/--branch counts as not given; both
 # then come from the last `Branch: … | Worktree: …` line of D/notes.md (the
-# ticket-implement pre-implementation checkpoint; of a comma-separated
-# multi-repo worktree list, the first), and the branch, if still
-# missing, from `git -C W branch --show-current`.
+# ticket-implement pre-implementation checkpoint), and the branch, if still
+# missing, from `git -C W branch --show-current`. W may be a comma-separated
+# list, as in the checkpoint of a multi-repo ticket (GitHub #1007).
 #
 # Writes MAINTENANCE|document|start|Reading notes.md for context, then prints:
 #   CORRECTION_COUNT=<n>  WORKTREE_PATH=<w>  BRANCH=<b>  BASE_REF=<ref>
@@ -20,12 +20,19 @@
 #   === GIT LOG ===   `git log BASE_REF..B --oneline`
 #   === GIT DIFF ===  `git diff BASE_REF...B`
 #
+# With more than one worktree, WORKTREE_PATH/BRANCH are those of the first
+# usable one, and after the correction lines come:
+#   WORKTREE_COUNT=<n>  WORKTREE_<i>_PATH=<w>  WORKTREE_<i>_BRANCH=<b>
+#   WORKTREE_UNRESOLVED=<w>  one per listed worktree that is missing or does
+#                            not have the branch (also a line on stderr)
+#   === REPO <i>/<n>: <w> ===  then GIT LOG and GIT DIFF, for each usable one
+#
 # The diff is against the remote ref after a fetch: on a per-epic branch the
 # local epic ref only moves when someone fetches, so a stale local ref would
 # attribute a previous ticket's commits to this one.
 #
-# Exit codes: 0 ok, 3 worktree or branch unresolved (nothing fetched; pass
-# them from the spawn instruction), 2 usage.
+# Exit codes: 0 ok (at least one worktree usable), 3 worktree or branch
+# unresolved (nothing fetched; pass them from the spawn instruction), 2 usage.
 
 _AP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _ap_usage() {
@@ -63,10 +70,48 @@ if [ -z "$_wt" ] || [ -z "$_br" ]; then
   _ck=$(grep -E 'Branch: .*\| *Worktree: ' "$_td/notes.md" 2>/dev/null | tail -1)
   if [ -n "$_ck" ]; then
     [ -n "$_br" ] || _br=$(sed -E 's/.*Branch: *([^ |]+).*/\1/' <<<"$_ck")
-    # A multi-repo checkpoint lists its worktrees comma-separated: take the
-    # first (GitHub #1007); pass --worktree/--branch for the others.
-    [ -n "$_wt" ] || _wt=$(sed -E 's/.*Worktree: *([^ |,]+).*/\1/' <<<"$_ck")
+    [ -n "$_wt" ] || _wt=$(sed -E 's/.*Worktree: *([^|]+).*/\1/' <<<"$_ck")
   fi
+fi
+
+# Split a comma-separated list. A value that is a directory is taken whole.
+# Of an item that is not one, only the first word counts (`<path> (gateway)`).
+_wts=()
+if [ -d "$_wt" ]; then
+  _wts=("$_wt")
+else
+  IFS=',' read -r -a _items <<<"$_wt"
+  for _w in "${_items[@]}"; do
+    _w="${_w//\`/}"
+    _w="${_w#"${_w%%[![:space:]]*}"}"
+    _w="${_w%"${_w##*[![:space:]]}"}"
+    [ -d "$_w" ] || _w="${_w%%[[:space:]]*}"
+    [ -n "$_w" ] || continue
+    for _seen in "${_wts[@]}"; do
+      if [ "$_seen" = "$_w" ]; then continue 2; fi
+    done
+    _wts+=("$_w")
+  done
+  _wt="${_wts[0]:-}"
+fi
+
+# Several worktrees: keep the usable ones, name the others.
+_ok_wt=() _ok_br=() _bad=()
+if [ "${#_wts[@]}" -gt 1 ]; then
+  for _w in "${_wts[@]}"; do
+    _b="$_br"
+    [ -n "$_b" ] || _b=$(git -C "$_w" branch --show-current 2>/dev/null) || _b=""
+    if [ -d "$_w" ] && [ -n "$_b" ] &&
+      git -C "$_w" rev-parse --verify --quiet "$_b^{commit}" >/dev/null 2>&1; then
+      _ok_wt+=("$_w")
+      _ok_br+=("$_b")
+    else
+      _bad+=("$_w")
+      echo "ai-context-prep: worktree '$_w' is missing or has no branch '$_b' — its changes are not shown" >&2
+    fi
+  done
+  _wt="${_ok_wt[0]:-}"
+  _br="${_ok_br[0]:-$_br}"
 fi
 if [ -n "$_wt" ] && [ -z "$_br" ]; then
   _br=$(git -C "$_wt" branch --show-current 2>/dev/null) || _br=""
@@ -78,15 +123,34 @@ printf 'WORKTREE_PATH=%q\n' "$_wt"
 printf 'BRANCH=%q\n' "$_br"
 printf 'BASE_REF=%q\n' "$_base_ref"
 grep '^CORRECTION_[0-9]' <<<"$_corr" || true
+if [ "${#_wts[@]}" -gt 1 ]; then
+  echo "WORKTREE_COUNT=${#_ok_wt[@]}"
+  for _i in "${!_ok_wt[@]}"; do
+    printf 'WORKTREE_%d_PATH=%q\n' "$((_i + 1))" "${_ok_wt[$_i]}"
+    printf 'WORKTREE_%d_BRANCH=%q\n' "$((_i + 1))" "${_ok_br[$_i]}"
+  done
+  for _w in "${_bad[@]}"; do printf 'WORKTREE_UNRESOLVED=%q\n' "$_w"; done
+fi
 
 if [ -z "$_wt" ] || [ ! -d "$_wt" ] || [ -z "$_br" ]; then
   echo "ai-context-prep: worktree or branch unresolved (worktree='$_wt' branch='$_br') — pass --worktree/--branch" >&2
   exit 3
 fi
 
-git -C "$_wt" fetch origin "${BASE_BRANCH:-develop}" --quiet 2>/dev/null || true
-echo "=== GIT LOG ==="
-git -C "$_wt" log "$_base_ref..$_br" --oneline
-echo "=== GIT DIFF ==="
-git -C "$_wt" diff "$_base_ref...$_br"
+# _ap_changes <worktree> <branch>
+_ap_changes() {
+  git -C "$1" fetch origin "${BASE_BRANCH:-develop}" --quiet 2>/dev/null || true
+  echo "=== GIT LOG ==="
+  git -C "$1" log "$_base_ref..$2" --oneline
+  echo "=== GIT DIFF ==="
+  git -C "$1" diff "$_base_ref...$2"
+}
+if [ "${#_wts[@]}" -gt 1 ]; then
+  for _i in "${!_ok_wt[@]}"; do
+    echo "=== REPO $((_i + 1))/${#_ok_wt[@]}: ${_ok_wt[$_i]} ==="
+    _ap_changes "${_ok_wt[$_i]}" "${_ok_br[$_i]}"
+  done
+else
+  _ap_changes "$_wt" "$_br"
+fi
 exit 0

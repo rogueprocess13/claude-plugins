@@ -34,7 +34,7 @@ tickets host has no outboxes at all, so the pusher has nothing to replay.
 **2026-12-19:** headings of Steps 10, 12, 18, 24, 27, 29, 30, 32 and 34 brought in line with `main`; Steps
 31–34 added to this file. What is left, in short. **Live checks (owner):** Step 26 (the combined pass; two
 planner runs, then a feature ticket and a bug ticket), Step 29 C.1 and C.2, Step 30, Step 32 (two
-tickets), Step 33. **Code:** the rest of #1007 (Step 34), Step 31, Step 24 items 2 and 3,
+tickets), Step 33. **Code:** Step 31, Step 24 items 2 and 3,
 Step 32 slices 6a and 6b. Older steps were not reviewed again.
 
 Last reviewed in full: 2026-11-09 (see the 2026-11-09 housekeeping note below). Earlier: 2026-09-23 (Step 7 Track A merged and archived — all 3 changes landed, PRs #385/#386;
@@ -3530,7 +3530,7 @@ Decide: use Phase 10's rules in every deployment. That changes behaviour with ev
 
 ---
 
-## Step 34 — Round of bug fixes: the open GitHub issues — added 2026-12-16, round DONE 2026-12-18 (PRs #1047–#1058); left: the rest of #1007, and #773
+## Step 34 — Round of bug fixes: the open GitHub issues — added 2026-12-16, round DONE 2026-12-18 (PRs #1047–#1058); left: #773
 
 **Status 2026-12-19** (the gate-hold items read in the code on `main`; the others taken from the merged
 PRs and the CHANGELOG):
@@ -3540,8 +3540,7 @@ PRs and the CHANGELOG):
       #1005, #1006 and #1009 (#1058), #1008 (#1051), #1025 (#1053).
 - [x] #988, the nightly failure (#1047): the scheduled runs of 2026-12-16 to 2026-12-19 passed.
 - [x] The second look at the Branch Directive in `run_auto_merge`, described below (#1050).
-- [ ] #1007: the crash on a multi-repo worktree list is fixed (#1051); context for every worktree, not
-      only the first, is not built.
+- [x] #1007: the crash on a multi-repo worktree list (#1051), and context for every worktree (0.223.22).
 - [x] #1061: an ADR written before the wiki lock was left out of the ticket's own wiki commit (0.223.21).
 - [ ] #773: needs a rehearsal and a live run, not code. Ask before closing it.
 

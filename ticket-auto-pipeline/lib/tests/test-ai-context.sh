@@ -128,15 +128,77 @@ _same "prep: usage exits 2" 2 "$rc"
 _ws_rm
 
 # GitHub #1007: a multi-repo checkpoint lists its worktrees comma-separated.
-# The first one is used, without the comma (it was taken as `<path>,`, and
-# the script exited 3).
+# Every one is shown, each with its own log and diff.
+_second_repo() { # a second repository at $WS/wt2, one commit on t-9-fix
+  git init -q --bare "$WS/origin2.git"
+  git init -q -b develop "$WS/wt2"
+  printf 'x\n' >"$WS/wt2/x.txt"
+  git -C "$WS/wt2" add -A && git -C "$WS/wt2" commit -q -m init2
+  git -C "$WS/wt2" remote add origin "$WS/origin2.git"
+  git -C "$WS/wt2" push -q origin develop
+  git -C "$WS/wt2" checkout -q -b t-9-fix
+  printf 'y\n' >>"$WS/wt2/x.txt"
+  git -C "$WS/wt2" commit -q -am "fix: the other repo"
+}
+_prep() {
+  rc=0
+  OUT=$(bash "$AC_LIB_DIR/ai-context-prep.sh" "$TID" --ticket-dir "$TD" "$@" 2>"$WS/err") || rc=$?
+}
+_list() { sed -i "s#| Worktree: [^|]*|#| Worktree: $1 |#" "$TD/notes.md"; }
+_both() { # <name>: both repos are shown, each diff under its own heading
+  local one two
+  one=$(sed -n "\|^=== REPO 1/2: $WT ===\$|,\|^=== REPO 2/2|p" <<<"$OUT")
+  two=$(sed -n "\|^=== REPO 2/2: $WS/wt2 ===\$|,\$p" <<<"$OUT")
+  if [ "$rc" = 0 ] && grep -q 'fix: the thing' <<<"$one" && grep -qx '+b' <<<"$one" &&
+    ! grep -qx '+y' <<<"$one" && grep -q 'fix: the other repo' <<<"$two" && grep -qx '+y' <<<"$two" &&
+    grep -qx 'WORKTREE_COUNT=2' <<<"$OUT" && grep -qx "WORKTREE_2_PATH=$WS/wt2" <<<"$OUT" &&
+    grep -qx "WORKTREE_PATH=$WT" <<<"$OUT" && grep -qx 'BRANCH=t-9-fix' <<<"$OUT"; then
+    _ok "$1"
+  else
+    _ko "$1 (rc $rc): $OUT $(cat "$WS/err")"
+  fi
+}
 _ws_new
-git clone -q "$WS/origin.git" "$WS/wt2" 2>/dev/null
-sed -i "s#| Worktree: $WT |#| Worktree: $WT, $WS/wt2 |#" "$TD/notes.md"
-rc=0
-OUT=$(bash "$AC_LIB_DIR/ai-context-prep.sh" "$TID" --ticket-dir "$TD" 2>&1) || rc=$?
-[ "$rc" = 0 ] && grep -qx "WORKTREE_PATH=$WT" <<<"$OUT" && grep -qx 'BRANCH=t-9-fix' <<<"$OUT" &&
-  _ok "prep: multi-repo checkpoint takes the first worktree" || _ko "prep: multi-repo checkpoint (rc $rc): $OUT"
+_second_repo
+_list "$WT, $WS/wt2"
+_prep
+_both "prep: multi-repo checkpoint shows every worktree"
+_list "\`$WT\` (app),\`$WS/wt2\` (web), $WT"
+_prep
+_both "prep: backticks, a note after the path and a repeat in the list"
+_prep --worktree "$WT,$WS/wt2" --branch t-9-fix
+_both "prep: --worktree takes a list"
+sed -i 's/Branch: t-9-fix | //' "$TD/notes.md"
+_prep --worktree "$WT, $WS/wt2"
+_both "prep: list with no branch reads each checkout"
+
+# One of the list cannot be read: it is named, the rest is shown.
+_ws_rm
+_ws_new
+_second_repo
+_list "$WS/gone, $WS/wt2"
+_prep
+[ "$rc" = 0 ] && grep -qx "WORKTREE_UNRESOLVED=$WS/gone" <<<"$OUT" && grep -qx '+y' <<<"$OUT" &&
+  grep -qx "WORKTREE_PATH=$WS/wt2" <<<"$OUT" && grep -q "$WS/gone" "$WS/err" &&
+  _ok "prep: a missing worktree of the list is named" || _ko "prep: missing one (rc $rc): $OUT"
+git -C "$WS/wt2" checkout -q develop && git -C "$WS/wt2" branch -q -D t-9-fix
+_list "$WT, $WS/wt2"
+_prep
+[ "$rc" = 0 ] && grep -qx "WORKTREE_UNRESOLVED=$WS/wt2" <<<"$OUT" && grep -qx '+b' <<<"$OUT" &&
+  _ok "prep: a worktree without the branch is named" || _ko "prep: no branch (rc $rc): $OUT"
+_list "$WS/gone, $WS/gone2"
+_prep
+_same "prep: no usable worktree in the list exits 3" 3 "$rc"
+_ws_rm
+
+# One worktree: no multi-repo line. A path with a comma is one worktree.
+_ws_new
+_prep
+grep -qE '^WORKTREE_(COUNT|[0-9]|UNRES)|^=== REPO' <<<"$OUT" &&
+  _ko "prep: one worktree prints multi-repo lines" || _ok "prep: one worktree prints no multi-repo line"
+mv "$WT" "$WS/w,t"
+_prep --worktree "$WS/w,t"
+[ "$rc" = 0 ] && grep -qx '+b' <<<"$OUT" && _ok "prep: a path with a comma" || _ko "prep: comma path (rc $rc): $OUT"
 _ws_rm
 
 # BASE_REF from the env file wins.

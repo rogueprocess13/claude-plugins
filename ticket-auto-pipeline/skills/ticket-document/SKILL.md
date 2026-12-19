@@ -21,21 +21,21 @@ If `$HB_LOG_FILE` is set (passed by the orchestrator): call `~/.claude/skills/li
 
 ## Step 0 — Load context, branch and diff
 
-The orchestrator passes the ticket directory, and usually the worktree path and branch, in the
-spawn instruction. One call loads the rest (fill `{worktree}`/`{branch}` from the instruction,
+The spawn instruction gives the ticket directory, and usually the worktree path and branch.
+One call loads the rest (fill `{worktree}`/`{branch}` from the instruction,
 or leave them empty):
 
 ```bash
 bash ~/.claude/skills/lib/ai-context-prep.sh {TICKET_ID} --ticket-dir "{ticket-dir}" --worktree "{worktree}" --branch "{branch}"
 ```
 
-It sources the ticket env file, logs `document start`, prints `CORRECTION_COUNT` and each
-correction's fields, `WORKTREE_PATH`/`BRANCH` (from the flags, else notes.md's
-pre-implementation checkpoint, else the worktree's checkout) and then the branch's `git log` and
-`git diff` against the base's **remote** ref after a fetch (a stale local epic ref would
-attribute a previous ticket's commits to this one). Exit 3: worktree or branch not found — find
-them (`worktree_path` in `lib/worktree.sh`, or `git branch -a | grep {TICKET-ID}`) and re-run
-with the flags.
+It logs `document start`, prints `CORRECTION_COUNT` and each correction's fields,
+`WORKTREE_PATH`/`BRANCH` (flags, else notes.md's checkpoint, else the checkout), then the
+branch's `git log` and `git diff` against the fetched remote base. A multi-repo ticket
+(`{worktree}` empty or a comma list) gets one `=== REPO i/n ===` part per worktree: read
+all, and start each file path with its repo name. `WORKTREE_UNRESOLVED=` (changes not shown) or
+exit 3: find the worktree or branch (`worktree_path` in `lib/worktree.sh`, or `git branch -a |
+grep {TICKET-ID}`) and re-run with the flags.
 
 Read `notes.md` from the ticket directory. Extract:
 - `{COMPLEXITY}` — from the `## Complexity` section (simple or complex)
