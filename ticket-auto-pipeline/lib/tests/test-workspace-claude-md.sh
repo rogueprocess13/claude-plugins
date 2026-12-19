@@ -928,6 +928,24 @@ for i in 1 2 3; do
     test "$(cat "$P/a.rc" "$P/b.rc" | sort | xargs)" = "0 1" -a "$(jq -r '.code // .state' "$P/a" "$P/b" | sort | xargs)" = "CODE_NONE current"
 done
 
+# The lock: while another call holds it, accept waits and then gives up
+dsetup
+issue
+python3 -c 'import fcntl, os, sys, time
+fd = os.open(sys.argv[1], os.O_RDONLY)
+fcntl.flock(fd, fcntl.LOCK_EX)
+open(sys.argv[2], "w").close()
+time.sleep(60)' "$A" "$P/locked" &
+holder=$!
+for _ in $(seq 100); do [ -e "$P/locked" ] || sleep 0.1; done
+dash "$CODE"
+t "a held lock: accept is refused" refused_as BUSY
+t "... nothing written, the code still open" test ! -e "$C" -a -e "$CF"
+kill "$holder"
+wait "$holder" 2>/dev/null
+dash "$CODE"
+t "... and works once the lock is free" test "$RC" = 0 -a -f "$C"
+
 # Where the code comes from, and the name
 dsetup
 issue
