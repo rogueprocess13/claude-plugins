@@ -473,6 +473,109 @@ ticket_pipeline_pr_ref() {
   return 0
 }
 
+# ticket_pipeline_pr_refs <LOG_FILE>
+# The pull requests a multi-repo ticket must have merged (GitHub #1075): one
+# line "<lineno>\t<pr_num>\t<repo>" per repository the log's `META|pr-created`
+# records name, for the latest record of that repository (a later pull request
+# of the same repository replaces an earlier one; a real record beats a
+# backfilled one). <lineno> is the first line that names the pair.
+# Prints nothing when the records name fewer than two repositories: that
+# ticket is judged by ticket_pipeline_pr_ref alone, as before.
+# A person leaves out a pull request that was recorded by mistake with a line
+# after it: `META|manual-merge|info|not-needed <owner/repo>#<n>`. When every
+# one is left out, nothing is printed.
+# Returns 0; 2 when control was refused the log.
+ticket_pipeline_pr_refs() {
+  local log_file="$1"
+  wz_view "$log_file" || return 2
+  [ -f "$log_file" ] || return 0
+  grep -nE '^[^|]*\|META\|(pr-created\|info\||manual-merge\|info\|not-needed )' "$_WZ_PATH" 2>/dev/null |
+    jq -Rrs '
+      [split("\n")[] | capture("^(?<ln>[0-9]+):[^|]*\\|META\\|(?<k>[a-z-]+)\\|info\\|(?<m>.*)$")
+        | .ln |= tonumber] as $l
+      | [$l[] | select(.k == "manual-merge")
+          | .ln as $ln | .m | capture("^not-needed (?<repo>[^ #]+)#(?<pr>[0-9]+)")
+          | {ln: $ln, id: ((.repo | ascii_downcase) + "#" + .pr)}] as $out
+      | [$l[] | select(.k == "pr-created")
+          | .ln as $ln | .m | fromjson? | objects
+          | {ln: $ln, pr: ((.pr // "") | tostring), repo: ((.repo // "") | tostring),
+             bf: (.backfill == true)}
+          | select((.pr | test("^[0-9]+$")) and .repo != "")
+          | . + {key: (.repo | ascii_downcase)} | . + {id: (.key + "#" + .pr)}] as $rows
+      | if ([$rows[].key] | unique | length) < 2 then empty else
+          $rows | map(select(. as $r | any($out[]; .id == $r.id and .ln > $r.ln) | not))
+          | group_by(.key)[]
+          | ((map(select(.bf | not)) | max_by(.ln)) // max_by(.ln)) as $r
+          | [(map(select(.id == $r.id) | .ln) | min), $r.pr, $r.repo] | @tsv
+        end' 2>/dev/null || true
+  return 0
+}
+
+# _mr_multi_merge_state <TID> <workspace> <log view> <refs>
+# ticket_pipeline_merge_state for a multi-repo ticket: <refs> is what
+# ticket_pipeline_pr_refs printed. Each pull request is judged by the same
+# evidence as a single one, with merge events matched by repository and
+# number. `merged` only when all are; else the first of closed,
+# merged-other-base, open, unknown that one of them is. The log's own
+# `merge-decision|done|merged` names no pull request: it counts for the one
+# the last `checkout-pr` before it names, and not at all when two
+# repositories use that number.
+_mr_multi_merge_state() {
+  local tid="$1" workspace="$2" log_view="$3" refs="$4"
+  local runs_file="$workspace/runs.jsonl" runs_view want_base
+  wz_view "$runs_file" || {
+    echo "unknown"
+    return 1
+  }
+  runs_view="$_WZ_PATH"
+  want_base=$(grep '|META|branch-context|info|' "$log_view" 2>/dev/null | tail -1 | _mr_field5 |
+    tr ';' '\n' | sed -n 's/^base=//p' | head -1) || want_base=""
+
+  local ln pr repo seen state base uniq states=" "
+  while IFS=$'\t' read -r ln pr repo; do
+    seen=""
+    if [ -f "$runs_file" ]; then
+      seen=$(jq -rRs --arg tid "$tid" --arg pr "$pr" --arg repo "$repo" '
+        [split("\n")[] | fromjson? | objects
+          | select(.kind == "merge" and .tid == $tid and ((.pr // "") | tostring) == $pr
+              and ((.repo // "") | tostring | ascii_downcase) == ($repo | ascii_downcase))
+          | select(.state == "merged" or .state == "open" or .state == "closed")]
+        | (map(select(.state == "merged")) | last) as $m
+        | if $m != null then "merged\t\($m.base // "")"
+          elif length > 0 then "\(last.state)\t"
+          else empty end' "$runs_view" 2>/dev/null) || seen=""
+    fi
+    state=$(printf '%s\n' "$seen" | cut -f1)
+    base=$(printf '%s\n' "$seen" | cut -f2)
+    if [ "$state" = merged ] && [ -n "$base" ] && [ -n "$want_base" ] && [ "$base" != "$want_base" ]; then
+      state=merged-other-base
+    elif [ -z "$state" ]; then
+      uniq=$(printf '%s\n' "$refs" | cut -f2 | grep -cx -- "$pr") || uniq=0
+      state=unknown
+      if awk -F'|' -v from="$ln" -v n="$pr" -v uniq="$uniq" '
+        $2 == "PR-REVIEW" && $3 == "checkout-pr" && $4 == "done" { cur = $5; gsub(/[^0-9]/, "", cur) }
+        NR <= from { next }
+        $2 == "META" && $3 == "pr-merged" { ok = 1 }
+        $2 == "META" && $3 == "manual-merge" && $5 !~ /^not-needed / { ok = 1 }
+        $2 == "PR-REVIEW" && $3 == "merge-decision" && $4 == "done" && $5 ~ /^merged/ && uniq == 1 && cur == n { ok = 1 }
+        END { exit !ok }' "$log_view" 2>/dev/null; then
+        state=merged
+      fi
+    fi
+    states="$states$state "
+  done <<<"$refs"
+
+  for state in closed merged-other-base open unknown; do
+    case "$states" in *" $state "*)
+      echo "$state"
+      return 1
+      ;;
+    esac
+  done
+  echo "merged"
+  return 0
+}
+
 # ticket_pipeline_pr_repo <LOG_FILE> <PR_NUMBER>
 # The repository of pull request <PR_NUMBER>, from every `META|pr-created`
 # record of the log. Prints one line, "<status>\t<repo>":
@@ -513,6 +616,9 @@ ticket_pipeline_pr_repo() {
 }
 
 # ticket_pipeline_merge_state <TID> [workspace]
+# A ticket whose log records pull requests in two or more repositories needs
+# every one of them merged (ticket_pipeline_pr_refs, GitHub #1075); below,
+# "its PR" is then each of them.
 # The single merge-aware terminal check (GitHub #412). Prints one state word
 # and returns 0 when TID counts as finished for anything that waits on it
 # (blocked-by resolution, epic integration readiness), 1 otherwise:
@@ -605,6 +711,16 @@ ticket_pipeline_merge_state() {
     return 1
     ;;
   esac
+
+  local pr_refs
+  pr_refs=$(ticket_pipeline_pr_refs "$log_file") || {
+    echo "unknown"
+    return 1
+  }
+  if [ -n "$pr_refs" ]; then
+    _mr_multi_merge_state "$tid" "$workspace" "$log_view" "$pr_refs"
+    return
+  fi
 
   local pr_ref
   pr_ref=$(ticket_pipeline_pr_ref "$log_file") || {

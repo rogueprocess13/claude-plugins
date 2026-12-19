@@ -336,6 +336,61 @@ actual=$(resolve_ticket_epic KID-1 "")
   _fail "resolve_ticket_epic: legacy initiative-as-epic (got '$actual')"
 _reset
 
+# ── A multi-repo ticket needs every repository's PR merged (GitHub #1075) ──
+_mp_pr() { echo "2026-01-01T00:00:0$1Z|META|pr-created|info|{\"pr\":$3,\"url\":\"https://github.com/o/$2/pull/$3\",\"repo\":\"o/$2\"${4:-}}"; }
+_mp_ev() { _ms_runs "{\"kind\":\"merge\",\"tid\":\"$1\",\"pr\":$3,\"repo\":\"o/$2\",\"state\":\"$4\",\"base\":\"${5:-develop}\"}"; }
+for _mp_order in "a 11 b 22" "b 22 a 11"; do
+  read -r _r1 _n1 _r2 _n2 <<<"$_mp_order"
+  _ms_reset
+  _ms_log M-1 "$_MS_CTX" "$(_mp_pr 1 "$_r1" "$_n1")" "$(_mp_pr 2 "$_r2" "$_n2")" "$_MS_DONE"
+  _mp_ev M-1 b 22 merged
+  _ms_expect "two repos ($_mp_order), one never read -> unknown" M-1 unknown 1
+  _mp_ev M-1 a 11 open
+  _ms_expect "two repos ($_mp_order), one merged and one open -> blocked" M-1 open 1
+  _mp_ev M-1 a 11 merged
+  _ms_expect "two repos ($_mp_order), both merged -> released" M-1 merged 0
+done
+_ms_reset
+_ms_log M-2 "$_MS_CTX" "$(_mp_pr 1 a 7)" "$(_mp_pr 2 b 7)" "$_MS_DONE"
+_mp_ev M-2 b 7 merged
+_ms_expect "the same number in two repos is not mixed up" M-2 unknown 1
+_mp_ev M-2 a 7 closed
+_ms_expect "one of two closed unmerged -> blocked" M-2 closed 1
+_ms_reset
+_ms_log M-3 "$_MS_CTX" "$(_mp_pr 1 a 11)" "$(_mp_pr 2 b 22)" "$(_mp_pr 3 a 12)" "$_MS_DONE"
+_mp_ev M-3 a 11 closed
+_mp_ev M-3 a 12 merged
+_mp_ev M-3 b 22 merged
+_ms_expect "a newer PR in the same repo replaces the older one" M-3 merged 0
+_ms_reset
+_ms_log M-4 "$_MS_CTX" "$(_mp_pr 1 a 11)" "$(_mp_pr 2 b 22)" "$_MS_DONE"
+_mp_ev M-4 a 11 merged
+_mp_ev M-4 b 22 merged other
+_ms_expect "one of two merged into another branch -> blocked" M-4 merged-other-base 1
+# The log's own merge record counts for the PR it was made for.
+_ms_reset
+_ms_log M-5 "$_MS_CTX" "$(_mp_pr 1 a 11)" "$(_mp_pr 2 b 22)" '2026-01-01T00:00:04Z|PR-REVIEW|checkout-pr|done|11' \
+  '2026-01-01T00:00:05Z|PR-REVIEW|merge-decision|done|merged' "$_MS_DONE"
+_ms_expect "the pipeline merged one of two, no poll yet -> blocked" M-5 unknown 1
+_mp_ev M-5 b 22 merged
+_ms_expect "the log's merge of one and GitHub's merge of the other -> released" M-5 merged 0
+# A person leaves out a PR recorded by mistake; other PRs still count.
+_ms_reset
+_ms_log M-6 "$_MS_CTX" "$(_mp_pr 1 a 11)" "$(_mp_pr 2 b 22)" "$_MS_DONE"
+_mp_ev M-6 a 11 merged
+_mp_ev M-6 b 22 open
+_ms_log M-6 '2026-01-02T00:00:00Z|META|manual-merge|info|not-needed o/b#2'
+_ms_expect "not-needed for another number changes nothing" M-6 open 1
+_ms_log M-6 '2026-01-02T00:00:00Z|META|manual-merge|info|not-needed o/b#22'
+_ms_expect "a PR marked not-needed is left out" M-6 merged 0
+_ms_reset
+_ms_log M-7 "$_MS_CTX" "$(_mp_pr 1 a 11)" "$(_mp_pr 2 b 22)" '2026-01-02T00:00:00Z|META|manual-merge|info|not-needed o/b#22' "$_MS_DONE"
+_ms_expect "not-needed is no merge record for the other PR" M-7 unknown 1
+# One repository: no list, so the ordinary rule decides.
+_ms_reset
+_ms_log M-8 "$_MS_CTX" "$(_mp_pr 1 a 11)" "$(_mp_pr 2 a 12)" "$_MS_DONE"
+[ -z "$(ticket_pipeline_pr_refs "$MS_WS/M-8-pipeline.log")" ] && _pass "one repository: no pr refs" || _fail "one repository: no pr refs"
+
 # ── ticket_pipeline_merge_state: a linked log is never read ───────────────
 # Old against new: `_old_merge_state` is this file's function with the link
 # check taken out (the code before). For regular files and a missing file
