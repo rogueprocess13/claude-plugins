@@ -803,7 +803,12 @@ merge_poll_observe_pair() {
     # A multi-repo ticket: any pull request it needs (#1075). Not when one of
     # the recorded repositories is no plain owner/repo: then the rule above.
     local needed
-    needed=$(ticket_pipeline_pr_refs "$workspace/$tid-pipeline.log" 2>/dev/null | cut -f2,3) || needed=""
+    # A list that cannot be read is never "no other pull request".
+    needed=$(ticket_pipeline_pr_refs "$workspace/$tid-pipeline.log" 2>/dev/null) || {
+      echo "merge-poll: the pull requests of $tid cannot be read from its log; nothing read or recorded" >&2
+      exit 3
+    }
+    needed=$(cut -f2,3 <<<"$needed")
     if grep -qxF -- "$n"$'\t'"$repo" <<<"$needed" &&
       ! grep -qvE $'^[0-9]+\t[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$' <<<"$needed"; then
       log_n="$n" log_repo="$repo"
