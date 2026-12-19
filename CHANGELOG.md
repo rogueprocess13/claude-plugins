@@ -17,6 +17,17 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.25 (2026-12-19) — UAT_URL is read only as a setting line
+
+- `resolve_uat_url` (`lib/linear-api.sh`) fell back to a search for
+  `UAT_URL=` or `UAT_URL:` anywhere in a line of `CLAUDE.md`, so a sentence
+  such as "see UAT_URL=https://x.example" counted as the UAT address. It now
+  reads with `claude_md_field` only: `KEY = value` or `KEY: value` at the
+  start of the line, backticks allowed.
+- Every form the docs show is still read. A project that wrote the setting as
+  a list item, indented, or after `export` must move it to the start of the
+  line; `/ticket-env-check` reports `UAT_URL` as missing until then.
+
 ## 0.223.23 (2026-12-19) — opening and finding the PRs of a multi-repo ticket
 
 - `ticket-verify` (the step that opens the pull requests) read the whole
