@@ -186,6 +186,29 @@ test_a_gap_in_a_merged_repository_stops_for_a_person() {
   _teardown
   [ "$ok" = 1 ]
 }
+test_the_review_records_the_commits_it_read() {
+  _two
+  local ok=1 api web sha
+  api=$(git -C "$WS/root/.ticket-auto/worktrees/T-1/api" rev-parse feat/x)
+  web=$(git -C "$WS/root/.ticket-auto/worktrees/T-1/web" rev-parse feat/x)
+  _ps diff
+  ! grep -q pr-reviewed "$WS/log" || ok=0
+  _ps diff --record
+  [ "$RC" = 0 ] && grep -q "|META|pr-reviewed|info|o/api#7 $api\$" "$WS/log" && grep -q "|o/web#9 $web\$" "$WS/log" || ok=0
+  # No fetch: the commit comes from GitHub, and one that cannot be read stops.
+  echo 1 >"$WS/fetch-rc"
+  _ps diff --record
+  [ "$RC" = 1 ] && grep -q 'head commit cannot be read' "$WS/err" || ok=0
+  sha=$(printf '%040d' 5)
+  echo "$sha" >"$WS/gh/o_api_7"
+  echo "$sha" >"$WS/gh/o_web_9"
+  # The stub has one answer per pull request; give the set's read its own.
+  sed -i 's#^"pr view") .*#"pr view") case "$*" in *headRefOid*) echo '"$sha"' ;; *) echo "{\\"state\\":\\"OPEN\\",\\"baseRefName\\":\\"develop\\",\\"headRefName\\":\\"feat/x\\",\\"isCrossRepository\\":false}" ;; esac ;;#' "$WS/bin/gh"
+  _ps diff --record
+  [ "$RC" = 0 ] && grep -q "|o/api#7 $sha\$" "$WS/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
 test_usage_is_2() {
   _setup
   local ok=1

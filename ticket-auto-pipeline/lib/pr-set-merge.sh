@@ -14,6 +14,8 @@
 #        - --pr is in the set
 #        - head is the ticket branch the log records (else --head) and never
 #          the integration branch; base is the base the log records
+#        - its head commit is the one the last review read
+#          (META|pr-reviewed, written by pr-set.sh diff --record)
 #        - FLEET_CONTROL_FACTS on: in fleetd's verified set
 #        - every check is in bucket pass or skipping, or there are none
 #        - GitHub says it can be merged now (mergeStateStatus CLEAN,
@@ -93,6 +95,8 @@ _psm_want=$(sed -n 's/^ticket=//p' <<<"$_psm_ctx" | head -1)
 [ -n "$_psm_int" ] || _psm_int=$(sed -n 's/^integration=//p' <<<"$_psm_ctx" | head -1)
 _psm_want="${_psm_want:-$_psm_head}"
 [ -n "$_psm_want" ] || _psm_out blocked "no ticket branch recorded" 3
+[ -n "$_psm_base" ] || _psm_out blocked "no base branch recorded" 3
+_psm_reviewed=$(grep '^[^|]*|META|pr-reviewed|info|' "$_WZ_PATH" 2>/dev/null | _mr_field5) || _psm_reviewed=""
 
 # shellcheck source=branch-resolve.sh
 source "$_PSM_DIR/branch-resolve.sh"
@@ -132,10 +136,16 @@ _psm_state() {
 }
 # _psm_checks <repo> <n> — prints what stops the merge, or nothing.
 _psm_checks() {
-  local out rc=0 bad
-  out=$(_psm_gh pr checks "$2" --repo "$1" --json name,state,bucket 2>&1) || rc=$?
-  [ "$rc" = 0 ] || ! grep -qi "no checks reported" <<<"$out" || return 0
+  local out bad
   # gh exits 8 while checks run, and 1 when one failed: the JSON still says.
+  out=$(_psm_gh pr checks "$2" --repo "$1" --json name,state,bucket 2>/dev/null) || true
+  # No checks is gh's own message on stderr, never text of the JSON: whoever
+  # writes a workflow chooses the names in it.
+  if [ -z "$out" ]; then
+    out=$(_psm_gh pr checks "$2" --repo "$1" --json name,state,bucket 2>&1 >/dev/null) || true
+    [[ ! "$out" =~ ^no\ checks\ reported\ on\ the\ \'[^\']*\'\ branch$ ]] || return 0
+    out=""
+  fi
   if ! jq -es 'length == 1 and (.[0] | type == "array")' >/dev/null 2>&1 <<<"$out"; then
     echo "its checks could not be read"
     return 0
@@ -153,17 +163,26 @@ while IFS=$'\t' read -r _psm_r _psm_n _psm_st _psm_b _psm_h _; do
     _psm_why="it is an integration pull request"
   elif [ "$_psm_h" != "$_psm_want" ]; then
     _psm_why="its head is not the ticket branch"
-  elif [ -n "$_psm_base" ] && [ "$_psm_b" != "$_psm_base" ]; then
+  elif [ "$_psm_b" != "$_psm_base" ]; then
     _psm_why="its base is not the base recorded for the ticket"
   elif [ "$_MERGE_CF" != off ] && { [ "$_MERGE_CF" != ok ] || ! _merge_cf_pr_listed "$_psm_r" "$_psm_n"; }; then
     _psm_why="it is not in fleetd's verified set (PR_UNVERIFIED)"
-  else
-    _psm_why=$(_psm_checks "$_psm_r" "$_psm_n")
   fi
   if [ -z "$_psm_why" ]; then
+    # The commit is read before its checks and diff. A push after this line is
+    # refused at the merge, which names this commit.
     IFS=$'\t' read -r _psm_ms _psm_sha <<<"$(_psm_state "$_psm_r" "$_psm_n")"
+    _psm_seen=$(awk -v p="$_psm_r#$_psm_n" 'tolower($1) == tolower(p) { s = $2 } END { print s }' <<<"$_psm_reviewed")
     case "$_psm_ms" in
-    CLEAN | HAS_HOOKS | UNSTABLE) [[ "$_psm_sha" =~ ^[0-9a-f]{40}$ ]] || _psm_why="its head commit could not be read" ;;
+    CLEAN | HAS_HOOKS | UNSTABLE)
+      if ! [[ "$_psm_sha" =~ ^[0-9a-f]{40}$ ]]; then
+        _psm_why="its head commit could not be read"
+      elif [ "$_psm_sha" != "$_psm_seen" ]; then
+        _psm_why="its head commit is not the one that was reviewed; review it again"
+      else
+        _psm_why=$(_psm_checks "$_psm_r" "$_psm_n")
+      fi
+      ;;
     DIRTY) _psm_why="it has conflicts with its base" ;;
     BEHIND) _psm_why="it is behind its base" ;;
     BLOCKED) _psm_why="a rule of the repository blocks the merge" ;;

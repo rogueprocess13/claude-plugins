@@ -30,7 +30,10 @@ _run() {
 
 _T=2026-10-01T00:00:0
 # _rec <repo> <number>: the ticket's recorded pull request.
-_rec() { echo "${_T}0Z|META|pr-created|info|{\"pr\":$2,\"url\":\"https://github.com/o/$1/pull/$2\",\"repo\":\"o/$1\"}" >>"$WS/log"; }
+_rec() {
+  echo "${_T}0Z|META|pr-created|info|{\"pr\":$2,\"url\":\"https://github.com/o/$1/pull/$2\",\"repo\":\"o/$1\"}" >>"$WS/log"
+  printf '%s1Z|META|pr-reviewed|info|o/%s#%s %040d\n' "$_T" "$1" "$2" "$2" >>"$WS/log"
+}
 # _pr <repo> <number> <state> [head] [base]: what GitHub says.
 _pr() {
   local d="$WS/gh/o_$1_$2"
@@ -64,7 +67,7 @@ case "\$1 \$2" in
   *) echo "{\"state\":\"\$(cat "\$d/state")\",\"baseRefName\":\"\$(cat "\$d/base")\",\"headRefName\":\"\$(cat "\$d/head")\",\"isCrossRepository\":false}" ;;
   esac
   ;;
-"pr checks") cat "\$d/checks"; [ ! -e "\$d/checks-rc" ] || exit "\$(cat "\$d/checks-rc")" ;;
+"pr checks") cat "\$d/checks"; [ ! -e "\$d/checks-err" ] || cat "\$d/checks-err" >&2; [ ! -e "\$d/checks-rc" ] || exit "\$(cat "\$d/checks-rc")" ;;
 "pr diff") cat "\$d/diff" 2>/dev/null || true ;;
 *)
   [ ! -e "\$d/merge-fails" ] && [ "\${!#}" = "sha=\$(cat "\$d/sha")" ] && [ "\$(cat "\$d/state")" = OPEN ] || exit 1
@@ -171,6 +174,26 @@ test_a_closed_one_merges_none() { _stops 'is closed and not merged' state CLOSED
 test_another_branch_merges_none() { _stops 'not the ticket branch' head other; }
 test_another_base_merges_none() { _stops 'not the base recorded' base develop; }
 test_an_integration_pull_request_merges_none() { _stops 'integration pull request' head epic/x; }
+test_a_check_named_like_no_checks_merges_none() {
+  _two
+  local ok=1
+  echo 1 >"$WS/gh/o_api_7/checks-rc"
+  echo "[{\"name\":\"no checks reported on the 'feat' branch\",\"bucket\":\"fail\"}]" >"$WS/gh/o_api_7/checks"
+  _sm
+  [ "$RC" = 3 ] && [ -z "$(_merges)" ] && _reason 'checks did not pass' || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+test_a_commit_that_was_not_reviewed_merges_none() { _stops 'not the one that was reviewed' sha "$(printf '%040d' 99)"; }
+test_no_recorded_base_merges_none() {
+  _two
+  sed -i 's/base=main;//' "$WS/log"
+  _sm
+  local ok=1
+  [ "$RC" = 3 ] && [ -z "$(_merges)" ] && _reason 'no base branch recorded' || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
 test_a_bad_head_commit_merges_none() { _stops 'head commit could not be read' sha nope; }
 test_conflict_markers_merge_none() {
   _stops 'conflict markers' diff $'diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1,5 @@\n+<<<<<<< HEAD\n+a\n+=======\n+b\n+>>>>>>> c'
@@ -182,7 +205,8 @@ test_checks_while_running_exit_8_and_none_reported() {
   echo 8 >"$WS/gh/o_api_7/checks-rc"
   _sm
   [ "$RC" = 3 ] && _reason 'o/api#7: its checks are still running' || ok=0
-  echo "no checks reported on the 'feat' branch" >"$WS/gh/o_api_7/checks"
+  : >"$WS/gh/o_api_7/checks"
+  echo "no checks reported on the 'feat' branch" >"$WS/gh/o_api_7/checks-err"
   echo 1 >"$WS/gh/o_api_7/checks-rc"
   _sm
   [ "$RC" = 0 ] && [ "$(_merges)" = api7,web12 ] || ok=0

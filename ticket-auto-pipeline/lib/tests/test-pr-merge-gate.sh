@@ -494,6 +494,7 @@ _bp_review_lines() {
   for pair in "$@"; do
     printf '2026-10-01T00:00:00Z|META|pr-created|info|{"pr":%s,"url":"https://github.com/%s/pull/%s","repo":"%s"}\n' \
       "${pair%%:*}" "${pair#*:}" "${pair%%:*}" "${pair#*:}"
+    echo "2026-10-01T00:00:01Z|META|pr-reviewed|info|${pair#*:}#${pair%%:*} 1111111111111111111111111111111111111111"
   done
   echo '2026-10-01T00:00:01Z|PR-REVIEW|pr-review|waiting|Agent launched — Review the PR'
   [ "$c" = no-pr ] || echo '2026-10-01T00:00:01Z|PR-REVIEW|checkout-pr|done|12'
@@ -620,6 +621,16 @@ test_script_uses_shared_rule_and_scanner() {
   grep -q 'merge_blocked_reason "\${_pmg_mbr_args\[@\]}" "\$_pmg_tid"' "$PMG" &&
     grep -q '_pmg_mbr_args=(--log-file "\$_pmg_log_file")' "$PMG" &&
     ! grep -q 'skip-complexity' "$PMG" && grep -q 'conflict-marker-scan.sh' "$PMG"
+}
+
+test_failing_check_named_like_no_checks_blocks() {
+  _setup
+  _stub_gh 1 '[{"name":"no checks reported","state":"FAILURE","bucket":"fail"}]' 0
+  _pmg
+  local ok=1
+  [ "$_rc" = 3 ] && ! _merge_called || ok=0
+  _teardown
+  [ "$ok" = 1 ]
 }
 
 test_usage_errors_log_nothing() {

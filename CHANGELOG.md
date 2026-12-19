@@ -27,8 +27,12 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
   review, at the end of the run (`auto-merge.sh --set-only`) or in a new run.
   The message names what is merged and what is not.
 - Such a ticket is not set to Done before every pull request is merged.
+- Only the commits that the review read are merged. A later push needs a new
+  review (`/ticket-pr-review`).
 - A finding that needs new code in an already merged repository stops for a
   person.
+- A failing check whose name holds `no checks reported` no longer counts as
+  "no checks" in the review's merge step, for any ticket.
 - Limit: fleetd's own merge step still merges the reviewed pull request only.
 
 ## 0.223.27 (2026-12-19) — one review over every pull request of a ticket

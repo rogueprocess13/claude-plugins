@@ -214,7 +214,8 @@ esac
 _pmg_checks_rc=0
 _pmg_checks_json=$(gh pr checks "$_pmg_pr" --repo "$_pmg_repo" --json name,state,bucket 2>&1) || _pmg_checks_rc=$?
 _pmg_checks_none=false
-if [ "$_pmg_checks_rc" -ne 0 ] && grep -qi "no checks reported" <<<"$_pmg_checks_json"; then
+# Anchored: gh's own message, not a check of that name inside the JSON.
+if [ "$_pmg_checks_rc" -ne 0 ] && grep -qi "^no checks reported" <<<"$_pmg_checks_json"; then
   _pmg_checks_none=true
 fi
 

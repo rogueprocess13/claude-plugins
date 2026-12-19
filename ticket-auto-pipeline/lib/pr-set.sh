@@ -3,7 +3,7 @@
 # (GitHub #1075), for ticket-pr-review and ticket-pr-iterate.
 #
 # Usage: pr-set.sh list       <TICKET-ID> --log-file L
-#        pr-set.sh diff       <TICKET-ID> --log-file L
+#        pr-set.sh diff       <TICKET-ID> --log-file L [--record]
 #        pr-set.sh comment    <TICKET-ID> --log-file L --body FILE
 #        pr-set.sh check-rows <TICKET-ID> --log-file L --rows FILE
 #
@@ -20,6 +20,9 @@
 # diff        `=== <owner/repo>#<n> (<worktree|->) ===` and the diff, for each.
 #             From the worktree after a fetch; from `gh pr diff` when there is
 #             no worktree or the branches cannot be fetched (a merged branch).
+#             --record (the review): logs the head commit of each diff as
+#             META|pr-reviewed|info|<owner/repo>#<n> <commit>. pr-set-merge.sh
+#             merges no other commit.
 # comment     posts FILE as a comment on every open pull request.
 # check-rows  every row of pr-review-rows.tsv that is not ✅ must start its
 #             requirement with `[<owner/repo>]`, one of the set. Exit 3 when
@@ -58,7 +61,13 @@ _ps_cmd="${1:-}" _ps_tid="${2:-}" _ps_log="${LOG_FILE:-${TAP_LOG:-}}" _ps_file="
 case "$_ps_cmd" in list | diff | comment | check-rows) ;; *) _ps_usage ;; esac
 [[ "$_ps_tid" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || _ps_usage
 shift 2
+_ps_record=0
 while [ $# -gt 0 ]; do
+  if [ "$_ps_cmd $1" = "diff --record" ]; then
+    _ps_record=1
+    shift
+    continue
+  fi
   [ $# -ge 2 ] || _ps_usage
   case "$_ps_cmd $1" in
   *" --log-file") case "$2" in "" | "{"*"}") ;; *) _ps_log="$2" ;; esac ;;
@@ -145,11 +154,20 @@ list)
 diff)
   while IFS=$'\t' read -r _ps_r _ps_n _ _ps_b _ps_h _ps_w; do
     echo "=== $_ps_r#$_ps_n ($_ps_w) ==="
+    _ps_sha=""
     if [ "$_ps_w" != - ] &&
       git -C "$_ps_w" fetch -q origin "+refs/heads/$_ps_b:refs/remotes/origin/$_ps_b" "+refs/heads/$_ps_h:refs/remotes/origin/$_ps_h" </dev/null >/dev/null 2>&1; then
+      _ps_sha=$(git -C "$_ps_w" rev-parse --verify -q "refs/remotes/origin/$_ps_h^{commit}") || _ps_sha=""
       git -C "$_ps_w" diff "refs/remotes/origin/$_ps_b...refs/remotes/origin/$_ps_h" -- || _ps_die "$_ps_r#$_ps_n: git diff failed"
     else
+      # The commit first: a push after it makes the record too old, never too new.
+      [ "$_ps_record" = 0 ] || _ps_sha=$(_ps_gh pr view "$_ps_n" --repo "$_ps_r" --json headRefOid --jq .headRefOid </dev/null 2>/dev/null) || _ps_sha=""
       _ps_gh pr diff "$_ps_n" --repo "$_ps_r" </dev/null || _ps_die "$_ps_r#$_ps_n: the diff cannot be read"
+    fi
+    if [ "$_ps_record" = 1 ]; then
+      [[ "$_ps_sha" =~ ^[0-9a-f]{40}$ ]] || _ps_die "$_ps_r#$_ps_n: its head commit cannot be read"
+      wz_append "$_ps_log" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|pr-reviewed|info|$_ps_r#$_ps_n $_ps_sha" ||
+        _ps_die "$_ps_r#$_ps_n: the reviewed commit was not recorded"
     fi
   done <<<"${_ps_set%$'\n'}"
   ;;
