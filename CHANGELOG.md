@@ -17,6 +17,19 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.23 (2026-12-19) — opening and finding the PRs of a multi-repo ticket
+
+- `ticket-verify` (the step that opens the pull requests) read the whole
+  comma-separated worktree list of a multi-repo ticket as one path, so its
+  `cd` failed. It now asks for the worktree of the repo it is working on.
+- `ticket-pr-review` had the same fault in its fallback for a removed
+  worktree. With no path at all it read the repository of the current
+  folder, the tickets repo; it now stops with its "cannot resolve" message.
+- `lib/notes-field.sh worktree <ticket-dir> <repo-slug>`: one repo's path
+  from the list. Without the slug, and for a ticket with one worktree, the
+  output is unchanged. The list is split in one place, `worktree_list`, which
+  `ai-context-prep.sh` uses too.
+
 ## 0.223.22 (2026-12-19) — ticket-document sees every repo of a multi-repo ticket
 
 - `lib/ai-context-prep.sh` (#1007): the pre-implementation checkpoint of a
