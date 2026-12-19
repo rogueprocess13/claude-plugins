@@ -100,13 +100,13 @@ bash ~/.claude/skills/lib/plog.sh PR-REVIEW extract-requirements start "Extracti
 
 Parse the ticket description into a numbered requirements checklist. Each item must be a concrete, verifiable statement — not a paraphrase of intent. If acceptance criteria are explicitly listed, use those verbatim. If not, derive them from the description.
 
-Record the checklist — it drives the validation in Step 5.
-
 bash ~/.claude/skills/lib/plog.sh PR-REVIEW extract-requirements done "{N} requirements"
 
 ---
 
 ## Step 3 — Find the PR and branch
+
+**If the ticket has pull requests in several repositories** (#1075): before Step 3, or resuming past it via `--from-step`, run `bash ~/.claude/skills/lib/pr-set.sh list {TICKET_ID} --log-file "{LOG_FILE}"`. Non-zero: stop, report its message. Nothing printed: go on. Lines printed: run `bash ~/.claude/skills/lib/skill-ref.sh ticket-pr-review references/multi-repo.md`, Read the printed path in full and follow it. If `skill-ref.sh` exits non-zero, stop.
 
 bash ~/.claude/skills/lib/plog.sh PR-REVIEW find-pr start "Finding PR"
 
@@ -129,9 +129,6 @@ if [ -z "$GH_REPO" ]; then
 fi
 PR_LIST=$(gh pr list --repo "$GH_REPO" --search "{TICKET-ID} in:head" --json number,headRefName,baseRefName,url)
 ```
-
-If `$GH_REPO` cannot be resolved, stop and tell the user:
-> "Cannot resolve the code repo for {TICKET-ID} — no worktree and no checkpoint entry in notes.md. Re-run /ticket-implement or specify the repo manually."
 
 **No-diff exemption:** if IMPLEMENT logged `commit-push|skip` (verification-only ticket) and
 the search returned nothing, write the terminal marker and stop — there is no code to review:
@@ -157,8 +154,6 @@ bash ~/.claude/skills/lib/plog.sh PR-REVIEW checkout-pr done "{number}"
 
 ## Step 4 — Get changed code
 
-Resolve the worktree path from `notes.md` pre-implementation checkpoint or the env file, then:
-
 ```bash
 source ~/.claude/skills/lib/ticket-env.sh {TICKET_ID}
 source "$HOME/.claude/skills/lib/worktree.sh"
@@ -166,8 +161,6 @@ WORKTREE_PATH=$(worktree_path "$TICKET_ID" "{repo-slug}")
 git -C "$WORKTREE_PATH" fetch origin
 git -C "$WORKTREE_PATH" diff origin/{baseRefName}...origin/{headRefName}
 ```
-
-This produces the full set of changes introduced by the branch relative to its base.
 
 ---
 

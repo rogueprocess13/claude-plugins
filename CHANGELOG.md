@@ -17,6 +17,21 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.27 (2026-12-19) — one review over every pull request of a ticket
+
+- `ticket-pr-review` on a ticket with pull requests in several repositories
+  (#1075, part 2) reads all the diffs, gives one verdict and posts the same
+  comment on each pull request. It read one of them before, so work in the
+  other repository looked missing. A finding names its repository.
+- New `lib/pr-set.sh`. The review stops with `PR_NOT_RECORDED` when a
+  worktree of the ticket has commits and its repository has no recorded pull
+  request.
+- `pr-feedback-check.sh`: such a ticket is finished only when no pull request
+  is open, and a person's comment on any of them counts.
+- A ticket with one repository is reviewed as before.
+- Not here: the pipeline still merges one of the pull requests. Merging all
+  of them is the next change.
+
 ## 0.223.24 (2026-12-19) — a multi-repo ticket is merged only when every PR is
 
 - `ticket_pipeline_merge_state` (#1075, part 1): a ticket with pull requests

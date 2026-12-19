@@ -30,6 +30,12 @@
 #                   the item open; detect-resume.sh answers as for a log it
 #                   cannot read
 #
+# A ticket with pull requests in several repositories (ticket_pipeline_pr_refs,
+# GitHub #1075): each is judged as above. STEP_5_5 when one has feedback,
+# STEP_6 only when every one is merged or closed, UNAVAILABLE when one is
+# UNAVAILABLE, else STEP_5. The one with feedback is named in
+#   META|pr-feedback-check|info|new comment on <owner/repo>#<n>
+#
 # The PR number is the last `PR-REVIEW|checkout-pr|done|<n>` message. The
 # repository is the `META|pr-created` record's, when that record names the
 # same number (lib/manifest-read.sh); else `gh` uses the current directory.
@@ -123,7 +129,7 @@ _pfc_control_listed() {
 }
 
 pr_feedback_check() {
-  local log="$1" pr="" state="" bot="" comments="" counts="" trusted="" ignored="" has_new="" ref="" repo_args=()
+  local log="$1" pr="" ref="" refs="" repo=""
   if ! wz_view "$log"; then
     echo "NEXT=REFUSED"
     return 0
@@ -132,6 +138,17 @@ pr_feedback_check() {
   if ! command -v gh >/dev/null 2>&1 || ! GH_PROMPT_DISABLED=1 GH_PAGER=cat gh auth status >/dev/null 2>&1; then
     _pfc_warn "$log" "gh unavailable — falling back to STEP_5"
     echo "NEXT=STEP_5"
+    return 0
+  fi
+  if ! declare -f ticket_pipeline_pr_repo >/dev/null 2>&1; then
+    # shellcheck source=manifest-read.sh
+    source "$_PFC_DIR/manifest-read.sh" 2>/dev/null || true
+  fi
+  if declare -f ticket_pipeline_pr_refs >/dev/null 2>&1; then
+    refs=$(ticket_pipeline_pr_refs "$log" 2>/dev/null) || refs=""
+  fi
+  if [ -n "$refs" ]; then
+    _pfc_set "$log" "$refs"
     return 0
   fi
   if [ -z "$pr" ]; then
@@ -146,16 +163,12 @@ pr_feedback_check() {
     echo "NEXT=STEP_5"
     return 0
   fi
-  if ! declare -f ticket_pipeline_pr_repo >/dev/null 2>&1; then
-    # shellcheck source=manifest-read.sh
-    source "$_PFC_DIR/manifest-read.sh" 2>/dev/null || true
-  fi
   # The repository the log records for this pull request, by the rule the
   # merge uses (ticket_pipeline_pr_repo). Not known among several: no call.
   if declare -f ticket_pipeline_pr_repo >/dev/null 2>&1; then
     ref=$(ticket_pipeline_pr_repo "$log" "$pr" 2>/dev/null) || ref=""
     case "${ref%%$'\t'*}" in
-    one) repo_args=(--repo "${ref#*$'\t'}") ;;
+    one) repo="${ref#*$'\t'}" ;;
     ambiguous)
       _pfc_warn "$log" "repository of PR $pr not recorded — falling back to STEP_5"
       echo "NEXT=STEP_5"
@@ -163,6 +176,40 @@ pr_feedback_check() {
       ;;
     esac
   fi
+  _pfc_one "$log" "$pr" "$repo"
+}
+
+# _pfc_set <LOG> <refs> — the one NEXT= line of a multi-repo ticket.
+_pfc_set() {
+  local log="$1" n r next all_done=true result=STEP_5
+  while IFS=$'\t' read -r _ n r; do
+    if ! [[ "$r" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+      _pfc_warn "$log" "a recorded repository is not a plain owner/repo — falling back to STEP_5"
+      echo "NEXT=STEP_5"
+      return 0
+    fi
+    next=$(_pfc_one "$log" "$n" "$r" </dev/null) || next=""
+    case "$next" in
+    NEXT=UNAVAILABLE)
+      echo "$next"
+      return 0
+      ;;
+    NEXT=STEP_5_5)
+      _pfc_info_once "$log" "new comment on $r#$n"
+      result=STEP_5_5 all_done=false
+      ;;
+    NEXT=STEP_6) ;;
+    *) all_done=false ;;
+    esac
+  done <<<"$2"
+  [ "$all_done" = false ] || result=STEP_6
+  echo "NEXT=$result"
+}
+
+# _pfc_one <LOG> <PR> <REPO or empty> — the NEXT= line for one pull request.
+_pfc_one() {
+  local log="$1" pr="$2" state="" bot="" comments="" counts="" trusted="" ignored="" has_new="" repo_args=()
+  [ -z "${3:-}" ] || repo_args=(--repo "$3")
 
   # FLEET_CONTROL_FACTS on (control-recorded-facts slice 5, D9): a pull
   # request that is not in fleetd's verified set is not read at all, and

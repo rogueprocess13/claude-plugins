@@ -212,13 +212,16 @@ test_a_pr_number_that_is_not_a_number_is_never_given_to_gh() {
   return $ok
 }
 
-# Two repositories in the log and no record of this pull request in either:
+# Two repositories in the log, both left out (#1075), and no record of this
+# pull request in either:
 # with no --repo, gh would answer for whichever repository it stands in.
 test_an_unknown_repository_is_never_asked_without_repo() {
   _ws human
   {
     echo '2026-11-10T10:00:00Z|META|pr-created|info|{"pr":7,"url":"https://github.com/acme/api/pull/7","repo":"acme/api"}'
     echo '2026-11-10T10:00:00Z|META|pr-created|info|{"pr":9,"url":"https://github.com/acme/web/pull/9","repo":"acme/web"}'
+    echo '2026-11-10T10:00:01Z|META|manual-merge|info|not-needed acme/api#7'
+    echo '2026-11-10T10:00:01Z|META|manual-merge|info|not-needed acme/web#9'
   } >>"$LOG"
   _cli
   local ok=0
@@ -240,6 +243,47 @@ test_the_older_record_s_repository_is_used() {
   [ "$OUT" = "NEXT=STEP_5_5" ] || ok=1
   grep -q '^pr view 12 --repo acme/web --json state' "$WS/gh.calls" || ok=1
   grep -q '^pr view 12 --repo acme/web --json comments' "$WS/gh.calls" || ok=1
+  _ws_rm
+  return $ok
+}
+
+# A multi-repo ticket (#1075): PR 12 (web, the reviewed one) and PR 7 (api).
+# _set_ws <case of 12> <case of 7>: one answer file per pull request.
+_set_ws() {
+  _ws "$2"
+  local api
+  api=$(cat "$WS/pr.json")
+  _ws_rm
+  _ws "$1"
+  printf '%s\n' "$api" >"$WS/pr7.json"
+  sed -i "s#^want=\"\"#want=\"\"; [ \"\$3\" != 7 ] || cp '$WS/pr7.json' '$WS/pr.json'; [ \"\$3\" != 12 ] || cp '$WS/pr12.json' '$WS/pr.json'#" "$WS/bin/gh"
+  cp "$WS/pr.json" "$WS/pr12.json"
+  {
+    echo '2026-11-10T10:00:00Z|META|pr-created|info|{"pr":7,"repo":"acme/api"}'
+    echo '2026-11-10T10:00:00Z|META|pr-created|info|{"pr":12,"repo":"acme/web"}'
+  } >>"$LOG"
+}
+test_multi_repo_is_finished_only_when_none_is_open() {
+  local ok=0 row
+  for row in "merged none STEP_5" "none merged STEP_5" "merged merged STEP_6" "merged closed STEP_6" \
+    "merged human STEP_5_5" "human none STEP_5_5" "none none STEP_5"; do
+    # shellcheck disable=SC2086 # three words
+    set -- $row
+    _set_ws "$1" "$2"
+    _cli
+    [ "$OUT" = "NEXT=$3" ] || { echo "  $row: $OUT" && ok=1; }
+    grep -q '^pr view 7 --repo acme/api' "$WS/gh.calls" && grep -q '^pr view 12 --repo acme/web' "$WS/gh.calls" || ok=1
+    [ "$row" != "merged human STEP_5_5" ] || grep -q '|META|pr-feedback-check|info|new comment on acme/api#7$' "$LOG" || ok=1
+    _ws_rm
+  done
+  return $ok
+}
+test_multi_repo_one_unverified_is_unavailable() {
+  _set_ws merged merged
+  _cf "acme/web:12"
+  local ok=0
+  FLEET_CONTROL_FACTS_DIR="$WS/facts" _cli
+  [ "$OUT" = "NEXT=UNAVAILABLE" ] && ! grep -q '^pr view 7 ' "$WS/gh.calls" || ok=1
   _ws_rm
   return $ok
 }
@@ -457,6 +501,8 @@ test_control_lib_absent_is_unavailable() {
 }
 
 TESTS=(
+  test_multi_repo_is_finished_only_when_none_is_open
+  test_multi_repo_one_unverified_is_unavailable
   test_merged_goes_to_the_report_step
   test_closed_goes_to_the_report_step
   test_a_new_human_comment_goes_to_reconcile

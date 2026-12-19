@@ -9,6 +9,7 @@ ticket-auto-pipeline/lib/ai-context-prep.sh	worker: ticket-document runs it insi
 ticket-auto-pipeline/lib/env-check.sh	person: /ticket-env-check in a person's session; fleetd's boot gate runs fleet-env-check.sh, not this
 ticket-auto-pipeline/lib/gitnexus-preflight.sh	worker: phase skills run it before a graph query
 ticket-auto-pipeline/lib/implement-diff-check.sh	worker: ticket-implement runs it in the ticket's worktree
+ticket-auto-pipeline/lib/pr-set.sh	worker: ticket-pr-review and ticket-pr-iterate run it inside the review worker
 ticket-auto-pipeline/lib/plan-base-moved.sh	worker: ticket-implement runs it in the ticket's worktree
 ticket-auto-pipeline/lib/pr-merge-gate.sh	worker: the PR review agent runs it in the ticket's worktree
 ticket-auto-pipeline/lib/pre-fix-fails.sh	worker: ticket-implement Step 4b builds and removes its own tree

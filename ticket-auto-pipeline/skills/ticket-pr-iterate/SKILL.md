@@ -58,8 +58,7 @@ bash ~/.claude/skills/lib/plog.sh PR-REVIEW iterate-load done "Workspace loaded"
 
 ### Step 2a — Find the PR
 
-**Scope every `gh` call with `--repo`** (#366: cwd is the `tickets` repo, so an unscoped call
-returns `[]`). `lib/pr-repo-resolve.sh` derives the code repo:
+**Scope every `gh` call with `--repo`** (#366: cwd is the `tickets` repo). `lib/pr-repo-resolve.sh` derives the code repo:
 
 ```bash
 source ~/.claude/skills/lib/ticket-env.sh {TICKET_ID}
@@ -69,8 +68,10 @@ echo "GH_REPO=$GH_REPO"
 [ -n "$GH_REPO" ] && gh pr list --repo "$GH_REPO" --search "{TICKET-ID} in:head" --json number,headRefName,url
 ```
 
-If `$GH_REPO` is empty (exit 1 unresolvable, 3 worktrees in several repos), there is no PR
-to look up — go to the session-file fallback below.
+If `$GH_REPO` is empty (exit 1 unresolvable, 3 worktrees in several repos), use the
+session file below.
+
+Multi-repo ticket (`bash ~/.claude/skills/lib/pr-set.sh list {TICKET-ID} --log-file "$TAP_LOG"` prints lines): a person's comments count on each listed PR. `[owner/repo]` in a requirement names the repo to change; keep it in the plan.
 
 If a PR is found → capture `{PR_NUMBER}` and `{PR_URL}`, then go to Step 2b.
 
@@ -194,12 +195,9 @@ bash ~/.claude/skills/lib/plog.sh PR-REVIEW iterate-notes done "notes.md updated
 
 ## Step 6 — Update Linear
 
-Delegate to the flow executor:
-
 ```bash
 bash ~/.claude/skills/lib/flow-run.sh --log-file "{LOG_FILE}" {TICKET-ID} pr-iterate --provenance policy
 _rc=$?
-# flow-run.sh has already logged any non-zero exit (META|flow-error + heartbeat).
 # pr-iterate carries no verdict_gate, so exit 11 cannot occur; a failure is non-fatal — continue.
 ```
 
@@ -217,7 +215,7 @@ bash ~/.claude/skills/lib/plog.sh PR-REVIEW plan-iterate-done done "Iteration #{
 ## {TICKET-ID} — PR review iteration #{N} ready
 
 **Source:** PR #{PR_NUMBER} ({PR_URL})
-**Gaps found:** {N} (see details below)
+**Gaps found:** {N}
 **Plan updated:** {ARTIFACT} — `## PR Review #{N}` section appended
 **Stage:** Ready (policy approval)
 
@@ -226,7 +224,5 @@ bash ~/.claude/skills/lib/plog.sh PR-REVIEW plan-iterate-done done "Iteration #{
 {For each gap:}
 - **#{gap.number}** {gap.requirement} → {gap.status}
 
-### Next step
-
-Run `/ticket-implement {TICKET-ID}` to address these gaps.
+Next: `/ticket-implement {TICKET-ID}`.
 ```
