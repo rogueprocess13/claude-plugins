@@ -3552,6 +3552,19 @@ Also, found while Phase 10 was built and with no issue yet: the second look at t
 
 ---
 
+## Step 35 — Review every pull request of a multi-repo ticket — added 2026-12-19, PROPOSED, not approved (#1075 part 2; plan: openspec change `multi-repo-review-and-merge`)
+
+Part 1 (PR #1076, pipeline 0.223.24): a ticket counts as merged only when the latest pull request of every repository is. The review still reads one of them, and the pipeline can still merge one of several.
+
+- [ ] Owner's decision: a person does every merge of a multi-repo ticket (recommended), and the size limit for a combined diff.
+- [ ] Pull request 1, stop the half merge: one answer in `merge_blocked_reason` and fleetd's copy; `pr-feedback-check.sh` is finished only when all are merged.
+- [ ] Pull request 2, review all: one verdict over all the diffs, each finding names its repository, a size limit, `ticket-pr-iterate` changes the right worktree.
+- [ ] Owner's live check on a real two-repository ticket. After it, decide whether the pipeline should merge several at all (behind a flag, off by default).
+
+**Order:** before Step 31. It is small, and it fixes a wrong result on tickets that run today. It changes the review skill, the merge rule and one fleetd function, which Steps 31 and 32 do not plan to touch.
+
+---
+
 ## Archive
 
 _Move completed steps here with the date and PR number._
