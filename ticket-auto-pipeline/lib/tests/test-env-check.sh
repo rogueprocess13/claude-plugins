@@ -320,6 +320,76 @@ test_claude_md_field_grammar() {
     [ "$got" = "/tmp/test-repos-backticked|http://localhost:4000|http://uat.example.com|mvn -q test|" ]
 }
 
+# resolve_uat_url reads the same grammar and no looser one: UAT_URL= in the
+# middle of a line is text, not a setting.
+_uat_of() { # <CLAUDE.md text, printf format> -> "<value>|<rc>"
+  local tmpdir out rc=0
+  tmpdir=$(mktemp -d)
+  # shellcheck disable=SC2059
+  printf -- "$1" >"$tmpdir/CLAUDE.md"
+  out=$(
+    unset UAT_URL
+    source "$LIB_DIR/linear-api.sh"
+    resolve_uat_url "$tmpdir"
+  ) || rc=$?
+  rm -rf "$tmpdir"
+  printf '%s|%s' "$out" "$rc"
+}
+
+test_uat_url_inside_a_line_is_no_setting() {
+  local text got ok=1
+  for text in \
+    'For the demo see UAT_URL=https://x.example and more.\n' \
+    'see `UAT_URL: https://x.example`\n' \
+    '- UAT_URL: https://x.example\n' \
+    '  UAT_URL=https://x.example\n' \
+    'export UAT_URL=https://x.example\n' \
+    'MY_UAT_URL=https://x.example\n'; do
+    got=$(_uat_of "$text")
+    [ "$got" = "|1" ] || {
+      echo "  '$text' gave '$got'"
+      ok=0
+    }
+  done
+  # A planted sentence does not hide or replace the real line.
+  got=$(_uat_of 'see UAT_URL=https://x.example\n\nUAT_URL: https://uat.example.com\n')
+  [ "$got" = "https://uat.example.com|0" ] || ok=0
+  [ "$ok" = 1 ]
+}
+
+# Every form this repository documents for the field.
+test_uat_url_documented_forms_are_read() {
+  local text got ok=1
+  for text in \
+    'UAT_URL: https://uat.example.com\n' \
+    'UAT_URL = https://uat.example.com\n' \
+    'UAT_URL=https://uat.example.com\n' \
+    '`UAT_URL` = `https://uat.example.com`\n' \
+    '`UAT_URL`: https://uat.example.com\n' \
+    '```yaml\nUAT_URL: https://uat.example.com\n```\n'; do
+    got=$(_uat_of "$text")
+    [ "$got" = "https://uat.example.com|0" ] || {
+      echo "  '$text' gave '$got'"
+      ok=0
+    }
+  done
+  [ "$ok" = 1 ]
+}
+
+test_uat_url_in_prose_is_missing_in_both_modes() {
+  local tmpdir full validate
+  tmpdir=$(mktemp -d)
+  _mk_backticked_project_dir "$tmpdir"
+  sed -i 's/^`UAT_URL`.*/For the demo see UAT_URL=https:\/\/x.example here./' "$tmpdir/CLAUDE.md"
+  full=$(unset UAT_URL && LINEAR_API_KEY=test GITHUB_PERSONAL_ACCESS_TOKEN=test \
+    bash "$LIB_DIR/env-check.sh" --mode=full "$tmpdir" 2>/dev/null || true)
+  validate=$(unset UAT_URL && LINEAR_API_KEY=test GITHUB_PERSONAL_ACCESS_TOKEN=test \
+    bash "$LIB_DIR/env-check.sh" --mode=validate "$tmpdir" 2>&1 || true)
+  rm -rf "$tmpdir"
+  grep -q '^UAT_URL|missing|' <<<"$full" && ! grep -q 'x\.example' <<<"$full$validate" &&
+    grep 'UAT_URL' <<<"$validate" | grep -q 'required by ticket-verify'
+}
+
 # ── argument parsing edge cases ───────────────────────────────────────────────
 
 _validate_output() {
@@ -1211,6 +1281,9 @@ for fn in \
   test_validate_passes_backticked_project \
   test_full_mode_reads_backticked_fields \
   test_claude_md_field_grammar \
+  test_uat_url_inside_a_line_is_no_setting \
+  test_uat_url_documented_forms_are_read \
+  test_uat_url_in_prose_is_missing_in_both_modes \
   test_validate_warns_unwired_env_start \
   test_validate_passes_wired_env_start \
   test_validate_warns_missing_env_start \
