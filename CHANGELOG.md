@@ -17,6 +17,22 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.21 (2026-12-19) — an ADR written before the wiki lock is committed
+
+- `lib/wiki-finalize.sh` (#1061): an ADR that the ADR gate wrote in an
+  earlier phase of a ticket was already dirty when `wiki-maintenance` took
+  the wiki lock, so the ticket's own wiki commit left it out, and it stayed
+  uncommitted until a person committed it. Each ADR whose frontmatter
+  `ticket:` is the ticket of the run is now committed, with
+  `decisions/index.md`. An ADR of another ticket, an initiative or a person
+  still stays out, and so does an index change when the ticket has no new ADR.
+- `lib/wiki-lock.sh commit --include-with P Q`: commits `P` when it is dirty
+  and not yet in HEAD, and then a dirty `Q` too, even one in HEAD.
+  `--include` skips a path in HEAD, which the index is after the first ADR.
+  `--exclude` still wins.
+- Limit: the index is generated from the whole store, so the commit can list
+  an ADR that another ticket has not committed yet.
+
 ## 0.223.20 (2026-12-18) — dispatch-faults-everywhere slice 6: docs and the hand-run warning
 
 - **A hand run of a blocked ticket warns.** `lib/ticket-preamble.sh`, with `NEW_RUN=true` (the manual router) and outside a fleetd worker (no `FLEET_WORKER_PID`, no `FLEET_GENERATION`, `TICKET_RUN_TRIGGER` not `fleetd`), reads the manifest's `blocked_by` and checks each id with `ticket_pipeline_merge_state`, the rule fleet dispatch uses. With a blocker not done it prints one stderr line that names the blockers and says how to stop (`Ctrl-C`, or `/ticket-cancel <ID>`), and writes `META|blockers|warn|open: <ids>`. The run goes on: it never stops, and nothing reads the line. No manifest, no `REPOS_ROOT` or an unreadable manifest: nothing is said. fleetd's phase dispatch and a fleetd worker are byte-identical to before. Tests: four cases in `lib/tests/test-ticket-preamble.sh`.

@@ -41,7 +41,8 @@
 #       0 released or not held; 5 held by another ticket (left in place).
 #   status --wiki-root R
 #       0 always; prints WIKI_LOCK_HOLDER / WIKI_LOCK_AGE (empty when free).
-#   commit --wiki-root R --ticket T --message M [--include P]... [--exclude P]...
+#   commit --wiki-root R --ticket T --message M [--include P]...
+#          [--include-with P Q]... [--exclude P]...
 #       0 committed (WIKI_LOCK_COMMIT=<sha>), 6 nothing of this run's to
 #       commit, 5 lock not held by T, 1 git failure.
 #       --include P (a path relative to R) is committed too when it is dirty
@@ -49,6 +50,11 @@
 #       For a file whose content is fixed and owned by no ticket: the wiki
 #       manifest, which wiki-bootstrap.sh writes before the lock is taken
 #       (app-knowledge-in-wiki). Once committed it follows the normal rule.
+#       --include-with P Q: P is committed when it is dirty and not yet in
+#       HEAD, as with --include, and then Q is committed with it when Q is
+#       dirty, also when Q is in HEAD and was dirty at acquire time. For a
+#       generated file that must move with P: an ADR and decisions/index.md
+#       (#1061). P in HEAD, or not dirty (an ignored file): neither is added.
 #       --exclude P (a path relative to R, repeatable) is never staged or
 #       committed: a path equal to P or under `P/` is dropped from the list
 #       before `git add`, even when it is new or named by --include. The
@@ -318,7 +324,7 @@ _wiki_lock_log() {
 
 _wiki_lock_parse_args() {
   _WL_ROOT="" _WL_TICKET="" _WL_LOG="${LOG_FILE:-${TAP_LOG:-}}" _WL_MSG=""
-  _WL_INCLUDE=() _WL_EXCLUDE=()
+  _WL_INCLUDE=() _WL_EXCLUDE=() _WL_WITH_P=() _WL_WITH_Q=()
   while [ $# -gt 0 ]; do
     case "${1}" in
     --exclude)
@@ -326,6 +332,12 @@ _wiki_lock_parse_args() {
       _x=$(_wiki_lock_norm "${2:-}") || return 2
       _WL_EXCLUDE+=("$_x")
       shift 2 || return 2
+      ;;
+    --include-with)
+      [ -n "${2:-}" ] && [ -n "${3:-}" ] || return 2
+      _WL_WITH_P+=("${2}")
+      _WL_WITH_Q+=("${3}")
+      shift 3 || return 2
       ;;
     --include)
       [ -n "${2:-}" ] || return 2
@@ -482,6 +494,16 @@ _wiki_lock_excluded() {
   return 1
 }
 
+# _wiki_lock_listed <value> [item]...: 0 when value is one of the items.
+_wiki_lock_listed() {
+  local want="${1}" x
+  shift
+  for x in "$@"; do
+    if [ "$x" = "$want" ]; then return 0; fi
+  done
+  return 1
+}
+
 wiki_lock_commit() {
   _wiki_lock_parse_args "$@" || return 2
   _wiki_lock_require_ticket || return 2
@@ -504,7 +526,7 @@ wiki_lock_commit() {
   fi
   # Paths that are dirty now and either were clean at acquire time or have
   # changed since. Pre-existing, untouched edits stay out of this commit.
-  local -a paths=()
+  local -a paths=() dirty=()
   local h path base
   while IFS=$'\t' read -r h path; do
     [ -n "$path" ] || continue
@@ -512,6 +534,7 @@ wiki_lock_commit() {
       printf 'WIKI_LOCK_REFUSED=%s\n' "$path"
       continue
     fi
+    dirty+=("$path")
     base=$(awk -F'\t' -v p="$path" '$2 == p { print $1; exit }' "$dir/baseline" 2>/dev/null)
     if [ -z "$base" ] || [ "$base" != "$h" ]; then
       paths+=("$path")
@@ -531,6 +554,18 @@ wiki_lock_commit() {
       continue
     fi
     paths+=("$inc")
+  done
+  # --include-with P Q: P dirty and not yet in HEAD, then Q when dirty.
+  local i
+  for i in "${!_WL_WITH_P[@]}"; do
+    _wiki_lock_listed "${_WL_WITH_P[$i]}" "${dirty[@]}" || continue
+    if _wiki_lock_git "$root" cat-file -e "HEAD:${_WL_WITH_P[$i]}" 2>/dev/null; then
+      continue
+    fi
+    for p in "${_WL_WITH_P[$i]}" "${_WL_WITH_Q[$i]}"; do
+      _wiki_lock_listed "$p" "${dirty[@]}" || continue
+      _wiki_lock_listed "$p" "${paths[@]}" || paths+=("$p")
+    done
   done
   # Normalize every path (`./`, `//`) and drop an unsafe one, then
   # --exclude: drop P and everything under P/ (exact prefix, no glob, case
@@ -596,7 +631,7 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
   status) wiki_lock_status "$@" ;;
   commit) wiki_lock_commit "$@" ;;
   *)
-    echo "usage: wiki-lock.sh acquire|release|status|commit --wiki-root <dir> [--ticket <id>] [--log-file <f>] [--message <m>] [--include <path>] [--exclude <path>]" >&2
+    echo "usage: wiki-lock.sh acquire|release|status|commit --wiki-root <dir> [--ticket <id>] [--log-file <f>] [--message <m>] [--include <path>] [--include-with <path> <path>] [--exclude <path>]" >&2
     exit 2
     ;;
   esac

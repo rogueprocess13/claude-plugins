@@ -410,6 +410,106 @@ _files=$(git -C "$WIKI" show --name-only --format= HEAD)
   _ok "tracked manifest edited before the lock is not committed" || _ko "commit holds: $_files"
 _ws_rm
 
+echo "=== wiki-finalize: an ADR written before the lock (#1061) ==="
+printf '## Context\nC.\n\n## Decision\nWe will do X.\n\n## Considered Options\nY.\n\n## Consequences\nZ.\n\n## Affected Components\nfoo\n' >"${TMPDIR:-/tmp}/wf-adr-body.$$"
+_adr_body="${TMPDIR:-/tmp}/wf-adr-body.$$"
+# _store <source flag> <id> <title>: what a ticket phase runs, with no lock.
+_store() {
+  bash "$LIB/adr-store.sh" write --wiki-root "$WIKI" --title "$3" \
+    --components foo "$1" "$2" --body-file "$_adr_body" >/dev/null
+}
+_files() { git -C "$WIKI" show --name-only --format= HEAD | sort | tr '\n' ' '; }
+_dirty() { git -C "$WIKI" status --porcelain --untracked-files=all -- "$@"; }
+_fin() { bash "$LIB/wiki-finalize.sh" --wiki-root "$WIKI" --ticket "$TID" --message "$MSG" >/dev/null 2>&1; }
+
+# A new store: neither file is in HEAD.
+_ws_new
+_store --ticket "$TID" "Do X"
+_acquire
+printf 'b\n' >>"$WIKI/flows/a.md"
+_fin
+_same "#1061: own ADR and a new index are committed" \
+  "decisions/0001-do-x.md decisions/index.md flows/a.md " "$(_files)"
+_ws_rm
+
+# The usual case: the index is in HEAD already. Other sources stay out.
+_ws_new
+_store --ticket T-0 "Old one"
+git -C "$WIKI" add decisions/0001-old-one.md decisions/index.md
+git -C "$WIKI" commit -q -m store
+_store --ticket "$TID" "Do X"
+_store --ticket T-11 "Other ticket"
+_acquire
+printf 'b\n' >>"$WIKI/flows/a.md"
+_fin
+_same "#1061: own ADR and a tracked index are committed, no other ADR" \
+  "decisions/0002-do-x.md decisions/index.md flows/a.md " "$(_files)"
+[ -n "$(_dirty decisions/0003-other-ticket.md)" ] &&
+  _ok "#1061: the other ticket's ADR stays uncommitted" || _ko "#1061: others: $(_dirty decisions)"
+[ -z "$(_dirty decisions/index.md decisions/0002-do-x.md)" ] &&
+  _ok "#1061: nothing of this ticket's ADR is left" || _ko "#1061: left: $(_dirty decisions)"
+_ws_rm
+
+# Own ADR already in HEAD, then another ticket's: its index change is not ours.
+_ws_new
+_store --ticket "$TID" "Do X"
+git -C "$WIKI" add decisions/0001-do-x.md decisions/index.md
+git -C "$WIKI" commit -q -m store
+_store --ticket T-2 "Other ticket"
+_acquire
+printf 'b\n' >>"$WIKI/flows/a.md"
+_fin
+_same "#1061: a committed own ADR does not take another ticket's index change" \
+  "flows/a.md " "$(_files)"
+_ws_rm
+
+# The same id under another source key is not this ticket's ADR.
+_ws_new
+_store --manual "$TID" "By hand"
+_acquire
+printf 'b\n' >>"$WIKI/flows/a.md"
+_fin
+_same "#1061: an ADR with the id under manual: stays uncommitted" "flows/a.md " "$(_files)"
+_ws_rm
+
+# The ADR is the only change of the run.
+_ws_new
+_store --ticket "$TID" "Do X"
+_acquire
+_fin
+_same "#1061: an ADR alone is committed" "decisions/0001-do-x.md decisions/index.md " "$(_files)"
+_ws_rm
+
+# An ignored store must not fail the commit of the rest.
+_ws_new
+printf 'decisions/\n' >"$WIKI/.gitignore"
+git -C "$WIKI" add .gitignore
+git -C "$WIKI" commit -q -m ignore
+_store --ticket "$TID" "Do X"
+_acquire
+printf 'b\n' >>"$WIKI/flows/a.md"
+_fin
+_same "#1061: an ignored store leaves the rest committed" "flows/a.md " "$(_files)"
+_ws_rm
+
+# --exclude wins over --include-with, for both paths.
+_ws_new
+mkdir -p "$WIKI/core"
+printf 'x\n' >"$WIKI/core/p.md"
+printf 'x\n' >"$WIKI/core/q.md"
+_acquire
+rc=0
+bash "$LIB/wiki-lock.sh" commit --wiki-root "$WIKI" --ticket "$TID" --message m \
+  --include-with core/p.md core/q.md --exclude core >/dev/null || rc=$?
+[ "$rc" = 6 ] && [ -n "$(_dirty core/p.md)" ] && [ -n "$(_dirty core/q.md)" ] &&
+  _ok "#1061: --exclude wins over --include-with" || _ko "#1061: exclude rc $rc: $(_files)"
+rc=0
+bash "$LIB/wiki-lock.sh" commit --wiki-root "$WIKI" --ticket "$TID" --message m \
+  --include-with core/p.md >/dev/null 2>&1 || rc=$?
+[ "$rc" = 2 ] && _ok "#1061: --include-with with one path exits 2" || _ko "#1061: one path rc $rc"
+_ws_rm
+rm -f "$_adr_body"
+
 echo "=== wiki-finalize: warn lines name their findings (#909) ==="
 # No decisions/ store: adr-check.sh exits 2 there, which was logged as
 # "violations found" on every run. Now no adr-check line at all.
