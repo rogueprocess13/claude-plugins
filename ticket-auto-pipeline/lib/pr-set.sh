@@ -20,9 +20,9 @@
 # diff        `=== <owner/repo>#<n> (<worktree|->) ===` and the diff, for each.
 #             From the worktree after a fetch; from `gh pr diff` when there is
 #             no worktree or the branches cannot be fetched (a merged branch).
-#             --record (the review): logs the head commit of each diff as
-#             META|pr-reviewed|info|<owner/repo>#<n> <commit>. pr-set-merge.sh
-#             merges no other commit.
+#             --record (the review): logs the head commit and the base of each
+#             diff as META|pr-reviewed|info|<owner/repo>#<n> <commit> <base>.
+#             pr-set-merge.sh merges no other commit and into no other base.
 # comment     posts FILE as a comment on every open pull request.
 # check-rows  every row of pr-review-rows.tsv that is not ✅ must start its
 #             requirement with `[<owner/repo>]`, one of the set. Exit 3 when
@@ -166,7 +166,7 @@ diff)
     fi
     if [ "$_ps_record" = 1 ]; then
       [[ "$_ps_sha" =~ ^[0-9a-f]{40}$ ]] || _ps_die "$_ps_r#$_ps_n: its head commit cannot be read"
-      wz_append "$_ps_log" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|pr-reviewed|info|$_ps_r#$_ps_n $_ps_sha" ||
+      wz_append "$_ps_log" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|pr-reviewed|info|$_ps_r#$_ps_n $_ps_sha $_ps_b" ||
         _ps_die "$_ps_r#$_ps_n: the reviewed commit was not recorded"
     fi
   done <<<"${_ps_set%$'\n'}"

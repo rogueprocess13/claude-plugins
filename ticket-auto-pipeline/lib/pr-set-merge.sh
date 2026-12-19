@@ -14,7 +14,7 @@
 #        - --pr is in the set
 #        - head is the ticket branch the log records (else --head) and never
 #          the integration branch; base is the base the log records
-#        - its head commit is the one the last review read
+#        - its head commit and base are those the last review read
 #          (META|pr-reviewed, written by pr-set.sh diff --record)
 #        - FLEET_CONTROL_FACTS on: in fleetd's verified set
 #        - every check is in bucket pass or skipping, or there are none
@@ -172,13 +172,13 @@ while IFS=$'\t' read -r _psm_r _psm_n _psm_st _psm_b _psm_h _; do
     # The commit is read before its checks and diff. A push after this line is
     # refused at the merge, which names this commit.
     IFS=$'\t' read -r _psm_ms _psm_sha <<<"$(_psm_state "$_psm_r" "$_psm_n")"
-    _psm_seen=$(awk -v p="$_psm_r#$_psm_n" 'tolower($1) == tolower(p) { s = $2 } END { print s }' <<<"$_psm_reviewed")
+    _psm_seen=$(awk -v p="$_psm_r#$_psm_n" 'tolower($1) == tolower(p) { s = $2 " " $3 } END { print s }' <<<"$_psm_reviewed")
     case "$_psm_ms" in
     CLEAN | HAS_HOOKS | UNSTABLE)
       if ! [[ "$_psm_sha" =~ ^[0-9a-f]{40}$ ]]; then
         _psm_why="its head commit could not be read"
-      elif [ "$_psm_sha" != "$_psm_seen" ]; then
-        _psm_why="its head commit is not the one that was reviewed; review it again"
+      elif [ "$_psm_sha $_psm_b" != "$_psm_seen" ]; then
+        _psm_why="its head commit or base is not the one that was reviewed; review it again"
       else
         _psm_why=$(_psm_checks "$_psm_r" "$_psm_n")
       fi

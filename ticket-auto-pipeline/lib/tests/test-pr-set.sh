@@ -194,7 +194,7 @@ test_the_review_records_the_commits_it_read() {
   _ps diff
   ! grep -q pr-reviewed "$WS/log" || ok=0
   _ps diff --record
-  [ "$RC" = 0 ] && grep -q "|META|pr-reviewed|info|o/api#7 $api\$" "$WS/log" && grep -q "|o/web#9 $web\$" "$WS/log" || ok=0
+  [ "$RC" = 0 ] && grep -q "|META|pr-reviewed|info|o/api#7 $api develop\$" "$WS/log" && grep -q "|o/web#9 $web develop\$" "$WS/log" || ok=0
   # No fetch: the commit comes from GitHub, and one that cannot be read stops.
   echo 1 >"$WS/fetch-rc"
   _ps diff --record
@@ -205,7 +205,7 @@ test_the_review_records_the_commits_it_read() {
   # The stub has one answer per pull request; give the set's read its own.
   sed -i 's#^"pr view") .*#"pr view") case "$*" in *headRefOid*) echo '"$sha"' ;; *) echo "{\\"state\\":\\"OPEN\\",\\"baseRefName\\":\\"develop\\",\\"headRefName\\":\\"feat/x\\",\\"isCrossRepository\\":false}" ;; esac ;;#' "$WS/bin/gh"
   _ps diff --record
-  [ "$RC" = 0 ] && grep -q "|o/api#7 $sha\$" "$WS/log" || ok=0
+  [ "$RC" = 0 ] && grep -q "|o/api#7 $sha develop\$" "$WS/log" || ok=0
   _teardown
   [ "$ok" = 1 ]
 }

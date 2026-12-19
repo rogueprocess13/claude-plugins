@@ -494,7 +494,7 @@ _bp_review_lines() {
   for pair in "$@"; do
     printf '2026-10-01T00:00:00Z|META|pr-created|info|{"pr":%s,"url":"https://github.com/%s/pull/%s","repo":"%s"}\n' \
       "${pair%%:*}" "${pair#*:}" "${pair%%:*}" "${pair#*:}"
-    echo "2026-10-01T00:00:01Z|META|pr-reviewed|info|${pair#*:}#${pair%%:*} 1111111111111111111111111111111111111111"
+    echo "2026-10-01T00:00:01Z|META|pr-reviewed|info|${pair#*:}#${pair%%:*} 1111111111111111111111111111111111111111 main"
   done
   echo '2026-10-01T00:00:01Z|PR-REVIEW|pr-review|waiting|Agent launched — Review the PR'
   [ "$c" = no-pr ] || echo '2026-10-01T00:00:01Z|PR-REVIEW|checkout-pr|done|12'

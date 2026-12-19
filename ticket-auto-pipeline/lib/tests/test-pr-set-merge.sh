@@ -32,7 +32,7 @@ _T=2026-10-01T00:00:0
 # _rec <repo> <number>: the ticket's recorded pull request.
 _rec() {
   echo "${_T}0Z|META|pr-created|info|{\"pr\":$2,\"url\":\"https://github.com/o/$1/pull/$2\",\"repo\":\"o/$1\"}" >>"$WS/log"
-  printf '%s1Z|META|pr-reviewed|info|o/%s#%s %040d\n' "$_T" "$1" "$2" "$2" >>"$WS/log"
+  printf '%s1Z|META|pr-reviewed|info|o/%s#%s %040d main\n' "$_T" "$1" "$2" "$2" >>"$WS/log"
 }
 # _pr <repo> <number> <state> [head] [base]: what GitHub says.
 _pr() {
@@ -184,7 +184,18 @@ test_a_check_named_like_no_checks_merges_none() {
   _teardown
   [ "$ok" = 1 ]
 }
-test_a_commit_that_was_not_reviewed_merges_none() { _stops 'not the one that was reviewed' sha "$(printf '%040d' 99)"; }
+test_a_commit_that_was_not_reviewed_merges_none() { _stops 'is not the one that was reviewed' sha "$(printf '%040d' 99)"; }
+# Reviewed against another base, then pointed at the recorded one: the commit
+# is the same and the diff is not.
+test_a_base_changed_after_the_review_merges_none() {
+  _two
+  sed -i 's/\(pr-reviewed|info|o\/api#7 .*\) main$/\1 other/' "$WS/log"
+  _sm
+  local ok=1
+  [ "$RC" = 3 ] && [ -z "$(_merges)" ] && _reason 'o/api#7: its head commit or base is not' || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
 test_no_recorded_base_merges_none() {
   _two
   sed -i 's/base=main;//' "$WS/log"
