@@ -5,7 +5,8 @@
 # about who may merge.
 #
 # Usage: pr-set-merge.sh --log-file L --pr OWNER/REPO:N [--head BRANCH]
-#                        [--integration BRANCH] [--dry-run] <TICKET-ID>
+#                        [--integration BRANCH] [--dry-run]
+#                        [--control OWNER/REPO:N,...] <TICKET-ID>
 #
 # Two repositories cannot be merged in one step, so this can be repeated:
 #   1. read every pull request of the set from GitHub (pr-set.sh list).
@@ -27,6 +28,13 @@
 #      META|pr-merged|info|<owner/repo>#<n> is written. The first merge that
 #      fails ends the run; the next call starts at 1 and does the rest.
 #
+# --control: fleetd calls (orchestration.run_auto_merge). It has judged each
+# pull request by its own record, so the set must be exactly this list and no
+# facts file is read. No worktree is read: the diffs
+# for the marker scan come from GitHub. One GitHub does not give (it has a
+# size limit) is not scanned, with a line on stderr; the review's own merge
+# step scans it in the worktree.
+#
 # Stdout: SET_RESULT=none|merged|already|blocked|failed and SET_REASON=<one
 # line: fixed words and owner/repo#N only>.
 #   none     the ticket has no set: the caller goes on with its one PR
@@ -45,7 +53,7 @@ _PSM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$_PSM_DIR/manifest-read.sh"
 
 _psm_usage() {
-  echo "Usage: pr-set-merge.sh --log-file L --pr OWNER/REPO:N [--head B] [--integration B] [--dry-run] <TICKET-ID>" >&2
+  echo "Usage: pr-set-merge.sh --log-file L --pr OWNER/REPO:N [--head B] [--integration B] [--dry-run] [--control LIST] <TICKET-ID>" >&2
   exit 2
 }
 # _psm_out <result> <reason> <rc>
@@ -55,20 +63,24 @@ _psm_out() {
 }
 _psm_gh() { GH_PROMPT_DISABLED=1 GH_PAGER=cat gh "$@" </dev/null; }
 
-_psm_log="" _psm_pr="" _psm_head="" _psm_int="" _psm_dry=0 _psm_tid=""
+_psm_log="" _psm_pr="" _psm_head="" _psm_int="" _psm_dry=0 _psm_tid="" _psm_control=""
 while [ $# -gt 0 ]; do
   case "$1" in
   --dry-run)
     _psm_dry=1
     shift
     ;;
-  --log-file | --pr | --head | --integration)
+  --log-file | --pr | --head | --integration | --control)
     [ $# -ge 2 ] || _psm_usage
     case "$1" in
     --log-file) _psm_log="$2" ;;
     --pr) _psm_pr="$2" ;;
     --head) _psm_head="$2" ;;
     --integration) _psm_int="$2" ;;
+    --control)
+      [ -n "$2" ] || _psm_usage
+      _psm_control="${2,,}"
+      ;;
     esac
     shift 2
     ;;
@@ -85,9 +97,28 @@ done
 _psm_refs=$(ticket_pipeline_pr_refs "$_psm_log") || _psm_out blocked "the pipeline log cannot be read" 3
 [ -n "$_psm_refs" ] || _psm_out none "" 5
 
+# _psm_read — the lines of `pr-set.sh list` without a worktree.
+_psm_read() {
+  local n r j v
+  while IFS=$'\t' read -r _ n r; do
+    [[ "$r" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || return 1
+    j=$(_psm_gh pr view "$n" --repo "$r" --json state,baseRefName,headRefName,isCrossRepository 2>/dev/null) || return 1
+    v=$(jq -r 'select(.isCrossRepository == false) | [.state, .baseRefName, .headRefName] | @tsv' <<<"$j" 2>/dev/null) || return 1
+    [ -n "$v" ] || return 1
+    printf '%s\t%s\t%s\n' "$r" "$n" "$v"
+  done < <(sort -n <<<"$_psm_refs")
+}
+
 # 1. Every pull request, from GitHub. pr-set.sh says on stderr why it refuses.
-_psm_set=$(bash "$_PSM_DIR/pr-set.sh" list "$_psm_tid" --log-file "$_psm_log") && [ -n "$_psm_set" ] ||
-  _psm_out blocked "the ticket's pull requests could not be read" 3
+if [ -n "$_psm_control" ]; then
+  _psm_have=$(awk -F'\t' '{ print tolower($3) ":" $2 }' <<<"$_psm_refs" | sort)
+  [ "$_psm_have" = "$(tr ',' '\n' <<<"$_psm_control" | sort)" ] ||
+    _psm_out blocked "the recorded pull requests are not the ones fleetd judged" 3
+  _psm_set=$(_psm_read) || _psm_set=""
+else
+  _psm_set=$(bash "$_PSM_DIR/pr-set.sh" list "$_psm_tid" --log-file "$_psm_log") || _psm_set=""
+fi
+[ -n "$_psm_set" ] || _psm_out blocked "the ticket's pull requests could not be read" 3
 
 wz_view "$_psm_log" || _psm_out blocked "the pipeline log cannot be read" 3
 _psm_ctx=$(grep '^[^|]*|META|branch-context|info|' "$_WZ_PATH" 2>/dev/null | tail -1 | _mr_field5 | tr ';' '\n') || _psm_ctx=""
@@ -101,7 +132,8 @@ _psm_reviewed=$(grep '^[^|]*|META|pr-reviewed|info|' "$_WZ_PATH" 2>/dev/null | _
 
 # shellcheck source=branch-resolve.sh
 source "$_PSM_DIR/branch-resolve.sh"
-_merge_cf_load "$_psm_tid" "$_psm_log"
+_MERGE_CF=off
+[ -n "$_psm_control" ] || _merge_cf_load "$_psm_tid" "$_psm_log"
 
 _psm_merged="" _psm_open="" _psm_all="" _psm_closed=""
 while IFS=$'\t' read -r _psm_r _psm_n _psm_st _; do
@@ -197,7 +229,23 @@ done <<<"$_psm_set"
 
 _psm_rc=0
 _psm_args=("$_psm_tid" --log-file "$_psm_log")
-bash "$_PSM_DIR/pr-set.sh" diff "${_psm_args[@]}" |
+# _psm_diffs — every diff; with --control those of the open ones, from GitHub.
+_psm_diffs() {
+  local r n d
+  if [ -z "$_psm_control" ]; then
+    bash "$_PSM_DIR/pr-set.sh" diff "${_psm_args[@]}"
+    return
+  fi
+  while IFS=$'\t' read -r r n _; do
+    [ -n "$r" ] || continue
+    if d=$(_psm_gh pr diff "$n" --repo "$r" 2>/dev/null); then
+      printf '%s\n' "$d"
+    else
+      echo "pr-set-merge: $r#$n: GitHub gives no diff; not scanned for conflict markers" >&2
+    fi
+  done <<<"$_psm_todo"
+}
+_psm_diffs |
   bash "$_PSM_DIR/conflict-marker-scan.sh" >&2 || _psm_rc=$?
 [ "$_psm_rc" = 0 ] || _psm_out blocked "a diff has conflict markers or could not be read$_psm_in" 3
 

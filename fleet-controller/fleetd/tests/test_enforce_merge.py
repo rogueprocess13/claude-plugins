@@ -68,7 +68,7 @@ class _Recorder(am._Facts):
 
 class _Managed(am._Base):
     deployment = m.MANAGED
-    _ticket_args = {'case': 'multi-repo'}
+    _ticket_args = {'case': 'one-repo'}
 
     def setUp(self):
         super().setUp()
@@ -752,7 +752,7 @@ class QuestionOpen(_Managed):
 
 
 class PersonMerges(_Managed):
-    _ticket_args = {'case': 'multi-repo', 'requested': 'semi-auto',
+    _ticket_args = {'case': 'one-repo', 'requested': 'semi-auto',
                     'logmode': 'semi-auto'}
 
     def test_a_simple_semi_auto_ticket_is_a_persons_merge(self):

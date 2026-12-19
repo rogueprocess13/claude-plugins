@@ -73,4 +73,8 @@
 # without which fleet-dispatch.sh (0.139.17) counts no child as lost
 # (dispatch-faults-everywhere B2). An older pipeline only leaves lost
 # children unqueued, as before.
-ticket-auto-pipeline	0.223.19
+# ticket-auto-pipeline 0.223.29: fleetd (0.139.18) merges the pull requests
+# of a ticket with several repositories with `pr-set-merge.sh --control`
+# (#1075). With an older pipeline none of them is merged and, after 24 hours,
+# a person is told. Rebuild FLEET_SCRIPT_ROOT after upgrading.
+ticket-auto-pipeline	0.223.29

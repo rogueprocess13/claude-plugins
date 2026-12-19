@@ -295,6 +295,26 @@ test_control_facts_want_every_one_verified() {
   [ "$ok" = 1 ]
 }
 
+# fleetd's call: exactly the pull requests it judged, and no worktree.
+test_control_mode_merges_the_judged_set_without_a_worktree() {
+  _two
+  local ok=1
+  printf '#!/usr/bin/env bash\necho "$*" >>"%s/git.calls"\nexit 1\n' "$WS" >"$WS/bin/git"
+  chmod +x "$WS/bin/git"
+  mkdir -p "$WS/root/.ticket-auto/worktrees/T-1/api"
+  _sm --control o/web:12
+  [ "$RC" = 3 ] && _reason 'not the ones fleetd judged' && [ -z "$(_merges)" ] || ok=0
+  printf '%s\n' 'diff --git a/x b/x' '+++ b/x' '@@ -1 +1,5 @@' '+<<<<<<< HEAD' '+=======' '+>>>>>>> c' >"$WS/gh/o_api_7/diff"
+  _sm --control o/web:12,O/api:7
+  [ "$RC" = 3 ] && _reason 'conflict markers' && [ -z "$(_merges)" ] || ok=0
+  rm "$WS/gh/o_api_7/diff"
+  # The facts file is not asked: fleetd did that itself.
+  FLEET_CONTROL_FACTS_DIR="$WS/no-facts" _sm --control o/web:12,o/api:7
+  [ "$RC" = 0 ] && [ "$(_merges)" = api7,web12 ] && ! grep -v "rev-parse --show-toplevel$" "$WS/git.calls" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
 # ── the callers ─────────────────────────────────────────────────────────────
 test_the_review_gate_merges_all() {
   _two

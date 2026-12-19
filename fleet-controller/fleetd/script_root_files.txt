@@ -59,6 +59,8 @@ lib/plan-review.sh
 lib/planned-feedback-write.sh
 lib/playwright-scrub.sh
 lib/plog.sh
+lib/pr-set-merge.sh
+lib/conflict-marker-scan.sh
 lib/prescan-run.sh
 lib/return-completeness-check.sh
 lib/router-step.sh

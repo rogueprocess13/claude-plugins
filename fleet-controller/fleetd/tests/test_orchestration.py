@@ -544,7 +544,12 @@ class TestMergeRuleParity(unittest.TestCase):
                 return _merge_rule.pr_view_json(case_now[0])
             return ''
 
+        # The script of a set runs for real in test_auto_merge_supervisor.py.
+        real_set = orchestration._run_set_merge
         orchestration._gh = fake_gh
+        orchestration._run_set_merge = (
+            lambda ctx, inputs, pairs, lib: calls.append(
+                ['pr', 'merge', pairs]) or '')
         try:
             for score, req, logmode, outcome, want, case in rows:
                 with self.subTest(score=score, requested=req, log=logmode,
@@ -578,12 +583,13 @@ class TestMergeRuleParity(unittest.TestCase):
                     if case in _merge_rule.REPO_UNKNOWN:
                         self.assertIn('|META|pr-auto-merge|skip|'
                                       'MERGE_INPUT_MISSING: repo, ', text)
-                    if case in ('multi-repo', 'multi-repo-older'):
-                        self.assertEqual(
-                            merges, [['pr', 'merge', '12', '--repo',
-                                      'acme/web', '--squash', '--auto']])
+                    if case in _merge_rule.MERGE_SET:
+                        self.assertEqual(merges, [['pr', 'merge', [
+                            (repo, str(number)) for number, repo
+                            in _merge_rule.PR_CREATED[case]]]])
         finally:
             orchestration._gh = real_gh
+            orchestration._run_set_merge = real_set
 
 
 class _ControlStub:

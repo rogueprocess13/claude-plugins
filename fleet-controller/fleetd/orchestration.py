@@ -648,6 +648,10 @@ PR_MERGED_EARLIER = 'PR_MERGED_EARLIER'
 # like PR_UNVERIFIED: the supervisor tries the merge again once the hold
 # ends.
 DIRECTIVE_CHANGED = 'DIRECTIVE_CHANGED'
+# A ticket with pull requests in several repositories (#1075) of which at
+# least one could not be merged now. A deferral with FLEET_CONTROL_FACTS on
+# and off; detect-resume.sh matches the `MERGE_SET_` start of the code.
+MERGE_SET_OPEN = 'MERGE_SET_OPEN'
 # Managed deployment only (`enforce.merge_code`): fleetd may merge nothing
 # now, a question of the ticket is open, or the mode wants a person's merge.
 # The first two are deferrals that never age; the third is final.
@@ -663,7 +667,7 @@ ENFORCE_REASONS = {
 }
 # The skips a retry of a deferred merge writes no second line for.
 MERGE_DEFER_CODES = (PR_UNVERIFIED, DIRECTIVE_CHANGED, NOT_READY,
-                     QUESTION_OPEN)
+                     QUESTION_OPEN, MERGE_SET_OPEN)
 PR_CONTROL_REASONS = {
     PR_UNVERIFIED: 'is not in fleetd\'s verified set (not read yet, or the '
                    'read failed); the merge waits',
@@ -770,6 +774,34 @@ def _pr_repo(log_file, pr, lib, env):
     if status == 'one' and repo.strip():
         return 'one', repo.strip()
     return ('ambiguous', '') if status == 'ambiguous' else ('none', '')
+
+
+def pr_refs(log_file, lib, env):
+    """`ticket_pipeline_pr_refs <log>` (manifest-read.sh): the pull requests
+    of a ticket that changed several repositories, `[(repo, number), ...]`
+    in the order recorded (the number as text); [] for any other ticket and
+    for a pipeline without the function; None when the script did not
+    answer or the log cannot be read."""
+    script = lib / 'manifest-read.sh'
+    if not script.is_file() or not log_file:
+        return []
+    out = _lib_script(
+        ['bash', '-c', 'source "$MR_LIB" >/dev/null 2>&1 || exit 1; '
+         'declare -f ticket_pipeline_pr_refs >/dev/null || '
+         '{ echo end; exit 0; }; '
+         'ticket_pipeline_pr_refs "$MR_LOG" && echo end'],
+        dict(env, MR_LIB=str(script), MR_LOG=str(log_file)),
+        helper_id='pr-refs')
+    lines = out.splitlines()
+    if not lines or lines.pop() != 'end':
+        return None
+    found = []
+    for line in filter(None, lines):
+        parts = line.split('\t')
+        if len(parts) != 3 or not parts[0].isdigit():
+            return None
+        found.append((int(parts[0]), parts[2], parts[1]))
+    return [(repo, number) for _line, repo, number in sorted(found)]
 
 
 def log_pr_pair(log_file, env, lib_dir=None):
@@ -1345,44 +1377,21 @@ def _merge_skipped(ctx, decision, log_file, tid):
                       decision.code)
 
 
-def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
-    """Merge a passing pull request when the merge rule says so.
-
-    Three parts (design D6): `gather_merge_inputs` reads, `decide_merge`
-    decides, and this runs `gh pr merge <n> --repo <r> --squash --auto`.
-    Every skip is written to the log as `META|pr-auto-merge|skip|<CODE>:
-    <reason>`. A pull request that is merged already is
-    `META|auto-merge|info|observed: merged by worker` and counts as done. A
-    failed merge call is soft: an unmergeable pull request is a person's to
-    look at, not a reason to fail a finished ticket.
-
-    Directly before the merge call the ticket is asked once more whether it
-    was superseded (`superseded_reason`): the reads above take seconds, and
-    a restart or a stop in that time must not be followed by a merge. The
-    answer is `SUPERSEDED` and `META|pr-auto-merge|warn|superseded: <why>,
-    not merging <n>`.
-
-    Managed deployment: before everything else, whether fleetd may merge at
-    all; then, before the shared rule and once more before the merge call,
-    `enforce.merge_code` (`enforced_merge_skip`).
-    """
-    refused = enforced_merge_skip(ctx)
-    if refused is not None:
-        return _merge_skipped(ctx, refused, ctx.get('LOG_FILE') or '',
-                              ctx.get('tid') or '')
-    directive_before_merge(ctx, timeout)
-    inputs = gather_merge_inputs(ctx, lib_dir)
-    decision = (enforced_merge_skip(ctx, inputs.mode)
-                or decide_merge(inputs))
-    # The merge-attempt notes carry the record's generation (flag on only:
-    # with it off a note is not kept), so a restarted fleetd can tell which
-    # run a deferral belongs to (slice 5 review, M3).
-    noted = _note_generation(ctx)
-    held = directive_merge_skip(ctx) if decision.action == MERGE_LIVE else ''
+def _held_before_merge(ctx, inputs):
+    """The last questions before a merge call: the skip of a directive
+    change that waits, or of the managed merge code, else None."""
+    held = directive_merge_skip(ctx)
     if held:
-        # Slice 6b-B2: a held epic's child is never merged by fleetd; no
-        # pull request is read for it.
-        decision = _skip(DIRECTIVE_CHANGED, held)
+        return _skip(DIRECTIVE_CHANGED, held)
+    if (ctx or {}).get('enforce_merge'):
+        return enforced_merge_skip(ctx, inputs.mode)
+    return None
+
+
+def _judge_live(ctx, inputs, decision, timeout):
+    """Judge one pull request by what GitHub says now: `(decision,
+    inputs)`, with `inputs.live` filled when it was read. A `decision` that
+    is not `live` comes back as it is."""
     if decision.action == MERGE_LIVE and inputs.control is not None:
         # FLEET_CONTROL_FACTS on (slice 5, D9): the pull request must be in
         # the control set. A pair not judged yet is read now; that read is
@@ -1420,17 +1429,63 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
     if decision.action == MERGE_LIVE:
         inputs = inputs._replace(live=read_pr_live(inputs, ctx, timeout))
         decision = decide_merge(inputs)
+    return decision, inputs
+
+
+def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
+    """Merge a passing pull request when the merge rule says so.
+
+    Three parts (design D6): `gather_merge_inputs` reads, `decide_merge`
+    decides, and this runs `gh pr merge <n> --repo <r> --squash --auto`.
+    Every skip is written to the log as `META|pr-auto-merge|skip|<CODE>:
+    <reason>`. A pull request that is merged already is
+    `META|auto-merge|info|observed: merged by worker` and counts as done. A
+    failed merge call is soft: an unmergeable pull request is a person's to
+    look at, not a reason to fail a finished ticket.
+
+    Directly before the merge call the ticket is asked once more whether it
+    was superseded (`superseded_reason`): the reads above take seconds, and
+    a restart or a stop in that time must not be followed by a merge. The
+    answer is `SUPERSEDED` and `META|pr-auto-merge|warn|superseded: <why>,
+    not merging <n>`.
+
+    Managed deployment: before everything else, whether fleetd may merge at
+    all; then, before the shared rule and once more before the merge call,
+    `enforce.merge_code` (`enforced_merge_skip`).
+    """
+    lib = Path(lib_dir) if lib_dir else phase_dispatch.ticket_auto_lib_dir()
+    refused = enforced_merge_skip(ctx)
+    if refused is not None:
+        return _merge_skipped(ctx, refused, ctx.get('LOG_FILE') or '',
+                              ctx.get('tid') or '')
+    directive_before_merge(ctx, timeout)
+    inputs = gather_merge_inputs(ctx, lib_dir)
+    decision = (enforced_merge_skip(ctx, inputs.mode)
+                or decide_merge(inputs))
+    # The merge-attempt notes carry the record's generation (flag on only:
+    # with it off a note is not kept), so a restarted fleetd can tell which
+    # run a deferral belongs to (slice 5 review, M3).
+    noted = _note_generation(ctx)
+    held = directive_merge_skip(ctx) if decision.action == MERGE_LIVE else ''
+    if held:
+        # Slice 6b-B2: a held epic's child is never merged by fleetd; no
+        # pull request is read for it.
+        decision = _skip(DIRECTIVE_CHANGED, held)
+    if decision.action == MERGE_LIVE:
+        pairs = pr_refs(inputs.log_file, lib, _item_env(ctx))
+        if pairs is None:
+            decision = _skip(MERGE_INPUT_MISSING,
+                             'the list of the ticket\'s pull requests')
+        elif pairs:
+            return _merge_set(ctx, inputs, pairs, lib, timeout)
+    decision, inputs = _judge_live(ctx, inputs, decision, timeout)
     if decision.action == MERGE:
         # Asked again after the reads, which take seconds: a change seen
         # in that time also stops the merge. After the reads the action is
         # `merge` or `skip`, never `live`, so the question is asked on
         # `merge`, managed or not. '' with FLEET_CONTROL_FACTS off. Managed,
         # the merge code is asked again too.
-        held = directive_merge_skip(ctx)
-        if held:
-            decision = _skip(DIRECTIVE_CHANGED, held)
-        elif (ctx or {}).get('enforce_merge'):
-            decision = enforced_merge_skip(ctx, inputs.mode) or decision
+        decision = _held_before_merge(ctx, inputs) or decision
     log_file = inputs.log_file
     if decision.action == MERGE_SKIP:
         _control_pr_contradiction(ctx, inputs, decision)
@@ -1471,6 +1526,97 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
                     note=_control_lines.MERGE_ATTEMPT, tid=inputs.tid,
                     **noted)
     return StepResult('auto_merge', OK, f'merged {inputs.pr_raw}', False, 0)
+
+
+# Seconds for `pr-set-merge.sh`: it reads each pull request, its checks and
+# its diff, then merges. One that is stopped here is finished by the next try.
+MERGE_SET_TIMEOUT = 240
+
+
+def _merge_set(ctx, inputs, pairs, lib, timeout):
+    """Merge every pull request of a ticket that changed several
+    repositories (#1075). The ticket's own rules hold already. Each pull
+    request is judged by the same rules as a single one (`_judge_live`);
+    then `pr-set-merge.sh --control` checks CI, conflicts and the reviewed
+    commit of all of them and merges in the order recorded, or merges none.
+
+    Whatever keeps one of them open is a `MERGE_SET_OPEN` skip, a deferral:
+    the supervisor tries again, and the next try merges the rest. The three
+    other deferral codes keep their own meaning."""
+    noted = _note_generation(ctx)
+    log_file = inputs.log_file
+
+    def left(reason, code=MERGE_SET_OPEN):
+        return _merge_skipped(ctx, _skip(code, reason), log_file, inputs.tid)
+
+    names = [f'{repo}#{number}' for repo, number in pairs]
+    if _pr_name(inputs).lower() not in [n.lower() for n in names]:
+        return left(f'{_pr_name(inputs)} is not one of the ticket\'s '
+                    f'recorded pull requests')
+    to_merge = False
+    for repo, number in pairs:
+        one = inputs._replace(repo=repo, pr_raw=number, live=None)
+        decision, one = _judge_live(ctx, one, decide_merge(one), timeout)
+        if decision.action == MERGE_SKIP:
+            _control_pr_contradiction(ctx, one, decision)
+            if decision.code in MERGE_DEFER_CODES:
+                return left(f'{repo}: {decision.reason}', decision.code)
+            return left(f'{repo}: {decision.code}: {decision.reason}')
+        to_merge = to_merge or decision.action == MERGE
+    if to_merge:
+        waits = _held_before_merge(ctx, inputs)
+        if waits is not None:
+            return _merge_skipped(ctx, waits, log_file, inputs.tid)
+        stale = superseded_reason(ctx)
+        if stale:
+            _append(log_file, f'|META|pr-auto-merge|warn|superseded: '
+                              f'{_one_line(stale)}, not merging '
+                              f'{", ".join(names)}',
+                    note=_control_lines.MERGE_ATTEMPT, tid=inputs.tid,
+                    **noted)
+            return StepResult('auto_merge', SUPERSEDED, stale, False, None)
+        reason = _run_set_merge(ctx, inputs, pairs, lib)
+        if reason:
+            return left(reason)
+        _append(log_file, f'|META|pr-auto-merge|done|{inputs.pr_raw}',
+                note=_control_lines.MERGE_ATTEMPT, tid=inputs.tid, **noted)
+    named = bool((ctx or {}).get('enforce_merge'))
+    if named or not to_merge:
+        by = 'fleetd' if to_merge else 'worker'
+        for name in names if named else ('',):
+            _append(log_file, f'|META|auto-merge|info|observed: merged by '
+                              f'{by} {name}'.rstrip(),
+                    note=_control_lines.MERGE_ATTEMPT, tid=inputs.tid,
+                    **noted)
+    return StepResult('auto_merge', OK,
+                      ('merged ' if to_merge else 'already merged: ')
+                      + ', '.join(names), False, 0)
+
+
+def _run_set_merge(ctx, inputs, pairs, lib):
+    """Run `pr-set-merge.sh`; '' when every pull request is merged, else why
+    not, in the script's own words (fixed text and `owner/repo#N`)."""
+    script = lib / 'pr-set-merge.sh'
+    if not script.is_file():
+        return 'pr-set-merge.sh is not installed (an older pipeline)'
+    args = ['bash', str(script), '--log-file', str(inputs.log_file),
+            '--pr', f'{inputs.repo}:{inputs.pr_raw}',
+            '--head', inputs.ticket_branch,
+            '--control', ','.join(f'{r}:{n}' for r, n in pairs), inputs.tid]
+    try:
+        proc = _helper.run_helper(
+            'pr-set-merge', args, capture_output=True, text=True,
+            timeout=MERGE_SET_TIMEOUT,
+            env=_item_env(ctx, {'kind': 'auto_merge'}))
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return (f'pr-set-merge.sh did not finish ({type(exc).__name__}); '
+                f'some can be merged')
+    found = dict(re.findall(r'^(SET_[A-Z]+)=(.*)$', proc.stdout or '', re.M))
+    if proc.returncode == 0 and found.get('SET_RESULT') in ('merged',
+                                                            'already'):
+        return ''
+    return (found.get('SET_REASON')
+            or f'pr-set-merge.sh gave no answer (exit {proc.returncode})')
 
 
 def _control_pr_contradiction(ctx, inputs, decision):

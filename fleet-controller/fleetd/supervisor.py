@@ -265,6 +265,10 @@ MERGE_GIVEN_UP_LINE = 'META|pr-auto-merge|warn|left for a person: '
 # Review for fleetd's merge. A first merge answer other than PR_UNVERIFIED
 # then ends in a give-up, never in silence (R4-2).
 MERGE_DEFERRED_BY_WORKER = '; merge deferred to fleetd: '
+# Its line for a ticket with pull requests in several repositories (#1075).
+MERGE_DEFERRED_SET = '; merge deferred: pull requests in several repositories'
+# `orchestration.MERGE_SET_OPEN`.
+MERGE_SET_OPEN = 'MERGE_SET_OPEN'
 # The merge-poll close of a ticket: fleetd's sweep runs every
 # FLEET_MERGE_POLL_CYCLES cycles, and merge-poll.sh observes a pair at most
 # once per MERGE_POLL_MIN_INTERVAL_SECS (600 s).
@@ -300,7 +304,7 @@ MERGE_NOTICE_CODES = (
     'PR_UNVERIFIED', 'PR_BRANCH_CHANGED', 'PR_BRANCH_UNRECORDED',
     'PR_REVIEW_NOT_OK', 'MERGE_INPUT_MISSING', 'MERGE_AUTHORIZATION',
     'NOT_ELIGIBLE', 'MERGE_CALL_FAILED', 'DIRECTIVE_CHANGED',
-    'NOT_READY', 'QUESTION_OPEN', 'PERSON_MERGES') \
+    'NOT_READY', 'QUESTION_OPEN', 'PERSON_MERGES', MERGE_SET_OPEN) \
     + MERGE_NOT_THIS_PR_CODES + MERGE_PR_CLOSED_CODES
 MERGE_NOTICE_OTHER = 'UNLISTED'
 _MERGE_STEP_RE = re.compile(r'[A-Za-z0-9_]*')
@@ -13270,11 +13274,17 @@ class Supervisor:
         its mark was not written) runs its merge again when the ticket is
         dispatched, and a PR_UNVERIFIED answer adds the entry again; for a
         record that had closed, `_merge_deferred_rebuild` takes the entry
-        up from the merge-attempt notes."""
-        if self._facts is None or _orchestration_mod is None:
+        up from the merge-attempt notes.
+
+        With the flag off only MERGE_SET_OPEN is kept (#1075), in memory:
+        there are no notes, so a restart ends the entry."""
+        if _orchestration_mod is None:
             return
         merges = [r for r in results or [] if r.kind == 'auto_merge']
         if not merges:
+            return
+        if self._facts is None and merges[-1].code != MERGE_SET_OPEN:
+            self._merge_deferred.pop(tid, None)
             return
         if not self._merge_deferred_skip(merges[-1]):
             self._merge_deferred.pop(tid, None)
@@ -13283,7 +13293,7 @@ class Supervisor:
         now = time.time()
         old = self._merge_deferred.get(tid)
         noted_first = None
-        if old is None:
+        if old is None and self._facts is not None:
             # A record replayed after a restart: the deferral of the same
             # generation may have begun before it (its `deferred:` note).
             noted_first = self._merge_deferred_noted_first(
@@ -13298,6 +13308,8 @@ class Supervisor:
                     "the epic's Branch Directive change waits for a person"
                     if directive else
                     'an open question waits for a person' if question else
+                    'not every pull request of the ticket can be merged yet'
+                    if merges[-1].code == MERGE_SET_OPEN else
                     'the pull request is not verified by fleetd yet')
                 + '; fleetd tries the merge again',
                 note=_control_lines.MERGE_ATTEMPT, tid=tid,
@@ -13313,7 +13325,8 @@ class Supervisor:
             'delay': MERGE_DEFER_FIRST_S,
             'next': now + MERGE_DEFER_FIRST_S,
         }
-        if merges[-1].code in _enforce.MERGE_WAITS:
+        if (merges[-1].code in _enforce.MERGE_WAITS
+                or merges[-1].code == MERGE_SET_OPEN):
             self._merge_deferred[tid]['last'] = str(merges[-1].detail or '')
 
     def _merge_waits_pass(self, now):
@@ -13504,7 +13517,8 @@ class Supervisor:
                  else after_outcome)
         for index, line in reversed(decisions):
             if index >= start:
-                return MERGE_DEFERRED_BY_WORKER in line
+                return (MERGE_DEFERRED_BY_WORKER in line
+                        or MERGE_DEFERRED_SET in line)
         return False
 
     def _merge_given_up_noted(self, tid, generation):
@@ -13616,9 +13630,10 @@ class Supervisor:
 
     def _merge_deferred_pass(self, now=None):
         """Try the deferred merges whose wait is over (main loop, no lock
-        held: the merge talks to GitHub). Flag off, or before the ledger is
-        read: nothing. Each try is `run_auto_merge` with a fresh ctx, the
-        control facts and the stale check; a PR_UNVERIFIED answer waits
+        held: the merge talks to GitHub). Before the ledger is read: nothing.
+        Flag off: only the entries of MERGE_SET_OPEN exist. Each try is
+        `run_auto_merge` with a fresh ctx, the control facts and the stale
+        check; a PR_UNVERIFIED or MERGE_SET_OPEN answer waits
         twice as long (at most MERGE_DEFER_MAX_S), any other ends the
         entry. An entry older than MERGE_DEFER_MAX_AGE_S ends with one log
         line and one operator notice: the merge is left for a person.
@@ -13629,10 +13644,9 @@ class Supervisor:
         except Exception as exc:  # noqa: BLE001 - a notice only
             print(f"fleetd[{os.getpid()}]: merge wait notices failed: "
                   f"{type(exc).__name__}", file=sys.stderr)
-        if (self._facts is None or _orchestration_mod is None
-                or self._facts_loading()):
+        if _orchestration_mod is None or self._facts_loading():
             return
-        if not self._merge_deferred_rebuilt:
+        if self._facts is not None and not self._merge_deferred_rebuilt:
             try:
                 self._merge_deferred_rebuild()
             except Exception as exc:  # noqa: BLE001 - rebuild adds nothing
@@ -13753,12 +13767,22 @@ class Supervisor:
                 hours = int(MERGE_DEFER_MAX_AGE_S // 3600)
                 why = (f'the pull request was never verified by fleetd in '
                        f'{hours}h')
-            print(f"fleetd[{os.getpid()}]: {tid} deferred merge given up "
-                  f"after {hours}h (pull request never verified)",
-                  file=sys.stderr)
             last_code = self._merge_deferred_last_code(entry)
+            in_set = last_code == MERGE_SET_OPEN
+            if in_set:
+                why = (f'not every pull request of the ticket could be '
+                       f'merged in {hours}h; last answer: '
+                       f'{_one_line_text(entry.get("last"))}')
+            print(f"fleetd[{os.getpid()}]: {tid} deferred merge given up "
+                  f"after {hours}h ("
+                  + ('not every pull request merged' if in_set
+                     else 'pull request never verified') + ')',
+                  file=sys.stderr)
             self._merge_give_up_and_tell(
                 tid, entry, f'{why}; not auto-merging',
+                (lambda pr: f'fleetd could not merge every pull request of '
+                            f'this ticket in {hours}h. Some can be merged '
+                            f'already.') if in_set else
                 lambda pr: f'the pull request{pr} was never verified by '
                            f'fleetd in {hours}h, so fleetd did not merge it.'
                            + (f' Last answer: {last_code}.'
@@ -13948,7 +13972,8 @@ class Supervisor:
         closed freezes no pair (R5-5). The note carries the code, so a
         restart can still tell the person (R6-6). Returns the mark."""
         generation = entry.get('generation')
-        pair = (None if code in MERGE_NOT_THIS_PR_CODES
+        pair = (None if code == MERGE_SET_OPEN
+                or code in MERGE_NOT_THIS_PR_CODES
                 or code in MERGE_PR_CLOSED_CODES
                 else self._merge_give_up_log_pair(tid, entry))
         code = code if code in MERGE_NOTICE_CODES else (
@@ -14045,6 +14070,16 @@ class Supervisor:
                     f'your own terminal, in the tickets root with '
                     f'REPOS_ROOT set: `{MERGE_OBSERVE_COMMAND} {tid} '
                     f'{pair[0]} {pair[1]} {runs}`.' + cancel)
+        if code == MERGE_SET_OPEN:
+            return (f' The merge is left for a person. The last '
+                    f'`pr-auto-merge` line of the ticket log says what '
+                    f'stopped it. Merge every pull request of {tid} that is '
+                    f'still open. The ticket stays in Review and its '
+                    f'blocked-by dependents stay held until all are merged. '
+                    f'If it is not Done an hour after that, record each '
+                    f'merge from your own terminal, in the tickets root '
+                    f'with REPOS_ROOT set: `{MERGE_OBSERVE_COMMAND} {tid} '
+                    f'OWNER/REPO NUMBER {runs}`.' + cancel)
         if code in MERGE_PR_CLOSED_CODES:
             why = (f' The pull request the ticket log names is closed, so '
                    f'fleetd\'s merge-poll sweep cannot close {tid}: reopen '
