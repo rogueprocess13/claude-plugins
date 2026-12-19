@@ -17,6 +17,19 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.22 (2026-12-19) — ticket-document sees every repo of a multi-repo ticket
+
+- `lib/ai-context-prep.sh` (#1007): the pre-implementation checkpoint of a
+  multi-repo ticket lists its worktrees comma-separated, and only the first
+  was read, so `ai-context.md` and its significance call missed the other
+  repos. Each worktree now gets its own log and diff under
+  `=== REPO i/n: <path> ===`. `--worktree` takes a list too. A listed
+  worktree that is missing or lacks the branch is named
+  (`WORKTREE_UNRESOLVED=`) and the rest is shown; exit 3 only when none is
+  usable. The output for one worktree is unchanged.
+- `ticket-document`: reads every part and starts each file path with its
+  repo name.
+
 ## 0.223.21 (2026-12-19) — an ADR written before the wiki lock is committed
 
 - `lib/wiki-finalize.sh` (#1061): an ADR that the ADR gate wrote in an
