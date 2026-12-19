@@ -1001,6 +1001,34 @@ test_observe_multi_repo_takes_each_pair() {
   [ "$ok" = 1 ]
 }
 
+# The other pull request: a repository that is no plain owner/repo never
+# reaches gh, and a fresh answer that was not written closes nothing, though
+# an older `merged` record of it is in the file.
+test_observe_multi_repo_other_pair_fails_closed() {
+  _setup
+  _close_setup
+  local ok=1 rc=0
+  human_terminal_require() { return 0; }
+  _close_ticket MUL-4 pr-review-pass-merge-pending
+  sed -i '1a 2026-01-01T00:00:01Z|META|pr-created|info|{"pr":22,"repo":"evil.example/o/web"}' "$_ws/logs/MUL-4-pipeline.log"
+  _gh_by_pr MERGED MERGED
+  merge_poll_observe_pair MUL-4 acme/repo 7 "$_ws/logs/runs.jsonl" >/dev/null 2>"$_ws/err" || rc=$?
+  [ "$rc" = 1 ] && [ "$(_stage MUL-4)" = Review ] || ok=0
+  ! grep -q evil "$_ws/gh.calls" && ! grep -q evil "$_ws/err" || ok=0
+  _close_ticket MUL-5 pr-review-pass-merge-pending
+  _second_pr MUL-5
+  echo '{"kind":"merge","tid":"MUL-5","pr":22,"repo":"o/web","state":"merged","multi":true,"base":"epic/x","observed_at":"2026-09-02T00:00:00Z"}' >>"$_ws/logs/runs.jsonl"
+  eval "_real_$(declare -f runs_append)"
+  runs_append() { case "$2" in *o/web*) return 0 ;; *) _real_runs_append "$@" ;; esac }
+  rc=0
+  merge_poll_observe_pair MUL-5 acme/repo 7 "$_ws/logs/runs.jsonl" >/dev/null 2>"$_ws/err" || rc=$?
+  eval "$(declare -f _real_runs_append | sed '1s/_real_//')"
+  unset -f human_terminal_require _real_runs_append
+  [ "$rc" = 1 ] && [ "$(_stage MUL-5)" = Review ] && grep -q 'not written' "$_ws/err" || ok=0
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
 # R6-1: the log names PR 7, the person merged the ticket's real PR 9. The
 # observation of 9 alone closes nothing (rc 1, still Review); once the log
 # records PR 9 (META|pr-created) the same step closes it.
@@ -1256,6 +1284,7 @@ for fn in \
   test_multi_repo_closes_only_when_every_pr_is_merged \
   test_multi_repo_other_merge_does_not_end_the_candidate \
   test_observe_multi_repo_takes_each_pair \
+  test_observe_multi_repo_other_pair_fails_closed \
   test_observe_refused_outside_a_persons_terminal \
   test_observe_planted_merged_record_with_github_open_closes_nothing \
   test_observe_refuses_a_pull_request_the_log_does_not_name \

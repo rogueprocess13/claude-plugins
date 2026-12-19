@@ -835,13 +835,7 @@ merge_poll_observe_pair() {
     # older `merged` record (which a worker can write) would decide the
     # merge state. Not on record: nothing closes.
     # A refused file counts as 0 both times: nothing closes.
-    local before after
-    wz_view "$runs_file" || true
-    before=$(grep -cxF -- "$ev" "$_WZ_PATH" 2>/dev/null) || before=0
-    runs_append "$runs_file" "$ev"
-    wz_view "$runs_file" || true
-    after=$(grep -cxF -- "$ev" "$_WZ_PATH" 2>/dev/null) || after=0
-    if [ "$after" -le "$before" ]; then
+    if ! _merge_poll_append_seen "$runs_file" "$ev"; then
       echo "merge-poll: the observation of $repo#$n was not written to $runs_file; nothing closed. Run this again." >&2
       exit 3
     fi
@@ -859,9 +853,15 @@ merge_poll_observe_pair() {
       while IFS=$'\t' read -r o_n o_repo; do
         [ -n "$o_repo" ] && [ "$o_repo#$o_n" != "$repo#$n" ] || continue
         [ "$(grep -c . <<<"$needed")" -ge 2 ] || continue
-        o_ev=$(merge_poll_one "$tid" "$o_n" "$o_repo") || o_ev=""
-        o_state=$(jq -r '.state // empty' <<<"$o_ev" 2>/dev/null) || o_state=""
-        [ -z "$o_ev" ] || runs_append "$runs_file" "$(jq -c '. + {multi: true}' <<<"$o_ev")" || true
+        # Only a plain owner/repo reaches gh; anything else stays not merged.
+        o_ev="" o_state=""
+        if [[ "$o_repo" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && [[ "$o_n" =~ ^[1-9][0-9]*$ ]]; then
+          o_ev=$(merge_poll_one "$tid" "$o_n" "$o_repo") || o_ev=""
+        fi
+        if [ -n "$o_ev" ] && o_ev=$(jq -c '. + {multi: true}' <<<"$o_ev" 2>/dev/null); then
+          o_state=$(jq -r '.state // empty' <<<"$o_ev" 2>/dev/null) || o_state=""
+          _merge_poll_append_seen "$runs_file" "$o_ev" || o_state="$o_state, but that was not written to the runs file"
+        fi
         if [ "$o_state" != merged ]; then
           all_merged=false
           echo "merge-poll: $tid also needs $(_merge_poll_plain_repo "$o_repo")#$o_n, which is not merged (GitHub says ${o_state:-unreadable}); nothing closed. Run this again after it is merged." >&2
@@ -897,6 +897,18 @@ merge_poll_observe_pair() {
     fi
     exit 1
   )
+}
+
+# _merge_poll_append_seen <runs file> <event> — append and check that it is in
+# the file afterwards (R8-2). rc 1 when it is not.
+_merge_poll_append_seen() {
+  local before after
+  wz_view "$1" || true
+  before=$(grep -cxF -- "$2" "$_WZ_PATH" 2>/dev/null) || before=0
+  runs_append "$1" "$2" || true
+  wz_view "$1" || true
+  after=$(grep -cxF -- "$2" "$_WZ_PATH" 2>/dev/null) || after=0
+  [ "$after" -gt "$before" ]
 }
 
 # _merge_poll_plain_repo <text> — the text when it is a plain owner/repo,
