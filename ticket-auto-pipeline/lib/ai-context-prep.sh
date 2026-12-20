@@ -32,7 +32,10 @@
 #
 # The diff is against the remote ref after a fetch: on a per-epic branch the
 # local epic ref only moves when someone fetches, so a stale local ref would
-# attribute a previous ticket's commits to this one.
+# attribute a previous ticket's commits to this one. A branch that a merge
+# commit already put into the base has no commit of its own left there: its
+# log and diff are then taken against the base as it was before that merge
+# (a squash or rebase merge needs nothing, its commits are new ones).
 #
 # Exit codes: 0 ok (at least one worktree usable), 3 worktree or branch
 # unresolved (nothing fetched; pass them from the spawn instruction), 2 usage.
@@ -131,13 +134,34 @@ if [ -z "$_wt" ] || [ ! -d "$_wt" ] || [ -z "$_br" ]; then
   exit 3
 fi
 
+# _ap_base <worktree> <branch> — the base ref, or the first parent of the
+# merge commit that brought the branch into it.
+_ap_base() {
+  local m
+  if git -C "$1" merge-base --is-ancestor "$2" "$_base_ref" 2>/dev/null; then
+    while read -r m; do
+      git -C "$1" merge-base --is-ancestor "$2" "$m" 2>/dev/null || continue
+      # The oldest merge that holds the branch. When its first parent holds
+      # it too, the branch was never merged by a merge commit.
+      git -C "$1" merge-base --is-ancestor "$2" "$m^1" 2>/dev/null || {
+        echo "$m^1"
+        return 0
+      }
+      break
+    done < <(git -C "$1" rev-list --first-parent --merges --reverse "$2..$_base_ref" 2>/dev/null)
+  fi
+  echo "$_base_ref"
+}
+
 # _ap_changes <worktree> <branch>
 _ap_changes() {
+  local base
   git -C "$1" fetch origin "${BASE_BRANCH:-develop}" --quiet 2>/dev/null || true
+  base=$(_ap_base "$1" "$2")
   echo "=== GIT LOG ==="
-  git -C "$1" log "$_base_ref..$2" --oneline
+  git -C "$1" log "$base..$2" --oneline
   echo "=== GIT DIFF ==="
-  git -C "$1" diff "$_base_ref...$2"
+  git -C "$1" diff "$base...$2"
 }
 if [ "${#_wts[@]}" -gt 1 ]; then
   for _i in "${!_ok_wt[@]}"; do

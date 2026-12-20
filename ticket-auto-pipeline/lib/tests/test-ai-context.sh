@@ -227,6 +227,42 @@ _design
 grep -q '^DESIGN_PATH=' <<<"$OUT" && _ko "prep: DESIGN_PATH for a simple fix" || _ok "prep: no DESIGN_PATH for a simple fix"
 _ws_rm
 
+# The branch is in the base already: its changes are still shown, and only its
+# own, whichever way it was merged and whatever came after.
+for _how in merge squash rebase; do
+  _ws_new
+  git -C "$WT" checkout -q develop
+  printf 'z\n' >"$WT/other.txt"
+  git -C "$WT" add -A && git -C "$WT" commit -q -m "another ticket"
+  case "$_how" in
+  merge) git -C "$WT" merge -q --no-ff -m "Merge pull request" t-9-fix ;;
+  squash) git -C "$WT" merge -q --squash t-9-fix >/dev/null 2>&1 && git -C "$WT" commit -q -m "squashed" ;;
+  rebase) git -C "$WT" cherry-pick t-9-fix >/dev/null 2>&1 ;;
+  esac
+  git -C "$WT" checkout -q -b t-10-next
+  printf 'n\n' >"$WT/next.txt"
+  git -C "$WT" add -A && git -C "$WT" commit -q -m "a later ticket"
+  git -C "$WT" checkout -q develop
+  git -C "$WT" merge -q --no-ff -m "Merge a later one" t-10-next
+  git -C "$WT" push -q origin develop
+  git -C "$WT" checkout -q t-9-fix
+  _prep
+  [ "$rc" = 0 ] && grep -qx '+b' <<<"$OUT" && grep -q 'fix: the thing' <<<"$OUT" &&
+    ! grep -qE 'another ticket|a later ticket|other.txt|next.txt' <<<"$OUT" &&
+    _ok "prep: changes of a merged branch ($_how)" || _ko "prep: merged branch, $_how (rc $rc): $OUT"
+  _ws_rm
+done
+# A branch with no commit of its own has no changes, also after other merges.
+_ws_new
+git -C "$WT" checkout -q develop
+git -C "$WT" merge -q --no-ff -m "Merge a later one" t-9-fix
+git -C "$WT" push -q origin develop
+git -C "$WT" checkout -q -B t-9-fix develop~1
+_prep
+[ "$rc" = 0 ] && [ -z "$(sed -n '/^=== GIT DIFF ===$/,$p' <<<"$OUT" | sed 1d)" ] &&
+  _ok "prep: a branch with no commit shows no other ticket's changes" || _ko "prep: empty branch (rc $rc): $OUT"
+_ws_rm
+
 # BASE_REF from the env file wins.
 _ws_new
 git -C "$WT" push -q origin develop:main

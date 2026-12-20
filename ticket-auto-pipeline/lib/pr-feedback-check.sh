@@ -10,12 +10,15 @@
 # calls it through `router-step.sh` after its merge step.
 #
 # Output (stdout, always one line, eval-safe):
-#   NEXT=STEP_6     the pull request is MERGED or CLOSED
+#   NEXT=STEP_6     the pull request is CLOSED without a merge: nothing to
+#                   document
 #   NEXT=STEP_5_5   it is open and an account whose GitHub authorAssociation
 #                   on the repository is OWNER, MEMBER or COLLABORATOR
 #                   commented after the last comment of the bot account (or
 #                   of github-actions[bot])
-#   NEXT=STEP_5     anything else: no new comment, no recorded PR number, or
+#   NEXT=STEP_5     anything else: MERGED (the ticket is not documented yet:
+#                   the check only runs before STEP_5, and a merge by the
+#                   pipeline comes first), no new comment, no recorded PR number, or
 #                   `gh` is not there, not signed in, or its call failed
 #   NEXT=UNAVAILABLE  FLEET_CONTROL_FACTS on (control-recorded-facts slice 5,
 #                   D9) and the pull request is not in fleetd's verified set
@@ -32,7 +35,7 @@
 #
 # A ticket with pull requests in several repositories (ticket_pipeline_pr_refs,
 # GitHub #1075): each is judged as above. STEP_5_5 when one has feedback,
-# STEP_6 only when every one is merged or closed, UNAVAILABLE when one is
+# STEP_6 only when every one is closed without a merge, UNAVAILABLE when one is
 # UNAVAILABLE, else STEP_5. The one with feedback is named in
 #   META|pr-feedback-check|info|new comment on <owner/repo>#<n>
 #
@@ -181,7 +184,7 @@ pr_feedback_check() {
 
 # _pfc_set <LOG> <refs> — the one NEXT= line of a multi-repo ticket.
 _pfc_set() {
-  local log="$1" n r next all_done=true result=STEP_5
+  local log="$1" n r next all_closed=true result=STEP_5
   while IFS=$'\t' read -r _ n r; do
     if ! [[ "$r" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
       _pfc_warn "$log" "a recorded repository is not a plain owner/repo — falling back to STEP_5"
@@ -196,13 +199,13 @@ _pfc_set() {
       ;;
     NEXT=STEP_5_5)
       _pfc_info_once "$log" "new comment on $r#$n"
-      result=STEP_5_5 all_done=false
+      result=STEP_5_5 all_closed=false
       ;;
     NEXT=STEP_6) ;;
-    *) all_done=false ;;
+    *) all_closed=false ;;
     esac
   done <<<"$2"
-  [ "$all_done" = false ] || result=STEP_6
+  [ "$all_closed" = false ] || result=STEP_6
   echo "NEXT=$result"
 }
 
@@ -213,7 +216,7 @@ _pfc_one() {
 
   # FLEET_CONTROL_FACTS on (control-recorded-facts slice 5, D9): a pull
   # request that is not in fleetd's verified set is not read at all, and
-  # never routes to STEP_6 (merged or closed) or STEP_5_5 (feedback).
+  # never routes to STEP_6 (closed) or STEP_5_5 (feedback).
   if [ -n "${FLEET_CONTROL_FACTS_DIR:-}" ] && ! _pfc_control_listed "$log" "${repo_args[1]:-}" "$pr"; then
     _pfc_warn "$log" "PR_UNVERIFIED: PR $pr is not in fleetd's verified set — not read"
     echo "NEXT=UNAVAILABLE"
@@ -225,7 +228,11 @@ _pfc_one() {
     echo "NEXT=STEP_5"
     return 0
   fi
-  if [ "$state" = "MERGED" ] || [ "$state" = "CLOSED" ]; then
+  if [ "$state" = "MERGED" ]; then
+    echo "NEXT=STEP_5"
+    return 0
+  fi
+  if [ "$state" = "CLOSED" ]; then
     echo "NEXT=STEP_6"
     return 0
   fi
