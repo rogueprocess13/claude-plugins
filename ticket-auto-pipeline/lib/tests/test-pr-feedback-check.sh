@@ -139,7 +139,8 @@ _route_is() { # <case> <NEXT> <warn lines>
   return $ok
 }
 
-test_merged_goes_to_the_report_step() { _route_is merged STEP_6 0; }
+# Not to the report step: a ticket the pipeline just merged is not documented yet.
+test_merged_goes_to_document() { _route_is merged STEP_5 0; }
 test_closed_goes_to_the_report_step() { _route_is closed STEP_6 0; }
 test_a_new_human_comment_goes_to_reconcile() { _route_is human STEP_5_5 0; }
 test_a_human_comment_the_bot_answered_is_not_new() { _route_is bot-last STEP_5 0; }
@@ -263,9 +264,9 @@ _set_ws() {
     echo '2026-11-10T10:00:00Z|META|pr-created|info|{"pr":12,"repo":"acme/web"}'
   } >>"$LOG"
 }
-test_multi_repo_is_finished_only_when_none_is_open() {
+test_multi_repo_is_finished_only_when_all_are_closed() {
   local ok=0 row
-  for row in "merged none STEP_5" "none merged STEP_5" "merged merged STEP_6" "merged closed STEP_6" \
+  for row in "merged none STEP_5" "none merged STEP_5" "merged merged STEP_5" "merged closed STEP_5" "closed closed STEP_6" \
     "merged human STEP_5_5" "human none STEP_5_5" "none none STEP_5"; do
     # shellcheck disable=SC2086 # three words
     set -- $row
@@ -333,7 +334,7 @@ test_the_repository_of_the_recorded_pr_is_named() {
   echo '2026-11-10T10:00:03Z|META|pr-created|info|{"pr":12,"url":"https://github.com/acme/web/pull/12","repo":"acme/web"}' >>"$LOG"
   _cli
   local ok=0
-  [ "$OUT" = "NEXT=STEP_6" ] && grep -q '^pr view 12 --repo acme/web --json state' "$WS/gh.calls" || ok=1
+  [ "$OUT" = "NEXT=STEP_5" ] && grep -q '^pr view 12 --repo acme/web --json state' "$WS/gh.calls" || ok=1
   _ws_rm
   return $ok
 }
@@ -343,7 +344,7 @@ test_a_record_of_another_pr_names_no_repository() {
   echo '2026-11-10T10:00:03Z|META|pr-created|info|{"pr":7,"url":"https://github.com/acme/api/pull/7","repo":"acme/api"}' >>"$LOG"
   _cli
   local ok=0
-  [ "$OUT" = "NEXT=STEP_6" ] && grep -q '^pr view 12 --json state' "$WS/gh.calls" || ok=1
+  [ "$OUT" = "NEXT=STEP_5" ] && grep -q '^pr view 12 --json state' "$WS/gh.calls" || ok=1
   _ws_rm
   return $ok
 }
@@ -373,7 +374,8 @@ test_the_check_writes_one_line_and_nothing_else() {
 # The pre-move block, verbatim but for the variable it sets and the log line.
 # It had no author filter: any account's comment was feedback. The cases
 # compared below are those where every commenter is an OWNER, MEMBER or COLLABORATOR; the
-# stranger cases above are the deliberate tightening, for both paths.
+# stranger cases above are the deliberate tightening, for both paths. A merged
+# pull request is the other deliberate difference (it was STEP_6).
 _old_route() {
   local LOG_FILE="$1" RESUME_STEP
   local _pr_number _gh_available _pr_state _bot_user _pr_comments _last_bot_ts _has_new_human
@@ -407,7 +409,7 @@ _old_route() {
 
 test_detect_resume_routes_as_the_inline_check_did() {
   local c old new ok=0
-  for c in merged closed human bot-last none no-bot view-fails comments-fail no-auth no-gh; do
+  for c in closed human bot-last none no-bot view-fails comments-fail no-auth no-gh; do
     _ws "$c"
     old=$(cd "$WS" && PATH="$(_path)" _old_route "$LOG" 2>/dev/null)
     new=$(cd "$WS" && HOME="$WS/home" TICKET_TMP_DIR="$WS/scratch" CLAUDE_SKILLS_LIB="$PFC_LIB_DIR" \
@@ -423,7 +425,7 @@ test_detect_resume_routes_as_the_inline_check_did() {
 
 test_detect_resume_and_the_cli_agree() {
   local c ok=0 dr
-  for c in merged human none view-fails; do
+  for c in merged closed human none view-fails; do
     _ws "$c"
     _cli
     dr=$(cd "$WS" && HOME="$WS/home" TICKET_TMP_DIR="$WS/scratch" CLAUDE_SKILLS_LIB="$PFC_LIB_DIR" \
@@ -466,7 +468,7 @@ test_control_verified_pr_is_read_as_before() {
   _cf "acme/web:12"
   local ok=0
   FLEET_CONTROL_FACTS_DIR="$WS/facts" _cli
-  [ "$OUT" = "NEXT=STEP_6" ] && grep -q '^pr view 12 --repo acme/web --json state' "$WS/gh.calls" || ok=1
+  [ "$OUT" = "NEXT=STEP_5" ] && grep -q '^pr view 12 --repo acme/web --json state' "$WS/gh.calls" || ok=1
   _ws_rm
   return $ok
 }
@@ -501,9 +503,9 @@ test_control_lib_absent_is_unavailable() {
 }
 
 TESTS=(
-  test_multi_repo_is_finished_only_when_none_is_open
+  test_multi_repo_is_finished_only_when_all_are_closed
   test_multi_repo_one_unverified_is_unavailable
-  test_merged_goes_to_the_report_step
+  test_merged_goes_to_document
   test_closed_goes_to_the_report_step
   test_a_new_human_comment_goes_to_reconcile
   test_a_human_comment_the_bot_answered_is_not_new

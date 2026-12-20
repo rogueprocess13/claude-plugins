@@ -944,8 +944,17 @@ class DecideMergeTest(unittest.TestCase):
 
 class FeedbackRouteTest(_Base):
 
-    def test_a_merged_pull_request_ends_the_ticket(self):
+    def test_a_merged_pull_request_is_still_documented(self):
         self._ticket(case='already-merged')
+        with mock.patch.object(self.sup, '_act_on_next_step_locked') as act:
+            self._reap()
+        decision = act.call_args[0][1]
+        self.assertEqual((decision.kind, decision.step_id),
+                         (phase_mod.NEXT_ADVANCE, 'STEP_5'))
+
+    def test_a_pull_request_closed_without_a_merge_ends_the_ticket(self):
+        self._ticket(requested='manual', logmode='manual')
+        self._pr(state='CLOSED')
         spawned, finalize = self._reap()
         self.assertEqual(spawned, [])
         finalize.assert_called_once()

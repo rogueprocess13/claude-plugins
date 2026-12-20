@@ -740,7 +740,7 @@ test_resume_checks_the_pull_request() {
   cp -R "$LIB/../skills/ticket-detect-resume" "$TOP/plugin/skills/"
   cat >"$TOP/bin/gh" <<'EOF'
 #!/bin/bash
-case "$*" in *"pr view 7 --repo acme/web --json state"*) echo MERGED ;; esac
+case "$*" in *"pr view 7 --repo acme/web --json state"*) echo CLOSED ;; esac
 EOF
   chmod 755 "$TOP/bin/gh"
   local how got
@@ -753,7 +753,7 @@ EOF
     got=$(cd "$TOP/zone" && PATH="$TOP/bin:$PATH" FLEET_CONTROL_FACTS_DIR="$TOP/control/facts" CLAUDE_SKILLS_LIB="$ZLIB" \
       bash "$ZLIB/../skills/ticket-detect-resume/detect-resume.sh" T-1 | sed -n 's/.*RESUME_STEP: *//p') || true
     case "$how" in
-    *:7) ok "a listed pull request is read: merged" "STEP_6 0" "$got $(grep -c PR_UNVERIFIED "$LOGF")" ;;
+    *:7) ok "a listed pull request is read: closed" "STEP_6 0" "$got $(grep -c PR_UNVERIFIED "$LOGF")" ;;
     *) ok "one that is not listed: not read, and the log says so" "STEP_5 1" "$got $(grep -c PR_UNVERIFIED "$LOGF")" ;;
     esac
   done

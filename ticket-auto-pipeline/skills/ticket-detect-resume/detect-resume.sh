@@ -427,8 +427,8 @@ else
     # skipping straight to Document + merge on an unresolved WARN (#407).
     RESUME_STEP="STEP_4_6"
   elif grep -q '^[^|]*|PR-REVIEW|pr-review|done|' "$LOG_VIEW"; then
-    # PR merge-status check: merged → STEP_6, open with human comments →
-    # STEP_5_5, else → STEP_5. One copy, shared with fleetd
+    # PR status check: closed without a merge → STEP_6, open with human
+    # comments → STEP_5_5, else (merged too) → STEP_5. One copy, shared with fleetd
     # (lib/pr-feedback-check.sh, `router-step.sh pr-feedback-check`).
     RESUME_STEP="STEP_5"
     if declare -f pr_feedback_check >/dev/null 2>&1; then

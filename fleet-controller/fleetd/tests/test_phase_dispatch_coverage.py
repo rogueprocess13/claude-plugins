@@ -559,7 +559,7 @@ class TransitionHookTest(_Base):
         self._assert_every_action_was_asked([('spawn', 'STEP_5_5')])
         self.assertEqual(self.events[0][2], 'STEP_4_6')
 
-    def test_a_merged_pull_request_goes_to_the_report_step(self):
+    def test_a_closed_pull_request_goes_to_the_report_step(self):
         merge, check = self._feedback('STEP_6')
         not_needed = router_step.RetroCheck(False, (), False, True, '')
         with merge, check, mock.patch.object(

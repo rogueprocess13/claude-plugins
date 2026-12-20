@@ -2789,14 +2789,15 @@ def route_pr_feedback(table, feedback, counters, detail='pr-review passed'):
 
     `feedback` is `router-step.sh pr-feedback-check`'s `NEXT` (design D10),
     computed by the supervisor outside its lock; this only routes on it.
-    `STEP_6`: the pull request is merged or closed. `STEP_5_5`: a person
+    `STEP_6`: the pull request is closed without a merge (a merged one is
+    `STEP_5`, it still has to be documented). `STEP_5_5`: a person
     commented, and the reconcile agent runs unless `PR_FEEDBACK_CYCLE` has
     reached its cap (the table's pre-dispatch cap, as the manual router
     checks it). Anything else, the empty string of a check that did not run
     included, is `STEP_5`.
     """
     if feedback == 'STEP_6':
-        return _advance('STEP_6', 'pull request merged or closed')
+        return _advance('STEP_6', 'pull request closed without a merge')
     if feedback == 'STEP_5_5':
         loop_decision = evaluate_loop(
             table, 'STEP_5_5', counters or {}, when='pre_dispatch')

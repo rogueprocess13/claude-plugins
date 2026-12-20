@@ -17,6 +17,19 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.31 (2026-12-20) — a merged ticket is documented too
+
+With fleet-controller 0.139.19.
+
+- After a passed review, a merged pull request sent the ticket straight to
+  the final report, so `ticket-document` and `wiki-maintenance` never ran.
+  This hit phase dispatch, which merges first and asks then, and a run
+  resumed after the merge. `pr-feedback-check.sh` now answers `STEP_5` for a
+  merged pull request and `STEP_6` only for one closed without a merge. With
+  several pull requests, `STEP_6` needs every one closed without a merge.
+- `ai-context-prep.sh` shows the changes of a branch that a merge commit
+  already put into the base. Its diff was empty before.
+
 ## 0.223.30 (2026-12-19) — the reasons in an openspec plan reach the wiki
 
 - `ticket-document` now reads the `design.md` of an openspec plan. It takes
