@@ -133,19 +133,46 @@ open https://bob:leak-url@example.com/x
 use ghp_leakprefix1 here
 type hunter22 in the box
 keep: task-12 is done
+## Login secret
+
+| who | word |
+|---|---|
+| bob | leak-after-heading-table |
+keep: after the second table
+Token:
+```
+leak-in-fence-1
+
+leak-in-fence-2
+```
+keep: after the fence
 CTX
+printf 'Password:\r\nleak-crlf\r\nkeep: after crlf\r\n' >>"$TD/context.md"
 printf '## Login\ntoken = leak-knowledge\nkeep: rules\n' >"$WS/tickets/app-knowledge.md"
 _prep
-! grep -rqE 'leak|hunter22' "$RUN/agent/"*.md && [ "$(grep -rh '^keep' "$RUN/agent/"*.md | wc -l)" = 5 ] &&
+! grep -rqE 'leak|hunter22' "$RUN/agent/"*.md && [ "$(grep -rh '^keep' "$RUN/agent/"*.md | wc -l)" = 8 ] &&
   _ok "filter: every secret line is out, the others stay" || _ko "filter: $(cat "$RUN/agent/"*.md)"
 _plan
 _qa seal --run "$RUN"
 _qa up --run "$RUN"
 _found
 sed -i 's/saved, the row/typed hunter22 twice, the row/' "$RUN/agent/findings.md"
+echo 'user: x' >"$RUN/agent/login.txt" # the agent can write it
 _qa done --run "$RUN"
 [ "$RC" = 0 ] && grep -q 'typed \[REDACTED\] twice' <<<"$OUT" && ! grep -rq hunter22 "$WS/logs" && ! grep -q hunter22 <<<"$OUT$ERR" &&
   _ok "done: a password in a finding is redacted" || _ko "done: redaction: $OUT $ERR"
+_ws_rm
+_qa_ws
+_prep
+_plan
+_qa seal --run "$RUN"
+_qa up --run "$RUN"
+_found
+rm "$RUN/secret"
+_qa done --run "$RUN"
+_refused "done: no password to redact with" 'nothing kept'
+! compgen -G "$WS/logs/qa-*" >/dev/null && ! grep -q 'row is empty' <<<"$OUT$ERR" && _no_run_left &&
+  _ok "done: nothing kept or shown then" || _ko "done: kept: $OUT $ERR"
 _ws_rm
 # The log folder cannot be written: still cleaned up, and the findings shown.
 _qa_ws

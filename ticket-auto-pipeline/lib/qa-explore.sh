@@ -118,8 +118,8 @@ _qa_load() {
   [ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ] && [ -f "$dir/state" ] ||
     _qa_die "not a QA run folder: $1"
   QA_RUN="$dir"
-  QA_TID="" QA_RUN_ID="" QA_BRANCH="" QA_URL="" QA_SEAL="" QA_STARTED=0
-  kv_read QA_TID QA_RUN_ID QA_BRANCH QA_URL QA_SEAL QA_STARTED <"$dir/state"
+  QA_TID="" QA_RUN_ID="" QA_BRANCH="" QA_URL="" QA_SEAL="" QA_STARTED=0 QA_LOGIN=1
+  kv_read QA_TID QA_RUN_ID QA_BRANCH QA_URL QA_SEAL QA_STARTED QA_LOGIN <"$dir/state"
   ticket_tmp_valid_id "$QA_TID" || _qa_die "the run folder has no ticket id"
 }
 _qa_state() { printf '%s=%s\n' "$1" "$2" >>"$QA_RUN/state"; }
@@ -149,7 +149,8 @@ _qa_password() {
 
 # _qa_filter — stdin to stdout, for every page the agent reads: a line that
 # may hold a password or a token is left out. So are the line after a label
-# that stands alone ("Password:") and the rows of a table with such a column.
+# that stands alone ("Password:") or a heading that ends in one, with the whole table or code block that
+# starts there, and the rows of a table with such a column.
 # A filter by shape: it misses a secret that nothing on the line gives away.
 QA_LEFT_OUT='[line left out: it may hold a password]'
 _qa_filter() {
@@ -161,13 +162,16 @@ _qa_filter() {
     }
     function left_out() { print note }
     {
+      sub(/\r$/, "")
       l = tolower($0)
+      fence = (l ~ /^[ \t]*(```|~~~)/)
+      if (in_fence) { if (fence) in_fence = 0; left_out(); next }
       table = (l ~ /^[ \t]*\|/)
       if (!table) in_table = 0
       if (in_table) { left_out(); next }
-      if (after && l ~ /[^ \t]/) { after = 0; left_out(); next }
+      if (after && l ~ /[^ \t]/) { after = 0; in_table = table; in_fence = fence; left_out(); next }
       if (table && l ~ kw) { in_table = 1; left_out(); next }
-      if (l ~ ("^[-#*_` \t]*" kw "[*_`: \t]*$") || l ~ (kw "[*_`\" ]*:[*_` \t]*$")) { after = 1; left_out(); next }
+      if (l ~ ("^[-*_` \t]*" kw "[*_`: \t]*$") || l ~ ("^[ \t]*#+ .*" kw "[*_`: \t]*$") || l ~ (kw "[*_`\" ]*:[*_` \t]*$")) { after = 1; left_out(); next }
       if (l ~ (kw "[*_`\") ]*([:=]|(is|was) )") ||
         l ~ /@[a-z0-9.-]+[ `]*\/[ `]*[^ ]/ ||
         l ~ /:\/\/[^\/@ ]+@/ ||
@@ -179,9 +183,14 @@ _qa_filter() {
 }
 
 # _qa_redact <file> — the typed password out of a file that is kept or shown.
+# The password comes from the script's own copy, never from login.txt, which
+# the agent can write. A run with a sign-in and no copy is refused.
 _qa_redact() {
-  local tmp="$QA_RUN/redact"
-  _QA_SECRET=$(sed -n 's/^password: //p' "$QA_RUN/agent/login.txt" 2>/dev/null) awk '
+  local tmp="$QA_RUN/redact" secret=""
+  if [ "$QA_LOGIN" != 0 ]; then
+    secret=$(cat "$QA_RUN/secret" 2>/dev/null) && [ -n "$secret" ] || return 1
+  fi
+  _QA_SECRET="$secret" awk '
     BEGIN { sec = ENVIRON["_QA_SECRET"] }
     {
       line = $0; out = ""
@@ -298,7 +307,10 @@ _qa_prepare() {
     if [ -f "$p" ]; then _qa_filter <"$p"; else echo "(none)"; fi >"$QA_RUN/agent/$name.md"
   done
   removed=$(cat "$QA_RUN/agent/"*.md | grep -cxF "$QA_LEFT_OUT" || true)
-  [ "$login" = 0 ] || printf 'user: %s\npassword: %s\n' "$user" "$pass" >"$QA_RUN/agent/login.txt"
+  if [ "$login" = 1 ]; then
+    printf 'user: %s\npassword: %s\n' "$user" "$pass" >"$QA_RUN/agent/login.txt"
+    printf '%s\n' "$pass" >"$QA_RUN/secret"
+  fi
 
   QA_RUN_ID="$tid-$(date -u +%Y%m%dT%H%M%SZ)"
   : >"$QA_RUN/state"
@@ -306,6 +318,7 @@ _qa_prepare() {
   _qa_state QA_RUN_ID "$QA_RUN_ID"
   _qa_state QA_BRANCH "$QA_BRANCH"
   _qa_state QA_URL "$QA_URL"
+  _qa_state QA_LOGIN "$login"
   _qa_state QA_STARTED "$(date +%s)"
   printf 'QA_RUN=%s\nQA_RUN_ID=%s\nQA_AGENT_DIR=%s\nQA_LOCAL_URL=%s\nQA_USER=%s\nQA_LINES_REMOVED=%s\n' \
     "$QA_RUN" "$QA_RUN_ID" "$QA_RUN/agent" "$QA_URL" "$user" "$removed"
