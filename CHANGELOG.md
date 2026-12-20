@@ -17,6 +17,20 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.32 (2026-12-20) — `/ticket-qa`: an independent QA run, as a trial
+
+With fleet-controller 0.139.20.
+
+- A person starts `/ticket-qa <ID>` on a bug ticket that passed VERIFY. A
+  fresh agent that never saw the fix writes at most 8 checks from the ticket
+  text, before the app is up. The checklist is sealed, the app is started
+  from the ticket's branch, and a second agent runs the checks. The person
+  labels each finding `new`, `known` or `noise`.
+- Nothing is written to the ticket, and no part of the pipeline reads the
+  results. After 10 tickets `/ticket-qa report` says whether the numbers
+  support an automatic step.
+- `verify-env-up.sh up` has two new options, `--no-seed` and `--lock-id`.
+
 ## 0.223.31 (2026-12-20) — a merged ticket is documented too
 
 With fleet-controller 0.139.19.

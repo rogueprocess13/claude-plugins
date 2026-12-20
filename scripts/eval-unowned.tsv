@@ -8,6 +8,7 @@ ticket-auto-pipeline/agents/ticket-maintenance-agent.md	phase agent; needs a tic
 ticket-auto-pipeline/agents/ticket-plan-review-agent.md	reviewer; eval group planned as a later change (reviewer-eval-harness proposal)
 ticket-auto-pipeline/agents/ticket-pr-review-agent.md	phase agent; needs a ticket workspace, repositories and a tracker or browser, which plugin eval cannot give it
 ticket-auto-pipeline/agents/ticket-prescan-agent.md	phase agent; needs a ticket workspace, repositories and a tracker or browser, which plugin eval cannot give it
+ticket-auto-pipeline/agents/ticket-qa-agent.md	needs a running app and a browser, which plugin eval cannot give it; its findings are labelled by a person
 ticket-auto-pipeline/agents/ticket-verify-agent.md	phase agent; needs a ticket workspace, repositories and a tracker or browser, which plugin eval cannot give it
 ticket-planner/agents/draft-revise-agent.md	reviewer; eval group planned as a later change (reviewer-eval-harness proposal)
 ticket-planner/agents/goldfish-review-agent.md	reviewer; eval group planned as a later change (reviewer-eval-harness proposal)
