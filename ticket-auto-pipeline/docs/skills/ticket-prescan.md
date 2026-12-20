@@ -66,6 +66,29 @@ flowchart TD
     P --> Q[Step 7: PRESCAN_RESULT handoff]
 ```
 
+## Without a person: a scan that a job runs
+
+```bash
+REPOS_ROOT=/srv/tickets bash <plugin>/lib/prescan-run-repo.sh scan /srv/tickets/my-repo --headless --model opus --effort high
+```
+
+One call per repository. It builds the same docs and the same `meta.json` as the first interactive scan, so the next freshness check says `fresh`. Differences:
+
+- Each doc is its own `claude -p` call, which can read a private copy of the tracked files and write one file. No shell, web, MCP server, hook or settings file.
+- Nothing is written into the repository. A missing `CLAUDE.md` stays missing, an existing `CLAUDE.md` or `AGENTS.md` is read as untrusted text, and the managed block is not added.
+- All docs must pass `prescan-verify.sh` before any is published. After a failure the older docs and stamp are still there.
+- A `stale` repository is scanned in full. The claude-mem corpus is not built; `--system-index` rebuilds `system.md`.
+- `--out DIR` writes `docs/` and `meta.json` there instead, with no freshness check.
+- Seven calls per repository, three at a time (`--jobs`), 30 minutes each at most (`--timeout`). `--budget` caps one call, not the scan.
+
+The last line on stdout is the result:
+
+```
+PRESCAN_RESULT {"slug":"my-repo","status":"done","reason":"","docs_dir":"...","docs":["INDEX.md","..."],"sha":"...","cost_usd":1.9}
+```
+
+`status` is `done`, `failed` (with `reason`, exit 1), `skipped-fresh` or `skipped-locked`. Exit 2 is a wrong call and prints no result.
+
 ## Deterministic scripts (zero LLM tokens)
 
 | Script | Purpose |

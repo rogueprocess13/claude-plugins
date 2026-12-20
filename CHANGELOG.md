@@ -17,6 +17,20 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.33 (2026-12-20) — a first prescan that a job can run
+
+With fleet-controller 0.139.21.
+
+- `prescan-run-repo.sh scan <repo> --headless` scans a repository without a
+  person and without the `Agent` tool: one restricted `claude -p` call per doc,
+  on a private copy of the tracked files. Nothing is written into the
+  repository, not even the `CLAUDE.md` block. The docs replace the old ones
+  only when the whole scan passed its checks. The last output line is
+  `PRESCAN_RESULT <json>`.
+- The stamp is that of an interactive scan, so the first ticket does not scan
+  again.
+- `--write-meta` takes `--no-wire` and `--sha`.
+
 ## 0.223.32 (2026-12-20) — `/ticket-qa`: an independent QA run, as a trial
 
 With fleet-controller 0.139.20.

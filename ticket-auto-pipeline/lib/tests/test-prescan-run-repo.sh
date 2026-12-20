@@ -307,6 +307,18 @@ cp "$WS/meta.before" "$M"
 bash "$PRR" "$repo" --write-meta --cadence stale >/dev/null
 _same "write-meta stale: same meta.json" "$old" "$(_norm)"
 _same "write-meta stale: counter" 1 "$(jq .incremental_scan_count "$M")"
+# --no-wire and --sha (prescan-headless.sh).
+before=$(cat "$repo/CLAUDE.md")
+printf '# Index\n\n## Lookup by Topic\n\n| Topic | File |\n|---|---|\n| a | overview.md |\n' >"$WS/repos/.ticket-auto/app-one/docs/INDEX.md"
+sha=$(printf 'a%.0s' {1..40})
+WIKI_ROOT="$WS/wiki" bash "$PRR" "$repo" --write-meta --no-wire --cadence forced --sha "$sha" >/dev/null
+_same "write-meta --no-wire: CLAUDE.md untouched" "$before" "$(cat "$repo/CLAUDE.md")"
+_same "write-meta --sha: stamped" "$sha" "$(jq -r .last_scanned_sha "$M")"
+grep -qF "| Cross-repo | $WS/wiki/index.md |" "$WS/repos/.ticket-auto/app-one/docs/INDEX.md" &&
+  _ok "write-meta --no-wire: wiki row in INDEX.md" || _ko "write-meta --no-wire: no wiki row"
+rc=0
+bash "$PRR" "$repo" --write-meta --cadence forced --sha 'x;y' >/dev/null 2>&1 || rc=$?
+_same "write-meta: bad sha exits 2" 2 "$rc"
 rc=0
 bash "$PRR" "$repo" --write-meta --cadence fresh >/dev/null 2>&1 || rc=$?
 _same "write-meta: bad cadence exits 2" 2 "$rc"

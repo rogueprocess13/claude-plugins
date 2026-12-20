@@ -8,7 +8,8 @@
 #   prescan-run-repo.sh gate <repo> [--force]
 #   prescan-run-repo.sh corrections <repo>
 #   prescan-run-repo.sh verify <repo> --cadence C
-#   prescan-run-repo.sh <repo> --write-meta --cadence C [--gitnexus-indexed true|false] [--symbols N]
+#   prescan-run-repo.sh <repo> --write-meta --cadence C [--gitnexus-indexed true|false] [--symbols N] [--sha SHA] [--no-wire]
+#   prescan-run-repo.sh scan <repo> --headless [options: prescan-headless.sh]
 #
 # Log: ~/.claude/logs/prescan-<slug>.log (ISO|PHASE|STEP|STATUS|MSG through
 # plog.sh), ~/.claude/logs/prescan.log for lines with no repo yet. Not a
@@ -47,12 +48,16 @@
 #          incremental_scan_count, keeping the full-dive fields. Then
 #          prescan-wire-claude-md.sh (with --wiki-root when WIKI_ROOT is set)
 #          and PRESCAN|wire|done|<slug>: CLAUDE.md wired. Prints META_PATH.
+#          --sha stamps that commit instead of HEAD. --no-wire leaves the
+#          repository's CLAUDE.md alone and only adds the wiki row to INDEX.md.
+# scan     the whole scan of one repository by a job, without the skill and
+#          without a write into the repository: prescan-headless.sh.
 #
 # Exit codes: 0 ok, 1 stop (env, verify or write failure), 2 usage.
 
 _PR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _pr_usage() {
-  sed -n '7,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  sed -n '7,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
 # shellcheck source=claude-md-field.sh
@@ -221,13 +226,22 @@ _pr_verify() {
 }
 
 _pr_write_meta() {
-  local repo="$1" cadence="" idx=false sym=0 slug meta sha now docs
+  local repo="$1" cadence="" idx=false sym=0 slug meta sha="" now docs wired=1 scratch=""
   shift
   [ "${1:-}" = --write-meta ] || _pr_usage
   shift
   while [ $# -gt 0 ]; do
+    if [ "$1" = --no-wire ]; then
+      wired=0
+      shift
+      continue
+    fi
     [ $# -ge 2 ] || _pr_usage
     case "$1" in
+    --sha)
+      [[ "$2" =~ ^[0-9a-f]{40,64}$ ]] || _pr_usage
+      sha="$2"
+      ;;
     --cadence) cadence="$2" ;;
     --gitnexus-indexed) idx="$2" ;;
     --symbols) sym="$2" ;;
@@ -241,7 +255,7 @@ _pr_write_meta() {
   _pr_need_root
   slug=$(_pr_slug "$repo")
   meta="$REPOS_ROOT/.ticket-auto/$slug/meta.json"
-  sha=$(git -C "$repo" rev-parse HEAD 2>/dev/null) || {
+  [ -n "$sha" ] || sha=$(git -C "$repo" rev-parse HEAD 2>/dev/null) || {
     echo "prescan-run-repo: $repo has no HEAD" >&2
     exit 1
   }
@@ -269,8 +283,16 @@ _pr_write_meta() {
   esac
   local wire=(--claude-md "$repo/CLAUDE.md" --prescan-index "$REPOS_ROOT/.ticket-auto/$slug/docs/INDEX.md" --repo-slug "$slug")
   [ -n "$WIKI_ROOT" ] && wire+=(--wiki-root "$WIKI_ROOT")
-  bash "$_PR_DIR/prescan-wire-claude-md.sh" "${wire[@]}"
-  _pr_log "$slug" PRESCAN wire done "$slug: CLAUDE.md wired"
+  if [ "$wired" = 1 ]; then
+    bash "$_PR_DIR/prescan-wire-claude-md.sh" "${wire[@]}"
+    _pr_log "$slug" PRESCAN wire done "$slug: CLAUDE.md wired"
+  elif [ -n "$WIKI_ROOT" ]; then
+    # The same script writes the INDEX.md row; it gets an empty CLAUDE.md.
+    scratch=$(mktemp) || exit 1
+    wire[1]="$scratch"
+    bash "$_PR_DIR/prescan-wire-claude-md.sh" "${wire[@]}" >/dev/null
+    rm -f "$scratch"
+  fi
   echo "META_PATH=$meta"
 }
 
@@ -292,6 +314,10 @@ verify)
   shift
   [ $# -ge 1 ] || _pr_usage
   _pr_verify "$@"
+  ;;
+scan)
+  shift
+  REPOS_ROOT="$REPOS_ROOT" WIKI_ROOT="$WIKI_ROOT" exec bash "$_PR_DIR/prescan-headless.sh" "$@"
   ;;
 "" | -*) _pr_usage ;;
 *) _pr_write_meta "$@" ;;
