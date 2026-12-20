@@ -169,9 +169,11 @@ _qa_filter() {
       table = (l ~ /^[ \t]*\|/)
       if (!table) in_table = 0
       if (in_table) { left_out(); next }
-      if (after && l ~ /[^ \t]/) { after = 0; in_table = table; in_fence = fence; left_out(); next }
+      label = (l ~ ("^[-*_` \t]*" kw "[*_`: \t]*$") || l ~ ("^[ \t]*#+ .*" kw "[*_`: \t]*$") || l ~ (kw "[*_`\" ]*:[*_` \t]*$"))
+      # A label after a label ("## Credentials", "Password:") still waits.
+      if (after && l ~ /[^ \t]/) { after = (label && !table); in_table = table; in_fence = fence; left_out(); next }
       if (table && l ~ kw) { in_table = 1; left_out(); next }
-      if (l ~ ("^[-*_` \t]*" kw "[*_`: \t]*$") || l ~ ("^[ \t]*#+ .*" kw "[*_`: \t]*$") || l ~ (kw "[*_`\" ]*:[*_` \t]*$")) { after = 1; left_out(); next }
+      if (label) { after = 1; left_out(); next }
       if (l ~ (kw "[*_`\") ]*([:=]|(is|was) )") ||
         l ~ /@[a-z0-9.-]+[ `]*\/[ `]*[^ ]/ ||
         l ~ /:\/\/[^\/@ ]+@/ ||

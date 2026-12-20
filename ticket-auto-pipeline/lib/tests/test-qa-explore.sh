@@ -146,11 +146,22 @@ leak-in-fence-1
 leak-in-fence-2
 ```
 keep: after the fence
+## Credentials
+
+Password:
+leak-after-two-labels
+keep: after two labels
+## Credentials
+**Password:**
+```
+leak-after-two-labels-fenced
+```
+keep: after two labels and a fence
 CTX
 printf 'Password:\r\nleak-crlf\r\nkeep: after crlf\r\n' >>"$TD/context.md"
 printf '## Login\ntoken = leak-knowledge\nkeep: rules\n' >"$WS/tickets/app-knowledge.md"
 _prep
-! grep -rqE 'leak|hunter22' "$RUN/agent/"*.md && [ "$(grep -rh '^keep' "$RUN/agent/"*.md | wc -l)" = 8 ] &&
+! grep -rqE 'leak|hunter22' "$RUN/agent/"*.md && [ "$(grep -rh '^keep' "$RUN/agent/"*.md | wc -l)" = 10 ] &&
   _ok "filter: every secret line is out, the others stay" || _ko "filter: $(cat "$RUN/agent/"*.md)"
 _plan
 _qa seal --run "$RUN"
