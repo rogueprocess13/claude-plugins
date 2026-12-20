@@ -57,9 +57,11 @@ _build_haystack() {
 # Check if a topic keyword matches the ticket haystack
 # Uses case-insensitive substring matching — deterministic, no LLM.
 # A topic of " / "-separated keywords (the UI route map's row,
-# "UI route / screen / page") matches when any one keyword does.
+# "UI route / screen / page") matches when any one keyword does. A list written
+# with commas, semicolons or brackets ("registration, signup (form)") is the
+# same: matched as one phrase it would never be in a ticket.
 _topic_matches() {
-  local topic="$1" haystack="$2"
+  local topic="${1//[,;()]/ / }" haystack="$2"
   if [[ "$topic" == *" / "* ]]; then
     local alt rest="$topic"
     while [ -n "$rest" ]; do

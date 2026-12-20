@@ -30,6 +30,9 @@ With fleet-controller 0.139.21.
 - The stamp is that of an interactive scan, so the first ticket does not scan
   again.
 - `--write-meta` takes `--no-wire` and `--sha`.
+- `prescan-route.sh` also splits a topic written as a list with commas,
+  semicolons or brackets. Such a row never matched a ticket before; indexes
+  that have them work without a rescan.
 
 ## 0.223.32 (2026-12-20) — `/ticket-qa`: an independent QA run, as a trial
 

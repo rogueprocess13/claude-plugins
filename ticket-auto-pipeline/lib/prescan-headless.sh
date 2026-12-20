@@ -202,8 +202,8 @@ _ph_collect() {
 }
 
 # The two lookup tables may name only docs that exist: prescan-route.sh hands
-# the second column to the appraise agent as files to read. It splits the first
-# column at " / " only, so a list written with commas or brackets becomes that.
+# the second column to the appraise agent as files to read. A list
+# in the first column gets the router's own " / " form.
 _ph_index_rows() {
   local line file words part="" kept=0 dropped=0
   while IFS= read -r line; do
