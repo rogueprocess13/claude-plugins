@@ -350,7 +350,8 @@ test_ui_routes_backend_ticket_not_routed() {
 test_index_list_topics() {
   _setup
   mkdir -p "$_ws/docs"
-  printf '# I\n\n## Lookup by Topic\n\n| Topic | File |\n|-------|------|\n| registration, signup (form); e-mail check | a.md |\n| billing,invoices | b.md |\n| one, (ab) | c.md |\n| audit | `a.md` § Data layer, [b](./b.md) |\n| escape | ../out.md and /out.md |\n\n## Lookup by Service\n\n| Service | File |\n|---------|------|\n| mailer (src/mail.py, send_mail()) | d.md |\n' >"$_ws/docs/INDEX.md"
+  printf '# I\n\n## Lookup by Topic\n\n| Topic | File |\n|-------|------|\n| registration, signup (form); e-mail check | a.md |\n| billing,invoices | b.md |\n| one, (ab) | c.md |\n| audit | `a.md` § Data layer, [b](./b.md) |\n| escape | ../out.md and /out.md |\n| climbing | ../out.md |\n| linked | link.md |\n\n## Lookup by Service\n\n| Service | File |\n|---------|------|\n| mailer (src/mail.py, send_mail()) | d.md |\n' >"$_ws/docs/INDEX.md"
+  ln -s ../out.md "$_ws/docs/link.md"
   touch "$_ws/out.md" "$_ws/docs/a.md" "$_ws/docs/b.md" "$_ws/docs/c.md" "$_ws/docs/d.md"
   local want text got ok=1
   while IFS='|' read -r want text; do
@@ -364,6 +365,8 @@ b.md |invoices are late
 d.md |send_mail crashes
 a.md b.md |the audit is wrong
 |an escape hatch
+|climbing out
+|a linked page
 |a tab, ( or ) and nothing else
 CASES
   _teardown

@@ -81,20 +81,27 @@ _topic_matches() {
   grep -Fq "$topic_lower" <<<"$haystack" 2>/dev/null && return 0 || return 1
 }
 
+# _inside <docs dir> <path> — the path is a file in that folder or below it.
+_inside() {
+  local root real
+  [ -f "$1/$2" ] || return 1
+  root=$(realpath -- "$1") && real=$(realpath -- "$1/$2") || return 1
+  [[ "$real" == "$root"/* ]]
+}
+
 # _cell_docs <docs dir> <file cell> — the existing docs a cell names, one per
 # line. A cell is a path, or text with paths in it: `backend.md` § Data layer,
-# [orders](./services/orders.md), or two docs. Such text never leads out of the
-# docs folder.
+# [orders](./services/orders.md), or two docs. A path that leads out of the
+# docs folder, also through a link, is not a doc.
 _cell_docs() {
   local dir="$1" cell="$2" name
-  if [ -f "$dir/$cell" ]; then
+  if _inside "$dir" "$cell"; then
     printf '%s\n' "$dir/$cell"
     return 0
   fi
   while IFS= read -r name; do
     name="${name#./}"
-    case "/$name" in //* | */../* | /) continue ;; esac
-    [ ! -f "$dir/$name" ] || printf '%s\n' "$dir/$name"
+    ! _inside "$dir" "$name" || printf '%s\n' "$dir/$name"
   done < <(grep -oE '[A-Za-z0-9_./-]+\.md' <<<"$cell")
   return 0
 }
