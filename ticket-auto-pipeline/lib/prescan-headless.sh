@@ -212,10 +212,9 @@ _ph_index_rows() {
     '## '*) part="" ;;
     '|'*)
       if [ -n "$part" ] && ! [[ "$line" =~ ^\|[\ :|-]+$ || "$line" =~ ^\|[^|]*\|\ *File\ *\| ]]; then
-        line=${line//\`/}
-        file=$(cut -d'|' -f3 <<<"$line" | sed -E 's/^ +| +$//g; s/^\[[^]]*\]\(([^)]*)\)$/\1/; s|^\./||')
-        if [[ "$file" =~ ^(services/)?[A-Za-z0-9_][A-Za-z0-9._-]*\.md$ ]] && [ -f "$PH_DOCS/$file" ]; then
-          words=$(cut -d'|' -f2 <<<"$line" | sed -E 's| *[(),;]+ *| / |g; s|^[ /]+||; s|[ /]+$||')
+        file=$(cut -d'|' -f3 <<<"$line" | grep -oE '(services/)?[A-Za-z0-9_][A-Za-z0-9._-]*\.md' | head -1)
+        if [ -n "$file" ] && [ -f "$PH_DOCS/$file" ]; then
+          words=$(cut -d'|' -f2 <<<"${line//\`/}" | sed -E 's| *[(),;]+ *| / |g; s|^[ /]+||; s|[ /]+$||')
           line="| $words | $file |"
           kept=$((kept + 1))
         else

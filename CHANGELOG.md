@@ -31,8 +31,9 @@ With fleet-controller 0.139.21.
   again.
 - `--write-meta` takes `--no-wire` and `--sha`.
 - `prescan-route.sh` also splits a topic written as a list with commas,
-  semicolons or brackets. Such a row never matched a ticket before; indexes
-  that have them work without a rescan.
+  semicolons or brackets, and reads the doc names out of a file cell such as
+  `` `backend.md` § Data layer ``. Such rows never matched a ticket before;
+  indexes that have them work without a rescan.
 
 ## 0.223.32 (2026-12-20) — `/ticket-qa`: an independent QA run, as a trial
 

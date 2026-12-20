@@ -81,6 +81,24 @@ _topic_matches() {
   grep -Fq "$topic_lower" <<<"$haystack" 2>/dev/null && return 0 || return 1
 }
 
+# _cell_docs <docs dir> <file cell> — the existing docs a cell names, one per
+# line. A cell is a path, or text with paths in it: `backend.md` § Data layer,
+# [orders](./services/orders.md), or two docs. Such text never leads out of the
+# docs folder.
+_cell_docs() {
+  local dir="$1" cell="$2" name
+  if [ -f "$dir/$cell" ]; then
+    printf '%s\n' "$dir/$cell"
+    return 0
+  fi
+  while IFS= read -r name; do
+    name="${name#./}"
+    case "/$name" in //* | */../* | /) continue ;; esac
+    [ ! -f "$dir/$name" ] || printf '%s\n' "$dir/$name"
+  done < <(grep -oE '[A-Za-z0-9_./-]+\.md' <<<"$cell")
+  return 0
+}
+
 # ── INDEX.md routing ──────────────────────────────────────────────────────────
 
 _route_index() {
@@ -139,12 +157,14 @@ _route_index() {
       [ -z "$file_path" ] && continue
 
       if _topic_matches "$topic" "$haystack"; then
-        local full_path="$docs_dir/$file_path"
-        # One file listed under several topics is emitted once.
-        if [ -f "$full_path" ] && [[ " ${matched_files[*]} " != *" $full_path "* ]]; then
-          matched_files+=("$full_path")
-          ((route_count++)) || true
-        fi
+        local full_path
+        while IFS= read -r full_path; do
+          # One file listed under several topics is emitted once.
+          if [ -n "$full_path" ] && [[ " ${matched_files[*]} " != *" $full_path "* ]]; then
+            matched_files+=("$full_path")
+            ((route_count++)) || true
+          fi
+        done < <(_cell_docs "$docs_dir" "$file_path")
       fi
     fi
   done <"$index_path"

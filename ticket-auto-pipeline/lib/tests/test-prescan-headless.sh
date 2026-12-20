@@ -73,7 +73,7 @@ index)
 | Topic | File |
 |-------|------|
 | adding, sums (totals) | `services/math.md` |
-| layers | [overview](overview.md) |
+| layers | [overview](overview.md) § Part |
 | evil | ../../../../outside.md |
 | ghost | services/ghost.md |
 

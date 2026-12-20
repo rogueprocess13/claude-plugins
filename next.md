@@ -3564,7 +3564,7 @@ Also, found while Phase 10 was built and with no issue yet: the second look at t
 Source: `HANDOFF-2026-12-20-dexter-headless-prescan.md` (repo root, untracked). `prescan-run-repo.sh scan <repo> --headless`: one restricted model call per doc on a private copy, nothing written into the repository, published only when every doc passed.
 
 - Found on the way: `--write-meta` also wrote the managed block into the repository's `CLAUDE.md`, so turning Step 2 off would not have been enough.
-- Found by a live run on a toy repository: the model wrote index topics with commas, which `prescan-route.sh` does not split. The router now splits commas, semicolons and brackets too, so older indexes work without a rescan, and the headless scan writes the ` / ` form.
+- Found by a live run on a toy repository: the model wrote index topics with commas, which `prescan-route.sh` does not split. A real index had a second fault: file cells such as `` `backend.md` § Data layer ``, which the router took as a file name, so none of its rows worked. The router now reads both, so older indexes work without a rescan, and the headless scan writes the ` / ` form.
 
 ---
 
