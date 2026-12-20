@@ -170,6 +170,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-audit-run-checks.sh
 	bash ticket-auto-pipeline/lib/tests/test-ticket-audit-exec-cli.sh
 	bash ticket-auto-pipeline/lib/tests/test-prescan-run-repo.sh
+	bash ticket-auto-pipeline/lib/tests/test-prescan-headless.sh
 	bash ticket-auto-pipeline/lib/tests/test-appraise-handoff-check.sh
 	bash ticket-auto-pipeline/lib/tests/test-pr-evidence.sh
 	bash ticket-auto-pipeline/lib/tests/test-pipeline-finalize.sh

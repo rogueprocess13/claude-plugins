@@ -347,6 +347,32 @@ test_ui_routes_backend_ticket_not_routed() {
 
 # ── Runner ─────────────────────────────────────────────────────────────────────
 
+test_index_list_topics() {
+  _setup
+  mkdir -p "$_ws/docs"
+  printf '# I\n\n## Lookup by Topic\n\n| Topic | File |\n|-------|------|\n| registration, signup (form); e-mail check | a.md |\n| billing,invoices | b.md |\n| one, (ab) | c.md |\n| audit | `a.md` § Data layer, [b](./b.md) |\n| escape | ../out.md and /out.md |\n| climbing | ../out.md |\n| linked | link.md |\n\n## Lookup by Service\n\n| Service | File |\n|---------|------|\n| mailer (src/mail.py, send_mail()) | d.md |\n' >"$_ws/docs/INDEX.md"
+  ln -s ../out.md "$_ws/docs/link.md"
+  touch "$_ws/out.md" "$_ws/docs/a.md" "$_ws/docs/b.md" "$_ws/docs/c.md" "$_ws/docs/d.md"
+  local want text got ok=1
+  while IFS='|' read -r want text; do
+    got=$(bash "$LIB_DIR/prescan-route.sh" --index "$_ws/docs/INDEX.md" --ticket-text "$text" | sed '/^PRESCAN_/d; s|.*/||' | tr '\n' ' ')
+    [ "$got" = "$want" ] || { ok=0 && echo "    '$text': expected '$want', got '$got'"; }
+  done <<'CASES'
+a.md |Signup fails
+a.md |the form is empty
+a.md |wrong E-Mail check
+b.md |invoices are late
+d.md |send_mail crashes
+a.md b.md |the audit is wrong
+|an escape hatch
+|climbing out
+|a linked page
+|a tab, ( or ) and nothing else
+CASES
+  _teardown
+  [ "$ok" = 1 ]
+}
+
 _t() {
   if "$2"; then _pass "$1"; else _fail "$1"; fi
 }
@@ -364,6 +390,7 @@ _t "empty INDEX.md (no entries)" test_index_empty_no_entries
 _t "combined text (title + labels)" test_index_combined_text_matches
 _t "table separator line skipped" test_index_table_separator_skipped
 _t "missing INDEX.md file" test_index_missing_file
+_t "topic lists, and file cells with more than a path" test_index_list_topics
 _t "repos: finds git repos" test_repos_finds_git_repos
 _t "repos: no repos found" test_repos_no_repos
 _t "repos: missing root" test_repos_missing_root

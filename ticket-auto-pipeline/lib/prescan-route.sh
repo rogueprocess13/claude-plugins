@@ -57,9 +57,11 @@ _build_haystack() {
 # Check if a topic keyword matches the ticket haystack
 # Uses case-insensitive substring matching — deterministic, no LLM.
 # A topic of " / "-separated keywords (the UI route map's row,
-# "UI route / screen / page") matches when any one keyword does.
+# "UI route / screen / page") matches when any one keyword does. A list written
+# with commas, semicolons or brackets ("registration, signup (form)") is the
+# same: matched as one phrase it would never be in a ticket.
 _topic_matches() {
-  local topic="$1" haystack="$2"
+  local topic="${1//[,;()]/ / }" haystack="$2"
   if [[ "$topic" == *" / "* ]]; then
     local alt rest="$topic"
     while [ -n "$rest" ]; do
@@ -77,6 +79,31 @@ _topic_matches() {
   # Require at least 3 chars to avoid spurious matches on short words
   [ ${#topic_lower} -lt 3 ] && return 1
   grep -Fq "$topic_lower" <<<"$haystack" 2>/dev/null && return 0 || return 1
+}
+
+# _inside <docs dir> <path> — the path is a file in that folder or below it.
+_inside() {
+  local root real
+  [ -f "$1/$2" ] || return 1
+  root=$(realpath -- "$1") && real=$(realpath -- "$1/$2") || return 1
+  [[ "$real" == "$root"/* ]]
+}
+
+# _cell_docs <docs dir> <file cell> — the existing docs a cell names, one per
+# line. A cell is a path, or text with paths in it: `backend.md` § Data layer,
+# [orders](./services/orders.md), or two docs. A path that leads out of the
+# docs folder, also through a link, is not a doc.
+_cell_docs() {
+  local dir="$1" cell="$2" name
+  if _inside "$dir" "$cell"; then
+    printf '%s\n' "$dir/$cell"
+    return 0
+  fi
+  while IFS= read -r name; do
+    name="${name#./}"
+    ! _inside "$dir" "$name" || printf '%s\n' "$dir/$name"
+  done < <(grep -oE '[A-Za-z0-9_./-]+\.md' <<<"$cell")
+  return 0
 }
 
 # ── INDEX.md routing ──────────────────────────────────────────────────────────
@@ -137,12 +164,14 @@ _route_index() {
       [ -z "$file_path" ] && continue
 
       if _topic_matches "$topic" "$haystack"; then
-        local full_path="$docs_dir/$file_path"
-        # One file listed under several topics is emitted once.
-        if [ -f "$full_path" ] && [[ " ${matched_files[*]} " != *" $full_path "* ]]; then
-          matched_files+=("$full_path")
-          ((route_count++)) || true
-        fi
+        local full_path
+        while IFS= read -r full_path; do
+          # One file listed under several topics is emitted once.
+          if [ -n "$full_path" ] && [[ " ${matched_files[*]} " != *" $full_path "* ]]; then
+            matched_files+=("$full_path")
+            ((route_count++)) || true
+          fi
+        done < <(_cell_docs "$docs_dir" "$file_path")
       fi
     fi
   done <"$index_path"

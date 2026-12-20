@@ -13,6 +13,7 @@ ticket-auto-pipeline/lib/pr-set.sh	worker: ticket-pr-review and ticket-pr-iterat
 ticket-auto-pipeline/lib/plan-base-moved.sh	worker: ticket-implement runs it in the ticket's worktree
 ticket-auto-pipeline/lib/pr-merge-gate.sh	worker: the PR review agent runs it in the ticket's worktree
 ticket-auto-pipeline/lib/pre-fix-fails.sh	worker: ticket-implement Step 4b builds and removes its own tree
+ticket-auto-pipeline/lib/prescan-headless.sh	worker: a setup job or a person runs it through prescan-run-repo.sh scan
 ticket-auto-pipeline/lib/prescan-run-repo.sh	worker: the prescan agent's per-repository step
 ticket-auto-pipeline/lib/readiness-env-check.sh	person: rows of env-check.sh
 ticket-auto-pipeline/lib/record-env-check.sh	person: rows of env-check.sh

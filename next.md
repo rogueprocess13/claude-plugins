@@ -3559,6 +3559,15 @@ Also, found while Phase 10 was built and with no issue yet: the second look at t
 
 ---
 
+## Step 36 — A first prescan that a job can run — added 2026-12-20, built 2026-12-20 (pipeline 0.223.33). Left: Dexter calls it and bumps its pin (other repository)
+
+Source: `HANDOFF-2026-12-20-dexter-headless-prescan.md` (repo root, untracked). `prescan-run-repo.sh scan <repo> --headless`: one restricted model call per doc on a private copy, nothing written into the repository, published only when every doc passed.
+
+- Found on the way: `--write-meta` also wrote the managed block into the repository's `CLAUDE.md`, so turning Step 2 off would not have been enough.
+- Found by a live run on a toy repository: the model wrote index topics with commas, which `prescan-route.sh` does not split. A real index had a second fault: file cells such as `` `backend.md` § Data layer ``, which the router took as a file name, so none of its rows worked. The router now reads both, so older indexes work without a rescan, and the headless scan writes the ` / ` form.
+
+---
+
 ## Step 35 — Review and merge every pull request of a multi-repo ticket — added 2026-12-19, code MERGED 2026-12-19 (#1080, #1081, #1082; pipeline 0.223.29, fleet 0.139.18; openspec change `multi-repo-review-and-merge`). Left: the owner's live check, then close #1075 and archive
 
 Part 1 (PR #1076, pipeline 0.223.24): a ticket counts as merged only when the latest pull request of every repository is. At that time the review still read one of them, and the pipeline merged one of several.
