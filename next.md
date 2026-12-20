@@ -34,7 +34,7 @@ tickets host has no outboxes at all, so the pusher has nothing to replay.
 **2026-12-19:** headings of Steps 10, 12, 18, 24, 27, 29, 30, 32 and 34 brought in line with `main`; Steps
 31–34 added to this file. What is left, in short. **Live checks (owner):** Step 26 (the combined pass; two
 planner runs, then a feature ticket and a bug ticket), Step 29 C.1 and C.2, Step 30, Step 32 (two
-tickets), Step 33, Step 35 (one two-repository ticket). **Code:** Step 31, Step 24 items 2 and 3,
+tickets), Step 33, Step 35 (one two-repository ticket). **Code:** Step 31, Step 24 item 3 (item 2: 10 trial runs, owner),
 Step 32 slices 6a and 6b. Older steps were not reviewed again.
 
 Last reviewed in full: 2026-11-09 (see the 2026-11-09 housekeeping note below). Earlier: 2026-09-23 (Step 7 Track A merged and archived — all 3 changes landed, PRs #385/#386;
@@ -2639,7 +2639,7 @@ backfill seeds tracker-label approvals as `policy`, operator text names `approve
 - [ ] Old issue body revisions (#761–#774, one #667 comment) still show internal ticket ids in the public
       edit history. GitHub has no API for it: delete in the web UI ("edited" dropdown).
 
-## Step 24 — QA beyond the happy path: negative tests and other routes on bug fixes — item 1 MERGED (PR #815, 0.143.0, warn only), live check open; items 2 and 3 not started
+## Step 24 — QA beyond the happy path: negative tests and other routes on bug fixes — item 1 MERGED (PR #815, 0.143.0, warn only), live check open; item 2 built 2026-12-20 as a trial a person starts (0.223.32); item 3 not started
 
 Why: VERIFY proves the acceptance criteria on the happy path. A human QA person also tries bad input,
 the same page reached by another route, and the old bug coming back. Web research (2026-11-22) agreed:
@@ -2662,6 +2662,12 @@ code before the fix. Builds on Step 20 B (QA persona, on for bugs since #813). B
       go to Observations plus `META|qa-supporting`; never changes PASS/FAIL until counts show its
       findings are real. Gated by risk (ticket type `bug`, later complexity). Same guard as Step 20 B:
       no mocking, no URL navigation, no new pass criteria. Needs `nav-hints` for the alternate routes.
+      **First slice built 2026-12-20 (0.223.32, openspec `independent-qa`):** not a pipeline step. The
+      owner starts `/ticket-qa <ID>` on a bug ticket that passed VERIFY and labels each finding `new`,
+      `known` or `noise`. Three plan reviews: a step in the dispatch cost a lot and could not show
+      whether the agent finds more than the QA persona already does. **Next (owner):** 10 bug tickets,
+      then `/ticket-qa report`. Build the automatic step only with at least 3 `new` findings on at
+      least 2 tickets and fewer than half of all findings `noise`; else close this item.
 - [ ] 3. **Browser regression pack, browser-only bugs.** When a bug can only be seen in the browser,
       keep its Playwright check as a committed regression test in the app repo; quarantine flaky ones
       instead of retrying them green. Not for bugs a unit or API test already covers.
@@ -3495,6 +3501,7 @@ Owner's point: what is valuable in an openspec plan belongs in the wiki. Agents 
 
 - **Gap today.** `ticket-document` writes `ai-context.md` from the diff and `notes.md`. It extracts `PLAN_PATH`, but nothing tells it to read the change's `design.md`. `wiki-maintenance` (Step 2.5) promotes findings from `ai-context.md` only. A reason that is only in `design.md` is lost to later agents.
 - **Change.** For an openspec ticket, `ticket-document` reads `design.md` and takes over only the decisions that match what was built (check against the diff). They go in `## Decisions`, with the reason in one line. `wiki-maintenance` then needs no change.
+- **Found and fixed 2026-12-20 (0.223.31).** With phase dispatch, and on a run resumed after the merge, a merged ticket skipped `ticket-document` and `wiki-maintenance`, so nothing of it reached the wiki. Tickets merged that way before the fix have no `ai-context.md`.
 - **Not in `ticket-retro`.** Retro looks at pipeline failures and proposes skill fixes.
 - **After that, once.** One pass over the finished openspec changes of a project, same rule, into the wiki. By hand or as a one-off skill; decide when the first part works. `/wiki-note` already files notes from a finished change (kind `openspec`), so a new skill may not be needed.
 - **Openspec stays in the backup.** A running ticket needs its plan, and an approval is bound to the plan's exact text.

@@ -118,6 +118,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-ticket-preamble.sh
 	bash ticket-auto-pipeline/lib/tests/test-record.sh
 	bash ticket-auto-pipeline/lib/tests/test-verify-record-reference.sh
+	bash ticket-auto-pipeline/lib/tests/test-qa-explore.sh
 	bash ticket-auto-pipeline/lib/tests/test-record-stitch.sh
 	bash ticket-auto-pipeline/lib/tests/test-record-assets.sh
 	bash ticket-auto-pipeline/lib/tests/test-recorder-driver.sh

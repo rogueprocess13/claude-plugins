@@ -199,6 +199,7 @@ fleetd workers run with `--setting-sources project,local` and do **not** load us
 | `/ticket-pr-review <id>` | PR code review pass |
 | `/ticket-pr-iterate <id>` | Iteration on PR feedback |
 | `/ticket-prescan [path]` | Build durable agent-knowledge docs for a repo |
+| `/ticket-qa <id>` | Trial: one independent QA run on a bug ticket that passed VERIFY; you label the findings. `/ticket-qa report` sums them up |
 | `/ticket-record-stitch <id>... [--out FILE]` | Build a video from the recordings of tickets that ran with `--record` (needs `ffmpeg`). `--clip <id>` builds one ticket's verification clip. `--epic <epic-id>` builds one video from all child tickets of an epic. `--anim` adds a pixel-art coder; `--no-overlay` drops the token/time/agent text. |
 
 ### Human Decisions

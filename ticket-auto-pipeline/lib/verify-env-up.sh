@@ -8,7 +8,7 @@
 #                    [--tickets-root R] [--claude-md F]
 #   verify-env-up.sh lock <TICKET-ID>
 #   verify-env-up.sh up <TICKET-ID> --branch B --local-url URL --tickets-root R
-#                    [--services "S..."] [--claude-md F]
+#                    [--services "S..."] [--claude-md F] [--no-seed] [--lock-id ID]
 #
 # Every subcommand writes the same pipeline-log lines (through plog.sh, so
 # TAP_LOG / LOG_FILE select the log) as the SKILL.md block it replaced.
@@ -75,6 +75,11 @@
 # runs no trap; verify-lock.sh's max-hold backstop and same-ticket takeover
 # cover it.
 #
+# --no-seed leaves the seed step out, --lock-id takes the lock under another
+# name than the ticket's (both for lib/qa-explore.sh: the ticket's VERIFY has
+# seeded, and a worker's VERIFY of the ticket must not take QA's lock for its
+# own).
+#
 # seed (inside up) — on seed_apply failure: META|gate-stop|fail|
 # VERIFY_SEED_FAILED — <msg>, a gate-held outbox event, lock released, exit 1.
 #
@@ -94,7 +99,7 @@ _veu_usage() {
 usage: verify-env-up.sh served-check <TICKET-ID> --local-url URL [--claude-md F]
        verify-env-up.sh worktrees <TICKET-ID> --branch B [--services "S..."] [--tickets-root R] [--claude-md F]
        verify-env-up.sh lock <TICKET-ID>
-       verify-env-up.sh up <TICKET-ID> --branch B --local-url URL --tickets-root R [--services "S..."] [--claude-md F]
+       verify-env-up.sh up <TICKET-ID> --branch B --local-url URL --tickets-root R [--services "S..."] [--claude-md F] [--no-seed] [--lock-id ID]
 USAGE
 }
 
@@ -105,7 +110,9 @@ _veu_plog() { bash "$_VEU_DIR/plog.sh" "$@"; }
 # tracks acquiring → held → released|kept so it never releases twice and
 # never releases a lock it did not take.
 _VEU_LOCK=standalone
-_VEU_TID=""
+_VEU_TID=""     # the name the lock is held under
+_VEU_LOCK_ID="" # --lock-id
+_VEU_SEED=1     # 0 with --no-seed
 _veu_release() {
   case "$_VEU_LOCK" in
   standalone)
@@ -542,14 +549,14 @@ _veu_on_exit() {
 
 veu_up() { # tid branch services tickets_root local_url claude_md
   local tid="$1" branch="$2" services="$3" tickets_root="$4" local_url="$5" claude_md="$6" rc=0
-  _VEU_TID="$tid"
+  _VEU_TID="${_VEU_LOCK_ID:-$tid}"
   _VEU_LOCK=none
   trap _veu_on_exit EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
   _VEU_LOCK=acquiring
-  veu_lock "$tid" || {
+  veu_lock "$_VEU_TID" || {
     _VEU_LOCK=released
     return 1
   }
@@ -557,7 +564,7 @@ veu_up() { # tid branch services tickets_root local_url claude_md
   veu_worktrees "$tid" "$branch" "$services" "$tickets_root" "$claude_md" || return 1
   veu_start "$tid" "$tickets_root" "$services" "$claude_md" "$local_url" || return $?
   veu_served_check "$tid" "$local_url" "$claude_md" || return 1
-  veu_seed "$tid" "$claude_md" || return 1
+  [ "$_VEU_SEED" = 0 ] || veu_seed "$tid" "$claude_md" || return 1
   _VEU_LOCK=kept
   return 0
 }
@@ -569,7 +576,11 @@ _veu_main() {
   local tid="" local_url="" claude_md="./CLAUDE.md" branch="" services="" tickets_root=""
   while [ $# -gt 0 ]; do
     case "$1" in
-    --local-url | --claude-md | --branch | --services | --tickets-root)
+    --no-seed)
+      _VEU_SEED=0
+      shift
+      ;;
+    --local-url | --claude-md | --branch | --services | --tickets-root | --lock-id)
       [ $# -ge 2 ] || {
         _veu_usage
         return 2
@@ -580,6 +591,7 @@ _veu_main() {
       --branch) branch="$2" ;;
       --services) services="$2" ;;
       --tickets-root) tickets_root="$2" ;;
+      --lock-id) _VEU_LOCK_ID="$2" ;;
       esac
       shift 2
       ;;
