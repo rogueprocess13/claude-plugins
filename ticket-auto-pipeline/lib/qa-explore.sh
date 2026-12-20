@@ -137,10 +137,70 @@ _qa_lock_ours() {
   grep -qx "owner_pid=$owner" "$info" 2>/dev/null
 }
 
+# _qa_password — the configured test password; from a file only when
+# claude_md_secret_field trusts it.
+_qa_password() {
+  if [ -n "${UAT_TEST_PASSWORD:-}" ]; then
+    printf '%s\n' "$UAT_TEST_PASSWORD"
+  else
+    claude_md_secret_field ./CLAUDE.md UAT_TEST_PASSWORD
+  fi
+}
+
+# _qa_filter — stdin to stdout, for every page the agent reads: a line that
+# may hold a password or a token is left out. So are the line after a label
+# that stands alone ("Password:") and the rows of a table with such a column.
+# A filter by shape: it misses a secret that nothing on the line gives away.
+QA_LEFT_OUT='[line left out: it may hold a password]'
+_qa_filter() {
+  _QA_SECRET=$(_qa_password 2>/dev/null) awk -v note="$QA_LEFT_OUT" '
+    BEGIN {
+      sec = ENVIRON["_QA_SECRET"]
+      if (length(sec) < 4) sec = ""
+      kw = "(password|passwd|passcode|passphrase|pwd|(^|[^a-z])pw|secret|token|credentials?|authorization|api[ _-]?key)s?"
+    }
+    function left_out() { print note }
+    {
+      l = tolower($0)
+      table = (l ~ /^[ \t]*\|/)
+      if (!table) in_table = 0
+      if (in_table) { left_out(); next }
+      if (after && l ~ /[^ \t]/) { after = 0; left_out(); next }
+      if (table && l ~ kw) { in_table = 1; left_out(); next }
+      if (l ~ ("^[-#*_` \t]*" kw "[*_`: \t]*$") || l ~ (kw "[*_`\" ]*:[*_` \t]*$")) { after = 1; left_out(); next }
+      if (l ~ (kw "[*_`\") ]*([:=]|(is|was) )") ||
+        l ~ /@[a-z0-9.-]+[ `]*\/[ `]*[^ ]/ ||
+        l ~ /:\/\/[^\/@ ]+@/ ||
+        l ~ /bearer +[^ ]/ ||
+        l ~ /(^|[^a-z0-9])(gh[opusr]_|github_pat_|sk-|xox[abpr]-|lin_api_|akia)[a-z0-9]/ ||
+        (sec != "" && index($0, sec))) { left_out(); next }
+      print
+    }'
+}
+
+# _qa_redact <file> — the typed password out of a file that is kept or shown.
+_qa_redact() {
+  local tmp="$QA_RUN/redact"
+  _QA_SECRET=$(sed -n 's/^password: //p' "$QA_RUN/agent/login.txt" 2>/dev/null) awk '
+    BEGIN { sec = ENVIRON["_QA_SECRET"] }
+    {
+      line = $0; out = ""
+      while (sec != "" && (i = index(line, sec)) > 0) {
+        out = out substr(line, 1, i - 1) "[REDACTED]"
+        line = substr(line, i + length(sec))
+      }
+      print out line
+    }' "$1" >"$tmp" && cat "$tmp" >"$1"
+}
+
 # _qa_clean — every exit: our lock only, the snapshots, the folder.
 _qa_clean() {
+  local scrub
   if _qa_lock_ours; then verify_lock_release; fi
-  bash "$_QA_DIR/playwright-scrub.sh" >/dev/null 2>&1 || true
+  scrub=$(bash "$_QA_DIR/playwright-scrub.sh" 2>/dev/null) || scrub=not-run
+  case "$scrub" in
+  *not-run* | '') echo "ticket-qa: the browser snapshots in .playwright-mcp were not scrubbed: they may hold the test password, delete them" >&2 ;;
+  esac
   case "$QA_RUN" in */qa-?*) rm -rf -- "$QA_RUN" ;; esac
 }
 
@@ -215,7 +275,7 @@ _qa_prepare() {
     '') _qa_die "the ticket names no test user: pass --user EMAIL, or --no-login for an app without sign-in" ;;
     *$'\n'*) _qa_die "the ticket names several users: pass --user EMAIL" ;;
     esac
-    pass="${UAT_TEST_PASSWORD:-$(claude_md_field ./CLAUDE.md UAT_TEST_PASSWORD)}"
+    pass=$(_qa_password)
     [ -n "$pass" ] || _qa_die "no test password configured: set UAT_TEST_PASSWORD (never type it in the chat)"
   else
     user=""
@@ -227,23 +287,17 @@ _qa_prepare() {
   QA_RUN=$(mktemp -d "$root/qa-$tid.XXXXXX") || exit 1
   mkdir -m 700 "$QA_RUN/agent"
   umask 077
-  # The ticket text is a copy of the tracker's: a line that may hold a
-  # password is left out.
-  awk -v note='[line left out: it may hold a password]' '
-    {
-      l = tolower($0)
-      if (l ~ /(password|passwd|passcode|pwd|pw|secret|token|api[ _-]?key)[`*" ]*[:=]/ ||
-        l ~ /@[a-z0-9.-]+[ `]*\/[ `]*[^ ]/) print note
-      else print
-    }' "$ctx" >"$QA_RUN/agent/context.md"
-  removed=$(grep -cxF '[line left out: it may hold a password]' "$QA_RUN/agent/context.md" || true)
+  # Nothing half-made is left behind, whatever stops this from here on.
+  trap 'rm -rf -- "$QA_RUN"' EXIT
+  _qa_filter <"$ctx" >"$QA_RUN/agent/context.md"
   local APP_NAV_FILE="" APP_KNOWLEDGE_FILE=""
   kv_read APP_NAV_FILE APP_KNOWLEDGE_FILE < <(bash "$_QA_DIR/app-knowledge-path.sh" --tickets-root "$PWD" 2>/dev/null)
   for name in navigation knowledge; do
     [ "$name" = navigation ] && p="$APP_NAV_FILE" || p="$APP_KNOWLEDGE_FILE"
     p="${p//\\/}" # printf %q of a path
-    if [ -f "$p" ]; then cat "$p"; else echo "(none)"; fi >"$QA_RUN/agent/$name.md"
+    if [ -f "$p" ]; then _qa_filter <"$p"; else echo "(none)"; fi >"$QA_RUN/agent/$name.md"
   done
+  removed=$(cat "$QA_RUN/agent/"*.md | grep -cxF "$QA_LEFT_OUT" || true)
   [ "$login" = 0 ] || printf 'user: %s\npassword: %s\n' "$user" "$pass" >"$QA_RUN/agent/login.txt"
 
   QA_RUN_ID="$tid-$(date -u +%Y%m%dT%H%M%SZ)"
@@ -255,6 +309,7 @@ _qa_prepare() {
   _qa_state QA_STARTED "$(date +%s)"
   printf 'QA_RUN=%s\nQA_RUN_ID=%s\nQA_AGENT_DIR=%s\nQA_LOCAL_URL=%s\nQA_USER=%s\nQA_LINES_REMOVED=%s\n' \
     "$QA_RUN" "$QA_RUN_ID" "$QA_RUN/agent" "$QA_URL" "$user" "$removed"
+  trap - EXIT
 }
 
 # ── seal, up ────────────────────────────────────────────────────────────────
@@ -313,8 +368,16 @@ _qa_keep() { # ticket run type row kind value seconds
   wz_guard "$file" && wz_append "$file" "$line"
 }
 
+# _qa_unkept — the folder goes, so the findings are shown instead.
+_qa_unkept() {
+  cat "$QA_RUN/agent/findings.md" >&2
+  _qa_die "cannot write to $QA_LOG_DIR: the findings above are not kept"
+}
+
 _qa_done() {
   local agent="$QA_RUN/agent" why="" secs held=0 id kind res ev line out="" ok=0 found=0 skip=0 skipped="" warn=0
+  # From here every way out cleans up, also a failed write.
+  trap _qa_clean EXIT
   _qa_roots
   secs=$(($(date +%s) - QA_STARTED))
   _qa_lock_ours && held=1
@@ -329,9 +392,9 @@ _qa_done() {
   fi
   if [ -n "$why" ]; then
     _qa_keep "$QA_TID" "$QA_RUN_ID" run - refused "$why" "$secs"
-    _qa_clean
     _qa_die "run not counted: $why"
   fi
+  _qa_redact "$agent/checklist.md" && _qa_redact "$agent/findings.md" || _qa_die "cannot redact the findings: nothing kept"
   while IFS='|' read -r id kind _; do
     id=$(_qa_trim "$id")
     kind=$(_qa_trim "$kind")
@@ -343,7 +406,7 @@ _qa_done() {
     finding)
       found=$((found + 1))
       out+="FINDING $id ($kind): $ev"$'\n'
-      _qa_keep "$QA_TID" "$QA_RUN_ID" finding "$id" "$kind" "$ev" "$secs" || _qa_die "cannot write $QA_LOG_DIR/qa-labels.tsv"
+      _qa_keep "$QA_TID" "$QA_RUN_ID" finding "$id" "$kind" "$ev" "$secs" || _qa_unkept
       ;;
     *)
       [ "$res" = not-run ] || warn=$((warn + 1))
@@ -353,8 +416,7 @@ _qa_done() {
     esac
   done < <(grep '^Q' "$agent/checklist.md")
   skipped=$(tr ' ' '\n' <<<"$skipped" | sed '/^$/d' | sort | uniq -c | awk '{printf "%s%s=%s", s, $2, $1; s = ","}')
-  _qa_keep "$QA_TID" "$QA_RUN_ID" run - counted "ok=$ok;finding=$found;not-run=$skip${skipped:+($skipped)}" "$secs" ||
-    _qa_die "cannot write $QA_LOG_DIR/qa-labels.tsv"
+  _qa_keep "$QA_TID" "$QA_RUN_ID" run - counted "ok=$ok;finding=$found;not-run=$skip${skipped:+($skipped)}" "$secs" || _qa_unkept
   wz_put "$QA_LOG_DIR/qa-findings-$QA_RUN_ID.md" "# QA run $QA_RUN_ID
 
 ## Checklist
@@ -363,7 +425,7 @@ $(cat "$agent/checklist.md")
 
 ## Findings
 
-$(cat "$agent/findings.md")" || _qa_die "cannot write $QA_LOG_DIR/qa-findings-$QA_RUN_ID.md"
+$(cat "$agent/findings.md")" || _qa_unkept
   printf '%s' "$out"
   echo "QA_RESULT ok=$ok finding=$found not-run=$skip${skipped:+ ($skipped)} minutes=$((secs / 60))"
   [ "$warn" -eq 0 ] || echo "QA_WARN $warn row(s) without a usable result, counted as not-run"
@@ -371,7 +433,6 @@ $(cat "$agent/findings.md")" || _qa_die "cannot write $QA_LOG_DIR/qa-findings-$Q
   line=$(grep '|META|qa-supporting|' "$QA_LOG_DIR/$QA_TID-pipeline.log" 2>/dev/null | tail -1 | sed -n 's/.*observations=\([0-9]*\).*/\1/p')
   echo "QA_VERIFY_OBSERVATIONS=${line:-unknown}"
   echo "QA_FILE=$QA_LOG_DIR/qa-findings-$QA_RUN_ID.md"
-  _qa_clean
 }
 
 # ── label, report ───────────────────────────────────────────────────────────

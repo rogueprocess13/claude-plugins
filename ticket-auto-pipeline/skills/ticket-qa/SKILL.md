@@ -30,7 +30,7 @@ Tell the person, then wait for a yes: this restarts the local app stack from the
 bash ~/.claude/skills/lib/qa-explore.sh prepare {TICKET-ID} {--user EMAIL | --no-login, as given}
 ```
 
-On a non-zero exit show the message and stop. Keep the printed values. If `QA_LINES_REMOVED` is not 0, tell the person how many lines of the ticket text the agent does not see, because they may hold a password.
+On a non-zero exit show the message and stop. Keep the printed values. If `QA_LINES_REMOVED` is not 0, tell the person how many lines of the ticket text and the two pages the agent does not see, because they may hold a password.
 
 ## Step 3: Plan, then seal
 

@@ -111,6 +111,56 @@ _qa report
 grep -q 'new 1 on 1 tickets, known 0, noise 0, unlabelled 0' <<<"$OUT" && _ok "label: the last one counts" || _ko "label: $OUT"
 _ws_rm
 
+echo "=== secrets ==="
+_qa_ws
+cat >"$TD/context.md" <<'CTX'
+**Labels:** bug
+**User:** tester@example.com
+keep: the password field rejects a long name
+Password:
+
+leak-next-line
+## Credentials
+leak-under-heading
+keep: after the heading
+| User | Password |
+|---|---|
+| bob | leak-cell |
+keep: after the table
+the password is leak-sentence
+curl -H "Authorization: Bearer leak-bearer"
+open https://bob:leak-url@example.com/x
+use ghp_leakprefix1 here
+type hunter22 in the box
+keep: task-12 is done
+CTX
+printf '## Login\ntoken = leak-knowledge\nkeep: rules\n' >"$WS/tickets/app-knowledge.md"
+_prep
+! grep -rqE 'leak|hunter22' "$RUN/agent/"*.md && [ "$(grep -rh '^keep' "$RUN/agent/"*.md | wc -l)" = 5 ] &&
+  _ok "filter: every secret line is out, the others stay" || _ko "filter: $(cat "$RUN/agent/"*.md)"
+_plan
+_qa seal --run "$RUN"
+_qa up --run "$RUN"
+_found
+sed -i 's/saved, the row/typed hunter22 twice, the row/' "$RUN/agent/findings.md"
+_qa done --run "$RUN"
+[ "$RC" = 0 ] && grep -q 'typed \[REDACTED\] twice' <<<"$OUT" && ! grep -rq hunter22 "$WS/logs" && ! grep -q hunter22 <<<"$OUT$ERR" &&
+  _ok "done: a password in a finding is redacted" || _ko "done: redaction: $OUT $ERR"
+_ws_rm
+# The log folder cannot be written: still cleaned up, and the findings shown.
+_qa_ws
+_prep
+_plan
+_qa seal --run "$RUN"
+_qa up --run "$RUN"
+_found
+mkdir "$WS/logs/qa-labels.tsv"
+_qa done --run "$RUN"
+_refused "a failed write" 'are not kept'
+grep -q 'the row is empty' <<<"$ERR" && _no_run_left && ! _lock_held &&
+  _ok "a failed write: findings shown, folder and lock gone" || _ko "a failed write: $ERR"
+_ws_rm
+
 echo "=== refusals before anything is made ==="
 _qa_ws
 _try() { # <name> <text> [args]

@@ -38,7 +38,7 @@ In the log folder: `qa-labels.tsv` (append only) and `qa-findings-<run>.md`. Not
 - It tests the ticket's branch, not the merged result, and refuses when no repository has the branch.
 - It refuses a session that ran `/ticket-auto` in the last 24 hours: the logging hooks would write QA's tool calls into that ticket's logs.
 - The agent can read any file the session can read. It is told not to, and it lists what it opened. That list is a report, not a wall.
-- A line of the ticket text that may hold a password is left out of the agent's copy.
+- A line of the ticket text or the two pages that may hold a password is left out of the agent's copy. This goes by the shape of the line, so a secret that nothing gives away gets through.
 
 ## When it ends
 
