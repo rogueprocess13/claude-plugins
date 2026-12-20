@@ -3489,14 +3489,14 @@ file conflict.
 
 ---
 
-## Step 31 — Reasons in openspec plans reach the wiki — added 2026-12-16, not started; unblocked (Phase 10 of Step 30 is merged)
+## Step 31 — Reasons in openspec plans reach the wiki — added 2026-12-16, first part built 2026-12-19 (pipeline 0.223.30). Left: see it work on a real openspec ticket (owner), then the one pass over finished changes
 
 Owner's point: what is valuable in an openspec plan belongs in the wiki. Agents read the wiki, and a finished plan says what was planned, not what was built.
 
 - **Gap today.** `ticket-document` writes `ai-context.md` from the diff and `notes.md`. It extracts `PLAN_PATH`, but nothing tells it to read the change's `design.md`. `wiki-maintenance` (Step 2.5) promotes findings from `ai-context.md` only. A reason that is only in `design.md` is lost to later agents.
 - **Change.** For an openspec ticket, `ticket-document` reads `design.md` and takes over only the decisions that match what was built (check against the diff). They go in `## Decisions`, with the reason in one line. `wiki-maintenance` then needs no change.
 - **Not in `ticket-retro`.** Retro looks at pipeline failures and proposes skill fixes.
-- **After that, once.** One pass over the finished openspec changes of a project, same rule, into the wiki. By hand or as a one-off skill; decide when the first part works.
+- **After that, once.** One pass over the finished openspec changes of a project, same rule, into the wiki. By hand or as a one-off skill; decide when the first part works. `/wiki-note` already files notes from a finished change (kind `openspec`), so a new skill may not be needed.
 - **Openspec stays in the backup.** A running ticket needs its plan, and an approval is bound to the plan's exact text.
 
 ---

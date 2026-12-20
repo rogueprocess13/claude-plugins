@@ -201,6 +201,32 @@ _prep --worktree "$WS/w,t"
 [ "$rc" = 0 ] && grep -qx '+b' <<<"$OUT" && _ok "prep: a path with a comma" || _ko "prep: comma path (rc $rc): $OUT"
 _ws_rm
 
+# Step 31: the design.md of an openspec plan is named, nothing else is.
+_ws_new
+_design() { OUT=$(cd "$WS" && bash "$AC_LIB_DIR/ai-context-prep.sh" "$TID" --ticket-dir "$TD" "$@") && rc=0 || rc=$?; }
+_ch="$WS/openspec/changes/t-9-the-thing"
+mkdir -p "$_ch"
+printf -- '- [x] 1.1 do it\n' >"$_ch/tasks.md"
+_design
+grep -q '^DESIGN_PATH=' <<<"$OUT" && _ko "prep: DESIGN_PATH without a design.md" || _ok "prep: no design.md, no DESIGN_PATH"
+printf '## Decisions\n' >"$_ch/design.md"
+_design
+[ "$rc" = 0 ] && grep -qx "DESIGN_PATH=$_ch/design.md" <<<"$OUT" &&
+  _ok "prep: DESIGN_PATH of the ticket's openspec change" || _ko "prep: DESIGN_PATH (rc $rc): $OUT"
+# The plan the log names wins over the change found by name.
+mkdir -p "$WS/openspec/changes/other"
+cp "$_ch"/*.md "$WS/openspec/changes/other/"
+echo '2026-11-01T00:00:00Z|META|artifact|info|plan:openspec/changes/other/tasks.md' >>"$TAP_LOG"
+_design
+grep -qx "DESIGN_PATH=$WS/openspec/changes/other/design.md" <<<"$OUT" &&
+  _ok "prep: DESIGN_PATH of the plan in the log" || _ko "prep: DESIGN_PATH from the log: $OUT"
+# A simple-fix ticket has no design, whatever else lies in the workspace.
+: >"$TAP_LOG"
+echo '# Fix' >"$TD/simple-fix.md"
+_design
+grep -q '^DESIGN_PATH=' <<<"$OUT" && _ko "prep: DESIGN_PATH for a simple fix" || _ok "prep: no DESIGN_PATH for a simple fix"
+_ws_rm
+
 # BASE_REF from the env file wins.
 _ws_new
 git -C "$WT" push -q origin develop:main

@@ -16,6 +16,9 @@
 #
 # Writes MAINTENANCE|document|start|Reading notes.md for context, then prints:
 #   CORRECTION_COUNT=<n>  WORKTREE_PATH=<w>  BRANCH=<b>  BASE_REF=<ref>
+#   DESIGN_PATH=<file>  only for an openspec plan with a design.md (found as
+#                       ticket-dir.sh `plan` finds the plan, from the tickets
+#                       root)
 #   CORRECTION_<i>_FACT/_SOURCE/_CORRECTED lines (corrections-parse.sh)
 #   === GIT LOG ===   `git log BASE_REF..B --oneline`
 #   === GIT DIFF ===  `git diff BASE_REF...B`
@@ -106,6 +109,13 @@ echo "CORRECTION_COUNT=${CORRECTION_COUNT:-0}"
 printf 'WORKTREE_PATH=%q\n' "$_wt"
 printf 'BRANCH=%q\n' "$_br"
 printf 'BASE_REF=%q\n' "$_base_ref"
+# The reasons behind an openspec plan are in its design.md only.
+_plan=$(bash "$_AP_DIR/ticket-dir.sh" plan --plain "$_tid" --ticket-dir "$_td" \
+  --log-file "${TAP_LOG:-${LOG_FILE:-}}" 2>/dev/null) || _plan=""
+_change=$(sed -n 's/^CHANGE_DIR=//p' <<<"$_plan" | head -1)
+if [ -n "$_change" ] && [ -s "${_change%/}/design.md" ]; then
+  printf 'DESIGN_PATH=%q\n' "$(realpath "${_change%/}/design.md")"
+fi
 grep '^CORRECTION_[0-9]' <<<"$_corr" || true
 if [ "${#_wts[@]}" -gt 1 ]; then
   echo "WORKTREE_COUNT=${#_ok_wt[@]}"
