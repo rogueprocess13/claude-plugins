@@ -36,6 +36,7 @@ assert_contains() {
 export REPOS_ROOT="${TMPDIR}/repos"
 mkdir -p "$REPOS_ROOT"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+unset BASE_BRANCH
 
 # _repo <name> <branch...> — a repo whose local branches are the given names.
 _repo() {
@@ -166,6 +167,36 @@ env -u PLANNER_MERGE_POLICY -u PLANNER_SYNC_POLICY bash -c \
   'source "$1/planner-crosscheck-repo-ref.sh"; planner_directive_config_persist INIT-EMPTY ""' _ "$LIB_DIR"
 assert_eq "empty values write nothing" \
   "$(_log INIT-EMPTY | grep -cE '\|META\|(base-branch|merge-policy|sync-policy)\|')" "0"
+
+echo "--- the project's BASE_BRANCH ---"
+_init INIT-PB dev-and-main
+assert_eq "BASE_BRANCH=main beats develop" "$(BASE_BRANCH=main planner_base_branch_resolve INIT-PB)" "main"
+assert_contains "source names the repo" "$(_log INIT-PB)" "|META|base-branch-source|done|detected:dev-and-main=main"
+assert_eq "persisted, so a later call without it keeps main" "$(planner_base_branch_resolve INIT-PB)" "main"
+
+_init INIT-PBMISS dev-and-main
+assert_eq "a repo without BASE_BRANCH falls back to the old order" \
+  "$(BASE_BRANCH=release planner_base_branch_resolve INIT-PBMISS)" "develop"
+
+_init INIT-PBAMB dev-and-main main-only
+assert_eq "both repos have main → one answer" "$(BASE_BRANCH=main planner_base_branch_resolve INIT-PBAMB)" "main"
+
+_init INIT-PBSPLIT dev-and-main master-only
+out=$(BASE_BRANCH=main planner_base_branch_resolve INIT-PBSPLIT 2>&1)
+assert_eq "one repo lacks it and falls back differently → rc 1" "$?" "1"
+assert_contains "still ambiguous, never a guess" "$out" "BASE_BRANCH_AMBIGUOUS"
+
+_init INIT-PBBAD dev-and-main
+assert_eq "an invalid BASE_BRANCH is ignored" \
+  "$(BASE_BRANCH='-x;rm' planner_base_branch_resolve INIT-PBBAD)" "develop"
+
+_init INIT-PBEXP main-only dev-and-main
+planner_config_set INIT-PBEXP base-branch main >/dev/null
+assert_eq "an explicit base still wins" "$(BASE_BRANCH=develop planner_base_branch_resolve INIT-PBEXP)" "main"
+
+_init INIT-PBNOREF
+assert_eq "no repo-ref → BASE_BRANCH" "$(BASE_BRANCH=trunk planner_base_branch_resolve INIT-PBNOREF)" "trunk"
+assert_contains "no repo-ref source is project" "$(_log INIT-PBNOREF)" "|META|base-branch-source|done|project"
 
 echo ""
 echo "Results: ${PASS} passed, ${FAIL} failed"

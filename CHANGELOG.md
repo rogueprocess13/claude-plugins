@@ -17,6 +17,19 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.34 (2026-12-23) — epic branches follow the project's base branch
+
+With ticket-planner 0.95.0.
+
+- When no base branch is given, the planner now tries the project's
+  `BASE_BRANCH` first in each pinned repo, before `develop`, the remote
+  default, `main` and `master`. This is the branch ticket-auto opens pull
+  requests into, and Dexter's setup writes it. Before, a project on `main`
+  that still had an old `develop` got epic branches cut from `develop`.
+- A repo without that branch falls back to the old order, and repos that
+  then disagree still stop Epic Gen. An explicit `--base-branch` still wins,
+  and an invalid `BASE_BRANCH` is ignored.
+
 ## 0.223.33 (2026-12-20) — a first prescan that a job can run
 
 With fleet-controller 0.139.21.
