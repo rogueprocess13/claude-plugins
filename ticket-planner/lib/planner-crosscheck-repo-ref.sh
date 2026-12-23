@@ -396,11 +396,26 @@ _planner_base_branch_exists() {
     git -C "$dir" show-ref --verify --quiet "refs/remotes/origin/${branch}" 2>/dev/null
 }
 
-# One repo's base: develop, then origin/HEAD's target, then main, then master.
+# The project's own base branch: BASE_BRANCH, the value ticket-auto opens its
+# pull requests into (Dexter's setup writes it), when it is a valid name.
+# Usage: _planner_project_base_branch
+# Output: the branch, or empty.
+_planner_project_base_branch() {
+  [ -n "${BASE_BRANCH:-}" ] && planner_base_branch_name_valid "$BASE_BRANCH" || return 0
+  echo "$BASE_BRANCH"
+}
+
+# One repo's base: the project's base branch when the repo has it, then
+# develop, then origin/HEAD's target, then main, then master.
 # Usage: _planner_base_branch_detect <dir>
 # Output: the branch, or empty.
 _planner_base_branch_detect() {
-  local dir="$1" head
+  local dir="$1" head project
+  project=$(_planner_project_base_branch)
+  if [ -n "$project" ] && _planner_base_branch_exists "$dir" "$project"; then
+    echo "$project"
+    return 0
+  fi
   if _planner_base_branch_exists "$dir" develop; then
     echo develop
     return 0
@@ -425,10 +440,12 @@ _planner_base_branch_detect() {
 #
 # An explicit `base-branch` config key (--base-branch / PLANNER_BASE_BRANCH,
 # persisted at argument parsing) must exist in every repo Discovery pinned.
-# Without one, each pinned repo is detected (_planner_base_branch_detect); one
+# Without one, each pinned repo is detected (_planner_base_branch_detect,
+# which tries the project's BASE_BRANCH first); one
 # shared answer is persisted as `base-branch` with a
 # META|base-branch-source|done|detected:<repo>=<branch>,... line, so a retry
-# reuses it. No repo-ref lines at all: `develop`, the historical default.
+# reuses it. No repo-ref lines at all: the project's BASE_BRANCH
+# (`...|done|project`), else `develop`, the historical default.
 #
 # Failures write META|base-branch-source|fail|<CODE> <detail> and print the
 # same line to stderr:
@@ -496,6 +513,13 @@ planner_base_branch_resolve() {
     return 0
   fi
   if [ "${#found[@]}" -eq 0 ]; then
+    local project
+    project=$(_planner_project_base_branch)
+    if [ -n "$project" ]; then
+      planner_state_write "$initiative_id" "META" "base-branch-source" "done" "project" >/dev/null 2>&1 || true
+      echo "$project"
+      return 0
+    fi
     planner_state_write "$initiative_id" "META" "base-branch-source" "done" "default" >/dev/null 2>&1 || true
     echo develop
     return 0

@@ -832,10 +832,14 @@ decision is recorded as `META|uat-policy-decision|done|policy=<p> reason=<explic
 are read once at argument parsing and persisted as `base-branch`/`merge-policy`/`sync-policy`.
 Invalid values are refused there. Epic Gen interpolates them as literals and reads no
 environment variable. When the directive will be emitted and no base is set,
-`planner_base_branch_resolve` detects it for each repo Discovery pinned: `develop` (local or
-`origin/develop`), then the `origin/HEAD` target, then `main`, then `master`. One shared answer is
-persisted and recorded as `META|base-branch-source|done|detected:<repo>=<branch>,...`. With no
-pinned repos the base is `develop` (`...|done|default`). Repos that disagree
+`planner_base_branch_resolve` detects it for each repo Discovery pinned: the project's
+`BASE_BRANCH` (the branch ticket-auto opens pull requests into; Dexter's setup writes it) when the
+repo has it, then `develop` (local or `origin/develop`), then the `origin/HEAD` target, then `main`,
+then `master`. One shared answer is persisted and recorded as
+`META|base-branch-source|done|detected:<repo>=<branch>,...`. With no pinned repos the base is
+`BASE_BRANCH` (`...|done|project`), else `develop` (`...|done|default`). `BASE_BRANCH` is read when
+Epic Gen first resolves the base; the persisted answer is reused after that. An invalid
+`BASE_BRANCH` is ignored. Repos that disagree
 (`BASE_BRANCH_AMBIGUOUS`), a repo with no candidate or no checkout, or an explicit base a repo
 lacks (`BASE_BRANCH_UNRESOLVED`) make prompt rendering fail, so Epic Gen stops before any
 Linear write. The message names each repo's result; the fix is `resume <ID> --base-branch <name>`.
