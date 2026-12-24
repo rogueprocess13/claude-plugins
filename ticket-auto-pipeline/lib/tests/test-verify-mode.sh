@@ -322,6 +322,35 @@ got=$(VERIFY_AC_TAGS=true bash "$VM_LIB_DIR/verify-ac-tags.sh" gate "$TD" --env 
 [ "$got" = "AC_TAGS=on" ] && _ok "whenever it fires, verify-ac-tags.sh gate is on too" || _ko "ac-tags gate: $got"
 _ws_rm
 
+echo "=== the failure brief VERIFY appends to the plan never moves the mode ==="
+# Step 7c5 appends `## Verification #N`, the brief and a closing marker to the
+# plan. Its own words ("Snapshot excerpt", "Test user") are not the ticket's.
+_ws_new
+_brief=$(sed -n '/^### 7c5 /,/^Then append it/p' "$VM_LIB_DIR/../skills/ticket-verify/SKILL.md" | sed -n '/^```markdown/,/^```/p' | sed '1d;$d')
+grep -q 'Snapshot excerpt' <<<"$_brief" && _ok "the Step 7c5 template was read" || _ko "Step 7c5 template not found in SKILL.md"
+printf '# Simple fix
+Run mvn test; expect BUILD SUCCESS.
+' >"$TD/simple-fix.md"
+printf 'notes mention nothing
+' >"$TD/notes.md"
+want=$(bash "$VM" "$TID" --ticket-dir "$TD" --root "$TICKETS_ROOT" --no-log)
+[ "$want" = "VERIFY_MODE=build-only" ] && _ok "mvn test plan -> build-only" || _ko "mvn test plan: $want"
+printf '\n## Verification #1\n\n%s\n\n<!-- /REMEDIATION_BRIEF -->\n' "$_brief" >>"$TD/simple-fix.md"
+out=$(bash "$VM" "$TID" --ticket-dir "$TD" --root "$TICKETS_ROOT" --no-log)
+[ "$out" = "VERIFY_MODE=build-only" ] && _ok "with a failure brief appended -> still build-only" || _ko "with a brief appended: $out"
+# shellcheck source=/dev/null
+got=$(source "$VM" && verify_mode_gate_profile "$(cat "$TD/simple-fix.md")" 0 0)
+[ "$got" = "build-only" ] && _ok "gate profile with a brief appended -> build-only" || _ko "gate profile with a brief: $got"
+# Text after the brief still counts, and a brief with no closing marker is
+# kept as it is (nothing after it is dropped).
+printf '\nThen click the Save button on the page.\n' >>"$TD/simple-fix.md"
+out=$(bash "$VM" "$TID" --ticket-dir "$TD" --root "$TICKETS_ROOT" --no-log)
+[ "$out" = "VERIFY_MODE=browser" ] && _ok "plan text after the brief still counts" || _ko "text after the brief: $out"
+printf '# Simple fix\nRun mvn test; expect BUILD SUCCESS.\n\n## Verification #1\n\nClick the Save button.\n' >"$TD/simple-fix.md"
+out=$(bash "$VM" "$TID" --ticket-dir "$TD" --root "$TICKETS_ROOT" --no-log)
+[ "$out" = "VERIFY_MODE=browser" ] && _ok "a section with no closing marker is not dropped" || _ko "no closing marker: $out"
+_ws_rm
+
 echo "=== gate-check.sh scores through verify-readiness.sh (no second classifier) ==="
 gc="$VM_LIB_DIR/gate-check.sh"
 if grep -q 'verify_readiness_score' "$gc" && ! grep -q '_build_signals=' "$gc" && ! grep -q 'grep -ciP' "$gc" && ! grep -q 'verify_mode_gate_class' "$gc"; then
