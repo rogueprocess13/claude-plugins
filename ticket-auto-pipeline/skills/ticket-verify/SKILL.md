@@ -587,11 +587,11 @@ Moved to `references/live-backend.md` (run each live check, checkpoint each pass
 
 ## Step 5 — Evaluate pass/fail
 
-If this run started the stack (Step 1.6b), stop it: `kill -TERM -- -"$(cat <its pgid file>)"`, log `VERIFY|stack-stop|done|pgid=<n>`. Then release the verify lock, before evaluating, so the next queued verify run can start (a no-op when the lock was never acquired: `--env uat`, `--no-env-start`, `VERIFY_MODE=build-only`):
+If this run started the stack (Step 1.6b), stop it: `kill -TERM -- -"$(cat <its pgid file>)"`, log `VERIFY|stack-stop|done|pgid=<n>`. Then release the verify lock before evaluating, so the next queued run can start (a no-op if this run never took it: `--env uat`, `--no-env-start`, `VERIFY_MODE=build-only`):
 
 ```bash
 source "$HOME/.claude/skills/lib/verify-lock.sh" 2>/dev/null || true
-verify_lock_release; bash ~/.claude/skills/lib/playwright-scrub.sh || true
+verify_lock_release "{TICKET-ID}"; bash ~/.claude/skills/lib/playwright-scrub.sh || true
 ```
 
 ### Pass

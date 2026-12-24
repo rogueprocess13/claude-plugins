@@ -61,7 +61,7 @@
 #   source lib/verify-lock.sh
 #   verify_lock_acquire "CRE-123" || exit 1   # blocks (polling) up to the timeout
 #   ...                                        # start stack, run checks
-#   verify_lock_release                        # idempotent — call on every exit path
+#   verify_lock_release "CRE-123"              # idempotent — call on every exit path
 #   verify_lock_held_by "CRE-123"              # exit 0 iff a live holder holds it for CRE-123
 #
 # Same-ticket takeover (#626): the lock is owned per acquire call (the
@@ -417,13 +417,14 @@ _verify_lock_stop_same_ticket() {
   return 0
 }
 
-# verify_lock_release
+# verify_lock_release [TICKET_ID]
 # Signals the detached holder to stop (cooperative — touches the stop
 # file) and waits briefly for it to exit, so the lock is free for the next
 # waiter promptly rather than only after its next poll tick. Idempotent —
 # safe to call when no lock is held, and never fails the caller: release
 # is cleanup, not a correctness gate, so it always returns 0.
-# A no-op for a run that never took the lock, see the owner check below.
+# verify_lock_release <TICKET_ID> is a no-op while a live holder holds the
+# lock for another ticket, see the check below.
 #
 # Identity-safe by construction: this function can only ever have one
 # holder in mind — whichever pid token_file names the instant this call
@@ -459,16 +460,18 @@ verify_lock_release() {
   fi
 
   # A run that never took the lock releases nothing (ticket-verify Step 5
-  # calls this in every run): a live holder whose recorded owner is alive
-  # and is not this caller's owner is another run's. A caller with no known
-  # owner (a person at a terminal), a holder with no recorded owner and a
-  # holder whose owner is dead are handled as before.
-  local _mine _theirs
-  _mine=$(_verify_lock_owner_pid 2>/dev/null)
-  _theirs=$(sed -n 's/^owner_pid=//p' "$info_file" 2>/dev/null | head -n 1)
-  if [ -n "$_mine" ] && [ -n "$_theirs" ] && [ "$_mine" != "$_theirs" ] &&
-    kill -0 "$_my_token" 2>/dev/null && [ "$(_verify_lock_owner_state)" = alive ]; then
-    return 0
+  # calls this in every run): with a ticket id given, a live holder that
+  # records another ticket is another run's and is left alone. Only that
+  # is a no-op. With no id, or when the holder's ticket cannot be read, the
+  # holder is released as before: who started a holder is not known from
+  # the caller's process, and a lock nobody can release is held for
+  # VERIFY_LOCK_MAX_HOLD_SECS.
+  if [ -n "${1:-}" ]; then
+    local _held_for
+    _held_for=$(_verify_lock_holder_ticket)
+    if [ -n "$_held_for" ] && [ "$_held_for" != "$1" ]; then
+      return 0
+    fi
   fi
 
   (umask 077 && touch "$stop_file") 2>/dev/null || true
