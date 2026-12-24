@@ -329,15 +329,21 @@ _fleet_repos_under_root() {
   local root="${1:-${EPIC_REPO_PATH:-${REPOS_ROOT:-.}}}"
   local depth_limit="${FLEET_EPIC_REPOS_DEPTH:-3}"
 
-  # Only the top folder of a work tree is a repo. `rev-parse` answers in
-  # every subfolder of one, so a plain folder inside a repository (REPOS_ROOT
-  # itself being a repo) is not listed as a repo of its own.
+  # Only the top folder of a work tree is a repo, and such a folder always
+  # has a `.git` entry (a directory, or a file for a linked work tree or a
+  # submodule). A folder without one costs no git process: a plain folder
+  # inside a repository is not a repo of its own, and the walk goes through
+  # it on file tests alone, so a clone under it is still found. A folder with
+  # the entry costs one call, which answers both questions: not bare (a
+  # `.git` that is itself a bare repository is refused, the call fails), and
+  # this folder is the top (a `.git` that is no repository makes git answer
+  # for a folder above, which is refused).
   _fleet_is_worktree_repo() {
-    local d="$1" top here
-    [ "$(control_git "$d" rev-parse --is-bare-repository 2>/dev/null)" = "false" ] || return 1
-    top=$(control_git "$d" rev-parse --show-toplevel 2>/dev/null) || return 1
+    local d="$1" out here
+    [ -e "$d/.git" ] || return 1
+    out=$(control_git "$d" rev-parse --is-bare-repository --show-toplevel 2>/dev/null) || return 1
     here=$(cd "$d" 2>/dev/null && pwd -P) || return 1
-    [ "$top" = "$here" ]
+    [ "$out" = "false"$'\n'"$here" ]
   }
 
   if [ -n "${FLEET_EPIC_REPOS:-}" ]; then
