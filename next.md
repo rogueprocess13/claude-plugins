@@ -3465,6 +3465,10 @@ Known flake to triage separately: `ticket-auto-pipeline/lib/tests/test-verify-mo
    evidence runs and the Step 26 live checks. Change 5 touches every repeat of the gate rule and waits
    for the report's numbers from one real project. The operator decides the final slot.
 
+17. **Step 37 removes a stop the owner's rule says should not happen**: in `auto` mode, a stop only for a question the agent cannot answer. That puts it close to rule 1, since each such stop costs a person's attention and overnight time. Slice A changes no gate decision and can go first. Slice B waits for the D7 decision. Run it after the open live checks of Steps 33 and 35, so their runs are not measured on a changed gate. The operator decides the final slot.
+
+18. **Step 38 goes first among the open steps.** Every child of an `auto`-mode epic stops for a person's merge today, so an epic stalls overnight after its first children (rule 1). It changes only the merge rule and needs no owner decision. It does not depend on Step 37. Whichever of the two lands second adds the merge-table rows for the pair (see conflicts).
+
 ### Parallel track
 
 The Dexter executive view (Step 1 follow-up) lives in another repo and only needs `runs.jsonl`
@@ -3480,6 +3484,8 @@ file conflict.
 - Step 1A/B and Step 2 both edit `lib/ticket-preamble.sh` and `lib/run-identity.sh` (Step 2
   extends the `META|version` object). Sequential, in that order.
 - Step 1C and Step 3 both edit `fleetd/supervisor.py`'s reap path and worker env. Sequential.
+- Step 37 slice A edits `fleetd/facts.py` and the shared question table `lib/tests/fixtures/questions/cases.tsv`, which Step 30's control-facts work owns. Land after any open Step 30 PR that touches them. Slice B edits `lib/gate-check.sh` and, with D7 option A, the merge-rule table `lib/tests/fixtures/merge-rule/table.tsv`.
+- Step 38 edits `merge_blocked_reason` (`lib/branch-resolve.sh`), `lib/auto-merge.sh`, fleetd `orchestration.py` and the merge-rule table. Step 37 slice B with D7 option A edits the same rule: its block for a changed acceptance criterion must come before Step 38's epic-child rule. Land Step 38 first; Step 37 then adds its rows with `target` set.
 
 ### Repo conventions that apply to every step
 
@@ -3556,6 +3562,39 @@ The original entry:
 Open on 2026-12-16: #773, #941, #942, #944 to #949, #988, #989, #993, #1005 to #1009, #1025. Read each issue and check it against `main` first; some may be fixed already. Start with those that hit a real ticket: #989 (verify can test the wrong code), #1006 (a blocked verify goes back to implement instead of asking a person), #941 (no message for a ticket held on an open question), and the nightly failure #988. #773 was left open by design: ask before closing it.
 
 Also, found while Phase 10 was built and with no issue yet: the second look at the epic's Branch Directive in `run_auto_merge`, after the GitHub reads, never runs in any deployment since #1014 (confirmed by a second reader; `orchestration.py:1409-1414`; it tests for `MERGE_LIVE`, which cannot occur there). A looser directive seen during that read then does not stop the merge. Phase 10 slice E2a fixes it for managed deployments only.
+
+---
+
+## Step 38 — In auto mode, a child's pull request into its epic branch merges by itself — added 2026-12-24, proposed (openspec change `auto-mode-epic-child-merge`)
+
+Why: a live 15-ticket epic in `auto` mode stopped after its first two children. Both pull requests into the epic branch had passed CI and review, and the fleet sat idle because the other 13 tickets waited on them. Two rules made the stop. The planner writes `Merge Policy: manual` into every Branch Directive by default, and any Merge Policy blocks every child's merge. A complex child also merges by itself only with outcome `Smooth`, and the two ended `Rough` and `Hard`. The owner asked that `auto` mode merge children into the epic branch with no person: "otherwise i have to merge every ticket". The change adds one rule, in all three copies of the merge rule and the shared table. In `auto` mode, a pull request whose base (read from GitHub) is the epic branch (read from the epic manifest, not the log) merges after review and CI, whatever the Merge Policy, class or outcome. The epic's own pull request into the base branch still always waits for a person. It lists every child the pipeline merged, with its outcome. Two Sonnet agents reviewed the change (safety, goal fit), and their findings are folded in:
+- The first draft compared the epic branch with the log's `base=`. For a child that value is the epic branch itself, so the rule would never have fired.
+- The epic branch must now start with `epic/` and must not be the default or a protected branch.
+- Every pull request of a multi-repo ticket must target the epic branch.
+- With control facts on, fleetd must have verified the epic's directive.
+- Step 6a keeps the ticket in Review until the merge is seen (`--merge-deferred`).
+- fleetd now reads the base on every merge decision.
+
+- [ ] Rule in bash: `merge_epic_child_allowed`, `merge_blocked_reason`, `auto-merge.sh`, Step 6a and 6b callers (tasks 1).
+- [ ] Rule in fleetd: `decide_merge` (tasks 2).
+- [ ] Shared table `target` column and rows (tasks 3).
+- [ ] Integration pull request body section (tasks 4).
+- [ ] Docs, versions, PR (tasks 5).
+- [ ] Owner's live check on the next auto-mode epic, then archive (tasks 6).
+
+---
+
+## Step 37 — In auto mode, a question the ticket already answers does not stop the ticket — added 2026-12-24, proposed (openspec change `agent-assumed-questions`); waits for the owner's two decisions
+
+Why: a ticket in a live project held at the entry gate for one question. It was the ticket's only stop. Read literally, an acceptance criterion needed edits outside the ticket's Scope, while the ticket's own Technical Context stated the narrower intent. The agent recommended that reading and the person accepted it unchanged. Today the appraisal has only two tags, `[agent-resolvable]` (a fact) and `[needs-human]` (a judgment call, which always holds). The change adds `[agent-assumed]`: a judgment call whose decision stays in Scope and quotes the ticket's own text. Bash checks it, and in `auto` mode a valid one does not hold the ticket. It is shown in the appraisal comment and the PR body, and verify and PR review use the changed wording. Reviewed by two Sonnet agents (safety, goal fit) before it was written down. Their findings are folded in: strict counters in bash and fleetd from the first slice, an assumption only before IMPLEMENT (`late` rule), quotes from the description only and not from comments, the normalisation of backticks and quote marks, and a deny list on the decision field only.
+
+- [ ] Owner decision D7: does a changed acceptance criterion make the pull request wait for a person's merge (option A, recommended), or merge under the normal rules (option B)? The two reviewers disagreed; both views are in `design.md`.
+- [ ] Owner decision: default cap of 3 assumptions per ticket.
+- [ ] Slice A: the tag, `lib/assumed-question.sh`, where it is shown. Still strict: every `[agent-assumed]` item holds in every mode, in bash and in fleetd (`facts.py`).
+- [ ] Slice B: `auto` mode lets a recorded assumption through. Gate reconcile, verify and PR review follow, plus the merge rule if option A.
+- [ ] Owner's live check (tasks section 4).
+- [ ] Slice C (fleetd's own copy of the check): deferred until control facts are on in production.
+- [ ] Separate follow-up, not in this change: the planner's acceptance-criterion code check should catch a criterion that contradicts the ticket's own Technical Context before the ticket is sent.
 
 ---
 
