@@ -1039,9 +1039,21 @@ class ChildTable:
         return self._workers.get(tid)
 
     def update_phase(self, tid, phase):
+        """Record the phase the pipeline log shows, for display only.
+
+        `phase` stays the spawn phase: the reap and the kill build the
+        capture file name from it and choose the step's handling by it.
+        """
         entry = self._workers.get(tid)
         if entry:
-            entry['phase'] = phase
+            entry['log_phase'] = phase
+
+    @staticmethod
+    def display_phase(entry):
+        """The phase to show: the log's when a cycle read one, else the
+        spawn phase."""
+        shown = entry.get('log_phase')
+        return entry.get('phase', '') if shown is None else shown
 
     def update_anomalies(self, tid, anomalies):
         entry = self._workers.get(tid)
@@ -1069,7 +1081,7 @@ class ChildTable:
                 'started_at': w['started_at'],
                 'reason': w['reason'],
                 'adopted': w['adopted'],
-                'phase': w['phase'],
+                'phase': self.display_phase(w),
                 'anomalies': w['anomalies'],
                 'session_id': w.get('session_id'),
             }
@@ -11122,7 +11134,7 @@ class Supervisor:
                     'started_at': child['started_at'],
                     'reason': child['reason'],
                     'adopted': child['adopted'],
-                    'phase': child.get('phase', ''),
+                    'phase': ChildTable.display_phase(child),
                     'anomalies': child.get('anomalies', ''),
                 }
             else:

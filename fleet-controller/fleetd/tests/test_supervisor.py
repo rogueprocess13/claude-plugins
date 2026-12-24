@@ -6658,6 +6658,58 @@ class CostEventTest(unittest.TestCase):
         finally:
             sup.release_lock()
 
+    def test_detection_cycle_keeps_the_spawn_phase_for_the_reap(self):
+        """The phase a detection cycle reads from the log is a display value:
+        the reap still finds a whole-ticket worker's `{tid}-gen{n}.json`."""
+        from fleetd.supervisor import Supervisor
+
+        class _Detection:
+            last_error = None
+
+            def run(self, workspace, cache=None):
+                return {'summary': {'total': 1}, 'pipelines': [
+                    {'tid': 'TST-C1', 'phase': 'META', 'anomalies': 'none'}]}
+
+        sup = Supervisor(
+            state_dir=str(self.workspace),
+            pidfile=str(self.workspace / 'test.pid'),
+            spawn_enabled=True, max_concurrent=1, cycle_interval=1,
+        )
+        sup.acquire_lock()
+        try:
+            cmd = _make_worker_cmd(sleep_secs=0.2)
+            sup._consume_queue(cmd_override=cmd)
+            self.assertIsNotNone(sup._children.get('TST-C1'))
+            gen_file = self.workspace / 'TST-C1-gen1.json'
+            gen_file.write_text(json.dumps({'total_cost_usd': 0.4321}))
+
+            sup._detection = _Detection()
+            sup.emit_phase_liveness_heartbeats = lambda: None
+            sup.run_detection_cycle()
+            self.assertEqual(sup._children.get('TST-C1')['phase'], '')
+            # The health payload still shows what the log says.
+            self.assertEqual(sup._health_state['workers'][0]['phase'], 'META')
+
+            _wait_children_exited(sup)
+            sup._reap_children()
+
+            exit_entry = json.loads(
+                (self.workspace / 'TST-C1-gen1-exit.json').read_text())
+            self.assertEqual(exit_entry['cost_usd'], 0.4321)
+            cost_events = [e for e in self._runs_events() if e.get('kind') == 'cost']
+            self.assertEqual(len(cost_events), 1)
+        finally:
+            sup.release_lock()
+
+    def test_detection_cycle_keeps_a_phase_workers_spawn_phase(self):
+        from fleetd.supervisor import ChildTable
+
+        table = ChildTable()
+        table.add('TST-C2', pid=1, phase='VERIFY')
+        table.update_phase('TST-C2', 'META')
+        self.assertEqual(table.get('TST-C2')['phase'], 'VERIFY')
+        self.assertEqual(table.list_workers()[0]['phase'], 'META')
+
     def test_no_envelope_means_no_cost_event(self):
         from fleetd.supervisor import Supervisor
 
