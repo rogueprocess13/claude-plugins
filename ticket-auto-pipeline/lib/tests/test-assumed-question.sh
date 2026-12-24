@@ -63,6 +63,14 @@ _notes() {
   } >"$TD/notes.md"
 }
 
+# _grep — grep that reads all of its input first, so a `grep -q` that stops
+# early never sends SIGPIPE to the writer (pipefail would fail the test).
+_grep() {
+  local in
+  in=$(cat)
+  grep "$@" <<<"$in"
+}
+
 _key() { printf '%s' "$1" | sha256sum | cut -c1-12; }
 
 _record() {
@@ -137,27 +145,27 @@ test_counter_counts_every_assumed_item_open() {
 test_struck_and_ticked_items_are_not_seen() {
   _mk
   _notes '- ~~[agent-assumed] An answered one~~ yes' '- [x] [agent-assumed] A ticked one'
-  _check | grep -qx 'ASSUMED_TAGGED=0'
+  _check | _grep -qx 'ASSUMED_TAGGED=0'
 }
 
 test_item_outside_open_questions_not_seen() {
   _mk
   printf '# Notes\n\n## Session Log\n%s\n\n## Open Questions\n```\n%s\n```\n' "$_ITEM_A" "$_ITEM_A" >"$TD/notes.md"
-  _check | grep -qx 'ASSUMED_TAGGED=0'
+  _check | _grep -qx 'ASSUMED_TAGGED=0'
 }
 
 test_needs_human_first_is_not_tagged() {
   # The counter tags the first tag only: this item is a [needs-human] one.
   _mk
   _notes '- [needs-human] [agent-assumed] Which file? **Decision:** x. **Basis:** "The lantern panel footer component and its test." (Scope). **AC change:** none'
-  _check | grep -qx 'ASSUMED_TAGGED=0' && [ "$(_count)" = 1 ]
+  _check | _grep -qx 'ASSUMED_TAGGED=0' && [ "$(_count)" = 1 ]
 }
 
 test_crlf_notes() {
   _mk
   _notes "$_ITEM_A"
   sed -i 's/$/\r/' "$TD/notes.md"
-  _check | grep -qx "ASSUMED|$(_key "$_ITEM_A")|valid|-"
+  _check | _grep -qx "ASSUMED|$(_key "$_ITEM_A")|valid|-"
 }
 
 # ── The cap ─────────────────────────────────────────────────────────────────
@@ -175,7 +183,7 @@ test_cap_default_three() {
 test_cap_after_demoted_counts_valid_only() {
   _mk
   _notes '- [agent-assumed] nothing' "$_ITEM_A" "$_ITEM_B" "$_ITEM_C"
-  _check | grep -qx 'ASSUMED_VALID=3'
+  _check | _grep -qx 'ASSUMED_VALID=3'
 }
 
 test_cap_from_claude_md() {
@@ -209,7 +217,7 @@ test_cap_bad_value_is_three_with_one_warning() {
 test_cap_never_from_environment() {
   _mk
   _notes "$_ITEM_A" "$_ITEM_B"
-  ASSUMED_QUESTIONS_MAX=0 _check | grep -qx 'ASSUMED_VALID=2'
+  ASSUMED_QUESTIONS_MAX=0 _check | _grep -qx 'ASSUMED_VALID=2'
 }
 
 # ── Unreadable inputs ───────────────────────────────────────────────────────
@@ -225,14 +233,14 @@ test_no_context_md_is_unreadable() {
   _mk
   rm -f "$TD/context.md"
   _notes "$_ITEM_A"
-  _check | grep -qx "ASSUMED|$(_key "$_ITEM_A")|demoted|unreadable"
+  _check | _grep -qx "ASSUMED|$(_key "$_ITEM_A")|demoted|unreadable"
 }
 
 test_no_log_dir_is_unreadable() {
   _mk
   _notes "$_ITEM_A"
   (cd "$T" && REPOS_ROOT="$T/repos" bash "$AQ" check "$TD") |
-    grep -qx "ASSUMED|$(_key "$_ITEM_A")|demoted|unreadable"
+    _grep -qx "ASSUMED|$(_key "$_ITEM_A")|demoted|unreadable"
 }
 
 test_log_dir_from_the_anchor() {
@@ -241,28 +249,28 @@ test_log_dir_from_the_anchor() {
   echo "$T/logs" >"$T/repos/.ticket-auto/log-dir"
   _notes "$_ITEM_A"
   _implemented
-  REPOS_ROOT="$T/repos" bash "$AQ" check "$TD" | grep -qx "ASSUMED|$(_key "$_ITEM_A")|demoted|late"
+  REPOS_ROOT="$T/repos" bash "$AQ" check "$TD" | _grep -qx "ASSUMED|$(_key "$_ITEM_A")|demoted|late"
 }
 
 test_missing_log_and_outbox_mean_nothing_yet() {
   _mk
   rm -f "$LOG"
   _notes "$_ITEM_A"
-  _check | grep -qx "ASSUMED|$(_key "$_ITEM_A")|valid|-"
+  _check | _grep -qx "ASSUMED|$(_key "$_ITEM_A")|valid|-"
 }
 
 test_shape_wins_over_unreadable() {
   _mk
   rm -f "$TD/context.md"
   _notes '- [agent-assumed] no fields'
-  _check | grep -q '|demoted|shape$'
+  _check | _grep -q '|demoted|shape$'
 }
 
 test_without_planner_body_its_section_is_not_found() {
   _mk
   rm -rf "$T/repos/.ticket-auto/initiatives/INIT-1"
   _notes "$_ITEM_B"
-  _check | grep -qx "ASSUMED|$(_key "$_ITEM_B")|demoted|quote-not-found"
+  _check | _grep -qx "ASSUMED|$(_key "$_ITEM_B")|demoted|quote-not-found"
 }
 
 test_never_edits_notes() {

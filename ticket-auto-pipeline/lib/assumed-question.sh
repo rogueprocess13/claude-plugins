@@ -54,9 +54,11 @@
 #                    (password, secret, credential, permission, authorise /
 #                    authorize and authenticate in any form, migration, drop
 #                    table, delete data; whole words, any case). The fields are
-#                    read with camelCase split and every `_`, `-`, `*`,
-#                    backtick and other punctuation as a space, so
-#                    `user_permissions` and `resetPassword` are hits. The
+#                    read twice: in the quote form and with camelCase split
+#                    and every `_`, `-`, `*`, backtick and other punctuation
+#                    as a space; a hit in either demotes, so
+#                    `user_permissions`, `resetPassword` and `pass**word**`
+#                    are all hits. The
 #                    question and the quote are the ticket's own words: not
 #                    scanned
 #   ac-unknown       AC {n} is not a criterion number the ticket has
@@ -218,9 +220,10 @@ def norm(text):
 
 
 def deny_form(text):
-    """The form the deny list reads: camelCase split, then every run of
-    punctuation, `_`, `-`, `*` and backticks a space, case folded. Not the
-    quote form, which keeps `_` words joined."""
+    """A second form the deny list reads, next to the quote form `norm`:
+    camelCase split, then every run of punctuation, `_`, `-`, `*` and
+    backticks a space, case folded. A hit in either form demotes, so
+    `user_permissions` (this form) and `pass**word**` (`norm`) both count."""
     text = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", text.translate(QUOTES))
     return " ".join(re.sub(r"[\W_]+", " ", text).casefold().split())
 
@@ -329,7 +332,8 @@ def judge(line):
     q = norm(quote)
     if len(q.split()) < 5 or quote.lstrip().startswith("#") or q in heads:
         return key, "quote-short", fields
-    if DENY.search(deny_form(decision)) or DENY.search(deny_form(new)):
+    if any(DENY.search(form(text)) for text in (decision, new)
+           for form in (norm, deny_form)):
         return key, "denied-topic", fields
     if ac != "-" and not 1 <= int(ac) <= len(criteria):
         return key, "ac-unknown", fields
