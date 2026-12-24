@@ -43,6 +43,7 @@ ticket-flow/flow.sh
 ticket-create/create.sh
 
 # the helpers fleetd starts (fleetd/helpers.tsv)
+lib/assumed-question.sh
 lib/autonomy.sh
 lib/board-cursor.sh
 lib/flow-run.sh

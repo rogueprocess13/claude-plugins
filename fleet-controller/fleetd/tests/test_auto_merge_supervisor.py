@@ -186,6 +186,15 @@ class _Base(unittest.TestCase):
             (notes / 'notes.md').write_text(
                 f'# Notes\n\n## Complexity\n**Score:** {score}\n'
                 f'**Weighted:** 3\n')
+        else:
+            # No class: no ticket folder either (an earlier row's folder
+            # with no notes.md reads as notes.md that cannot be read).
+            shutil.rmtree(self.tickets / f'{TID}--fix-thing',
+                          ignore_errors=True)
+        # agent-assumed-questions D7: the outbox and notes.md item of an
+        # `assumed-*` row; any other row starts with no outbox.
+        _merge_rule.write_assumed(case, self.log_file.parent,
+                                  self.tickets / f'{TID}--fix-thing')
         epic = _merge_rule.epic_values(case) if target == 'epic' else None
         lines = [f'export REPOS_ROOT="{self.tickets}"',
                  'export MERGE_POLICY="{}"'.format('manual' if epic else ''),
@@ -435,6 +444,10 @@ class MergeRuleTableTest(_Base):
                     # A review that did not pass never reaches the merge.
                     self.assertNotIn('pr-auto-merge', log)
                     self.assertEqual(self._gh_calls(), [])
+                if case in _merge_rule.ASSUMED and want == 'no':
+                    self.assertIn('|META|pr-auto-merge|skip|'
+                                  'MERGE_AUTHORIZATION: '
+                                  + _merge_rule.assumed_reason(case), log)
                 if case in _merge_rule.REPO_UNKNOWN:
                     self.assertIn('|META|pr-auto-merge|skip|'
                                   'MERGE_INPUT_MISSING: repo, ', log)

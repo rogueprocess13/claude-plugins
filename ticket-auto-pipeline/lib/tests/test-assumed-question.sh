@@ -319,7 +319,7 @@ test_list_pending_prints_valid_unrecorded() {
   local out
   out=$(REPOS_ROOT="$T/repos" bash "$AQ" list --markdown "$TD" --log-file "$LOG" --pending)
   [ "$(grep -c '^- ' <<<"$out")" = 2 ] &&
-    grep -qF '  - AC 1 changed. Original: "The page has exactly one element with `role="status"` after a save." Now: "The save line keeps exactly one status region after a save."' <<<"$out"
+    grep -qF "  - AC 1 changed by assumption \`$(_key "$_ITEM_AC")\`. Original: \"The page has exactly one element with \`role=\"status\"\` after a save.\" Now: \"The save line keeps exactly one status region after a save.\"" <<<"$out"
 }
 
 test_list_ac() {
@@ -329,7 +329,7 @@ test_list_ac() {
   _record "$(_key "$_ITEM_A")"
   local out
   out=$(REPOS_ROOT="$T/repos" bash "$AQ" list --ac "$TD" --log-file "$LOG")
-  [ "$out" = "$(printf '1\tThe save line keeps exactly one status region after a save.\tThe page has exactly one element with `role="status"` after a save.')" ]
+  [ "$out" = "$(printf '1\tThe save line keeps exactly one status region after a save.\tThe page has exactly one element with `role="status"` after a save.\t%s' "$(_key "$_ITEM_AC")")" ]
 }
 
 test_list_skips_a_recorded_key_that_is_now_demoted() {
@@ -338,6 +338,134 @@ test_list_skips_a_recorded_key_that_is_now_demoted() {
   _notes "$_ITEM_A"
   _record "$(_key "$_ITEM_A")"
   [ -z "$(REPOS_ROOT="$T/repos" bash "$AQ" list --markdown "$TD" --log-file "$LOG")" ]
+}
+
+# ── slice B: two items on one criterion, list --valid, merge-check, the
+#    mode-aware counter ─────────────────────────────────────────────────────
+
+_ITEM_AC2='- [agent-assumed] Which region? **Decision:** keep one region. **Basis:** "keeping one role="status" region for the save message" (Technical Context). **AC change:** AC 1 reads: "One status region stays after a save."'
+
+test_two_items_on_one_criterion_are_both_demoted() {
+  _mk
+  _notes "$_ITEM_AC" "$_ITEM_AC2" "$_ITEM_A"
+  local out
+  out=$(_check)
+  grep -qxF "ASSUMED|$(_key "$_ITEM_AC")|demoted|ac-twice" <<<"$out" &&
+    grep -qxF "ASSUMED|$(_key "$_ITEM_AC2")|demoted|ac-twice" <<<"$out" &&
+    grep -qxF "ASSUMED|$(_key "$_ITEM_A")|valid|-" <<<"$out" &&
+    grep -qx 'ASSUMED_DEMOTED=2' <<<"$out" || return 1
+  # A person strikes one of them: the other is the only reading left.
+  _notes "$_ITEM_AC" "- ~~${_ITEM_AC2#- }~~"
+  out=$(_check)
+  grep -qxF "ASSUMED|$(_key "$_ITEM_AC")|valid|1" <<<"$out"
+}
+
+test_two_items_on_different_criteria_stay_valid() {
+  _mk
+  _notes "$_ITEM_AC" "$_ITEM_D"
+  _check | _grep -qx 'ASSUMED_VALID=2'
+}
+
+test_list_valid() {
+  _mk
+  _notes "$_ITEM_A" "$_ITEM_AC" '- [agent-assumed] nothing'
+  local out
+  out=$(REPOS_ROOT="$T/repos" bash "$AQ" list --valid "$TD" --log-file "$LOG")
+  [ "$out" = "$(printf '%s\t-\tScope\n%s\t1\tTechnical Context' "$(_key "$_ITEM_A")" "$(_key "$_ITEM_AC")")" ]
+}
+
+_merge() { (cd "$T" && REPOS_ROOT="$T/repos" bash "$AQ" merge-check "$@"); }
+
+test_merge_check_nothing_to_read() {
+  _mk
+  rm -rf "$TD"
+  [ "$(_merge --log-file "$LOG" "$TID")" = "ASSUMED_AC_CHANGED=" ]
+}
+
+test_merge_check_reads_the_outbox() {
+  _mk
+  _notes "$_ITEM_A"
+  printf '{"event":"assumption-recorded","data":{"key":"aaaaaaaaaaaa","ac":"2","source":"Scope"}}\n' >>"$OUTBOX"
+  _record "$(_key "$_ITEM_A")"
+  [ "$(_merge --log-file "$LOG" "$TID")" = "ASSUMED_AC_CHANGED=2" ] || return 1
+  # An event whose ac is not a criterion number or `-`: `?`.
+  printf '{"event":"assumption-recorded","data":{"key":"bbbbbbbbbbbb"}}\n' >>"$OUTBOX"
+  [ "$(_merge --log-file "$LOG" "$TID")" = "ASSUMED_AC_CHANGED=?,2" ]
+}
+
+test_merge_check_reads_open_items_recorded_or_not() {
+  _mk
+  _notes "$_ITEM_AC" "$_ITEM_D" "$_ITEM_A"
+  [ "$(_merge --log-file "$LOG" "$TID")" = "ASSUMED_AC_CHANGED=1,3" ] || return 1
+  # The ticket folder named outright.
+  [ "$(_merge --log-file "$LOG" --ticket-dir "$TD" "$TID")" = "ASSUMED_AC_CHANGED=1,3" ] || return 1
+  # A struck or ticked item is answered.
+  _notes "- ~~${_ITEM_AC#- }~~" "- [x] ${_ITEM_D#- }"
+  [ "$(_merge --log-file "$LOG" "$TID")" = "ASSUMED_AC_CHANGED=" ] || return 1
+  # An item whose fields cannot be read: `?`.
+  _notes '- [agent-assumed] Should AC 2 change?'
+  [ "$(_merge --log-file "$LOG" "$TID")" = "ASSUMED_AC_CHANGED=?" ]
+}
+
+test_merge_check_unreadable_exits_2() {
+  local rc=0
+  _mk
+  _notes "$_ITEM_A"
+  mkdir "$OUTBOX"
+  _merge --log-file "$LOG" "$TID" >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 2 ] || return 1
+  rm -rf "$OUTBOX"
+  rm -f "$TD/notes.md"
+  rc=0
+  _merge --log-file "$LOG" "$TID" >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 2 ] || return 1
+  rc=0
+  bash "$AQ" merge-check --log-file "$LOG" 'T-1;x' >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 1 ]
+}
+
+_qcount() {
+  REPOS_ROOT="$T/repos" bash -c 'source "$1" >/dev/null 2>&1; get_open_question_count "$2" "$3" "$4"' _ \
+    "$LIB_DIR/notes-parse.sh" "$TD" "$1" "${2-$LOG}"
+}
+
+test_question_count_auto_leaves_out_valid_items() {
+  _mk
+  _notes "$_ITEM_A" "$_ITEM_AC" '- [needs-human] Which colour?' '- [agent-assumed] no fields'
+  [ "$(_qcount auto)" = 2 ] || return 1
+  # Every other mode, and an unknown one: the strict count.
+  [ "$(_qcount semi-auto)" = 4 ] && [ "$(_qcount manual)" = 4 ] && [ "$(_qcount '')" = 4 ] &&
+    [ "$(_qcount AUTO)" = 4 ]
+}
+
+test_question_count_check_failure_is_strict() {
+  _mk
+  _notes "$_ITEM_A"
+  # No log and no log dir: every item is unreadable, so demoted.
+  [ "$(_qcount auto "")" = 1 ] || return 1
+  # The check missing beside notes-parse.sh: the strict count.
+  local lib="$WORK/lib-copy"
+  rm -rf "$lib"
+  cp -r "$LIB_DIR" "$lib"
+  rm -f "$lib/assumed-question.sh"
+  [ "$(REPOS_ROOT="$T/repos" bash -c 'source "$1" >/dev/null 2>&1; get_open_question_count "$2" auto "$3"' _ \
+    "$lib/notes-parse.sh" "$TD" "$LOG")" = 1 ]
+}
+
+test_question_count_notes_missing_rc_1() {
+  _mk
+  local rc=0
+  REPOS_ROOT="$T/repos" bash -c 'source "$1" >/dev/null 2>&1; get_open_question_count "$2" auto' _ \
+    "$LIB_DIR/notes-parse.sh" "$TD" >/dev/null || rc=$?
+  [ "$rc" = 1 ]
+}
+
+test_question_count_log_demoted() {
+  _mk
+  _notes '- [agent-assumed] no fields'
+  REPOS_ROOT="$T/repos" bash -c 'source "$1" >/dev/null 2>&1; get_open_question_count "$2" auto "$3" --log-demoted' _ \
+    "$LIB_DIR/notes-parse.sh" "$TD" "$LOG" >/dev/null
+  grep -q "|META|assumption|warn|demoted $(_key '- [agent-assumed] no fields'): shape\$" "$LOG"
 }
 
 test_usage() {
@@ -382,6 +510,17 @@ _run "list --markdown: recorded keys only" test_list_prints_recorded_keys_only
 _run "list --markdown --pending: valid items not yet recorded" test_list_pending_prints_valid_unrecorded
 _run "list --ac: recorded changed criteria" test_list_ac
 _run "list: a recorded key that is now demoted is left out" test_list_skips_a_recorded_key_that_is_now_demoted
+_run "two items on one criterion: both demoted (ac-twice)" test_two_items_on_one_criterion_are_both_demoted
+_run "two items on different criteria stay valid" test_two_items_on_different_criteria_stay_valid
+_run "list --valid: key, criterion and source of each valid item" test_list_valid
+_run "merge-check: no outbox and no ticket folder, nothing changed" test_merge_check_nothing_to_read
+_run "merge-check: every recorded criterion, ? for an unreadable one" test_merge_check_reads_the_outbox
+_run "merge-check: open items, recorded or not; struck ones answered" test_merge_check_reads_open_items_recorded_or_not
+_run "merge-check: an unreadable outbox or notes.md exits 2" test_merge_check_unreadable_exits_2
+_run "get_open_question_count: auto leaves out the valid items only" test_question_count_auto_leaves_out_valid_items
+_run "get_open_question_count: a failed check is the strict count" test_question_count_check_failure_is_strict
+_run "get_open_question_count: notes.md missing, rc 1" test_question_count_notes_missing_rc_1
+_run "get_open_question_count --log-demoted: one warn line" test_question_count_log_demoted
 _run "usage errors" test_usage
 
 echo ""

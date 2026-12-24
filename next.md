@@ -3603,14 +3603,14 @@ Why: a live 15-ticket epic in `auto` mode stopped after its first two children. 
 
 ---
 
-## Step 37 — In auto mode, a question the ticket already answers does not stop the ticket — added 2026-12-24, openspec change `agent-assumed-questions`; owner decided D7 option A and the cap of 3 on 2026-12-24; slice A being built (pipeline 0.225.0, fleet 0.141.0); slice B lands after Step 39
+## Step 37 — In auto mode, a question the ticket already answers does not stop the ticket — added 2026-12-24, openspec change `agent-assumed-questions`; owner decided D7 option A and the cap of 3 on 2026-12-24; slice A MERGED (#1096, pipeline 0.225.0, fleet 0.141.0); slice B built (pipeline 0.227.0, fleet 0.143.0)
 
 Why: a ticket in a live project held at the entry gate for one question. It was the ticket's only stop. Read literally, an acceptance criterion needed edits outside the ticket's Scope, while the ticket's own Technical Context stated the narrower intent. The agent recommended that reading and the person accepted it unchanged. Today the appraisal has only two tags, `[agent-resolvable]` (a fact) and `[needs-human]` (a judgment call, which always holds). The change adds `[agent-assumed]`: a judgment call whose decision stays in Scope and quotes the ticket's own text. Bash checks it, and in `auto` mode a valid one does not hold the ticket. It is shown in the appraisal comment and the PR body, and verify and PR review use the changed wording. Reviewed by two Sonnet agents (safety, goal fit) before it was written down. Their findings are folded in: strict counters in bash and fleetd from the first slice, an assumption only before IMPLEMENT (`late` rule), quotes from the description only and not from comments, the normalisation of backticks and quote marks, and a deny list on the decision field only.
 
 - [x] Owner decision D7 (2026-12-24): **option A**. A pull request whose acceptance criterion an assumption changed waits for a person's merge.
 - [x] Owner decision (2026-12-24): default cap of 3 assumptions per ticket.
-- [ ] Slice A: the tag, `lib/assumed-question.sh`, where it is shown. Still strict: every `[agent-assumed]` item holds in every mode, in bash and in fleetd (`facts.py`).
-- [ ] Slice B: `auto` mode lets a recorded assumption through. Gate reconcile, verify and PR review follow, plus the merge rule if option A.
+- [x] Slice A (#1096, pipeline 0.225.0, fleet 0.141.0): the tag, `lib/assumed-question.sh`, where it is shown. Still strict: every `[agent-assumed]` item holds in every mode, in bash and in fleetd (`facts.py`).
+- [x] Slice B (pipeline 0.227.0, fleet 0.143.0): `auto` mode lets a recorded assumption through. Gate reconcile, verify and PR review follow, plus the merge rule (option A: `assumption-changed-ac`). Conservative readings: two valid items that change the same criterion are both demoted (`ac-twice`); the merge rule blocks on every open item of notes.md that changes a criterion, recorded or not, valid or not, and on an outbox or notes.md it cannot read. With `FLEET_CONTROL_FACTS` on, fleetd still counts every item (slice C).
 - [ ] Owner's live check (tasks section 4).
 - [ ] Slice C (fleetd's own copy of the check): deferred until control facts are on in production.
 - [ ] Separate follow-up, not in this change: the planner's acceptance-criterion code check should catch a criterion that contradicts the ticket's own Technical Context before the ticket is sent.

@@ -27,7 +27,11 @@
 #    LINEAR_API_KEY the tracker description is written to
 #    <ticket-dir>/artifacts/tracker-description.md for Step 8.
 # 6. The unstruck `- [needs-human]` and `- [agent-assumed]` bullets of notes.md
-#    `## Open Questions`.
+#    `## Open Questions`. In effective mode `auto` (the log's, lib/autonomy.sh)
+#    an `[agent-assumed]` bullet lib/assumed-question.sh finds valid is no
+#    question and is left out; each other one is followed by an indented
+#    line `  (demoted: <reason>)` (agent-assumed-questions D4). The check
+#    failing, or any other mode: every such bullet is listed, with no reason.
 #
 # Prints TICKET_DIR, NOTES_PATH, ARTIFACT_TYPE, ARTIFACT_PATH, COMPLEXITY,
 # RECONCILE_N, TAP_LOG (KEY=value lines), then `=== RECONCILE_OUTPUT ===`
@@ -176,10 +180,34 @@ if grep -q '^## ' <<<"$RAW_SECTION"; then
 fi
 # Only unstruck [needs-human] and [agent-assumed] bullets reach the gate;
 # [agent-resolvable] ones are closed by ticket-appraise Step 3.5 with a
-# verified path:line citation. An [agent-assumed] bullet still holds in every
-# mode (agent-assumed-questions, slice A), so a person answers it like a
-# [needs-human] one.
+# verified path:line citation. Outside `auto` mode an [agent-assumed] bullet
+# holds like a [needs-human] one, so a person answers it.
 OPEN_QUESTIONS_LIST=$(grep -E '^- \[(needs-human|agent-assumed)\]' <<<"$RAW_SECTION" || true)
+# Auto mode (agent-assumed-questions D4, slice B): a valid [agent-assumed]
+# bullet is no question; a demoted one is listed with its reason.
+_gr_eff=""
+if grep -q '^- \[agent-assumed\]' <<<"$OPEN_QUESTIONS_LIST" && [ -f "$_GR_DIR/autonomy.sh" ]; then
+  _gr_eff=$(bash -c 'source "$1" >/dev/null 2>&1 && autonomy_effective "$2"' _ "$_GR_DIR/autonomy.sh" "$TAP_LOG" 2>/dev/null) || _gr_eff=""
+fi
+if [ "$_gr_eff" = auto ] &&
+  _gr_check=$(bash "$_GR_DIR/assumed-question.sh" check "$TICKET_DIR" --log-file "$TAP_LOG" 2>/dev/null); then
+  _gr_list=""
+  while IFS= read -r _gr_line; do
+    [ -n "$_gr_line" ] || continue
+    _gr_list="${_gr_list}${_gr_line}"$'\n'
+    case "$_gr_line" in
+    "- [agent-assumed]"*)
+      _gr_key=$(printf '%s' "$_gr_line" | sha256sum | cut -c1-12)
+      _gr_state=$(grep -m1 "^ASSUMED|${_gr_key}|" <<<"$_gr_check" | cut -d'|' -f3-) || _gr_state=""
+      case "$_gr_state" in
+      valid\|*) _gr_list="${_gr_list%"${_gr_line}"$'\n'}" ;;
+      demoted\|*) _gr_list="${_gr_list}  (demoted: ${_gr_state#demoted|})"$'\n' ;;
+      esac
+      ;;
+    esac
+  done <<<"$OPEN_QUESTIONS_LIST"
+  OPEN_QUESTIONS_LIST="${_gr_list%$'\n'}"
+fi
 
 printf 'TICKET_DIR=%q\nNOTES_PATH=%q\nARTIFACT_TYPE=%q\nARTIFACT_PATH=%q\nCOMPLEXITY=%q\nRECONCILE_N=%s\nTAP_LOG=%q\n' \
   "$TICKET_DIR" "$NOTES_PATH" "$ARTIFACT_TYPE" "$ARTIFACT_PATH" "$COMPLEXITY" "$RECONCILE_N" "$TAP_LOG"

@@ -100,6 +100,13 @@ bash ~/.claude/skills/lib/plog.sh PR-REVIEW extract-requirements start "Extracti
 
 Parse the ticket description into a numbered requirements checklist. Each item must be a concrete, verifiable statement — not a paraphrase of intent. If acceptance criteria are explicitly listed, use those verbatim. If not, derive them from the description.
 
+**Assumptions** (recorded by the entry gate; agent-assumed-questions):
+```bash
+bash ~/.claude/skills/lib/assumed-question.sh list --ac "{ticket-dir}" --log-file "{LOG_FILE}"
+bash ~/.claude/skills/lib/assumed-question.sh list --markdown "{ticket-dir}" --log-file "{LOG_FILE}"
+```
+Each `--ac` line is `n<TAB>new<TAB>original<TAB>key`: criterion n is checked against the new wording, written `{new} (changed by assumption {key}; original: "{original}")`. Do not report it unmet for missing the original wording. Every other criterion stays word for word. If `--markdown` prints any assumption, add one item: **the code follows every recorded assumption's Decision** (each one listed). A non-zero exit: use the criteria as written and say so in Step 7.
+
 bash ~/.claude/skills/lib/plog.sh PR-REVIEW extract-requirements done "{N} requirements"
 
 ---

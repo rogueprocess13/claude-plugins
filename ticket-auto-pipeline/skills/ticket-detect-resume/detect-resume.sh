@@ -390,6 +390,21 @@ _last_entry_hold_text() {
   return 0
 }
 
+# _dr_assumed_only_valid — rc 0 when notes.md holds at least one open
+# question and the auto-mode count (get_open_question_count, notes-parse.sh)
+# is 0: every one is a valid `[agent-assumed]` item (only those are taken
+# off the strict count). Any read that fails: rc 1 (the ticket stays held).
+_dr_assumed_only_valid() {
+  local td strict n
+  declare -f get_open_question_count >/dev/null 2>&1 || return 1
+  td=$(resolve_ticket_dir "$TICKET_ID" "." 2>/dev/null) || return 1
+  [ -n "$td" ] && [ -f "$td/notes.md" ] || return 1
+  strict=$(get_open_needs_human_count "$td" 2>/dev/null) || return 1
+  [[ "$strict" =~ ^[1-9][0-9]*$ ]] || return 1
+  n=$(get_open_question_count "$td" auto "$LOG_FILE" 2>/dev/null) || return 1
+  [ "$n" = 0 ]
+}
+
 if [ ! -s "$LOG_VIEW" ]; then
   RESUME_STEP="STEP_1"
 else
@@ -930,6 +945,13 @@ if [ "$RESUME_STEP" = "GATE_HELD" ]; then
         _dr_hold_text=$(_last_entry_hold_text "$LOG_VIEW")
         case "$_dr_hold_text" in
         "held: complex ticket" | "held: PLAN_CHANGED_SINCE_APPROVAL"*) _DR_AUTO_ROUTE="STEP_2_5" ;;
+        "held: open [needs-human] question(s) ("[0-9]*)
+          # agent-assumed-questions (slice B): every question left is an
+          # [agent-assumed] item the check now finds valid (a hold from
+          # before 0.227.0, or an item a person mended). The entry gate
+          # decides again; this only routes there.
+          ! _dr_assumed_only_valid || _DR_AUTO_ROUTE="STEP_2_5"
+          ;;
         esac
       fi
     fi
@@ -938,7 +960,7 @@ if [ "$RESUME_STEP" = "GATE_HELD" ]; then
       hb_gate "resume-point" "ok" "reapprove gate was held; in auto mode it passed when run again — resuming at STEP_4 (re-implement)"
     elif [ "$_DR_AUTO_ROUTE" = "STEP_2_5" ]; then
       RESUME_STEP="STEP_2_5"
-      hb_gate "resume-point" "ok" "entry gate was held for complexity or a changed plan; auto mode — resuming at STEP_2_5 (entry gate)"
+      hb_gate "resume-point" "ok" "entry gate was held for complexity, a changed plan or assumptions that are now valid; auto mode — resuming at STEP_2_5 (entry gate)"
     else
       RESUME_STEP="GATE_STILL_HELD"
       if [ "$GATE_HELD_APPROVED_RC" -ne 0 ]; then

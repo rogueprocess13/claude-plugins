@@ -14,7 +14,9 @@
 # yet, so prep and finish agree).
 #
 # decide  reconcile-decide.sh over notes.md (#599: hold on an unstruck
-#         [needs-human] bullet or new-input comment, never on answers alone);
+#         [needs-human] bullet or new-input comment, never on answers alone;
+#         an unstruck [agent-assumed] bullet holds too, except a valid one in
+#         effective mode `auto`: the ticket dir and the log are passed);
 #         prints RECONCILE_DECISION=clean|clean-recorded|hold, HOLD_REASON,
 #         RECONCILE_N. Writes nothing.
 # hold    flow-run.sh re-claim (non-fatal), then
@@ -108,7 +110,10 @@ decide)
   done
   [ -n "$_c" ] || _gf_usage
   _rc=0
-  _out=$(bash "$_GF_DIR/reconcile-decide.sh" --notes "$NOTES_PATH" --comments "$_c" --new-input "${_n:-0}") || _rc=$?
+  # The ticket dir and the log: in effective mode `auto` a valid
+  # [agent-assumed] item does not hold (agent-assumed-questions D4).
+  _out=$(bash "$_GF_DIR/reconcile-decide.sh" --notes "$NOTES_PATH" --comments "$_c" --new-input "${_n:-0}" \
+    --ticket-dir "$TICKET_DIR" --log-file "$TAP_LOG") || _rc=$?
   printf '%s\n' "$_out"
   echo "RECONCILE_N=$RECONCILE_N"
   exit "$_rc"

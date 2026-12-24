@@ -603,8 +603,8 @@ MergeInputs = namedtuple(
     'MergeInputs',
     'tid log_file requested mode merge_policy integration_branch complexity '
     'complex_allowed outcome review_terminal route_verdict route_source '
-    'pr_raw ticket_branch repo live sources control epic reviewed',
-    defaults=(None, None, None))
+    'pr_raw ticket_branch repo live sources control epic reviewed assumed',
+    defaults=(None, None, None, ()))
 MergeInputs.__doc__ = """Everything the merge rule reads, gathered once.
 
 `sources` names where each value came from (`ctx`, `env-file`, `notes`,
@@ -619,6 +619,12 @@ design D9) it is fleetd's own record for the ticket: `{'loaded', 'branch',
 the stricter of control and today's source, `ticket_branch` is the control
 `branch` record's (never `META|branch-context`), and the merge needs the
 pull request in the control set (`control_pr_check`).
+
+`assumed` (agent-assumed-questions D7, option A) is the acceptance
+criteria an assumption changed, as `assumed_ac_changed` read them: a tuple
+of criterion numbers as text (`?` for one that could not be read), `()`
+for none, None when the outbox or the ticket's notes could not be read. Anything but
+`()` is a person's merge (`ASSUMED_CHANGED_AC_PREFIX`).
 
 `epic` (auto-mode-epic-child-merge, design D5) is None for a ticket the
 epic-child rule cannot apply to. Else `{'branch', 'unavailable', 'class',
@@ -635,6 +641,9 @@ MERGE_LIVE = 'live'
 
 # Skip codes this rule adds to the ones `auto-merge.sh` writes.
 MERGE_INPUT_MISSING = 'MERGE_INPUT_MISSING'
+# agent-assumed-questions D7 (option A): the reason's first word, as
+# merge_assumption_reason (lib/branch-resolve.sh) writes it.
+ASSUMED_CHANGED_AC_PREFIX = 'assumption-changed-ac:'
 MERGE_NOT_ELIGIBLE = 'NOT_ELIGIBLE'
 PR_REVIEW_NOT_OK = 'PR_REVIEW_NOT_OK'
 
@@ -832,6 +841,58 @@ def log_pr_pair(log_file, env, lib_dir=None):
         return None
 
 
+_ASSUMED_LINE_RE = re.compile(r'ASSUMED_AC_CHANGED=((?:[0-9?]+(?:,[0-9?]+)*)?)')
+_ASSUMED_TID_RE = re.compile(r'[A-Za-z0-9][-A-Za-z0-9_]*')
+
+
+def assumed_ac_changed(tid, log_file, workspace, lib, env, cwd=None,
+                       timeout=30):
+    """`assumed-question.sh merge-check` (agent-assumed-questions D7,
+    option A): the acceptance criteria an assumption changed, read from the
+    outbox beside the log and from the ticket's notes, as the bash merge
+    rule reads them (`merge_assumption_reason`). A tuple of criterion
+    numbers as text, `?` for one that could not be read; `()` for none;
+    None when the script is missing, fails (exit 2: the outbox or the notes
+    could not be read) or answers anything but its one line. Never
+    raises."""
+    if not tid or not _ASSUMED_TID_RE.fullmatch(tid):
+        return None
+    script = Path(lib) / 'assumed-question.sh'
+    if not script.is_file():
+        return None
+    args = ['bash', str(script), 'merge-check']
+    if log_file:
+        args += ['--log-file', str(log_file)]
+    if workspace:
+        args += ['--ticket-dir', str(workspace)]
+    args.append(tid)
+    options = {'capture_output': True, 'text': True, 'timeout': timeout,
+               'env': env}
+    if cwd and Path(cwd).is_dir():
+        options['cwd'] = str(cwd)
+    try:
+        proc = _helper.run_helper('assumed-merge', args, **options)
+    except (subprocess.SubprocessError, OSError):
+        return None
+    lines = [line for line in (proc.stdout or '').splitlines() if line]
+    if proc.returncode != 0 or len(lines) != 1:
+        return None
+    match = _ASSUMED_LINE_RE.fullmatch(lines[0])
+    if match is None:
+        return None
+    return tuple(match.group(1).split(',')) if match.group(1) else ()
+
+
+def assumed_reason(assumed):
+    """The reason text of the block, word for word the bash rule's."""
+    if assumed is None:
+        return (f'{ASSUMED_CHANGED_AC_PREFIX} the assumptions could not be '
+                f'read requires human merge')
+    return (f'{ASSUMED_CHANGED_AC_PREFIX} acceptance criteria '
+            f'{",".join(assumed)} changed by an assumption (not approved by '
+            f'a person) requires human merge')
+
+
 def gather_merge_inputs(ctx, lib_dir=None):
     """Read every input of the merge rule (design D6). The only function of
     the merge that reads the pipeline log, the worker's env file and notes.
@@ -915,6 +976,17 @@ def gather_merge_inputs(ctx, lib_dir=None):
     sources['repo'] = {'one': 'log', 'ambiguous': 'ambiguous'}.get(
         repo_status, 'missing')
     reviewed = reviewed_records(log_file)
+    repos_root = ctx.get('REPOS_ROOT') or env.get('REPOS_ROOT') or ''
+    workspace = None
+    if tid and (repos_root or ctx.get('tickets_root')):
+        try:
+            workspace = phase_dispatch.resolve_workspace_dir(
+                tid, ctx.get('tickets_root') or '', repos_root)
+        except Exception:  # noqa: BLE001 - the script looks itself
+            workspace = None
+    assumed = assumed_ac_changed(tid, log_file, workspace, lib, env,
+                                 cwd=repos_root or None)
+    sources['assumed'] = 'script' if assumed is not None else 'unreadable'
     epic = epic_child_inputs(
         tid, log_file, requested, mode, complexity, ticket_branch, control,
         ctx.get('REPOS_ROOT') or env.get('REPOS_ROOT') or '', lib, env)
@@ -928,7 +1000,7 @@ def gather_merge_inputs(ctx, lib_dir=None):
         outcome=outcome, review_terminal=_review_terminal(log_file, tid),
         route_verdict=verdict, route_source=route_source, pr_raw=pr_raw,
         ticket_branch=ticket_branch, repo=repo, live=None, sources=sources,
-        control=control, epic=epic, reviewed=reviewed)
+        control=control, epic=epic, reviewed=reviewed, assumed=assumed)
 
 
 # ── The epic-child rule (auto-mode-epic-child-merge, design D1 and D5) ──────
@@ -1513,6 +1585,10 @@ def decide_merge(inputs):
     integration pull request is one whose head is the epic branch; a ticket
     pull request that only targets it merges as usual.
 
+    An acceptance criterion an assumption changed (`inputs.assumed`, D7 of
+    agent-assumed-questions) is a person's merge, right after the mode and
+    before the epic-child rule.
+
     An epic child in `auto` mode (auto-mode-epic-child-merge, D5): while
     `inputs.live` is None the Merge Policy, class and outcome skips wait;
     with the live read `epic_child_allowed` says whether they apply at all.
@@ -1525,6 +1601,11 @@ def decide_merge(inputs):
         return _skip(MERGE_INPUT_MISSING, 'autonomy')
     if inputs.mode not in AUTO_MERGE_MODES:
         return _skip(MERGE_NOT_ELIGIBLE, f'autonomy={inputs.mode or "unset"}')
+    # agent-assumed-questions D7 (option A), before the epic-child rule as
+    # in `merge_blocked_reason`: a criterion an assumption changed, or one
+    # that could not be read, is a person's merge.
+    if inputs.assumed is None or inputs.assumed:
+        return _skip('MERGE_AUTHORIZATION', assumed_reason(inputs.assumed))
     deferred = epic_candidate(inputs) and (
         inputs.live is None or epic_child_allowed(inputs))
     if not deferred:

@@ -4593,6 +4593,15 @@ _reapprove_case() {
   [ "$3" != "human" ] || _bind_plan "$repos_root"
   REPOS_ROOT="$repos_root" set_ticket_stage "$_tid" "Ready" >/dev/null
   [ "${4:-}" != "rewrite" ] || printf 'other plan\n' >"$plan"
+  # RA_ASSUMED=<kind>: an [agent-assumed] item (_assumed_item) in notes.md;
+  # RA_RECORDED=1: the entry gate recorded it before IMPLEMENT.
+  if [ -n "${RA_ASSUMED:-}" ]; then
+    _assumed_ticket_files "$RA_ASSUMED"
+    [ -z "${RA_RECORDED:-}" ] ||
+      jq -nc --arg k "$(_assumed_key "$RA_ASSUMED")" \
+        '{seq: 1, tid: "CRE-47", event: "assumption-recorded", data: {key: $k, ac: "-", source: "Scope"}}' \
+        >>"${_ws}/${_tid}-outbox.jsonl"
+  fi
   _seed_entry_hold reapprove-needs-human 4 # the hold this pass ends (#947)
   REPOS_ROOT="$repos_root" _gate_reapprove >/dev/null 2>&1 || rc=$?
   printf '%s|%s|%s|%s' "$rc" "$(cat "$LOG_FILE")" "$(cat "${_ws}/emit-calls.log" 2>/dev/null)" "$(cat "$verdicts" 2>/dev/null)"
@@ -4851,12 +4860,13 @@ _auto_entry() {
     plan="${_ws}/${_tid}--test/simple-fix.md"
     type="simple-fix"
   }
-  _scaffold_exec_done "$cx" "auto" "$type" "$plan"
+  _scaffold_exec_done "$cx" "${AUTO_ENTRY_MODE:-auto}" "$type" "$plan"
   printf '# Plan\n- [ ] step one\n' >"$plan"
   _fake_issue='{"id":"CRE-47","title":"Test","state":{"name":"Backlog"},"labels":{"nodes":[{"name":"bug"}]}}'
   _fake_manifest_exists_override="false"
   case "$q" in
   question) printf '\n## Open Questions\n- [needs-human] Which currency applies?\n' >>"${_ws}/${_tid}--test/notes.md" ;;
+  assumed | assumed-ac | assumed-bad) _assumed_ticket_files "$q" ;;
   unreadable)
     get_open_needs_human_count() {
       echo 0
@@ -4903,6 +4913,60 @@ _auto_entry() {
   fi
   _teardown
 }
+# ── agent-assumed questions (slice B) ──────────────────────────────────────
+# _assumed_item <kind> — one [agent-assumed] item against the context.md of
+# _assumed_ticket_files: `assumed` (valid, no criterion changed),
+# `assumed-ac` (valid, criterion 1 changed), `assumed-bad` (a denied topic
+# in the decision: demoted).
+_assumed_item() {
+  case "$1" in
+  assumed) echo '- [agent-assumed] Which file? **Decision:** change the footer only. **Basis:** "The panel footer component and its test." (Scope). **AC change:** none' ;;
+  assumed-ac) echo '- [agent-assumed] One line or more? **Decision:** one line. **Basis:** "The panel footer component and its test." (Scope). **AC change:** AC 1 reads: "The footer shows one status line after a save."' ;;
+  assumed-bad) echo '- [agent-assumed] Who may save? **Decision:** relax the permission check. **Basis:** "The panel footer component and its test." (Scope). **AC change:** none' ;;
+  esac
+}
+_assumed_key() { printf '%s' "$(_assumed_item "$1")" | sha256sum | cut -c1-12; }
+# _assumed_ticket_files <kind> — a context.md with a Scope section and two
+# criteria, and the item under notes.md ## Open Questions.
+_assumed_ticket_files() {
+  local td="${_ws}/${_tid}--test"
+  cat >"$td/context.md" <<'CTXEOF'
+# CRE-47: Test Ticket
+
+**Labels:** feature
+
+---
+
+## Description
+
+The panel says when a save worked.
+
+## Scope
+
+- The panel footer component and its test.
+
+## Acceptance Criteria
+
+1. The page shows one status line after a save.
+2. The line reads "Saved".
+
+## Steps to Reproduce
+1. Go to /panel/
+2. Click Save
+CTXEOF
+  printf '\n## Open Questions\n%s\n' "$(_assumed_item "$1")" >>"$td/notes.md"
+}
+# _assumed_recorded <out> <kind> — one assumption-recorded event for the
+# item's key, idem keyed, and one META|assumption|info line.
+_assumed_recorded() {
+  local k ac=- out="$1"
+  k=$(_assumed_key "$2")
+  [ "$2" != assumed-ac ] || ac=1
+  [ "$(grep -c '|assumption-recorded|' <<<"$out")" = "1" ] &&
+    grep -qF "emit_event|CRE-47|assumption-recorded|{\"key\":\"$k\",\"ac\":\"$ac\",\"source\":\"Scope\"}|idem=CRE-47:assumption:$k" <<<"$out" &&
+    [ "$(grep -c "|META|assumption|info|$k ac=$ac source=Scope\$" <<<"$out")" = "1" ]
+}
+
 # _auto_passed <out> <class> <provenance> <open> — rc 0, the done line, one
 # release with that provenance, no hold of any kind.
 _auto_passed() {
@@ -5771,7 +5835,154 @@ test_implement_agrees_with_entry_gate_on_open_question_in_auto() {
   done
 }
 
+# ── agent-assumed questions, slice B (task 2.8) ─────────────────────────────
+# Auto mode: a valid [agent-assumed] item is no open question. The pass
+# records it (one event, one META line) before IMPLEMENT.
+test_assumed_auto_valid_item_passes_and_records() {
+  local out cx q
+  for cx in complex simple; do
+    for q in assumed assumed-ac; do
+      out=$(_auto_entry "$cx" none "$q")
+      _auto_passed "$out" "$cx" policy 0 && _assumed_recorded "$out" "$q" &&
+        ! grep -q '|META|assumption|warn|' <<<"$out" || {
+        echo "$cx/auto, $q: expected a policy pass that records the assumption, got: $out"
+        return 1
+      }
+    done
+  done
+  # A person's approval passes too, and records it as well.
+  out=$(_auto_entry complex human assumed)
+  _auto_passed "$out" complex human 0 && _assumed_recorded "$out" assumed || {
+    echo "complex/auto, human approval, assumed: got: $out"
+    return 1
+  }
+}
+# Auto mode: a demoted item holds, with one warn line naming the reason,
+# and nothing is recorded.
+test_assumed_auto_demoted_item_holds() {
+  local out k
+  k=$(_assumed_key assumed-bad)
+  out=$(_auto_entry complex none assumed-bad)
+  _auto_held "$out" open-human-questions "open [needs-human] question(s) (1) in notes.md ## Open Questions" &&
+    [ "$(grep -c "|META|assumption|warn|demoted $k: denied-topic\$" <<<"$out")" = "1" ] &&
+    ! grep -q 'assumption-recorded' <<<"$out" &&
+    ! grep -q '|META|assumption|info|' <<<"$out" || {
+    echo "complex/auto, demoted item: expected a hold and one warn line, got: $out"
+    return 1
+  }
+}
+# semi-auto and manual: every [agent-assumed] item is open, as before.
+test_assumed_semi_auto_and_manual_hold() {
+  local out
+  out=$(AUTO_ENTRY_MODE=semi-auto _auto_entry simple none assumed)
+  [ "${out%%|*}" = "1" ] && grep -qF '|GATE|gate|fail|held: open [needs-human] question(s) (1)' <<<"$out" &&
+    ! grep -q 'assumption-recorded' <<<"$out" || {
+    echo "simple/semi-auto, valid item: expected a hold, got: $out"
+    return 1
+  }
+  out=$(AUTO_ENTRY_MODE=semi-auto _auto_entry complex none assumed)
+  [ "${out%%|*}" = "1" ] && ! grep -q 'auto-approved' <<<"$out" || {
+    echo "complex/semi-auto, valid item: expected a hold, got: $out"
+    return 1
+  }
+  out=$(AUTO_ENTRY_MODE=manual _auto_entry simple none assumed)
+  [ "${out%%|*}" = "1" ] && grep -qF '|GATE|gate|fail|held: manual mode' <<<"$out" || {
+    echo "simple/manual, valid item: expected a hold, got: $out"
+    return 1
+  }
+}
+# An unreadable mode (a META|autonomy value nobody knows) is manual: held.
+test_assumed_unreadable_mode_holds() {
+  local out
+  out=$(AUTO_ENTRY_MODE=turbo _auto_entry simple none assumed)
+  [ "${out%%|*}" = "1" ] && ! grep -q 'auto-approved' <<<"$out" &&
+    ! grep -q 'assumption-recorded' <<<"$out" || {
+    echo "unknown mode, valid item: expected a hold, got: $out"
+    return 1
+  }
+}
+# The check failing (here: python3 fails) is the strict count: held.
+test_assumed_check_failure_holds() {
+  local out bin
+  bin=$(mktemp -d)
+  printf '#!/usr/bin/env bash\nexit 1\n' >"$bin/python3"
+  chmod +x "$bin/python3"
+  out=$(PATH="$bin:$PATH" _auto_entry simple none assumed)
+  rm -rf "$bin"
+  _auto_held "$out" open-human-questions "open [needs-human] question(s) (1)" || {
+    echo "simple/auto, the check fails: expected a hold, got: $out"
+    return 1
+  }
+}
+# The gate evaluated twice: one event, one META line.
+test_assumed_rerun_records_once() {
+  local out
+  out=$(_auto_entry complex none assumed none 2)
+  [ "${out%%|*}" = "00" ] && _assumed_recorded "$out" assumed || {
+    echo "complex/auto, assumed, two runs: expected one record, got: $out"
+    return 1
+  }
+}
+# An item first written after IMPLEMENT has no record: `late`, so the
+# reapprove gate holds for it. Recorded before IMPLEMENT, it passes.
+test_assumed_late_item_holds_at_reapprove() {
+  local out
+  out=$(RA_ASSUMED=assumed _reapprove_case simple auto policy)
+  [ "${out%%|*}" = "1" ] &&
+    grep -q '|GATE|reapprove|fail|held: the amended plan needs a person' <<<"$out" &&
+    grep -q "|META|assumption|warn|demoted $(_assumed_key assumed): late" <<<"$out" || {
+    echo "reapprove, simple/auto, late item: expected a hold, got: $out"
+    return 1
+  }
+  out=$(RA_ASSUMED=assumed RA_RECORDED=1 _reapprove_case simple auto policy)
+  [ "${out%%|*}" = "0" ] && [ "${out##*|}" = "PASS" ] || {
+    echo "reapprove, simple/auto, recorded item: expected a release, got: $out"
+    return 1
+  }
+}
+# Control facts on: fleetd counts every [agent-assumed] item as a question
+# (CONTROL_OPEN_UNRELEASED), so a valid one still holds.
+test_assumed_control_facts_on_still_holds() {
+  local d out
+  d=$(mktemp -d)
+  _cf_facts "$d" CONTROL_MODE=auto CONTROL_CLASS=complex \
+    CONTROL_OPEN_UNRELEASED=1 "CONTROL_OPEN_KEYS=0123456789ab"
+  out=$(FLEET_CONTROL_FACTS_DIR="$d" _GC_FACTS_INIT=0 _auto_entry complex none assumed)
+  rm -rf "$d"
+  _auto_held "$out" open-human-questions "1 open [needs-human] question(s) not yet released" &&
+    ! grep -q 'assumption-recorded' <<<"$out" || {
+    echo "control facts on, valid item: expected a hold, got: $out"
+    return 1
+  }
+}
+# A counter that fails on a readable notes.md counts every tagged item,
+# never 0 (simple ticket, semi-auto; a complex auto ticket is `unreadable`).
+test_assumed_counter_failure_counts_tagged_items() {
+  local out
+  out=$(AUTO_ENTRY_MODE=semi-auto _assumed_counter_fails)
+  [ "${out%%|*}" = "1" ] && grep -qF 'held: open [needs-human] question(s) (1)' <<<"$out" || {
+    echo "semi-auto, counter fails, one tagged item: expected a hold for 1, got: $out"
+    return 1
+  }
+}
+_assumed_counter_fails() {
+  get_open_question_count() {
+    echo 0
+    return 1
+  }
+  _auto_entry simple none assumed
+}
+
 for fn in \
+  test_assumed_auto_valid_item_passes_and_records \
+  test_assumed_auto_demoted_item_holds \
+  test_assumed_semi_auto_and_manual_hold \
+  test_assumed_unreadable_mode_holds \
+  test_assumed_check_failure_holds \
+  test_assumed_rerun_records_once \
+  test_assumed_late_item_holds_at_reapprove \
+  test_assumed_control_facts_on_still_holds \
+  test_assumed_counter_failure_counts_tagged_items \
   test_auto_complex_no_question_policy_approves \
   test_auto_simple_no_question_policy_approves \
   test_auto_complex_no_manifest_flow_creates_it \

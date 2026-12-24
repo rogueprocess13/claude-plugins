@@ -10,6 +10,7 @@
 #
 # Usage:
 #   reconcile-decide.sh --notes <notes.md> --comments <N> [--new-input <N>]
+#                       [--ticket-dir <dir> --log-file <log> [--mode <mode>]]
 #
 #   --comments   number of unprocessed comments (reconcile-comments.sh)
 #   --new-input  how many of them are new input: a new requirement, a scope
@@ -18,10 +19,15 @@
 #
 # Reads notes.md AFTER the amendment step: the open questions are the
 # unstruck `- [needs-human]` bullets of `## Open Questions` (struck ones read
-# `- ~~[needs-human] …~~` and do not match). New questions raised by the
-# amendment are open bullets too, so they hold. An unstruck
-# `- [agent-assumed]` bullet holds the same way, in every mode
-# (agent-assumed-questions, slice A: no gate lets an assumption through yet).
+# `- ~~[needs-human] …~~` and do not match; a ticked `- [x]` box is answered
+# too). New questions raised by the amendment are open bullets too, so they
+# hold. An unstruck `- [agent-assumed]` bullet holds the same way, except in
+# effective mode `auto` (agent-assumed-questions D4, slice B): there only the
+# items lib/assumed-question.sh demotes hold, and the valid ones do not.
+# `auto` needs all of: --ticket-dir and --log-file, the log's effective mode
+# `auto` (lib/autonomy.sh; with --mode also that value `auto`), and the
+# check exiting 0 with counts that add up. Anything else: every unstruck
+# `[agent-assumed]` bullet is open.
 #
 # Output (KEY=value, always printed — callers eval it):
 #   OPEN_QUESTIONS=<n>
@@ -36,22 +42,25 @@
 # Exit: 0 decided, 2 usage (still prints a hold decision, never fails open).
 
 _rd_error() {
-  echo "reconcile-decide: $1 — holding (usage: --notes <notes.md> --comments <N> [--new-input <N>])" >&2
+  echo "reconcile-decide: $1 — holding (usage: --notes <notes.md> --comments <N> [--new-input <N>] [--ticket-dir <dir>] [--log-file <log>] [--mode <mode>])" >&2
   echo "OPEN_QUESTIONS=0"
   echo "RECONCILE_DECISION=hold"
   echo "HOLD_REASON=reconcile_decide_error"
   exit 2
 }
 
-notes="" comments="" new_input=""
+notes="" comments="" new_input="" td="" log="" mode="" mode_set=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
-  --notes | --comments | --new-input)
+  --notes | --comments | --new-input | --ticket-dir | --log-file | --mode)
     [ "$#" -ge 2 ] || _rd_error "$1 needs a value"
     case "$1" in
     --notes) notes="$2" ;;
     --comments) comments="$2" ;;
     --new-input) new_input="$2" ;;
+    --ticket-dir) td="${2%/}" ;;
+    --log-file) log="$2" ;;
+    --mode) mode="$2" mode_set=1 ;;
     esac
     shift 2
     ;;
@@ -68,12 +77,34 @@ case "$new_input" in *[!0-9]*) _rd_error "--new-input must be a count, got '${ne
 
 open=0
 if [ -n "$notes" ] && [ -f "$notes" ]; then
-  open=$(awk '
+  _rd_counts=$(awk '
     /^## Open Questions[[:space:]]*$/ { f = 1; next }
     f && /^## / { exit }
-    f && /^- \[(needs-human|agent-assumed)\]/ { n++ }
-    END { print n + 0 }
+    f && /^- \[needs-human\]/ { h++ }
+    f && /^- \[agent-assumed\]/ { a++ }
+    END { print h + 0, a + 0 }
   ' "$notes")
+  read -r _rd_human _rd_assumed <<<"$_rd_counts"
+  [[ "${_rd_human:-}" =~ ^[0-9]+$ ]] || _rd_human=1
+  [[ "${_rd_assumed:-}" =~ ^[0-9]+$ ]] || _rd_assumed=1
+  # Auto mode: only the demoted [agent-assumed] items are open.
+  _rd_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  _rd_eff=""
+  if [ "$_rd_assumed" -gt 0 ] && [ -n "$td" ] && [ -n "$log" ] &&
+    { [ "$mode_set" = 0 ] || [ "$mode" = auto ]; } &&
+    [ -f "$_rd_dir/autonomy.sh" ] && [ -f "$_rd_dir/assumed-question.sh" ]; then
+    _rd_eff=$(bash -c 'source "$1" >/dev/null 2>&1 && autonomy_effective "$2"' _ "$_rd_dir/autonomy.sh" "$log" 2>/dev/null) || _rd_eff=""
+  fi
+  if [ "$_rd_eff" = auto ] && _rd_out=$(bash "$_rd_dir/assumed-question.sh" check "$td" --log-file "$log" 2>/dev/null); then
+    _rd_t=$(sed -n 's/^ASSUMED_TAGGED=//p' <<<"$_rd_out" | tail -1)
+    _rd_v=$(sed -n 's/^ASSUMED_VALID=//p' <<<"$_rd_out" | tail -1)
+    _rd_d=$(sed -n 's/^ASSUMED_DEMOTED=//p' <<<"$_rd_out" | tail -1)
+    if [[ "$_rd_t" =~ ^[0-9]+$ && "$_rd_v" =~ ^[0-9]+$ && "$_rd_d" =~ ^[0-9]+$ ]] &&
+      [ "$((_rd_t - _rd_v))" -eq "$_rd_d" ]; then
+      _rd_assumed="$_rd_d"
+    fi
+  fi
+  open=$((_rd_human + _rd_assumed))
 fi
 
 reason=""

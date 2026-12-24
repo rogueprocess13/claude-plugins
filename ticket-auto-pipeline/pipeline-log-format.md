@@ -990,11 +990,13 @@ echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|assumption|info|No archived-record gui
 Questions item that `lib/assumed-question.sh check --log-demoted` demotes
 (agent-assumed-questions D4), written once per key and reason. `<key>` is 12 hex,
 `<reason>` one of `shape`, `unreadable`, `source`, `quote-short`, `denied-topic`,
-`ac-unknown`, `quote-not-found`, `late`, `over-cap`. A demoted item counts as an open
-question. Readers tell the two forms apart by the status: `warn` lines are this
-machine shape; `info` lines are the free-text note above. A later release adds
-`META|assumption|info|<key> ac=<n or -> source=<source>` at the entry gate pass that
-records a valid item.
+`ac-unknown`, `quote-not-found`, `ac-twice`, `late`, `over-cap`. A demoted item counts
+as an open question.
+
+`META|assumption|info|<key> ac=<n or -> source=<source>` — written once per valid
+item by the entry gate pass in `auto` mode that records it (0.227.0), with the outbox
+event `assumption-recorded` `{key, ac, source}` (idem `<tid>:assumption:<key>`). Readers
+tell this shape from the free-text note above by its first word: 12 hex.
 
 ### ADR-gate entries (adr-governance-gate)
 

@@ -226,7 +226,7 @@ The preamble writes the env file into the scratch folder; a worker can write it.
 |---|---|---|
 | `gate-check.sh`, implement mode (the log's name) | yes | `ticket_env_read`, names `TAP_LOG` and `LOG_FILE` |
 | `verify-carry.sh` | yes, inside `router-step.sh` post-spawn for VERIFY | `ticket_env_read`, names `REPOS_ROOT`, `WIKI_ROOT`, `TICKET_ID`, `TAP_LOG` |
-| `auto-merge.sh` | by the manual router; fleetd has its own reader (`orchestration.gather_merge_inputs`) | `ticket_env_read`, the nine names in `_AM_ENV_NAMES` |
+| `auto-merge.sh` | by the manual router; fleetd has its own reader (`orchestration.gather_merge_inputs`) | `ticket_env_read`, the ten names in `_AM_ENV_NAMES` |
 | `ticket-env.sh` | no: it is what a worker sources to read its own file | left |
 | `operator-root.sh` | no: a person at a terminal (`approve.sh`, `reject.sh`, `regression-ack.sh`) | left |
 | `regression-risk.sh` (the `check` command), `gate-reconcile-prep.sh`, `gate-reconcile-finish.sh`, `verify-ac-tags.sh` (two), `ai-context-prep.sh`, `pre-fix-fails.sh` | no: an agent runs each | left, `worker-only` |

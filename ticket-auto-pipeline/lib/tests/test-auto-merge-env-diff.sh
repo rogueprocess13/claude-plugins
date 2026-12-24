@@ -243,7 +243,7 @@ _setup() {
   cat >"$_ws/bin/gh" <<EOF
 #!/usr/bin/env bash
 echo "\$*" >>"$_ws/gh.calls"
-printf '%s|%s|%s\n' "\${BE_TEST_CMD-unset}" "\${TICKET_ID-unset}" "\${TICKET_BRANCH-unset}" >"$_ws/gh.env"
+printf '%s|%s|%s\n' "\${BE_TEST_CMD-unset}" "\${WORKTREE_ROOT-unset}" "\${TICKET_BRANCH-unset}" >"$_ws/gh.env"
 case "\$1 \$2" in
 "pr view")
   case "\$*" in
@@ -304,7 +304,8 @@ test_nothing_in_the_file_runs() {
 
 test_unlisted_name_is_not_exported() {
   _setup
-  printf 'export BE_TEST_CMD="mvn test"\nexport TICKET_ID="TST-9"\n' >>"$_ws/env.sh"
+  # TICKET_ID is listed since 0.227.0 (plog.sh, through assumed-question.sh).
+  printf 'export BE_TEST_CMD="mvn test"\nexport WORKTREE_ROOT="/w"\n' >>"$_ws/env.sh"
   _am
   _would_merge && [ "$(cat "$_ws/gh.env")" = "unset|unset|feat/tst-2" ]
 }

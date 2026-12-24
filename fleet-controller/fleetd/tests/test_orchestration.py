@@ -631,6 +631,8 @@ class TestMergeRuleParity(unittest.TestCase):
                     if target == 'epic':
                         _merge_rule.write_epic_manifest(tmp, case)
                         ctx['merge_policy'] = 'manual'
+                    _merge_rule.write_assumed(
+                        case, tmp, Path(tmp) / 'TEST-7--fix-thing')
                     if case == 'ledger-absent':
                         # FLEET_CONTROL_FACTS on, the ledger not read yet.
                         ctx['control_facts'] = _ControlStub(None)
@@ -670,6 +672,11 @@ class TestMergeRuleParity(unittest.TestCase):
                     if case in _merge_rule.REPO_UNKNOWN:
                         self.assertIn('|META|pr-auto-merge|skip|'
                                       'MERGE_INPUT_MISSING: repo, ', text)
+                    if case in _merge_rule.ASSUMED and want == 'no':
+                        self.assertIn('|META|pr-auto-merge|skip|'
+                                      'MERGE_AUTHORIZATION: '
+                                      + _merge_rule.assumed_reason(case),
+                                      text)
                     if case == 'checks-pending':
                         self.assertIn('|META|pr-auto-merge|skip|'
                                       'MERGE_SET_OPEN: ', text)
