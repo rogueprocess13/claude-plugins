@@ -350,6 +350,7 @@ _fanout() { # stage
   done
   echo "deep-review: $stage: ${#todo[@]} of ${#RUNS[@]} run(s), -j $JOBS → $OUT" >&2
   [ "${#todo[@]}" -gt 0 ] || return 0
+  # trust-ok: SELF is this script's own path
   printf '%s\0' "${todo[@]}" | xargs -0 -n1 -P"$JOBS" bash "$SELF" --worker "$stage" || true
 }
 
