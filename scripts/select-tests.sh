@@ -48,7 +48,11 @@
 #                         and regression-risk.sh; ticket-planner's libs and tests
 #                         source its lib/ checkers and DoR fixtures; grill-me's
 #                         hold test runs its human-hold-parse.sh;
-#                         scripts/e2e-preflight.sh runs its lib/.
+#                         scripts/e2e-preflight.sh runs its lib/;
+#                         ticket-planner ships a copy of its env-branches.sh
+#                         (scripts/tests/test-shared-copies.sh), and fleetd's
+#                         test_env_branches_parity.py runs it on its
+#                         lib/tests/fixtures/env-branches/ tables.
 #   fleet-controller      ticket-auto-pipeline's spawn-helper, fence-check and
 #                         outbox-drain source its fleet-config/fleet-notify,
 #                         and ticket-auto tests read fleetd's schema.sql,

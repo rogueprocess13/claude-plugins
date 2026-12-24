@@ -46,6 +46,12 @@
 #      with the status `unreadable` (never `complete`).
 #      Warn-only (Phase 1): never changes RESULT=. Prints
 #      RETURN_COMPLETENESS_STATUS=<status>.
+#   5. IMPLEMENT: env-notes.sh check (environment-branches, D5): for each
+#      environment repo the ticket changed, a note per other branch. Missing
+#      or malformed ones write
+#        META|gate-warn|info|ENV_NOTE_MISSING — <repo>/<branch>[, …]
+#      Warn-only: never changes RESULT=. Prints ENV_NOTES_STATUS=<status>
+#      (complete|missing|none, or unreadable when the check gave no answer).
 #
 # inspector — RLVR Phase 1 advisory inspection prelude. Calls
 # spawn_phase_inspector (lib/phase-inspector.sh) `|| true` with the phase's
@@ -380,6 +386,24 @@ _rs_post_spawn() {
       _rs_plog META gate-warn info "RETURN_INCOMPLETE — ${REASON:-unknown} (unchecked=${UNCHECKED_COUNT:-?}/${TOTAL_COUNT:-?}, artifact=${ARTIFACT_TYPE:-?})"
     fi
     printf 'RETURN_COMPLETENESS_STATUS=%s\n' "$RETURN_COMPLETENESS_STATUS"
+
+    # Environment notes, read as text like the check above.
+    local _en_out="" ENV_NOTES_STATUS="" _en_list
+    _en_out=$(REPOS_ROOT="${_rs_repos_root:-${REPOS_ROOT:-}}" \
+      bash "$_RS_DIR/env-notes.sh" check "$_rs_tid" --log-file "$_rs_log_file" 2>/dev/null) || true
+    KV_READ_SEEN=""
+    if declare -f kv_read >/dev/null 2>&1; then
+      kv_read ENV_NOTES_STATUS <<<"$_en_out"
+    fi
+    case "$ENV_NOTES_STATUS" in
+    complete | none) ;;
+    missing)
+      _en_list=$(sed -n 's/^ENV_NOTE_\(MISSING\|BAD\)=\([A-Za-z0-9._/-]*\)$/\2/p' <<<"$_en_out" | paste -sd, - | sed 's/,/, /g')
+      _rs_plog META gate-warn info "ENV_NOTE_MISSING — ${_en_list:-?}"
+      ;;
+    *) ENV_NOTES_STATUS="unreadable" ;;
+    esac
+    printf 'ENV_NOTES_STATUS=%s\n' "$ENV_NOTES_STATUS"
   fi
   return 0
 }

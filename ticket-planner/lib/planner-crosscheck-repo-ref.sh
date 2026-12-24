@@ -378,6 +378,17 @@ planner_crosscheck_other_ref_hint() {
 
 # ── Base branch (planner-base-branch-config, rehearsal F13) ──────────────────
 
+# env_repo_listed (env-branches.sh, the same file as ticket-auto-pipeline's,
+# environment-branches D4): a repo whose branches are environments
+# (REPO_ENV_BRANCHES) has no epic branch, so it takes no part in the base
+# comparison and need not hold an explicit base. Without the file beside this
+# one nothing is listed, as before.
+if ! declare -f env_repo_listed >/dev/null 2>&1 &&
+  [ -f "$(dirname "${BASH_SOURCE[0]}")/env-branches.sh" ]; then
+  # shellcheck source=env-branches.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/env-branches.sh"
+fi
+
 # A base-branch name safe to interpolate into a prompt as a literal and into
 # a Branch Directive: git ref characters only, no leading '-', no '..'.
 # Usage: planner_base_branch_name_valid <name>
@@ -446,6 +457,8 @@ _planner_base_branch_detect() {
 # META|base-branch-source|done|detected:<repo>=<branch>,... line, so a retry
 # reuses it. No repo-ref lines at all: the project's BASE_BRANCH
 # (`...|done|project`), else `develop`, the historical default.
+# A repo listed in REPO_ENV_BRANCHES (an environment repo) is left out of
+# both: when only such repos are pinned, the answer is the no-repo one.
 #
 # Failures write META|base-branch-source|fail|<CODE> <detail> and print the
 # same line to stderr:
@@ -474,6 +487,12 @@ planner_base_branch_resolve() {
   if [ -n "$repos_root" ]; then
     while IFS=$'\037' read -r dir repo _ref _sha; do
       [ -n "$repo" ] || continue
+      # An environment repo is left out of both the detection and the
+      # check of an explicit base: its tickets use its work branch.
+      if declare -f env_repo_listed >/dev/null 2>&1 &&
+        { env_repo_listed "$repo" || { [ -n "$dir" ] && env_repo_listed "$dir"; }; }; then
+        continue
+      fi
       if [ -z "$dir" ]; then
         missing+=("${repo}=no-checkout")
         continue

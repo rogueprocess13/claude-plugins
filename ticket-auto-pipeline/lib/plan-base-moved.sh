@@ -3,8 +3,12 @@
 #
 # Usage (ticket-implement Step 3, after the worktrees exist, from the tickets
 # repo root):
-#   plan-base-moved.sh <TID> --base-ref <REF> [--log-file F] [--plan P]
+#   plan-base-moved.sh <TID> --base-ref <REF|per-repo> [--log-file F] [--plan P]
 #                      [--ticket-dir D] [--since ISO] <WORKTREE>...
+#
+# --base-ref per-repo: each worktree's own repo branch for the ticket
+# (repo_base_ref_for_worktree, lib/env-branches.sh; an environment repo of
+# REPO_ENV_BRANCHES has its own). With none listed: origin/$BASE_BRANCH.
 #
 # A plan is written against the base branch as it was then. A sibling ticket
 # merged afterwards can change a file the plan edits, or a test of one, and
@@ -38,7 +42,7 @@
 _PBM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 _pbm_usage() {
-  echo "usage: plan-base-moved.sh <TID> --base-ref REF [--log-file F] [--plan P] [--ticket-dir D] [--since ISO] <WORKTREE>..." >&2
+  echo "usage: plan-base-moved.sh <TID> --base-ref REF|per-repo [--log-file F] [--plan P] [--ticket-dir D] [--since ISO] <WORKTREE>..." >&2
   exit 2
 }
 
@@ -143,10 +147,19 @@ plan_base_moved_main() {
   toks=$(mktemp) || return 0
   _pbm_tokens "${plan_files[@]}" >"$toks"
 
-  local wt base_then now c compared=0 n=0
+  local wt wref base_then now c compared=0 n=0 hit_refs=""
   local -a hits=()
+  if [ "$ref" = per-repo ]; then
+    # shellcheck source=env-branches.sh
+    declare -f repo_base_ref_for_worktree >/dev/null 2>&1 || source "$_PBM_DIR/env-branches.sh"
+    env_branches_parse
+  fi
   for wt in "${wts[@]}"; do
-    now=$(git -C "$wt" rev-parse --verify --quiet "${ref}^{commit}" 2>/dev/null) || continue
+    wref="$ref"
+    if [ "$ref" = per-repo ]; then
+      wref=$(repo_base_ref_for_worktree "$wt") || continue
+    fi
+    now=$(git -C "$wt" rev-parse --verify --quiet "${wref}^{commit}" 2>/dev/null) || continue
     base_then=$(git -C "$wt" rev-list -1 --first-parent --before="$since" "$now" 2>/dev/null)
     [ -n "$base_then" ] || continue
     compared=1
@@ -155,6 +168,7 @@ plan_base_moved_main() {
       [ -n "$c" ] || continue
       if _pbm_match "$c" "$toks"; then
         hits+=("$(basename "$wt")/$c")
+        case ", $hit_refs, " in *", $wref, "*) ;; *) hit_refs="${hit_refs:+$hit_refs, }$wref" ;; esac
       fi
     done < <(git -C "$wt" diff --name-only "$base_then" "$now" 2>/dev/null)
   done
@@ -177,7 +191,7 @@ plan_base_moved_main() {
   done
   [ "$n" -gt 5 ] && shown="$shown, +$((n - 5)) more"
   LOG_FILE="$log" bash "$_PBM_DIR/plog.sh" META gate-warn warn \
-    "PLAN_BASE_MOVED — $n file(s) changed on $ref since the plan ($since): $shown" || true
+    "PLAN_BASE_MOVED — $n file(s) changed on $hit_refs since the plan ($since): $shown" || true
   return 0
 }
 

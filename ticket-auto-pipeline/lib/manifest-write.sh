@@ -1546,6 +1546,41 @@ add_ticket_blocked_by() {
     --arg blocker "$blocker"
 }
 
+# set_ticket_env_carry <TID> <branch> <carry_json>
+# The one writer of an environment ticket's fields (environment-branches,
+# design contract section 6): `env: <branch>` and `env_carry: <carry_json>`.
+# <carry_json> is an object {source, repo, work, pr, commits}: `source` a
+# ticket id, `repo` a lower-case repo slug, `work` a branch name, `pr`
+# `<owner/repo>#<n>`, `commits` a non-empty array of {sha (40 hex),
+# subject (a string)}. Exit 3, nothing written, when an argument is
+# malformed; exit 1 when the ticket has no manifest. lib/env-tickets.sh is
+# the caller; resolve_branch_context reads `env`, lib/env-carry.sh reads
+# `env_carry`.
+set_ticket_env_carry() {
+  local tid="$1" branch="$2" carry="$3"
+  if ! [[ "$branch" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || [[ "$branch" == *..* ]] ||
+    [[ "$branch" == *//* ]] || [[ "$branch" == */ ]] || [[ "$branch" == *.lock ]]; then
+    echo "manifest-write: invalid environment branch '$branch'" >&2
+    return 3
+  fi
+  if ! jq -es '.[] | type == "object"
+      and (.source | type == "string" and test("^[A-Za-z0-9][-A-Za-z0-9]*$"))
+      and (.repo | type == "string" and test("^[a-z0-9][a-z0-9._-]*$"))
+      and (.work | type == "string" and . != "")
+      and (.pr | type == "string" and test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+$"))
+      and (.commits | type == "array" and length != 0
+        and all(.[]; type == "object" and (.sha | type == "string" and test("^[0-9a-f]{40}$"))
+          and (.subject | type == "string")))' <<<"$carry" >/dev/null 2>&1; then
+    echo "manifest-write: carry_json is not an environment carry object" >&2
+    return 3
+  fi
+  local manifest_path
+  manifest_path=$(get_ticket_manifest_path "$tid" 2>/dev/null) || return 1
+  [ -f "$manifest_path" ] || return 1
+  _manifest_update "$manifest_path" '.env = $env | .env_carry = $carry' \
+    --arg env "$branch" --argjson carry "$carry"
+}
+
 # ── Self-test mode ────────────────────────────────────────────────────────
 
 if [ "${1:-}" = "--self-test" ] && [ "${BASH_SOURCE[0]}" = "$0" ]; then

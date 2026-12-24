@@ -6435,7 +6435,7 @@ class Supervisor:
 
     def _facts_obs(self, tid, log_file, step='', offset=None, whole=False,
                    explicit='', preamble_mode='', preamble_branch=None,
-                   review_lines=None):
+                   review_lines=None, preamble_branch_ext=None):
         """What a boundary sees: the log (whole, and the reaped bracket from
         `offset`), notes.md through the hardened reader, and at a dispatch
         the preamble's branch fields (slice 4a)."""
@@ -6447,7 +6447,8 @@ class Supervisor:
             lines, notes, step=step, bracket=bracket, explicit=explicit,
             preamble_mode=preamble_mode, whole=whole,
             preamble_branch=preamble_branch,
-            exact=self._deployment.managed, review_lines=review_lines)
+            exact=self._deployment.managed, review_lines=review_lines,
+            preamble_branch_ext=preamble_branch_ext)
 
     def _facts_say(self, what, tid, exc):
         print(f"fleetd[{os.getpid()}]: control facts: {what} for {tid} not "
@@ -6508,7 +6509,13 @@ class Supervisor:
                 preamble_branch={
                     'ticket': fields.get('TICKET_BRANCH', ''),
                     'base': fields.get('BASE_BRANCH', ''),
-                    'integration': fields.get('INTEGRATION_BRANCH', '')})
+                    'integration': fields.get('INTEGRATION_BRANCH', '')},
+                # environment-branches: the record's `ext`; a preamble with
+                # no TICKET_ENV field (an older pipeline) gives none.
+                preamble_branch_ext=(
+                    {'env': fields.get('TICKET_ENV', ''),
+                     'source': fields.get('BRANCH_SOURCE', '')}
+                    if 'TICKET_ENV' in fields else None))
             self._facts.first_dispatch(tid, self._resolve_generation(tid),
                                        obs)
         except Exception as exc:  # noqa: BLE001
