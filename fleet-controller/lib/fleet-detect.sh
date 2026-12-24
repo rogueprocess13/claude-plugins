@@ -591,6 +591,17 @@ detect_phase_failures() {
   local lines
   lines=$(_pipeline_lines "$tid" "$workspace")
 
+  # Only the current run counts: the lines from the last `META|run-id` on
+  # (run-identity.sh writes one when a run starts after a closed one). A
+  # gate-stop or a fail line of an earlier run that a person resumed is
+  # history, not a failure of this run. A log with no run-id line is read
+  # whole.
+  local run_start
+  run_start=$(printf '%s\n' "$lines" | command grep -n '|META|run-id|info|' 2>/dev/null | tail -1 | cut -d: -f1 || true)
+  if [ -n "$run_start" ]; then
+    lines=$(printf '%s\n' "$lines" | tail -n +"$run_start")
+  fi
+
   # Check for gate-stop codes first (separate classification)
   local gate_stop
   gate_stop=$(printf '%s\n' "$lines" | command grep '|META|gate-stop|fail|' 2>/dev/null | tail -1 || true)

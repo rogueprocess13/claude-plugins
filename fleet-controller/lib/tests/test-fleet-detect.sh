@@ -264,6 +264,39 @@ test_gate_stop_non_retryable_returns_warn() {
   [ "$r" -eq 1 ]
 }
 
+# A resumed run is judged by its own lines: a gate-stop or a fail line of an
+# earlier, closed run (before the last META|run-id) is history.
+
+test_phase_failure_gate_stop_of_earlier_run_is_ignored() {
+  local ws
+  ws=$(_setup_workspace)
+  _plog "$ws" "CRE-47" "META" "run-id" "info" '{"run_id":"r1"}'
+  _plog "$ws" "CRE-47" "VERIFY" "verify" "fail" "test failure"
+  _plog "$ws" "CRE-47" "META" "gate-stop" "fail" "PR_REVIEW_VERDICT_UNPARSEABLE"
+  _plog "$ws" "CRE-47" "META" "outcome" "info" "stopped: gate-stop PR_REVIEW_VERDICT_UNPARSEABLE"
+  _plog "$ws" "CRE-47" "META" "run-id" "info" '{"run_id":"r2"}'
+  _plog "$ws" "CRE-47" "IMPLEMENT" "implement" "start" "resumed"
+  source "$LIB_DIR/fleet-detect.sh"
+  local r
+  r=$(detect_phase_failures "CRE-47" "$ws")
+  rm -rf "$ws"
+  [ "$r" -eq 0 ]
+}
+
+test_phase_failure_in_current_run_after_earlier_run_still_warns() {
+  local ws
+  ws=$(_setup_workspace)
+  _plog "$ws" "CRE-47" "META" "run-id" "info" '{"run_id":"r1"}'
+  _plog "$ws" "CRE-47" "META" "outcome" "info" "stopped: exit 1"
+  _plog "$ws" "CRE-47" "META" "run-id" "info" '{"run_id":"r2"}'
+  _plog "$ws" "CRE-47" "IMPLEMENT" "implement" "fail" "build error"
+  source "$LIB_DIR/fleet-detect.sh"
+  local r
+  r=$(detect_phase_failures "CRE-47" "$ws")
+  rm -rf "$ws"
+  [ "$r" -eq 1 ]
+}
+
 test_clean_log_returns_ok() {
   local ws
   ws=$(_setup_workspace)
@@ -2194,6 +2227,8 @@ for fn in \
   test_phase_failure_general_fail_returns_warn \
   test_gate_stop_retryable_returns_restart \
   test_gate_stop_non_retryable_returns_warn \
+  test_phase_failure_gate_stop_of_earlier_run_is_ignored \
+  test_phase_failure_in_current_run_after_earlier_run_still_warns \
   test_clean_log_returns_ok \
   test_detect_all_skips_completed_with_trailing_bookkeeping \
   test_detect_all_held_with_trailing_bookkeeping_stays_held \
