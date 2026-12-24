@@ -269,8 +269,10 @@ cat >"$STUB_MAP" <<'M'
 ua.analyzer.review	two
 ua.analyzer.verify	verdicts
 M
-bash "$SUT" --root "$R" --state "$WORK/state" --out "$WORK/out2" --no-mutate --only ua --lens analyzer >/dev/null 2>&1
+DEEP_REVIEW_DATE=2099-01-01 bash "$SUT" --root "$R" --state "$WORK/state" --out "$WORK/out2" --no-mutate --only ua --lens analyzer >/dev/null 2>&1
 _assert "second run: the same finding is 'still open since'" _has "$WORK/out2/README.md" "still open since"
+bash "$SUT" --root "$R" --state "$WORK/state" --out "$WORK/out" --resume --stage synth >/dev/null 2>&1
+_assert "a second report of the same day keeps 'new'" _hasnt "$WORK/out/README.md" "still open since"
 _assert "second run: the facts file lists what is already known" _has "$WORK/out2/facts/ua.md" "[open, P1]"
 _assert "ledger: one row per finding, not two" [ "$(grep -c 'lib/a.sh:3' "$WORK/state/ledger.tsv")" -eq 1 ]
 

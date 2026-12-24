@@ -697,7 +697,8 @@ def cmd_synth(args):
             if old is None:
                 f["history"] = "new"
             elif old[3] == "open":
-                f["history"] = "still open since " + old[1]
+                # A second synth of the same run (a resume) is not an earlier run.
+                f["history"] = "new" if old[1] == args.date else "still open since " + old[1]
             elif old[3] == "fixed":
                 f["history"] = "came back"
             else:

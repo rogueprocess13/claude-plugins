@@ -370,7 +370,7 @@ for run in "${RUNS[@]}"; do
 done
 notrun=$(cut -f3 "$OUT/results.tsv" | grep -c '^not_run')
 if _want synth; then
-  python3 "$DRLIB" --root "$ROOT" synth --out "$OUT" --state "$STATE" --sha "$SHA" --date "$(date +%F)" >&2 || exit 2
+  python3 "$DRLIB" --root "$ROOT" synth --out "$OUT" --state "$STATE" --sha "$SHA" --date "${DEEP_REVIEW_DATE:-$(date +%F)}" >&2 || exit 2
 fi
 echo "deep-review: ${#RUNS[@]} run(s), not run (review or verify): $notrun, usage \$$(_spent) at API prices — $OUT/README.md" >&2
 [ "$notrun" -eq 0 ]
