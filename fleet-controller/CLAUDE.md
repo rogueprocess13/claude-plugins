@@ -381,7 +381,7 @@ Every boolean feature flag in the marketplace — fleet-controller, ticket-auto-
 
 | # | Detector | What it catches | Severity range |
 |---|----------|----------------|----------------|
-| 1 | `detect_phase_failures` | `\|fail\|` entries on non-MAINTENANCE phases | 0–3 |
+| 1 | `detect_phase_failures` | `\|fail\|` entries on non-MAINTENANCE phases, in the current run only (the lines from the last `META\|run-id` on) | 0–3 |
 | 2 | `detect_stalls` | Stale heartbeats (last `orchestrator-waiting` or `watchdog\|alive`) | 0–3 |
 | 3 | `detect_zombies` | Unresolved `\|waiting\|` entries with no matching terminal | 0–2 |
 | 4 | `detect_loops` | Excessive `decision\|loop-back` counts vs configured caps | 0–3 |
