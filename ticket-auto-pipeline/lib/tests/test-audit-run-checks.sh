@@ -156,6 +156,13 @@ out=$(_lib audit-repro-check audit_repro_check $'1. Open x\nd. not a step\nd) no
 grep -qx 'HAS_REPRO=false' <<<"$out" && grep -qx 'RC=1' <<<"$out" && _ok "repro: one numbered step and letter lines are no repro" || _ko "repro: letter lines: $out"
 new=$(bash "$ARC" --ticket-json "$WS/messy.json" --wiki-services "$SVCS")
 ! grep -q '^FINDING=WARNING|Bug without repro' <<<"$new" && _ok "messy: two numbered lines are steps" || _ko "messy: repro finding on numbered lines"
+out=$(_lib audit-repro-check audit_repro_check $'- Click save\n* open the page' "bug")
+_same "repro: two action bullets" $'IS_BUG=true\nHAS_REPRO=true\nREPRO_COUNT=2\nREPRO_FOUND_PATTERN="action_bullets:2_steps"\nRC=0' "$out"
+out=$(_lib audit-repro-check audit_repro_check $'Steps to reproduce:\n- Go to the export page' "bug")
+grep -qx 'REPRO_FOUND_PATTERN="section_header:1_actions"' <<<"$out" && grep -qx 'RC=0' <<<"$out" &&
+  _ok "repro: header and one action bullet" || _ko "repro: header: $out"
+out=$(_lib audit-repro-check audit_repro_check $'- Click save\n- the page is slow' "bug")
+grep -qx 'HAS_REPRO=false' <<<"$out" && _ok "repro: one action bullet is no repro" || _ko "repro: one bullet: $out"
 
 rc=0
 echo '[]' >"$WS/bad.json"

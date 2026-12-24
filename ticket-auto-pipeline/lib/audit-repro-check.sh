@@ -76,7 +76,7 @@ audit_repro_check() {
   # ── Pattern 3: Sequential action words in bullets ────────────────────────
   # "Go to X", "Click Y", "Navigate to Z", "Open W"
   local action_step_count
-  action_step_count=$(echo "$text" | grep -cPiE '^\s*[-*]\s*(go to|navigate to|click|open|select|type|enter|press|choose|submit|login|log in|visit|browse to|fill|check|verify|confirm)' 2>/dev/null || true)
+  action_step_count=$(echo "$text" | grep -ciE '^\s*[-*]\s*(go to|navigate to|click|open|select|type|enter|press|choose|submit|login|log in|visit|browse to|fill|check|verify|confirm)' 2>/dev/null || true)
   action_step_count=${action_step_count:-0}
 
   # ── Determine if repro steps exist ───────────────────────────────────────
