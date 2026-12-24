@@ -28,6 +28,13 @@
 #      Control facts on: a reason that is only PR_UNVERIFIED (also a --pr
 #      pair that differs from the log's) skips with its log line and no PR
 #      comment; fleetd's merge decides once it has verified the pull request.
+#      Epic children (auto-mode-epic-child-merge): in auto mode a pull request
+#      into the ticket's epic branch passes this step whatever the Merge
+#      Policy, class or outcome (merge_epic_child_check reads base and head
+#      from GitHub; --base/--head never reach it); with control facts on it
+#      is a deferral to fleetd, like PR_UNVERIFIED. A merge under it writes
+#        META|merge-rule|info|epic-child: base=<E> class=<c> outcome=<o>
+#      just before the done|merged line.
 #   1b. A ticket with pull requests in several repositories (#1075): when the
 #      rule allows the merge, pr-set-merge.sh checks and merges all of them in
 #      place of steps 2 to 4. Merged only when every one is:
@@ -39,10 +46,14 @@
 #      that is not a JSON array, or an element without a known bucket is a hard
 #      block, never "no blocking checks found".
 #      Buckets: pass/skipping do not block; pending/fail/cancel block.
+#      The rule is merge_checks_read (branch-resolve.sh), which auto-merge.sh
+#      runs too before it merges an epic child.
 #   3. conflict-marker-scan.sh over `git diff origin/BASE...origin/HEAD` in
 #      the worktree. Any non-zero scan exit (markers found, unreadable input,
 #      or a failed git diff) blocks.
-#   4. REST merge (`gh api .../pulls/N/merge -X PUT`, squash) — not
+#   4. REST merge (`gh api .../pulls/N/merge -X PUT`, squash; under the
+#      epic-child rule also `-f sha=<the head commit the rule checked>`, and
+#      no merge when that commit cannot be read) — not
 #      `gh pr merge`, whose GraphQL view lags on a new PR. Never forced.
 #
 # Each refusal message is printed after the result lines and posted as a PR
@@ -98,6 +109,11 @@ _pmg_log() {
 # _pmg_finish <result> <reason> <log-status> <log-msg> <rc> [message]
 _pmg_finish() {
   local result="$1" reason="$2" status="$3" msg="$4" rc="$5" message="${6:-}"
+  # A merge under the epic-child rule is shown (fixed words only).
+  if [ "$result" = merged ] && [ -n "${_pmg_epic:-}" ] && [ -n "$_pmg_log_file" ]; then
+    bash "$_PMG_DIR/plog.sh" --log-file "$_pmg_log_file" META merge-rule info \
+      "epic-child: base=${_pmg_epic} class=${MERGE_EPIC_CHILD_CLASS:-unknown} outcome=${MERGE_EPIC_CHILD_OUTCOME:-unknown}" || true
+  fi
   _pmg_log "$status" "$msg"
   echo "MERGE_RESULT=$result"
   echo "MERGE_REASON=$reason"
@@ -166,11 +182,20 @@ _pmg_mbr_args=()
 # The pull request this run would merge: with FLEET_CONTROL_FACTS on it must
 # be in fleetd's verified set (control-recorded-facts slice 5); off, unused.
 _pmg_mbr_args+=(--pr "${_pmg_repo}:${_pmg_pr}")
+# The epic-child rule (auto-mode-epic-child-merge), asked in this shell so
+# its answer is kept for the log line after a merge. It reads the base and
+# head from GitHub itself: --base and --head above never reach it.
+_pmg_epic=""
+if declare -f merge_epic_child_check >/dev/null 2>&1 &&
+  merge_epic_child_check "$_pmg_tid" "$_pmg_log_file" "${_pmg_repo}:${_pmg_pr}"; then
+  _pmg_epic="$MERGE_EPIC_CHILD_BASE"
+fi
 _pmg_reason=$(merge_blocked_reason "${_pmg_mbr_args[@]}" "$_pmg_tid") || _pmg_reason="merge authorization could not be determined"
-# PR_UNVERIFIED alone: fleetd merges once it has verified the pull request,
-# so no "requires a human" comment and no gh call; the log line says why.
-if declare -f merge_reason_pr_unverified >/dev/null 2>&1 &&
-  merge_reason_pr_unverified "$_pmg_reason"; then
+# PR_UNVERIFIED alone, or an epic child fleetd merges (control facts on):
+# fleetd merges once it has verified the pull request, so no "requires a
+# human" comment and no gh call; the log line says why.
+if declare -f merge_reason_deferred >/dev/null 2>&1 &&
+  merge_reason_deferred "$_pmg_reason"; then
   _pmg_finish skipped "$_pmg_reason" done "skipped: $_pmg_reason" 3
 fi
 if [ -n "$_pmg_reason" ]; then
@@ -210,42 +235,38 @@ ${_pmg_set_reason}."
   ;;
 esac
 
-# 2. CI checks.
-_pmg_checks_rc=0
-_pmg_checks_json=$(gh pr checks "$_pmg_pr" --repo "$_pmg_repo" --json name,state,bucket 2>&1) || _pmg_checks_rc=$?
-_pmg_checks_none=false
-# Anchored: gh's own message, not a check of that name inside the JSON.
-if [ "$_pmg_checks_rc" -ne 0 ] && grep -qi "^no checks reported" <<<"$_pmg_checks_json"; then
-  _pmg_checks_none=true
+# 2. CI checks (merge_checks_read, branch-resolve.sh: the one rule, shared
+# with auto-merge.sh's epic-child path).
+MERGE_CHECKS=unreadable MERGE_CHECKS_JSON="merge_checks_read unavailable (branch-resolve.sh)"
+if declare -f merge_checks_read >/dev/null 2>&1; then
+  merge_checks_read "$_pmg_repo" "$_pmg_pr"
 fi
-
-if [ "$_pmg_checks_none" = false ]; then
-  if [ "$_pmg_checks_rc" -ne 0 ] || ! jq -es '.[] | type == "array"' >/dev/null 2>&1 <<<"$_pmg_checks_json"; then
-    _pmg_finish blocked "checks command failed" done "blocked: checks command failed" 3 \
-      "⛔ PR #${_pmg_pr} — could not read CI check status, merge blocked.
+_pmg_checks_json="$MERGE_CHECKS_JSON"
+case "$MERGE_CHECKS" in
+none | pass) ;;
+unreadable)
+  _pmg_finish blocked "checks command failed" done "blocked: checks command failed" 3 \
+    "⛔ PR #${_pmg_pr} — could not read CI check status, merge blocked.
 
 \`gh pr checks\` failed or returned unparseable output:
 ${_pmg_checks_json}
 
 Investigate the checks command failure and re-run \`/ticket-pr-review ${_pmg_tid}\` or merge
 manually once you've confirmed checks are green."
-  fi
-  # Anything but pass/skipping blocks — including an unknown or missing bucket.
-  _pmg_blocking=$(jq -r '[.[] | select(((.bucket // "") | IN("pass", "skipping")) | not)] | length' \
-    <<<"$_pmg_checks_json" 2>/dev/null) || _pmg_blocking="unknown"
-  if [ "$_pmg_blocking" != "0" ]; then
-    _pmg_rows=$(jq -r '.[] | "| \(.name // "?") | \(.state // "?") | \(.bucket // "?") |"' \
-      <<<"$_pmg_checks_json" 2>/dev/null) || _pmg_rows="| ? | ? | ? |"
-    _pmg_finish blocked "failing checks" done "blocked: failing checks" 3 \
-      "⛔ PR #${_pmg_pr} has failing or pending build checks — merge blocked.
+  ;;
+*)
+  _pmg_rows=$(jq -r '.[] | "| \(.name // "?") | \(.state // "?") | \(.bucket // "?") |"' \
+    <<<"$_pmg_checks_json" 2>/dev/null) || _pmg_rows="| ? | ? | ? |"
+  _pmg_finish blocked "failing checks" done "blocked: failing checks" 3 \
+    "⛔ PR #${_pmg_pr} has failing or pending build checks — merge blocked.
 
 | Check | State | Bucket |
 |-------|-------|--------|
 ${_pmg_rows}
 
 Fix the failing checks and re-run \`/ticket-pr-review ${_pmg_tid}\` or merge manually once they pass."
-  fi
-fi
+  ;;
+esac
 
 # 3. Conflict markers (a setext `=======` underline never blocks).
 _pmg_cms_rc=0
@@ -265,8 +286,21 @@ ${_pmg_cms_out}
 Resolve the conflicts on the branch and re-run \`/ticket-pr-review ${_pmg_tid}\`."
 fi
 
-# 4. Merge.
-if ! gh api "repos/${_pmg_repo}/pulls/${_pmg_pr}/merge" -X PUT -f merge_method=squash >/dev/null 2>&1; then
+# 4. Merge. Under the epic-child rule the merge is tied to the head commit
+# the rule checked (-f sha=, as pr-set-merge.sh does): GitHub refuses it when
+# the head moved since. No commit to tie it to: no merge.
+_pmg_merge_args=(-X PUT -f merge_method=squash)
+if [ -n "$_pmg_epic" ]; then
+  _pmg_oid=$(merge_epic_child_oid "$_pmg_pr") || _pmg_oid=""
+  if [ -z "$_pmg_oid" ]; then
+    _pmg_finish blocked "head commit unreadable" done "blocked: epic child head commit unreadable" 3 \
+      "⛔ PR #${_pmg_pr} — the head commit the merge rule checked could not be read, merge blocked.
+
+Re-run \`/ticket-pr-review ${_pmg_tid}\` or merge manually."
+  fi
+  _pmg_merge_args+=(-f sha="$_pmg_oid")
+fi
+if ! gh api "repos/${_pmg_repo}/pulls/${_pmg_pr}/merge" "${_pmg_merge_args[@]}" >/dev/null 2>&1; then
   echo "ERROR: REST API merge failed for PR #${_pmg_pr}" >&2
   bash "$_PMG_DIR/hb-wrap.sh" retry "pr-merge" "fail" "REST API merge failed for PR #${_pmg_pr}" \
     "{\"pr_number\":\"${_pmg_pr}\",\"owner\":\"${_pmg_repo%%/*}\",\"repo\":\"${_pmg_repo#*/}\"}" >/dev/null 2>&1 || true

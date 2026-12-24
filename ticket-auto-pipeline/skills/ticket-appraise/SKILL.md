@@ -187,10 +187,11 @@ TRACE
 
 Moved to `references/full-investigation.md` (the appraisal notes.md template), read per the Step 1.3e condition. The Open Questions tagging rule below stays here because later steps on both paths apply it.
 
-**Open Questions tagging.** Every bullet appended to `## Open Questions` — here or in any later step (2.6, 2.8, 3, 3-Agent) — MUST start with one of two tags:
+**Open Questions tagging.** Every bullet appended to `## Open Questions` — here or in any later step (2.6, 2.8, 3, 3-Agent) — MUST start with one of three tags:
 
 - **`[needs-human]`** — a judgment call, business decision, or trade-off with no single correct answer. Left open for a human to answer via Linear comment; `ticket-gate-reconcile` holds on these.
 - **`[agent-resolvable]`** — a factual lookup with a determinate answer in the codebase (e.g. "does anything read X?", "does this file exist?"). Step 3.5 below resolves these inline before the ticket ever reaches Linear — they must never be tagged and left open.
+- **`[agent-assumed]`** — a judgment call the ticket's own text answers: your decision keeps the ticket inside its Scope, and a quote of at least 5 words from the ticket's Technical Context, Scope, Acceptance Criteria, Description or Planner Context supports it (never the code, a wiki page or a comment). One decision per bullet, on one line: `- [agent-assumed] {question} **Decision:** {what the plan does}. **Basis:** "{quote}" ({section}). **AC change:** none`, or end with `**AC change:** AC {n} reads: "{the whole new criterion}"`. Never for credentials, permissions, authentication, migrations or data deletion: those are `[needs-human]`. `assumed-question.sh` (Step 3.5e) checks each one, and the plan cites the key it prints (`assumption <key>`). In this release every `[agent-assumed]` bullet still holds the ticket like a `[needs-human]` one.
 
 An untagged bullet is a defect in whichever step wrote it — fix it there, don't let it reach Step 3.5.
 
@@ -342,7 +343,7 @@ bash ~/.claude/skills/lib/plog.sh APPRAISE claim-verify start "Verifying negativ
 
 ### 3.5a — Enforce Open Questions tagging
 
-Read `## Open Questions`. Every bullet must already carry `[needs-human]` or `[agent-resolvable]` (see the tagging rule in Step 2). If any bullet is untagged, tag it now based on its content — do not proceed with an untagged bullet.
+Read `## Open Questions`. Every bullet must already carry `[needs-human]`, `[agent-resolvable]` or `[agent-assumed]` (see the tagging rule in Step 2). If any bullet is untagged, tag it now based on its content — do not proceed with an untagged bullet.
 
 ### 3.5b — Collect claims to verify
 
@@ -393,16 +394,24 @@ Then act on it:
 - **Negative existential, REFUTED** — correct the claim in place using the check's evidence, citing the refuting `file:line`. Do not just delete it — a wrong premise that's silently removed can resurface unexamined later.
 - **Negative existential, UNVERIFIABLE** — demote it: remove the assertion from Initial Investigation/Blast Radius and add it as a new `- [needs-human]` bullet in Open Questions instead. An unconfirmed negative existential must never stand as fact.
 - **`[agent-resolvable]` question, CONFIRMED** — close it now: `- ~~[agent-resolvable] {question}~~ **Resolved:** {answer} ({file:line citation(s) from the check's evidence})`. A citation is mandatory — a resolution without one is a validation error (see 3.5e).
-- **`[agent-resolvable]` question, REFUTED or UNVERIFIABLE** — it cannot be safely self-closed. Re-tag it `[needs-human]` and leave it open; do not strike it through.
+- **`[agent-resolvable]` question, REFUTED or UNVERIFIABLE** — it cannot be safely self-closed. Re-tag it `[needs-human]` and leave it open; do not strike it through. If it has become a judgment call the ticket's text answers, write it as `[agent-assumed]` in the Step 2 shape instead (never an unverifiable negative existential).
 
 ### 3.5e — Validation gate
 
 Before continuing to Step 4, re-scan `## Open Questions`:
 
-- Every bullet has a `[needs-human]` or `[agent-resolvable]` tag → if not, this is a hard validation error. Fix it and re-check.
+- Every bullet has a `[needs-human]`, `[agent-resolvable]` or `[agent-assumed]` tag → if not, this is a hard validation error. Fix it and re-check.
 - No `[agent-resolvable]` bullet remains both open (not struck through) — every one was either closed with a citation in 3.5d or re-tagged `[needs-human]`. An open, uncited `[agent-resolvable]` bullet reaching Step 4 is a hard validation error.
 
 If any REFUTED negative existential required a correction, re-run 3.5c against just the corrected text to confirm the fix holds before moving on.
+
+Then check every `[agent-assumed]` bullet. It never edits notes.md, and logs `META|assumption|warn|demoted <key>: <reason>` once per demoted bullet:
+
+```bash
+bash ~/.claude/skills/lib/assumed-question.sh check "{TICKET_DIR}" --log-file "{LOG_FILE}" --log-demoted
+```
+
+A `demoted` bullet holds the ticket like a `[needs-human]` one. Fix one whose shape or quote you got wrong and run it again; leave every other one as it is.
 
 ```bash
 bash ~/.claude/skills/lib/plog.sh META gate-result "{pass|fail}" "claim-verify: {N} confirmed, {M} refuted, {K} unverifiable"

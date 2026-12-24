@@ -77,4 +77,8 @@
 # of a ticket with several repositories with `pr-set-merge.sh --control`
 # (#1075). With an older pipeline none of them is merged and, after 24 hours,
 # a person is told. Rebuild FLEET_SCRIPT_ROOT after upgrading.
-ticket-auto-pipeline	0.223.29
+# ticket-auto-pipeline 0.224.0: in auto mode a child's pull request into its
+# epic branch merges after review and CI (auto-mode-epic-child-merge). fleetd
+# (0.140.0) and the pipeline's own merge steps apply the same rule; with an
+# older pipeline the child waits for a person's merge as before.
+ticket-auto-pipeline	0.224.0

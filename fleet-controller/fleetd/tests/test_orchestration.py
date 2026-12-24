@@ -20,6 +20,7 @@ from the IMPLEMENT terminal, which does not carry Smooth/Rough/Hard at all.
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -534,49 +535,76 @@ class TestMergeRuleParity(unittest.TestCase):
         rows = _merge_rule.rows()
         self.assertGreaterEqual(len(rows), 30)
         self.assertGreaterEqual(len([r for r in rows if r[5]]), 8)
+        # The epic rows are asked here too (auto-mode-epic-child-merge).
+        self.assertGreaterEqual(len([r for r in rows if r[6] == 'epic']),
+                                15)
         real_gh = orchestration._gh
+        real_run = orchestration._helper.run_helper
         calls = []
-        case_now = ['']
+        now = {'case': '', 'target': 'base'}
 
         def fake_gh(args, timeout, env=None):
             calls.append(args)
+            epic = now['target'] == 'epic'
             if 'headRefOid,baseRefName' in args:
-                return 'a' * 40 + ' main'
+                return 'a' * 40 + (' ' + _merge_rule.EPIC_BRANCH if epic
+                                   else ' main')
             if args[:2] == ['pr', 'view']:
-                return _merge_rule.pr_view_json(case_now[0])
+                if epic:
+                    return _merge_rule.epic_pr_view(now['case'], args)
+                return _merge_rule.pr_view_json(now['case'])
+            if args[:2] == ['repo', 'view'] and epic:
+                return _merge_rule.epic_repo_view(now['case'])
             return ''
+
+        def fake_run(helper_id, args, **kw):
+            if helper_id == 'gh' and args[1:3] == ['pr', 'checks']:
+                calls.append(args[1:])
+                return subprocess.CompletedProcess(args, 0, '[]', '')
+            return real_run(helper_id, args, **kw)
 
         # The script of a set runs for real in test_auto_merge_supervisor.py.
         real_set = orchestration._check_set
         orchestration._gh = fake_gh
+        orchestration._helper.run_helper = fake_run
         orchestration._check_set = (
             lambda ctx, inputs, pairs, lib, base: (
-                [(r, n, 'a' * 40, 'main') for r, n in pairs], ''))
+                [(r, n, 'a' * 40, base or 'main') for r, n in pairs], ''))
         try:
-            for score, req, logmode, outcome, want, case in rows:
+            for score, req, logmode, outcome, want, case, target in rows:
+                want = _merge_rule.fleetd_want(want)
                 with self.subTest(score=score, requested=req, log=logmode,
-                                  outcome=outcome, case=case), \
+                                  outcome=outcome, case=case,
+                                  target=target), \
                         tempfile.TemporaryDirectory() as tmp:
                     del calls[:]
-                    case_now[0] = case
+                    now.update(case=case, target=target)
                     log = Path(tmp) / 'TEST-7-pipeline.log'
                     log.write_text('\n'.join(_merge_rule.log_lines(
-                        logmode, outcome, case)) + '\n')
+                        logmode, outcome, case, target=target)) + '\n')
                     ctx = {'tid': 'TEST-7', 'LOG_FILE': str(log),
+                           'REPOS_ROOT': tmp,
                            'autonomy': req,
                            'complexity': '' if score == 'none' else score,
                            'integration_branch': '', 'merge_policy': ''}
+                    if target == 'epic':
+                        _merge_rule.write_epic_manifest(tmp, case)
+                        ctx['merge_policy'] = 'manual'
                     if case == 'ledger-absent':
                         # FLEET_CONTROL_FACTS on, the ledger not read yet.
                         ctx['control_facts'] = _ControlStub(None)
+                    if case in _merge_rule.EPIC_CF:
+                        ctx['control_facts'] = _ControlStub(
+                            _merge_rule.epic_control_facts(case),
+                            held=case == 'epic-cf-directive-hold')
                     result = orchestration.run_auto_merge(
                         {'kind': 'auto_merge'}, ctx, lib_dir=TICKET_AUTO_LIB)
                     merges = [a for a in calls if a[:2] == ['pr', 'merge']
                               or a[0] == 'api']
-                    self.assertEqual(bool(merges), want == 'yes')
+                    text = log.read_text()
+                    self.assertEqual(bool(merges), want == 'yes', text)
                     self.assertEqual(result.status == orchestration.OK,
                                      want in ('yes', 'observed'))
-                    text = log.read_text()
                     self.assertEqual(
                         '|META|auto-merge|info|observed: merged by worker'
                         in text, want == 'observed')
@@ -592,22 +620,232 @@ class TestMergeRuleParity(unittest.TestCase):
                             [f'repos/{repo}/pulls/{number}/merge'
                              for number, repo
                              in _merge_rule.PR_CREATED[case]])
+                    if target == 'epic':
+                        self._epic_lines(score, outcome, want, case, text,
+                                         merges)
         finally:
             orchestration._gh = real_gh
+            orchestration._helper.run_helper = real_run
             orchestration._check_set = real_set
+
+    def _epic_lines(self, score, outcome, want, case, text, merges):
+        """The log lines of an epic row: the info line before a merge, and
+        the warn line of a read that failed."""
+        cls = score if score in ('simple', 'complex') else 'unknown'
+        out = ('Hard' if 'Hard' in outcome else 'Rough' if 'Rough' in outcome
+               else 'unknown' if not outcome else outcome)
+        info = (f'|META|merge-rule|info|epic-child: base=epic/demo '
+                f'class={cls} outcome={out}')
+        self.assertEqual(info in text, want == 'yes', text)
+        if want == 'yes':
+            self.assertLess(text.index(info),
+                            text.index('|META|pr-auto-merge|done|'))
+            self.assertNotIn('Merge Policy', text)
+            # Bound to the commit judged.
+            self.assertEqual(merges[0][-2:],
+                             ['--match-head-commit', _merge_rule.SHA])
+        warn = {'epic-base-unreadable': 'base-unreadable',
+                'epic-cf-directive-unverified':
+                    'control-directive-not-verified'}.get(case)
+        self.assertEqual(
+            text.count('|META|merge-rule|warn|epic-child-unavailable: '),
+            1 if warn else 0, text)
+        if warn:
+            self.assertIn('epic-child-unavailable: ' + warn, text)
+        if case == 'epic-cf-directive-hold':
+            self.assertIn('|META|pr-auto-merge|skip|DIRECTIVE_CHANGED: ',
+                          text)
+        if case == 'epic-cf-pr-unverified':
+            self.assertIn('|META|pr-auto-merge|skip|PR_UNVERIFIED: ', text)
+
+
+class TestEpicChildGuards(unittest.TestCase):
+    """The epic-child rule's GitHub guards (security review of slice 1): a
+    fork's pull request, a head that moved after the rule judged it, and
+    CI that did not pass never merge. One epic row (complex, Hard, Merge
+    Policy manual), with the one thing changed."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = self.tmp.name
+        self.log = Path(root) / 'TEST-7-pipeline.log'
+        self.log.write_text('\n'.join(_merge_rule.log_lines(
+            'auto', 'Hard', target='epic')) + '\n')
+        _merge_rule.write_epic_manifest(root)
+        self.ctx = {'tid': 'TEST-7', 'LOG_FILE': str(self.log),
+                    'REPOS_ROOT': root, 'autonomy': 'auto',
+                    'complexity': 'complex', 'integration_branch': '',
+                    'merge_policy': 'manual'}
+        self.view = json.loads(_merge_rule.epic_pr_view('', []))
+        self.head_now = _merge_rule.SHA
+        self.checks = (0, '[{"name":"ci","state":"SUCCESS","bucket":"pass"}]',
+                       '')
+        self.calls = []
+        real_gh, real_run = orchestration._gh, orchestration._helper.run_helper
+
+        def fake_gh(args, timeout, env=None):
+            self.calls.append(args)
+            if args[:2] == ['pr', 'view']:
+                return json.dumps(self.view)
+            if args[:2] == ['repo', 'view']:
+                return _merge_rule.epic_repo_view('')
+            if args[:2] == ['pr', 'merge']:
+                # GitHub's --match-head-commit: the head must not have moved.
+                if '--match-head-commit' not in args:
+                    return ''
+                sha = args[args.index('--match-head-commit') + 1]
+                return '' if sha == self.head_now else None
+            return ''
+
+        def fake_run(helper_id, args, **kw):
+            if helper_id == 'gh' and args[1:3] == ['pr', 'checks']:
+                self.calls.append(args[1:])
+                rc, out, err = self.checks
+                return subprocess.CompletedProcess(args, rc, out, err)
+            return real_run(helper_id, args, **kw)
+
+        orchestration._gh = fake_gh
+        orchestration._helper.run_helper = fake_run
+        self.addCleanup(setattr, orchestration, '_gh', real_gh)
+        self.addCleanup(setattr, orchestration._helper, 'run_helper',
+                        real_run)
+
+    def _run(self):
+        result = orchestration.run_auto_merge({'kind': 'auto_merge'},
+                                              self.ctx,
+                                              lib_dir=TICKET_AUTO_LIB)
+        return result, self.log.read_text()
+
+    def _merges(self):
+        return [a for a in self.calls if a[:2] == ['pr', 'merge']]
+
+    def test_the_row_itself_merges(self):
+        result, text = self._run()
+        self.assertEqual(result.status, orchestration.OK, text)
+        self.assertEqual(len(self._merges()), 1)
+        view = [a for a in self.calls if a[:2] == ['pr', 'view']][0]
+        self.assertIn('isCrossRepository',
+                      view[view.index('--json') + 1])
+        self.assertIn('headRefOid', view[view.index('--json') + 1])
+
+    def test_a_fork_pull_request_never_merges(self):
+        for cross in (True, None):
+            with self.subTest(cross=cross):
+                del self.calls[:]
+                self.view['isCrossRepository'] = cross
+                if cross is None:
+                    del self.view['isCrossRepository']
+                result, text = self._run()
+                self.assertEqual(self._merges(), [])
+                # The old rule decides: Merge Policy manual.
+                self.assertIn('|META|pr-auto-merge|skip|MERGE_AUTHORIZATION',
+                              text)
+                self.assertNotIn('|META|merge-rule|info|', text)
+
+    def test_no_head_commit_never_merges_under_the_rule(self):
+        del self.view['headRefOid']
+        _result, text = self._run()
+        self.assertEqual(self._merges(), [])
+        self.assertIn('MERGE_AUTHORIZATION', text)
+
+    def test_a_head_that_moved_is_not_merged(self):
+        self.head_now = '2' * 40
+        result, text = self._run()
+        self.assertEqual(result.status, orchestration.FAILED, text)
+        self.assertEqual(self._merges()[0][-2:],
+                         ['--match-head-commit', _merge_rule.SHA])
+        self.assertNotIn('|META|pr-auto-merge|done|', text)
+        self.assertNotIn('|META|merge-rule|info|', text)
+
+    def test_the_epic_merge_has_no_auto_flag(self):
+        # CI was read green for the judged commit, so the call merges now
+        # or fails: `--auto` would only arm a later merge.
+        self._run()
+        self.assertEqual(len(self._merges()), 1)
+        self.assertNotIn('--auto', self._merges()[0])
+
+    def test_a_blocked_merge_decision_never_merges(self):
+        with open(self.log, 'a') as fh:
+            fh.write('2026-10-01T00:00:03Z|PR-REVIEW|merge-decision|done|'
+                     'blocked: conflict markers\n')
+        result, text = self._run()
+        self.assertEqual(self._merges(), [])
+        self.assertEqual(result.status, orchestration.SKIPPED, text)
+        self.assertIn('|META|pr-auto-merge|skip|EPIC_MERGE_BLOCKED: ', text)
+
+    def test_a_later_unblocked_merge_decision_merges(self):
+        with open(self.log, 'a') as fh:
+            fh.write('2026-10-01T00:00:03Z|PR-REVIEW|merge-decision|done|'
+                     'blocked: conflict markers\n'
+                     '2026-10-01T00:00:04Z|PR-REVIEW|merge-decision|done|'
+                     'deferred: epic child\n')
+        result, text = self._run()
+        self.assertEqual(result.status, orchestration.OK, text)
+        self.assertEqual(len(self._merges()), 1)
+
+    def test_red_ci_never_merges(self):
+        self.checks = (1, '[{"name":"ci","state":"FAILURE","bucket":"fail"},'
+                          '{"name":"lint","state":"SUCCESS",'
+                          '"bucket":"pass"}]', '')
+        result, text = self._run()
+        self.assertEqual(self._merges(), [])
+        self.assertEqual(result.status, orchestration.SKIPPED)
+        self.assertIn('|META|pr-auto-merge|skip|EPIC_CHECKS_FAILED: PR 12 '
+                      'its checks did not pass', text)
+
+    def test_running_or_unreadable_ci_waits(self):
+        for checks in ((8, '[{"name":"ci","state":"PENDING",'
+                           '"bucket":"pending"}]', ''),
+                       (1, '', 'HTTP 502'),
+                       (0, 'not json', '')):
+            with self.subTest(checks=checks):
+                del self.calls[:]
+                self.checks = checks
+                result, text = self._run()
+                self.assertEqual(self._merges(), [])
+                self.assertEqual(result.code, orchestration.MERGE_SET_OPEN)
+                self.assertIn('|META|pr-auto-merge|skip|MERGE_SET_OPEN: ',
+                              text)
+
+    def test_no_checks_at_all_is_not_a_failure(self):
+        self.checks = (1, '', "no checks reported on the 'feat' branch")
+        result, text = self._run()
+        self.assertEqual(result.status, orchestration.OK, text)
+        self.assertEqual(len(self._merges()), 1)
+
+    def test_a_ticket_outside_an_epic_reads_no_checks(self):
+        # The base branch path is unchanged: no checks call, no commit pin.
+        Path(self.tmp.name, '.ticket-auto').rename(
+            Path(self.tmp.name, 'gone'))
+        self.ctx.update(merge_policy='', complexity='simple')
+        self.log.write_text('\n'.join(_merge_rule.log_lines(
+            'auto', 'Smooth')) + '\n')
+        self.view.update(baseRefName='main')
+        result, text = self._run()
+        self.assertEqual(result.status, orchestration.OK, text)
+        self.assertEqual(self._merges(),
+                         [['pr', 'merge', '12', '--squash', '--auto']])
+        self.assertFalse([a for a in self.calls
+                          if a[:2] in (['pr', 'checks'], ['repo', 'view'])])
 
 
 class _ControlStub:
     """fleetd's recorder as the merge sees it (slice 5): `merge_facts`
     gives `facts` (None: the ledger is not read yet); `verify_for_use`
-    answers `verified` for a pair in `facts['prs_verified']`."""
+    answers `verified` for a pair in `facts['prs_verified']`. `held`: the
+    epic's Branch Directive changed and waits for a person (slice 6b-B2)."""
 
-    def __init__(self, facts):
+    def __init__(self, facts, held=False):
         self.facts = facts
         self.checked = []
+        self.held = held
 
     def merge_facts(self, tid):
         return self.facts
+
+    def directive_merge_pending(self, tid):
+        return ('EPIC-1', 1) if self.held else None
 
     def verify_for_use(self, tid, repo, number, timeout=30,
                        inactive_ok=False):

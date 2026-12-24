@@ -26,7 +26,8 @@
 #    Normalized, then run through reconcile-comments.sh. With
 #    LINEAR_API_KEY the tracker description is written to
 #    <ticket-dir>/artifacts/tracker-description.md for Step 8.
-# 6. The unstruck `- [needs-human]` bullets of notes.md `## Open Questions`.
+# 6. The unstruck `- [needs-human]` and `- [agent-assumed]` bullets of notes.md
+#    `## Open Questions`.
 #
 # Prints TICKET_DIR, NOTES_PATH, ARTIFACT_TYPE, ARTIFACT_PATH, COMPLEXITY,
 # RECONCILE_N, TAP_LOG (KEY=value lines), then `=== RECONCILE_OUTPUT ===`
@@ -173,9 +174,12 @@ RAW_SECTION=$(sed -n '/^## Open Questions/,/^## /p' "$NOTES_PATH" 2>/dev/null)
 if grep -q '^## ' <<<"$RAW_SECTION"; then
   RAW_SECTION=$(sed '/^## Open Questions$/!{/^## /q}' <<<"$RAW_SECTION")
 fi
-# Only unstruck [needs-human] bullets reach the gate; [agent-resolvable] ones
-# are closed by ticket-appraise Step 3.5 with a verified path:line citation.
-OPEN_QUESTIONS_LIST=$(grep '^\- \[needs-human\]' <<<"$RAW_SECTION" || true)
+# Only unstruck [needs-human] and [agent-assumed] bullets reach the gate;
+# [agent-resolvable] ones are closed by ticket-appraise Step 3.5 with a
+# verified path:line citation. An [agent-assumed] bullet still holds in every
+# mode (agent-assumed-questions, slice A), so a person answers it like a
+# [needs-human] one.
+OPEN_QUESTIONS_LIST=$(grep -E '^- \[(needs-human|agent-assumed)\]' <<<"$RAW_SECTION" || true)
 
 printf 'TICKET_DIR=%q\nNOTES_PATH=%q\nARTIFACT_TYPE=%q\nARTIFACT_PATH=%q\nCOMPLEXITY=%q\nRECONCILE_N=%s\nTAP_LOG=%q\n' \
   "$TICKET_DIR" "$NOTES_PATH" "$ARTIFACT_TYPE" "$ARTIFACT_PATH" "$COMPLEXITY" "$RECONCILE_N" "$TAP_LOG"

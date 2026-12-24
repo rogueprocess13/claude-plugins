@@ -19,7 +19,9 @@
 # Reads notes.md AFTER the amendment step: the open questions are the
 # unstruck `- [needs-human]` bullets of `## Open Questions` (struck ones read
 # `- ~~[needs-human] …~~` and do not match). New questions raised by the
-# amendment are open bullets too, so they hold.
+# amendment are open bullets too, so they hold. An unstruck
+# `- [agent-assumed]` bullet holds the same way, in every mode
+# (agent-assumed-questions, slice A: no gate lets an assumption through yet).
 #
 # Output (KEY=value, always printed — callers eval it):
 #   OPEN_QUESTIONS=<n>
@@ -69,7 +71,7 @@ if [ -n "$notes" ] && [ -f "$notes" ]; then
   open=$(awk '
     /^## Open Questions[[:space:]]*$/ { f = 1; next }
     f && /^## / { exit }
-    f && /^- \[needs-human\]/ { n++ }
+    f && /^- \[(needs-human|agent-assumed)\]/ { n++ }
     END { print n + 0 }
   ' "$notes")
 fi

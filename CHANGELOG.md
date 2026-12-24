@@ -17,6 +17,74 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.225.0 (2026-12-24) — the `[agent-assumed]` tag and its check (still strict)
+
+With fleet-controller 0.141.0 (openspec change `agent-assumed-questions`,
+slice A).
+
+- The appraisal agent has a third Open Questions tag, `[agent-assumed]`, for
+  a judgment call the ticket's own text answers: the bullet carries the
+  agent's decision, a quote of at least 5 words from a named section of the
+  ticket, and whether an acceptance criterion changes (with its new
+  wording). It is never used for credentials, permissions, authentication,
+  migrations or data deletion.
+- New `lib/assumed-question.sh`. `check` marks each such bullet `valid` or
+  `demoted` with a reason (`shape`, `unreadable`, `source`, `quote-short`,
+  `denied-topic`, `ac-unknown`, `quote-not-found`, `late`, `over-cap`).
+  The quote must be in the named section of the ticket's description
+  (never its comments or title) or the planner's `body.md`. `list
+  --markdown` and `list --ac` print the valid ones. The cap is
+  `ASSUMED_QUESTIONS_MAX` in the tickets root `CLAUDE.md` (default 3, `0`
+  turns the tag off), never read from the environment. It never edits
+  notes.md.
+- Still strict in every mode. `get_open_needs_human_count`, gate reconcile
+  (`reconcile-decide.sh`, `gate-reconcile-prep.sh`) and fleetd's question
+  reader (`facts.py`) count every open `[agent-assumed]` bullet as an open
+  question, so it holds a ticket exactly like a `[needs-human]` one. No gate
+  lets a valid assumption through yet; that is the next slice.
+- ticket-appraise Step 3.5e runs the check and logs
+  `META|assumption|warn|demoted <key>: <reason>` once per demoted bullet. The
+  appraisal comment lists the valid ones under "Assumptions made".
+- New outbox event `assumption-recorded {key, ac, source}` in the
+  vocabulary, which projects nothing on the board. Nothing emits it yet.
+- Upgrade: nothing is re-tagged; a ticket held for a `[needs-human]` question
+  stays held. A mix of old and new scripts is strict, never loose.
+
+## 0.224.0 (2026-12-24) — in auto mode a child's pull request into its epic branch merges by itself
+
+With fleet-controller 0.140.0 (openspec change `auto-mode-epic-child-merge`).
+
+- In `auto` mode, a child ticket's pull request into its epic branch merges
+  after review and CI pass. Its class, its outcome label and the epic's Merge
+  Policy no longer stop it. Before, every child of an epic waited for a
+  person's merge.
+- The epic's own pull request into the base branch still always waits for a
+  person. Its body now lists the children the pipeline merged, with their
+  outcome, so Rough and Hard children show there.
+- The rule applies only when every one of these holds: the ticket's
+  requested and effective mode is `auto`; the epic branch comes from the epic
+  manifest, starts with `epic/` and is not the default branch, `BASE_BRANCH`,
+  `main`, `master` or `develop`; every pull request's base, read from GitHub,
+  is that branch; its head is the ticket branch and not the epic branch; it
+  is not from a fork; CI is green for the commit that was judged, and the
+  merge is tied to that commit. Anything unreadable means the old rule.
+- At the review step the child stays in Review (`--merge-deferred`) until the
+  merge is seen, so no ticket shows Done with an unmerged pull request.
+- With `FLEET_CONTROL_FACTS` on, fleetd makes the merge after it has
+  verified the epic's directive and found no open directive-change hold. The
+  pipeline's own merge steps defer the child to fleetd.
+- New log lines: `META|merge-rule|info|epic-child: base=<E> class=<c>
+  outcome=<o>` after a merge, and `META|merge-rule|warn|epic-child-unavailable:
+  <reason>` when the rule could not be checked.
+- `semi-auto` and `manual` tickets, and tickets outside an epic, are
+  unchanged. The shared merge-rule table gains a `target` column and epic
+  rows, which the bash and fleetd tests both run.
+- `fleet-controller/requires.tsv` raises the pipeline minimum to 0.224.0.
+- Known limit: for a pull request in one repository nothing records the
+  commit the review agent read, so the merge is tied to the live head with
+  green CI, not to a commit the review is proven to have seen. Pull requests
+  in several repositories are tied to the reviewed commit as before.
+
 ## 0.223.35 (2026-12-24) — a finished ticket is not queued again
 
 With fleet-controller 0.139.22. Fixes #1089 and #1090.

@@ -54,6 +54,16 @@ _check "new question after amendment -> hold unanswered_questions" \
   "OPEN_QUESTIONS=1 RECONCILE_DECISION=hold HOLD_REASON=unanswered_questions" \
   "$(_decide --notes "$TMP/open.md" --comments 1 --new-input 0)"
 
+cat >"$TMP/assumed.md" <<'EOF'
+## Open Questions
+- ~~[agent-assumed] Answered by a person~~ yes
+- [agent-assumed] Which file? **Decision:** the footer. **Basis:** "a b c d e" (Scope). **AC change:** none
+EOF
+
+_check "open [agent-assumed] bullet -> hold unanswered_questions (slice A: strict)" \
+  "OPEN_QUESTIONS=1 RECONCILE_DECISION=hold HOLD_REASON=unanswered_questions" \
+  "$(_decide --notes "$TMP/assumed.md" --comments 1 --new-input 0)"
+
 _check "both -> combined reason" \
   "OPEN_QUESTIONS=1 RECONCILE_DECISION=hold HOLD_REASON=unanswered_questions+unprocessed_comments" \
   "$(_decide --notes "$TMP/open.md" --comments 1 --new-input 1)"

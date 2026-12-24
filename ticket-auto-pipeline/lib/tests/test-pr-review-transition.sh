@@ -410,6 +410,83 @@ test_skill_step6a_calls_the_script() {
     sed -n '/^### Step 6b/,/^## Step 7/p' "$skill" | grep -qF -- '--repo {owner}/{repo} --pr {number}'
 }
 
+# ── epic children (auto-mode-epic-child-merge, design D3) ───────────────────
+# _epic_child [fail] — the epic manifest (EPIC-1, epic/x, Merge Policy
+# manual), a complex Hard child's log in auto mode with base=epic/x;
+# integration=epic/x, checkout-pr 12, and a gh that answers base epic/x and
+# head feat/test-7 (or fails).
+_epic_child() {
+  mkdir -p "$_ws/root/.ticket-auto/initiatives/EPIC-1/epic" "$_ws/bin"
+  printf '{"branch":"epic/x","merge_policy":"manual","uat_policy":"epic","children":["TEST-7"]}\n' \
+    >"$_ws/root/.ticket-auto/initiatives/EPIC-1/epic/manifest.json"
+  cat >"$_ws/log" <<'LOG'
+2026-10-01T00:00:00Z|META|autonomy|info|auto
+2026-10-01T00:00:00Z|META|outcome-label|info|Hard
+2026-10-01T00:00:00Z|META|branch-context|info|base=epic/x;integration=epic/x;source=epic-directive;ticket=feat/test-7;uat-policy=epic;merge-policy=manual
+2026-10-01T00:00:01Z|PR-REVIEW|checkout-pr|done|12
+LOG
+  local fail=0
+  [ "${1:-}" != fail ] || fail=1
+  cat >"$_ws/bin/gh" <<GHSTUB
+#!/usr/bin/env bash
+echo "\$*" >>"$_ws/gh.calls"
+case "\$1 \$2" in
+"pr view") [ "$fail" = 0 ] || exit 1; echo '{"baseRefName":"epic/x","headRefName":"feat/test-7","headRefOid":"6666666666666666666666666666666666666666","isCrossRepository":false}' ;;
+"repo view") echo '{"defaultBranchRef":{"name":"main"}}' ;;
+esac
+exit 0
+GHSTUB
+  chmod +x "$_ws/bin/gh"
+}
+
+# Under the rule a passing review never closes the child to Done before the
+# merge: reviewed, stays in Review (--merge-deferred), and no person's stop.
+test_epic_child_under_rule_is_merge_deferred() {
+  local ok=1 policy
+  for policy in epic per-ticket; do
+    _setup
+    _epic_child
+    _prt PATH="$_ws/bin:$PATH" REPOS_ROOT="$_ws/root" UAT_POLICY="$policy" AUTONOMY=auto MERGE_POLICY=manual \
+      COMPLEXITY=complex -- --verdict pass
+    [ "$_rc" = 0 ] && _flow_once pr-review-pass-merge-pending &&
+      grep -q '|META|uat-decision|info|trigger=pr-review-pass-merge-pending; merge deferred: epic child into epic/x$' "$_ws/log" &&
+      ! grep -q 'merge pending' "$_ws/log" || {
+      echo "  $policy: not deferred" >&2
+      ok=0
+    }
+    _teardown
+  done
+  [ "$ok" = 1 ]
+}
+
+# GitHub cannot be read: the old rule (a person merges), and one warning.
+test_epic_child_base_unreadable_is_merge_pending() {
+  local ok=1
+  _setup
+  _epic_child fail
+  _prt PATH="$_ws/bin:$PATH" REPOS_ROOT="$_ws/root" UAT_POLICY=epic AUTONOMY=auto MERGE_POLICY=manual \
+    COMPLEXITY=complex -- --verdict pass
+  [ "$_rc" = 0 ] && _flow_once pr-review-pass-merge-pending &&
+    grep -q 'merge pending: epic Branch Directive Merge Policy: manual requires human merge' "$_ws/log" &&
+    [ "$(grep -c '|META|merge-rule|warn|epic-child-unavailable: base-unreadable$' "$_ws/log")" = 1 ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# Semi-auto: today's rule, the Merge Policy reason.
+test_epic_child_semi_auto_is_merge_pending() {
+  local ok=1
+  _setup
+  _epic_child
+  _prt PATH="$_ws/bin:$PATH" REPOS_ROOT="$_ws/root" UAT_POLICY=epic AUTONOMY=semi-auto MERGE_POLICY=manual \
+    COMPLEXITY=complex -- --verdict pass
+  [ "$_rc" = 0 ] && _flow_once pr-review-pass-merge-pending &&
+    grep -q 'merge pending: epic Branch Directive Merge Policy: manual requires human merge' "$_ws/log" &&
+    [ ! -s "$_ws/gh.calls" ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
 for t in $(declare -F | awk '$3 ~ /^test_/ {print $3}'); do
   _run "$t" "$t"
 done

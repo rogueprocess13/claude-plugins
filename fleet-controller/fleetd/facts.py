@@ -1640,18 +1640,21 @@ def approval_need(complexity, autonomy, open_human=0):
 #
 # `get_open_needs_human_count` (notes-parse.sh) in Python, plus the two
 # answered shapes and the normalised text (design D3, "Reading bullets").
+# An `[agent-assumed]` item is a question like a `[needs-human]` one
+# (agent-assumed-questions D8): control never leaves out an assumption the
+# agent wrote, so with control facts on it holds until a person releases it.
 
 _FENCE = re.compile(rb'[ ]*(```|~~~)')
 _HEADING = re.compile(rb'##[ \t]')
 _HEADING_TEXT = re.compile(rb'open questions([^a-z].*)?\Z', re.DOTALL)
 _OPEN_LINE = re.compile(
     rb'[ \t]*([-*+]|[0-9]+[.)])[ \t]+(\[[ \t]\][ \t]+)?'
-    rb'(\*\*[^*]*\*\*[ \t]*)?(\*\*)?\[needs-human\]')
+    rb'(\*\*[^*]*\*\*[ \t]*)?(\*\*)?\[(?:needs-human|agent-assumed)\]')
 _BULLET = re.compile(rb'([ \t]*(?:[-*+]|[0-9]+[.)])[ \t]+)(.*)\Z', re.DOTALL)
 _BOX = re.compile(rb'(\[[ \t]\][ \t]+)?(.*)\Z', re.DOTALL)
 _MARKER_TEXT = re.compile(r'^[ \t]*(?:[-*+]|[0-9]+[.)])[ \t]+')
 _BOX_TEXT = re.compile(r'^\[[ \txX]\][ \t]*')
-_TAG_TEXT = re.compile(r'\[needs-human\]', re.IGNORECASE)
+_TAG_TEXT = re.compile(r'\[(?:needs-human|agent-assumed)\]', re.IGNORECASE)
 
 
 def question_lines(data):
@@ -1727,8 +1730,8 @@ def exact_question(line, place):
 
 def read_questions(data, exact=False):
     """`[(state, normalised text)]` of every open or answered
-    `[needs-human]` bullet of notes.md, in file order. `exact`: the texts
-    of `exact_question`."""
+    `[needs-human]` or `[agent-assumed]` bullet of notes.md, in file order.
+    `exact`: the texts of `exact_question`."""
     found, before = [], []
     for line in question_lines(data):
         state = question_state(line)

@@ -237,6 +237,10 @@ get_critique_status() {
 # get_open_needs_human_count <ticket-dir>
 # Counts the open `[needs-human]` questions under notes.md `## Open Questions`
 # (seam audit Track 0.3 — the entry gate holds an auto-approval on them).
+# An open `[agent-assumed]` item counts too, in every mode (agent-assumed-
+# questions D4): only a later, mode-aware counter may leave out the ones
+# lib/assumed-question.sh finds valid, so every reader of this name stays
+# strict. An item that carries both tags counts once.
 # Tolerant of the shapes agents write: the heading in any case with an
 # optional suffix (`:`, `(2)`), `###` subsections inside it, `-`/`*`/`+` and
 # numbered (`1.`/`1)`) bullets, an unticked `[ ]` box, a bold label before the
@@ -258,7 +262,7 @@ get_open_needs_human_count() {
       h = tolower($0); sub(/^##[ \t]+/, "", h); sub(/[ \t:]+$/, "", h)
       f = (h ~ /^open questions([^a-z].*)?$/); next
     }
-    f && tolower($0) ~ /^[ \t]*([-*+]|[0-9]+[.)])[ \t]+(\[[ \t]\][ \t]+)?(\*\*[^*]*\*\*[ \t]*)?(\*\*)?\[needs-human\]/ { n++ }
+    f && tolower($0) ~ /^[ \t]*([-*+]|[0-9]+[.)])[ \t]+(\[[ \t]\][ \t]+)?(\*\*[^*]*\*\*[ \t]*)?(\*\*)?\[(needs-human|agent-assumed)\]/ { n++ }
     END { print n + 0 }
   ' "$notes_view" 2>/dev/null || echo 0
   return 0
