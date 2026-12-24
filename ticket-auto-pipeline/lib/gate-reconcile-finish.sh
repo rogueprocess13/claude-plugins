@@ -110,9 +110,11 @@ decide)
   done
   [ -n "$_c" ] || _gf_usage
   _rc=0
+  # An omitted --new-input is passed on empty: reconcile-decide.sh then counts
+  # every comment as new input (its safe direction), never 0.
   # The ticket dir and the log: in effective mode `auto` a valid
   # [agent-assumed] item does not hold (agent-assumed-questions D4).
-  _out=$(bash "$_GF_DIR/reconcile-decide.sh" --notes "$NOTES_PATH" --comments "$_c" --new-input "${_n:-0}" \
+  _out=$(bash "$_GF_DIR/reconcile-decide.sh" --notes "$NOTES_PATH" --comments "$_c" --new-input "$_n" \
     --ticket-dir "$TICKET_DIR" --log-file "$TAP_LOG") || _rc=$?
   printf '%s\n' "$_out"
   echo "RECONCILE_N=$RECONCILE_N"

@@ -395,6 +395,18 @@ out=$(_amend "$WS/a2.md")
   _ok "#946: the same text again with no amended log line appends nothing" || _ko "#946: no-log re-run: $out"
 _ws_rm
 
+# ── decide without --new-input: reconcile-decide.sh reads an omitted count as
+# "every comment is new input", so the wrapper must not turn it into 0.
+_ws_new simple
+printf '# Notes\n\n## Complexity\n**Score:** simple\n\n## Open Questions\nNone\n\n## Session Log\n' >"$WS/$TID--fix/notes.md"
+out=$(cd "$WS" && bash "$GR_LIB_DIR/gate-reconcile-finish.sh" "$TID" decide --comments 2 2>/dev/null) || true
+grep -qx 'RECONCILE_DECISION=hold' <<<"$out" && grep -qx 'HOLD_REASON=unprocessed_comments' <<<"$out" &&
+  _ok "decide: no --new-input counts every comment as new input" || _ko "decide without --new-input: $out"
+out=$(cd "$WS" && bash "$GR_LIB_DIR/gate-reconcile-finish.sh" "$TID" decide --comments 2 --new-input 0 2>/dev/null) || true
+grep -qx 'RECONCILE_DECISION=clean-recorded' <<<"$out" &&
+  _ok "decide: an explicit --new-input 0 still records and passes" || _ko "decide --new-input 0: $out"
+_ws_rm
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
