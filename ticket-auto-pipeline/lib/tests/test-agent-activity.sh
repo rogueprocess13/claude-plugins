@@ -208,6 +208,30 @@ test_hook_sanitizes_field_separator_in_tool_name() {
 
 # ── Orphan-sweep tests ───────────────────────────────────────────────────────────
 
+# The stamp is UTC whatever the host's zone is: every reader (the stall and
+# runaway engines, fleetd's last_activity_epoch) parses it as UTC.
+test_hook_stamp_is_utc_in_any_zone() {
+  local ws zone act stamp got now delta
+  for zone in Etc/GMT-2 Etc/GMT+5; do
+    ws=$(_mktemp_test_dir)
+    _write_meta "TESTACT-TZ" "sess-tz" "IMPLEMENT" "$ws/TESTACT-TZ-pipeline.log"
+    TZ="$zone" _fire_hook "sess-tz" "Bash" || return 1
+    act="$ws/TESTACT-TZ-activity.log"
+    [ -f "$act" ] || {
+      echo "  activity log not created ($zone)"
+      return 1
+    }
+    stamp=$(tail -n 1 "$act" | cut -d'|' -f1)
+    got=$(date -u -d "$stamp" +%s) || return 1
+    now=$(date -u +%s)
+    delta=$((now - got))
+    if [ "$delta" -lt -5 ] || [ "$delta" -gt 5 ]; then
+      echo "  TZ=$zone: stamp $stamp is ${delta}s from UTC now"
+      return 1
+    fi
+  done
+}
+
 _load_spawn_helper() {
   # shellcheck disable=SC1090
   source "$LIB_DIR/spawn-helper.sh"
@@ -307,6 +331,7 @@ for t in \
   test_hook_exits_zero_when_log_dir_missing \
   test_hook_rejects_traversal_ticket_id \
   test_hook_sanitizes_field_separator_in_tool_name \
+  test_hook_stamp_is_utc_in_any_zone \
   test_sweep_kills_orphaned_watchdog \
   test_sweep_skips_recycled_pid \
   test_sweep_is_noop_without_ledger \
