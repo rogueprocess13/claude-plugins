@@ -3469,6 +3469,8 @@ Known flake to triage separately: `ticket-auto-pipeline/lib/tests/test-verify-mo
 
 18. **Step 38 goes first among the open steps.** Every child of an `auto`-mode epic stops for a person's merge today, so an epic stalls overnight after its first children (rule 1). It changes only the merge rule and needs no owner decision. It does not depend on Step 37. Whichever of the two lands second adds the merge-table rows for the pair (see conflicts).
 
+19. **Step 39 follows Step 38's merge.** It closes the one security finding Step 38 left open, and it changes every pipeline merge, so it goes before the next run that relies on auto-merge without a person watching (rule 1). It edits the same merge rule and table as Steps 37 and 38: land it after Step 38 and before Step 37 slice B.
+
 ### Parallel track
 
 The Dexter executive view (Step 1 follow-up) lives in another repo and only needs `runs.jsonl`
@@ -3486,6 +3488,7 @@ file conflict.
 - Step 1C and Step 3 both edit `fleetd/supervisor.py`'s reap path and worker env. Sequential.
 - Step 37 slice A edits `fleetd/facts.py` and the shared question table `lib/tests/fixtures/questions/cases.tsv`, which Step 30's control-facts work owns. Land after any open Step 30 PR that touches them. Slice B edits `lib/gate-check.sh` and, with D7 option A, the merge-rule table `lib/tests/fixtures/merge-rule/table.tsv`.
 - Step 38 edits `merge_blocked_reason` (`lib/branch-resolve.sh`), `lib/auto-merge.sh`, fleetd `orchestration.py` and the merge-rule table. Step 37 slice B with D7 option A edits the same rule: its block for a changed acceptance criterion must come before Step 38's epic-child rule. Land Step 38 first; Step 37 then adds its rows with `target` set.
+- Step 39 edits the same merge rule, `lib/pr-merge-gate.sh`, `lib/pr-set.sh` and the merge-rule table as Step 38 and Step 37 slice B. Sequential: Step 38, then Step 39, then Step 37 slice B.
 
 ### Repo conventions that apply to every step
 
@@ -3565,7 +3568,19 @@ Also, found while Phase 10 was built and with no issue yet: the second look at t
 
 ---
 
-## Step 38 — In auto mode, a child's pull request into its epic branch merges by itself — added 2026-12-24, proposed (openspec change `auto-mode-epic-child-merge`)
+## Step 39 — Every pipeline merge is tied to the commit the review read — added 2026-12-24, proposed (no openspec change yet)
+
+Why: a security review of Step 38 found that, for a pull request in one repository, nothing records which commit the review agent read. Only a ticket with pull requests in several repositories gets `META|pr-reviewed|info|<repo>#<n> <commit> <base>` (`pr-set.sh diff --record`), and `pr-set-merge.sh` then merges only that commit. Every other merge (`auto-merge.sh`, `pr-merge-gate.sh`, fleetd `run_auto_merge`) is tied at most to the live head with green CI. A commit pushed after the review passed is merged unreviewed. This was true before Step 38, and Step 38 widens it to complex epic children. Step 38 documents it as a known limit.
+
+- [ ] The review records the commit it read for a single-repository pull request too: the same `META|pr-reviewed` line, written by bash from the checked-out head (not from agent text), at the point the review agent starts reading the diff.
+- [ ] `auto-merge.sh`, `pr-merge-gate.sh` and fleetd `run_auto_merge` require the live head to equal that commit and pass it to GitHub (`--match-head-commit`, or `sha=` on the REST call). No recorded commit, or a different head, is a skip that names the reason, never a merge. A head that moved after the review goes back to review (a new STEP_4_6), not to a person.
+- [ ] The shared merge-rule table gets rows for a recorded commit, a moved head and no record; bash and fleetd both run them.
+- [ ] Decide what an old log with no record does at upgrade: merge as today with one warning line for one release, or wait for a new review.
+- [ ] Docs: the "Merge, by mode" bullet in the root `CLAUDE.md`, `pipeline-log-format.md`; remove the known-limit lines that Step 38 added to `CHANGELOG.md` and `fleet-controller/CLAUDE.md`.
+
+---
+
+## Step 38 — In auto mode, a child's pull request into its epic branch merges by itself — added 2026-12-24, built 2026-12-24 (openspec change `auto-mode-epic-child-merge`, PR #1093, pipeline 0.224.0, fleet 0.140.0). Left: the owner's live check
 
 Why: a live 15-ticket epic in `auto` mode stopped after its first two children. Both pull requests into the epic branch had passed CI and review, and the fleet sat idle because the other 13 tickets waited on them. Two rules made the stop. The planner writes `Merge Policy: manual` into every Branch Directive by default, and any Merge Policy blocks every child's merge. A complex child also merges by itself only with outcome `Smooth`, and the two ended `Rough` and `Hard`. The owner asked that `auto` mode merge children into the epic branch with no person: "otherwise i have to merge every ticket". The change adds one rule, in all three copies of the merge rule and the shared table. In `auto` mode, a pull request whose base (read from GitHub) is the epic branch (read from the epic manifest, not the log) merges after review and CI, whatever the Merge Policy, class or outcome. The epic's own pull request into the base branch still always waits for a person. It lists every child the pipeline merged, with its outcome. Two Sonnet agents reviewed the change (safety, goal fit), and their findings are folded in:
 - The first draft compared the epic branch with the log's `base=`. For a child that value is the epic branch itself, so the rule would never have fired.
@@ -3575,11 +3590,12 @@ Why: a live 15-ticket epic in `auto` mode stopped after its first two children. 
 - Step 6a keeps the ticket in Review until the merge is seen (`--merge-deferred`).
 - fleetd now reads the base on every merge decision.
 
-- [ ] Rule in bash: `merge_epic_child_allowed`, `merge_blocked_reason`, `auto-merge.sh`, Step 6a and 6b callers (tasks 1).
-- [ ] Rule in fleetd: `decide_merge` (tasks 2).
-- [ ] Shared table `target` column and rows (tasks 3).
-- [ ] Integration pull request body section (tasks 4).
-- [ ] Docs, versions, PR (tasks 5).
+- [x] Rule in bash: `merge_epic_child_allowed`, `merge_blocked_reason`, `auto-merge.sh`, Step 6a and 6b callers (tasks 1).
+- [x] Rule in fleetd: `decide_merge` (tasks 2).
+- [x] Shared table `target` column and rows (tasks 3).
+- [x] Integration pull request body section (tasks 4).
+- [x] Docs, versions, PR (tasks 5).
+- [x] Two automated security reviews: fork pull requests refused, CI checked and the merge tied to the judged commit on the epic path, a blocked merge decision honoured, no `--auto` on the epic merge. The one finding left open is Step 39.
 - [ ] Owner's live check on the next auto-mode epic, then archive (tasks 6).
 
 ---

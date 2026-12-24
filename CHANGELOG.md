@@ -17,6 +17,41 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.224.0 (2026-12-24) — in auto mode a child's pull request into its epic branch merges by itself
+
+With fleet-controller 0.140.0 (openspec change `auto-mode-epic-child-merge`).
+
+- In `auto` mode, a child ticket's pull request into its epic branch merges
+  after review and CI pass. Its class, its outcome label and the epic's Merge
+  Policy no longer stop it. Before, every child of an epic waited for a
+  person's merge.
+- The epic's own pull request into the base branch still always waits for a
+  person. Its body now lists the children the pipeline merged, with their
+  outcome, so Rough and Hard children show there.
+- The rule applies only when every one of these holds: the ticket's
+  requested and effective mode is `auto`; the epic branch comes from the epic
+  manifest, starts with `epic/` and is not the default branch, `BASE_BRANCH`,
+  `main`, `master` or `develop`; every pull request's base, read from GitHub,
+  is that branch; its head is the ticket branch and not the epic branch; it
+  is not from a fork; CI is green for the commit that was judged, and the
+  merge is tied to that commit. Anything unreadable means the old rule.
+- At the review step the child stays in Review (`--merge-deferred`) until the
+  merge is seen, so no ticket shows Done with an unmerged pull request.
+- With `FLEET_CONTROL_FACTS` on, fleetd makes the merge after it has
+  verified the epic's directive and found no open directive-change hold. The
+  pipeline's own merge steps defer the child to fleetd.
+- New log lines: `META|merge-rule|info|epic-child: base=<E> class=<c>
+  outcome=<o>` after a merge, and `META|merge-rule|warn|epic-child-unavailable:
+  <reason>` when the rule could not be checked.
+- `semi-auto` and `manual` tickets, and tickets outside an epic, are
+  unchanged. The shared merge-rule table gains a `target` column and epic
+  rows, which the bash and fleetd tests both run.
+- `fleet-controller/requires.tsv` raises the pipeline minimum to 0.224.0.
+- Known limit: for a pull request in one repository nothing records the
+  commit the review agent read, so the merge is tied to the live head with
+  green CI, not to a commit the review is proven to have seen. Pull requests
+  in several repositories are tied to the reviewed commit as before.
+
 ## 0.223.35 (2026-12-24) — a finished ticket is not queued again
 
 With fleet-controller 0.139.22. Fixes #1089 and #1090.

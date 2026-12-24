@@ -32,6 +32,32 @@ if ! declare -f control_git >/dev/null 2>&1; then
   control_git_legacy() { control_git; }
 fi
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_deployment: the newest function of worker-zone.sh.
+if ! declare -f _wz_deployment >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  fi
+  if ! declare -f _wz_deployment >/dev/null 2>&1; then
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 # events.sh backs the pr-opened dual-write (via pr-evidence.sh) in epic_branch_open_pr below
 # (tracker-event-vocabulary-and-emitter). Guarded — not every caller of this
 # file has already sourced it, and this library does not enforce its own
@@ -514,6 +540,86 @@ epic_branch_children_done() {
   [ "$done_count" -eq "$child_count" ]
 }
 
+# _epic_branch_merged_children <EPIC_ID> <repo_slug>
+# auto-mode-epic-child-merge (D7): prints the rows "<TID>\t<outcome>\t<pr>",
+# one per child of the epic manifest's children[] whose pipeline log has a
+# `META|merge-rule|info|epic-child:` line. That line is written only by
+# auto-merge.sh and pr-merge-gate.sh, right before their own merge line, and
+# only when the merge under the epic-child rule went through, so it is the
+# record that the pipeline (not a person) merged the child. The merge-poll
+# `merged_by` login is not used: a person and the pipeline can share one
+# account.
+#
+# Fixed words and digits only, never text from the log or the manifest:
+#   TID      must match ^[A-Z][A-Z0-9]{0,9}-[0-9]{1,9}$, else the child is skipped
+#   outcome  the worst `outcome=` word over the child's lines, from the
+#            allow-list Hard, Rough, Smooth; anything else is `unknown`
+#   pr       the child's pull request number in this repository (1 to 9
+#            digits), else `-`
+# A child whose log cannot be read is not listed: whether the pipeline merged
+# it is not known. Prints nothing when no child qualifies. Always returns 0.
+_epic_branch_merged_children() {
+  local epic_id="$1" repo_slug="${2:-}"
+  local children child workspace log view lines line msg word worst seen
+  local pr refs ref_repo ref_pr slug_lc
+  children=$(get_epic_manifest_field "$epic_id" children 2>/dev/null) || return 0
+  [ -n "$children" ] || return 0
+  if declare -f ticket_log_dir_or >/dev/null 2>&1; then
+    workspace=$(ticket_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")
+  else
+    workspace="${FLEET_PIPELINE_LOG_DIR:-./logs}"
+  fi
+  slug_lc=$(printf '%s' "$repo_slug" | tr '[:upper:]' '[:lower:]')
+  while IFS= read -r child; do
+    [[ "$child" =~ ^[A-Z][A-Z0-9]{0,9}-[0-9]{1,9}$ ]] || continue
+    log="$workspace/${child}-pipeline.log"
+    [ -f "$log" ] && [ ! -L "$log" ] || continue
+    view="$log"
+    if declare -f wz_view >/dev/null 2>&1; then
+      wz_view "$log" || continue
+      view="$_WZ_PATH"
+    fi
+    lines=$(grep -F '|META|merge-rule|info|epic-child: ' "$view" 2>/dev/null) || lines=""
+    [ -n "$lines" ] || continue
+    # Same order as the rule's own _mec_worst_outcome: Hard, then Rough,
+    # then unknown, then Smooth.
+    seen=""
+    while IFS= read -r line; do
+      msg="${line#*|META|merge-rule|info|epic-child: }"
+      word="unknown"
+      if [[ " $msg " =~ \ outcome=([A-Za-z]+)\  ]]; then
+        case "${BASH_REMATCH[1]}" in
+        Hard | Rough | Smooth) word="${BASH_REMATCH[1]}" ;;
+        esac
+      fi
+      seen="$seen $word"
+    done <<<"$lines"
+    case "$seen " in
+    *" Hard "*) worst="Hard" ;;
+    *" Rough "*) worst="Rough" ;;
+    *" unknown "*) worst="unknown" ;;
+    *) worst="Smooth" ;;
+    esac
+    pr="-"
+    refs=""
+    if declare -f ticket_pipeline_pr_refs >/dev/null 2>&1; then
+      refs=$(ticket_pipeline_pr_refs "$log" 2>/dev/null) || refs=""
+    fi
+    if [ -z "$refs" ] && declare -f ticket_pipeline_pr_ref >/dev/null 2>&1; then
+      refs=$(ticket_pipeline_pr_ref "$log" 2>/dev/null) || refs=""
+    fi
+    while IFS=$'\t' read -r _ ref_pr ref_repo; do
+      [[ "$ref_pr" =~ ^[0-9]{1,9}$ ]] || continue
+      ref_repo=$(printf '%s' "$ref_repo" | tr '[:upper:]' '[:lower:]')
+      if [ -z "$ref_repo" ] || [ "$ref_repo" = "$slug_lc" ]; then
+        pr="$ref_pr"
+      fi
+    done <<<"$refs"
+    printf '%s\t%s\t%s\n' "$child" "$worst" "$pr"
+  done < <(printf '%s' "$children" | jq -r '.[]? | strings' 2>/dev/null)
+  return 0
+}
+
 # epic_branch_open_pr <EPIC_ID> [repo_path] [children_json] [epic_description]
 # Opens a pull request from the epic branch to its declared base when the epic
 # is ready (all children Done) and no integration PR already exists.
@@ -615,8 +721,23 @@ epic_branch_open_pr() {
   fi
 
   # Open the PR — NEVER merge it
-  local pr_title pr_body
+  local pr_title pr_body merged_rows policy_line merged_section=""
   pr_title="Integration: $epic_id to $base"
+  # auto-mode-epic-child-merge (D7): children the pipeline merged into the
+  # epic branch, fixed words and digits only. A record at open time; an
+  # integration PR that is already open is not updated.
+  merged_rows=$(_epic_branch_merged_children "$epic_id" "$repo_slug")
+  policy_line="- **Merge Policy:** \`$_DIRECTIVE_MERGE_POLICY\`"
+  if [ -n "$merged_rows" ]; then
+    policy_line="- **Merge Policy:** \`$_DIRECTIVE_MERGE_POLICY\` (\`semi-auto\` and \`manual\` mode). In \`auto\` mode the pipeline merged the children below into the epic branch after review and CI; this pull request is a person's merge."
+    merged_section=$'\n\n### Children merged by the pipeline\n\n| Ticket | Outcome | Pull request |\n|---|---|---|'
+    local _mc_tid _mc_out _mc_pr _mc_cell
+    while IFS=$'\t' read -r _mc_tid _mc_out _mc_pr; do
+      _mc_cell="-"
+      [ "$_mc_pr" = "-" ] || _mc_cell="#$_mc_pr"
+      merged_section+=$'\n'"| $_mc_tid | $_mc_out | $_mc_cell |"
+    done <<<"$merged_rows"
+  fi
   pr_body=$(
     cat <<EOF
 ## Epic Integration PR — $epic_id
@@ -628,8 +749,8 @@ This PR integrates all completed child tickets from the \`$branch\` epic branch 
 ### Branch Directive
 - **Branch:** \`$branch\`
 - **Base:** \`$base\`
-- **Merge Policy:** \`$_DIRECTIVE_MERGE_POLICY\`
-- **Sync Policy:** \`$_DIRECTIVE_SYNC_POLICY\`
+$policy_line
+- **Sync Policy:** \`$_DIRECTIVE_SYNC_POLICY\`$merged_section
 EOF
   )
 

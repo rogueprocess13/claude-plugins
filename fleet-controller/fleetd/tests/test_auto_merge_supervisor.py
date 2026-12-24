@@ -19,6 +19,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -75,6 +76,13 @@ case "$1 $2" in
   exit 0
   ;;
 "pr merge") [ ! -e "@MERGE_FAIL@" ] || exit 1; exit 0 ;;
+"repo view")
+  # The default branch (auto-mode-epic-child-merge): `@PR@.default`.
+  name=main
+  [ ! -e "@PR@.default" ] || name="$(cat "@PR@.default")"
+  printf '{"defaultBranchRef":{"name":"%s"}}\n' "$name"
+  exit 0
+  ;;
 "api repos/"*/merge)
   repo="${2%/pulls/*}"
   own="@PR@.${repo##*/}"
@@ -153,35 +161,55 @@ class _Base(unittest.TestCase):
 
     # ── fixtures ────────────────────────────────────────────────────────────
 
-    def _pr(self, state='OPEN', comments=(), head='feat'):
+    def _pr(self, state='OPEN', comments=(), head='feat', base='main',
+            fork=False):
         self.pr_json.write_text(json.dumps(
-            {'headRefName': head, 'state': state, 'baseRefName': 'main',
-             'isCrossRepository': False, 'comments': list(comments)}))
+            {'headRefName': head, 'state': state, 'baseRefName': base,
+             'isCrossRepository': fork, 'comments': list(comments)}))
         for path in self.root.glob('pr.json.*'):
             path.unlink()
 
     def _ticket(self, score='simple', requested='auto', logmode='auto',
-                outcome='Smooth', case=''):
-        """One merge-rule row as a ticket on disk: notes, env file, log."""
+                outcome='Smooth', case='', target='base'):
+        """One merge-rule row as a ticket on disk: notes, env file, log;
+        for an `epic` row also the epic manifest and what GitHub answers
+        (the table header names the fixture)."""
         if score in ('simple', 'complex'):
             notes = self.tickets / f'{TID}--fix-thing'
             notes.mkdir(exist_ok=True)
             (notes / 'notes.md').write_text(
                 f'# Notes\n\n## Complexity\n**Score:** {score}\n'
                 f'**Weighted:** 3\n')
+        epic = _merge_rule.epic_values(case) if target == 'epic' else None
         lines = [f'export REPOS_ROOT="{self.tickets}"',
-                 'export MERGE_POLICY=""', 'export INTEGRATION_BRANCH=""']
+                 'export MERGE_POLICY="{}"'.format('manual' if epic else ''),
+                 'export INTEGRATION_BRANCH="{}"'.format(
+                     epic['branch'] if epic else '')]
         if requested:
             lines.append(f'export AUTONOMY="{requested}"')
         self.env_file.write_text('\n'.join(lines) + '\n')
         self.log_file.write_text('\n'.join(_merge_rule.head_lines(
-            logmode, outcome, case)) + '\n')
+            logmode, outcome, case, target)) + '\n')
         # The review's bracket is fleetd's own (#1012): the STEP_4_6 spawn
         # writes the `|waiting|` line; the fork itself is a stub.
         self._spawn_review()
         with open(self.log_file, 'a') as fh:
             fh.writelines(line + '\n' for line in _merge_rule.agent_lines(case))
-        self._pr(state='MERGED' if case == 'already-merged' else 'OPEN')
+        for path in (self.root / 'view.fail', self.root / 'pr.json.default'):
+            if path.exists():
+                path.unlink()
+        if epic is None:
+            self._pr(state='MERGED' if case == 'already-merged' else 'OPEN')
+            return
+        _merge_rule.write_epic_manifest(self.tickets, case)
+        self._pr(head=epic['head'], base=epic['base'], fork=epic['fork'])
+        if epic['prfail']:
+            (self.root / 'view.fail').write_text('')
+        if epic['default'] != 'main':
+            (self.root / 'pr.json.default').write_text(epic['default'])
+        if case == 'epic-multi-repo-one-base':
+            (self.root / 'pr.json.api').write_text(
+                json.dumps({'baseRefName': 'main'}))
 
     def _spawn_review(self):
         """`spawn_phase(STEP_4_6)` with the fork stubbed out; keeps the
@@ -275,6 +303,26 @@ class _NoFacts:
         return 'PR_UNVERIFIED', None
 
 
+class _EpicFacts(_NoFacts):
+    """A flag-on recorder with the facts of an `epic-cf-*` row."""
+
+    def __init__(self, case):
+        self.facts = _merge_rule.epic_control_facts(case)
+        self.held = case == 'epic-cf-directive-hold'
+
+    def merge_facts(self, tid):
+        return self.facts
+
+    def directive_merge_pending(self, tid):
+        return ('EPIC-1', 1) if self.held else None
+
+    def verify_for_use(self, tid, repo, number, timeout=30,
+                       inactive_ok=False):
+        if (repo, number) in self.facts['prs_verified']:
+            return 'verified', None
+        return 'PR_UNVERIFIED', None
+
+
 class MergeRuleTableTest(_Base):
 
     VERDICT = {'review-warn': 'WARN', 'review-unparsed': ''}
@@ -282,14 +330,41 @@ class MergeRuleTableTest(_Base):
     def test_the_reap_path_answers_every_row_as_the_table_says(self):
         rows = _merge_rule.rows()
         self.assertGreaterEqual(len(rows), 30)
-        for score, req, logmode, outcome, want, case in rows:
+        self.assertGreaterEqual(len([r for r in rows if r[6] == 'epic']),
+                                15)
+        for score, req, logmode, outcome, want, case, target in rows:
+            want = _merge_rule.fleetd_want(want)
             with self.subTest(score=score, requested=req, log=logmode,
-                              outcome=outcome, case=case):
+                              outcome=outcome, case=case, target=target):
                 for path in self.tickets.glob(f'{TID}--*/notes.md'):
                     path.unlink()
+                for path in self.tickets.glob('.ticket-auto/initiatives'):
+                    shutil.rmtree(path)
                 post_dispatch.close(str(self.state_dir), TID)
                 self.calls.write_text('')
-                self._ticket(score, req, logmode, outcome, case)
+                self._ticket(score, req, logmode, outcome, case, target)
+                if case in _merge_rule.EPIC_CF:
+                    real_ctx = self.sup._post_dispatch_ctx
+
+                    def _ctx(tid, record, real_ctx=real_ctx, case=case):
+                        ctx = real_ctx(tid, record)
+                        ctx['control_facts'] = _EpicFacts(case)
+                        return ctx
+                    with mock.patch.object(self.sup, '_post_dispatch_ctx',
+                                           side_effect=_ctx):
+                        self._reap(verdict='PASS')
+                    log = self._log()
+                    merges = self._gh_calls('pr merge')
+                    self.assertEqual(bool(merges), want == 'yes', log)
+                    if want == 'yes':
+                        self.assertIn('--match-head-commit ' + '0' * 38
+                                      + '12', merges[0])
+                        self.assertIn('|META|merge-rule|info|epic-child: '
+                                      'base=epic/demo class=complex '
+                                      'outcome=Hard', log)
+                    else:
+                        self.assertIn('|META|pr-auto-merge|skip|', log)
+                    continue
                 if case == 'ledger-absent':
                     # FLEET_CONTROL_FACTS on and the ledger not read yet:
                     # the merge's ctx carries a recorder that knows nothing.
@@ -347,8 +422,21 @@ class MergeRuleTableTest(_Base):
                         [m.split(' -X')[0] for m in merges],
                         [f'api repos/{repo}/pulls/{number}/merge'
                          for number, repo in _merge_rule.PR_CREATED[case]])
+                    # The live read always asks the base (D5).
                     self.assertIn('pr view 12 --repo acme/web --json '
-                                  'headRefName,state', self._gh_calls())
+                                  'headRefName,state,baseRefName',
+                                  self._gh_calls())
+                if target == 'epic':
+                    info = '|META|merge-rule|info|epic-child: base=epic/demo '
+                    self.assertEqual(info in log, want == 'yes', log)
+                    if want == 'yes' and merges[0].startswith('pr merge'):
+                        # Bound to the commit judged, after its checks.
+                        self.assertIn('--match-head-commit ' + '0' * 38
+                                      + '12', merges[0])
+                        self.assertTrue(self._gh_calls('pr checks 12'), log)
+                    if case == 'epic-base-unreadable':
+                        self.assertIn('|META|merge-rule|warn|epic-child-'
+                                      'unavailable: base-unreadable', log)
 
     def test_a_missing_input_names_the_input(self):
         cases = (('no-pr', {}, 'MERGE_INPUT_MISSING: PR number'),

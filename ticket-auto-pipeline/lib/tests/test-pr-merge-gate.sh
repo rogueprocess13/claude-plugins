@@ -67,7 +67,11 @@ _setup() {
   ) >/dev/null 2>&1
   _stub_gh 0 '[]' 0
 }
-_teardown() { rm -rf "$_ws" 2>/dev/null || true; }
+_teardown() {
+  rm -rf "$_ws" 2>/dev/null || true
+  # Set by _epic_fixture; never carried into the next test.
+  _BP_CTX="" _BP_EXTRA=""
+}
 
 # _stub_gh <checks_rc> <checks_output> <merge_rc>
 _stub_gh() {
@@ -482,10 +486,10 @@ test_simple_from_notes_merges() {
 _bp_review_lines() {
   local c="${1:-}" verdict=PASS terminal="OK — Verdict: all requirements addressed"
   [ "$c" = no-branch ] ||
-    echo '2026-10-01T00:00:00Z|META|branch-context|info|base=main;integration=;source=default;ticket=feat;uat-policy=per-ticket;merge-policy='
+    echo "2026-10-01T00:00:00Z|META|branch-context|info|${_BP_CTX:-base=main;integration=;source=default;ticket=feat;uat-policy=per-ticket;merge-policy=}"
   local pair
   case "$c" in
-  multi-repo) set -- 7:acme/api 12:acme/web ;;
+  multi-repo | epic-multi-repo-one-base) set -- 7:acme/api 12:acme/web ;;
   multi-repo-older) set -- 12:acme/web 7:acme/api ;;
   multi-repo-none) set -- 7:acme/api 9:acme/web ;;
   multi-repo-same-number) set -- 12:acme/api 12:acme/web ;;
@@ -523,7 +527,7 @@ _both_paths() {
     [ -z "$_bp_label" ] || echo "2026-10-01T00:00:00Z|META|outcome-label|info|$_bp_label" >>"$log"
   done
   [ -z "$extra" ] || echo "$extra" >>"$log"
-  _bp_review_lines "${_BP_CASE:-}" >>"$log"
+  _bp_review_lines "${_BP_REVIEW:-${_BP_CASE:-}}" >>"$log"
   cp "$log" "$_ws/log"
   : >"$_ws/env.sh"
   local am_score="$score"
@@ -561,10 +565,12 @@ test_both_merge_paths_agree() {
 _MERGE_RULE_TABLE="$SCRIPT_DIR/fixtures/merge-rule/table.tsv"
 
 test_merge_rule_table_both_bash_paths() {
-  local ok=1 n=0 score req logmode outcome want tcase got exp
+  local ok=1 n=0 score req logmode outcome want tcase target got exp
   [ -f "$_MERGE_RULE_TABLE" ] || return 1
-  while IFS=$'\t' read -r score req logmode outcome want tcase; do
+  while IFS=$'\t' read -r score req logmode outcome want tcase target; do
     case "$score" in "" | "#"*) continue ;; esac
+    # Epic children (column 7): test_merge_rule_table_epic_rows.
+    [ "${target:-base}" = base ] || continue
     [ "$req" != - ] || req=""
     [ "$logmode" != - ] || logmode=""
     [ "$outcome" != - ] || outcome=""
@@ -612,6 +618,267 @@ test_merge_rule_table_both_bash_paths() {
     n=$((n + 1))
   done <"$_MERGE_RULE_TABLE"
   [ "$n" -ge 20 ] || ok=0
+  [ "$ok" = 1 ]
+}
+
+# ── epic children (auto-mode-epic-child-merge, design D6) ───────────────────
+
+_EPIC_OID=2222222222222222222222222222222222222222
+_EPIC_DEFERRED="epic child into its epic branch: fleetd merges it after its own checks (EPIC_CHILD_DEFERRED)"
+
+# _epic_fixture <case> — the epic manifest (EPIC-1, branch epic/demo, Merge
+# Policy manual, TEST-7 a child), the log's branch-context (_BP_CTX), a gh
+# that answers base, head and default branch (or fails), and for the epic-cf
+# cases fleetd's facts file. Sets _BP_EXTRA (an extra log line) too.
+_epic_fixture() {
+  local c="${1:-}" branch=epic/demo integ=epic/demo base=epic/demo head=feat dflt=main prfail=0 cross=false
+  case "$c" in
+  epic-base-unreadable) prfail=1 ;;
+  epic-pr-into-base) base=main ;;
+  epic-log-differs) integ=epic/other ;;
+  epic-not-epic-prefix) branch=feature/demo integ=feature/demo base=feature/demo ;;
+  epic-is-default-branch) dflt=epic/demo ;;
+  epic-integration-head) head=epic/demo ;;
+  epic-fork-head) cross=true ;;
+  esac
+  mkdir -p "$_ws/root/.ticket-auto/initiatives/EPIC-1/epic"
+  printf '{"branch":"%s","merge_policy":"manual","uat_policy":"epic","children":["TEST-7"]}\n' "$branch" \
+    >"$_ws/root/.ticket-auto/initiatives/EPIC-1/epic/manifest.json"
+  _BP_CTX="base=$branch;integration=$integ;source=epic-directive;ticket=feat;uat-policy=epic;merge-policy=manual"
+  cat >"$_ws/bin/gh" <<GHSTUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$_ws/gh.calls"
+case "\$1 \$2" in
+"pr checks") echo '[]'; exit 0 ;;
+"api repos/acme/app/pulls/12/merge")
+  # GitHub's rule for sha=: the merge is refused when the head moved.
+  if [ -f "$_ws/head.now" ]; then
+    case " \$* " in *" sha=\$(cat "$_ws/head.now") "*) ;; *) exit 1 ;; esac
+  fi
+  exit 0
+  ;;
+"repo view") echo '{"defaultBranchRef":{"name":"$dflt"}}'; exit 0 ;;
+"pr view")
+  case "\$*" in
+  *baseRefName,headRefName*)
+    [ "$prfail" = 0 ] || exit 1
+    case "\$*" in
+    *"--repo acme/api"*) echo '{"baseRefName":"main","headRefName":"$head","headRefOid":"$_EPIC_OID","isCrossRepository":false}' ;;
+    *) echo '{"baseRefName":"$base","headRefName":"$head","headRefOid":"$_EPIC_OID","isCrossRepository":$cross}' ;;
+    esac
+    ;;
+  *mergeStateStatus*) echo '{"mergeStateStatus":"CLEAN","headRefOid":"1111111111111111111111111111111111111111","baseRefName":"$base"}' ;;
+  *baseRefName*) echo '{"state":"OPEN","baseRefName":"$base","headRefName":"$head","isCrossRepository":false}' ;;
+  *) echo "$head" ;;
+  esac
+  exit 0
+  ;;
+esac
+exit 0
+GHSTUB
+  chmod +x "$_ws/bin/gh"
+  _BP_EXTRA=""
+  case "$c" in epic-cf-*)
+    local state=verified prs="acme/app:12,acme/app:99"
+    [ "$c" != epic-cf-directive-unverified ] || state=unverified
+    [ "$c" != epic-cf-pr-unverified ] || prs="acme/app:99"
+    mkdir -p "$_ws/facts"
+    {
+      echo "CONTROL_FACTS_V=1"
+      echo "CONTROL_FACTS_STATE=ok"
+      echo "CONTROL_MODE=auto"
+      echo "CONTROL_CLASS=complex"
+      echo "CONTROL_OUTCOMES=Hard"
+      echo "CONTROL_PRS=$prs"
+      echo "CONTROL_DIRECTIVE_STATE=$state"
+      if [ "$state" = verified ]; then
+        echo "CONTROL_MERGE_POLICY=manual"
+        echo "CONTROL_UAT_POLICY=epic"
+        echo "CONTROL_INTEGRATION_BRANCH=epic/demo"
+        echo "CONTROL_DIRECTIVE_CONFIRMED=0"
+        echo "CONTROL_DIRECTIVE_EPIC=EPIC-1"
+      fi
+    } >"$_ws/facts/TEST-7.facts"
+    _BP_EXTRA="$_PR_CREATED"
+    ;;
+  esac
+}
+
+# _epic_review_case <table case> — the _bp_review_lines case of an epic row.
+_epic_review_case() {
+  case "${1:-}" in
+  epic-multi-repo-one-base) echo "$1" ;;
+  esac
+}
+
+test_merge_rule_table_epic_rows() {
+  local ok=1 n=0 score req logmode outcome want tcase target got exp cls out facts
+  [ -f "$_MERGE_RULE_TABLE" ] || return 1
+  while IFS=$'\t' read -r score req logmode outcome want tcase target; do
+    case "$score" in "" | "#"*) continue ;; esac
+    [ "${target:-base}" = epic ] || continue
+    [ "$req" != - ] || req=""
+    [ "$logmode" != - ] || logmode=""
+    [ "$outcome" != - ] || outcome=""
+    [ "$tcase" != - ] || tcase=""
+    _setup
+    _epic_fixture "$tcase"
+    facts=""
+    case "$tcase" in epic-cf-*) facts="$_ws/facts" ;; esac
+    # _BP_CASE stays empty (both paths are asked); _BP_REVIEW names the
+    # review fixture of the multi-repo case.
+    got=$(FLEET_CONTROL_FACTS_DIR="$facts" _BP_AUTONOMY="$req" _BP_CASE="" _BP_MERGE_POLICY=manual \
+      _BP_REVIEW="$(_epic_review_case "$tcase")" _both_paths "$score" "$logmode" "$outcome" "$_BP_EXTRA")
+    exp="3 3"
+    [ "$want" != yes ] || exp="0 0"
+    if [ "$got" != "$exp" ]; then
+      echo "  epic $score req=$req log=$logmode outcome=$outcome case=$tcase: want $want, got '$got'" >&2
+      ok=0
+    fi
+    case "$score" in complex | simple) cls="$score" ;; *) cls=unknown ;; esac
+    case "$outcome" in *Hard*) out=Hard ;; *Rough*) out=Rough ;; "") out=unknown ;; *) out="$outcome" ;; esac
+    if [ "$want" = yes ]; then
+      grep -q "|META|merge-rule|info|epic-child: base=epic/demo class=$cls outcome=$out\$" "$_ws/log" &&
+        grep -q '|PR-REVIEW|merge-decision|done|merged$' "$_ws/log" && ! grep -q 'Merge Policy' "$_ws/log" || {
+        echo "  epic yes row ($score/$outcome): no epic-child line before the merge" >&2
+        ok=0
+      }
+    elif grep -q '|META|merge-rule|info|' "$_ws/log" "$_ws/am.log"; then
+      echo "  epic no row ($tcase): an epic-child line was written" >&2
+      ok=0
+    fi
+    case "$tcase" in
+    epic-cf-verified | epic-cf-directive-hold)
+      # The bash paths defer to fleetd: no comment, no person's stop.
+      grep -qF "merge-decision|done|skipped: $_EPIC_DEFERRED" "$_ws/log" && ! _comment_posted || {
+        echo "  $tcase: pr-merge-gate.sh did not defer to fleetd" >&2
+        ok=0
+      }
+      ;;
+    epic-cf-pr-unverified)
+      grep -q "merge-decision|done|skipped: pull request not in fleetd's verified set (PR_UNVERIFIED)" "$_ws/log" || {
+        echo "  $tcase: not PR_UNVERIFIED" >&2
+        ok=0
+      }
+      ;;
+    epic-base-unreadable)
+      grep -q '|META|merge-rule|warn|epic-child-unavailable: base-unreadable$' "$_ws/log" || {
+        echo "  $tcase: no warn line" >&2
+        ok=0
+      }
+      ;;
+    epic-cf-directive-unverified)
+      grep -q '|META|merge-rule|warn|epic-child-unavailable: control-directive-not-verified$' "$_ws/log" || {
+        echo "  $tcase: no warn line" >&2
+        ok=0
+      }
+      ;;
+    esac
+    # A plain "no" row: the old rule, so the Merge Policy reason (asked first).
+    if [ "$want" = no ] && [ -z "$tcase" ] && ! grep -q 'skipped: epic Branch Directive Merge Policy: manual requires human merge' "$_ws/log"; then
+      echo "  epic no row ($score/$req/$logmode): not the Merge Policy reason" >&2
+      ok=0
+    fi
+    _teardown
+    n=$((n + 1))
+  done <"$_MERGE_RULE_TABLE"
+  [ "$n" -ge 19 ] || ok=0
+  [ "$ok" = 1 ]
+}
+
+# _epic_log <mode> <outcome> — an epic child's log for the tests below.
+_epic_log() {
+  _notes complex
+  _mlog "$1" "$2"
+  _bp_review_lines >>"$_ws/log"
+}
+
+# The agent's --base/--head never reach the rule: a pull request GitHub says
+# targets main stays a person's merge, even with the epic branch as --base.
+test_epic_rule_ignores_agent_base() {
+  local ok=1
+  _setup
+  _epic_fixture epic-pr-into-base
+  _epic_log auto Hard
+  _rc=0
+  _out=$(cd "$_ws" && PATH="$_ws/bin:$PATH" AUTONOMY=auto MERGE_POLICY=manual COMPLEXITY="" REPOS_ROOT="$_ws/root" \
+    TICKET_DIR="" bash "$PMG" --log-file "$_ws/log" --repo acme/app --pr 12 --base epic/demo --head feat \
+    --worktree "$_ws/wt" TEST-7 2>/dev/null) || _rc=$?
+  [ "$_rc" = 3 ] && ! _merge_called && grep -q 'Merge Policy: manual requires human merge' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# One gh read per pull request and per repository's default branch in a
+# decision (memo and cache), and at most one warning line.
+test_epic_rule_reads_github_once() {
+  local ok=1
+  _setup
+  _epic_fixture ""
+  _epic_log auto Hard
+  _AUTONOMY=auto _COMPLEXITY="" _BP_MERGE_POLICY=manual _REPOS_ROOT="$_ws/root" _pmg
+  [ "$_rc" = 0 ] && [ "$(grep -c 'baseRefName,headRefName' "$_ws/gh.calls")" = 1 ] &&
+    [ "$(grep -c '^repo view' "$_ws/gh.calls")" = 1 ] || ok=0
+  _teardown
+  _setup
+  _epic_fixture epic-base-unreadable
+  _epic_log auto Hard
+  _AUTONOMY=auto _COMPLEXITY="" _BP_MERGE_POLICY=manual _REPOS_ROOT="$_ws/root" _pmg
+  [ "$_rc" = 3 ] && [ "$(grep -c 'epic-child-unavailable' "$_ws/log")" = 1 ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# The merge is tied to the head commit the rule checked (-f sha=): a head
+# pushed after the check is not merged, and the record line is not written.
+test_epic_merge_tied_to_checked_head() {
+  local ok=1
+  _setup
+  _epic_fixture ""
+  _epic_log auto Hard
+  _AUTONOMY=auto _COMPLEXITY="" _BP_MERGE_POLICY=manual _REPOS_ROOT="$_ws/root" _pmg
+  [ "$_rc" = 0 ] && grep -q "/merge -X PUT -f merge_method=squash -f sha=$_EPIC_OID\$" "$_ws/gh.calls" || ok=0
+  _teardown
+  _setup
+  _epic_fixture ""
+  echo 3333333333333333333333333333333333333333 >"$_ws/head.now"
+  _epic_log auto Hard
+  _AUTONOMY=auto _COMPLEXITY="" _BP_MERGE_POLICY=manual _REPOS_ROOT="$_ws/root" _pmg
+  [ "$_rc" = 4 ] && ! grep -q '|META|merge-rule|info|' "$_ws/log" &&
+    ! grep -q 'merge-decision|done|merged$' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# A pull request outside the epic rule keeps its old merge call (no sha=).
+test_base_merge_has_no_sha() {
+  local ok=1
+  _setup
+  _pmg
+  [ "$_rc" = 0 ] && _merge_called && ! grep -q 'sha=' "$_ws/gh.calls" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# An edited manifest that names main (no epic/ prefix) or the project's
+# BASE_BRANCH: the old rule decides.
+test_epic_rule_refuses_protected_branches() {
+  local ok=1 b
+  for b in main epic/base; do
+    _setup
+    _epic_fixture ""
+    printf '{"branch":"%s","merge_policy":"manual","uat_policy":"epic","children":["TEST-7"]}\n' "$b" \
+      >"$_ws/root/.ticket-auto/initiatives/EPIC-1/epic/manifest.json"
+    printf 'REPOS_ROOT = %s\nBASE_BRANCH = epic/base\n' "$_ws/root" >"$_ws/root/CLAUDE.md"
+    _BP_CTX="base=$b;integration=$b;source=epic-directive;ticket=feat;uat-policy=epic;merge-policy=manual"
+    _epic_log auto Hard
+    _AUTONOMY=auto _COMPLEXITY="" _BP_MERGE_POLICY=manual _REPOS_ROOT="$_ws/root" _pmg
+    [ "$_rc" = 3 ] && ! _merge_called && ! grep -q 'baseRefName,headRefName' "$_ws/gh.calls" || {
+      echo "  branch $b was not refused" >&2
+      ok=0
+    }
+    _teardown
+  done
   [ "$ok" = 1 ]
 }
 

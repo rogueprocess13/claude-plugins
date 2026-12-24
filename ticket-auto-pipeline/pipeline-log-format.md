@@ -202,6 +202,40 @@ cases write one extra line naming the trigger and reason:
 echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|uat-decision|info|trigger=pr-review-pass-uat; merge pending: epic Branch Directive Merge Policy: manual requires human merge" >> "$LOG_FILE"
 ```
 
+**Epic children in `auto` mode** (auto-mode-epic-child-merge). `merge_epic_child_check`
+(`lib/branch-resolve.sh`) lets the pipeline merge a child's pull request into its epic branch
+whatever the epic's Merge Policy, the class and the outcome: the mode is `auto` (requested,
+effective and fleetd's), the epic branch comes from the epic manifest and starts with `epic/`,
+and GitHub says every pull request's base is that branch and its head is the ticket branch.
+Step 6a then passes `--merge-deferred` (reviewed, stays in `Review` until `merge-observed`) and
+writes `trigger=<trigger>; merge deferred: epic child into <epic branch>`. A merge under the
+rule (Step 6b, `auto-merge.sh`) writes, just before its own merge line:
+
+```bash
+echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|merge-rule|info|epic-child: base=epic/checkout class=complex outcome=Hard" >> "$LOG_FILE"
+```
+
+The line is written only after GitHub merged the pull request at the head commit the rule
+checked (`-f sha=` in Step 6b, `gh pr merge --match-head-commit` without `--auto` in
+`auto-merge.sh`). A fork's pull request never holds the rule. Before that merge `auto-merge.sh`
+skips with `META|pr-auto-merge|skip|EPIC_MERGE_BLOCKED: …` (Step 6b's latest merge decision is
+`done|blocked:`), `EPIC_HEAD_UNREADABLE: …`, `EPIC_CHECKS_FAILING: …` or
+`EPIC_CHECKS_UNREADABLE: …` (Step 6b's CI rule; "no checks reported" passes, as there).
+`class` is `simple`, `complex` or `unknown`; `outcome` is the worst outcome label: `Hard`,
+`Rough`, `Smooth` (every label `Smooth`) or `unknown`. The branch passed the rule's name check
+(`epic/` and `[A-Za-z0-9._/-]` only). When the rule is off only because something could not be
+read, one warning says why (the old rule then decides, and a person may have to merge):
+
+```bash
+echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|merge-rule|warn|epic-child-unavailable: base-unreadable" >> "$LOG_FILE"
+```
+
+Reasons: `base-unreadable` (`gh pr view` failed), `default-branch-unreadable` (`gh repo view`
+failed), `epic-manifest-unreadable` (the log names an integration branch and the epic manifest
+could not be read), `control-directive-not-verified` (control facts on and fleetd's directive
+for the epic branch is not `verified`). Both lines are data for people and the epic's
+integration pull request; no gate reads them.
+
 `mode-change` is written to the preamble's `META|autonomy` guard, not a silent re-append,
 when a resume's `--mode` flag differs from the autonomy already recorded for this run —
 gate decisions upstream were made under the old mode, so the switch must be visible, not

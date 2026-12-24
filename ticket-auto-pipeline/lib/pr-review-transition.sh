@@ -45,6 +45,9 @@
 #   META|uat-decision|info|trigger=<trigger>; merge deferred to fleetd: <reason>
 #                                         (control facts on, PR_UNVERIFIED only)
 #   META|uat-decision|info|trigger=<trigger>; merge deferred: pull requests in several repositories
+#   META|uat-decision|info|trigger=<trigger>; merge deferred: epic child into <epic branch>
+#                                         (auto-mode-epic-child-merge, D3)
+# merge_epic_child_check may also write META|merge-rule|warn|epic-child-unavailable: <reason>.
 # flow-run.sh writes its own failure records (META|flow-error, or
 # META|gate-stop|fail|VERDICT_GATE_BLOCKED on exit 11).
 #
@@ -119,20 +122,37 @@ else
   _prt_mbr_args=()
   [ -z "$_prt_log_file" ] || _prt_mbr_args=(--log-file "$_prt_log_file")
   [ -z "$_prt_pr" ] || _prt_mbr_args+=(--pr "$_prt_pr")
+  # The epic-child rule (auto-mode-epic-child-merge, D3), asked in this shell
+  # first so its answer (MERGE_EPIC_CHILD_BASE) is kept; merge_blocked_reason
+  # below inherits the memo and reads GitHub no second time.
+  _prt_epic=""
+  if declare -f merge_epic_child_check >/dev/null 2>&1 &&
+    merge_epic_child_check "$_prt_tid" "$_prt_log_file" "$_prt_pr"; then
+    _prt_epic="$MERGE_EPIC_CHILD_BASE"
+  fi
   _prt_reason=$(merge_blocked_reason "${_prt_mbr_args[@]}" "$_prt_tid") || _prt_reason=""
-  # PR_UNVERIFIED alone (control facts on) is a deferral to fleetd's merge,
-  # never a person's stop: no --merge-pending.
+  # PR_UNVERIFIED alone (control facts on), or an epic child that fleetd
+  # merges, is a deferral to fleetd's merge, never a person's stop: no
+  # --merge-pending.
   _prt_deferred=""
-  if declare -f merge_reason_pr_unverified >/dev/null 2>&1 &&
-    merge_reason_pr_unverified "$_prt_reason"; then
+  if declare -f merge_reason_deferred >/dev/null 2>&1 &&
+    merge_reason_deferred "$_prt_reason"; then
     _prt_deferred="$_prt_reason"
     _prt_reason=""
   fi
   [ -z "$_prt_reason" ] || _prt_pending=(--merge-pending)
   [ -z "$_prt_deferred" ] || _prt_pending=(--merge-deferred)
+  # An epic child the rule lets through is merged after this step (Step 6b,
+  # auto-merge.sh or fleetd): reviewed, stays in Review, and merge-poll.sh
+  # moves it to Done once the merge is seen. Never Done before the merge.
+  _prt_epic_deferred=""
+  if [ -z "$_prt_reason$_prt_deferred" ] && [ -n "$_prt_epic" ]; then
+    _prt_pending=(--merge-deferred)
+    _prt_epic_deferred="$_prt_epic"
+  fi
   # A log that cannot be read counts as several: never Done too early.
   _prt_set=""
-  if [ -z "$_prt_reason$_prt_deferred" ] && [ -n "$_prt_log_file" ]; then
+  if [ -z "$_prt_reason$_prt_deferred$_prt_epic_deferred" ] && [ -n "$_prt_log_file" ]; then
     declare -f ticket_pipeline_pr_refs >/dev/null 2>&1 || source "$_PRT_DIR/manifest-read.sh"
     _prt_set=$(ticket_pipeline_pr_refs "$_prt_log_file") || _prt_set=unreadable
     [ -z "$_prt_set" ] || _prt_pending=(--merge-deferred)
@@ -147,6 +167,8 @@ else
     _prt_plog META uat-decision info "trigger=${_prt_trigger}; merge pending: ${_prt_reason}"
   elif [ -n "$_prt_deferred" ]; then
     _prt_plog META uat-decision info "trigger=${_prt_trigger}; merge deferred to fleetd: ${_prt_deferred}"
+  elif [ -n "$_prt_epic_deferred" ]; then
+    _prt_plog META uat-decision info "trigger=${_prt_trigger}; merge deferred: epic child into ${_prt_epic_deferred}"
   elif [ -n "$_prt_set" ]; then
     _prt_plog META uat-decision info "trigger=${_prt_trigger}; merge deferred: pull requests in several repositories"
   fi

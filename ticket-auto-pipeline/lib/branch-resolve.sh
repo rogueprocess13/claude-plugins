@@ -34,6 +34,7 @@ if ! declare -f _wz_deployment >/dev/null 2>&1; then
       echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
       return 1
     }
+    wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
     wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
     wz_on() { ! _wz_absent 2>/dev/null; }
   fi
@@ -608,6 +609,13 @@ resolve_merge_policy() {
 # number and its one recorded repository are used. A --pr pair that differs
 # from the log's gets the same reason. That reason is
 # $MERGE_PR_UNVERIFIED_REASON (merge_reason_pr_unverified). Unset: no change.
+#
+# Epic children (auto-mode-epic-child-merge, design D2): right after the
+# mode test, merge_epic_child_check decides whether the pull request(s) are
+# a child's into its epic branch in `auto` mode. Then Merge Policy,
+# complexity and outcome are not asked; see the branch below for control
+# facts. The rule reads base and head from GitHub itself; --pr only names
+# which pull request, never its base or head.
 merge_blocked_reason() {
   local skip_complexity=0 log_file="${TAP_LOG:-}" pr_pair=""
   while [ $# -gt 0 ]; do
@@ -647,6 +655,24 @@ merge_blocked_reason() {
 
   if [ -n "$autonomy" ] && [ "$autonomy" != "auto" ] && [ "$autonomy" != "semi-auto" ]; then
     echo "pipeline autonomy=${autonomy} requires human merge"
+  # Slot for agent-assumed-questions (Step 37) design D7 option A: a block
+  # for an assumption that changed an acceptance criterion goes HERE, before
+  # the epic-child rule, so a changed criterion still waits for a person in
+  # an epic.
+  elif merge_epic_child_check "$ticket_id" "$log_file" "$pr_pair"; then
+    # auto-mode-epic-child-merge (D2): a child's pull request into its epic
+    # branch, in auto mode. Merge Policy, complexity and outcome are not
+    # asked. With control facts on the merge is fleetd's (it alone sees an
+    # open directive-change hold): the PR_UNVERIFIED reason when the pull
+    # request is not in its verified set, else MERGE_EPIC_CHILD_DEFERRED_REASON.
+    # Both are deferrals (merge_reason_deferred), never a person's stop.
+    if [ "$_MERGE_CF" != off ]; then
+      local _mbr_cf
+      _mbr_cf=$(_merge_cf_pr_reason "$ticket_id" "$log_file" "$pr_pair")
+      echo "${_mbr_cf:-$MERGE_EPIC_CHILD_DEFERRED_REASON}"
+    else
+      echo ""
+    fi
   elif [ -n "$merge_policy" ]; then
     echo "epic Branch Directive Merge Policy: ${merge_policy} requires human merge"
   elif [ "$skip_complexity" = 1 ]; then
@@ -793,6 +819,396 @@ _merge_cf_pr_reason() {
 # PR_UNVERIFIED reason (every other rule allowed the merge).
 merge_reason_pr_unverified() {
   [ -n "${1:-}" ] && [ "$1" = "$MERGE_PR_UNVERIFIED_REASON" ]
+}
+
+# merge_reason_deferred <REASON> — rc 0 when REASON is a deferral to
+# fleetd's own merge, never a person's stop: the PR_UNVERIFIED reason, or
+# the epic-child reason with control facts on (auto-mode-epic-child-merge).
+merge_reason_deferred() {
+  merge_reason_pr_unverified "${1:-}" ||
+    { [ -n "${1:-}" ] && [ "$1" = "$MERGE_EPIC_CHILD_DEFERRED_REASON" ]; }
+}
+
+# ── The epic-child rule (auto-mode-epic-child-merge, design D1) ─────────────
+# In `auto` mode a child's pull request into its epic branch is merged by the
+# pipeline after review and CI, whatever the epic's Merge Policy and the
+# ticket's class or outcome. The epic's own pull request into the base
+# branch is never merged by the pipeline (INTEGRATION_PR_GUARD). Every input
+# that cannot be read means the rule is off and the old rule decides.
+#
+# merge_epic_child_allowed <mode> <log> <tid> <owner/repo:n>...
+#   rc 0 only when all hold:
+#   1. <mode> is exactly `auto`, the log is readable, autonomy_effective
+#      <log> is `auto`, and fleetd's CONTROL_MODE is empty or `auto`;
+#   2. the epic branch E is the epic manifest's `branch`
+#      (resolve_ticket_epic, _epic_branch_directive), never the log's; the
+#      log's branch-context `integration=`, when set, equals E;
+#   3. E matches ^epic/[A-Za-z0-9][A-Za-z0-9._/-]*$ (no `..`, `//`, trailing
+#      `/` or `.lock`), is not main, master, develop or the tickets root
+#      CLAUDE.md BASE_BRANCH, and is no repository's default branch (one
+#      `gh repo view` per repository, cached in this shell);
+#   4. control facts on: the facts file is usable, fleetd's directive state
+#      is `verified` and its integration branch is E;
+#   5. every pull request's base, read from GitHub here (`gh pr view`, one
+#      call per pull request, 20 s, cached in this shell), is E; its head is
+#      not E and equals the log's branch-context `ticket=`.
+#   Pairs are `<owner/repo>:<n>`; `:<n>` (no repository recorded, a
+#   one-repository ticket) reads in gh's current repository, as auto-merge.sh
+#   does. A base or head is never taken from a caller.
+#   Sets MERGE_EPIC_CHILD_BASE (E, or empty), MERGE_EPIC_CHILD_CLASS
+#   (simple|complex|unknown) and MERGE_EPIC_CHILD_OUTCOME (the worst label:
+#   Hard|Rough|Smooth|unknown). Echoes nothing. When the rule is off only
+#   because a read failed, appends one line to the log:
+#     META|merge-rule|warn|epic-child-unavailable: <reason>
+#   <reason>: base-unreadable, default-branch-unreadable,
+#   epic-manifest-unreadable (only when the log names an integration branch),
+#   control-directive-not-verified. The answer is memoised in this shell for
+#   the same arguments, so a caller that asks first (and a $(...) of
+#   merge_blocked_reason after it, which inherits the memo) reads GitHub once
+#   and writes the warning once.
+#
+# merge_epic_child_check <tid> <log> [<owner/repo:n>] — the pull requests of
+#   the ticket, then merge_epic_child_allowed with $AUTONOMY as the mode.
+#   A multi-repo ticket (ticket_pipeline_pr_refs): all of its pull requests,
+#   and a given pair must be one of them. Otherwise the given pair, which
+#   must agree with the log's last checkout-pr number (and repository, when
+#   the log names one); with none given, that log pair. No pull request:
+#   rc 1.
+#
+# Not a security boundary: a worker that edits the epic manifest can point
+# the rule at another epic/ branch (one Linux user). With control facts on,
+# the bash paths defer the merge to fleetd (merge_blocked_reason), which
+# also knows about an open directive-change hold that the facts file does
+# not carry.
+MERGE_EPIC_CHILD_DEFERRED_REASON="epic child into its epic branch: fleetd merges it after its own checks (EPIC_CHILD_DEFERRED)"
+MERGE_EPIC_CHILD_BASE=""
+MERGE_EPIC_CHILD_CLASS=""
+MERGE_EPIC_CHILD_OUTCOME=""
+_MEC_MEMO_KEY=""
+_MEC_MEMO_RC=1
+_MEC_READS=""
+_MEC_DEFAULTS=""
+_MEC_BASE=""
+_MEC_HEAD=""
+_MEC_HEAD_OID=""
+_MEC_DEFAULT=""
+MERGE_CHECKS=""
+MERGE_CHECKS_JSON=""
+_MEC_PRS=""
+
+merge_epic_child_check() {
+  local tid="${1:-}" log="${2:-}" given="${3:-}" refs="" ln n r number="" ref repo=""
+  local -a pairs=()
+  _merge_log_readable "$log" || return 1
+  if ! declare -f ticket_pipeline_pr_refs >/dev/null 2>&1; then
+    # shellcheck source=manifest-read.sh
+    source "$_BR_LIB_DIR/manifest-read.sh" 2>/dev/null || true
+  fi
+  declare -f ticket_pipeline_pr_refs >/dev/null 2>&1 || return 1
+  refs=$(ticket_pipeline_pr_refs "$log") || return 1
+  if [ -n "$refs" ]; then
+    while IFS=$'\t' read -r ln n r; do
+      [ -z "$n" ] || pairs+=("$r:$n")
+    done <<<"$refs"
+    if [ -n "$given" ]; then
+      local p found=""
+      for p in "${pairs[@]}"; do
+        [ "$p" != "$given" ] || found=1
+      done
+      [ -n "$found" ] || return 1
+    fi
+  else
+    _merge_log_readable "$log" || return 1
+    number=$(grep '^[^|]*|PR-REVIEW|checkout-pr|done|' "$_WZ_PATH" 2>/dev/null | tail -1 |
+      awk -F'|' '{print $5}' | sed -E 's/^[[:space:]]*#?//; s/[[:space:]]+$//') || number=""
+    [[ "$number" =~ ^[0-9]+$ ]] || number=""
+    if [ -n "$number" ]; then
+      ref=$(ticket_pipeline_pr_repo "$log" "$number" 2>/dev/null) || ref=""
+      case "${ref%%$'\t'*}" in
+      one) repo="${ref#*$'\t'}" ;;
+      none) repo="" ;;
+      *) return 1 ;;
+      esac
+    fi
+    if [ -n "$given" ]; then
+      if [ -n "$number" ]; then
+        [ "${given##*:}" = "$number" ] || return 1
+        [ -z "$repo" ] || [ "${given%:*}" = "$repo" ] || return 1
+      fi
+      pairs=("$given")
+    else
+      [ -n "$number" ] || return 1
+      pairs=("$repo:$number")
+    fi
+  fi
+  [ "${#pairs[@]}" -gt 0 ] || return 1
+  merge_epic_child_allowed "${AUTONOMY:-}" "$log" "$tid" "${pairs[@]}"
+}
+
+merge_epic_child_allowed() {
+  local mode="${1:-}" log="${2:-}" tid="${3:-}"
+  [ $# -lt 3 ] || shift 3
+  local key="$mode|$log|$tid|$*|${FLEET_CONTROL_FACTS_DIR:-}"
+  if [ -n "$_MEC_MEMO_KEY" ] && [ "$_MEC_MEMO_KEY" = "$key" ]; then
+    return "$_MEC_MEMO_RC"
+  fi
+  local rc=0
+  _merge_epic_child_eval "$mode" "$log" "$tid" "$@" || rc=$?
+  _MEC_MEMO_KEY="$key"
+  _MEC_MEMO_RC="$rc"
+  return "$rc"
+}
+
+# _mec_warn <log> <reason> — the one warning line (fixed reason words).
+_mec_warn() {
+  [ -n "${1:-}" ] || return 0
+  declare -f wz_append >/dev/null 2>&1 || return 0
+  wz_append "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|merge-rule|warn|epic-child-unavailable: $2" 2>/dev/null || true
+}
+
+# _mec_gh <args...> — gh with no prompt and no pager, 20 s where timeout is.
+_mec_gh() {
+  if command -v timeout >/dev/null 2>&1; then
+    GH_PROMPT_DISABLED=1 GH_PAGER=cat timeout 20 gh "$@" 2>/dev/null
+  else
+    GH_PROMPT_DISABLED=1 GH_PAGER=cat gh "$@" 2>/dev/null
+  fi
+}
+
+# _mec_pr_read <repo> <n> — sets _MEC_BASE, _MEC_HEAD and _MEC_HEAD_OID from
+# GitHub (or this shell's cache). rc 1, all empty, when the read fails, a
+# value is not one plain word, the head commit is not a full hex id, or
+# isCrossRepository is anything but false (missing included). rc 2 when
+# GitHub says the head is in another repository (a fork): a fork's branch
+# can carry the ticket branch's name, so it is never this ticket's.
+_mec_pr_read() {
+  local key="$1:$2" k b h o x out
+  local -a args=(pr view "$2" --json baseRefName,headRefName,headRefOid,isCrossRepository)
+  _MEC_BASE="" _MEC_HEAD="" _MEC_HEAD_OID=""
+  while IFS=$'\t' read -r k b h o; do
+    if [ -n "$k" ] && [ "$k" = "$key" ]; then
+      _MEC_BASE="$b" _MEC_HEAD="$h" _MEC_HEAD_OID="$o"
+      return 0
+    fi
+  done <<<"$_MEC_READS"
+  [ -z "$1" ] || args+=(--repo "$1")
+  out=$(_mec_gh "${args[@]}") || return 1
+  b=$(jq -r '.baseRefName // empty' <<<"$out" 2>/dev/null) || b=""
+  h=$(jq -r '.headRefName // empty' <<<"$out" 2>/dev/null) || h=""
+  o=$(jq -r '.headRefOid // empty' <<<"$out" 2>/dev/null) || o=""
+  x=$(jq -r 'if .isCrossRepository == false then "same" elif .isCrossRepository == true then "fork" else "unknown" end' \
+    <<<"$out" 2>/dev/null) || x=unknown
+  [ "$x" != fork ] || return 2
+  [ "$x" = same ] || return 1
+  [[ "$b" =~ ^[^[:space:]]+$ ]] && [[ "$h" =~ ^[^[:space:]]+$ ]] || return 1
+  [[ "$o" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || return 1
+  _MEC_BASE="$b" _MEC_HEAD="$h" _MEC_HEAD_OID="$o"
+  _MEC_READS+="$key"$'\t'"$b"$'\t'"$h"$'\t'"$o"$'\n'
+}
+
+# merge_epic_child_oid <n> — prints the head commit the epic-child rule
+# checked for pull request <n> (from this shell's cache, never a new read).
+# rc 1 when the rule did not judge exactly one pull request numbered <n>.
+# A caller that merges under the rule passes this commit to GitHub, so a
+# head pushed after the check is not merged.
+merge_epic_child_oid() {
+  local n="${1:-}" line pair="" count=0
+  [[ "$n" =~ ^[0-9]+$ ]] || return 1
+  while IFS= read -r line; do
+    [ "${line##*:}" = "$n" ] || continue
+    pair="$line"
+    count=$((count + 1))
+  done <<<"$_MEC_PRS"
+  [ "$count" = 1 ] || return 1
+  _mec_pr_read "${pair%:*}" "$n" || return 1
+  [ -n "$_MEC_HEAD_OID" ] || return 1
+  printf '%s\n' "$_MEC_HEAD_OID"
+}
+
+# merge_checks_read <repo|""> <n> — the CI rule of pr-merge-gate.sh step 2,
+# shared with auto-merge.sh's epic-child path. Sets MERGE_CHECKS to
+#   none        gh exits non-zero with "no checks reported" (merge allowed)
+#   pass        every check's bucket is pass or skipping (merge allowed)
+#   blocking    a check is failing, pending, or has an unknown bucket
+#   unreadable  gh failed otherwise, or its output is not a JSON array
+# and MERGE_CHECKS_JSON to gh's output (stderr included). Returns 0.
+merge_checks_read() {
+  local rc=0 out n
+  local -a args=(pr checks "$2")
+  [ -z "$1" ] || args+=(--repo "$1")
+  args+=(--json name,state,bucket)
+  out=$(gh "${args[@]}" 2>&1) || rc=$?
+  MERGE_CHECKS_JSON="$out"
+  # Anchored: gh's own message, not a check of that name inside the JSON.
+  if [ "$rc" -ne 0 ] && grep -qi "^no checks reported" <<<"$out"; then
+    MERGE_CHECKS=none
+    return 0
+  fi
+  if [ "$rc" -ne 0 ] || ! jq -es '.[] | type == "array"' >/dev/null 2>&1 <<<"$out"; then
+    MERGE_CHECKS=unreadable
+    return 0
+  fi
+  # Anything but pass/skipping blocks — including an unknown or missing bucket.
+  n=$(jq -r '[.[] | select(((.bucket // "") | IN("pass", "skipping")) | not)] | length' \
+    <<<"$out" 2>/dev/null) || n=unknown
+  if [ "$n" = 0 ]; then
+    MERGE_CHECKS=pass
+  else
+    MERGE_CHECKS=blocking
+  fi
+  return 0
+}
+
+# _mec_default_read <repo> — sets _MEC_DEFAULT (cached in this shell).
+_mec_default_read() {
+  local k d out
+  local -a args=(repo view)
+  _MEC_DEFAULT=""
+  while IFS=$'\t' read -r k d; do
+    if [ -n "$d" ] && [ "$k" = "r:$1" ]; then
+      _MEC_DEFAULT="$d"
+      return 0
+    fi
+  done <<<"$_MEC_DEFAULTS"
+  [ -z "$1" ] || args+=("$1")
+  args+=(--json defaultBranchRef)
+  out=$(_mec_gh "${args[@]}") || return 1
+  d=$(jq -r '.defaultBranchRef.name // empty' <<<"$out" 2>/dev/null) || d=""
+  [[ "$d" =~ ^[^[:space:]]+$ ]] || return 1
+  _MEC_DEFAULT="$d"
+  _MEC_DEFAULTS+="r:$1"$'\t'"$d"$'\n'
+}
+
+# _mec_worst_outcome <log view> — Hard, Rough, Smooth (every label Smooth)
+# or unknown (no label, or one that is none of the three).
+_mec_worst_outcome() {
+  local log_view="$1"
+  awk -F'|' '
+    NF >= 5 && $2 == "META" && $3 == "outcome-label" && $4 == "info" {
+      s = $5
+      for (i = 6; i <= NF; i++) s = s "|" $i
+      if (s == "Hard") h = 1
+      else if (s == "Rough") r = 1
+      else if (s == "Smooth") m = 1
+      else o = 1
+    }
+    END {
+      if (h) print "Hard"
+      else if (r) print "Rough"
+      else if (o || !m) print "unknown"
+      else print "Smooth"
+    }' "$log_view" 2>/dev/null || echo unknown
+}
+
+_merge_epic_child_eval() {
+  local mode="$1" log="$2" tid="$3"
+  shift 3
+  MERGE_EPIC_CHILD_BASE="" MERGE_EPIC_CHILD_CLASS="" MERGE_EPIC_CHILD_OUTCOME="" _MEC_PRS=""
+  [ $# -gt 0 ] || return 1
+
+  # 1. Mode: requested, effective, and fleetd's.
+  [ "$mode" = auto ] || return 1
+  _merge_log_readable "$log" || return 1
+  local log_view="$_WZ_PATH" branch_ctx integ ticket_branch
+  branch_ctx=$(grep '^[^|]*|META|branch-context|info|' "$log_view" 2>/dev/null | tail -1 |
+    awk -F'|' '{s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print s}') || branch_ctx=""
+  integ=$(tr ';' '\n' <<<"$branch_ctx" | sed -n 's/^integration=//p' | head -1) || integ=""
+  ticket_branch=$(tr ';' '\n' <<<"$branch_ctx" | sed -n 's/^ticket=//p' | head -1) || ticket_branch=""
+  declare -f autonomy_effective >/dev/null 2>&1 || return 1
+  [ "$(autonomy_effective "$log")" = auto ] || return 1
+  _merge_cf_load "$tid" "$log"
+  [ -z "$_MERGE_CF_MODE" ] || [ "$_MERGE_CF_MODE" = auto ] || return 1
+
+  # 2. The epic branch, from the epic manifest.
+  local epic="" erc=0
+  if declare -f resolve_ticket_epic >/dev/null 2>&1; then
+    epic=$(resolve_ticket_epic "$tid" 2>/dev/null) || erc=$?
+  else
+    erc=3
+  fi
+  if [ "$erc" -ne 0 ] || [ -z "$epic" ]; then
+    # 1: no epic lists the ticket (not an epic child). Anything else is a
+    # manifest that could not be read.
+    if [ "$erc" -ne 1 ] && [ -n "$integ" ]; then
+      _mec_warn "$log" epic-manifest-unreadable
+    fi
+    return 1
+  fi
+  local drc=0
+  _epic_branch_directive "$epic" >/dev/null 2>&1 || drc=$?
+  local e="$_EBD_BRANCH"
+  if [ "$drc" -ne 0 ] || [ "$_EBD_SOURCE" != manifest ] || [ -z "$e" ]; then
+    if [ -n "$integ" ]; then
+      _mec_warn "$log" epic-manifest-unreadable
+    fi
+    return 1
+  fi
+  [ -z "$integ" ] || [ "$integ" = "$e" ] || return 1
+
+  # 3. An epic branch, never a protected one.
+  [[ "$e" =~ ^epic/[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || return 1
+  case "$e" in *..* | *//* | */ | *.lock) return 1 ;; esac
+  case "$e" in main | master | develop) return 1 ;; esac
+  # The project's base branch: the tickets root CLAUDE.md, never $BASE_BRANCH
+  # (for a child the env file's BASE_BRANCH is E itself).
+  local cfg_base=""
+  if [ -n "${REPOS_ROOT:-}" ] && [ -f "$REPOS_ROOT/CLAUDE.md" ]; then
+    if ! declare -f claude_md_field >/dev/null 2>&1; then
+      # shellcheck source=claude-md-field.sh
+      source "$_BR_LIB_DIR/claude-md-field.sh" 2>/dev/null || true
+    fi
+    if declare -f claude_md_field >/dev/null 2>&1; then
+      cfg_base=$(claude_md_field "$REPOS_ROOT/CLAUDE.md" BASE_BRANCH 2>/dev/null) || cfg_base=""
+    fi
+  fi
+  [ -z "$cfg_base" ] || [ "$cfg_base" != "$e" ] || return 1
+
+  # 4. Control facts: fleetd's verified directive, for this branch.
+  if [ "$_MERGE_CF" != off ]; then
+    if [ "$_MERGE_CF" != ok ] || [ "$_BR_CF_STATE" != verified ] ||
+      [ "$_BR_CF_INTEGRATION" != "$e" ]; then
+      _mec_warn "$log" control-directive-not-verified
+      return 1
+    fi
+  fi
+
+  # 5. Every pull request: base E, head the ticket branch (so never E).
+  [ -n "$ticket_branch" ] && [ "$ticket_branch" != "$e" ] || return 1
+  local pair num repo repos="" _mec_rc
+  for pair in "$@"; do
+    num="${pair##*:}"
+    repo="${pair%:*}"
+    [ "$pair" != "$num" ] || return 1
+    [[ "$num" =~ ^[0-9]+$ ]] || return 1
+    [ -z "$repo" ] || [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 1
+    _mec_rc=0
+    _mec_pr_read "$repo" "$num" || _mec_rc=$?
+    # 2: a fork's pull request, read fine: the rule does not hold, no warning.
+    [ "$_mec_rc" != 2 ] || return 1
+    if [ "$_mec_rc" != 0 ]; then
+      _mec_warn "$log" base-unreadable
+      return 1
+    fi
+    [ "$_MEC_BASE" = "$e" ] || return 1
+    [ "$_MEC_HEAD" != "$e" ] || return 1
+    [ "$_MEC_HEAD" = "$ticket_branch" ] || return 1
+    case $'\n'"$repos" in *$'\n'"$repo"$'\n'*) ;; *) repos+="$repo"$'\n' ;; esac
+  done
+  # One read per repository; an empty name is gh's current repository.
+  while IFS= read -r repo; do
+    if ! _mec_default_read "$repo"; then
+      _mec_warn "$log" default-branch-unreadable
+      return 1
+    fi
+    [ "$_MEC_DEFAULT" != "$e" ] || return 1
+  done < <(printf '%s' "$repos" | sort -u)
+
+  MERGE_EPIC_CHILD_BASE="$e"
+  _MEC_PRS=$(printf '%s\n' "$@")
+  MERGE_EPIC_CHILD_CLASS=$(_merge_ticket_complexity "$tid")
+  MERGE_EPIC_CHILD_CLASS="${MERGE_EPIC_CHILD_CLASS:-unknown}"
+  MERGE_EPIC_CHILD_OUTCOME=$(_mec_worst_outcome "$log_view")
+  return 0
 }
 
 # _merge_log_readable <LOG> — rc 0 when LOG names a readable regular file,
