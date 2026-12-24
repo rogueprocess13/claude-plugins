@@ -68,6 +68,15 @@ planner_deps_check_acyclic() {
     return 0 # No edges — trivially acyclic
   fi
 
+  # A ticket that depends on itself is a cycle of one. tsort reads the pair
+  # "a a" as "node a exists", not as an edge, so it is checked here.
+  local self_dep
+  self_dep=$(awk '$1 == $2 { print $1; exit }' <<<"$pairs")
+  if [ -n "$self_dep" ]; then
+    echo "planner-deps-check: cycle detected in dependency graph: ${self_dep} depends on itself" >&2
+    return 1
+  fi
+
   # Run tsort with timeout to prevent unbounded hang on malformed graphs.
   # POSIX specifies no upper bound on tsort runtime.
   local tsort_timeout="${PLANNER_TSORT_TIMEOUT:-30}"
