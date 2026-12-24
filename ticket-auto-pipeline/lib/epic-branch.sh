@@ -441,8 +441,14 @@ epic_branch_sync() {
     return 1
   fi
 
-  # Check if base has advanced
-  if ! _base_advanced "$repo_path" "$branch" "$base"; then
+  # Check if base has advanced. Origin's epic branch is the one judged when it
+  # exists: after a failed push the local branch already holds the base, and
+  # judging that one would end every later run here with nothing pushed.
+  local sync_ref="$branch"
+  if control_git "$repo_path" rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null 2>&1; then
+    sync_ref="origin/$branch"
+  fi
+  if ! _base_advanced "$repo_path" "$sync_ref" "$base"; then
     # Base hasn't advanced — no-op
     return 0
   fi

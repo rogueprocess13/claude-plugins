@@ -644,6 +644,34 @@ test_sync_takes_in_origin_epic_branch() {
 }
 _run "sync takes in origin's epic branch before it merges the base" test_sync_takes_in_origin_epic_branch
 
+# A push that failed once leaves the merge on the local epic branch only. The
+# next run must still see that origin's epic branch lacks the base, and push.
+test_sync_pushes_again_after_failed_push() {
+  _setup_fixture
+  ensure_epic_branch "CRE-100" "$FIXTURE_REPO" 2>&1 || return 1
+  _push_from_second_clone "main" "base.txt" || return 1
+
+  mkdir -p "$ORIGIN_REPO/hooks"
+  printf '#!/bin/sh\nexit 1\n' >"$ORIGIN_REPO/hooks/pre-receive"
+  chmod +x "$ORIGIN_REPO/hooks/pre-receive"
+  if epic_branch_sync "CRE-100" "$FIXTURE_REPO" >/dev/null 2>&1; then
+    echo "  first sync should fail: origin rejects the push" >&2
+    return 1
+  fi
+  rm -f "$ORIGIN_REPO/hooks/pre-receive"
+
+  epic_branch_sync "CRE-100" "$FIXTURE_REPO" 2>&1 || {
+    echo "  second sync failed" >&2
+    return 1
+  }
+  git -C "$ORIGIN_REPO" cat-file -e "epic/test-branch:base.txt" 2>/dev/null || {
+    echo "  origin's epic branch still lacks the base commit after the second sync" >&2
+    return 1
+  }
+  return 0
+}
+_run "sync pushes again after a failed push" test_sync_pushes_again_after_failed_push
+
 echo ""
 echo "=== Readiness tests ==="
 echo ""
