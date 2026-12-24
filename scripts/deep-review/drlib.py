@@ -356,6 +356,24 @@ def functions(path, text, first=1, last=10**9):
     return names
 
 
+def enclosing(path, text, line, with_line=False):
+    """Name of the function whose definition is the last one at or before `line`."""
+    if path.endswith(".sh"):
+        pat = r"^\s*(?:function\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(\)"
+    elif path.endswith(".py"):
+        pat = r"^\s*def\s+([A-Za-z_][A-Za-z0-9_]*)"
+    else:
+        return ("", 0) if with_line else ""
+    name, at = "", 0
+    for i, row in enumerate(text.splitlines(), 1):
+        if i > line:
+            break
+        m = re.match(pat, row)
+        if m:
+            name, at = m.group(1), i
+    return (name, at) if with_line else name
+
+
 def cmd_facts(args):
     root = args.root
     units = load_units()
@@ -450,8 +468,9 @@ def cmd_facts(args):
     out += ["", "## Mutation sample", ""]
     rows = [r for r in tsv_rows(args.mutation) if r and r[0] == unit["id"]] if args.mutation else []
     if rows:
-        out.append("One small change was made to a line and the tests that name the file were run.")
-        out.append("`survived` means every one of those tests still passed: no test noticed the change.")
+        out.append("One small change was made to a line and some of the tests that name the file were run (listed per row).")
+        out.append("`survived` means those tests still passed. It is a lead, not proof: a test that was not run may catch it.")
+        out.append("Before you report a survivor, search the other tests for the changed function.")
         out += ["", "| File:line | Change | Result | Tests run |", "| --- | --- | --- | --- |"]
         for r in rows:
             r += [""] * (9 - len(r))
@@ -594,22 +613,23 @@ def cmd_parse_verify(args):
     text, _, err = result_text(args.raw)
     if err:
         done("not_run:" + err)
-    body = last_block(text, "VERIFY_RESULT v1", args.run)
+    body = last_block(text, "VERIFY_RESULT v2", args.run)
     if body is None:
         done("not_run:malformed")
     seen = {}
     for line in body:
         if not line:
             continue
-        parts = line.split("|", 3)
-        if len(parts) != 4 or parts[0] != "VERDICT" or parts[2] not in VERDICTS:
+        # VERDICT|id|verdict|severity|liveness|reason. The verifier rates the
+        # severity and the liveness itself; it never saw the reviewer's.
+        parts = line.split("|", 5)
+        if len(parts) != 6 or parts[0] != "VERDICT" or parts[2] not in VERDICTS or parts[3] not in SEVERITIES + ("-",):
             done("not_run:malformed")
         if parts[1] in ids:
-            seen[parts[1]] = (parts[2], clean(parts[3]))
+            seen[parts[1]] = (parts[2], clean(parts[5]), parts[3], clean(parts[4]))
     with open(args.out, "w", encoding="utf-8") as fh:
         for fid in ids:
-            verdict, why = seen.get(fid, ("UNVERIFIED", "the verifier gave no verdict"))
-            fh.write("%s\t%s\t%s\t%s\n" % (args.run, fid, verdict, why))
+            fh.write("\t".join((args.run, fid) + seen.get(fid, ("UNVERIFIED", "the verifier gave no verdict", "-", ""))) + "\n")
     done("ok", str(len(seen)))
 
 
@@ -626,18 +646,50 @@ def ref_parts(ref):
     return path, int(line) if line.isdigit() else 0
 
 
-def cluster(findings):
-    """Findings on the same file within 8 lines of each other are one cluster."""
-    groups = []
-    for f in sorted(findings, key=lambda f: ref_parts(f["ref"])):
+NOT_DEFAULT = ("setting-off", "no-caller")
+
+
+def cluster(findings, root=None):
+    """One cluster per defect, not per report of it. Two findings in the same
+    file are joined when they are within 8 lines of each other, or when one
+    sits in the first lines of a function and the other quotes a call of that
+    function (a short function and its caller). Two faults far apart in one
+    long function stay two rows."""
+    items = sorted(findings, key=lambda f: ref_parts(f["ref"]))
+    texts = {}
+    for f in items:
         path, line = ref_parts(f["ref"])
-        last = groups[-1] if groups else None
-        if last and last["path"] == path and line and last["line"] and line - last["line"] <= 8:
-            last["items"].append(f)
-            last["line"] = line
-        else:
-            groups.append({"path": path, "line": line, "items": [f]})
-    return groups
+        if root and path not in texts:
+            full = os.path.join(root, path)
+            texts[path] = read(full) if os.path.isfile(full) else ""
+        f["fn"], at = enclosing(path, texts.get(path, ""), line, True) if line else ("", 0)
+        if not f["fn"] or line - at > 12:
+            f["fn"] = ""  # not at the head of a function: nothing to match a call against
+    parent = list(range(len(items)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    by_path = collections.defaultdict(list)
+    for i, f in enumerate(items):
+        by_path[ref_parts(f["ref"])[0]].append(i)
+    for idx in by_path.values():
+        for n, i in enumerate(idx):
+            for j in idx[n + 1 :]:
+                a, b = items[i], items[j]
+                la, lb = ref_parts(a["ref"])[1], ref_parts(b["ref"])[1]
+                near = la and lb and abs(lb - la) <= 8
+                names = any(len(x["fn"]) >= 8 and re.search(r"\b%s\(" % re.escape(x["fn"]), y["quote"]) for x, y in ((a, b), (b, a)))
+                if near or names:
+                    parent[find(j)] = find(i)
+    groups = collections.OrderedDict()
+    for i, f in enumerate(items):
+        path, line = ref_parts(f["ref"])
+        groups.setdefault(find(i), {"path": path, "line": line, "items": []})["items"].append(f)
+    return list(groups.values())
 
 
 def cell(text, width=0):
@@ -656,7 +708,7 @@ def cmd_synth(args):
         if name.endswith(".verdicts.tsv"):
             for r in tsv_rows(path):
                 if len(r) >= 4:
-                    verdicts[(r[0], r[1])] = (r[2], r[3])
+                    verdicts[(r[0], r[1])] = (r[2], r[3], r[4] if len(r) > 4 else "-", r[5] if len(r) > 5 else "")
     coverage, lost = {}, []
     for name in sorted(os.listdir(os.path.join(out, "res"))):
         path = os.path.join(out, "res", name)
@@ -668,9 +720,12 @@ def cmd_synth(args):
             if line.startswith("#lost\t"):
                 lost.append("%s: %s" % (name[: -len(".findings.tsv")], line.split("\t", 1)[1]))
         for r in load_findings(path):
-            verdict, why = verdicts.get((r[0], r[3]), ("UNVERIFIED", "no verify run"))
+            verdict, why, vsev, vlive = verdicts.get((r[0], r[3]), ("UNVERIFIED", "no verify run", "-", ""))
+            # Two ratings made apart: the lower one ranks the finding, and a
+            # verifier that rated higher is shown, so an under-rated bug is seen.
+            sev = max(r[4], vsev) if vsev in SEVERITIES else r[4]
             findings.append(
-                {"run": r[0], "unit": r[1], "lens": r[2], "id": r[3], "sev": r[4], "kind": r[5], "ref": r[6], "refcheck": r[7], "live": r[8], "quote": r[9], "claim": r[10], "scenario": r[11], "test": r[12], "verdict": verdict, "why": why}
+                {"run": r[0], "unit": r[1], "lens": r[2], "id": r[3], "sev": sev, "rsev": r[4], "vsev": vsev, "vlive": vlive, "kind": r[5], "ref": r[6], "refcheck": r[7], "live": r[8], "quote": r[9], "claim": r[10], "scenario": r[11], "test": r[12], "verdict": verdict, "why": why}
             )
     for f in findings:
         f["fp"] = fingerprint(ref_parts(f["ref"])[0], f["quote"], f["claim"])
@@ -742,35 +797,56 @@ def cmd_synth(args):
     # Report.
     live = [f for f in findings if f["verdict"] not in ("REFUTED", "KNOWN-LIMIT")]
     order = {"CONFIRMED": 0, "PLAUSIBLE": 1, "UNVERIFIED": 2}
-    groups = cluster(live)
+    groups = cluster(live, root)
     for g in groups:
         g["lenses"] = sorted({f["lens"] for f in g["items"]})
         g["sev"] = min(f["sev"] for f in g["items"])
+        # Off the default path when every verifier that spoke said so.
+        said = [f["vlive"] for f in g["items"] if f["vlive"]]
+        g["off"] = bool(said) and all(v.startswith(NOT_DEFAULT) for v in said)
         g["verdict"] = min((f["verdict"] for f in g["items"]), key=lambda v: order.get(v, 3))
     bad_ref = ("quote-missing", "no-line", "no-file")
     for g in groups:
         # A reference that does not hold is probably invented: below everything
         # else, unless the verifier confirmed the finding anyway.
         g["shaky"] = g["verdict"] != "CONFIRMED" and all(f["refcheck"] in bad_ref for f in g["items"])
-    groups.sort(key=lambda g: (g["shaky"], g["sev"], order.get(g["verdict"], 3), -len(g["lenses"]), g["path"]))
+    groups.sort(key=lambda g: (g["shaky"], g["sev"], g["off"], order.get(g["verdict"], 3), -len(g["lenses"]), g["path"]))
     not_run = [r for r in runs if r[2].startswith("not_run")]
     counts = collections.Counter(f["verdict"] for f in findings)
     md = ["# Deep review, %s" % args.date, ""]
     md.append("Commit `%s`. %d review run(s), %d not run. %d finding(s): %d confirmed, %d plausible, %d unverified, %d refuted, %d known limit." % (args.sha[:10], sum(1 for r in runs if r[1] == "review"), len(not_run), len(findings), counts["CONFIRMED"], counts["PLAUSIBLE"], counts["UNVERIFIED"], counts["REFUTED"], counts["KNOWN-LIMIT"]))
+    kept_sev = collections.Counter(g["sev"] for g in groups)
+    md.append("")
+    md.append("Kept, one row per defect: %d (%s). Of the P0 and P1 rows, %d are off the default path (a setting that is off, or no caller)." % (len(groups), ", ".join("%s %d" % (s, kept_sev[s]) for s in SEVERITIES), sum(g["off"] for g in groups if g["sev"] in ("P0", "P1"))))
+    md.append("The verifier rated %d finding(s) lower than the reviewer and %d higher; the lower rating ranks a finding, the other is shown beside it." % (sum(f["vsev"] in SEVERITIES and f["vsev"] > f["rsev"] for f in live), sum(f["vsev"] in SEVERITIES and f["vsev"] < f["rsev"] for f in live)))
+    read_n = scope_n = 0
+    cov_of = {}
+    for run, text in coverage.items():
+        m = re.match(r"\s*(\d+)\s*/\s*~?\s*(\d+)", text)
+        if m and int(m.group(2)):
+            cov_of[run] = (min(int(m.group(1)), int(m.group(2))), int(m.group(2)))
+    for uid in all_lenses:
+        best = max((cov_of[r] for r in cov_of if r.split(".")[0] == uid), default=None, key=lambda c: c[0] / c[1])
+        if best:
+            read_n, scope_n = read_n + best[0], scope_n + best[1]
+    if scope_n:
+        md.append("Reviewers say they read %d of %d files in scope (%d%%), counting the best-read lens of each unit. What a reviewer did not read was not reviewed: see Numbers per unit." % (read_n, scope_n, 100 * read_n // scope_n))
     md += [
         "",
         "Models wrote the findings; a second model tried to disprove each one. Read the code before you act on any of them.",
         "`Ref` says what a script found at the cited line: `ok` the quoted text is there, `moved` it is in the file at the line now shown,",
         "`quote-missing` / `no-line` / `no-file` the reference does not hold (check these first), `no-quote` no text was quoted.",
-        "A run that is listed under Not run says nothing about its unit: it is not a clean result.",
+        "A run that is listed under Not run says nothing about its unit: it is not a clean result. A run that ran covers only the files its reviewer read.",
+        "`Default path`: the verifier's own reading of whether the code runs with default settings.",
     ]
     md += ["", "## Ranked findings", ""]
     if groups:
-        md += ["| # | Sev | Verdict | Lenses | Where | Ref | Kind | Live | History | Claim |", "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+        md += ["| # | Sev | Verdict | Lenses | Where | Ref | Kind | Default path | History | Claim |", "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
         for i, g in enumerate(groups, 1):
             f = min(g["items"], key=lambda f: (f["sev"], order.get(f["verdict"], 3)))
-            also = " (+%d on the same lines)" % (len(g["items"]) - 1) if len(g["items"]) > 1 else ""
-            md.append("| %d | %s | %s | %s | `%s` | %s | %s | %s | %s | %s%s |" % (i, g["sev"], g["verdict"], ", ".join(g["lenses"]), f["ref"], f["refcheck"], f["kind"], cell(f["live"], 40), f["history"], cell(f["claim"], 300), also))
+            also = " (+%d on the same code)" % (len(g["items"]) - 1) if len(g["items"]) > 1 else ""
+            sev = g["sev"] if f["vsev"] not in SEVERITIES or f["vsev"] == f["rsev"] else "%s (reviewer %s, verifier %s)" % (g["sev"], f["rsev"], f["vsev"])
+            md.append("| %d | %s | %s | %s | `%s` | %s | %s | %s | %s | %s%s |" % (i, sev, g["verdict"], ", ".join(g["lenses"]), f["ref"], f["refcheck"], f["kind"], cell(f["vlive"] or f["live"], 40), f["history"], cell(f["claim"], 300), also))
         md += ["", "## Detail", ""]
         for i, g in enumerate(groups, 1):
             for f in g["items"]:
@@ -780,14 +856,16 @@ def cmd_synth(args):
                     "- Claim: " + f["claim"],
                     "- Quoted: `%s` (ref %s)" % (f["quote"].replace("`", "'"), f["refcheck"]),
                     "- Failure scenario: " + f["scenario"],
-                    "- Liveness: " + f["live"],
+                    "- Liveness, reviewer: " + f["live"],
+                    "- Liveness, verifier: " + (f["vlive"] or "-"),
+                    "- Severity: reviewer %s, verifier %s" % (f["rsev"], f["vsev"]),
                     "- Test to add: " + f["test"],
                     "- Verifier: %s. %s" % (f["verdict"], f["why"]),
                     "",
                 ]
     else:
         md.append("None.")
-    md += ["## Numbers per unit", "", "| Unit | Findings kept | P0 | P1 | Mutants survived / run | Reviewer coverage |", "| --- | --- | --- | --- | --- | --- |"]
+    md += ["## Numbers per unit", "", "| Unit | Findings kept | P0 | P1 | Mutants survived / run | Files read / in scope | Reviewer coverage |", "| --- | --- | --- | --- | --- | --- | --- |"]
     mut = collections.defaultdict(lambda: [0, 0])
     for r in tsv_rows(os.path.join(out, "mutation.tsv")):
         if len(r) >= 8 and r[7] in ("survived", "killed"):
@@ -796,7 +874,8 @@ def cmd_synth(args):
     for target in sorted(by_target):
         mine = [f for f in live if f["unit"] == target]
         cov = "; ".join("%s: %s" % (k.split(".", 1)[1], v) for k, v in sorted(coverage.items()) if k.split(".")[0] == target)
-        md.append("| %s | %d | %d | %d | %s | %s |" % (target, len(mine), sum(f["sev"] == "P0" for f in mine), sum(f["sev"] == "P1" for f in mine), "%d / %d" % tuple(mut[target]) if target in mut else "-", cell(cov, 200)))
+        nums = "; ".join("%s %d/%d" % (k.split(".", 1)[1], v[0], v[1]) for k, v in sorted(cov_of.items()) if k.split(".")[0] == target) or "-"
+        md.append("| %s | %d | %d | %d | %s | %s | %s |" % (target, len(mine), sum(f["sev"] == "P0" for f in mine), sum(f["sev"] == "P1" for f in mine), "%d / %d" % tuple(mut[target]) if target in mut else "-", nums, cell(cov, 200)))
     md += ["", "## Against the ledger", ""]
     md.append("- New: %d. Still open from an earlier run: %d. Came back after a fix: %d." % (sum(f["history"] == "new" for f in live), sum(f["history"].startswith("still") for f in live), sum(f["history"] == "came back" for f in live)))
     md.append("- Open in the ledger, unit reviewed, not raised again (%d): they stay open. Check and close them by hand in `ledger.tsv`." % len(quiet))
@@ -814,9 +893,9 @@ def cmd_synth(args):
     with open(os.path.join(out, "README.md"), "w", encoding="utf-8") as fh:
         fh.write("\n".join(md) + "\n")
     with open(os.path.join(out, "findings.tsv"), "w", encoding="utf-8") as fh:
-        fh.write("# run\tid\tseverity\tkind\tref\trefcheck\tverdict\thistory\tliveness\tclaim\tscenario\ttest\n")
+        fh.write("# run\tid\tseverity\tkind\tref\trefcheck\tverdict\thistory\tliveness\tclaim\tscenario\ttest\treviewer_severity\tverifier_severity\tverifier_liveness\n")
         for f in findings:
-            fh.write("\t".join([f["run"], f["id"], f["sev"], f["kind"], f["ref"], f["refcheck"], f["verdict"], f["history"], f["live"], f["claim"], f["scenario"], f["test"]]) + "\n")
+            fh.write("\t".join([f["run"], f["id"], f["sev"], f["kind"], f["ref"], f["refcheck"], f["verdict"], f["history"], f["live"], f["claim"], f["scenario"], f["test"], f["rsev"], f["vsev"], f["vlive"]]) + "\n")
     print("findings %d kept %d not_run %d" % (len(findings), len(live), len(not_run)))
 
 

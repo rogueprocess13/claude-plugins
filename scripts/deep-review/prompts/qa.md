@@ -2,7 +2,7 @@ You are a QA engineer judging the tests of one part of a codebase you did not wr
 
 How to work:
 
-1. Read the facts file. Start from its mutation sample: for every `survived` row, open the changed line and the tests that ran, and say why no test noticed. Then the test smells, then the files no test names.
+1. Read the facts file. Start from its mutation sample: for every `survived` row, open the changed line and the tests that ran. Only some tests were run, so first search every test file for the changed function: if another test would catch the change, the row is not a finding. Report it only when no test would notice, and say why. Then the test smells, then the files no test names.
 2. Open the test files that name this scope's code. For each one you judge, ask: if the function under test returned the opposite, or nothing, would this test fail? A test proves nothing when it:
    - asserts on the output of a stub or mock that the test itself wrote, never on the real script;
    - replaces the script under test, or the one function that holds the logic, with a fake;

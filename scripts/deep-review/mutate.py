@@ -18,11 +18,16 @@ Usage: mutate.py --root DIR --sandbox DIR --unit U --out FILE
 Appends to --out: unit, file, line, operator, original, mutated, tests,
 result, seconds. Result is survived | killed | timeout. A file whose tests
 fail before any change is recorded once with result baseline-fail, and a
-file with no usable test with no-test. The tests are the (at most 3) that
-are most about the file: its name in the test's name first, then the number
-of times the test mentions it; tests slower than 120 s are left out.
+file with no usable test with no-test. First the (at most 3) tests that are
+most about the file run: its name in the test's name, then the number of
+times the test mentions it. A change that passes those meets up to 4 more
+tests that name the file, the ones that name the changed function first;
+only then is it `survived`. Tests slower than 180 s are left out. A line that
+stands word for word in three or more code files is not changed: such a copy
+is held equal by a test of its own, which names none of the files.
 """
 import argparse
+import collections
 import hashlib
 import os
 import random
@@ -70,7 +75,7 @@ PY_OPS = [
 ]
 SKIP_LINE = re.compile(r"^\s*(#|echo\b|printf\b|log\w*\b|plog\b|print\(|\"|'|raise\b|logger\.|_log\()")
 HEREDOC = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
-SLOW_TEST = 120.0  # seconds: slower tests are left out of the sample
+SLOW_TEST = 180.0  # seconds: slower tests are left out of the sample
 DEFAULT_SECONDS = 20.0
 CHILD = None  # the test that is running, so a signal can stop it
 JAIL = []  # the bubblewrap prefix, set in main()
@@ -166,7 +171,27 @@ def parses(path):
     return subprocess.run(["bash", "-n", path], capture_output=True, check=False).returncode == 0
 
 
-def candidates(path, lines, first, last):
+def copied_lines(root):
+    """Lines of code that stand in three or more code files."""
+    seen = collections.Counter()
+    for path in drlib.tracked(root):
+        if path.endswith(drlib.CODE_EXT) and not drlib.is_test(path):
+            seen.update({ln.strip() for ln in drlib.read(os.path.join(root, path)).split("\n") if len(ln.strip()) >= 16})
+    return {ln for ln, n in seen.items() if n >= 3}
+
+
+def in_string(line, pos):
+    """True when `pos` is inside a quoted string of the line (a message, not code)."""
+    quote = None
+    for ch in line[:pos]:
+        if quote is None and ch in "\"'":
+            quote = ch
+        elif ch == quote:
+            quote = None
+    return quote is not None
+
+
+def candidates(path, lines, first, last, copied=frozenset()):
     """(line number, operator, changed line) for lines of code: not a comment, a
     message, a here-document or a multi-line string, and only before a trailing
     comment."""
@@ -188,12 +213,12 @@ def candidates(path, lines, first, last):
             if m:
                 until = m.group(1)
                 continue
-        if not (first <= i <= last) or SKIP_LINE.match(line):
+        if not (first <= i <= last) or SKIP_LINE.match(line) or line.strip() in copied:
             continue
         code_end = line.find(" #") if line.find(" #") >= 0 else len(line)
         for pat, new in ops:
             m = re.search(pat, line)
-            if m and m.end() <= code_end:
+            if m and m.end() <= code_end and not (py and in_string(line, m.start())):
                 out.append((i, "%s→%s" % (m.group(0).strip(), new.strip()), line[: m.start()] + new + line[m.end() :]))
                 break
     return out
@@ -227,6 +252,7 @@ def main():
         drlib.die("no unit " + args.unit)
     texts = drlib.test_refs(root, tests)
     secs = durations(root)
+    copied = copied_lines(root)
     base = drlib.load_baseline(args.state).get(args.unit, ("", ""))[0] if args.state else ""
     code = [f for f in by_unit[args.unit] if f.endswith(drlib.CODE_EXT)]
     changed = set(drlib.changed_since(root, base, code)) if base else set()
@@ -270,7 +296,8 @@ def main():
         original = drlib.read(target)
         lines = original.split("\n")
         first, last = drlib.slice_range(root, args.unit, path)
-        cands = candidates(path, lines, first, last)
+        cands = candidates(path, lines, first, last, copied)
+        others = [t for t in mapped if t not in usable]
         rng.shuffle(cands)
         made = 0
         for line_no, op, mutated in cands:
@@ -283,8 +310,27 @@ def main():
                     fh.write("\n".join(patched))
                 if not parses(target):
                     continue
-                t0, result = time.time(), "survived"
-                for test in usable:
+                t0, result, ran = time.time(), "survived", []
+                # A change that passes the tests most about the file meets up to
+                # 4 more that name the file, those naming its function first.
+                fn = drlib.enclosing(path, original, line_no)
+                more = sorted(others, key=lambda t: (not (fn and re.search(r"\b%s\b" % re.escape(fn), texts[t])), about(t)))
+                extra = 0
+                for test in usable + more:
+                    second = test not in usable
+                    if second:
+                        if extra >= 4 or time.time() - started > args.budget:
+                            break
+                        if test not in baseline_ok:
+                            with open(target, "w", encoding="utf-8") as fh:
+                                fh.write(original)
+                            baseline_ok[test] = run_test(sandbox, test, max(90, 4 * secs.get(test, DEFAULT_SECONDS)), wrap, env) is True
+                            with open(target, "w", encoding="utf-8") as fh:
+                                fh.write("\n".join(patched))
+                        if not baseline_ok[test]:
+                            continue
+                        extra += 1
+                    ran.append(test)
                     passed = run_test(sandbox, test, max(90, 4 * secs.get(test, DEFAULT_SECONDS)), wrap, env)
                     if passed is None:
                         result = "timeout"
@@ -292,7 +338,7 @@ def main():
                     if not passed:
                         result = "killed"
                         break
-                record(path, line_no, op, lines[line_no - 1], mutated, usable, result, time.time() - t0)
+                record(path, line_no, op, lines[line_no - 1], mutated, ran, result, time.time() - t0)
                 made += 1
             finally:
                 with open(target, "w", encoding="utf-8") as fh:

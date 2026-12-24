@@ -108,7 +108,7 @@ cat >"$STUB" <<'STUBEOF'
 prompt="$(cat)"
 run="$(printf '%s\n' "$prompt" | sed -n 's/^RUN: //p' | head -1)"
 stage=review
-case "$prompt" in *"VERIFY_RESULT v1"*) stage=verify ;; esac
+case "$prompt" in *"VERIFY_RESULT v2"*) stage=verify ;; esac
 echo "$run.$stage ARGS: $*" >>"$STUB_LOG"
 mode="$(awk -F'\t' -v k="$run.$stage" '$1 == k {print $2}' "$STUB_MAP")"
 _env() { jq -n --arg r "$1" '{type:"result",is_error:false,total_cost_usd:0.5,result:$r}'; }
@@ -172,14 +172,14 @@ END_FINDING
 END" ;;
 noblock) _env "I found nothing worth a block." ;;
 crash) exit 3 ;;
-verdicts) _env "VERIFY_RESULT v1
+verdicts) _env "VERIFY_RESULT v2
 RUN: $run
-VERDICT|F1|CONFIRMED|lib/a.sh:3 has no number check
-VERDICT|F2|REFUTED|lib/a.sh:4 is the intended contract
+VERDICT|F1|CONFIRMED|P2|setting-off:SOME_FLAG|lib/a.sh:3 has no number check
+VERDICT|F2|REFUTED|-|default|lib/a.sh:4 is the intended contract
 END" ;;
-known) _env "VERIFY_RESULT v1
+known) _env "VERIFY_RESULT v2
 RUN: $run
-VERDICT|F1|KNOWN-LIMIT|docs/readme.md states it
+VERDICT|F1|KNOWN-LIMIT|-|default|docs/readme.md states it
 END" ;;
 *) exit 9 ;;
 esac
@@ -235,12 +235,27 @@ _assert "…and its verify is not run either" _has "$WORK/out/results.tsv" "$(pr
 _assert "ref check: quote at the cited line is ok" grep -q "$(printf 'F1\tP1\tbug\tlib/a.sh:3\tok')" "$WORK/out/res/ua.analyzer.findings.tsv"
 _assert "ref check: quote on another line is moved, with the true line" grep -q "$(printf 'F2\tP2\tfail-open\tlib/a.sh:15\tmoved')" "$WORK/out/res/ua.analyzer.findings.tsv"
 _assert "ref check: text that is not in the file is quote-missing" grep -q "$(printf 'lib/b.sh:3\tquote-missing')" "$WORK/out/res/ub.analyzer.findings.tsv"
-_assert "report: the confirmed finding is ranked" grep -q '| 1 | P1 | CONFIRMED | analyzer | `lib/a.sh:3`' "$WORK/out/README.md"
+_assert "report: the confirmed finding is ranked" grep -q '| 1 | P2 (reviewer P1, verifier P2) | CONFIRMED | analyzer | `lib/a.sh:3`' "$WORK/out/README.md"
 _assert "report: the refuted finding is not ranked" bash -c '! sed -n "/^## Ranked/,/^## Detail/p" "$1" | grep -q "always returns 0"' _ "$WORK/out/README.md"
 _assert "report: the refuted finding is listed as refuted" bash -c 'sed -n "/^## Refuted/,/^## Known/p" "$1" | grep -q "always returns 0"' _ "$WORK/out/README.md"
 _assert "report: the known limit is listed apart" bash -c 'sed -n "/^## Known limits/,/^## Not run/p" "$1" | grep -q "made up"' _ "$WORK/out/README.md"
 _assert "report: the run that did not run is named" _has "$WORK/out/README.md" "- x1.architect (review): malformed"
-_assert "ledger: the confirmed finding is open" grep -q "$(printf '\topen\tP1\tua\tbug\tlib/a.sh:3')" "$WORK/state/ledger.tsv"
+_assert "ledger: the confirmed finding is open, at the lower of the two ratings" grep -q "$(printf '\topen\tP2\tua\tbug\tlib/a.sh:3')" "$WORK/state/ledger.tsv"
+_assert "report: the verifier's own liveness is shown" _has "$WORK/out/README.md" "setting-off:SOME_FLAG"
+_assert "report: files read against files in scope" _has "$WORK/out/README.md" "Reviewers say they read"
+_assert "the verifier is not given the reviewer's scenario" _hasnt "$WORK/out/raw/ua.analyzer.claims.txt" "prints an error to stderr"
+_assert "…nor the reviewer's severity" _hasnt "$WORK/out/raw/ua.analyzer.claims.txt" "P1"
+_assert "a function and its caller are one defect; far-apart lines of another function are not" python3 - "$DRLIB" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("drlib", sys.argv[1]); d = importlib.util.module_from_spec(spec); spec.loader.exec_module(d)
+import os, tempfile
+root = tempfile.mkdtemp()
+body = ["update_phase() {", "  :", "}"] + ["# %d" % i for i in range(100)] + ["run_cycle() {", "  update_phase x", "}"] + ["# %d" % i for i in range(100)] + ["other_thing() {", "  true", "}"]
+open(os.path.join(root, "f.sh"), "w").write("\n".join(body) + "\n")
+mk = lambda line, quote: {"ref": "f.sh:%d" % line, "quote": quote, "claim": "c"}
+g = d.cluster([mk(2, "  : the body of it"), mk(105, "  self.update_phase(x)"), mk(206, "  true and nothing else")], root)
+sys.exit(0 if sorted(len(x["items"]) for x in g) == [1, 2] else 1)
+PY
 _assert "ledger: the refuted finding is refuted" grep -q "$(printf '\trefuted\tP2\tua')" "$WORK/state/ledger.tsv"
 _assert "baseline: a unit whose runs all ran is recorded" grep -q '^ua	' "$WORK/state/baseline.tsv"
 _assert "baseline: unit ub ran too" grep -q '^ub	' "$WORK/state/baseline.tsv"
@@ -273,7 +288,10 @@ DEEP_REVIEW_DATE=2099-01-01 bash "$SUT" --root "$R" --state "$WORK/state" --out 
 _assert "second run: the same finding is 'still open since'" _has "$WORK/out2/README.md" "still open since"
 bash "$SUT" --root "$R" --state "$WORK/state" --out "$WORK/out" --resume --stage synth >/dev/null 2>&1
 _assert "a second report of the same day keeps 'new'" _hasnt "$WORK/out/README.md" "still open since"
-_assert "second run: the facts file lists what is already known" _has "$WORK/out2/facts/ua.md" "[open, P1]"
+_assert "a resumed run keeps the commit it started on" grep -q "^Commit \`$(cut -c1-10 "$WORK/out/sha")\`" "$WORK/out/README.md"
+_assert "…which is not the newer HEAD" [ "$(head -1 "$WORK/out/sha")" != "$(git -C "$R" rev-parse HEAD)" ]
+_assert "a finding in a file that is not code does not break the report" python3 -c 'import importlib.util,sys;s=importlib.util.spec_from_file_location("d",sys.argv[1]);d=importlib.util.module_from_spec(s);s.loader.exec_module(d);sys.exit(0 if len(d.cluster([{"ref":"docs/readme.md:1","quote":"notes","claim":"c"}],sys.argv[2]))==1 else 1)' "$DRLIB" "$R"
+_assert "second run: the facts file lists what is already known" _has "$WORK/out2/facts/ua.md" "[open, P2]"
 _assert "ledger: one row per finding, not two" [ "$(grep -c 'lib/a.sh:3' "$WORK/state/ledger.tsv")" -eq 1 ]
 
 # ── Case 7: failures of the agent itself ────────────────────────────────────

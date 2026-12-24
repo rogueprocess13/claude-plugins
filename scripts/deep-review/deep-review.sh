@@ -174,7 +174,7 @@ _verify() {
     exit 0
   fi
   claims="$(awk -F'\t' '!/^#/ && NF == 13 {
-    printf "Claim %s (%s, %s) at %s\n  Quoted line: %s\n  Liveness, as claimed: %s\n  Claim: %s\n  Failure scenario: %s\n\n", $4, $5, $6, $7, $10, $9, $11, $12
+    printf "Claim %s (%s) at %s\n  Quoted line: %s\n  Claim: %s\n\n", $4, $6, $7, $10, $11
   }' "$fnd")"
   if [ -z "$claims" ]; then
     : >"$DR_OUT/res/$run.verdicts.tsv"
@@ -290,6 +290,9 @@ while IFS=$'\t' read -r target lens; do
 done <"$OUT/runs.tsv"
 [ "${#RUNS[@]}" -gt 0 ] || _die "no run matches --lens '$LENS' --only '$ONLY'"
 SHA="$(git -C "$ROOT" rev-parse HEAD)"
+# A resumed run keeps the commit it started on: the baseline must not claim
+# that commits made between two calls were reviewed.
+if [ "$RESUME" = true ] && [ -s "$OUT/sha" ]; then SHA="$(head -1 "$OUT/sha")"; else printf '%s\n' "$SHA" >"$OUT/sha"; fi
 export DR_ROOT="$ROOT" DR_OUT="$OUT" DR_SPECS="$SPECS"
 
 _want() { [ "$STAGE" = all ] || [ "$STAGE" = "$1" ]; }
