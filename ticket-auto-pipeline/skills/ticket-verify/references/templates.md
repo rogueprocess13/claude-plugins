@@ -52,7 +52,7 @@ Read only under the condition in SKILL.md Step 5 ("Report templates"), before th
 |---|---|
 | {criterion} | ✅ Pass |
 
-All acceptance criteria confirmed. PR {URL} opened against $BASE_BRANCH.
+All acceptance criteria confirmed. PR {URL} opened against {base}.
 ```
 
 ## UAT BLOCKED comment

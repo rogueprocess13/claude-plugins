@@ -574,7 +574,7 @@ Limits:
 
 Until that start-up check exists, nothing on this page is a protection: fleetd and its workers are one Linux user.
 
-### 13e. Who answered a hold (fleet-controller 0.144.0)
+### 13e. Who answered a hold (fleet-controller 0.145.0)
 
 A ticket that waits on a person's answer is released by a tracker comment that quotes the hold id. fleetd cannot see who typed a comment; it sees only the tracker user. By default it ignores every comment by the owner of `LINEAR_API_KEY`, because fleetd and every worker post with that key.
 

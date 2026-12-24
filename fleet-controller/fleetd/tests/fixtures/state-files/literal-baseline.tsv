@@ -31,8 +31,9 @@ observer.py	7
 # orchestration.py names the epic manifest (manifest.json under the
 # initiative's epic/ folder) once: the epic-child merge rule reads it
 # through worker_file's hardened reader and never writes it
-# (auto-mode-epic-child-merge).
-orchestration.py	1
+# (auto-mode-epic-child-merge), and the ticket manifest, read the same
+# way for the merge rule's environment-ticket block (environment-branches).
+orchestration.py	2
 otel.py	5
 # phase_dispatch.py: 5 since control-enforcement E3 (0.138.0): the prompt of a managed worker names answers.json and notes.md to the worker. Words only, no path is built or opened.
 phase_dispatch.py	5

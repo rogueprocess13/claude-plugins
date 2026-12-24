@@ -1149,6 +1149,7 @@ INTEGRATION_BRANCH=""
 BRANCH_SOURCE=""
 UAT_POLICY=""
 MERGE_POLICY=""
+TICKET_ENV=""
 TICKET_TITLE=""
 VERIFY_ATTEMPTS=0
 VERIFY_LAST=""
@@ -1167,6 +1168,8 @@ if [ -s "$LOG_VIEW" ]; then
     BRANCH_SOURCE=$(echo "$_branch_ctx" | sed -n 's/.*source=\([^;]*\).*/\1/p')
     UAT_POLICY=$(echo "$_branch_ctx" | sed -n 's/.*uat-policy=\([^;]*\).*/\1/p')
     MERGE_POLICY=$(echo "$_branch_ctx" | sed -n 's/.*merge-policy=\([^;]*\).*/\1/p')
+    # environment-branches: an older line has no env= and reads as empty.
+    TICKET_ENV=$(echo "$_branch_ctx" | sed -n 's/.*;env=\([^;]*\).*/\1/p')
   fi
 fi
 
@@ -1339,5 +1342,6 @@ DETECT_RESUME_RESULT
   RECONCILE_CYCLE:    ${RECONCILE_CYCLE}
   PR_FEEDBACK_CYCLE:  ${PR_FEEDBACK_CYCLE}
   PLAN_REVIEW:        ${PLAN_REVIEW}
+  TICKET_ENV:         ${TICKET_ENV:-}
 END_DETECT_RESUME_RESULT
 EOF
