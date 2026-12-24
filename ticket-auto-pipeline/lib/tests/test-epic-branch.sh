@@ -604,6 +604,22 @@ test_sync_conflict() {
 }
 _run "conflict leaves branch untouched and exits non-zero" test_sync_conflict
 
+# _push_from_second_clone <branch> <file>
+# Puts one commit on origin's <branch> from a second clone, the way a pull
+# request merged on GitHub does: origin moves, the fixture's local ref does not.
+_push_from_second_clone() {
+  local branch="$1" file="$2"
+  local clone="$FIXTURE_DIR/second-$RANDOM"
+  git clone -q "$ORIGIN_REPO" "$clone" >/dev/null 2>&1 || return 1
+  git -C "$clone" config user.email "test@test.com"
+  git -C "$clone" config user.name "Test"
+  git -C "$clone" checkout -q "$branch" 2>/dev/null || return 1
+  echo "$file" >"$clone/$file"
+  git -C "$clone" add -A
+  git -C "$clone" commit -q -m "add $file" --no-gpg-sign || return 1
+  git -C "$clone" push -q origin "$branch" >/dev/null 2>&1 || return 1
+}
+
 echo ""
 echo "=== Readiness tests ==="
 echo ""
@@ -921,6 +937,66 @@ test_pr_proceeds_when_epic_branch_has_commits() {
   return 0
 }
 _run "PR proceeds when epic branch has commits beyond base" test_pr_proceeds_when_epic_branch_has_commits
+
+# Child pull requests merge into the epic branch on GitHub: origin's epic
+# branch moves and the local ref, created at the base, does not. The
+# integration PR must still open (FLEET_EPIC_AUTO_PR on).
+test_pr_opens_when_only_origin_epic_branch_has_commits() {
+  _setup_fixture
+
+  ensure_epic_branch "CRE-100" "$FIXTURE_REPO" 2>&1 || return 1
+  _seed_ready_epic_manifest
+  _push_from_second_clone "epic/test-branch" "child.txt" || return 1
+  git -C "$FIXTURE_REPO" fetch -q origin >/dev/null 2>&1
+  git -C "$FIXTURE_REPO" remote set-url origin "git@github.com:test-org/test-repo.git"
+
+  GH_PR_CREATE_MARKER=$(mktemp)
+  rm -f "$GH_PR_CREATE_MARKER"
+  export GH_PR_CREATE_MARKER
+  gh() {
+    case "$1" in
+    pr)
+      case "$2" in
+      list) echo "" ;;
+      create)
+        touch "$GH_PR_CREATE_MARKER"
+        echo "https://github.com/test/repo/pull/99"
+        ;;
+      esac
+      ;;
+    esac
+  }
+  export -f gh
+
+  FLEET_EPIC_AUTO_PR=true epic_branch_open_pr "CRE-100" "$FIXTURE_REPO" 2>&1 || {
+    _cleanup_ready_epic_manifest
+    return 1
+  }
+
+  [ -f "$GH_PR_CREATE_MARKER" ] || {
+    echo "  PR not opened although origin's epic branch has commits beyond base" >&2
+    _cleanup_ready_epic_manifest
+    return 1
+  }
+  rm -f "$GH_PR_CREATE_MARKER"
+
+  # Once the base holds those commits (the integration PR was merged) there
+  # is nothing to integrate, also while the local base ref is still behind.
+  git -C "$FIXTURE_REPO" update-ref refs/remotes/origin/main refs/remotes/origin/epic/test-branch
+  FLEET_EPIC_AUTO_PR=true epic_branch_open_pr "CRE-100" "$FIXTURE_REPO" 2>&1 || {
+    _cleanup_ready_epic_manifest
+    return 1
+  }
+  if [ -f "$GH_PR_CREATE_MARKER" ]; then
+    echo "  PR opened although origin's base already holds the epic's commits" >&2
+    rm -f "$GH_PR_CREATE_MARKER"
+    _cleanup_ready_epic_manifest
+    return 1
+  fi
+  _cleanup_ready_epic_manifest
+  return 0
+}
+_run "PR opens when only origin's epic branch has commits beyond base" test_pr_opens_when_only_origin_epic_branch_has_commits
 
 # auto-mode-epic-child-merge (D7): the integration PR body lists the children
 # the pipeline merged into the epic branch, in fixed words and digits only.

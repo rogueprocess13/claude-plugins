@@ -154,7 +154,8 @@ _resolve_ref() {
 }
 
 # _epic_branch_has_commits <repo_path> <branch> <base>
-# Returns 0 when the epic branch carries at least one commit beyond base.
+# Returns 0 when the epic branch, local or origin's, carries at least one
+# commit beyond base.
 #
 # Returns 1 when it carries none, and also when either ref cannot be resolved.
 # The repo set enumerated for an epic is every repo under REPOS_ROOT, which
@@ -171,6 +172,18 @@ _epic_branch_has_commits() {
   base_ref=$(_resolve_ref "$repo_path" "$base") || return 1
 
   count=$(control_git "$repo_path" rev-list --count "$base_ref..$branch_ref" 2>/dev/null) || return 1
+  [ "${count:-0}" -le 0 ] || return 0
+
+  # The local epic ref is created at the base and nothing moves it when child
+  # pull requests merge on GitHub: origin's epic branch is then the one with
+  # the commits. Judge it against origin's base, so an epic branch the base
+  # already holds stays "nothing to integrate" while the local base is behind.
+  [ "$branch_ref" != "origin/$branch" ] || return 1
+  control_git "$repo_path" rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null 2>&1 || return 1
+  if control_git "$repo_path" rev-parse --verify --quiet "refs/remotes/origin/$base" >/dev/null 2>&1; then
+    base_ref="origin/$base"
+  fi
+  count=$(control_git "$repo_path" rev-list --count "$base_ref..origin/$branch" 2>/dev/null) || return 1
   [ "${count:-0}" -gt 0 ]
 }
 
