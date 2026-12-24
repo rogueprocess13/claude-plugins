@@ -2272,6 +2272,9 @@ _LOOP_COUNTER_PATTERNS = {
     'ITERATION': 'PR-REVIEW|pr-review|done|WARN',
     'PR_FEEDBACK_CYCLE': 'PR-REVIEW|pr-reconcile|done|cycle#',
 }
+# merge-at-reviewed-commit (D6): one marker before each review that runs
+# again (lib/rereview.sh, `route_rereview`); counted on request only.
+_REREVIEW_COUNTER_PATTERN = 'META|rereview|info|'
 
 # Message prefixes of the synthetic `VERIFY|verify|fail|` closes
 # detect-resume.sh writes for an abandoned bracket. Mirrors
@@ -2452,7 +2455,7 @@ def _verify_attempt_count(log_lines, ctl_lines=None, reset_line=None):
 
 def resolve_loop_counters(log_lines, ctl_lines=None, noted_lines=None,
                           since_line=0, since_ts='', start_point=0,
-                          whole_lines=None):
+                          whole_lines=None, rereview=False):
     """The four loop-cap counters `evaluate_loop` reads, derived from the log.
 
     Ports `detect-resume.sh`'s four counters exactly — ITERATION,
@@ -2478,7 +2481,14 @@ def resolve_loop_counters(log_lines, ctl_lines=None, noted_lines=None,
     PR_FEEDBACK_CYCLE and RECONCILE_CYCLE count the lines after the point;
     VERIFY_ATTEMPTS resets at the line of the shared budget
     (`start_book.verify_reset`).
+
+    `rereview`: also `REREVIEW_CYCLE`, the `META|rereview` markers
+    (merge-at-reviewed-commit, D6), counted by the same rules. Left out by
+    default: the four counters are detect-resume.sh's.
     """
+    patterns = dict(_LOOP_COUNTER_PATTERNS)
+    if rereview:
+        patterns['REREVIEW_CYCLE'] = _REREVIEW_COUNTER_PATTERN
     if start_point > 0:
         reset = _start_book.verify_reset(
             log_lines if whole_lines is None else whole_lines, ctl_lines,
@@ -2487,7 +2497,7 @@ def resolve_loop_counters(log_lines, ctl_lines=None, noted_lines=None,
         counted = log_lines[start_point:]
         counters = {
             name: sum(1 for line in counted if _retro_anchored(line, literal))
-            for name, literal in _LOOP_COUNTER_PATTERNS.items()
+            for name, literal in patterns.items()
         }
         counters['RECONCILE_CYCLE'] = _distinct_reconcile_cycles(counted)
         counters['VERIFY_ATTEMPTS'] = _verify_attempt_count(
@@ -2499,7 +2509,7 @@ def resolve_loop_counters(log_lines, ctl_lines=None, noted_lines=None,
         counters = {
             name: sum(1 for line in log_lines
                       if _retro_anchored(line, literal))
-            for name, literal in _LOOP_COUNTER_PATTERNS.items()
+            for name, literal in patterns.items()
         }
         counters['RECONCILE_CYCLE'] = _distinct_reconcile_cycles(log_lines)
         counters['VERIFY_ATTEMPTS'] = _verify_attempt_count(log_lines,
@@ -2513,14 +2523,16 @@ def resolve_loop_counters(log_lines, ctl_lines=None, noted_lines=None,
         # fleetd recorded, so deleting log lines cannot reopen a loop. A
         # forged line can still raise a count: stricter, never looser.
         for name in NOTED_LOOP_COUNTERS:
-            literal = _LOOP_COUNTER_PATTERNS[name]
+            if name not in patterns:
+                continue
+            literal = patterns[name]
             counters[name] = max(counters[name], sum(
                 1 for line in noted_lines if _retro_anchored(line, literal)))
     return counters
 
 
 # The loop counters whose lines fleetd writes itself (STEP_4_6, STEP_5_5).
-NOTED_LOOP_COUNTERS = ('ITERATION', 'PR_FEEDBACK_CYCLE')
+NOTED_LOOP_COUNTERS = ('ITERATION', 'PR_FEEDBACK_CYCLE', 'REREVIEW_CYCLE')
 
 
 _RECONCILE_CYCLE_RE = re.compile(r'^[^|]*\|GATE\|reconcile\|done\|cycle#(\d*)')
@@ -2806,6 +2818,92 @@ def route_pr_feedback(table, feedback, counters, detail='pr-review passed'):
                 1, loop_decision.gate_stop_code, loop_decision.detail)
         return _advance('STEP_5_5', 'a person commented on the pull request')
     return _advance('STEP_5', detail)
+
+
+# ── Back to review (merge-at-reviewed-commit, design D6) ─────────────────
+#
+# A merge that found the pull request off the commit the review saw (a push
+# or a base change after it) is not a person's stop: the ticket goes back to
+# STEP_4_6's pr-review spawn, with no pr-iterate and no implement, and the
+# merge runs again after it. The codes, the counter, the setting and the
+# gate-stop code are the table's (`STEP_4_6.rereview`); lib/rereview.sh is
+# the manual router's copy of the rule.
+
+REREVIEW_STEP = 'STEP_4_6'
+_REREVIEW_PR_SET = re.compile(
+    r'([A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+): PR ([1-9][0-9]{0,8}) ')
+_REREVIEW_PR_ONE = re.compile(r'PR ([1-9][0-9]{0,8})(?: |\Z)')
+_REREVIEW_REPO = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+\Z')
+
+
+def rereview_spec(table):
+    """STEP_4_6's `rereview` entry of the table."""
+    spec = (table.get(REREVIEW_STEP) or {}).get('rereview')
+    if not isinstance(spec, dict) or not spec.get('gate_stop_code'):
+        raise DispatchTableError('STEP_4_6 declares no rereview entry')
+    return spec
+
+
+def rereview_codes(table):
+    return tuple(rereview_spec(table).get('codes') or ())
+
+
+def rereview_max(table, environ=None):
+    """`PR_REREVIEW_MAX`: digits only (at most 4), else the table's
+    default (2), as lib/rereview.sh reads it."""
+    spec = rereview_spec(table)
+    raw = (os.environ if environ is None else environ).get(
+        spec.get('max_setting') or 'PR_REREVIEW_MAX', '')
+    if re.fullmatch(r'[0-9]{1,4}', raw or ''):
+        return int(raw)
+    return int(spec.get('max_default', 2))
+
+
+def rereview_pr(detail, log_lines=()):
+    """`<owner/repo>#<n>` of the pull request a merge skip names:
+    `<owner/repo>: PR <n> ...` for one of a set, `PR <n> ...` for one
+    alone (its repository then from the review's record), else
+    'unknown'."""
+    text = str(detail or '')
+    rest = text.split(': ', 1)[1] if ': ' in text else ''
+    found = _REREVIEW_PR_SET.match(rest)
+    if found:
+        return '%s#%s' % found.groups()
+    found = _REREVIEW_PR_ONE.match(rest)
+    if not found:
+        return 'unknown'
+    number, repo = found.group(1), 'unknown'
+    for line in log_lines or ():
+        fields = str(line).rstrip('\r\n').split('|')
+        if fields[1:4] == ['META', 'pr-reviewed', 'info'] and len(fields) > 4:
+            ref = fields[4].split(' ', 1)[0]
+            name, _, n = ref.rpartition('#')
+            if n == number and _REREVIEW_REPO.match(name):
+                repo = name
+    return '%s#%s' % (repo, number)
+
+
+def rereview_marker(pr, code, cycle):
+    """The marker line (no timestamp) written before the review runs
+    again."""
+    return '|META|rereview|info|%s reason=%s cycle=%d' % (pr, code, cycle)
+
+
+def route_rereview(table, code, counters, pr='unknown', environ=None):
+    """Where a merge skip with a re-review `code` goes: `(NextStep, cycle)`.
+    `counters['REREVIEW_CYCLE']` is the markers counted so far; the next
+    one is `cycle`. Past `PR_REREVIEW_MAX` a terminal with the table's
+    gate-stop code (cycle 0, no marker); else STEP_4_6's spawn."""
+    spec = rereview_spec(table)
+    cycle = int((counters or {}).get(spec.get('counter')
+                                     or 'REREVIEW_CYCLE', 0)) + 1
+    cap = rereview_max(table, environ)
+    if cycle > cap:
+        return _terminal(1, spec['gate_stop_code'],
+                         f'{pr} moved off its reviewed commit after {cap} '
+                         f're-reviews ({code})'), 0
+    return _advance(REREVIEW_STEP, f'{pr} is not at its reviewed commit '
+                                   f'({code}), review again'), cycle
 
 
 # `plan-review.sh`'s answers (`PLAN_REVIEW_READY=skip` from `prepare`,

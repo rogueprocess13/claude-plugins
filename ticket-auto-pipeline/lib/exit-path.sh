@@ -267,7 +267,8 @@ _derive_failure_class_evidence() {
   case "$exit_path" in
   pr-feedback-exhausted | pr-review-exhausted | \
     gate-stop:PR_FEEDBACK_EXHAUSTED* | gate-stop:PR_REVIEW_EXHAUSTED* | \
-    gate-stop:PR_REVIEW_VERDICT_UNPARSEABLE* | gate-stop:ADVERSARIAL_BLOCKED*)
+    gate-stop:PR_REVIEW_VERDICT_UNPARSEABLE* | gate-stop:ADVERSARIAL_BLOCKED* | \
+    gate-stop:REVIEW_HEAD_UNSTABLE*)
     echo "review_failure"
     return
     ;;

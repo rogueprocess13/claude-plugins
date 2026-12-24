@@ -1223,6 +1223,80 @@ class FeedbackRouteTest(_Base):
 
 # ── the terminal lines fleetd writes ────────────────────────────────────────
 
+class RereviewRouteTest(_Base):
+    """merge-at-reviewed-commit (D6): a merge that finds the pull request
+    off its reviewed commit sends the ticket back to STEP_4_6's PR review,
+    with the `META|rereview` marker; past PR_REREVIEW_MAX the table's
+    gate-stop."""
+
+    def _act(self):
+        with mock.patch.object(self.sup, '_act_on_next_step_locked') as act:
+            self._reap()
+        return act.call_args[0][1]
+
+    def test_a_moved_head_goes_back_to_review(self):
+        self._ticket(reviewed='moved')
+        decision = self._act()
+        self.assertEqual((decision.kind, decision.step_id),
+                         (phase_mod.NEXT_ADVANCE, 'STEP_4_6'))
+        self.assertEqual(self._gh_calls('pr merge'), [])
+        self.assertIn('|META|pr-auto-merge|skip|REVIEWED_HEAD_MOVED: ',
+                      self._log())
+        self.assertIn('|META|rereview|info|acme/app#12 '
+                      'reason=REVIEWED_HEAD_MOVED cycle=1', self._log())
+        # No give-up and no notice: it is not a person's stop.
+        self.assertNotIn('given up', self._log())
+
+    def test_a_moved_base_goes_back_to_review(self):
+        self._ticket(reviewed='base-moved')
+        decision = self._act()
+        self.assertEqual(decision.step_id, 'STEP_4_6')
+        self.assertIn('reason=REVIEWED_BASE_MOVED cycle=1', self._log())
+
+    def test_past_the_cap_it_gate_stops(self):
+        self._ticket(reviewed='moved')
+        with open(self.log_file, 'a') as fh:
+            for k in (1, 2):
+                fh.write(f'2026-10-01T00:00:00Z|META|rereview|info|'
+                         f'acme/app#12 reason=REVIEWED_HEAD_MOVED '
+                         f'cycle={k}\n')
+        decision = self._act()
+        self.assertEqual((decision.kind, decision.gate_stop_code),
+                         (phase_mod.NEXT_TERMINAL, 'REVIEW_HEAD_UNSTABLE'))
+        self.assertEqual(self._log().count('|META|rereview|'), 2)
+
+    def test_the_cap_is_the_setting(self):
+        self._ticket(reviewed='moved')
+        with open(self.log_file, 'a') as fh:
+            for k in (1, 2):
+                fh.write(f'2026-10-01T00:00:00Z|META|rereview|info|'
+                         f'acme/app#12 reason=REVIEWED_HEAD_MOVED '
+                         f'cycle={k}\n')
+        with mock.patch.dict(os.environ, {'PR_REREVIEW_MAX': '3'}):
+            decision = self._act()
+        self.assertEqual(decision.step_id, 'STEP_4_6')
+        self.assertIn('cycle=3', self._log())
+
+    def test_a_re_review_does_not_raise_iteration(self):
+        self._ticket(reviewed='moved')
+        self._act()
+        lines = self._log().splitlines()
+        counters = phase_mod.resolve_loop_counters(lines, rereview=True)
+        self.assertEqual(counters['ITERATION'], 0)
+        self.assertEqual(counters['REREVIEW_CYCLE'], 1)
+
+    def test_a_log_with_no_record_merges_with_the_warn_line(self):
+        # D1 option A, this release (task 4.6): no META|pr-reviewed line at
+        # all merges at the live head and says so; no re-review.
+        self._ticket(reviewed='none')
+        decision = self._act()
+        self.assertEqual(decision.step_id, 'STEP_5')
+        self.assertEqual(len(self._gh_calls('pr merge')), 1)
+        self.assertIn('|META|merge-rule|warn|reviewed-commit-unrecorded: '
+                      'merged at the live head', self._log())
+        self.assertNotIn('|META|rereview|', self._log())
+
+
 class ReviewTerminalTest(_Base):
 
     def test_a_passed_review_writes_the_ok_terminal(self):

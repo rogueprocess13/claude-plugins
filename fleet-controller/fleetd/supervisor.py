@@ -8438,7 +8438,7 @@ class Supervisor:
             return ''
         return 'NOT_READY' if self._facts is None else 'FACTS_PENDING'
 
-    def _loop_counters(self, tid, lines, log_file):
+    def _loop_counters(self, tid, lines, log_file, rereview=False):
         """`phase_dispatch.resolve_loop_counters` for the ticket. Counted
         from the latest start record, so each time a person starts the
         ticket the limits begin again. Managed: the ledger's. Not managed:
@@ -8465,7 +8465,8 @@ class Supervisor:
                          else ''}
         return _phase_mod.resolve_loop_counters(
             lines, _phase_mod.read_verify_ctl(log_file) if ctl is None
-            else ctl, noted_lines=_noted_step_lines(tid), **since)
+            else ctl, noted_lines=_noted_step_lines(tid), rereview=rereview,
+            **since)
 
     # ── Start records, not managed (dispatch-faults-everywhere R1) ───────
 
@@ -13488,6 +13489,11 @@ class Supervisor:
         if result.status not in (_orchestration_mod.SKIPPED,
                                  _orchestration_mod.FAILED):
             return
+        if (_post_dispatch_mod is not None
+                and _post_dispatch_mod.rereview(record) is not None):
+            # merge-at-reviewed-commit (D6): the ticket goes back to review
+            # (`_settle_record_locked`); nothing is given up.
+            return
         code = _merge_answer_code(result.status, result.detail,
                                   getattr(result, 'code', ''))
         log_file = record.get('log_file', '')
@@ -14467,6 +14473,18 @@ class Supervisor:
         """A record with no item left: apply the feedback check's answer to
         `decision`, move the stored position, close the record. Returns the
         decision to act on."""
+        rereview = _post_dispatch_mod.rereview(record)
+        if (rereview is not None
+                and decision.kind == _phase_mod.NEXT_ADVANCE
+                and record.get('step') in _post_dispatch_mod.FEEDBACK_STEPS):
+            decision = self._rereview_route_locked(tid, table, record,
+                                                   rereview, counters)
+            if (decision.kind == _phase_mod.NEXT_ADVANCE
+                    and decision.step_id):
+                _store_record_position(str(self._state_dir), tid,
+                                       decision.step_id, source='dispatch')
+            _post_dispatch_mod.finish(str(self._state_dir), record)
+            return decision
         feedback = _post_dispatch_mod.feedback(record)
         if (feedback and decision.kind == _phase_mod.NEXT_ADVANCE
                 and record.get('step') in _post_dispatch_mod.FEEDBACK_STEPS):
@@ -14481,6 +14499,28 @@ class Supervisor:
                 _store_record_position(str(self._state_dir), tid,
                                        decision.step_id, source='dispatch')
         _post_dispatch_mod.finish(str(self._state_dir), record)
+        return decision
+
+    def _rereview_route_locked(self, tid, table, record, rereview, counters):
+        """merge-at-reviewed-commit (D6): the merge found the pull request
+        off the commit the review saw. Back to STEP_4_6's PR review, with
+        the `META|rereview` marker written first; past PR_REREVIEW_MAX the
+        table's gate-stop terminal. The counter is counted again from the
+        log (after a person's start point, floored by fleetd's own noted
+        markers), never taken from the counters of the finished step."""
+        code, detail = rereview
+        log_file = record.get('log_file', '')
+        lines = _log_lines(log_file)
+        counters = self._loop_counters(tid, lines, log_file, rereview=True)
+        pr = _phase_mod.rereview_pr(detail, lines)
+        decision, cycle = _phase_mod.route_rereview(table, code, counters,
+                                                    pr=pr)
+        if cycle:
+            _orchestration_mod._append(
+                log_file, _phase_mod.rereview_marker(pr, code, cycle),
+                note=_control_lines.STEP_RESULT, tid=tid)
+        print(f"fleetd[{os.getpid()}]: {tid} back to review "
+              f"({code}, cycle {cycle or 'past the cap'})", file=sys.stderr)
         return decision
 
     def _finish_post_dispatch_locked(self, tid, table, decision,
