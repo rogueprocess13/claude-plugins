@@ -367,6 +367,11 @@ out=$(bash "$VM" "$TID" --ticket-dir "$TD" --root "$TICKETS_ROOT" --no-log)
 got=$(source "$VM" && _vm_text_without_briefs "$(cat "$TD/simple-fix.md")")
 grep -q '^## Other$' <<<"$got" && grep -q 'mvn clean install' <<<"$got" && ! grep -q 'Verify mode: browser' <<<"$got" &&
   _ok "the heading that ends a brief, and the text after it, are kept" || _ko "text after the ending heading: $got"
+# The closing line wins over a heading inside the brief: a closed brief is
+# dropped whole, whatever its body holds.
+printf '# Simple fix\nRun mvn test; expect BUILD SUCCESS.\n\n## Verification #1\n\n### Observed\nfailed\n\n## Notes\nVerify mode: browser\nClick the Save button and take a snapshot.\n\n<!-- /REMEDIATION_BRIEF -->\n' >"$TD/simple-fix.md"
+out=$(bash "$VM" "$TID" --ticket-dir "$TD" --root "$TICKETS_ROOT" --no-log)
+[ "$out" = "VERIFY_MODE=build-only" ] && _ok "a closed brief with a heading in its body is dropped whole" || _ko "closed brief with an inner heading: $out"
 _ws_rm
 
 echo "=== gate-check.sh scores through verify-readiness.sh (no second classifier) ==="

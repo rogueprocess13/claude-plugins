@@ -325,15 +325,18 @@ _vm_text_without_decisions() {
 }
 
 # _vm_text_without_briefs <text> — the text without the failure briefs that
-# ticket-verify Step 7c5 appends to the plan (remediation-append.sh): each
-# `## Verification #<N>` heading up to its `<!-- /REMEDIATION_BRIEF -->`
-# line. The brief is verify's own text ("Snapshot excerpt", "Test user"),
-# never the ticket's, so it must not move the shape of the next attempt. A
-# block ends at its closing line or at the next `## ` heading that is not a
-# `## Verification #` one, whichever comes first, and its lines are dropped
-# in both cases (the heading that ends it is kept). Only a block that runs
-# to the end of the text with neither is kept: nothing says where it ends,
-# and the text after the plan (context.md, the description) must be read.
+# ticket-verify Step 7c5 appends to the plan (remediation-append.sh). The
+# brief is verify's own text ("Snapshot excerpt", "Test user"), never the
+# ticket's, so it must not move the shape of the next attempt. A block
+# starts at a `## Verification #<N>` heading and reaches to the next such
+# heading or the end of the text.
+#   With a `<!-- /REMEDIATION_BRIEF -->` line in it: everything from the
+#     heading through that line is dropped, whatever headings are inside.
+#   With none: it is dropped up to its first other `## ` heading; that
+#     heading and what follows are read.
+#   With neither, at the end of the text: kept as it is. Nothing says where
+#     it ends, and the text after the plan (context.md, the description)
+#     must be read.
 _vm_text_without_briefs() {
   case $'\n'"${1:-}" in
   *$'\n## Verification #'*) ;;
@@ -342,26 +345,22 @@ _vm_text_without_briefs() {
     return 0
     ;;
   esac
-  local line held="" in=0 out=""
+  # held: the open block; rest: its part from the first other heading on.
+  local line held="" rest="" in=0 out=""
   while IFS= read -r line || [ -n "$line" ]; do
-    if [ "$in" = 1 ]; then
-      if [ "$line" = '<!-- /REMEDIATION_BRIEF -->' ]; then
-        in=0 held=""
-      elif [[ "$line" == '## '* ]] && [[ "$line" != '## Verification #'[0-9]* ]]; then
-        # The next heading that is not a brief's ends the block too: the
-        # block is dropped, the heading and what follows are read.
-        in=0 held=""
-        out+="$line"$'\n'
-      else
-        held+="$line"$'\n'
-      fi
-    elif [[ "$line" == '## Verification #'[0-9]* ]]; then
-      in=1 held="$line"$'\n'
-    else
+    if [[ "$line" == '## Verification #'[0-9]* ]]; then
+      out+="$rest"
+      in=1 held="$line"$'\n' rest=""
+    elif [ "$in" = 0 ]; then
       out+="$line"$'\n'
+    elif [ "$line" = '<!-- /REMEDIATION_BRIEF -->' ]; then
+      in=0 held="" rest=""
+    else
+      held+="$line"$'\n'
+      if [ -n "$rest" ] || [[ "$line" == '## '* ]]; then rest+="$line"$'\n'; fi
     fi
   done <<<"${1:-}"
-  printf '%s%s' "$out" "$held"
+  printf '%s%s' "$out" "${rest:-$held}"
 }
 
 _vm_found() { case "${1:-0}" in "" | 0) return 1 ;; *) return 0 ;; esac }
