@@ -29,7 +29,10 @@
 # Env: DEEP_REVIEW_CLAUDE_BIN (claude), DEEP_REVIEW_MODEL_DEEP (opus: analyzer,
 #      security, architect, big-picture), DEEP_REVIEW_MODEL_FAST (sonnet: qa and
 #      verify), DEEP_REVIEW_BUDGET_DEEP_USD (8) and DEEP_REVIEW_BUDGET_FAST_USD (3)
-#      per run, DEEP_REVIEW_TOTAL_CAP_USD (200) for the whole output folder,
+#      per run, DEEP_REVIEW_TOTAL_CAP_USD (200) for the whole output folder
+#      (dollars are the agents' own estimate at API prices; on a subscription
+#      login nothing is billed and the cap guards the usage allowance),
+#      DEEP_REVIEW_ALLOW_API_BILLING (set to run with an API key in the environment),
 #      DEEP_REVIEW_TIMEOUT seconds per run (2400), DEEP_REVIEW_ROTATE (6),
 #      DEEP_REVIEW_TMPDIR (~/.cache/claude-plugins-deep-review, the mutation
 #      checkout), DEEP_REVIEW_WRAP (the command each mutation test runs under,
@@ -257,6 +260,13 @@ if [ "$LIST" = true ]; then
 fi
 [ -z "${CI:-}" ] || _die "refusing to run in CI: this spends a person's model budget"
 command -v jq >/dev/null || _die "jq is required"
+# The agents use the person's own Claude login. With an API key or a cloud
+# provider in the environment the same runs would be billed per token, so that
+# needs a plain yes.
+if [ -z "${DEEP_REVIEW_ALLOW_API_BILLING:-}" ] && [ -z "${DEEP_REVIEW_CLAUDE_BIN:-}" ] &&
+  [ -n "${ANTHROPIC_API_KEY:-}${ANTHROPIC_AUTH_TOKEN:-}${CLAUDE_CODE_USE_BEDROCK:-}${CLAUDE_CODE_USE_VERTEX:-}" ]; then
+  _die "an API key or cloud provider is set, so these runs would be billed per token; unset it to use the subscription login, or set DEEP_REVIEW_ALLOW_API_BILLING=1"
+fi
 
 mkdir -p "$OUT/raw" "$OUT/res" "$OUT/files" "$OUT/facts" "$STATE" || exit 2
 OUT="$(cd "$OUT" && pwd)"
@@ -361,5 +371,5 @@ notrun=$(cut -f3 "$OUT/results.tsv" | grep -c '^not_run')
 if _want synth; then
   python3 "$DRLIB" --root "$ROOT" synth --out "$OUT" --state "$STATE" --sha "$SHA" --date "$(date +%F)" >&2 || exit 2
 fi
-echo "deep-review: ${#RUNS[@]} run(s), not run (review or verify): $notrun, spent \$$(_spent) — $OUT/README.md" >&2
+echo "deep-review: ${#RUNS[@]} run(s), not run (review or verify): $notrun, usage \$$(_spent) at API prices — $OUT/README.md" >&2
 [ "$notrun" -eq 0 ]

@@ -32,7 +32,7 @@ _hasnt() { ! grep -qF -- "$2" "$1"; }
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-unset CI DEEP_REVIEW_KIT
+unset CI DEEP_REVIEW_KIT ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
 
 # ── Case 1: the real units.tsv covers every code file of this repository ────
 python3 "$DRLIB" --root "$REPO_ROOT" units --check >/dev/null 2>"$WORK/err"
@@ -246,7 +246,7 @@ _assert "baseline: a unit whose runs all ran is recorded" grep -q '^ua	' "$WORK/
 _assert "baseline: unit ub ran too" grep -q '^ub	' "$WORK/state/baseline.tsv"
 _assert "a claim with & in it reaches the verifier as it is" _has "$WORK/out/raw/ua.analyzer.verify.prompt" '[ "$1" -eq 1 ] && echo one'
 _assert "no placeholder is left in a prompt" bash -c '! grep -qE "\{(RUN|SCOPE|FILES|FACTS|SPECS|CLAIMS)\}" "$1"/raw/*.prompt' _ "$WORK/out"
-_assert "the spend is summed from the agents' answers" _has "$WORK/stderr" 'spent $3 '
+_assert "the spend is summed from the agents' answers" _has "$WORK/stderr" 'usage $3 at API prices'
 
 # ── Case 5: --resume runs only what did not run ─────────────────────────────
 : >"$STUB_LOG"
@@ -296,6 +296,10 @@ _assert "a cross run goes only with the units it names" [ "$(python3 "$DRLIB" --
 DEEP_REVIEW_TOTAL_CAP_USD=0 bash "$SUT" --root "$R" --state "$WORK/state4" --out "$WORK/out4" --no-mutate --only ua >/dev/null 2>&1
 _assert "total cap reached: not run" _has "$WORK/out4/results.tsv" "not_run:total-cap"
 _assert "total cap reached: no agent started" [ ! -s "$STUB_LOG" ]
+
+DEEP_REVIEW_CLAUDE_BIN="" ANTHROPIC_API_KEY=x bash "$SUT" --root "$R" --state "$WORK/state6" --out "$WORK/out6" --no-mutate --only ua >/dev/null 2>"$WORK/stderr"
+_assert "an API key in the environment: refused, exit 2" [ $? -eq 2 ]
+_assert "…with the reason" _has "$WORK/stderr" "billed per token"
 
 # ── Case 8: the mutation sample tells a real test from a hollow one ─────────
 BOX="$WORK/box"
