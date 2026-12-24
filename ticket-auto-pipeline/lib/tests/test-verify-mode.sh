@@ -350,13 +350,23 @@ printf '# Simple fix\nRun mvn test; expect BUILD SUCCESS.\n\n## Verification #1\
 out=$(bash "$VM" "$TID" --ticket-dir "$TD" --root "$TICKETS_ROOT" --no-log)
 [ "$out" = "VERIFY_MODE=browser" ] && _ok "a section with no closing marker is not dropped" || _ko "no closing marker: $out"
 # An unclosed section, then plan text under its own heading, then a closed
-# brief: only the closed brief is dropped.
+# brief: the text under that heading is kept.
 printf '# Simple fix\nRun mvn test; expect BUILD SUCCESS.\n\n## Verification #1\n\ncut short\n\n## Steps\nClick the Save button on the page.\n\n## Verification #2\n\n%s\n\n<!-- /REMEDIATION_BRIEF -->\n' "$_brief" >"$TD/simple-fix.md"
 out=$(bash "$VM" "$TID" --ticket-dir "$TD" --root "$TICKETS_ROOT" --no-log)
 [ "$out" = "VERIFY_MODE=browser" ] && _ok "text between an unclosed section and a later brief is kept" || _ko "unclosed then closed: $out"
 printf '# Simple fix\nRun mvn test; expect BUILD SUCCESS.\n\n## Verification #1\n\nClick the Save button.\n\n## Verification #2\n\n%s\n\n<!-- /REMEDIATION_BRIEF -->\n' "$_brief" >"$TD/simple-fix.md"
 out=$(bash "$VM" "$TID" --ticket-dir "$TD" --root "$TICKETS_ROOT" --no-log)
-[ "$out" = "VERIFY_MODE=browser" ] && _ok "an unclosed section directly before a brief is kept" || _ko "unclosed directly before: $out"
+[ "$out" = "VERIFY_MODE=build-only" ] && _ok "a brief with no closing line, directly before a closed one, is dropped with it" || _ko "unclosed directly before: $out"
+# A brief ends at its closing line or at the next heading that is not a
+# brief's, and its own lines are never read: here it has browser words and a
+# "Verify mode:" field, no closing line, and plan text follows under a heading.
+printf '# Simple fix\nRun mvn test; expect BUILD SUCCESS.\n\n## Verification #1\n\nVerify mode: browser\nClick the Save button and take a snapshot.\n\n## Other\nRun mvn clean install.\n' >"$TD/simple-fix.md"
+out=$(bash "$VM" "$TID" --ticket-dir "$TD" --root "$TICKETS_ROOT" --no-log)
+[ "$out" = "VERIFY_MODE=build-only" ] && _ok "a brief ended by a heading is not read; the mode is the plan's" || _ko "brief ended by a heading: $out"
+# shellcheck source=/dev/null
+got=$(source "$VM" && _vm_text_without_briefs "$(cat "$TD/simple-fix.md")")
+grep -q '^## Other$' <<<"$got" && grep -q 'mvn clean install' <<<"$got" && ! grep -q 'Verify mode: browser' <<<"$got" &&
+  _ok "the heading that ends a brief, and the text after it, are kept" || _ko "text after the ending heading: $got"
 _ws_rm
 
 echo "=== gate-check.sh scores through verify-readiness.sh (no second classifier) ==="

@@ -329,8 +329,11 @@ _vm_text_without_decisions() {
 # `## Verification #<N>` heading up to its `<!-- /REMEDIATION_BRIEF -->`
 # line. The brief is verify's own text ("Snapshot excerpt", "Test user"),
 # never the ticket's, so it must not move the shape of the next attempt. A
-# block ends at its closing line only: one with another `## ` heading before
-# that line, or with none, is kept, with everything after it.
+# block ends at its closing line or at the next `## ` heading that is not a
+# `## Verification #` one, whichever comes first, and its lines are dropped
+# in both cases (the heading that ends it is kept). Only a block that runs
+# to the end of the text with neither is kept: nothing says where it ends,
+# and the text after the plan (context.md, the description) must be read.
 _vm_text_without_briefs() {
   case $'\n'"${1:-}" in
   *$'\n## Verification #'*) ;;
@@ -341,17 +344,19 @@ _vm_text_without_briefs() {
   esac
   local line held="" in=0 out=""
   while IFS= read -r line || [ -n "$line" ]; do
-    if [ "$in" = 1 ] && [ "$line" = '<!-- /REMEDIATION_BRIEF -->' ]; then
-      in=0 held=""
+    if [ "$in" = 1 ]; then
+      if [ "$line" = '<!-- /REMEDIATION_BRIEF -->' ]; then
+        in=0 held=""
+      elif [[ "$line" == '## '* ]] && [[ "$line" != '## Verification #'[0-9]* ]]; then
+        # The next heading that is not a brief's ends the block too: the
+        # block is dropped, the heading and what follows are read.
+        in=0 held=""
+        out+="$line"$'\n'
+      else
+        held+="$line"$'\n'
+      fi
     elif [[ "$line" == '## Verification #'[0-9]* ]]; then
-      # A block still open here has no closing line: it is kept.
-      out+="$held"
       in=1 held="$line"$'\n'
-    elif [ "$in" = 1 ] && [[ "$line" == '## '* ]]; then
-      out+="$held$line"$'\n'
-      in=0 held=""
-    elif [ "$in" = 1 ]; then
-      held+="$line"$'\n'
     else
       out+="$line"$'\n'
     fi
