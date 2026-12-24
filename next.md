@@ -3570,7 +3570,7 @@ Also, found while Phase 10 was built and with no issue yet: the second look at t
 
 ## Step 40 — First monthly deep review: fix what it found — added 2026-12-24 (kit: PR #1094, `scripts/deep-review/`). Not started; the owner orders the packages
 
-Why: the first full run of the deep review (74 review runs over 28 units and 8 cross-unit runs, each finding checked by a second model, plus a mutation sample) kept 369 findings: no P0, 37 P1, 158 P2, 174 P3. Of 201 sampled mutants, 98 survived the tests that cover their file. The full list, with the cited line, the quoted text and a failure scenario per finding, is in the local report `deep-reviews/2026-12/README.md` (gitignored; the ledger beside it carries the findings to next month's run). Models wrote the findings: read the code before acting on one. Twelve of the P1 findings were read against the code by hand and hold.
+Why: the first full run of the deep review (74 review runs over 28 units and 8 cross-unit runs, each finding checked by a second model, plus a mutation sample) kept 369 findings: no P0, 37 P1, 158 P2, 174 P3. Of 201 sampled mutants, 98 survived the tests that cover their file. The full list, with the cited line, the quoted text and a failure scenario per finding, is in the local report `deep-reviews/2026-12/README.md` (gitignored; the ledger beside it carries the findings to next month's run). Models wrote the findings: read the code before acting on one. Ten of the P1 findings were read against the code by hand and hold.
 
 The review read `main` before Steps 38 and 39 merged. Package B touches the same merge files as Step 39, so it waits for Step 39. Every package starts by writing the failing test the finding names.
 
