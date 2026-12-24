@@ -604,8 +604,9 @@ MergeInputs = namedtuple(
     'MergeInputs',
     'tid log_file requested mode merge_policy integration_branch complexity '
     'complex_allowed outcome review_terminal route_verdict route_source '
-    'pr_raw ticket_branch repo live sources control epic reviewed assumed',
-    defaults=(None, None, None, ()))
+    'pr_raw ticket_branch repo live sources control epic reviewed assumed '
+    'env',
+    defaults=(None, None, None, (), ''))
 MergeInputs.__doc__ = """Everything the merge rule reads, gathered once.
 
 `sources` names where each value came from (`ctx`, `env-file`, `notes`,
@@ -627,6 +628,12 @@ of criterion numbers as text (`?` for one that could not be read), `()`
 for none, None when the outbox or the ticket's notes could not be read. Anything but
 `()` is a person's merge (`ASSUMED_CHANGED_AC_PREFIX`).
 
+`env` (environment-branches, owner decision Q2) is the ticket's environment
+(`_recorded_env`: the env file's TICKET_ENV, the manifest's `env` /
+`env_carry`, the log's `env=`), '' for a ticket with none, None when the
+manifest or the log is there and cannot be read. Not '' is a person's
+merge, in every mode (`ENV_TICKET_REASON`).
+
 `epic` (auto-mode-epic-child-merge, design D5) is None for a ticket the
 epic-child rule cannot apply to. Else `{'branch', 'unavailable', 'class',
 'outcome'}` from `epic_child_inputs`: `branch` is the epic branch E when every
@@ -645,6 +652,9 @@ MERGE_INPUT_MISSING = 'MERGE_INPUT_MISSING'
 # agent-assumed-questions D7 (option A): the reason's first word, as
 # merge_assumption_reason (lib/branch-resolve.sh) writes it.
 ASSUMED_CHANGED_AC_PREFIX = 'assumption-changed-ac:'
+# environment-branches (owner decision Q2): the reason text of
+# merge_env_ticket_reason (lib/branch-resolve.sh), word for word.
+ENV_TICKET_REASON = 'environment ticket (env={env}) requires human merge'
 MERGE_NOT_ELIGIBLE = 'NOT_ELIGIBLE'
 PR_REVIEW_NOT_OK = 'PR_REVIEW_NOT_OK'
 
@@ -1049,7 +1059,9 @@ def gather_merge_inputs(ctx, lib_dir=None):
         outcome=outcome, review_terminal=_review_terminal(log_file, tid),
         route_verdict=verdict, route_source=route_source, pr_raw=pr_raw,
         ticket_branch=ticket_branch, repo=repo, live=None, sources=sources,
-        control=control, epic=epic, reviewed=reviewed, assumed=assumed)
+        control=control, epic=epic, reviewed=reviewed, assumed=assumed,
+        env=_recorded_env(log_file, ctx.get('REPOS_ROOT') or '', tid,
+                          str(file_env.get('TICKET_ENV') or '').strip()))
 
 
 # ── The epic-child rule (auto-mode-epic-child-merge, design D1 and D5) ──────
@@ -1660,6 +1672,12 @@ def decide_merge(inputs):
     # that could not be read, is a person's merge.
     if inputs.assumed is None or inputs.assumed:
         return _skip('MERGE_AUTHORIZATION', assumed_reason(inputs.assumed))
+    # environment-branches (owner decision Q2), right after it as in
+    # `merge_blocked_reason`: an environment ticket waits for a person in
+    # every mode, and no epic rule or Merge Policy loosens it.
+    if inputs.env is None or inputs.env:
+        return _skip('MERGE_AUTHORIZATION', ENV_TICKET_REASON.format(
+            env='unreadable' if inputs.env is None else inputs.env))
     deferred = epic_candidate(inputs) and (
         inputs.live is None or epic_child_allowed(inputs))
     if not deferred:
@@ -2705,6 +2723,90 @@ def _sha_text(value):
     """The first 12 characters of a commit read from GitHub, or
     `(invalid)` (as `auto-merge.sh` `_am_sha12`)."""
     return value[:12] if _SHA_RE.fullmatch(value or '') else '(invalid)'
+
+
+_ENV_CHARS_RE = re.compile(r'[^A-Za-z0-9._/-]')
+_TICKET_ID_RE = re.compile(r'^_?[A-Za-z0-9][-A-Za-z0-9]*$')
+_ENV_MANIFEST_LIMIT = 4 * 1024 * 1024
+_ENV_UNSET = ('', 'null', '""', '{}')
+
+
+def _manifest_env(repos_root, tid):
+    """The ticket manifest's environment for the merge rule: its `env`, else
+    'carry' for a non-empty `env_carry`, else ''; None when a manifest that
+    is there cannot be read (`get_ticket_manifest_field` exit 2 or 3 with a
+    store). No REPOS_ROOT or an id that is not a ticket id: no store, ''.
+    No index entry or no manifest: ''. As `merge_env_ticket_reason`."""
+    if not repos_root or not isinstance(tid, str) or \
+            not _TICKET_ID_RE.match(tid):
+        return ''
+    base = Path(repos_root) / '.ticket-auto' / 'initiatives'
+    try:
+        idx = worker_file.read_text_path(
+            str(base / '_index' / f'{tid}.initiative'))
+    except Exception:  # noqa: BLE001 - not known
+        return None
+    if not idx.ok:
+        return '' if idx.reason == worker_file.ABSENT else None
+    lines = (idx.data or '').splitlines()
+    init = ''.join(lines[0].split()) if lines else ''
+    if not init:
+        return ''
+    if not _TICKET_ID_RE.match(init):
+        return None
+    try:
+        res = worker_file.read_json_path(
+            str(base / init / 'tickets' / tid / 'planner' / 'manifest.json'),
+            limit=_ENV_MANIFEST_LIMIT)
+    except Exception:  # noqa: BLE001
+        return None
+    if not res.ok:
+        return '' if res.reason == worker_file.ABSENT else None
+    for field in ('env', 'env_carry'):
+        if field not in res.data:
+            continue
+        value = res.data[field]
+        text = value if isinstance(value, str) else json.dumps(
+            value, separators=(',', ':'))
+        if text in _ENV_UNSET:
+            continue
+        return text if field == 'env' else 'carry'
+    return ''
+
+
+def _recorded_env(log_file, repos_root='', tid='', ticket_env=''):
+    """The environment of the merge rule's environment-ticket block
+    (environment-branches, owner decision Q2), the copy of
+    `merge_env_ticket_reason`: TICKET_ENV (the env file), else the ticket
+    manifest's `env` / `env_carry`, else the `env=` field of the log's last
+    `META|branch-context` line. '' for a ticket with none whose files read
+    cleanly (no manifest, no log, no line and no field are all ''). None
+    when the manifest or a log that is there cannot be read."""
+    env = ticket_env or ''
+    if not env:
+        env = _manifest_env(repos_root, tid)
+        if env is None:
+            return None
+    if not env and log_file:
+        read = worker_file.log_lines_path(log_file)
+        if not read.ok:
+            if read.reason != worker_file.ABSENT:
+                return None
+        else:
+            ctx_line = ''
+            for line in reversed(read.data):
+                if '|META|branch-context|info|' in line:
+                    parts = line.split('|')
+                    ctx_line = '|'.join(parts[4:]).strip() \
+                        if len(parts) > 4 else ''
+                    break
+            for field in ctx_line.split(';'):
+                key, sep, value = field.partition('=')
+                if sep and key == 'env':
+                    env = value
+    if not env:
+        return ''
+    return _ENV_CHARS_RE.sub('', env) or 'invalid'
 
 
 def _recorded_ticket_branch(log_file):

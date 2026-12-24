@@ -115,6 +115,19 @@ _en_first_line() {
   head -n 1 "$note_view" 2>/dev/null | tr -d '\r'
 }
 
+# _en_note_inside <ticket dir> <repo> <branch> — 0 when the note's resolved
+# path is <ticket dir>/env-notes/<repo>/<branch>.md and no link stands at the
+# note, at env-notes/ or at env-notes/<repo>/.
+_en_note_inside() {
+  local dir="$1" repo="$2" b="$3" f real want
+  f="$dir/env-notes/$repo/$b.md"
+  [ ! -L "$f" ] && [ -f "$f" ] || return 1
+  [ ! -L "$dir/env-notes" ] && [ ! -L "$dir/env-notes/$repo" ] || return 1
+  real=$(realpath -e -- "$f" 2>/dev/null) || return 1
+  want=$(realpath -e -- "$dir" 2>/dev/null) || return 1
+  [ "$real" = "$want/env-notes/$repo/$b.md" ]
+}
+
 env_note_read() {
   local tid="$1" repo branch dir f line applies=unknown
   repo=$(env_repo_slug "${2:-}")
@@ -123,11 +136,19 @@ env_note_read() {
   f=""
   if [ -n "$dir" ] && [ -n "$repo" ] && [ -n "$branch" ] && [ -f "$dir/env-notes/$repo/$branch.md" ]; then
     f="$dir/env-notes/$repo/$branch.md"
-    if line=$(_en_first_line "$f"); then
+    # A note is read only when it is a regular file with no link at its
+    # name, at env-notes/ or at env-notes/<repo>/, and its resolved path is
+    # inside the ticket's env-notes/<repo>/. Refused: no note (NOTE_FILE
+    # empty), so its text never reaches an environment ticket's body.
+    if ! _en_note_inside "$dir" "$repo" "$branch"; then
+      f=""
+    elif line=$(_en_first_line "$f"); then
       case "$line" in
       "Applies: yes") applies=yes ;;
       "Applies: no") applies=no ;;
       esac
+    else
+      f=""
     fi
   fi
   printf 'APPLIES=%s\nNOTE_FILE=%s\n' "$applies" "$f"
