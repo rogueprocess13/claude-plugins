@@ -435,6 +435,11 @@
       "payload": { "risk": "string" },
       "description": "In auto mode ticket-implement's Regression Risk check saw a risk version no person acknowledged, recorded that, and let the ticket proceed. One record per risk version. Not a hold and not a release: no acknowledgement is written, and nothing waits on this event. Does not call flow.sh."
     },
+    "assumption-recorded": {
+      "emitted_by": "gate-check.sh (entry gate, a later release)",
+      "payload": { "key": "string", "ac": "string", "source": "string" },
+      "description": "The entry gate let one valid [agent-assumed] Open Questions item through (lib/assumed-question.sh), before IMPLEMENT. One record per item key (idem <tid>:assumption:<key>); data.ac is the criterion number it changes or -, data.source the ticket section its quote comes from. The item's text is not in the event. lib/assumed-question.sh reads these records: an item first written after IMPLEMENT with no record is late. Not a hold and not a release. Does not call flow.sh. Declared before any writer exists (agent-assumed-questions slice A)."
+    },
     "human-hold-requested": {
       "emitted_by": "human-hold-parse.sh",
       "payload": { "question": "string" },
@@ -515,6 +520,7 @@
         "gate-held": null,
         "gate-released": null,
         "regression-risk-recorded": null,
+        "assumption-recorded": null,
         "human-hold-requested": null,
         "human-hold-released": null,
         "pr-opened": null,

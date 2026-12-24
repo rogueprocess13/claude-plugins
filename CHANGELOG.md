@@ -17,6 +17,39 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.225.0 (2026-12-24) — the `[agent-assumed]` tag and its check (still strict)
+
+With fleet-controller 0.141.0 (openspec change `agent-assumed-questions`,
+slice A).
+
+- The appraisal agent has a third Open Questions tag, `[agent-assumed]`, for
+  a judgment call the ticket's own text answers: the bullet carries the
+  agent's decision, a quote of at least 5 words from a named section of the
+  ticket, and whether an acceptance criterion changes (with its new
+  wording). It is never used for credentials, permissions, authentication,
+  migrations or data deletion.
+- New `lib/assumed-question.sh`. `check` marks each such bullet `valid` or
+  `demoted` with a reason (`shape`, `unreadable`, `source`, `quote-short`,
+  `denied-topic`, `ac-unknown`, `quote-not-found`, `late`, `over-cap`).
+  The quote must be in the named section of the ticket's description
+  (never its comments or title) or the planner's `body.md`. `list
+  --markdown` and `list --ac` print the valid ones. The cap is
+  `ASSUMED_QUESTIONS_MAX` in the tickets root `CLAUDE.md` (default 3, `0`
+  turns the tag off), never read from the environment. It never edits
+  notes.md.
+- Still strict in every mode. `get_open_needs_human_count`, gate reconcile
+  (`reconcile-decide.sh`, `gate-reconcile-prep.sh`) and fleetd's question
+  reader (`facts.py`) count every open `[agent-assumed]` bullet as an open
+  question, so it holds a ticket exactly like a `[needs-human]` one. No gate
+  lets a valid assumption through yet; that is the next slice.
+- ticket-appraise Step 3.5e runs the check and logs
+  `META|assumption|warn|demoted <key>: <reason>` once per demoted bullet. The
+  appraisal comment lists the valid ones under "Assumptions made".
+- New outbox event `assumption-recorded {key, ac, source}` in the
+  vocabulary, which projects nothing on the board. Nothing emits it yet.
+- Upgrade: nothing is re-tagged; a ticket held for a `[needs-human]` question
+  stays held. A mix of old and new scripts is strict, never loose.
+
 ## 0.224.0 (2026-12-24) — in auto mode a child's pull request into its epic branch merges by itself
 
 With fleet-controller 0.140.0 (openspec change `auto-mode-epic-child-merge`).

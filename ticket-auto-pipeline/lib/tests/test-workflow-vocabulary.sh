@@ -128,6 +128,15 @@ test_regression_risk_recorded_declared() {
     [ "$(jq -r '[.triggers[] | select(.emits.event == "regression-risk-recorded")] | length' "$WF")" = "0" ]
 }
 
+# agent-assumed-questions D5: a recorded assumption is its own event. It
+# projects nothing, carries no item text, and no trigger emits it.
+test_assumption_recorded_declared() {
+  [ "$(jq -c '.vocabulary["assumption-recorded"] | [.payload, (.description | type), has("trigger")]' "$WF")" = \
+    '[{"key":"string","ac":"string","source":"string"},"string",false]' ] &&
+    [ "$(jq -c '.board_drivers.linear.events | [has("assumption-recorded"), .["assumption-recorded"]]' "$WF")" = '[true,null]' ] &&
+    [ "$(jq -r '[.triggers[] | select(.emits.event == "assumption-recorded")] | length' "$WF")" = "0" ]
+}
+
 # ── tracker-flow-projection-cutover (Change 2): the projection table ───────
 
 test_every_vocabulary_event_has_board_drivers_entry() {
@@ -256,6 +265,7 @@ _run "pr-review-passed declares uat_required as bool" test_pr_review_passed_decl
 _run "human-approved declares provenance, filled by the human-approve trigger" test_human_approved_declares_provenance
 _run "all ten new (non-trigger) facts are declared" test_ten_new_facts_all_declared
 _run "regression-risk-recorded is declared, projects nothing, has no trigger" test_regression_risk_recorded_declared
+_run "assumption-recorded is declared, projects nothing, has no trigger" test_assumption_recorded_declared
 _run "every vocabulary event has a board_drivers.linear.events entry" test_every_vocabulary_event_has_board_drivers_entry
 _run "board_drivers labels are confined to projected_labels" test_board_drivers_labels_confined_to_projected_set
 _run "board_drivers agrees with the single trigger it mirrors" test_board_drivers_agrees_with_single_trigger_label_delta

@@ -87,7 +87,7 @@ Branch on `{COMPLEXITY}` extracted from notes.md:
 
 **If `{COMPLEXITY}` = simple**, run `bash ~/.claude/skills/lib/skill-ref.sh ticket-appraise-exec references/simple-fix-template.md` before Step 3-Simple writes `simple-fix.md`. **If `{COMPLEXITY}` = complex**, run `bash ~/.claude/skills/lib/skill-ref.sh ticket-appraise-exec references/adversarial-review.md` before Step 3.6 runs the review (not when Step 3.6 is skipped) and `bash ~/.claude/skills/lib/skill-ref.sh ticket-appraise-exec references/verification-plan.md` before Step 3.7 derives the plan, including on a `--from-step` resume (`create-artifact`, `verify-plan-derived`) that skips this step. Read each printed path in full and do not continue until you have read it. If `skill-ref.sh` exits non-zero, run `bash ~/.claude/skills/lib/plog.sh META reference-missing fail "references/<file>.md"` with the file that failed and stop: never write `simple-fix.md`, the reviewer prompt or the verification plan from memory.
 
-A `--from-step` resume skips Step 1, so take `{COMPLEXITY}` from notes.md `## Complexity` with the Step 3.4 `get_complexity` call. After a context compaction, read the reference again before continuing the step it covers.
+The plan cites each `[agent-assumed]` bullet it relies on as `assumption <key>` (the key `assumed-question.sh check "{TICKET_DIR}"` prints). A `--from-step` resume skips Step 1, so take `{COMPLEXITY}` from notes.md `## Complexity` with the Step 3.4 `get_complexity` call. After a context compaction, read the reference again before continuing the step it covers.
 
 ---
 
@@ -375,12 +375,15 @@ Post a comment via the Linear access strategy (bash `save_comment` when `LINEAR_
 {From notes.md Open Questions — or "None"}
 {If any Open Questions bullet is tagged `[needs-human]`, append this line directly after the Open Questions block:}
 ⚠️ Answer the `[needs-human]` question(s) above in a comment before approving, or gate-reconcile holds it again.
+{If the assumptions command below prints anything, append this block; else omit it:}
+**Assumptions made** (the agent's own decisions, each quoting the ticket; in this release they still hold the ticket until a person answers them):
+{the command's output, verbatim}
 
 **Next step:**
 {First concrete action from notes.md Next Steps}
 ```
 
-If no Open Questions bullet is tagged `[needs-human]`, omit the warning line.
+If no Open Questions bullet is tagged `[needs-human]`, omit the warning line. The assumptions block is the output of `bash ~/.claude/skills/lib/assumed-question.sh list --markdown "{TICKET_DIR}" --log-file "{LOG_FILE}" --pending` (the valid `[agent-assumed]` bullets).
 
 bash ~/.claude/skills/lib/plog.sh EXEC post-linear done "Comment posted"
 

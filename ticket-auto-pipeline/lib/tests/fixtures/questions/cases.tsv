@@ -44,3 +44,13 @@ notes	line	state	normalised
 # Notes\n\n## Open Questions\n- [needs-human] Q? (resolved)\n	- [needs-human] Q? (resolved)	open	Q? (resolved)
 # Notes\n\n## Open Questions\n- [needs-human] Which flag? Decision: keep it\n	- [needs-human] Which flag? Decision: keep it	open	Which flag? Decision: keep it
 # Notes\n\n## Open Questions\n- [needs-human] Which   white   space?\n	- [needs-human] Which   white   space?	open	Which white space?
+# Notes\n\n## Open Questions\n- [agent-assumed] Which reading of AC 2? **Decision:** keep one. **Basis:** "keep the one status region" (Scope). **AC change:** none\n	- [agent-assumed] Which reading of AC 2? **Decision:** keep one. **Basis:** "keep the one status region" (Scope). **AC change:** none	open	Which reading of AC 2? Decision: keep one. Basis: "keep the one status region" (Scope). AC change: none
+# Notes\n\n## Open Questions\n- [needs-human] [agent-assumed] Both tags on one item?\n	- [needs-human] [agent-assumed] Both tags on one item?	open	Both tags on one item?
+# Notes\n\n## Open Questions\n- [agent-assumed] [needs-human] Both tags, the other order?\n	- [agent-assumed] [needs-human] Both tags, the other order?	open	Both tags, the other order?
+# Notes\n\n## Open Questions\n- ~~[agent-assumed] Struck assumption~~ Answered: no.\n	- ~~[agent-assumed] Struck assumption~~ Answered: no.	answered	Struck assumption Answered: no.
+# Notes\n\n## Open Questions\n- [x] [agent-assumed] Ticked assumption?\n	- [x] [agent-assumed] Ticked assumption?	answered	Ticked assumption?
+# Notes\n\n## Open Questions\n- **[agent-assumed]** Bold assumption tag?\n	- **[agent-assumed]** Bold assumption tag?	open	Bold assumption tag?
+# Notes\n\n## Open Questions\n1. [agent-assumed] Numbered assumption?\n	1. [agent-assumed] Numbered assumption?	open	Numbered assumption?
+# Notes\n\n## Open Questions\n- [AGENT-ASSUMED] Upper-case assumption tag?\n	- [AGENT-ASSUMED] Upper-case assumption tag?	open	Upper-case assumption tag?
+# Notes\n\n## Open Questions\n- **Q2:** [agent-assumed] Label before the assumption tag?\n	- **Q2:** [agent-assumed] Label before the assumption tag?	open	Q2: Label before the assumption tag?
+# Notes\n\n## Open Questions\n- Q [agent-assumed]\n	- Q [agent-assumed]	none	

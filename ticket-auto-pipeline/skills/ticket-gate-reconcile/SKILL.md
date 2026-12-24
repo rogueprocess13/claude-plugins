@@ -21,7 +21,7 @@ ticket's plan artifact (`ARTIFACT_PATH`: its openspec change under the tickets r
 (this cycle), fetches and normalizes the Linear comments, saves the tracker description for Step 8
 and prints the `reconcile-comments.sh` output (`LAST_RECONCILE_AT`, `APPRAISAL_COMMENT_AT` and
 `UNPROCESSED_COMMENTS`: the user comments, `timestamp|user|body`, after the latest marked
-appraisal/amendment comment) and the unstruck `- [needs-human]` bullets of `## Open Questions`
+appraisal/amendment comment) and the unstruck `- [needs-human]` and `- [agent-assumed]` bullets of `## Open Questions`
 (`[agent-resolvable]` ones are closed by ticket-appraise Step 3.5). Exit 1: no unique openspec
 change, already logged; stop and report it, and never amend another change's `tasks.md`. Exit 4:
 no `LINEAR_API_KEY`, and no agent holds a Linear tool (#667): stop, report it. Interactive:
@@ -53,12 +53,12 @@ bash ~/.claude/skills/lib/gate-reconcile-finish.sh {TICKET-ID} amend --body-file
 Never edit, reword or add a plan file any other way (#920): a person's approval binds the plan, and only this appended section keeps it. Exit 3: rewrite the body as plain text. `PLAN_BINDING=changed`: the plan was edited, so a person approves again; say so in your report.
 
 Update `## Open Questions` in notes.md:
-- Strike resolved `[needs-human]` questions, tag inside the strike (`- ~~[needs-human] …~~`); never delete them. Step 7 counts every unstruck one as open.
+- Strike resolved `[needs-human]` and `[agent-assumed]` questions, tag inside the strike (`- ~~[needs-human] …~~`); never delete them. Step 7 counts every unstruck one as open.
 - If new unresolvable questions arise from amendment, append them as new `- [needs-human]` bullets
 
 ## Step 7 — Decide, post amendment, re-claim, hold
 
-Bash decides (#599): `decide` runs `reconcile-decide.sh`, which holds on any unstruck `[needs-human]` bullet or new-input comment, never on answers alone.
+Bash decides (#599): `decide` runs `reconcile-decide.sh`, which holds on any unstruck `[needs-human]` or `[agent-assumed]` bullet or new-input comment, never on answers alone.
 
 ```bash
 bash ~/.claude/skills/lib/gate-reconcile-finish.sh {TICKET-ID} decide --comments {COMMENTS_N} --new-input {NEW_INPUT_N}
