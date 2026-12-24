@@ -4858,21 +4858,65 @@ _HARMLESS_TRAILING_META_STEPS = frozenset({
 })
 
 
-def _last_effective_log_line(log_file):
-    """The last line of the log that is not trailing bookkeeping, read as a
-    stream (one line kept). '' for a missing, refused or all-bookkeeping
-    log."""
-    kept = ''
+# Lines that, written after an outcome line, mean that outcome no longer
+# decides (GitHub #1089): a new run (`META|run-id`, or a line of a pipeline
+# phase) or a later gate-held, gate-stop or dead-letter marker. Any other
+# line after an outcome (tokens, model, verifier-result, trigger-def, log
+# notes, MAINTENANCE steps) is bookkeeping of a finished run. Mirrors
+# fleet-detect.sh's `_POST_OUTCOME_RUN_PHASES` / `_POST_OUTCOME_DECISIVE_META`;
+# change both together.
+_POST_OUTCOME_RUN_PHASES = frozenset({
+    'APPRAISE', 'EXEC', 'GATE', 'IMPLEMENT', 'VERIFY', 'PR-REVIEW',
+})
+_POST_OUTCOME_DECISIVE_META = frozenset({
+    'run-id', 'gate-held', 'gate-stop', 'dead-letter',
+})
+
+
+class _TerminalDecisionScan:
+    """One pass over log lines in order, as bash `_terminal_decision_line`:
+    the decision line is the last outcome line when nothing decisive
+    follows it, else the effective last line."""
+
+    def __init__(self):
+        self.effective = ''
+        self.outcome = ''
+        self.cancelled = False
+        self.saw_decisive = False
+
+    def feed(self, line):
+        fields = line.split('|')
+        step = fields[2] if len(fields) >= 3 else ''
+        if step not in _HARMLESS_TRAILING_META_STEPS:
+            self.effective = line
+        if step == 'outcome':
+            self.outcome = line
+            self.cancelled = False
+            return
+        if len(fields) >= 3 and (
+                fields[1] in _POST_OUTCOME_RUN_PHASES
+                or (fields[1] == 'META'
+                    and step in _POST_OUTCOME_DECISIVE_META)):
+            self.saw_decisive = True
+            if self.outcome:
+                self.cancelled = True
+
+    def decision(self):
+        if self.outcome and not self.cancelled:
+            return self.outcome
+        return self.effective
+
+
+def _terminal_decision_log_line(log_file):
+    """The terminal classifier's decision line over the whole log, read as
+    a stream. '' for a missing, refused or empty log."""
+    scan = _TerminalDecisionScan()
     read = _worker_file.LogLines(log_file, what='terminal check')
     for line in read:
         line = line.rstrip('\n')
-        if not line:
-            continue
-        fields = line.split('|')
-        if len(fields) >= 3 and fields[2] in _HARMLESS_TRAILING_META_STEPS:
-            continue
-        kept = line
-    return kept if read.ok else ''
+        if line:
+            scan.feed(line)
+    return scan.decision() if read.ok else ''
 
 
 def _log_reached_terminal(state_dir, tid):
@@ -4931,22 +4975,24 @@ def _log_reached_terminal(state_dir, tid):
     # fleetd reaps it or orphan-reconciliation re-scans it, because the raw
     # last line is no longer the outcome/dead-letter line (mirrors bash's
     # _last_effective_line).
-    idx = len(lines) - 1
-    while idx >= 0:
-        fields = lines[idx].split('|')
-        if len(fields) >= 3 and fields[2] in _HARMLESS_TRAILING_META_STEPS:
-            idx -= 1
-            continue
-        break
-    if idx >= 0:
-        last_line = lines[idx]
+    # Since #1089 the line that decides is the last outcome line when
+    # nothing decisive (a new run, a gate-held, gate-stop or dead-letter
+    # marker) follows it: a finished run keeps writing bookkeeping and
+    # MAINTENANCE lines after its outcome (_TerminalDecisionScan, mirrors
+    # bash's _terminal_decision_line).
+    scan = _TerminalDecisionScan()
+    for line in lines:
+        scan.feed(line)
+    if scan.outcome or (scan.saw_decisive and scan.effective):
+        # The tail holds the answer: an outcome line, or a decisive line
+        # that cancels any earlier outcome.
+        last_line = scan.decision()
     else:
-        # Every line of the tail is bookkeeping. The line that decides may
-        # be before the tail window (an outcome followed by more than the
-        # window of worker-exit lines), so the whole log is read once, line
-        # by line, keeping one line: the answer is then the one a read of
-        # the whole file gives, for any log under the read limit.
-        last_line = _last_effective_log_line(
+        # The line that decides may be before the tail window (an outcome
+        # followed by more than the window of bookkeeping lines), so the
+        # whole log is read once, line by line: the answer is then the one
+        # a read of the whole file gives, for any log under the read limit.
+        last_line = _terminal_decision_log_line(
             _pipeline_log_path(state_dir, tid))
         if not last_line:
             return False
@@ -4996,7 +5042,7 @@ def _log_parked_for_person(state_dir, tid):
     reconcile would resume (review of #1004, A2)."""
     read = _worker_file.LogLines(_pipeline_log_path(state_dir, tid),
                                  what='control hold resume')
-    last, stopped = '', False
+    scan, stopped = _TerminalDecisionScan(), False
     for line in read:
         line = line.rstrip('\n')
         if not line:
@@ -5005,12 +5051,10 @@ def _log_parked_for_person(state_dir, tid):
         if (len(fields) >= 4 and fields[1] == 'META'
                 and fields[2] == 'gate-stop' and fields[3] == 'fail'):
             stopped = True
-        if len(fields) >= 3 and fields[2] in _HARMLESS_TRAILING_META_STEPS:
-            continue
-        last = line
+        scan.feed(line)
     if not read.ok:
         return True
-    fields = last.split('|')
+    fields = scan.decision().split('|')
     if len(fields) >= 3 and fields[2] == 'outcome':
         msg = '|'.join(fields[4:])
         if msg.startswith('held: ') or 'stopped: gate-stop' in msg:

@@ -413,6 +413,41 @@ test_dispatch_skips_cancelled_child() {
   }
 }
 
+# GitHub #1090: a child run by hand with /ticket-auto keeps dispatch:false
+# after it is finished. Dispatch skips it, named as finished, whether the
+# manifest says Done or only the pipeline log does (here with a
+# maintenance line after the outcome, GitHub #1089). An unfinished child
+# with dispatch:false is still dispatched.
+test_dispatch_skips_finished_child() {
+  local ws repos_root
+  ws=$(_setup_workspace)
+  repos_root=$(mktemp -d)
+  mkdir -p "$ws"
+  printf '%s\n' '2026-01-01T00:00:00Z|META|outcome|info|completed: STEP_6' \
+    '2026-01-01T00:00:01Z|MAINTENANCE|maintenance|done|clean' >"$ws/CRE-103-pipeline.log"
+
+  local output
+  output=$(bash -c "
+    FLEET_DRY_RUN=true FLEET_INSTANCE_ID=test-finished-child REPOS_ROOT='$repos_root'
+    source '$LIB_DIR/fleet-dispatch.sh'
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child)
+    _seed_epic '$repos_root' INIT-42 true CRE-101 CRE-102 CRE-103
+    _seed_child '$repos_root' CRE-101 INIT-42 false
+    _seed_child '$repos_root' CRE-102 INIT-42 false
+    _seed_stage '$repos_root' CRE-102 Done
+    _seed_child '$repos_root' CRE-103 INIT-42 false
+    fleet_dispatch_initiative 'INIT-42' '$ws' 2>&1
+  " 2>/dev/null || true)
+  rm -rf "$repos_root" "$ws"
+  grep -q '^  skip CRE-102 (finished: manifest stage Done)' <<<"$output" &&
+    grep -q '^  skip CRE-103 (finished: pipeline log done)' <<<"$output" &&
+    grep -q 'would enqueue: .*CRE-101' <<<"$output" &&
+    ! grep -q 'would enqueue: .*CRE-10[23]' <<<"$output" || {
+    echo "output: $output"
+    return 1
+  }
+}
+
 # two-user-split P3b: a child whose manifest control was refused is not
 # dispatched: "empty" must not read as "not dispatched" or "no blockers".
 # Without a two-user deployment exit 2 (malformed) changes nothing.
@@ -2043,6 +2078,7 @@ _run "dispatch_epics_by_label_non_empty" test_dispatch_epics_by_label_site_yield
 _run "dispatch_blocker_done_unblocks" test_dispatch_blocker_done_unblocks
 _run "dispatch_cancelled_blocker_keeps_dependent_blocked" test_dispatch_cancelled_blocker_keeps_dependent_blocked
 _run "dispatch_skips_cancelled_child" test_dispatch_skips_cancelled_child
+_run "dispatch_skips_finished_child" test_dispatch_skips_finished_child
 _run "dispatch_skips_a_refused_child" test_dispatch_skips_a_child_whose_manifest_is_refused
 _run "dispatch enqueues an _adhoc child listed in children[]" test_dispatch_enqueues_adhoc_child_listed_in_children
 _run "cancelled cleanup ticket: no cannot-integrate message" test_dispatch_cancelled_cleanup_ticket_has_no_cannot_integrate_message

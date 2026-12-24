@@ -17,6 +17,27 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.223.35 (2026-12-24) — a finished ticket is not queued again
+
+With fleet-controller 0.139.22. Fixes #1089 and #1090.
+
+- `fleet_ticket_terminal_state` (bash) and `_log_reached_terminal` (fleetd)
+  read a finished ticket as `done` even when lines follow its outcome line:
+  tokens, model, verifier-result, trigger-def, log notes and MAINTENANCE
+  steps. The last outcome line decides unless a new run (`META|run-id` or a
+  line of a pipeline phase) or a later gate-held, gate-stop or dead-letter
+  marker comes after it. Before, startup reconciliation queued finished
+  tickets again as `orphan-reconciliation`.
+- Dispatch skips a child whose manifest stage is Done or whose pipeline log
+  reads `done`, whatever its `dispatch` flag says, and prints
+  `skip <TID> (finished: …)`. A child run by hand with `/ticket-auto` keeps
+  `dispatch:false`, so before it was queued again.
+- The initiative detector no longer counts a finished or cancelled child as
+  undispatched, so `FLEET_AUTO_DISPATCH` does not sweep an epic whose
+  children are all finished.
+- Not changed: `detect-resume.sh`'s own done check, and the manifest flag
+  (nothing sets `dispatch:true` for a child run by hand).
+
 ## 0.223.34 (2026-12-23) — epic branches follow the project's base branch
 
 With ticket-planner 0.95.0.

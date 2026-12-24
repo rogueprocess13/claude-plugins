@@ -249,6 +249,41 @@ _last_effective_line() {
   tac "$file_view" | awk -F'|' -v allow="$_HARMLESS_TRAILING_META_STEPS" '$3 !~ allow {print; exit}' || true
 }
 
+# Lines that, written after an outcome line, mean that outcome no longer
+# decides (GitHub #1089): a new run (`META|run-id`, written by
+# run-identity.sh at every run start, or a line of a pipeline phase), or a
+# later marker the terminal classifier already reads (gate-held, gate-stop,
+# dead-letter). Any other line after an outcome — tokens, model,
+# verifier-result, trigger-def, log notes, MAINTENANCE steps — is
+# bookkeeping of a finished run and leaves the outcome in force. Mirrored
+# by fleetd/supervisor.py's `_POST_OUTCOME_RUN_PHASES` /
+# `_POST_OUTCOME_DECISIVE_META`; change both together.
+_POST_OUTCOME_RUN_PHASES='^(APPRAISE|EXEC|GATE|IMPLEMENT|VERIFY|PR-REVIEW)$'
+_POST_OUTCOME_DECISIVE_META='^(run-id|gate-held|gate-stop|dead-letter)$'
+
+# _terminal_decision_line <file>
+# The line the terminal classifier (fleet_ticket_terminal_state) decides on:
+# the log's last outcome line when nothing in `_POST_OUTCOME_*` follows it,
+# else the effective last line (_last_effective_line's rule). One pass over
+# the file. rc 1: the log is refused. Empty output: missing or empty log.
+_terminal_decision_line() {
+  local file="$1"
+  wz_view "$file" || return 1
+  local file_view="$_WZ_PATH"
+  if [ ! -f "$file_view" ] || [ ! -s "$file_view" ]; then
+    echo ""
+    return
+  fi
+  awk -F'|' -v allow="$_HARMLESS_TRAILING_META_STEPS" \
+    -v runph="$_POST_OUTCOME_RUN_PHASES" -v dec="$_POST_OUTCOME_DECISIVE_META" '
+    $0 == "" { next }
+    $3 !~ allow { eff = $0 }
+    $3 == "outcome" { out = $0; cancelled = 0; next }
+    out != "" && ($2 ~ runph || ($2 == "META" && $3 ~ dec)) { cancelled = 1 }
+    END { if (out != "" && !cancelled) print out; else print eff }
+  ' "$file_view"
+}
+
 # ── Outcome classification ──────────────────────────────────────────────────
 # Pipeline-finalize.sh's tail-check guarantee means only the log's LAST line
 # needs inspecting — a stale "held:"/"stopped:" outcome earlier in a
@@ -1771,6 +1806,20 @@ _fleet_scan_initiative_dispatch() {
           fi
           ;;
         esac
+        continue
+      fi
+
+      # A finished or cancelled child is not waiting for dispatch (GitHub
+      # #1090): dispatch never queues it, so it must not make the epic an
+      # auto-dispatch candidate. An epic whose children are all finished is
+      # then not swept at all. Without the log classifier loaded (this file
+      # does not source fleet-reconcile.sh) only the manifest stage counts;
+      # dispatch itself always has the classifier.
+      if declare -f _fleet_child_finished >/dev/null 2>&1 &&
+        _fleet_child_finished "$child_id" "$workspace" >/dev/null; then
+        continue
+      fi
+      if declare -f ticket_is_cancelled >/dev/null 2>&1 && ticket_is_cancelled "$child_id"; then
         continue
       fi
 
