@@ -153,6 +153,17 @@ _resolve_ref() {
   return 1
 }
 
+# _epic_branch_on_origin <repo_path> <branch>
+# Returns 0 only when GitHub answers that the branch exists in the origin
+# repository now. Any failure (gone, no gh, no network) returns 1.
+_epic_branch_on_origin() {
+  local url slug name
+  url=$(control_git "$1" remote get-url origin 2>/dev/null) || return 1
+  slug=$(echo "$url" | sed 's|.*[:/]\([^/]*/[^/]*\)\.git.*|\1|')
+  name=$(GH_PROMPT_DISABLED=1 GH_PAGER=cat gh api "repos/$slug/branches/$2" --jq '.name' 2>/dev/null) || return 1
+  [ "$name" = "$2" ]
+}
+
 # _epic_branch_has_commits <repo_path> <branch> <base>
 # Returns 0 when the epic branch, local or origin's, carries at least one
 # commit beyond base.
@@ -178,13 +189,17 @@ _epic_branch_has_commits() {
   # pull requests merge on GitHub: origin's epic branch is then the one with
   # the commits. Judge it against origin's base, so an epic branch the base
   # already holds stays "nothing to integrate" while the local base is behind.
+  # A tracking ref alone proves nothing: no fetch here prunes it, so it
+  # outlives a branch origin deleted after the integration. The branch must
+  # be on origin now; when that cannot be confirmed the answer above stands.
   [ "$branch_ref" != "origin/$branch" ] || return 1
   control_git "$repo_path" rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null 2>&1 || return 1
   if control_git "$repo_path" rev-parse --verify --quiet "refs/remotes/origin/$base" >/dev/null 2>&1; then
     base_ref="origin/$base"
   fi
   count=$(control_git "$repo_path" rev-list --count "$base_ref..origin/$branch" 2>/dev/null) || return 1
-  [ "${count:-0}" -gt 0 ]
+  [ "${count:-0}" -gt 0 ] || return 1
+  _epic_branch_on_origin "$repo_path" "$branch"
 }
 
 # _branch_exists <repo_path> <branch_name>

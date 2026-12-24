@@ -1007,6 +1007,7 @@ test_pr_opens_when_only_origin_epic_branch_has_commits() {
   export GH_PR_CREATE_MARKER
   gh() {
     case "$1" in
+    api) echo "epic/test-branch" ;; # the branch lookup: on origin now
     pr)
       case "$2" in
       list) echo "" ;;
@@ -1049,6 +1050,27 @@ test_pr_opens_when_only_origin_epic_branch_has_commits() {
   return 0
 }
 _run "PR opens when only origin's epic branch has commits beyond base" test_pr_opens_when_only_origin_epic_branch_has_commits
+
+# The integration pull request was squash-merged and origin's epic branch
+# deleted: the tracking ref still holds commits the base does not have by
+# ancestry. A branch that is not on origin now is never "has commits".
+test_has_commits_ignores_a_stale_tracking_ref() {
+  _setup_fixture
+  ensure_epic_branch "CRE-100" "$FIXTURE_REPO" 2>&1 || return 1
+  _push_from_second_clone "epic/test-branch" "child.txt" || return 1
+  _push_from_second_clone "main" "squash.txt" || return 1
+  git -C "$FIXTURE_REPO" fetch -q origin >/dev/null 2>&1
+  git -C "$ORIGIN_REPO" branch -D "epic/test-branch" >/dev/null 2>&1 || return 1
+  git -C "$FIXTURE_REPO" remote set-url origin "git@github.com:test-org/test-repo.git"
+  gh() { return 1; } # the branch lookup answers 404
+  export -f gh
+  if _epic_branch_has_commits "$FIXTURE_REPO" "epic/test-branch" "main"; then
+    echo "  a tracking ref of a branch origin deleted counted as commits to integrate" >&2
+    return 1
+  fi
+  return 0
+}
+_run "has-commits ignores the tracking ref of a branch origin deleted" test_has_commits_ignores_a_stale_tracking_ref
 
 # auto-mode-epic-child-merge (D7): the integration PR body lists the children
 # the pipeline merged into the epic branch, in fixed words and digits only.
