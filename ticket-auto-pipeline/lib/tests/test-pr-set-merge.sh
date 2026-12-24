@@ -65,6 +65,7 @@ esac
 case "\$1 \$2" in
 "pr view")
   case "\$*" in
+  *"headRefOid,baseRefName --jq"*) echo "\$(cat "\$d/sha") \$(cat "\$d/base")" ;;
   *mergeStateStatus*) echo "{\"mergeStateStatus\":\"\$(cat "\$d/mergeable")\",\"headRefOid\":\"\$(cat "\$d/sha")\",\"baseRefName\":\"\$(cat "\$d/base")\"}" ;;
   *) echo "{\"state\":\"\$(cat "\$d/state")\",\"baseRefName\":\"\$(cat "\$d/base")\",\"headRefName\":\"\$(cat "\$d/head")\",\"isCrossRepository\":false}" ;;
   esac
@@ -304,16 +305,28 @@ test_control_facts_want_every_one_verified() {
   _two
   local ok=1 prs
   mkdir "$WS/facts"
-  for prs in o/web:12 o/api:7,o/web:12; do
-    printf 'CONTROL_FACTS_V=1\nCONTROL_FACTS_STATE=ok\nCONTROL_PRS=%s\n' "$prs" >"$WS/facts/T-1.facts"
+  # fleetd's reviewed fact (merge-at-reviewed-commit, D7): each pull
+  # request's commit and base as fleetd read them at the review.
+  local both
+  both=$(printf 'o/api#7:%040d:main,o/web#12:%040d:main' 7 12)
+  for prs in o/web:12 no-reviewed o/api:7,o/web:12; do
+    if [ "$prs" = no-reviewed ]; then
+      # Every one verified, but no reviewed fact for o/api#7 (security
+      # review: the set path asks the fact like the other paths).
+      printf 'CONTROL_FACTS_V=1\nCONTROL_FACTS_STATE=ok\nCONTROL_PRS=o/api:7,o/web:12\nCONTROL_REVIEWED=%s\n' \
+        "$(printf 'o/web#12:%040d:main' 12)" >"$WS/facts/T-1.facts"
+    else
+      printf 'CONTROL_FACTS_V=1\nCONTROL_FACTS_STATE=ok\nCONTROL_PRS=%s\nCONTROL_REVIEWED=%s\n' "$prs" "$both" \
+        >"$WS/facts/T-1.facts"
+    fi
     RC=0
     OUT=$(cd "$WS" && _env FLEET_CONTROL_FACTS_DIR="$WS/facts" bash "$LIB_DIR/pr-set-merge.sh" \
       --log-file "$WS/log" --pr o/web:12 T-1 2>/dev/null) || RC=$?
-    if [ "$prs" = o/web:12 ]; then
-      [ "$RC" = 3 ] && [ -z "$(_merges)" ] && _reason 'o/api#7: .*PR_UNVERIFIED' || ok=0
-    else
-      [ "$RC" = 0 ] && [ "$(_merges)" = api7,web12 ] || ok=0
-    fi
+    case "$prs" in
+    o/web:12) [ "$RC" = 3 ] && [ -z "$(_merges)" ] && _reason 'o/api#7: .*PR_UNVERIFIED' || ok=0 ;;
+    no-reviewed) [ "$RC" = 6 ] && [ -z "$(_merges)" ] && _reason 'REVIEWED_HEAD_MOVED: o/api#7' || ok=0 ;;
+    *) [ "$RC" = 0 ] && [ "$(_merges)" = api7,web12 ] || ok=0 ;;
+    esac
   done
   _teardown
   [ "$ok" = 1 ]
@@ -495,7 +508,7 @@ test_the_transition_keeps_the_ticket_in_review() {
     "one epic pr-review-pass-done" "one per-ticket pr-review-pass-done"; do
     # shellcheck disable=SC2086 # three words
     set -- $c
-    if [ "$1" = two ]; then _two; else _setup && _rec web 12 && _review_ok 12; fi
+    if [ "$1" = two ]; then _two; else _setup && _rec web 12 && _pr web 12 OPEN && _review_ok 12; fi
     printf '#!/usr/bin/env bash\necho "$*" >>"%s/flow.calls"\n' "$WS" >"$WS/flow.sh"
     chmod +x "$WS/flow.sh"
     OUT=$(cd "$WS" && _env AUTONOMY=auto UAT_POLICY="$2" FLOW_RUN_FLOW_SH="$WS/flow.sh" \

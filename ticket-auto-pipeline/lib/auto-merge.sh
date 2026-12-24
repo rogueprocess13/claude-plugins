@@ -54,6 +54,11 @@
 #      (default 900), with the head: one that moved is exit 5. Still running
 #      at the end: CHECKS_PENDING; failed: CHECKS_FAILING (EPIC_CHECKS_FAILING
 #      for an epic child); unreadable: CHECKS_UNREADABLE (EPIC_...).
+#   5d. Right before the merge (_am_still_bound), and after each wait of
+#      5c: one fresh read of the head commit and the base together. A head
+#      other than the reviewed commit is REVIEWED_HEAD_MOVED, a base other
+#      than the one 5a validated (the epic branch, for an epic child) is
+#      REVIEWED_BASE_MOVED: exit 5. --match-head-commit binds the head only.
 #   6. gh pr merge <n> --squash --match-head-commit <that commit>, never
 #      --auto (which queues a merge at whatever head is there later).
 # Epic children (auto-mode-epic-child-merge, D4): step 0, before step 1,
@@ -177,25 +182,50 @@ _am_epic_gate() {
   return 0
 }
 
-# _am_head_oid <pr> <repo|""> — the pull request's head commit, read now.
-_am_head_oid() {
+# _am_head_pair <pr> <repo|""> — `<head commit> <base>` of the pull
+# request, both from one read made now.
+_am_head_pair() {
   local -a args=(pr view "$1")
   [ -z "$2" ] || args+=(--repo "$2")
-  GH_PROMPT_DISABLED=1 GH_PAGER=cat gh "${args[@]}" --json headRefOid --jq '.headRefOid' </dev/null 2>/dev/null
+  GH_PROMPT_DISABLED=1 GH_PAGER=cat gh "${args[@]}" --json headRefOid,baseRefName \
+    --jq '"\(.headRefOid) \(.baseRefName)"' </dev/null 2>/dev/null
 }
 
-# _am_checks <pr> <repo|""> <reviewed commit> <prefix> — CI for the commit
+# _am_still_bound <pr> <repo|""> <commit> <base> — a fresh read of the head
+# commit and the base together: rc 0 when both are still the ones step 5a
+# validated (for an epic child that base is the epic branch), else the skip
+# is logged and printed and rc 5 (back to review). An unreadable answer is
+# REVIEWED_HEAD_MOVED too: nothing that was not judged is merged.
+_am_still_bound() {
+  local pr="$1" repo="$2" bound="$3" base="$4" now oid nbase
+  now=$(_am_head_pair "$pr" "$repo") || now=""
+  oid="${now%% *}" nbase="${now#* }"
+  [ "$now" != "$oid" ] || nbase=""
+  if [ "$oid" != "$bound" ]; then
+    _am_log skip "REVIEWED_HEAD_MOVED: PR ${pr} head ${oid:0:12} is not the reviewed commit ${bound:0:12}, not auto-merging"
+    _am_out skipped "REVIEWED_HEAD_MOVED"
+    return 5
+  fi
+  if [ "$nbase" != "$base" ]; then
+    _am_log skip "REVIEWED_BASE_MOVED: PR ${pr} base ${nbase:-(unread)} is not the reviewed base ${base}, not auto-merging"
+    _am_out skipped "REVIEWED_BASE_MOVED"
+    return 5
+  fi
+  return 0
+}
+
+# _am_checks <pr> <repo|""> <reviewed commit> <base> <prefix> — CI for the commit
 # about to be merged (design D5), by Step 6b's rule (merge_checks_read;
 # "no checks reported" passes). rc 0: merge. Checks that still run are
 # read again every 30 s, up to AUTO_MERGE_CHECKS_WAIT_SEC (default 900;
-# 0 = no wait), and the head commit with them: one that moved is exit 5
-# (back to review). Else the skip is logged and printed, rc 3:
+# 0 = no wait), and the head commit and base with them (_am_still_bound):
+# one that moved is exit 5 (back to review). Else the skip is logged and printed, rc 3:
 #   <prefix>CHECKS_FAILING     a check failed or was cancelled
 #   <prefix>CHECKS_UNREADABLE  gh failed or its answer is not a JSON array
 #   CHECKS_PENDING             still running at the end of the wait
 # <prefix> is `EPIC_` for an epic child (its codes before this change).
 _am_checks() {
-  local pr="$1" repo="$2" bound="$3" pfx="$4" limit="${AUTO_MERGE_CHECKS_WAIT_SEC:-900}" waited=0 step pend now
+  local pr="$1" repo="$2" bound="$3" base="$4" pfx="$5" limit="${AUTO_MERGE_CHECKS_WAIT_SEC:-900}" waited=0 step pend
   [[ "$limit" =~ ^[0-9]{1,6}$ ]] || limit=900
   while :; do
     MERGE_CHECKS=unreadable
@@ -232,12 +262,7 @@ _am_checks() {
     [ $((limit - waited)) -ge "$step" ] || step=$((limit - waited))
     sleep "$step"
     waited=$((waited + step))
-    now=$(_am_head_oid "$pr" "$repo") || now=""
-    if [ "$now" != "$bound" ]; then
-      _am_log skip "REVIEWED_HEAD_MOVED: PR ${pr} head ${now:0:12} is not the reviewed commit ${bound:0:12}, not auto-merging"
-      _am_out skipped "REVIEWED_HEAD_MOVED"
-      return 5
-    fi
+    _am_still_bound "$pr" "$repo" "$bound" "$base" || return $?
   done
 }
 
@@ -636,13 +661,18 @@ main() {
   # 5c. CI for that commit (design D5): read now, waiting for checks that
   # still run, and merged now or not at all.
   local checks_rc=0
-  _am_checks "$pr_num" "$repo_name" "$live_oid" "${epic:+EPIC_}" || checks_rc=$?
+  _am_checks "$pr_num" "$repo_name" "$live_oid" "$live_base" "${epic:+EPIC_}" || checks_rc=$?
   [ "$checks_rc" = 0 ] || return "$checks_rc"
 
   if [ "$dry_run" = 1 ]; then
     _am_out merged "dry-run: would merge ${pr_num}"
     return 0
   fi
+
+  # 5d. Once more right before the merge: the head and the base, read
+  # together, are still the ones validated in 5a. --match-head-commit binds
+  # the head only; a base changed after the review is caught here.
+  _am_still_bound "$pr_num" "$repo_name" "$live_oid" "$live_base" || return $?
 
   # 6. Merge (soft failure), now or not at all: never --auto, which only
   # queues a merge GitHub makes later at whatever head is there, and only at

@@ -243,19 +243,32 @@ while IFS=$'\t' read -r _psm_r _psm_n _psm_st _psm_b _psm_h _; do
     # The commit is read before its checks and diff. A push after this line is
     # refused at the merge, which names this commit.
     IFS=$'\t' read -r _psm_ms _psm_sha _psm_b <<<"$(_psm_state "$_psm_r" "$_psm_n")"
-    # The record of the latest review run only (reviewed_commit,
-    # merge-at-reviewed-commit D3): one from an earlier cycle never counts.
-    _psm_seen=$(reviewed_commit "$_psm_log" "$_psm_r" "$_psm_n") || _psm_seen=""
+    # The record of the latest review run, through the one check every
+    # merge path uses (merge_reviewed_check, branch-resolve.sh), so the
+    # control fact is required here too when control facts are on.
+    # `warn-merge` (an old log with no record, D1 option A) does not apply:
+    # a set always recorded a commit per pull request before this change.
+    # In --control mode fleetd asked its own fact for each pull request
+    # before the call (orchestration.reviewed_check), as for the facts
+    # file's other names: the file is not asked here.
+    if [ -n "$_psm_control" ]; then
+      _psm_rv=$(FLEET_CONTROL_FACTS_DIR="" merge_reviewed_check "$_psm_log" "$_psm_r" "$_psm_n" "$_psm_sha" "$_psm_b" "$_psm_tid") ||
+        _psm_rv=REVIEWED_COMMIT_UNRECORDED
+    else
+      _psm_rv=$(merge_reviewed_check "$_psm_log" "$_psm_r" "$_psm_n" "$_psm_sha" "$_psm_b" "$_psm_tid") ||
+        _psm_rv=REVIEWED_COMMIT_UNRECORDED
+    fi
+    [ "$_psm_rv" != warn-merge ] || _psm_rv=REVIEWED_COMMIT_UNRECORDED
     case "$_psm_ms" in
     CLEAN | HAS_HOOKS | UNSTABLE)
-      if ! [[ "$_psm_sha" =~ ^[0-9a-f]{40}$ ]]; then
+      if [ "$_psm_rv" = REVIEWED_HEAD_UNREADABLE ]; then
         _psm_why="its head commit could not be read"
-      elif [ -z "$_psm_seen" ]; then
+      elif [ "$_psm_rv" = REVIEWED_COMMIT_UNRECORDED ]; then
         _psm_out blocked "REVIEWED_COMMIT_UNRECORDED: $_psm_r#$_psm_n: the review recorded no commit for it; review it again$_psm_in" 6
-      elif [ "${_psm_seen%% *}" != "$_psm_sha" ]; then
-        _psm_out blocked "REVIEWED_HEAD_MOVED: $_psm_r#$_psm_n: its head commit is not the one that was reviewed; review it again$_psm_in" 6
-      elif [ "$_psm_b" != "${_psm_seen#* }" ]; then
+      elif [ "$_psm_rv" = REVIEWED_BASE_MOVED ]; then
         _psm_out blocked "REVIEWED_BASE_MOVED: $_psm_r#$_psm_n: its base is not the one that was reviewed; review it again$_psm_in" 6
+      elif [ "$_psm_rv" != ok ]; then
+        _psm_out blocked "REVIEWED_HEAD_MOVED: $_psm_r#$_psm_n: its head commit is not the one that was reviewed; review it again$_psm_in" 6
       elif [ "$_psm_b" != "$_psm_base" ]; then
         _psm_why="its base is not the base recorded for the ticket"
       else

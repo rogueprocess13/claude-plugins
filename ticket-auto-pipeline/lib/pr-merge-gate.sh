@@ -63,9 +63,10 @@
 #      The rule is merge_checks_read (branch-resolve.sh), which auto-merge.sh
 #      runs too before it merges an epic child.
 #   3. conflict-marker-scan.sh over `git diff origin/BASE...<commit>` in the
-#      worktree: <commit> is --reviewed-commit (the commit of Step 4's diff,
-#      `pr-set.sh diff --record`), else origin/HEAD. Any non-zero scan exit (markers found, unreadable input,
-#      or a failed git diff) blocks.
+#      worktree: <commit> is the commit of step 1c, the one the merge is
+#      tied to (--reviewed-commit, when given, must equal it, for `ok` and
+#      `warn-merge` alike, or it is REVIEWED_HEAD_MOVED). Any non-zero scan
+#      exit (markers found, unreadable input, or a failed git diff) blocks.
 #   4. REST merge (`gh api .../pulls/N/merge -X PUT`, squash, always with
 #      `-f sha=<the commit of 1c>`; under the epic-child rule that is the
 #      head commit the rule checked too, and no merge when that commit cannot
@@ -279,10 +280,16 @@ _pmg_rv=REVIEWED_HEAD_UNREADABLE
 if declare -f merge_reviewed_check >/dev/null 2>&1; then
   _pmg_rv=$(merge_reviewed_check "$_pmg_log_file" "$_pmg_repo" "$_pmg_pr" "$_pmg_live_oid" "$_pmg_live_base" "$_pmg_tid")
 fi
-# The agent's Step 4 commit, when given, must be the one bound below.
-if [ "$_pmg_rv" = ok ] && [ -n "$_pmg_rcommit" ] && [ "$_pmg_rcommit" != "$_pmg_live_oid" ]; then
-  _pmg_rv=REVIEWED_HEAD_MOVED
-fi
+# The agent's Step 4 commit, when given, must be the one bound below, for
+# `ok` and for `warn-merge` alike: a commit the review read that is not the
+# live head is never merged.
+case "$_pmg_rv" in
+ok | warn-merge)
+  if [ -n "$_pmg_rcommit" ] && [ "$_pmg_rcommit" != "$_pmg_live_oid" ]; then
+    _pmg_rv=REVIEWED_HEAD_MOVED
+  fi
+  ;;
+esac
 case "$_pmg_rv" in
 ok | warn-merge) ;;
 *) _pmg_finish blocked "$_pmg_rv" done "blocked: $_pmg_rv" 3 ;;
@@ -324,12 +331,8 @@ Fix the failing checks and re-run \`/ticket-pr-review ${_pmg_tid}\` or merge man
 esac
 
 # 3. Conflict markers (a setext `=======` underline never blocks), in the
-# diff of the reviewed commit when there is one.
-if [ "$_pmg_rv" = ok ]; then
-  _pmg_scan_head="$_pmg_bound"
-else
-  _pmg_scan_head="${_pmg_rcommit:-origin/${_pmg_head}}"
-fi
+# diff of the commit the merge is tied to (1c), never a moving ref.
+_pmg_scan_head="$_pmg_bound"
 _pmg_cms_rc=0
 _pmg_cms_out=$(
   set -o pipefail

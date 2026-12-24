@@ -95,7 +95,7 @@ case "\$1 \$2" in
   case "\$*" in
   *mergeStateStatus*) echo '{"mergeStateStatus":"CLEAN","headRefOid":"1111111111111111111111111111111111111111","baseRefName":"main"}' ;;
   *baseRefName*) echo '{"state":"OPEN","baseRefName":"main","headRefName":"feat","headRefOid":"$_OID","isCrossRepository":false}' ;;
-  *headRefOid*) echo '$_OID' ;;
+  *headRefOid*) echo '$_OID main' ;;
   *) echo feat ;;
   esac
   exit 0
@@ -763,7 +763,7 @@ case "\$1 \$2" in
     ;;
   *mergeStateStatus*) echo '{"mergeStateStatus":"CLEAN","headRefOid":"1111111111111111111111111111111111111111","baseRefName":"$base"}' ;;
   *baseRefName*) echo '{"state":"OPEN","baseRefName":"$base","headRefName":"$head","headRefOid":"$_EPIC_OID","isCrossRepository":false}' ;;
-  *headRefOid*) echo '$_EPIC_OID' ;;
+  *headRefOid*) echo '$_EPIC_OID $base' ;;
   *) echo "$head" ;;
   esac
   exit 0
@@ -944,6 +944,37 @@ test_epic_merge_tied_to_checked_head() {
   _AUTONOMY=auto _COMPLEXITY="" _BP_MERGE_POLICY=manual _REPOS_ROOT="$_ws/root" _pmg
   [ "$_rc" = 4 ] && ! grep -q '|META|merge-rule|info|' "$_ws/log" &&
     ! grep -q 'merge-decision|done|merged$' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# --reviewed-commit (Step 4's commit) that is not the live head blocks for
+# `warn-merge` too (security review): an old log with no record never merges
+# a head other than the one the agent read. The same commit merges, bound.
+test_warn_merge_checks_the_given_commit() {
+  local ok=1
+  _setup
+  : >"$_ws/log"
+  _pmg --reviewed-commit 9999999999999999999999999999999999999999
+  [ "$_rc" = 3 ] && ! _merge_called && ! _comment_posted &&
+    grep -q '|PR-REVIEW|merge-decision|done|blocked: REVIEWED_HEAD_MOVED$' "$_ws/log" || ok=0
+  _teardown
+  _setup
+  : >"$_ws/log"
+  _pmg --reviewed-commit "$_OID"
+  [ "$_rc" = 0 ] && grep -q "/merge -X PUT -f merge_method=squash -f sha=$_OID\$" "$_ws/gh.calls" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# The conflict scan reads the commit the merge is tied to, for `warn-merge`
+# too: markers in that commit block, whatever --reviewed-commit was.
+test_scan_reads_the_bound_commit() {
+  local ok=1
+  _setup conflict
+  : >"$_ws/log"
+  _pmg
+  [ "$_rc" = 3 ] && ! _merge_called && grep -q 'merge-decision|done|blocked: conflict markers' "$_ws/log" || ok=0
   _teardown
   [ "$ok" = 1 ]
 }

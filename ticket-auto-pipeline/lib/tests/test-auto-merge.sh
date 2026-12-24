@@ -66,7 +66,7 @@ case "\$1 \$2" in
   [ "$2" = 0 ] || exit "$2"
   case "\$*" in
   *headRefName,headRefOid*) echo '{"headRefName":"$1","headRefOid":"$_OID","baseRefName":"develop"}' ;;
-  *headRefOid*) echo '$_OID' ;;
+  *headRefOid*) echo '$_OID develop' ;;
   *) echo "$1" ;;
   esac
   ;;
@@ -527,6 +527,13 @@ case "\$1 \$2" in
 "pr view")
   case "\$*" in
   *baseRefName,headRefName*) [ "\$(cat "$_ws/view.json")" != fail ] || exit 1; cat "$_ws/view.json" ;;
+  *headRefOid,baseRefName*)
+    # The fresh read of head and base together (_am_still_bound);
+    # base.now, when present, is a base changed after the review.
+    b=\$(jq -r .baseRefName "$_ws/view.json")
+    [ ! -f "$_ws/base.now" ] || b=\$(cat "$_ws/base.now")
+    echo "$_EPIC_OID \$b"
+    ;;
   *) echo feat/cre-2 ;;
   esac
   ;;
@@ -561,7 +568,7 @@ test_epic_child_hard_merges() {
   [ "$_rc" = 0 ] && _merged &&
     grep -q '|META|merge-rule|info|epic-child: base=epic/x class=complex outcome=Hard$' "$_ws/log" &&
     grep -q '|META|pr-auto-merge|done|12' "$_ws/log" &&
-    [ "$(grep -c '^pr view' "$_ws/gh.calls")" = 1 ] &&
+    [ "$(grep -c '^pr view.*baseRefName,headRefName' "$_ws/gh.calls")" = 1 ] &&
     grep -qx "pr merge 12 --squash --match-head-commit $_EPIC_OID" "$_ws/gh.calls" || ok=0
   _teardown
   [ "$ok" = 1 ]
@@ -759,11 +766,34 @@ test_checks_wait_and_head_moves() {
   # A wait of one step: the head moved meanwhile.
   _setup
   sed -i 's/^"pr checks") echo .\[\]. ;;$/"pr checks") echo '"'"'[{"name":"ci","bucket":"pending"}]'"'"' ;;/' "$_ws/bin/gh"
-  sed -i "s/^  \*headRefOid\*) echo '$_OID' ;;\$/  *headRefOid*) echo 3333333333333333333333333333333333333333 ;;/" "$_ws/bin/gh"
+  sed -i "s/^  \*headRefOid\*) echo '$_OID develop' ;;\$/  *headRefOid*) echo '3333333333333333333333333333333333333333 develop' ;;/" "$_ws/bin/gh"
   _rc=0
   _out=$(PATH="$_ws/bin:$PATH" AUTONOMY="" MERGE_POLICY="" INTEGRATION_BRANCH="" COMPLEXITY="" AUTO_MERGE_CHECKS_WAIT_SEC=1 \
     bash "$AM" --env-file "$_ws/env.sh" --autonomy auto --complexity simple CRE-2 "$_ws/log" 2>/dev/null) || _rc=$?
   [ "$_rc" = 5 ] && ! _merged && grep -q '|skip|REVIEWED_HEAD_MOVED: PR 12 head 333333333333' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# A base changed after step 5a validated it (security review, TOCTOU): the
+# fresh read right before the merge sees it, exit 5, no merge. An epic
+# child retargeted away from the epic branch the same way.
+test_base_moved_before_merge_is_exit_5() {
+  local ok=1
+  _setup
+  _rv_log "$_OID"
+  sed -i "s/^  \*headRefOid\*) echo '$_OID develop' ;;\$/  *headRefOid*) echo '$_OID main' ;;/" "$_ws/bin/gh"
+  _rc=0
+  _out=$(PATH="$_ws/bin:$PATH" AUTONOMY="" MERGE_POLICY="" INTEGRATION_BRANCH="" COMPLEXITY="" \
+    bash "$AM" --env-file "$_ws/env.sh" --autonomy auto --complexity simple CRE-2 "$_ws/log" 2>/dev/null) || _rc=$?
+  [ "$_rc" = 5 ] && ! _merged &&
+    grep -q '|skip|REVIEWED_BASE_MOVED: PR 12 base main is not the reviewed base develop, not auto-merging$' "$_ws/log" || ok=0
+  _teardown
+  _epic_setup
+  sed -i '/|PR-REVIEW|pr-review|waiting|/a 2026-10-01T00:00:01Z|PR-REVIEW|find-pr|start|Finding PR\n2026-10-01T00:00:01Z|META|pr-reviewed|info|acme/app#12 '"$_EPIC_OID"' epic/x' "$_ws/log"
+  echo main >"$_ws/base.now"
+  _am_epic
+  [ "$_rc" = 5 ] && ! _merged && grep -q '|skip|REVIEWED_BASE_MOVED: PR 12 base main is not the reviewed base epic/x' "$_ws/log" || ok=0
   _teardown
   [ "$ok" = 1 ]
 }
@@ -815,6 +845,7 @@ _run "reviewed commit: merge bound, never --auto" test_reviewed_commit_merges_bo
 _run "reviewed commit: moved head, base, earlier record are exit 5" test_moved_head_is_exit_5_and_no_merge
 _run "reviewed commit: an old log merges with the warn line" test_old_log_merges_with_the_warn_line
 _run "checks: pending waits, failing skips, moved head exit 5" test_checks_wait_and_head_moves
+_run "reviewed commit: a base moved before the merge is exit 5" test_base_moved_before_merge_is_exit_5
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

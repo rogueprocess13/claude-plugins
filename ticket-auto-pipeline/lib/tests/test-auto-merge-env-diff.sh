@@ -247,6 +247,7 @@ printf '%s|%s|%s\n' "\${BE_TEST_CMD-unset}" "\${TICKET_ID-unset}" "\${TICKET_BRA
 case "\$1 \$2" in
 "pr view")
   case "\$*" in
+  *--jq*) echo "1111111111111111111111111111111111111111 develop" ;;
   *headRefOid*) echo '{"headRefName":"feat/tst-2","headRefOid":"1111111111111111111111111111111111111111","baseRefName":"develop"}' ;;
   *) echo "feat/tst-2" ;;
   esac
