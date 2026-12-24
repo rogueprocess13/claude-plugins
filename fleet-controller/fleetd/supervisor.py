@@ -5745,6 +5745,11 @@ class Supervisor:
                     reason=entry['reason'],
                     adopted=entry['adopted'],
                 )
+                # The record's start time, not the adoption time: the
+                # ownership check before a kill compares the process with it.
+                if entry.get('started_at'):
+                    self._children.get(entry['tid'])['started_at'] = (
+                        str(entry['started_at']).replace('Z', '+00:00'))
                 adopted_count += 1
 
         if adopted_count > 0:

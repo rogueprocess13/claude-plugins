@@ -5188,6 +5188,49 @@ class CrashRecoveryTest(unittest.TestCase):
             sleeper.terminate()
             sleeper.wait(timeout=5)
 
+    def test_adopted_worker_older_than_the_window_can_be_killed(self):
+        """An adopted worker keeps the start time of its run record, so the
+        ownership check before a kill still passes when the worker was older
+        than the 5 second window at adoption."""
+        from fleetd import supervisor as sup_mod
+        from fleetd.supervisor import Supervisor
+
+        # A worker leads its own process group; the kill signals the group.
+        sleeper = subprocess.Popen(
+            [sys.executable, '-c', 'import time; time.sleep(60)  # TST-A9'],
+            start_new_session=True)
+        # The sleeper is this test's own child: take its exit as it comes,
+        # or the killed process stays a zombie and reads as alive.
+        threading.Thread(target=sleeper.wait, daemon=True).start()
+        # No real wait: the boot time is moved back, so the process reads as
+        # started a minute ago, and its record says the same.
+        boot = sup_mod._boot_time_epoch()
+        self.assertIsNotNone(boot)
+        started_at = (datetime.now(timezone.utc) - timedelta(seconds=60)
+                      ).strftime('%Y-%m-%dT%H:%M:%SZ')
+        self._write_run_registry('TST-A9', sleeper.pid, started_at=started_at)
+
+        sup = Supervisor(
+            state_dir=str(self.workspace),
+            pidfile=str(self.workspace / 'test.pid'),
+            spawn_enabled=True,
+            max_concurrent=3,
+        )
+        sup.acquire_lock()
+        try:
+            with mock.patch.object(sup_mod, '_boot_time_epoch',
+                                   return_value=boot - 60):
+                sup.scan_workers(verify_ownership=True)
+                self.assertIsNotNone(sup._children.get('TST-A9'))
+                result = sup.kill_worker('TST-A9', grace_secs=0.3)
+            self.assertTrue(result.success, result.error)
+            sleeper.wait(timeout=5)
+        finally:
+            sup.release_lock()
+            if sleeper.poll() is None:
+                sleeper.kill()
+                sleeper.wait(timeout=5)
+
     def test_worker_left_by_a_version_exit_is_adopted_by_the_next_fleetd(self):
         """installed-root-resolution B3.6: a fleetd that exits with code 75
         because it is behind the installed version leaves its worker running,
