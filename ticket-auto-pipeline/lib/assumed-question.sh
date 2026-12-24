@@ -53,8 +53,12 @@
 #   denied-topic     the Decision or AC-change field names a denied topic
 #                    (password, secret, credential, permission, authorise /
 #                    authorize and authenticate in any form, migration, drop
-#                    table, delete data; whole words, any case). The question
-#                    and the quote are the ticket's own words: not scanned
+#                    table, delete data; whole words, any case). The fields are
+#                    read with camelCase split and every `_`, `-`, `*`,
+#                    backtick and other punctuation as a space, so
+#                    `user_permissions` and `resetPassword` are hits. The
+#                    question and the quote are the ticket's own words: not
+#                    scanned
 #   ac-unknown       AC {n} is not a criterion number the ticket has
 #   quote-not-found  the quote is nowhere in the ticket text
 #   late             the key has no `assumption-recorded` event and the log
@@ -213,6 +217,14 @@ def norm(text):
     return " ".join(text.casefold().split())
 
 
+def deny_form(text):
+    """The form the deny list reads: camelCase split, then every run of
+    punctuation, `_`, `-`, `*` and backticks a space, case folded. Not the
+    quote form, which keeps `_` words joined."""
+    text = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", text.translate(QUOTES))
+    return " ".join(re.sub(r"[\W_]+", " ", text).casefold().split())
+
+
 def read(path):
     with open(path, "rb") as handle:
         return handle.read().decode("utf-8", "replace")
@@ -317,7 +329,7 @@ def judge(line):
     q = norm(quote)
     if len(q.split()) < 5 or quote.lstrip().startswith("#") or q in heads:
         return key, "quote-short", fields
-    if DENY.search(norm(decision)) or DENY.search(norm(new)):
+    if DENY.search(deny_form(decision)) or DENY.search(deny_form(new)):
         return key, "denied-topic", fields
     if ac != "-" and not 1 <= int(ac) <= len(criteria):
         return key, "ac-unknown", fields
