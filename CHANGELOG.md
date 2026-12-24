@@ -17,6 +17,23 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.227.1 (2026-12-24) — an opt-in for a hold answered by the key's own tracker user
+
+With fleet-controller 0.144.0. No pipeline behaviour changes.
+
+- fleetd releases a ticket that waits on a person's answer when a tracker
+  comment quotes the hold id, and it ignores every comment by the owner of
+  `LINEAR_API_KEY`. Where one person uses a personal key, that person's
+  own answer was therefore never heard. New setting
+  `FLEET_HOLD_ACCEPT_KEY_OWNER` (default off; only `true` turns it on):
+  such a comment then releases the hold.
+- fleetd's own hold request quotes the hold id and is posted with the same
+  key. It never counts as an answer (`gate_hold.HOLD_REQUEST_PREFIX`).
+- Limit, stated in `fleet-controller/docs/control-trust-debt.md` section
+  13e: workers run with the same key, so with the setting on a release is
+  not proof that a person wrote the comment. The default is unchanged. A
+  separate tracker user for the pipeline needs no setting.
+
 ## 0.227.0 (2026-12-24) — in auto mode a valid assumption no longer holds the ticket
 
 With fleet-controller 0.143.0 (openspec change `agent-assumed-questions`,
