@@ -511,8 +511,9 @@ class LedgerFault(_Base):
             result, gh = self.merge(_Gh(base=None, cross=None))
             self.assertEqual(result.status, orchestration.OK, self.text())
             self.assertEqual(len(gh.merges()), 1)
-            # The read is the flag-off one: no control fields.
-            self.assertEqual(gh.views()[0][-1], 'headRefName,state')
+            # The read is the flag-off one: no control fields (the base is
+            # always asked, auto-mode-epic-child-merge D5).
+            self.assertEqual(gh.views()[0][-1], 'headRefName,state,baseRefName')
         self.assertEqual(self.env.gh.calls, [])
         # One notice for the fault (the recorder's own), none per merge.
         self.assertEqual(len(self.env.notices), 1, self.env.notices)

@@ -46,7 +46,13 @@
 # request's base and head from GitHub once. When it holds (auto mode, a pull
 # request into the epic branch the epic manifest names, head the ticket
 # branch), steps 2 and 3 are not asked and step 5 uses that head read; every
-# other step runs as before. A merge under it also writes
+# other step runs as before. A fork's pull request (isCrossRepository not
+# false) never holds the rule. Before the merge, step 5b (_am_epic_gate)
+# skips when Step 6b's latest merge decision is `done|blocked:`, when CI
+# fails or is pending (merge_checks_read, Step 6b's rule; "no checks
+# reported" passes there too) and when no head commit was read. The merge is
+# `gh pr merge --squash --match-head-commit <that commit>`, never `--auto`,
+# so a head pushed after the check is not merged. Only then it writes
 #   META|merge-rule|info|epic-child: base=<E> class=<c> outcome=<o>
 # With control facts on, step 1 skips it: fleetd merges an epic child.
 # A ticket with pull requests in several repositories (#1075): after step 4
@@ -125,6 +131,51 @@ _am_usage() {
 _am_log() {
   [ -n "$_AM_LOG" ] || return 0
   wz_append "$_AM_LOG" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|pr-auto-merge|$1|$2" 2>/dev/null || true
+}
+
+# _am_epic_gate <pr> <repo|""> <head oid> — what an epic child's merge
+# needs besides the rule (rc 0), else logs the skip and prints the result
+# (rc 1):
+#   EPIC_MERGE_BLOCKED   Step 6b's latest merge decision is `done|blocked:`
+#   EPIC_HEAD_UNREADABLE no head commit to tie the merge to
+#   EPIC_CHECKS_*        CI by merge_checks_read: FAILING (failing or
+#                        pending), UNREADABLE; "no checks reported" passes,
+#                        as it does in Step 6b
+_am_epic_gate() {
+  local pr="$1" repo="$2" oid="$3" last=""
+  if wz_view "$_AM_LOG"; then
+    last=$(awk -F'|' '$2 == "PR-REVIEW" && $3 == "merge-decision" { l = $4 "|" $5 } END { print l }' "$_WZ_PATH" 2>/dev/null) || last=""
+  else
+    last="unreadable"
+  fi
+  case "$last" in
+  unreadable | "done|blocked:"*)
+    _am_log skip "EPIC_MERGE_BLOCKED: the PR review merge decision for ${pr} is blocked or unreadable, not auto-merging"
+    _am_out skipped "PR ${pr} merge decision is blocked"
+    return 1
+    ;;
+  esac
+  if ! [[ "$oid" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+    _am_log skip "EPIC_HEAD_UNREADABLE: no head commit read for PR ${pr}, not auto-merging"
+    _am_out skipped "PR ${pr} head commit unreadable"
+    return 1
+  fi
+  MERGE_CHECKS=unreadable
+  if declare -f merge_checks_read >/dev/null 2>&1; then
+    merge_checks_read "$repo" "$pr"
+  fi
+  case "$MERGE_CHECKS" in
+  pass | none) return 0 ;;
+  blocking)
+    _am_log skip "EPIC_CHECKS_FAILING: PR ${pr} has failing or pending checks, not auto-merging"
+    _am_out skipped "PR ${pr} has failing or pending checks"
+    ;;
+  *)
+    _am_log skip "EPIC_CHECKS_UNREADABLE: PR ${pr} checks could not be read, not auto-merging"
+    _am_out skipped "PR ${pr} checks could not be read"
+    ;;
+  esac
+  return 1
 }
 
 # _am_epic_line <epic branch> — the record of a merge under the epic-child
@@ -439,7 +490,7 @@ main() {
 
   # 5. Head ref — always read, fail closed. First the integration-PR guard,
   # then the PR must be this ticket's own (head == recorded ticket branch).
-  local head rc=0
+  local head rc=0 epic_oid=""
   if [ -n "$epic" ]; then
     # The head the rule read in step 0 (no second gh call). The pair must be
     # one the rule read, else this is not the pull request it judged.
@@ -451,6 +502,7 @@ main() {
     fi
     if grep -qxF -- "$epic_pair" <<<"$_MEC_PRS" && _mec_pr_read "${epic_pair%:*}" "$pr_num"; then
       head="$_MEC_HEAD"
+      epic_oid="$_MEC_HEAD_OID"
     else
       rc=1
     fi
@@ -473,12 +525,33 @@ main() {
     return 3
   fi
 
+  # 5b. Epic child: steps 2 and 3 were skipped, so this path checks what
+  # Step 6b checks before its own merge: no blocked merge decision of
+  # Step 6b, CI by the same rule (merge_checks_read), and a head commit to
+  # tie the merge to.
+  if [ -n "$epic" ]; then
+    _am_epic_gate "$pr_num" "${epic_pair%:*}" "$epic_oid" || return 3
+  fi
+
   if [ "$dry_run" = 1 ]; then
     _am_out merged "dry-run: would merge ${pr_num}"
     return 0
   fi
 
-  # 6. Merge (soft failure).
+  # 6. Merge (soft failure). An epic child merges now or not at all (no
+  # --auto, which only queues a merge) and only at the checked commit
+  # (--match-head-commit): the record line after it means merged.
+  if [ -n "$epic" ]; then
+    if GH_PROMPT_DISABLED=1 GH_PAGER=cat gh pr merge "$pr_num" "${repo_args[@]}" --squash \
+      --match-head-commit "$epic_oid" >/dev/null 2>&1; then
+      _am_epic_line "$epic"
+      _am_log "done" "$pr_num"
+      _am_out merged "merged ${pr_num}"
+      return 0
+    fi
+    _am_out failed "gh pr merge ${pr_num} failed (head ${epic_oid:0:12})"
+    return 4
+  fi
   if GH_PROMPT_DISABLED=1 GH_PAGER=cat gh pr merge "$pr_num" "${repo_args[@]}" --squash --auto >/dev/null 2>&1; then
     _am_epic_line "$epic"
     _am_log "done" "$pr_num"

@@ -488,9 +488,16 @@ test_router_delegates_to_script() {
 # (EPIC-1, branch epic/x, Merge Policy manual) under $_ws/root, a complex
 # ticket's log in auto mode with outcome Hard and branch-context
 # base=epic/x;integration=epic/x, and a gh that answers the rule's reads.
+_EPIC_OID=4444444444444444444444444444444444444444
+# _v <base> <head> [<isCrossRepository>] — a pull request view of the rule.
+_v() {
+  printf '{"baseRefName":"%s","headRefName":"%s","headRefOid":"%s","isCrossRepository":%s}' \
+    "$1" "$2" "$_EPIC_OID" "${3:-false}"
+}
+
 _epic_setup() {
   local view="${1:-}" dflt="${2:-main}"
-  [ -n "$view" ] || view='{"baseRefName":"epic/x","headRefName":"feat/cre-2"}'
+  [ -n "$view" ] || view=$(_v epic/x feat/cre-2)
   _setup
   mkdir -p "$_ws/root/.ticket-auto/initiatives/EPIC-1/epic"
   printf '{"branch":"epic/x","merge_policy":"manual","uat_policy":"epic","children":["CRE-2"]}\n' \
@@ -499,6 +506,9 @@ _epic_setup() {
     -e 's/|META|outcome-label|info|Smooth/|META|outcome-label|info|Hard/' "$_ws/log"
   sed -i '1i 2026-10-01T00:00:00Z|META|autonomy|info|auto' "$_ws/log"
   printf '%s\n' "$view" >"$_ws/view.json"
+  # CI: green by default; _epic_checks sets another answer.
+  echo '[{"name":"ci","state":"SUCCESS","bucket":"pass"}]' >"$_ws/checks.out"
+  echo 0 >"$_ws/checks.rc"
   cat >"$_ws/bin/gh" <<GHSTUB
 #!/usr/bin/env bash
 echo "\$*" >>"$_ws/gh.calls"
@@ -510,7 +520,14 @@ case "\$1 \$2" in
   esac
   ;;
 "repo view") echo '{"defaultBranchRef":{"name":"$dflt"}}' ;;
-"pr merge") exit 0 ;;
+"pr checks") cat "$_ws/checks.out"; exit "\$(cat "$_ws/checks.rc")" ;;
+"pr merge")
+  # GitHub's rule for --match-head-commit: refused when the head moved.
+  if [ -f "$_ws/head.now" ]; then
+    case " \$* " in *" --match-head-commit \$(cat "$_ws/head.now") "*) ;; *) exit 1 ;; esac
+  fi
+  exit 0
+  ;;
 esac
 exit 0
 GHSTUB
@@ -533,7 +550,8 @@ test_epic_child_hard_merges() {
   [ "$_rc" = 0 ] && _merged &&
     grep -q '|META|merge-rule|info|epic-child: base=epic/x class=complex outcome=Hard$' "$_ws/log" &&
     grep -q '|META|pr-auto-merge|done|12' "$_ws/log" &&
-    [ "$(grep -c '^pr view' "$_ws/gh.calls")" = 1 ] || ok=0
+    [ "$(grep -c '^pr view' "$_ws/gh.calls")" = 1 ] &&
+    grep -qx "pr merge 12 --squash --match-head-commit $_EPIC_OID" "$_ws/gh.calls" || ok=0
   _teardown
   [ "$ok" = 1 ]
 }
@@ -560,20 +578,106 @@ test_epic_child_base_unreadable_waits() {
   [ "$ok" = 1 ]
 }
 
-# The epic's own pull request (head epic/x), and a pull request into main:
-# never merged.
+# The epic's own pull request (head epic/x), a pull request into main, and
+# a fork's pull request whose branch has the ticket branch's name: never
+# merged, and no warning (each was read fine).
 test_epic_integration_and_base_prs_never_merge() {
   local ok=1 view
-  for view in '{"baseRefName":"main","headRefName":"epic/x"}' '{"baseRefName":"main","headRefName":"feat/cre-2"}'; do
+  for view in "$(_v main epic/x)" "$(_v main feat/cre-2)" "$(_v epic/x feat/cre-2 true)"; do
     _epic_setup "$view"
     _am_epic
-    [ "$_rc" = 3 ] && ! _merged && ! grep -q '|META|merge-rule|info|' "$_ws/log" || ok=0
+    [ "$_rc" = 3 ] && ! _merged && ! grep -q '|META|merge-rule|' "$_ws/log" || ok=0
     _teardown
   done
   # The default branch of the repository is epic/x: the old rule.
   _epic_setup "" epic/x
   _am_epic
   [ "$_rc" = 3 ] && ! _merged || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# _epic_checks <rc> <output> — what `gh pr checks` answers.
+_epic_checks() {
+  echo "$1" >"$_ws/checks.rc"
+  printf '%s\n' "$2" >"$_ws/checks.out"
+}
+
+# CI by Step 6b's rule: red and pending never merge, an unreadable answer
+# never merges, and "no checks reported" merges (as in Step 6b).
+test_epic_child_ci_rule() {
+  local ok=1
+  _epic_setup
+  _epic_checks 0 '[{"name":"ci","state":"FAILURE","bucket":"fail"}]'
+  _am_epic
+  [ "$_rc" = 3 ] && ! _merged && grep -q '|META|pr-auto-merge|skip|EPIC_CHECKS_FAILING' "$_ws/log" &&
+    ! grep -q '|META|merge-rule|info|' "$_ws/log" || {
+    echo "  ci red: rc=$_rc" >&2
+    ok=0
+  }
+  _teardown
+  _epic_setup
+  _epic_checks 0 '[{"name":"ci","state":"PENDING","bucket":"pending"}]'
+  _am_epic
+  [ "$_rc" = 3 ] && ! _merged && grep -q '|META|pr-auto-merge|skip|EPIC_CHECKS_FAILING' "$_ws/log" || {
+    echo "  ci pending: rc=$_rc" >&2
+    ok=0
+  }
+  _teardown
+  # gh's own exit 8 (checks pending): not "no checks reported", so no merge.
+  _epic_setup
+  _epic_checks 8 '[{"name":"ci","state":"PENDING","bucket":"pending"}]'
+  _am_epic
+  [ "$_rc" = 3 ] && ! _merged && grep -q '|META|pr-auto-merge|skip|EPIC_CHECKS_' "$_ws/log" || {
+    echo "  ci pending rc 8: rc=$_rc" >&2
+    ok=0
+  }
+  _teardown
+  _epic_setup
+  _epic_checks 1 'could not connect'
+  _am_epic
+  [ "$_rc" = 3 ] && ! _merged && grep -q '|META|pr-auto-merge|skip|EPIC_CHECKS_UNREADABLE' "$_ws/log" || {
+    echo "  ci unreadable: rc=$_rc" >&2
+    ok=0
+  }
+  _teardown
+  _epic_setup
+  _epic_checks 1 "no checks reported on the 'feat/cre-2' branch"
+  _am_epic
+  [ "$_rc" = 0 ] && _merged && grep -q '|META|merge-rule|info|epic-child:' "$_ws/log" || {
+    echo "  ci none: rc=$_rc" >&2
+    ok=0
+  }
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# A head pushed after the rule's check: GitHub refuses --match-head-commit,
+# nothing is merged and no record line is written.
+test_epic_child_moved_head_not_merged() {
+  local ok=1
+  _epic_setup
+  echo 5555555555555555555555555555555555555555 >"$_ws/head.now"
+  _am_epic
+  [ "$_rc" = 4 ] && grep -q "^pr merge 12 --squash --match-head-commit $_EPIC_OID\$" "$_ws/gh.calls" &&
+    ! grep -q '|META|merge-rule|info|' "$_ws/log" && ! grep -q '|META|pr-auto-merge|done|' "$_ws/log" || ok=0
+  _teardown
+  # No head commit in GitHub's answer: the rule does not hold, no merge.
+  _epic_setup '{"baseRefName":"epic/x","headRefName":"feat/cre-2","isCrossRepository":false}'
+  _am_epic
+  [ "$_rc" = 3 ] && ! _merged && grep -q 'epic-child-unavailable: base-unreadable' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# Step 6b blocked the merge (for example on its conflict-marker scan): this
+# path does not merge over it.
+test_epic_child_blocked_merge_decision_not_merged() {
+  local ok=1
+  _epic_setup
+  echo '2026-10-01T00:00:03Z|PR-REVIEW|merge-decision|done|blocked: conflict markers' >>"$_ws/log"
+  _am_epic
+  [ "$_rc" = 3 ] && ! _merged && grep -q '|META|pr-auto-merge|skip|EPIC_MERGE_BLOCKED' "$_ws/log" || ok=0
   _teardown
   [ "$ok" = 1 ]
 }
@@ -618,6 +722,9 @@ _run "epic child: complex Hard merges into its epic branch" test_epic_child_hard
 _run "epic child: semi-auto keeps the Merge Policy" test_epic_child_semi_auto_waits
 _run "epic child: unreadable base waits, one warning" test_epic_child_base_unreadable_waits
 _run "epic child: integration and base pull requests never merge" test_epic_integration_and_base_prs_never_merge
+_run "epic child: CI red, pending, unreadable and none" test_epic_child_ci_rule
+_run "epic child: a moved head is not merged" test_epic_child_moved_head_not_merged
+_run "epic child: a blocked merge decision is not merged over" test_epic_child_blocked_merge_decision_not_merged
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

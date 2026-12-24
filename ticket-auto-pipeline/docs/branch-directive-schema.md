@@ -32,7 +32,7 @@ The directive is **advisory by absence, binding by presence**. A parent without 
 | `Schema-Version` | integer | Yes | Schema version for forward-compatible parsing. Initial version: `1`. |
 | `Branch` | string | Yes | The integration branch name. Must match the branch-name charset rule (see below). This is the branch child tickets target for merge. Example: `epic/debt-collection-v2`. |
 | `Base` | string | Yes | The base branch the integration branch was created from. Must match the same branch-name charset rule. Example: `develop`. |
-| `Merge Policy` | enum | Yes | `manual` — PRs must be merged by a human. `on-all-children-done` — integration PR is created when all child tickets reach Done; merge is still manual (auto-merge is never permitted for integration branches). |
+| `Merge Policy` | enum | Yes | `manual` — in `semi-auto` and `manual` mode, a person merges each child's pull request. `on-all-children-done` — integration PR is created when all child tickets reach Done; merge is still manual (auto-merge is never permitted for integration branches). In `auto` mode, whatever the policy, the pipeline merges a child's pull request into the epic branch after review and CI (see "Epic children in `auto` mode" below). The epic's own pull request into Base is always a person's merge. |
 | `Sync Policy` | enum | Yes | `rebase-on-base-change` — the integration branch is rebased onto Base when Base advances. `none` — no automatic sync; conflicts surface at PR time. |
 | `UAT Policy` | enum | **No** | Where acceptance happens. `per-ticket` (default when the field is absent) — each child is accepted individually, so a passing PR review routes `Review → UAT`. `epic` — acceptance happens once, on the epic itself, so a passing PR review routes `Review → Done`. See below. |
 | `Created` | ISO 8601 | Yes | When the directive was created. Example: `2026-07-25T10:00:00Z`. |
@@ -53,7 +53,8 @@ Declaring `**UAT Policy:** epic` moves acceptance to the epic issue:
 - A child whose PR review passes transitions `Review → Done` rather than `Review → UAT`, so the
   dependency chain keeps moving. `Done` here means *code-complete, reviewed, merged to the epic
   branch* — which is precisely everything that can be verified about one child of such an epic.
-  When the PR is left for a human merge (`Merge Policy`, or autonomy `manual`), the child is
+  When the PR is left for a human merge (`Merge Policy` outside `auto` mode, or autonomy
+  `manual`), or for the pipeline's own merge under the epic-child rule below, the child is
   marked `reviewed` and stays in `Review` (`pr-review-pass-merge-pending`); `merge-poll.sh` moves
   it to `Done` (`merge-observed`) once it sees the merge
   ([#765](https://github.com/willard-pro/claude-plugins/issues/765)). It never parks in `UAT`.
@@ -80,6 +81,26 @@ epic-policy tickets.
 
 **Rollback** is a description edit: removing the `UAT Policy` line restores `per-ticket` routing
 for that epic's children immediately, with no code change.
+
+## Epic children in `auto` mode
+
+In `auto` mode a child's pull request into its epic branch merges after review and CI, whatever
+its class, its outcome or the epic's Merge Policy (auto-mode-epic-child-merge). The epic's own
+pull request into Base still waits for a person. The rule (`merge_epic_child_check` in
+`lib/branch-resolve.sh`) holds only when all of these hold; otherwise the old rule decides:
+
+- The mode is `auto`: the run asked for it, the log's effective mode is `auto`, and fleetd's
+  control facts (when on) say `auto`.
+- The epic branch comes from the epic manifest, starts with `epic/`, and is not `main`,
+  `master`, `develop`, the project's `BASE_BRANCH` or the repository's default branch.
+- GitHub says each pull request's base is that branch and its head is the ticket branch.
+
+Anything that cannot be read turns the rule off, with one
+`META|merge-rule|warn|epic-child-unavailable` line. With control facts on, the bash paths leave
+the merge to fleetd. A merge under the rule writes `META|merge-rule|info|epic-child: …`, and the
+integration pull request that fleetd opens (`FLEET_EPIC_AUTO_PR`) lists those children under
+"Children merged by the pipeline", with fixed words and digits only. A project with no required
+checks has only the agent review before such a merge.
 
 ## Branch Name Rules
 

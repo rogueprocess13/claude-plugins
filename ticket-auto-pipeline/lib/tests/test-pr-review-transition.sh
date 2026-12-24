@@ -431,7 +431,7 @@ LOG
 #!/usr/bin/env bash
 echo "\$*" >>"$_ws/gh.calls"
 case "\$1 \$2" in
-"pr view") [ "$fail" = 0 ] || exit 1; echo '{"baseRefName":"epic/x","headRefName":"feat/test-7"}' ;;
+"pr view") [ "$fail" = 0 ] || exit 1; echo '{"baseRefName":"epic/x","headRefName":"feat/test-7","headRefOid":"6666666666666666666666666666666666666666","isCrossRepository":false}' ;;
 "repo view") echo '{"defaultBranchRef":{"name":"main"}}' ;;
 esac
 exit 0

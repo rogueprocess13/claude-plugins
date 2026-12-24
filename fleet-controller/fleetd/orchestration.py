@@ -603,8 +603,8 @@ MergeInputs = namedtuple(
     'MergeInputs',
     'tid log_file requested mode merge_policy integration_branch complexity '
     'complex_allowed outcome review_terminal route_verdict route_source '
-    'pr_raw ticket_branch repo live sources control',
-    defaults=(None,))
+    'pr_raw ticket_branch repo live sources control epic',
+    defaults=(None, None))
 MergeInputs.__doc__ = """Everything the merge rule reads, gathered once.
 
 `sources` names where each value came from (`ctx`, `env-file`, `notes`,
@@ -619,6 +619,12 @@ design D9) it is fleetd's own record for the ticket: `{'loaded', 'branch',
 the stricter of control and today's source, `ticket_branch` is the control
 `branch` record's (never `META|branch-context`), and the merge needs the
 pull request in the control set (`control_pr_check`).
+
+`epic` (auto-mode-epic-child-merge, design D5) is None for a ticket the
+epic-child rule cannot apply to. Else `{'branch', 'unavailable', 'class',
+'outcome'}` from `epic_child_inputs`: `branch` is the epic branch E when every
+local part of the rule holds (the live read then decides), '' when it does not;
+`unavailable` names why a read failed (the warn line), else ''.
 """
 
 MergeDecision = namedtuple('MergeDecision', 'action code reason')
@@ -908,6 +914,12 @@ def gather_merge_inputs(ctx, lib_dir=None):
     repo_status, repo = _pr_repo(log_file, pr_raw, lib, env)
     sources['repo'] = {'one': 'log', 'ambiguous': 'ambiguous'}.get(
         repo_status, 'missing')
+    epic = epic_child_inputs(
+        tid, log_file, requested, mode, complexity, ticket_branch, control,
+        ctx.get('REPOS_ROOT') or env.get('REPOS_ROOT') or '', lib, env)
+    if epic is not None:
+        sources['epic'] = 'manifest' if epic.get('branch') else (
+            epic.get('unavailable') or 'off')
     return MergeInputs(
         tid=tid, log_file=log_file, requested=requested, mode=mode,
         merge_policy=merge_policy, integration_branch=integration,
@@ -915,7 +927,268 @@ def gather_merge_inputs(ctx, lib_dir=None):
         outcome=outcome, review_terminal=_review_terminal(log_file, tid),
         route_verdict=verdict, route_source=route_source, pr_raw=pr_raw,
         ticket_branch=ticket_branch, repo=repo, live=None, sources=sources,
-        control=control)
+        control=control, epic=epic)
+
+
+# ── The epic-child rule (auto-mode-epic-child-merge, design D1 and D5) ──────
+# The Python copy of `merge_epic_child_allowed` (lib/branch-resolve.sh). In
+# `auto` mode a child's pull request into its epic branch E merges after
+# review and CI whatever the epic's Merge Policy and the ticket's class or
+# outcome. Local parts here (`epic_child_inputs`, read once in
+# `gather_merge_inputs`); the GitHub parts in `_epic_child_judge` on the live
+# read. Every input that cannot be read turns the rule off: the old rule
+# decides, which never merges more. Not a security boundary: a worker that
+# edits the epic manifest can name another `epic/` branch (one Linux user);
+# with FLEET_CONTROL_FACTS on fleetd's verified directive closes that.
+EPIC_BRANCH_RE = re.compile(r'epic/[A-Za-z0-9][A-Za-z0-9._/-]*\Z')
+EPIC_PROTECTED = ('main', 'master', 'develop')
+_EPIC_ID_RE = re.compile(r'_?[A-Za-z0-9][-A-Za-z0-9]*\Z')
+_EPIC_MANIFEST_LIMIT = 1024 * 1024
+_SHA_RE = re.compile(r'[0-9a-f]{40}\Z')
+_BASE_BRANCH_RE = re.compile(
+    r'^`?BASE_BRANCH`?[^\S\n]*[=:][^\S\n]*`?([^`\n]+)', re.M)
+# The fixed reason words of `META|merge-rule|warn|epic-child-unavailable:`.
+EPIC_BASE_UNREADABLE = 'base-unreadable'
+EPIC_DEFAULT_UNREADABLE = 'default-branch-unreadable'
+EPIC_MANIFEST_UNREADABLE = 'epic-manifest-unreadable'
+EPIC_DIRECTIVE_NOT_VERIFIED = 'control-directive-not-verified'
+# Checks of the epic child's head commit that keep the merge waiting
+# (a deferral the supervisor retries) or stop it.
+EPIC_CHECKS_FAILED = 'EPIC_CHECKS_FAILED'
+
+
+def _epic_manifest_file(repos_root, epic):
+    """`$REPOS_ROOT/.ticket-auto/initiatives/<epic>/epic/manifest.json`
+    (manifest-read.sh `get_epic_manifest_path`)."""
+    return (Path(repos_root) / '.ticket-auto' / 'initiatives' / epic / 'epic'
+            / 'manifest.json')
+
+
+def epic_branch_name_ok(name):
+    """D1.3: an `epic/` branch name with no `..`, `//`, trailing `/` or
+    `.lock`, and none of the protected names."""
+    if not isinstance(name, str) or not EPIC_BRANCH_RE.match(name):
+        return False
+    if '..' in name or '//' in name or name.endswith(('/', '.lock')):
+        return False
+    return name not in EPIC_PROTECTED
+
+
+def ticket_epic(repos_root, tid):
+    """`(status, epic)`: the epic whose manifest lists `tid` in `children`,
+    read through the hardened reader. `status` is `one`, `none` (no epic
+    lists it) or `unreadable` (a manifest or the folder could not be read,
+    so the answer is not known). Step 3 of `resolve_ticket_epic`
+    (manifest-read.sh), the first in name order; steps 1 and 2 (candidate
+    ids, the ticket manifest's `initiative`) are not asked, so fleetd can
+    only miss an epic bash finds, and then the old rule decides."""
+    if not repos_root or not isinstance(tid, str) or not _EPIC_ID_RE.match(
+            tid):
+        return 'unreadable', ''
+    base = Path(repos_root) / '.ticket-auto' / 'initiatives'
+    try:
+        if not base.exists():
+            return 'none', ''
+        if base.is_symlink() or not base.is_dir():
+            return 'unreadable', ''
+        names = sorted(e.name for e in os.scandir(base)
+                       if e.is_dir(follow_symlinks=False))
+    except OSError:
+        return 'unreadable', ''
+    unread = False
+    for name in names:
+        if name.startswith('_') or not _EPIC_ID_RE.match(name):
+            continue
+        manifest = _epic_manifest_file(repos_root, name)
+        if manifest.parent.is_symlink() or not manifest.exists():
+            continue
+        try:
+            res = worker_file.read_json_path(
+                str(manifest), limit=_EPIC_MANIFEST_LIMIT)
+        except Exception:  # noqa: BLE001 - not known
+            unread = True
+            continue
+        if not res.ok:
+            unread = True
+            continue
+        children = res.data.get('children')
+        if isinstance(children, list) and tid in children:
+            return 'one', name
+    return ('unreadable' if unread else 'none'), ''
+
+
+def epic_manifest_branch(repos_root, epic):
+    """The epic manifest's `branch` (a string, maybe ''), or None when the
+    manifest cannot be read or `branch` is not a string."""
+    path = _epic_manifest_file(repos_root, epic)
+    try:
+        res = worker_file.read_json_path(str(path),
+                                         limit=_EPIC_MANIFEST_LIMIT)
+    except Exception:  # noqa: BLE001
+        return None
+    if not res.ok:
+        return None
+    value = res.data.get('branch')
+    if value is None:
+        return ''
+    return value if isinstance(value, str) else None
+
+
+def project_base_branch(repos_root):
+    """`BASE_BRANCH` of the tickets root `CLAUDE.md` (`claude_md_field`'s
+    grammar, first match), or ''. Never the environment: for a child the
+    env file's BASE_BRANCH is the epic branch itself. Only ever stricter."""
+    if not repos_root:
+        return ''
+    path = Path(repos_root) / 'CLAUDE.md'
+    try:
+        if not path.exists():
+            return ''
+        res = worker_file.read_text_path(str(path))
+    except Exception:  # noqa: BLE001
+        return ''
+    if not res.ok:
+        return ''
+    text = res.data if isinstance(res.data, str) else ''
+    found = _BASE_BRANCH_RE.search(text)
+    return found.group(1).rstrip() if found else ''
+
+
+def _log_branch_context(log_file):
+    """`(integration, ticket)` of the last `META|branch-context` line."""
+    fields = {}
+    for field in _last_log_msg(log_file, '|META|branch-context|info|').split(
+            ';'):
+        key, sep, value = field.partition('=')
+        if sep and key.strip() not in fields:
+            fields[key.strip()] = value.strip()
+    return fields.get('integration', ''), fields.get('ticket', '')
+
+
+def worst_outcome(log_file):
+    """`Hard`, `Rough`, `Smooth` (every label exactly Smooth) or `unknown`
+    (no label, or one that is none of the three): `_mec_worst_outcome`."""
+    text = _log_text(log_file)
+    if text is None:
+        return 'unknown'
+    seen = set()
+    for line in text.split('\n'):
+        parts = line.split('|')
+        if len(parts) >= 5 and parts[1:4] == ['META', 'outcome-label',
+                                              'info']:
+            label = '|'.join(parts[4:])
+            seen.add(label if label in ('Hard', 'Rough', SMOOTH)
+                     else 'other')
+    if 'Hard' in seen:
+        return 'Hard'
+    if 'Rough' in seen:
+        return 'Rough'
+    if 'other' in seen or SMOOTH not in seen:
+        return 'unknown'
+    return SMOOTH
+
+
+def epic_child_inputs(tid, log_file, requested, mode, complexity,
+                      ticket_branch, control, repos_root, lib=None,
+                      env=None):
+    """The local half of the epic-child rule, in bash's order (D1.1 to
+    D1.5 without the GitHub reads). None when the rule does not apply (the
+    mode, not an epic child, a protected or wrong branch, no ticket
+    branch); `{'branch': '', 'unavailable': <reason>}` when it is off
+    because a read failed; else `{'branch': E, 'unavailable': '', 'class',
+    'outcome'}`. Never raises."""
+    try:
+        return _epic_child_inputs(tid, log_file, requested, mode, complexity,
+                                  ticket_branch, control, repos_root, lib,
+                                  env)
+    except Exception:  # noqa: BLE001 - fail closed: the old rule decides
+        return None
+
+
+def _epic_child_inputs(tid, log_file, requested, mode, complexity,
+                       ticket_branch, control, repos_root, lib, env):
+    # 1. Mode: requested, effective and fleetd's (folded into `mode`).
+    if requested != 'auto' or mode != 'auto':
+        return None
+    if _log_text(log_file) is None:
+        return None
+    if effective_autonomy(log_file, lib, env=env) != 'auto':
+        return None
+    integration, _ticket = _log_branch_context(log_file)
+
+    def off(reason):
+        return {'branch': '', 'unavailable': reason}
+
+    # 2. The epic branch, from the epic manifest.
+    status, epic = ticket_epic(repos_root, tid)
+    if status != 'one':
+        return off(EPIC_MANIFEST_UNREADABLE) if (
+            status == 'unreadable' and integration) else None
+    branch = epic_manifest_branch(repos_root, epic)
+    if not branch:
+        return off(EPIC_MANIFEST_UNREADABLE) if integration else None
+    if integration and integration != branch:
+        return None
+    # 3. An epic branch, never a protected one.
+    if not epic_branch_name_ok(branch):
+        return None
+    if project_base_branch(repos_root) == branch:
+        return None
+    # 4. Control facts: fleetd's verified directive, for this branch.
+    if control is not None and not (
+            control.get('loaded') and control.get('directive_verified')
+            and control.get('directive_integration') == branch):
+        return off(EPIC_DIRECTIVE_NOT_VERIFIED)
+    # 5. The ticket branch (with control facts on, fleetd's record).
+    if not ticket_branch or ticket_branch == branch:
+        return None
+    return {'branch': branch, 'unavailable': '',
+            'class': complexity if complexity in ('simple', 'complex')
+            else 'unknown',
+            'outcome': worst_outcome(log_file)}
+
+
+def epic_candidate(inputs):
+    """Whether the rule's local half holds, so the live read decides."""
+    return bool((inputs.epic or {}).get('branch'))
+
+
+def _epic_child_judge(inputs):
+    """`(allowed, unavailable reason)` on the live read (D1.5, D1.3, and
+    the security review of slice 1): every part below must hold, read from
+    GitHub by fleetd, never from a caller. Pure."""
+    epic = inputs.epic or {}
+    branch = epic.get('branch') or ''
+    if not branch:
+        return False, epic.get('unavailable') or ''
+    live = inputs.live
+    if live is None:
+        return False, ''
+    base, head = live.get('base') or '', live.get('head') or ''
+    if not base or not head:
+        return False, EPIC_BASE_UNREADABLE
+    if base != branch or head == branch or head != inputs.ticket_branch:
+        return False, ''
+    # A fork's pull request whose head has the same name is never ours:
+    # isCrossRepository must be exactly false.
+    if live.get('cross') is not False:
+        return False, ''
+    # The merge is bound to the commit judged here (--match-head-commit).
+    if not _SHA_RE.match(live.get('oid') or ''):
+        return False, ''
+    default = live.get('default')
+    if not default:
+        return False, EPIC_DEFAULT_UNREADABLE
+    if default == branch:
+        return False, ''
+    return True, ''
+
+
+def epic_child_allowed(inputs):
+    """The epic-child rule (D5): True only when the local half held and
+    the live read shows a pull request of this repository from the ticket
+    branch into E, at a known commit, with E not the default branch."""
+    return _epic_child_judge(inputs)[0]
 
 
 def _control_merge_inputs(recorder, tid, requested, mode, complexity,
@@ -970,13 +1243,20 @@ def _control_merge_inputs(recorder, tid, requested, mode, complexity,
     since = facts.get('epoch_since')
     verified, merge_policy, confirmed = _control_directive_merge(
         facts.get('directive'))
+    # The epic-child rule (auto-mode-epic-child-merge, D1.4) needs the
+    # integration branch of the verified directive itself.
+    dintegration = ''
+    if verified:
+        value = facts['directive'].get('integration')
+        dintegration = value if isinstance(value, str) else ''
     return (mode, complexity, complex_allowed, outcome, ticket_branch,
             {'loaded': True, 'branch': ticket_branch,
              'integration': str(branch.get('integration') or ''),
              'base': str(branch.get('base') or ''),
              'epoch_since': since if isinstance(since, str) else '',
              'directive_verified': verified, 'merge_policy': merge_policy,
-             'directive_confirmed': confirmed})
+             'directive_confirmed': confirmed,
+             'directive_integration': dintegration})
 
 
 # The Merge Policy values fleetd's facts may carry (facts.MERGE_POLICIES
@@ -1161,24 +1441,21 @@ def decide_merge(inputs):
     the live head must equal the ticket's recorded branch (Track 0.1). An
     integration pull request is one whose head is the epic branch; a ticket
     pull request that only targets it merges as usual.
+
+    An epic child in `auto` mode (auto-mode-epic-child-merge, D5): while
+    `inputs.live` is None the Merge Policy, class and outcome skips wait;
+    with the live read `epic_child_allowed` says whether they apply at all.
     """
     if not inputs.requested:
         return _skip(MERGE_INPUT_MISSING, 'autonomy')
     if inputs.mode not in AUTO_MERGE_MODES:
         return _skip(MERGE_NOT_ELIGIBLE, f'autonomy={inputs.mode or "unset"}')
-    if inputs.merge_policy:
-        return _skip('MERGE_AUTHORIZATION',
-                     f'epic Branch Directive Merge Policy: '
-                     f'{inputs.merge_policy} requires human merge')
-    if not inputs.complexity:
-        return _skip(MERGE_INPUT_MISSING, 'complexity')
-    if inputs.complexity != 'simple' and not (
-            inputs.complexity == 'complex' and inputs.complex_allowed):
-        return _skip(MERGE_NOT_ELIGIBLE, f'complexity={inputs.complexity}')
-    if not inputs.outcome:
-        return _skip(MERGE_INPUT_MISSING, 'outcome label')
-    if inputs.outcome != SMOOTH:
-        return _skip(MERGE_NOT_ELIGIBLE, f'outcome={inputs.outcome}')
+    deferred = epic_candidate(inputs) and (
+        inputs.live is None or epic_child_allowed(inputs))
+    if not deferred:
+        skipped = _policy_class_outcome_skip(inputs)
+        if skipped is not None:
+            return skipped
     if not inputs.review_terminal.startswith('done|OK'):
         return _skip(PR_REVIEW_NOT_OK,
                      'latest PR review terminal is not done|OK')
@@ -1242,6 +1519,25 @@ def decide_merge(inputs):
     return MergeDecision(MERGE, '', f'PR {inputs.pr_raw}')
 
 
+def _policy_class_outcome_skip(inputs):
+    """The Merge Policy, class and outcome rules, in `auto-merge.sh`'s
+    order: the skip, or None when all three hold."""
+    if inputs.merge_policy:
+        return _skip('MERGE_AUTHORIZATION',
+                     f'epic Branch Directive Merge Policy: '
+                     f'{inputs.merge_policy} requires human merge')
+    if not inputs.complexity:
+        return _skip(MERGE_INPUT_MISSING, 'complexity')
+    if inputs.complexity != 'simple' and not (
+            inputs.complexity == 'complex' and inputs.complex_allowed):
+        return _skip(MERGE_NOT_ELIGIBLE, f'complexity={inputs.complexity}')
+    if not inputs.outcome:
+        return _skip(MERGE_INPUT_MISSING, 'outcome label')
+    if inputs.outcome != SMOOTH:
+        return _skip(MERGE_NOT_ELIGIBLE, f'outcome={inputs.outcome}')
+    return None
+
+
 def _control_live_skip(inputs):
     """FLEET_CONTROL_FACTS on (slice 5 review, S1): the live read must
     show a pull request from the ticket's own repository whose base is the
@@ -1291,22 +1587,31 @@ def _pr_name(inputs):
     return '%s#%s' % (inputs.repo, inputs.pr_raw)
 
 
-# The extra fields the live read asks for with FLEET_CONTROL_FACTS on.
-_CONTROL_LIVE_FIELDS = 'baseRefName,isCrossRepository,mergedAt'
+# The fields the live read always asks for (auto-mode-epic-child-merge, D5:
+# the base too), and the extra ones with FLEET_CONTROL_FACTS on.
+_LIVE_FIELDS = 'headRefName,state,baseRefName'
+_CONTROL_LIVE_FIELDS = 'isCrossRepository,mergedAt'
 
 
 def read_pr_live(inputs, ctx, timeout=120):
-    """The pull request's head ref and state, read from GitHub now. With
-    FLEET_CONTROL_FACTS on (`inputs.control` set) also its base, whether it
-    is from another repository and when it was merged: `base`, `cross`
-    (None when not a boolean) and `merged_at`. With the flag off the call
-    and the answer are as before."""
-    fields = 'headRefName,state'
+    """The pull request's head ref, state and base (`head`, `state`,
+    `base`), read from GitHub now. With FLEET_CONTROL_FACTS on
+    (`inputs.control` set) also whether it is from another repository and
+    when it was merged: `cross` (None when not a boolean) and `merged_at`.
+    For an epic child (`epic_candidate`) also `cross`, its head commit
+    (`oid`) and, once base and head fit the rule, the repository's default
+    branch (`default`, '' when it could not be read)."""
+    fields = _LIVE_FIELDS
     if inputs.control is not None:
         fields += ',' + _CONTROL_LIVE_FIELDS
+    epic = epic_candidate(inputs)
+    if epic:
+        if 'isCrossRepository' not in fields:
+            fields += ',isCrossRepository'
+        fields += ',headRefOid'
+    env = _item_env(ctx, {'kind': 'auto_merge'})
     out = _gh(['pr', 'view', inputs.pr_raw] + _repo_args(inputs)
-              + ['--json', fields], timeout,
-              _item_env(ctx, {'kind': 'auto_merge'}))
+              + ['--json', fields], timeout, env)
     try:
         data = json.loads(out) if out else {}
     except ValueError:
@@ -1314,13 +1619,78 @@ def read_pr_live(inputs, ctx, timeout=120):
     if not isinstance(data, dict):
         data = {}
     live = {'head': str(data.get('headRefName') or ''),
-            'state': str(data.get('state') or '')}
-    if inputs.control is not None:
+            'state': str(data.get('state') or ''),
+            'base': str(data.get('baseRefName') or '')}
+    if inputs.control is not None or epic:
         cross = data.get('isCrossRepository')
-        live['base'] = str(data.get('baseRefName') or '')
         live['cross'] = cross if isinstance(cross, bool) else None
+    if inputs.control is not None:
         live['merged_at'] = str(data.get('mergedAt') or '')
+    if epic:
+        oid = data.get('headRefOid')
+        live['oid'] = oid if isinstance(oid, str) else ''
+        branch = inputs.epic['branch']
+        live['default'] = ''
+        if (live['base'] == branch and live['head']
+                and live['head'] != branch):
+            live['default'] = read_default_branch(inputs.repo, env,
+                                                  min(timeout, 30))
     return live
+
+
+def read_default_branch(repo, env, timeout=30):
+    """The repository's default branch (`gh repo view --json
+    defaultBranchRef`; no repository: gh's current one), or '' when it could
+    not be read or is not one plain word."""
+    out = _gh(['repo', 'view'] + ([repo] if repo else [])
+              + ['--json', 'defaultBranchRef'], timeout, env)
+    try:
+        data = json.loads(out) if out else {}
+    except ValueError:
+        return ''
+    ref = data.get('defaultBranchRef') if isinstance(data, dict) else None
+    name = ref.get('name') if isinstance(ref, dict) else None
+    if not isinstance(name, str) or not re.fullmatch(r'\S+', name):
+        return ''
+    return name
+
+
+def epic_checks(inputs, ctx, timeout=120):
+    """CI of an epic child's pull request before fleetd merges it (the
+    security review of slice 1): `gh pr checks --json name,state,bucket`,
+    judged as `pr-merge-gate.sh` step 2 and `pr-set-merge.sh` judge it.
+    `(code, why)`: `('', '')` every check passed or was skipped, or the
+    pull request has none (gh's own `no checks reported` message);
+    MERGE_SET_OPEN while checks run or cannot be read (a deferral the
+    supervisor retries); EPIC_CHECKS_FAILED when one did not pass."""
+    args = ['gh', 'pr', 'checks', inputs.pr_raw] + _repo_args(inputs) + [
+        '--json', 'name,state,bucket']
+    env = dict(_item_env(ctx, {'kind': 'auto_merge'}))
+    env['GH_PROMPT_DISABLED'] = '1'
+    env['GH_PAGER'] = 'cat'
+    try:
+        proc = _helper.run_helper('gh', args, capture_output=True, text=True,
+                                  timeout=min(timeout, 60), env=env)
+    except (subprocess.TimeoutExpired, OSError):
+        return MERGE_SET_OPEN, 'its checks could not be read; the merge waits'
+    out = (proc.stdout or '').strip()
+    if not out and re.fullmatch(r"no checks reported on the '[^']*' branch",
+                                (proc.stderr or '').strip()):
+        return '', ''
+    try:
+        data = json.loads(out)
+    except ValueError:
+        data = None
+    if not isinstance(data, list):
+        return MERGE_SET_OPEN, 'its checks could not be read; the merge waits'
+    buckets = [(c.get('bucket') if isinstance(c, dict) else None) or ''
+               for c in data]
+    bad = [b for b in buckets if b not in ('pass', 'skipping')]
+    if not bad:
+        return '', ''
+    if all(b == 'pending' for b in bad):
+        return MERGE_SET_OPEN, 'its checks are still running; the merge waits'
+    return EPIC_CHECKS_FAILED, 'its checks did not pass; no merge'
 
 
 def superseded_reason(ctx):
@@ -1415,7 +1785,10 @@ def _judge_live(ctx, inputs, decision, timeout):
             decision = _skip(code, f'PR {inputs.pr_raw} '
                                    f'{PR_CONTROL_REASONS.get(code, code)}')
         elif found is not None and str(
-                found.get('state') or '').upper() != 'MERGED':
+                found.get('state') or '').upper() != 'MERGED' and (
+                    not epic_candidate(inputs)):
+            # An epic child is read live below: the rule also needs its
+            # head commit and the repository's default branch.
             # The read carries head, base, cross and state; a merged pull
             # request is read again below for its merge time (S2).
             cross = found.get('cross')
@@ -1479,6 +1852,8 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
         elif pairs:
             return _merge_set(ctx, inputs, pairs, lib, timeout)
     decision, inputs = _judge_live(ctx, inputs, decision, timeout)
+    log_file = inputs.log_file
+    epic_ok = _epic_warn(ctx, inputs)
     if decision.action == MERGE:
         # Asked again after the reads, which take seconds: a change seen
         # in that time also stops the merge. After the reads the action is
@@ -1486,7 +1861,11 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
         # `merge`, managed or not. '' with FLEET_CONTROL_FACTS off. Managed,
         # the merge code is asked again too.
         decision = _held_before_merge(ctx, inputs) or decision
-    log_file = inputs.log_file
+    if decision.action == MERGE and epic_ok:
+        # The epic-child rule merges only a commit whose CI passed.
+        code, why = epic_checks(inputs, ctx, timeout)
+        if code:
+            decision = _skip(code, f'PR {inputs.pr_raw} {why}')
     if decision.action == MERGE_SKIP:
         _control_pr_contradiction(ctx, inputs, decision)
         return _merge_skipped(ctx, decision, log_file, inputs.tid)
@@ -1503,8 +1882,11 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
                           f'{_one_line(stale)}, not merging {inputs.pr_raw}',
                 note=_control_lines.MERGE_ATTEMPT, tid=inputs.tid, **noted)
         return StepResult('auto_merge', SUPERSEDED, stale, False, None)
+    # Under the epic-child rule the merge is bound to the commit judged:
+    # GitHub refuses it when the head moved since the live read.
+    match = (['--match-head-commit', inputs.live['oid']] if epic_ok else [])
     merged = _gh(['pr', 'merge', inputs.pr_raw] + _repo_args(inputs)
-                 + ['--squash', '--auto'], timeout,
+                 + ['--squash', '--auto'] + match, timeout,
                  _item_env(ctx, {'kind': 'auto_merge'}))
     if merged is None:
         _append(log_file, f'|META|pr-auto-merge|warn|gh pr merge '
@@ -1512,6 +1894,8 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
                 note=_control_lines.MERGE_ATTEMPT, tid=inputs.tid, **noted)
         return StepResult('auto_merge', FAILED,
                           f'gh pr merge {inputs.pr_raw} failed', False, None)
+    if epic_ok:
+        _epic_info(log_file, inputs)
     _append(log_file, f'|META|pr-auto-merge|done|{inputs.pr_raw}',
             note=_control_lines.MERGE_ATTEMPT, tid=inputs.tid, **noted)
     if (ctx or {}).get('enforce_merge') and inputs.control is not None:
@@ -1526,6 +1910,29 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
                     note=_control_lines.MERGE_ATTEMPT, tid=inputs.tid,
                     **noted)
     return StepResult('auto_merge', OK, f'merged {inputs.pr_raw}', False, 0)
+
+
+def _epic_warn(ctx, inputs):
+    """Judge the epic-child rule on the live read; write the one
+    `META|merge-rule|warn|epic-child-unavailable: <reason>` line when it is
+    off because a read failed (not again on a retry of a deferred merge).
+    True when the rule holds."""
+    if inputs.epic is None:
+        return False
+    allowed, reason = _epic_child_judge(inputs)
+    if reason and not (ctx or {}).get('merge_retry'):
+        _append(inputs.log_file,
+                f'|META|merge-rule|warn|epic-child-unavailable: {reason}')
+    return allowed
+
+
+def _epic_info(log_file, inputs):
+    """`META|merge-rule|info|epic-child: base=<E> class=<c> outcome=<o>`,
+    fixed words only, before the merge line."""
+    epic = inputs.epic or {}
+    _append(log_file, f'|META|merge-rule|info|epic-child: '
+                      f'base={epic.get("branch")} class={epic.get("class")} '
+                      f'outcome={epic.get("outcome")}')
 
 
 # Seconds for `pr-set-merge.sh`: it reads each pull request, its checks and
@@ -1555,10 +1962,18 @@ def _merge_set(ctx, inputs, pairs, lib, timeout):
     if _pr_name(inputs).lower() not in [n.lower() for n in names]:
         return left(f'{_pr_name(inputs)} is not one of the ticket\'s '
                     f'recorded pull requests')
-    to_merge, bases = [], set()
+    to_merge, bases, epic_votes, warned = [], set(), set(), False
     for (repo, number), name in zip(pairs, names):
         one = inputs._replace(repo=repo, pr_raw=number, live=None)
         decision, one = _judge_live(ctx, one, decide_merge(one), timeout)
+        if one.epic is not None:
+            # The epic-child rule holds for every pull request or for none
+            # (D1.5); one warn line for the ticket.
+            allowed, reason = _epic_child_judge(one)
+            if reason and not warned:
+                warned = _epic_warn(ctx, one) or True
+            if decision.action == MERGE:
+                epic_votes.add(allowed)
         if decision.action == MERGE_SKIP:
             _control_pr_contradiction(ctx, one, decision)
             if decision.code in MERGE_DEFER_CODES:
@@ -1570,6 +1985,9 @@ def _merge_set(ctx, inputs, pairs, lib, timeout):
             bases.add((one.live or {}).get('base') or '')
     if len(bases) > 1:
         return left('its open pull requests have different bases')
+    if len(epic_votes) > 1:
+        return left('its open pull requests are not all epic children '
+                    'into the epic branch')
     if to_merge:
         checked, reason = _check_set(ctx, inputs, pairs, lib,
                                      ''.join(bases))
@@ -1598,6 +2016,8 @@ def _merge_set(ctx, inputs, pairs, lib, timeout):
                             f'not merged: {rest}')
             merged.append(name)
             _append(log_file, f'|META|pr-merged|info|{name}')
+        if epic_votes == {True}:
+            _epic_info(log_file, inputs)
         _append(log_file, f'|META|pr-auto-merge|done|{inputs.pr_raw}',
                 note=_control_lines.MERGE_ATTEMPT, tid=inputs.tid, **noted)
     named = bool((ctx or {}).get('enforce_merge'))

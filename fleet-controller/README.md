@@ -415,7 +415,7 @@ The probe needs `REPOS_ROOT` and a resolvable `flow.sh` in the fleetd environmen
 Limits:
 
 - Upgrade fleetd and the worker plugin cache together. A new fleetd with an old worker cache can close a hold row for a ticket the old gate still holds.
-- A Smooth complex pull request is merged by the pipeline with no person reading it. A project with no required checks has only agent review before that merge. A squash merge is undone with `git revert`; a migration that already ran is not. Rough and Hard pull requests still wait for a person's merge.
+- A Smooth complex pull request is merged by the pipeline with no person reading it. A project with no required checks has only agent review before that merge. A squash merge is undone with `git revert`; a migration that already ran is not. Rough and Hard pull requests still wait for a person's merge, except an epic child's: in `auto` mode a child's pull request into its epic branch merges after review and CI, whatever its class, outcome or the epic's Merge Policy. The epic's own pull request into its base still waits for a person, and lists those children.
 - Workers must run with no production credentials.
 - A recorded Regression Risk is in the ticket's notes.md and plan, not in the tracker's appraisal comment. Fleet sends no message for it.
 - A tracker comment a person leaves on a policy-approved ticket is read by no one. To stop such a ticket, cancel it.

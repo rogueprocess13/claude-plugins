@@ -889,7 +889,10 @@ _MEC_READS=""
 _MEC_DEFAULTS=""
 _MEC_BASE=""
 _MEC_HEAD=""
+_MEC_HEAD_OID=""
 _MEC_DEFAULT=""
+MERGE_CHECKS=""
+MERGE_CHECKS_JSON=""
 _MEC_PRS=""
 
 merge_epic_child_check() {
@@ -971,16 +974,19 @@ _mec_gh() {
   fi
 }
 
-# _mec_pr_read <repo> <n> — sets _MEC_BASE and _MEC_HEAD from GitHub (or
-# this shell's cache). rc 1, both empty, when the read fails or a value is
-# not one plain word.
+# _mec_pr_read <repo> <n> — sets _MEC_BASE, _MEC_HEAD and _MEC_HEAD_OID from
+# GitHub (or this shell's cache). rc 1, all empty, when the read fails, a
+# value is not one plain word, the head commit is not a full hex id, or
+# isCrossRepository is anything but false (missing included). rc 2 when
+# GitHub says the head is in another repository (a fork): a fork's branch
+# can carry the ticket branch's name, so it is never this ticket's.
 _mec_pr_read() {
-  local key="$1:$2" k b h out
-  local -a args=(pr view "$2" --json baseRefName,headRefName)
-  _MEC_BASE="" _MEC_HEAD=""
-  while IFS=$'\t' read -r k b h; do
+  local key="$1:$2" k b h o x out
+  local -a args=(pr view "$2" --json baseRefName,headRefName,headRefOid,isCrossRepository)
+  _MEC_BASE="" _MEC_HEAD="" _MEC_HEAD_OID=""
+  while IFS=$'\t' read -r k b h o; do
     if [ -n "$k" ] && [ "$k" = "$key" ]; then
-      _MEC_BASE="$b" _MEC_HEAD="$h"
+      _MEC_BASE="$b" _MEC_HEAD="$h" _MEC_HEAD_OID="$o"
       return 0
     fi
   done <<<"$_MEC_READS"
@@ -988,9 +994,68 @@ _mec_pr_read() {
   out=$(_mec_gh "${args[@]}") || return 1
   b=$(jq -r '.baseRefName // empty' <<<"$out" 2>/dev/null) || b=""
   h=$(jq -r '.headRefName // empty' <<<"$out" 2>/dev/null) || h=""
+  o=$(jq -r '.headRefOid // empty' <<<"$out" 2>/dev/null) || o=""
+  x=$(jq -r 'if .isCrossRepository == false then "same" elif .isCrossRepository == true then "fork" else "unknown" end' \
+    <<<"$out" 2>/dev/null) || x=unknown
+  [ "$x" != fork ] || return 2
+  [ "$x" = same ] || return 1
   [[ "$b" =~ ^[^[:space:]]+$ ]] && [[ "$h" =~ ^[^[:space:]]+$ ]] || return 1
-  _MEC_BASE="$b" _MEC_HEAD="$h"
-  _MEC_READS+="$key"$'\t'"$b"$'\t'"$h"$'\n'
+  [[ "$o" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || return 1
+  _MEC_BASE="$b" _MEC_HEAD="$h" _MEC_HEAD_OID="$o"
+  _MEC_READS+="$key"$'\t'"$b"$'\t'"$h"$'\t'"$o"$'\n'
+}
+
+# merge_epic_child_oid <n> — prints the head commit the epic-child rule
+# checked for pull request <n> (from this shell's cache, never a new read).
+# rc 1 when the rule did not judge exactly one pull request numbered <n>.
+# A caller that merges under the rule passes this commit to GitHub, so a
+# head pushed after the check is not merged.
+merge_epic_child_oid() {
+  local n="${1:-}" line pair="" count=0
+  [[ "$n" =~ ^[0-9]+$ ]] || return 1
+  while IFS= read -r line; do
+    [ "${line##*:}" = "$n" ] || continue
+    pair="$line"
+    count=$((count + 1))
+  done <<<"$_MEC_PRS"
+  [ "$count" = 1 ] || return 1
+  _mec_pr_read "${pair%:*}" "$n" || return 1
+  [ -n "$_MEC_HEAD_OID" ] || return 1
+  printf '%s\n' "$_MEC_HEAD_OID"
+}
+
+# merge_checks_read <repo|""> <n> — the CI rule of pr-merge-gate.sh step 2,
+# shared with auto-merge.sh's epic-child path. Sets MERGE_CHECKS to
+#   none        gh exits non-zero with "no checks reported" (merge allowed)
+#   pass        every check's bucket is pass or skipping (merge allowed)
+#   blocking    a check is failing, pending, or has an unknown bucket
+#   unreadable  gh failed otherwise, or its output is not a JSON array
+# and MERGE_CHECKS_JSON to gh's output (stderr included). Returns 0.
+merge_checks_read() {
+  local rc=0 out n
+  local -a args=(pr checks "$2")
+  [ -z "$1" ] || args+=(--repo "$1")
+  args+=(--json name,state,bucket)
+  out=$(gh "${args[@]}" 2>&1) || rc=$?
+  MERGE_CHECKS_JSON="$out"
+  # Anchored: gh's own message, not a check of that name inside the JSON.
+  if [ "$rc" -ne 0 ] && grep -qi "^no checks reported" <<<"$out"; then
+    MERGE_CHECKS=none
+    return 0
+  fi
+  if [ "$rc" -ne 0 ] || ! jq -es '.[] | type == "array"' >/dev/null 2>&1 <<<"$out"; then
+    MERGE_CHECKS=unreadable
+    return 0
+  fi
+  # Anything but pass/skipping blocks — including an unknown or missing bucket.
+  n=$(jq -r '[.[] | select(((.bucket // "") | IN("pass", "skipping")) | not)] | length' \
+    <<<"$out" 2>/dev/null) || n=unknown
+  if [ "$n" = 0 ]; then
+    MERGE_CHECKS=pass
+  else
+    MERGE_CHECKS=blocking
+  fi
+  return 0
 }
 
 # _mec_default_read <repo> — sets _MEC_DEFAULT (cached in this shell).
@@ -1107,14 +1172,18 @@ _merge_epic_child_eval() {
 
   # 5. Every pull request: base E, head the ticket branch (so never E).
   [ -n "$ticket_branch" ] && [ "$ticket_branch" != "$e" ] || return 1
-  local pair num repo repos=""
+  local pair num repo repos="" _mec_rc
   for pair in "$@"; do
     num="${pair##*:}"
     repo="${pair%:*}"
     [ "$pair" != "$num" ] || return 1
     [[ "$num" =~ ^[0-9]+$ ]] || return 1
     [ -z "$repo" ] || [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 1
-    if ! _mec_pr_read "$repo" "$num"; then
+    _mec_rc=0
+    _mec_pr_read "$repo" "$num" || _mec_rc=$?
+    # 2: a fork's pull request, read fine: the rule does not hold, no warning.
+    [ "$_mec_rc" != 2 ] || return 1
+    if [ "$_mec_rc" != 0 ]; then
       _mec_warn "$log" base-unreadable
       return 1
     fi

@@ -623,6 +623,7 @@ test_merge_rule_table_both_bash_paths() {
 
 # ── epic children (auto-mode-epic-child-merge, design D6) ───────────────────
 
+_EPIC_OID=2222222222222222222222222222222222222222
 _EPIC_DEFERRED="epic child into its epic branch: fleetd merges it after its own checks (EPIC_CHILD_DEFERRED)"
 
 # _epic_fixture <case> — the epic manifest (EPIC-1, branch epic/demo, Merge
@@ -630,7 +631,7 @@ _EPIC_DEFERRED="epic child into its epic branch: fleetd merges it after its own 
 # that answers base, head and default branch (or fails), and for the epic-cf
 # cases fleetd's facts file. Sets _BP_EXTRA (an extra log line) too.
 _epic_fixture() {
-  local c="${1:-}" branch=epic/demo integ=epic/demo base=epic/demo head=feat dflt=main prfail=0
+  local c="${1:-}" branch=epic/demo integ=epic/demo base=epic/demo head=feat dflt=main prfail=0 cross=false
   case "$c" in
   epic-base-unreadable) prfail=1 ;;
   epic-pr-into-base) base=main ;;
@@ -638,6 +639,7 @@ _epic_fixture() {
   epic-not-epic-prefix) branch=feature/demo integ=feature/demo base=feature/demo ;;
   epic-is-default-branch) dflt=epic/demo ;;
   epic-integration-head) head=epic/demo ;;
+  epic-fork-head) cross=true ;;
   esac
   mkdir -p "$_ws/root/.ticket-auto/initiatives/EPIC-1/epic"
   printf '{"branch":"%s","merge_policy":"manual","uat_policy":"epic","children":["TEST-7"]}\n' "$branch" \
@@ -648,14 +650,21 @@ _epic_fixture() {
 printf '%s\n' "\$*" >>"$_ws/gh.calls"
 case "\$1 \$2" in
 "pr checks") echo '[]'; exit 0 ;;
+"api repos/acme/app/pulls/12/merge")
+  # GitHub's rule for sha=: the merge is refused when the head moved.
+  if [ -f "$_ws/head.now" ]; then
+    case " \$* " in *" sha=\$(cat "$_ws/head.now") "*) ;; *) exit 1 ;; esac
+  fi
+  exit 0
+  ;;
 "repo view") echo '{"defaultBranchRef":{"name":"$dflt"}}'; exit 0 ;;
 "pr view")
   case "\$*" in
   *baseRefName,headRefName*)
     [ "$prfail" = 0 ] || exit 1
     case "\$*" in
-    *"--repo acme/api"*) echo '{"baseRefName":"main","headRefName":"$head"}' ;;
-    *) echo '{"baseRefName":"$base","headRefName":"$head"}' ;;
+    *"--repo acme/api"*) echo '{"baseRefName":"main","headRefName":"$head","headRefOid":"$_EPIC_OID","isCrossRepository":false}' ;;
+    *) echo '{"baseRefName":"$base","headRefName":"$head","headRefOid":"$_EPIC_OID","isCrossRepository":$cross}' ;;
     esac
     ;;
   *mergeStateStatus*) echo '{"mergeStateStatus":"CLEAN","headRefOid":"1111111111111111111111111111111111111111","baseRefName":"$base"}' ;;
@@ -816,6 +825,37 @@ test_epic_rule_reads_github_once() {
   _epic_log auto Hard
   _AUTONOMY=auto _COMPLEXITY="" _BP_MERGE_POLICY=manual _REPOS_ROOT="$_ws/root" _pmg
   [ "$_rc" = 3 ] && [ "$(grep -c 'epic-child-unavailable' "$_ws/log")" = 1 ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# The merge is tied to the head commit the rule checked (-f sha=): a head
+# pushed after the check is not merged, and the record line is not written.
+test_epic_merge_tied_to_checked_head() {
+  local ok=1
+  _setup
+  _epic_fixture ""
+  _epic_log auto Hard
+  _AUTONOMY=auto _COMPLEXITY="" _BP_MERGE_POLICY=manual _REPOS_ROOT="$_ws/root" _pmg
+  [ "$_rc" = 0 ] && grep -q "/merge -X PUT -f merge_method=squash -f sha=$_EPIC_OID\$" "$_ws/gh.calls" || ok=0
+  _teardown
+  _setup
+  _epic_fixture ""
+  echo 3333333333333333333333333333333333333333 >"$_ws/head.now"
+  _epic_log auto Hard
+  _AUTONOMY=auto _COMPLEXITY="" _BP_MERGE_POLICY=manual _REPOS_ROOT="$_ws/root" _pmg
+  [ "$_rc" = 4 ] && ! grep -q '|META|merge-rule|info|' "$_ws/log" &&
+    ! grep -q 'merge-decision|done|merged$' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# A pull request outside the epic rule keeps its old merge call (no sha=).
+test_base_merge_has_no_sha() {
+  local ok=1
+  _setup
+  _pmg
+  [ "$_rc" = 0 ] && _merge_called && ! grep -q 'sha=' "$_ws/gh.calls" || ok=0
   _teardown
   [ "$ok" = 1 ]
 }

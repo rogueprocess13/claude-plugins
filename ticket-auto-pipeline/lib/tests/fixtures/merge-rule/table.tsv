@@ -56,6 +56,8 @@
 #   epic-not-epic-prefix       the manifest branch (and the log's) is `feature/demo`
 #   epic-is-default-branch     the repository's default branch is `epic/demo`
 #   epic-integration-head      the head is `epic/demo`: never merged
+#   epic-fork-head             GitHub answers isCrossRepository true (a fork whose
+#                              branch has the ticket branch's name): never merged
 #   epic-multi-repo-one-base   two repositories, acme/api #7 has base `main`
 #   epic-cf-directive-unverified  control facts on, directive state `unverified`
 #   epic-cf-directive-hold     control facts on, directive verified, a
@@ -131,6 +133,7 @@ complex	auto	auto	Hard	no	epic-log-differs	epic
 complex	auto	auto	Hard	no	epic-not-epic-prefix	epic
 complex	auto	auto	Hard	no	epic-is-default-branch	epic
 complex	auto	auto	Hard	no	epic-integration-head	epic
+complex	auto	auto	Hard	no	epic-fork-head	epic
 complex	auto	auto	Hard	no	epic-multi-repo-one-base	epic
 complex	auto	auto	Hard	no	epic-cf-directive-unverified	epic
 complex	auto	auto	Hard	no	epic-cf-directive-hold	epic
