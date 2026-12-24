@@ -949,6 +949,16 @@ envelope — this is a note for a human reader, not a machine contract.
 echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|assumption|info|No archived-record guidance in the ticket; assuming archived records are excluded from the export, per the existing 'active records only' default elsewhere in this service." >> "$LOG_FILE"
 ```
 
+`META|assumption|warn|demoted <key>: <reason>` — one line per `[agent-assumed]` Open
+Questions item that `lib/assumed-question.sh check --log-demoted` demotes
+(agent-assumed-questions D4), written once per key and reason. `<key>` is 12 hex,
+`<reason>` one of `shape`, `unreadable`, `source`, `quote-short`, `denied-topic`,
+`ac-unknown`, `quote-not-found`, `late`, `over-cap`. A demoted item counts as an open
+question. Readers tell the two forms apart by the status: `warn` lines are this
+machine shape; `info` lines are the free-text note above. A later release adds
+`META|assumption|info|<key> ac=<n or -> source=<source>` at the entry gate pass that
+records a valid item.
+
 ### ADR-gate entries (adr-governance-gate)
 
 Every invocation of the reusable ADR gate (`skills/adr-gate/references/gate.md`, any phase, via

@@ -20,7 +20,8 @@ dor-semantic	140108
 # allow-growth: auto-mode-no-complexity-hold — the Auto-mode entries section (auto gate done line, POLICY_APPROVAL_NOT_RECORDED, recorded risk line) and the strictest-mode sentence in pipeline-log-format.md (+763 bytes, 0.185.0)
 # allow-growth: dispatch-faults-everywhere slice 6 — the META|blockers and META|ticket-start entries in pipeline-log-format.md (+483 bytes, 0.223.20)
 # allow-growth: auto-mode-epic-child-merge — the Epic children in auto mode entry (merge-rule info and warn lines, EPIC_* skip codes) in pipeline-log-format.md (+2,316 bytes, 0.224.0)
-guidance-extractor	101000
+# allow-growth: agent-assumed-questions slice A — the META|assumption warn entry in pipeline-log-format.md (+678 bytes, 0.225.0)
+guidance-extractor	101678
 guidance-extractor:conditional	11566
 # allow-growth: ticket-critique BLOCKED message names the needs-info-resolved trigger (+84 bytes, 0.113.2)
 # allow-growth: cancel transition (#770) — the Cancel entries section in pipeline-log-format.md and the exit-14 row in ticket-flow/SKILL.md (+659 bytes, 0.129.0)
@@ -33,7 +34,8 @@ guidance-extractor:conditional	11566
 # allow-growth: auto-mode-no-complexity-hold — the Auto-mode entries section (auto gate done line, POLICY_APPROVAL_NOT_RECORDED, recorded risk line) and the strictest-mode sentence in pipeline-log-format.md (+763 bytes, 0.185.0)
 # allow-growth: dispatch-faults-everywhere slice 6 — the META|blockers and META|ticket-start entries in pipeline-log-format.md (+483 bytes, 0.223.20)
 # allow-growth: auto-mode-epic-child-merge — the Epic children in auto mode entry (merge-rule info and warn lines, EPIC_* skip codes) in pipeline-log-format.md (+2,316 bytes, 0.224.0)
-ticket-appraise	160483
+# allow-growth: agent-assumed-questions slice A — the [agent-assumed] text in its SKILL.md and the META|assumption warn entry in pipeline-log-format.md (+2164 bytes, 0.225.0)
+ticket-appraise	162647
 # allow-growth: cancel transition (#770) — the Cancel entries section in pipeline-log-format.md and the exit-14 row in ticket-flow/SKILL.md (+659 bytes, 0.129.0)
 # allow-growth: Regression Risk gate (#771) — the REGRESSION_RISK_UNACKNOWLEDGED gate-stop row in pipeline-log-format.md (+208 bytes, 0.132.0)
 # allow-growth: pre-fix-fails-gate — the META|pre-fix-fails entry in pipeline-log-format.md, less SKILL.md trims (+389 bytes, 0.143.0)
@@ -43,7 +45,8 @@ ticket-appraise	160483
 # allow-growth: auto-mode-no-complexity-hold — the Auto-mode entries section (auto gate done line, POLICY_APPROVAL_NOT_RECORDED, recorded risk line) and the strictest-mode sentence in pipeline-log-format.md (+763 bytes, 0.185.0)
 # allow-growth: dispatch-faults-everywhere slice 6 — the META|blockers and META|ticket-start entries in pipeline-log-format.md (+483 bytes, 0.223.20)
 # allow-growth: auto-mode-epic-child-merge — the Epic children in auto mode entry (merge-rule info and warn lines, EPIC_* skip codes) in pipeline-log-format.md (+2,316 bytes, 0.224.0)
-ticket-appraise-exec	127431
+# allow-growth: agent-assumed-questions slice A — the [agent-assumed] text in its SKILL.md and the META|assumption warn entry in pipeline-log-format.md (+1275 bytes, 0.225.0)
+ticket-appraise-exec	128706
 # allow-growth: adr-gate/references/gate.md (the ADR gate, moved out of adr-gate/SKILL.md) listed so the fingerprint covers the gate a phase follows inline from preamble § 8; read only when the phase composes an ADR request (+11,566 bytes, 0.137.1)
 # allow-growth: app-knowledge-in-wiki — the Step 3.7 role scope record (wiki role rule erratum, tickets Role Scope Registry entry) moved from SKILL.md into references/verification-plan.md, plus the resolved paths and the route-map source; the always-loaded row drops by 507 (+1,615 bytes, 0.213.0)
 ticket-appraise-exec:conditional	27467
@@ -59,9 +62,11 @@ ticket-appraise:conditional	47243
 # allow-growth: auto-mode-no-complexity-hold — the Auto-mode entries section (auto gate done line, POLICY_APPROVAL_NOT_RECORDED, recorded risk line) and the strictest-mode sentence in pipeline-log-format.md (+763 bytes, 0.185.0)
 # allow-growth: dispatch-faults-everywhere slice 6 — the META|blockers and META|ticket-start entries in pipeline-log-format.md (+483 bytes, 0.223.20)
 # allow-growth: auto-mode-epic-child-merge — the Epic children in auto mode entry (merge-rule info and warn lines, EPIC_* skip codes) in pipeline-log-format.md (+2,316 bytes, 0.224.0)
-ticket-document	85167
+# allow-growth: agent-assumed-questions slice A — the META|assumption warn entry in pipeline-log-format.md (+678 bytes, 0.225.0)
+ticket-document	85845
 # allow-growth: #920 — Step 6 appends the amendment through gate-reconcile-finish.sh amend so the approval binding holds (0.176.0)
-ticket-gate-reconcile	7220
+# allow-growth: agent-assumed-questions slice A — the [agent-assumed] text in its SKILL.md and the META|assumption warn entry in pipeline-log-format.md (+67 bytes, 0.225.0)
+ticket-gate-reconcile	7287
 # allow-growth: cancel transition (#770) — the Cancel entries section in pipeline-log-format.md and the exit-14 row in ticket-flow/SKILL.md (+659 bytes, 0.129.0)
 # allow-growth: Regression Risk gate (#771) — the REGRESSION_RISK_UNACKNOWLEDGED gate-stop row in pipeline-log-format.md (+29 bytes, 0.132.0)
 # allow-growth: pre-fix-fails-gate — the META|pre-fix-fails entry in pipeline-log-format.md, less SKILL.md trims (+389 bytes, 0.143.0)
@@ -71,7 +76,8 @@ ticket-gate-reconcile	7220
 # allow-growth: auto-mode-no-complexity-hold — the Auto-mode entries section (auto gate done line, POLICY_APPROVAL_NOT_RECORDED, recorded risk line) and the strictest-mode sentence in pipeline-log-format.md (+763 bytes, 0.185.0)
 # allow-growth: dispatch-faults-everywhere slice 6 — the META|blockers and META|ticket-start entries in pipeline-log-format.md (+483 bytes, 0.223.20)
 # allow-growth: auto-mode-epic-child-merge — the Epic children in auto mode entry (merge-rule info and warn lines, EPIC_* skip codes) in pipeline-log-format.md (+2,316 bytes, 0.224.0)
-ticket-implement	150386
+# allow-growth: agent-assumed-questions slice A — the META|assumption warn entry in pipeline-log-format.md (+678 bytes, 0.225.0)
+ticket-implement	151064
 # allow-growth: adr-gate/references/gate.md (the ADR gate, moved out of adr-gate/SKILL.md) listed so the fingerprint covers the gate a phase follows inline from preamble § 8; read only when the phase composes an ADR request (+11,566 bytes, 0.137.1)
 # allow-growth: pre-fix-fails-gate — references/pre-fix-fails.md, read only on a bug ticket with PRE_FIX_FAILS not off (+2,484 bytes, 0.143.0)
 ticket-implement:conditional	23986
@@ -84,7 +90,8 @@ ticket-plan-review	5431
 # allow-growth: auto-mode-no-complexity-hold — the Auto-mode entries section (auto gate done line, POLICY_APPROVAL_NOT_RECORDED, recorded risk line) and the strictest-mode sentence in pipeline-log-format.md (+763 bytes, 0.185.0)
 # allow-growth: dispatch-faults-everywhere slice 6 — the META|blockers and META|ticket-start entries in pipeline-log-format.md (+483 bytes, 0.223.20)
 # allow-growth: auto-mode-epic-child-merge — the Epic children in auto mode entry (merge-rule info and warn lines, EPIC_* skip codes) in pipeline-log-format.md (+2,316 bytes, 0.224.0)
-ticket-pr-iterate	110412
+# allow-growth: agent-assumed-questions slice A — the META|assumption warn entry in pipeline-log-format.md (+678 bytes, 0.225.0)
+ticket-pr-iterate	111090
 ticket-pr-iterate:conditional	11566
 # allow-growth: cancel transition (#770) — the Cancel entries section in pipeline-log-format.md and the exit-14 row in ticket-flow/SKILL.md (+659 bytes, 0.129.0)
 # allow-growth: Regression Risk gate (#771) — the REGRESSION_RISK_UNACKNOWLEDGED gate-stop row in pipeline-log-format.md (+220 bytes, 0.132.0)
@@ -95,7 +102,8 @@ ticket-pr-iterate:conditional	11566
 # allow-growth: auto-mode-no-complexity-hold — the Auto-mode entries section (auto gate done line, POLICY_APPROVAL_NOT_RECORDED, recorded risk line) and the strictest-mode sentence in pipeline-log-format.md (+763 bytes, 0.185.0)
 # allow-growth: dispatch-faults-everywhere slice 6 — the META|blockers and META|ticket-start entries in pipeline-log-format.md (+483 bytes, 0.223.20)
 # allow-growth: auto-mode-epic-child-merge — the Epic children in auto mode entry (merge-rule info and warn lines, EPIC_* skip codes) in pipeline-log-format.md (+2,316 bytes, 0.224.0)
-ticket-pr-review	137412
+# allow-growth: agent-assumed-questions slice A — the META|assumption warn entry in pipeline-log-format.md (+678 bytes, 0.225.0)
+ticket-pr-review	138090
 # allow-growth: review-every-repo — references/multi-repo.md, read only for a ticket with pull requests in several repositories (+1760 bytes, 0.223.27)
 # allow-growth: #1075 — multi-repo.md Steps 5, 6a and 6b: all pull requests are merged, or none; a gap in a merged repository stops for a person
 ticket-pr-review:conditional	13700
@@ -108,7 +116,8 @@ ticket-pr-review:conditional	13700
 # allow-growth: auto-mode-no-complexity-hold — the Auto-mode entries section (auto gate done line, POLICY_APPROVAL_NOT_RECORDED, recorded risk line) and the strictest-mode sentence in pipeline-log-format.md (+763 bytes, 0.185.0)
 # allow-growth: dispatch-faults-everywhere slice 6 — the META|blockers and META|ticket-start entries in pipeline-log-format.md (+483 bytes, 0.223.20)
 # allow-growth: auto-mode-epic-child-merge — the Epic children in auto mode entry (merge-rule info and warn lines, EPIC_* skip codes) in pipeline-log-format.md (+2,316 bytes, 0.224.0)
-ticket-reproduce	113192
+# allow-growth: agent-assumed-questions slice A — the META|assumption warn entry in pipeline-log-format.md (+678 bytes, 0.225.0)
+ticket-reproduce	113870
 # allow-growth: adr-gate/references/gate.md (the ADR gate, moved out of adr-gate/SKILL.md) listed so the fingerprint covers the gate a phase follows inline from preamble § 8; read only when the phase composes an ADR request (+11,566 bytes, 0.137.1)
 # allow-growth: workspace-claude-md slice 4 — ticket-setup/references/project-init.md Step 0.4.0 (with core/workspace.json in the wiki, print the render command for a person and stop), read only when the tickets CLAUDE.md is missing (+546 bytes, 0.223.17)
 ticket-reproduce:conditional	14683
@@ -125,7 +134,8 @@ ticket-retro:conditional	4179
 # allow-growth: auto-mode-no-complexity-hold — the Auto-mode entries section (auto gate done line, POLICY_APPROVAL_NOT_RECORDED, recorded risk line) and the strictest-mode sentence in pipeline-log-format.md (+763 bytes, 0.185.0)
 # allow-growth: dispatch-faults-everywhere slice 6 — the META|blockers and META|ticket-start entries in pipeline-log-format.md (+483 bytes, 0.223.20)
 # allow-growth: auto-mode-epic-child-merge — the Epic children in auto mode entry (merge-rule info and warn lines, EPIC_* skip codes) in pipeline-log-format.md (+2,316 bytes, 0.224.0)
-ticket-verify	179797
+# allow-growth: agent-assumed-questions slice A — the META|assumption warn entry in pipeline-log-format.md (+678 bytes, 0.225.0)
+ticket-verify	180475
 # allow-growth: ticket-auto-record — references/record.md (fixed viewport, one frame per settled step, the record.sh append call, password rule, failures ignored), read only when recording is on and VERIFY_MODE=browser (+3,984 bytes, 0.126.0)
 # allow-growth: #761 — one paragraph each in references/build-only.md (diff-only tickets: file and diff checks, no build tool) and references/live-backend.md (api-only tickets: curl and the test command, never a browser), read only in those modes (+917 bytes, 0.126.1)
 # allow-growth: #773 — references/ac-tags.md (guard, tag kept per item, the named test, one verify-ac-tags.sh run per repository, counting and reports), read only when VERIFY_AC_TAGS=true and the ticket has a [unit] criterion (+5,863 bytes, 0.137.0)
@@ -142,7 +152,8 @@ ticket-verify:conditional	57579
 # allow-growth: auto-mode-no-complexity-hold — the Auto-mode entries section (auto gate done line, POLICY_APPROVAL_NOT_RECORDED, recorded risk line) and the strictest-mode sentence in pipeline-log-format.md (+763 bytes, 0.185.0)
 # allow-growth: dispatch-faults-everywhere slice 6 — the META|blockers and META|ticket-start entries in pipeline-log-format.md (+483 bytes, 0.223.20)
 # allow-growth: auto-mode-epic-child-merge — the Epic children in auto mode entry (merge-rule info and warn lines, EPIC_* skip codes) in pipeline-log-format.md (+2,316 bytes, 0.224.0)
-wiki-maintenance	97752
+# allow-growth: agent-assumed-questions slice A — the META|assumption warn entry in pipeline-log-format.md (+678 bytes, 0.225.0)
+wiki-maintenance	98430
 # allow-growth: ticket-critique BLOCKED message names the needs-info-resolved trigger (+84 bytes, 0.113.2)
 # allow-growth: ticket-setup/references/project-init.md (Step 0.4, read only when CLAUDE.md is missing) registered in the ticket-appraise manifest; the always-loaded row drops by 2,042
 # allow-growth: #918 — adr-decisions.md requires one ADR gate run and one recording call per Decisions finding, never a batch of pre-set verdicts (+783 bytes, 0.172.1)
