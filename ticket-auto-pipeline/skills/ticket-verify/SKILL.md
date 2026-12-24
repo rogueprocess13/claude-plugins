@@ -319,10 +319,10 @@ Use this priority chain (stop at first match):
   ```bash
   bash ~/.claude/skills/lib/plog.sh VERIFY pre-flight fail "No test user found"
   ```
-  This is a SKIP exit that does not route through Step 5/6/7 — if Step 1.6a3 acquired the verify lock (browser/live-backend modes), release it explicitly before exiting:
+  This is a SKIP exit that does not route through Step 5/6/7 — if Step 1.6a3 acquired the verify lock (browser/live-backend modes), release it first:
   ```bash
   source "$HOME/.claude/skills/lib/verify-lock.sh" 2>/dev/null || true
-  verify_lock_release
+  verify_lock_release "{TICKET-ID}"
   ```
   Exit with SKIP (no failure — the ticket needs human input).
 

@@ -106,9 +106,10 @@ USAGE
 _veu_plog() { bash "$_VEU_DIR/plog.sh" "$@"; }
 
 # Lock state for the release decision. "standalone" (a lone subcommand)
-# releases unconditionally, exactly as the per-step SKILL.md blocks did; `up`
+# releases without a state check, as the per-step SKILL.md blocks did; `up`
 # tracks acquiring → held → released|kept so it never releases twice and
-# never releases a lock it did not take.
+# never releases a lock it did not take. Every release names _VEU_TID, so
+# another ticket's live holder is left alone (verify_lock_release).
 _VEU_LOCK=standalone
 _VEU_TID=""     # the name the lock is held under
 _VEU_LOCK_ID="" # --lock-id
@@ -116,10 +117,10 @@ _VEU_SEED=1     # 0 with --no-seed
 _veu_release() {
   case "$_VEU_LOCK" in
   standalone)
-    declare -f verify_lock_release >/dev/null 2>&1 && verify_lock_release
+    declare -f verify_lock_release >/dev/null 2>&1 && verify_lock_release "$_VEU_TID"
     ;;
   held)
-    verify_lock_release
+    verify_lock_release "$_VEU_TID"
     _VEU_LOCK=released
     ;;
   acquiring)
@@ -130,7 +131,7 @@ _veu_release() {
     _info=$(_verify_lock_info_file 2>/dev/null)
     if verify_lock_held_by "$_VEU_TID" 2>/dev/null &&
       [ -n "$_owner" ] && grep -qx "owner_pid=$_owner" "$_info" 2>/dev/null; then
-      verify_lock_release
+      verify_lock_release "$_VEU_TID"
     fi
     _VEU_LOCK=released
     ;;
@@ -613,6 +614,7 @@ _veu_main() {
     _veu_usage
     return 2
   }
+  _VEU_TID="${_VEU_LOCK_ID:-$tid}"
   case "$cmd" in
   served-check)
     _veu_source_libs

@@ -635,6 +635,21 @@ _same "lock: acquires and logs" "0|TS|VERIFY|verify-lock|done|acquired" "$rc|$(_
 _same "lock: still held after the call returns" "$TID" "$(_lock_ticket)"
 _ws_rm
 
+echo "=== a release names the ticket: another ticket's holder survives ==="
+# served-check alone (a standalone subcommand) releases on a wrong checkout.
+# With the lock held for T-9, T-4's release must leave it.
+_ws_new
+(source "$WS/lib/verify-lock.sh" && verify_lock_acquire T-9 5) >/dev/null 2>&1
+_sv_env sv_wrong
+rc=0
+(cd "$WS" && bash "$VEU" served-check "$TID" --local-url "http://localhost:3000") 2>"$WS/err" || rc=$?
+_sv_unenv
+_same "other ticket's lock: served-check still stops" "$(cat "$VE_FX/sv_wrong.rc")" "$rc"
+sleep 1.2
+_same "other ticket's lock: still held for T-9" T-9 "$(_lock_ticket)"
+(source "$WS/lib/verify-lock.sh" && verify_lock_release T-9) >/dev/null 2>&1
+_ws_rm
+
 echo "=== usage ==="
 _ws_new
 rc=0
