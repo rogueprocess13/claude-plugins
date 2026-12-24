@@ -614,6 +614,24 @@ test_first_run_writes_no_version_change() {
   return $ok
 }
 
+# The copy a session runs is the flat synced lib (~/.claude/skills/lib): its
+# parent folder holds no plugin.json and CLAUDE_PLUGIN_ROOT is unset in a Bash
+# call. The pipeline version then comes from the install record.
+test_version_from_install_record_when_lib_is_flat() {
+  _sandbox_new
+  _sandbox_requires 0.2.0
+  local log="$_SANDBOX/logs/TEST-PRE-VC6-pipeline.log" ok=0
+  (
+    export HOME="$_SANDBOX/home"
+    unset CLAUDE_PLUGIN_ROOT PLUGIN_ROOT_SELF
+    _preamble TEST-PRE-VC6 >/dev/null
+  ) || ok=1
+  [ ! -e "$_SANDBOX/.claude-plugin/plugin.json" ] || ok=1
+  grep -q '|META|version|info|.*"ticket_auto":"0.2.0"' "$log" || ok=1
+  _sandbox_rm
+  return $ok
+}
+
 # ── Manual-router mode (skill-glue-collapse) ──────────────────────────────────
 #
 # ticket-auto SKILL.md Step 0.1 calls the preamble with TICKET_ARG,
@@ -1075,6 +1093,7 @@ _run "unchanged version writes no version-change line" test_version_unchanged_wr
 _run "a minimum version that is not met is one warning line and blocks nothing" test_requirement_not_met_is_one_warning_and_blocks_nothing
 _run "a minimum version that is met writes no warning" test_requirement_met_writes_no_warning
 _run "first run of a ticket writes no version-change line" test_first_run_writes_no_version_change
+_run "pipeline version comes from the install record when the lib is the flat synced copy" test_version_from_install_record_when_lib_is_flat
 _run "NEW_RUN opens a run where the default rehydrates" test_new_run_opens_a_run_where_the_default_rehydrates
 _run "NEW_RUN after an outcome opens a new run" test_new_run_after_an_outcome_opens_a_new_run
 _run "TICKET_ARG strips every flag" test_ticket_arg_strips_every_flag
