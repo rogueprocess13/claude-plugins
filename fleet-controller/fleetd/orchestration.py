@@ -47,6 +47,7 @@ from collections import namedtuple
 from pathlib import Path
 
 from fleetd import control_lines as _control_lines
+from fleetd import env_branches as _env_branches
 from fleetd import helper as _helper
 from fleetd import phase_dispatch
 from fleetd import router_step as _router_step
@@ -1375,10 +1376,15 @@ def _control_merge_inputs(recorder, tid, requested, mode, complexity,
     if verified:
         value = facts['directive'].get('integration')
         dintegration = value if isinstance(value, str) else ''
+    bext = facts.get('branch_ext')
     return (mode, complexity, complex_allowed, outcome, ticket_branch,
             {'loaded': True, 'branch': ticket_branch,
              'integration': str(branch.get('integration') or ''),
              'base': str(branch.get('base') or ''),
+             # environment-branches: `{'env', 'source'}` or None (an older
+             # log: both unknown).
+             'branch_ext': (dict(bext) if isinstance(bext, dict)
+                            and set(bext) == {'env', 'source'} else None),
              'epoch_since': since if isinstance(since, str) else '',
              'directive_verified': verified, 'merge_policy': merge_policy,
              'directive_confirmed': confirmed,
@@ -1774,18 +1780,40 @@ def _policy_class_outcome_skip(inputs):
     return None
 
 
+def env_table():
+    """`REPO_ENV_BRANCHES` of fleetd's own environment, parsed
+    (environment-branches)."""
+    return _env_branches.parse(os.environ.get('REPO_ENV_BRANCHES', ''))[0]
+
+
+def control_bases(repo, control, table=None):
+    """The bases a pull request of the ticket in `repo` may have, by the
+    control branch record (environment-branches): today's base or
+    integration branch, or, in an environment repo, the repo's own branch
+    for the ticket. Sorted."""
+    control = control or {}
+    ext = control.get('branch_ext')
+    if not (isinstance(ext, dict) and set(ext) == {'env', 'source'}):
+        ext = None
+    return sorted(_env_branches.allowed_bases(
+        repo or '', str(control.get('base') or ''),
+        str(control.get('integration') or ''),
+        ext['source'] if ext else None, ext['env'] if ext else None,
+        env_table() if table is None else table))
+
+
 def _control_live_skip(inputs):
     """FLEET_CONTROL_FACTS on (slice 5 review, S1): the live read must
     show a pull request from the ticket's own repository whose base is the
-    control branch record's base or integration branch. A value the read
-    did not give is a skip, never a merge."""
+    control branch record's base or integration branch (in an environment
+    repo: `control_bases`). A value the read did not give is a skip, never
+    a merge."""
     if inputs.live.get('cross') is not False:
         return _skip(PR_UNKNOWN,
                      f'PR {inputs.pr_raw} is from another repository, or '
                      f'that could not be read')
     control = inputs.control or {}
-    bases = [b for b in (control.get('base'), control.get('integration'))
-             if b]
+    bases = control_bases(inputs.repo, control)
     base = inputs.live.get('base') or ''
     if not bases or base not in bases:
         return _skip(PR_BASE_MISMATCH,
@@ -2459,6 +2487,7 @@ def _merge_set(ctx, inputs, pairs, lib, timeout):
         return left(f'{_pr_name(inputs)} is not one of the ticket\'s '
                     f'recorded pull requests')
     to_merge, bases, epic_votes, warned = [], set(), set(), False
+    table = env_table()
     # The head commit and base each pull request was judged at
     # (merge-at-reviewed-commit): the checks' answer must name the same,
     # and the merge is bound to it.
@@ -2481,8 +2510,11 @@ def _merge_set(ctx, inputs, pairs, lib, timeout):
             return left(f'{repo}: {decision.code}: {decision.reason}')
         if decision.action == MERGE:
             to_merge.append(name)
-            # '' with the flag off: the live base is not read there.
-            bases.add((one.live or {}).get('base') or '')
+            # '' with the flag off: the live base is not read there. An
+            # environment repo's pull request goes into its own branch
+            # (environment-branches), so only the other repos must agree.
+            if _env_branches.repo_slug(repo) not in table:
+                bases.add((one.live or {}).get('base') or '')
             judged[name.lower()] = (str((one.live or {}).get('oid') or ''),
                                     str((one.live or {}).get('base') or ''))
     if len(bases) > 1:
@@ -2572,6 +2604,12 @@ def _check_set(ctx, inputs, pairs, lib, base):
             '--control', ','.join(f'{r}:{n}' for r, n in pairs)]
     if base:
         args += ['--base', base]
+    # environment-branches: the script gives each repo its own expected
+    # base from the record's environment and branch source.
+    ext = (inputs.control or {}).get('branch_ext')
+    if isinstance(ext, dict) and set(ext) == {'env', 'source'}:
+        args += ['--env', str(ext['env'] or ''),
+                 '--source', str(ext['source'] or '')]
     try:
         proc = _helper.run_helper(
             'pr-set-merge', args + [inputs.tid], capture_output=True,

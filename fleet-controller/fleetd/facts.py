@@ -62,6 +62,7 @@ try:
     from . import control_lines as cl
     from . import decisions as dc
     from . import enforce
+    from . import env_branches as eb
     from . import ledger as lg
     from . import risk_versions as rv
     from . import ticket_workspace as tw
@@ -73,6 +74,7 @@ except ImportError:  # run as a plain script
     from fleetd import control_lines as cl
     from fleetd import decisions as dc
     from fleetd import enforce
+    from fleetd import env_branches as eb
     from fleetd import ledger as lg
     from fleetd import risk_versions as rv
     from fleetd import ticket_workspace as tw
@@ -691,6 +693,73 @@ def _branch_line(line):
                          fields.get('integration'))
 
 
+def branch_ext(source, env):
+    """The branch record's `ext` (environment-branches): `{'env',
+    'source'}`, or None when a value is not a plain branch word."""
+    ext = {'env': env or '', 'source': source or ''}
+    for value in ext.values():
+        if not isinstance(value, str) or (value and not _BRANCH.match(value)):
+            return None
+    return ext
+
+
+def _branch_ext_ok(value):
+    if not isinstance(value, dict) or set(value) != {'env', 'source'}:
+        return None
+    return branch_ext(value['source'], value['env'])
+
+
+def _branch_line_ext(line):
+    """The `ext` of one `META|branch-context` line: None for a line that
+    has no `env=` (an older log: its environment and source are unknown)."""
+    parts = line.split('|', 4)
+    if len(parts) < 5 or parts[1:4] != ['META', 'branch-context', 'info']:
+        return None
+    fields = {}
+    for item in parts[4].strip().split(';'):
+        key, sep, value = item.partition('=')
+        if sep and key not in fields:
+            fields[key] = value.strip()
+    if 'env' not in fields:
+        return None
+    return branch_ext(fields.get('source'), fields.get('env'))
+
+
+def branch_lines_ext(lines):
+    """The `ext` of the first and the last `META|branch-context` line, as
+    `branch_lines` reads them."""
+    first = last = None
+    seen = False
+    for line in lines:
+        if '|META|branch-context|' not in line:
+            continue
+        ext = _branch_line_ext(line)
+        if not seen:
+            first, seen = ext, True
+        last = ext
+    return first, last
+
+
+def env_table():
+    """`REPO_ENV_BRANCHES` of fleetd's own environment, parsed."""
+    return eb.parse(os.environ.get('REPO_ENV_BRANCHES', ''))[0]
+
+
+def pr_bases(repo, record, ext=None, table=None):
+    """The bases a pull request of the ticket in `repo` may have, for one
+    branch record: `env_branches.allowed_bases`. With an empty
+    REPO_ENV_BRANCHES that is today's `base` or `integration`. A record
+    with no `ext` (an older log) also allows `base` in an environment
+    repo."""
+    ext = _branch_ext_ok(ext)
+    if table is None:
+        table = env_table()
+    return eb.allowed_bases(repo or '', record.get('base') or '',
+                            record.get('integration') or '',
+                            ext['source'] if ext else None,
+                            ext['env'] if ext else None, table)
+
+
 def branch_lines(lines):
     """The records of the first and the last `META|branch-context` line of
     the log (`None` for a missing or unusable line)."""
@@ -773,7 +842,7 @@ def read_pr_gh(repo, number, timeout=PR_READ_TIMEOUT):
 
 
 def verify_pr(repo, number, branch, changed=(), read=None,
-              timeout=PR_READ_TIMEOUT, in_bracket=False):
+              timeout=PR_READ_TIMEOUT, in_bracket=False, ext=None):
     """Judge one candidate pull request by fleetd's own GitHub read (slice
     4a, D3 "Verification"). `branch` is the epoch's `branch` record,
     `changed` the records kept in its `branch-changed` notes, `read` the
@@ -782,7 +851,9 @@ def verify_pr(repo, number, branch, changed=(), read=None,
     - `PR_UNVERIFIED`: no `branch` record, or the read failed. The pair
       stays seen; the caller reads it again after a back-off.
     - `verified`: the head is the record's `ticket`, the base is its
-      `base` or `integration`, the pull request is from the same
+      `base` or `integration` (in an environment repo, the repo's own
+      branch for the ticket: `pr_bases`, with the record's `ext`), the
+      pull request is from the same
       repository (not a fork), and it is `OPEN`, or `MERGED` with
       `in_bracket` (the pair was recorded in a STEP_4_5/PR_ITERATE bracket
       of this epoch).
@@ -820,12 +891,14 @@ def verify_pr(repo, number, branch, changed=(), read=None,
     if cross:
         return VerifyResult(PR_UNKNOWN, head, base, state)
 
-    def matches(rec):
-        return head == rec['ticket'] and base in (
-            [b for b in (rec['base'], rec['integration']) if b])
+    table = env_table()
+
+    def matches(rec, rec_ext=None):
+        return head == rec['ticket'] and base in pr_bases(repo, rec, rec_ext,
+                                                          table)
 
     kept = [r for r in (_branch_ok(c) for c in changed) if r is not None]
-    if matches(record):
+    if matches(record, ext):
         if not (state == 'OPEN' or (state == 'MERGED' and in_bracket)):
             return VerifyResult(PR_NOT_OPEN, head, base, state)
         return VerifyResult(PR_VERIFIED, head, base, state)
@@ -2110,6 +2183,13 @@ def fact_ext_ok(ext):
     # Slice 6b-C: a confirmed branch record may name the person's decision.
     if ext.get('source') == SOURCE_CONFIRMED:
         optional = {'decision_seq'}
+    # environment-branches: a branch record may carry the ticket's
+    # environment and branch source (`branch_ext`).
+    if ext.get('fact') == FACT_BRANCH:
+        optional = optional | {'branch_ext'}
+        if 'branch_ext' in ext and _branch_ext_ok(ext['branch_ext']) != ext[
+                'branch_ext']:
+            return False
     # Keys that start with `_` are the ledger writer's own (`_clock_back`).
     if not need <= set(ext) or any(not key.startswith('_')
                                    for key in set(ext) - need - optional):
@@ -2671,7 +2751,7 @@ def add_notes_headings(tid, repos_root, tickets_root=''):
 
 def gather(log_lines=None, notes=None, step='', bracket=None, explicit='',
            preamble_mode='', whole=False, preamble_branch=None,
-           exact=False, review_lines=None):
+           exact=False, review_lines=None, preamble_branch_ext=None):
     """What one boundary saw, as an observation dict (only the keys it
     could read). `log_lines` is the whole log, `bracket` the lines of the
     reaped worker's bracket, `notes` notes.md as bytes. `whole` also reads
@@ -2683,13 +2763,21 @@ def gather(log_lines=None, notes=None, step='', bracket=None, explicit='',
     `branch_first` and `branch_last` (the first and last
     `META|branch-context` records) and `branch_preamble` (the preamble's
     `TICKET_BRANCH`, `BASE_BRANCH`, `INTEGRATION_BRANCH`, given as a dict
-    with the keys `ticket`, `base`, `integration`)."""
+    with the keys `ticket`, `base`, `integration`).
+
+    environment-branches: `branch_first_ext`, `branch_last_ext` and
+    `branch_preamble_ext` (`{'env', 'source'}`) go with them when known
+    (`preamble_branch_ext`: the preamble's `TICKET_ENV` and
+    `BRANCH_SOURCE`; a line with no `env=` gives none)."""
     obs = {}
     mode = ''
     if preamble_branch is not None:
         record = _branch_ok(preamble_branch)
         if record is not None:
             obs['branch_preamble'] = record
+            pext = _branch_ext_ok(preamble_branch_ext)
+            if pext is not None:
+                obs['branch_preamble_ext'] = pext
     if log_lines is not None:
         mode = mode_from_lines(log_lines)
         labels = outcome_labels(log_lines)
@@ -2699,10 +2787,15 @@ def gather(log_lines=None, notes=None, step='', bracket=None, explicit='',
         if candidates:
             obs['pr_candidates'] = [list(pair) for pair in candidates]
         first, last = branch_lines(log_lines)
+        first_ext, last_ext = branch_lines_ext(log_lines)
         if first is not None:
             obs['branch_first'] = first
+            if first_ext is not None:
+                obs['branch_first_ext'] = first_ext
         if last is not None:
             obs['branch_last'] = last
+            if last_ext is not None:
+                obs['branch_last_ext'] = last_ext
         if whole:
             # Taken only as a true baseline (no facts in the epoch yet);
             # the recorder drops it otherwise (D3a).
@@ -2769,6 +2862,9 @@ class TicketFacts:
         # and the later ones kept from `branch-changed` notes (at most
         # BRANCH_CHANGED_LIMIT; more are counted).
         self.branch = None
+        # environment-branches: the `ext` of the `branch` record
+        # (`{'env', 'source'}`), None when its log line had no `env=`.
+        self.branch_ext = None
         self.branch_changed = []
         self.branch_changed_over = 0
         self.branch_over_keys = set()
@@ -3337,6 +3433,7 @@ class FactsIndex:
                 branch_confirmed(facts, value)
             elif facts.branch is None:
                 facts.branch = dict(value)
+                facts.branch_ext = _branch_ext_ok(ext.get('branch_ext'))
 
     def apply_question_release(self, ext):
         """A `question-release` note: its keys are released for the epoch
@@ -7367,14 +7464,28 @@ class Recorder:
             if facts.branch is None:
                 pick = (pre or last) if epoch > 0 else (first or pre)
                 if pick is not None:
+                    # environment-branches: the `ext` of the line picked.
+                    if pick is pre:
+                        pick_ext = _branch_ext_ok(
+                            obs.get('branch_preamble_ext'))
+                    elif pick is last:
+                        pick_ext = _branch_ext_ok(obs.get('branch_last_ext'))
+                    else:
+                        pick_ext = _branch_ext_ok(
+                            obs.get('branch_first_ext'))
                     facts.branch = dict(pick)
+                    facts.branch_ext = pick_ext
                     facts.recorded = True
-                    jobs.append(Job('note', tid, {'topic': TOPIC, 'ext': {
+                    note = {
                         **ext_common, 'fact': FACT_BRANCH,
                         'value': dict(pick), 'from': None,
                         'source': ('baseline' if source == 'baseline'
                                    else 'first-sight'),
-                        'position': where}}))
+                        'position': where}
+                    if pick_ext is not None:
+                        note['branch_ext'] = dict(pick_ext)
+                    jobs.append(Job('note', tid, {'topic': TOPIC,
+                                                  'ext': note}))
                     rolled = _branch_ok(previous)
                     if rolled is not None and rolled != facts.branch:
                         job = Job('note', tid, {
@@ -7441,6 +7552,7 @@ class Recorder:
             facts = self.index.ticket(tid)
             epoch = facts.epoch
             branch = dict(facts.branch) if facts.branch else None
+            bext = dict(facts.branch_ext) if facts.branch_ext else None
             changed = [dict(r) for r in facts.branch_changed]
             bracket = set(facts.prs_bracket)
             fresh = (set() if retry_only
@@ -7490,7 +7602,7 @@ class Recorder:
             self._planned.add(key)
             self._read_tasks.append({
                 'tid': tid, 'epoch': epoch, 'pair': pair, 'due': due,
-                'branch': branch, 'changed': changed,
+                'branch': branch, 'changed': changed, 'branch_ext': bext,
                 'bracket': pair in bracket, 'generation': generation,
                 'position': position})
 
@@ -7523,7 +7635,8 @@ class Recorder:
                                    task['changed'], read=self._pr_read,
                                    timeout=max(1, min(PR_READ_TIMEOUT,
                                                       int(left))),
-                                   in_bracket=task['bracket'])
+                                   in_bracket=task['bracket'],
+                                   ext=task.get('branch_ext'))
             except Exception:  # noqa: BLE001 - verify_pr never raises
                 result = VerifyResult(PR_UNVERIFIED, '', '')
             results.append((task, result))
@@ -9338,7 +9451,8 @@ class Recorder:
                 directive['parent'] = directive_parent_of(facts)
                 if facts is None:
                     return {'mode': '', 'class': '', 'outcomes': [],
-                            'branch': None, 'prs_verified': [],
+                            'branch': None, 'branch_ext': None,
+                            'prs_verified': [],
                             'pr_settled': {}, 'epoch_since': '',
                             'directive': directive, 'reviewed': []}
                 return {'mode': facts.mode or '', 'class': facts.cls or '',
@@ -9346,6 +9460,8 @@ class Recorder:
                         'outcomes': list(facts.outcomes),
                         'branch': (dict(facts.branch) if facts.branch
                                    else None),
+                        'branch_ext': (dict(facts.branch_ext)
+                                       if facts.branch_ext else None),
                         'prs_verified': list(facts.prs_verified),
                         'pr_settled': dict(facts.pr_settled),
                         'reviewed': reviewed_list(facts.reviewed),

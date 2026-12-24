@@ -177,6 +177,9 @@ ticket has no epic directive at all, which is a different signal from an epic ex
 declaring `manual`. `ticket-pr-review` Step 6b reads `merge-policy` (alongside the pipeline's
 `autonomy`) to decide whether it may merge a passing PR directly.
 
+`env` (pipeline 0.228.0) is last: the ticket's environment branch (manifest `env`, else one
+`env:<branch>` label), empty for most tickets. An older line without it reads as empty.
+
 ### UAT policy decision entry
 
 Written at the UAT-vs-Done routing decision (`ticket-pr-review` Step 6a), and by
@@ -325,6 +328,8 @@ Gate-warn codes:
 - `RETURN_INCOMPLETE` — `- [ ]` boxes left in tasks.md or simple-fix.md's
   `## Completion Checklist` (`return-completeness-check.sh`). In enforce mode a `gate-stop`
   triggering `IMPLEMENT_RETRY` (max 2).
+- `ENV_NOTE_MISSING` — `info`: a changed environment repo lacks a valid
+  `env-notes/<repo>/<branch>.md` (`lib/env-notes.sh`).
 - `COMPLETION_CHECKLIST_MISSING` — simple-fix.md has no `## Completion Checklist`.
   Treated as `error` (exit 2); needs re-appraisal.
 - `AC_DRIFT_AT_GATE`/`_AT_VERIFY`/`AC_DRIFT_UNKNOWN` — tracker vs `context.md` ACs (`lib/ac-drift.sh`).

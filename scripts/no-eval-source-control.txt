@@ -68,6 +68,8 @@ ticket-auto-pipeline/lib/design-ref.sh
 ticket-auto-pipeline/lib/directive-fetch.sh
 ticket-auto-pipeline/lib/dor-body-v2.sh
 ticket-auto-pipeline/lib/dor-check.sh
+ticket-auto-pipeline/lib/env-branches.sh
+ticket-auto-pipeline/lib/env-notes.sh
 ticket-auto-pipeline/lib/epic-branch.sh
 ticket-auto-pipeline/lib/epic-cleanup-sweep.sh
 ticket-auto-pipeline/lib/epic-precondition.sh

@@ -37,6 +37,7 @@ DETECT_RESUME_RESULT
   RECONCILE_CYCLE:    0
   PR_FEEDBACK_CYCLE:  0
   PLAN_REVIEW:        off
+  TICKET_ENV:         
 END_DETECT_RESUME_RESULT
 ## stderr
 ## log added

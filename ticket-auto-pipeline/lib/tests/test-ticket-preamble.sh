@@ -117,7 +117,7 @@ test_writes_env_file_log_and_branch_context() {
   [ "$rc" -eq 0 ] &&
     [ -f "$TICKET_TMP_DIR/ticket-auto-TEST-PRE-1-env.sh" ] &&
     grep -q '^[^|]*|META|schema|info|1$' "$log" &&
-    grep -q '|META|branch-context|info|base=develop;integration=epic/thing;source=epic-directive;ticket=feat/test-1;uat-policy=epic;merge-policy=auto$' "$log" &&
+    grep -q '|META|branch-context|info|base=develop;integration=epic/thing;source=epic-directive;ticket=feat/test-1;uat-policy=epic;merge-policy=auto;env=$' "$log" &&
     grep -q '|META|autonomy|info|auto$' "$log" &&
     grep -q '|META|from-planned|info|false$' "$log" &&
     [ "$(_field "$out" BRANCH_ORIGIN)" = "resolved" ] &&
@@ -790,7 +790,7 @@ test_dashboard_fields_only_in_new_run_mode() {
   manual=$(_preamble TEST-PRE-23 NEW_RUN=true)
   local log="$_SANDBOX/logs/TEST-PRE-23-pipeline.log"
   ! grep -q 'DASHBOARD_CMD' <<<"$plain" &&
-    [ "$(echo "$plain" | grep -c '^  [A-Z_]*:')" -eq 16 ] &&
+    [ "$(echo "$plain" | grep -c '^  [A-Z_]*:')" -eq 17 ] &&
     [ "$(_field "$manual" DASHBOARD_CMD_LOG)" = "python3 ~/.claude/skills/ticket-auto/dashboard.py $log" ] &&
     [ "$(_field "$manual" DASHBOARD_CMD_FLEET)" = "python3 ~/.claude/skills/ticket-auto/dashboard.py --fleet $_SANDBOX/logs" ] &&
     [ "$(echo "$manual" | tail -1 | sed 's/:.*//')" = "  DASHBOARD_CMD_FLEET" ]

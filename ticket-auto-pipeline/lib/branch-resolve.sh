@@ -293,10 +293,45 @@ branch_cf_uat_policy() {
 
 # ── Public API ──────────────────────────────────────────────────────────────
 
+# _branch_ticket_env <TICKET_ID> <labels json>
+# The ticket's environment (environment-branches, contract section 4): the
+# ticket manifest's `env` field, else exactly one distinct tracker label
+# `env:<b>`. A value that is no branch name, or is in no repo's
+# REPO_ENV_BRANCHES list, is ignored with a warning. A refused manifest reads
+# as no field. Prints the environment or nothing; rc 0.
+_branch_ticket_env() {
+  local tid="$1" labels_json="${2:-[]}" env="" rc=0
+  if declare -f get_ticket_manifest_field >/dev/null 2>&1; then
+    env=$(get_ticket_manifest_field "$tid" env 2>/dev/null) || rc=$?
+    [ "$rc" -eq 0 ] || env=""
+    [ "$env" = null ] && env=""
+  fi
+  if [ -z "$env" ]; then
+    local -a found=()
+    mapfile -t found < <(jq -r '(if type == "array" then . else [] end)[]
+        | (if type == "object" then (.name // "") else tostring end)
+        | select(startswith("env:")) | .[4:]' <<<"$labels_json" 2>/dev/null | LC_ALL=C sort -u)
+    if [ "${#found[@]}" -gt 1 ]; then
+      echo "branch-resolve: WARN $tid has more than one env: label; ignored" >&2
+      return 0
+    fi
+    env="${found[0]:-}"
+  fi
+  [ -n "$env" ] || return 0
+  if ! _validate_branch_name "$env" || ! declare -f env_branch_known >/dev/null 2>&1 ||
+    ! env_branch_known "$env"; then
+    echo "branch-resolve: WARN environment '$env' of $tid is in no repo's REPO_ENV_BRANCHES list; ignored" >&2
+    return 0
+  fi
+  printf '%s\n' "$env"
+}
+
 # resolve_branch_context <TICKET_ID> [--branch <override>] [--title <title>] [--parent-json <json>]
+#                        [--labels-json <json>]
 # Resolves branch decisions for a ticket. Emits BRANCH_CONTEXT_RESULT block.
 # When --title and --parent-json are provided, skips the get_issue API call
-# (test mode). On directive validation failure, emits BRANCH_DIRECTIVE_INVALID
+# (test mode); --labels-json gives the issue's labels then (an array of names
+# or of {name} objects). On directive validation failure, emits BRANCH_DIRECTIVE_INVALID
 # marker and exits non-zero.
 resolve_branch_context() {
   local ticket_id="$1"
@@ -305,9 +340,14 @@ resolve_branch_context() {
   local branch_override=""
   local inline_title=""
   local inline_parent_json=""
+  local labels_json="[]"
 
   while [ $# -gt 0 ]; do
     case "$1" in
+    --labels-json)
+      labels_json="$2"
+      shift 2
+      ;;
     --branch)
       branch_override="$2"
       shift 2
@@ -354,6 +394,7 @@ resolve_branch_context() {
     parent_id=$(echo "$issue_json" | jq -r '.parent.id // ""')
     parent_identifier=$(echo "$issue_json" | jq -r '.parent.identifier // ""')
     parent_description=$(echo "$issue_json" | jq -r '.parent.description // ""')
+    labels_json=$(echo "$issue_json" | jq -c '[.labels.nodes[]?.name // empty]' 2>/dev/null) || labels_json="[]"
   else
     # Extract parent info from inline JSON
     if [ -n "$inline_parent_json" ]; then
@@ -475,6 +516,12 @@ resolve_branch_context() {
     uat_policy=$(_branch_cf_uat "$uat_policy")
   fi
 
+  # The ticket's environment, resolved once here and recorded by the preamble
+  # (env= on META|branch-context, TICKET_ENV in the env file).
+  env_branches_parse || true
+  local ticket_env
+  ticket_env=$(_branch_ticket_env "$ticket_id" "$labels_json")
+
   # ── Emit result block ─────────────────────────────────────────────────────
   cat <<EOF
 BRANCH_CONTEXT_RESULT
@@ -485,6 +532,7 @@ BRANCH_CONTEXT_RESULT
   BRANCH_SOURCE:        ${branch_source}
   UAT_POLICY:           ${uat_policy}
   MERGE_POLICY:         ${merge_policy}
+  TICKET_ENV:           ${ticket_env}
 END_BRANCH_CONTEXT_RESULT
 EOF
 

@@ -242,6 +242,7 @@ test-lib:
 	bash fleet-controller/lib/tests/test-fleet-dispatch.sh
 	bash fleet-controller/lib/tests/test-fleet-start.sh
 	bash fleet-controller/lib/tests/test-fleet-dispatch-waits.sh
+	bash fleet-controller/lib/tests/test-fleet-dispatch-env-repos.sh
 	bash fleet-controller/lib/tests/test-fleet-reconcile.sh
 	bash fleet-controller/lib/tests/test-fleet-feedback.sh
 	bash fleet-controller/lib/tests/test-fleet-jq16-empty-input.sh
@@ -402,6 +403,10 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-branch-directive-check.sh
 	bash ticket-auto-pipeline/lib/tests/test-directive-fetch.sh
 	bash ticket-auto-pipeline/lib/tests/test-branch-resolve.sh
+	bash ticket-auto-pipeline/lib/tests/test-env-branches.sh
+	bash ticket-auto-pipeline/lib/tests/test-env-branch-context.sh
+	bash ticket-auto-pipeline/lib/tests/test-env-branches-mixed.sh
+	bash ticket-auto-pipeline/lib/tests/test-env-notes.sh
 	bash ticket-auto-pipeline/lib/tests/test-branch-resolve-control.sh
 	bash ticket-auto-pipeline/lib/tests/test-worktree.sh
 	bash ticket-auto-pipeline/lib/tests/test-epic-branch.sh
@@ -521,6 +526,8 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_detection_scan_env.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_lib_sync_cycle.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_plugin_root_parity.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_env_branches_parity.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_env_branches_sites.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_home.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_two_user_pipeline.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_json_shapes.py -v

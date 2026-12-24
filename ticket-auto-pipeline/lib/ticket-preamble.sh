@@ -353,7 +353,7 @@ ticket_preamble_preflight() {
 # Read a field out of the recorded `META|branch-context` line.
 #
 # The grammar is append-only by construction — `base=…;integration=…;source=…;
-# ticket=…;uat-policy=…;merge-policy=…`, each field added at the end — so a log
+# ticket=…;uat-policy=…;merge-policy=…;env=…`, each field added at the end — so a log
 # written before a field existed still parses and simply yields empty for it.
 # That is why this reads by key and never by position.
 _tp_branch_field() {
@@ -783,13 +783,16 @@ ticket_preamble_run() {
   # otherwise see the empty local and fall back to develop.
   local _tp_env_base_branch="${BASE_BRANCH:-}"
   local BASE_BRANCH INTEGRATION_BRANCH TICKET_BRANCH BRANCH_SOURCE
-  local UAT_POLICY MERGE_POLICY BRANCH_ORIGIN
+  local UAT_POLICY MERGE_POLICY BRANCH_ORIGIN TICKET_ENV
   BASE_BRANCH="$(_tp_branch_field "$LOG_FILE" base)"
   INTEGRATION_BRANCH="$(_tp_branch_field "$LOG_FILE" integration)"
   TICKET_BRANCH="$(_tp_branch_field "$LOG_FILE" ticket)"
   BRANCH_SOURCE="$(_tp_branch_field "$LOG_FILE" source)"
   UAT_POLICY="$(_tp_branch_field "$LOG_FILE" uat-policy)"
   MERGE_POLICY="$(_tp_branch_field "$LOG_FILE" merge-policy)"
+  # The ticket's environment (environment-branches); an older line has no
+  # env= and reads as empty.
+  TICKET_ENV="$(_tp_branch_field "$LOG_FILE" env)"
 
   if [ -n "$BASE_BRANCH" ] || [ -n "$TICKET_BRANCH" ]; then
     BRANCH_ORIGIN="rehydrated"
@@ -819,7 +822,7 @@ ticket_preamble_run() {
     fi
 
     local _f
-    for _f in TICKET_BRANCH BASE_BRANCH INTEGRATION_BRANCH BRANCH_SOURCE UAT_POLICY MERGE_POLICY; do
+    for _f in TICKET_BRANCH BASE_BRANCH INTEGRATION_BRANCH BRANCH_SOURCE UAT_POLICY MERGE_POLICY TICKET_ENV; do
       printf -v "$_f" '%s' \
         "$(echo "$_br_out" | sed -n "s/^[[:space:]]*${_f}:[[:space:]]*//p" | head -1)"
     done
@@ -827,7 +830,7 @@ ticket_preamble_run() {
     # 0.5b — record the decision. This line is what every later re-entry reads
     # instead of asking Linear again.
     _plog "$LOG_FILE" "META" "branch-context" "info" \
-      "base=${BASE_BRANCH};integration=${INTEGRATION_BRANCH};source=${BRANCH_SOURCE};ticket=${TICKET_BRANCH};uat-policy=${UAT_POLICY};merge-policy=${MERGE_POLICY}"
+      "base=${BASE_BRANCH};integration=${INTEGRATION_BRANCH};source=${BRANCH_SOURCE};ticket=${TICKET_BRANCH};uat-policy=${UAT_POLICY};merge-policy=${MERGE_POLICY};env=${TICKET_ENV}"
     hb_gate "branch-context" "ok" "branch decision recorded" \
       "{\"base\":\"${BASE_BRANCH}\",\"ticket\":\"${TICKET_BRANCH}\",\"source\":\"${BRANCH_SOURCE}\"}" \
       2>/dev/null || true
@@ -870,6 +873,8 @@ ticket_preamble_run() {
     BASE_BRANCH="$BASE_BRANCH" \
     INTEGRATION_BRANCH="$INTEGRATION_BRANCH" \
     TICKET_BRANCH="$TICKET_BRANCH" \
+    BRANCH_SOURCE="$BRANCH_SOURCE" \
+    TICKET_ENV="$TICKET_ENV" \
     UAT_POLICY="$UAT_POLICY" \
     AUTONOMY="$AUTONOMY" \
     MERGE_POLICY="$MERGE_POLICY" \
@@ -939,6 +944,7 @@ TICKET_PREAMBLE_RESULT:
   MERGE_POLICY: $MERGE_POLICY
   REPOS_ROOT: ${_ctx[REPOS_ROOT]}
   RECORD: $RECORD_STATE
+  TICKET_ENV: $TICKET_ENV
 EOF
   # Appended after the fleetd fields, never interleaved: fleetd's parser
   # ignores fields it does not know, and fleetd never passes NEW_RUN anyway.

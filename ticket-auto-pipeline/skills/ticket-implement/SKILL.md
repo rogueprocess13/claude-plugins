@@ -7,11 +7,11 @@ description: Full implementation workflow for a Linear ticket that has been appr
 
 You have been given a ticket ID as the argument (e.g. `WIL-42`). Execute the full implementation sequence below in order.
 
-**BASE BRANCH:** Resolved by the router at Step 0.5 and injected via `$BASE_BRANCH` in the env file. Default is `develop`. Branch from `$BASE_BRANCH`, PR into `$BASE_BRANCH`.
+**BASE BRANCH:** per repo, `repo_branch_for_ticket <repo>` (after `ticket-env.sh`): `$BASE_BRANCH`, or an environment repo's own branch. Branch from it, PR into it.
 
 ## Pipeline Preamble
 
-If `--from-auto` is present in the arguments, follow the auto-pipeline preamble in `~/.claude/skills/lib/skill-preamble-auto.md` with parameters: TICKET_ID=<from args>, PHASE=IMPLEMENT, HAS_LINEAR_ACCESS=true, LINEAR_OPS=get_issue,save_comment, HAS_LOGGING=true, HAS_HEARTBEAT=true, EMITS_PHASE_RESULT=true, PHASE_RESULT_TIER=1, PHASE_RESULT_VERIFIER=implement_tests, PHASE_RESULT_ATTEMPT=<the `PHASE_RESULT_ATTEMPT=` value in your spawn INSTRUCTIONS, if any; IMPLEMENT is spawned once per run, so omit the ATTEMPT field entirely when you were not given one>. Before starting, source the project context: `source ~/.claude/skills/lib/ticket-env.sh {TICKET_ID}`. Otherwise, follow the full pipeline preamble in `~/.claude/skills/lib/skill-preamble.md` with parameters: TICKET_ID=<from args>, PHASE=IMPLEMENT, FROM_FLAG=none, EXTRA_GUARD=base-branch, HAS_LINEAR_ACCESS=true, LINEAR_OPS=get_issue,save_comment, HAS_GUARD=true, HAS_PROJECT_CONTEXT=true, PROJECT_CONTEXT_FIELDS=REPOS_ROOT,ISSUE_PREFIX,BE_SERVICES,BE_TEST_CMD,BE_TEST_RUNNER,FE_TEST_CMD, HAS_LOGGING=true, HAS_HEARTBEAT=true, HAS_STEP_DISPATCH=true, HAS_TASK_TRACKER=true
+If `--from-auto` is present in the arguments, follow the auto-pipeline preamble in `~/.claude/skills/lib/skill-preamble-auto.md` with parameters: TICKET_ID=<from args>, PHASE=IMPLEMENT, HAS_LINEAR_ACCESS=true, LINEAR_OPS=get_issue,save_comment, HAS_LOGGING=true, HAS_HEARTBEAT=true, EMITS_PHASE_RESULT=true, PHASE_RESULT_TIER=1, PHASE_RESULT_VERIFIER=implement_tests, PHASE_RESULT_ATTEMPT=<the `PHASE_RESULT_ATTEMPT=` value in your spawn INSTRUCTIONS; omit the field when you were not given one>. Before starting, source the project context: `source ~/.claude/skills/lib/ticket-env.sh {TICKET_ID}`. Otherwise, follow the full pipeline preamble in `~/.claude/skills/lib/skill-preamble.md` with parameters: TICKET_ID=<from args>, PHASE=IMPLEMENT, FROM_FLAG=none, EXTRA_GUARD=base-branch, HAS_LINEAR_ACCESS=true, LINEAR_OPS=get_issue,save_comment, HAS_GUARD=true, HAS_PROJECT_CONTEXT=true, PROJECT_CONTEXT_FIELDS=REPOS_ROOT,ISSUE_PREFIX,BE_SERVICES,BE_TEST_CMD,BE_TEST_RUNNER,FE_TEST_CMD, HAS_LOGGING=true, HAS_HEARTBEAT=true, HAS_STEP_DISPATCH=true, HAS_TASK_TRACKER=true
 
 ### Heartbeat points
 - **Test command**: if BE_TEST_RUNNER found, write `hb-wrap.sh heartbeat "test-command" "BE_TEST_RUNNER configured" '{"cmd":"<cmd>"}'`; elif BE_TEST_CMD found, write `hb-wrap.sh heartbeat "test-command" "BE_TEST_CMD configured" '{"cmd":"<cmd>"}'`; if absent, write `hb-wrap.sh heartbeat "test-command" "skip" "no BE_TEST_CMD or BE_TEST_RUNNER"`
@@ -33,7 +33,7 @@ If `--from-auto` is present in the arguments, follow the auto-pipeline preamble 
 | `check-approval` | Step 2 (detect path) | ticket dir from find; notes.md and context.md |
 | `detect-path` | Step 3 (checkout branch) | mode from log `detect-path\|done` entry; `references/rework.md` if a rework is open (load condition below) |
 | `checkout-branch` | Step 4 (implement) | branch + worktree from notes.md checkpoint; mode from log; `references/rework.md` if a rework is open |
-| `implement` | Step 4b (write tests) | changed files from `git -C "$WORKTREE_PATH" diff --name-only "$BASE_BRANCH"`; `references/rework.md` if a rework is open |
+| `implement` | Step 4b (write tests) | changed files from `git -C "$WORKTREE_PATH" diff --name-only "$(repo_base_ref_for_worktree "$WORKTREE_PATH")"`; `references/rework.md` if a rework is open |
 | `run-tests` | Step 4b code-review | — |
 | `code-review` | Step 5 (commit/push) | — |
 | `commit-push` | Step 5.5 (plan artifact durability check) | mode from log `detect-path\|done` entry |
@@ -49,11 +49,12 @@ IMPLEMENT_TICKETS_ROOT="$(pwd)"
 ### Reference files (load condition)
 
 **Rework.** Run `bash ~/.claude/skills/lib/skill-ref.sh ticket-implement references/rework.md` only on a rework entry: Step 2.5 finds `FAIL_COUNT` > `SECTION_COUNT`, or a `--from-step` resume that skips Step 2.5 (`detect-path`, `checkout-branch`, `implement`) while a rework is still open (`REWORK_OPEN=true` from the Step 2.5 call: notes.md's last `— verification re-run #` entry comes after its last `— committed` entry).
-A first implementation attempt, and a run whose verify failures are all addressed, does not read it.
 
 **Pre-fix proof.** If `bash ~/.claude/skills/lib/pre-fix-fails.sh wanted {TICKET-ID} "{ticket-dir}/context.md"` prints `true`, after Step 4b's clean code review, run `bash ~/.claude/skills/lib/skill-ref.sh ticket-implement references/pre-fix-fails.md` and follow it before Step 5.
 
-**Feedback.** Run `bash ~/.claude/skills/lib/skill-ref.sh ticket-implement references/feedback.md` in Step 4c only when a feedback item exists: a complexity mismatch (`MISMATCH=true`: predicted `simple` with outcome `Rough`/`Hard`, or predicted `complex` with `Smooth`), or a wiki gap found in Part 3. A run with neither does not read it.
+**Feedback.** Run `bash ~/.claude/skills/lib/skill-ref.sh ticket-implement references/feedback.md` in Step 4c only when a feedback item exists: a complexity mismatch (`MISMATCH=true`: predicted `simple` with outcome `Rough`/`Hard`, or predicted `complex` with `Smooth`), or a wiki gap found in Part 3.
+
+**Environment notes.** If `bash ~/.claude/skills/lib/env-notes.sh expected {TICKET-ID} --log-file "{LOG_FILE}"` prints a line, before Step 5 run `bash ~/.claude/skills/lib/skill-ref.sh ticket-implement references/env-notes.md` and follow it.
 
 Read each printed path in full and do not continue until you have read it. If `skill-ref.sh` exits non-zero, run `bash ~/.claude/skills/lib/plog.sh META reference-missing fail "references/<file>.md"` with the file that failed and stop: never run the rework, or write the mismatch comment, errata or CORRECTIONS, from memory. After a context compaction, read the reference again before continuing the step it covers.
 
@@ -173,8 +174,7 @@ Moved to `references/rework.md` (the debugger overlay re-run with `--remediation
 
 bash ~/.claude/skills/lib/plog.sh IMPLEMENT checkout-branch start "Creating worktree"
 
-Branch variables are injected by the router via the env file (`$TICKET_BRANCH`, `$BASE_BRANCH`,
-`$INTEGRATION_BRANCH`, `$WORKTREE_ROOT`). Source it and the worktree library before checkout:
+The env file holds the branch variables. Source it and the worktree library before checkout:
 
 ```bash
 source ~/.claude/skills/lib/ticket-env.sh {TICKET_ID}
@@ -184,7 +184,7 @@ source "$HOME/.claude/skills/lib/worktree.sh"
 For each affected repo, create an isolated git worktree instead of checking out in the shared clone:
 
 ```bash
-WORKTREE_PATH=$(ensure_worktree "$TICKET_ID" "{repo-path}" "$TICKET_BRANCH" "$BASE_BRANCH")
+WORKTREE_PATH=$(ensure_worktree "$TICKET_ID" "{repo-path}" "$TICKET_BRANCH" "$(repo_branch_for_ticket "{repo-path}")")
 ```
 
 It makes `$WORKTREE_ROOT/{repo-slug}`, returns it as is on resume and fails on another branch. Never `cd` into the shared clone: all later git commands run in `$WORKTREE_PATH`.
@@ -195,7 +195,7 @@ Append to `notes.md`:
 - Repos: {list} | Branch: {TICKET_BRANCH} | Worktree: {WORKTREE_PATH} | Mode: {simple-fix | openspec: <name>}
 ```
 
-**Base moved since the plan (#922, warn only):** `bash ~/.claude/skills/lib/plan-base-moved.sh {TICKET_ID} --base-ref "origin/$BASE_BRANCH" --log-file "{LOG_FILE}" --plan "{plan path}" --ticket-dir "{ticket-dir}" {each WORKTREE_PATH}`. Before Step 4, read each `PLAN_BASE_MOVED_FILE=` file in its worktree: a ticket merged since the plan changed it.
+**Base moved since the plan (#922, warn only):** `bash ~/.claude/skills/lib/plan-base-moved.sh {TICKET_ID} --base-ref per-repo --log-file "{LOG_FILE}" --plan "{plan path}" --ticket-dir "{ticket-dir}" {each WORKTREE_PATH}`. Before Step 4, read each `PLAN_BASE_MOVED_FILE=` file in its worktree: a ticket merged since the plan changed it.
 
 bash ~/.claude/skills/lib/plog.sh IMPLEMENT checkout-branch done "{TICKET_BRANCH}"
 
@@ -287,7 +287,7 @@ bash ~/.claude/skills/lib/plog.sh IMPLEMENT run-tests done "Tests pass"
 
 bash ~/.claude/skills/lib/plog.sh IMPLEMENT code-review start "Reviewing changes"
 
-Review the diff yourself, in this session: no agent spawn and no review skill (a phase agent has neither tool; the independent review is the PR-REVIEW phase). For each repo with changes, read the whole diff as a reviewer who did not write it (`git -C "$WORKTREE_PATH" fetch origin "$BASE_BRANCH" --quiet 2>/dev/null; git -C "$WORKTREE_PATH" diff "${BASE_REF:-origin/$BASE_BRANCH}"` — always the remote base ref: a stale local epic ref would attribute earlier tickets' commits to this one). List findings as `file:line`, summary and severity (`low`/`medium`/`high`) against this checklist:
+Review the diff yourself, in this session: no agent spawn and no review skill (a phase agent has neither tool; the independent review is the PR-REVIEW phase). For each repo with changes, read the whole diff as a reviewer who did not write it (`B=$(repo_branch_for_ticket "$WORKTREE_PATH"); git -C "$WORKTREE_PATH" fetch origin "$B" --quiet 2>/dev/null; git -C "$WORKTREE_PATH" diff "origin/$B"` — the remote ref: a stale local one shows earlier tickets' commits). List findings as `file:line`, summary and severity (`low`/`medium`/`high`) against this checklist:
 
 - every acceptance criterion in the plan is met by code in the diff, and nothing outside the plan's scope changed
 - error paths, empty or missing inputs and boundary values are handled
@@ -375,7 +375,7 @@ bash ~/.claude/skills/lib/plog.sh IMPLEMENT commit-push start "Committing and pu
 ```bash
 source ~/.claude/skills/lib/ticket-env.sh {TICKET_ID}
 bash "${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/implement-diff-check.sh" \
-  --base-ref "origin/${BASE_BRANCH:-develop}" --log-file "$TAP_LOG" \
+  --base-ref per-repo --log-file "$TAP_LOG" \
   "$WORKTREE_PATH" # one argument per affected repo's worktree
 _idc_rc=$?
 ```
@@ -399,8 +399,8 @@ For each affected repo:
      gitnexus_detect_target "$WORKTREE_PATH" "{path}" && gitnexus_verify_branch "$WORKTREE_PATH" "{lastCommit}" "HEAD"
      ```
      `skip worktree-not-indexed …` (usual for a ticket worktree): no `detect_changes`; log `bash ~/.claude/skills/lib/plog.sh IMPLEMENT gitnexus-detect skip "index covers {path}, not the worktree"`, no warning. `ok <n>`: verified, proceed with `repo: "{path}"`. Anything else is unverified: skip `detect_changes`, log a warning, go on (never block the push on GitNexus).
-   - Only once verified: call `mcp__gitnexus__detect_changes` with `scope: "compare"` and `base_ref: "$BASE_BRANCH"`.
-   - **Sanity-check the result (#359):** compare the affected-file list against `git -C "$WORKTREE_PATH" diff --name-only "$BASE_BRANCH"...HEAD` (one path per line each) via `gitnexus_check_result_subset "$RETURNED_FILES" "$KNOWN_DIFF_FILES"`. A non-subset result (exit 1) means the structural diff named files outside this branch's actual changes — discard it, log a warning, and proceed without it.
+   - Only once verified: call `mcp__gitnexus__detect_changes` with `scope: "compare"` and `base_ref` = `repo_branch_for_ticket "$WORKTREE_PATH"`.
+   - **Sanity-check the result (#359):** compare the affected-file list against `git -C "$WORKTREE_PATH" diff --name-only "$(repo_base_ref_for_worktree "$WORKTREE_PATH")"...HEAD` (one path per line each) via `gitnexus_check_result_subset "$RETURNED_FILES" "$KNOWN_DIFF_FILES"`. A non-subset result (exit 1) means the structural diff named files outside this branch's actual changes — discard it, log a warning, and proceed without it.
    - If the result shows `risk_level: "high"` or `"critical"`, OR affected execution flows outside the ticket's stated scope: append a warning to the handoff output.
 3. Push from the worktree: `git -C "$WORKTREE_PATH" push origin {branch-name}`
 
