@@ -758,6 +758,32 @@ class TestEpicChildGuards(unittest.TestCase):
         self.assertNotIn('|META|pr-auto-merge|done|', text)
         self.assertNotIn('|META|merge-rule|info|', text)
 
+    def test_the_epic_merge_has_no_auto_flag(self):
+        # CI was read green for the judged commit, so the call merges now
+        # or fails: `--auto` would only arm a later merge.
+        self._run()
+        self.assertEqual(len(self._merges()), 1)
+        self.assertNotIn('--auto', self._merges()[0])
+
+    def test_a_blocked_merge_decision_never_merges(self):
+        with open(self.log, 'a') as fh:
+            fh.write('2026-10-01T00:00:03Z|PR-REVIEW|merge-decision|done|'
+                     'blocked: conflict markers\n')
+        result, text = self._run()
+        self.assertEqual(self._merges(), [])
+        self.assertEqual(result.status, orchestration.SKIPPED, text)
+        self.assertIn('|META|pr-auto-merge|skip|EPIC_MERGE_BLOCKED: ', text)
+
+    def test_a_later_unblocked_merge_decision_merges(self):
+        with open(self.log, 'a') as fh:
+            fh.write('2026-10-01T00:00:03Z|PR-REVIEW|merge-decision|done|'
+                     'blocked: conflict markers\n'
+                     '2026-10-01T00:00:04Z|PR-REVIEW|merge-decision|done|'
+                     'deferred: epic child\n')
+        result, text = self._run()
+        self.assertEqual(result.status, orchestration.OK, text)
+        self.assertEqual(len(self._merges()), 1)
+
     def test_red_ci_never_merges(self):
         self.checks = (1, '[{"name":"ci","state":"FAILURE","bucket":"fail"},'
                           '{"name":"lint","state":"SUCCESS",'

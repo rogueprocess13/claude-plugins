@@ -955,6 +955,7 @@ EPIC_DIRECTIVE_NOT_VERIFIED = 'control-directive-not-verified'
 # Checks of the epic child's head commit that keep the merge waiting
 # (a deferral the supervisor retries) or stop it.
 EPIC_CHECKS_FAILED = 'EPIC_CHECKS_FAILED'
+EPIC_MERGE_BLOCKED = 'EPIC_MERGE_BLOCKED'
 
 
 def _epic_manifest_file(repos_root, epic):
@@ -1655,6 +1656,23 @@ def read_default_branch(repo, env, timeout=30):
     return name
 
 
+def epic_merge_decision_blocked(log_file):
+    """True when the review's latest `PR-REVIEW|merge-decision` line is
+    `done|blocked:…` or the log cannot be read: an epic child is then not
+    merged, as `auto-merge.sh` `_am_epic_gate` decides. No such line is not
+    blocked."""
+    text = _log_text(log_file)
+    if text is None:
+        return True
+    last = ''
+    for line in text.split('\n'):
+        parts = line.split('|', 4)
+        if len(parts) >= 4 and parts[1] == 'PR-REVIEW' \
+                and parts[2] == 'merge-decision':
+            last = parts[3] + '|' + (parts[4] if len(parts) > 4 else '')
+    return last.startswith('done|blocked:')
+
+
 def epic_checks(inputs, ctx, timeout=120):
     """CI of an epic child's pull request before fleetd merges it (the
     security review of slice 1): `gh pr checks --json name,state,bucket`,
@@ -1861,6 +1879,11 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
         # `merge`, managed or not. '' with FLEET_CONTROL_FACTS off. Managed,
         # the merge code is asked again too.
         decision = _held_before_merge(ctx, inputs) or decision
+    if decision.action == MERGE and epic_ok \
+            and epic_merge_decision_blocked(log_file):
+        decision = _skip(EPIC_MERGE_BLOCKED,
+                         f'the PR review merge decision for {inputs.pr_raw} '
+                         f'is blocked or unreadable')
     if decision.action == MERGE and epic_ok:
         # The epic-child rule merges only a commit whose CI passed.
         code, why = epic_checks(inputs, ctx, timeout)
@@ -1884,9 +1907,12 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
         return StepResult('auto_merge', SUPERSEDED, stale, False, None)
     # Under the epic-child rule the merge is bound to the commit judged:
     # GitHub refuses it when the head moved since the live read.
-    match = (['--match-head-commit', inputs.live['oid']] if epic_ok else [])
+    # No `--auto` there: CI was read green for that commit, so the call
+    # merges now or fails, and the lines below follow a real merge.
+    match = (['--match-head-commit', inputs.live['oid']] if epic_ok
+             else ['--auto'])
     merged = _gh(['pr', 'merge', inputs.pr_raw] + _repo_args(inputs)
-                 + ['--squash', '--auto'] + match, timeout,
+                 + ['--squash'] + match, timeout,
                  _item_env(ctx, {'kind': 'auto_merge'}))
     if merged is None:
         _append(log_file, f'|META|pr-auto-merge|warn|gh pr merge '

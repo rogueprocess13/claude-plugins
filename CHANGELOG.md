@@ -47,6 +47,10 @@ With fleet-controller 0.140.0 (openspec change `auto-mode-epic-child-merge`).
   unchanged. The shared merge-rule table gains a `target` column and epic
   rows, which the bash and fleetd tests both run.
 - `fleet-controller/requires.tsv` raises the pipeline minimum to 0.224.0.
+- Known limit: for a pull request in one repository nothing records the
+  commit the review agent read, so the merge is tied to the live head with
+  green CI, not to a commit the review is proven to have seen. Pull requests
+  in several repositories are tied to the reviewed commit as before.
 
 ## 0.223.35 (2026-12-24) — a finished ticket is not queued again
 
