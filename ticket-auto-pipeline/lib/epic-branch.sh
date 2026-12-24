@@ -463,20 +463,27 @@ epic_branch_sync() {
   }
 
   # Merge origin/base into the epic branch. Never rebase — this is a published
-  # branch that worktrees are based on.
-  local merge_output merge_rc=0
-  merge_output=$(control_git_legacy -C "$repo_path" merge "origin/$base" 2>&1) || merge_rc=$?
-  [ "$merge_rc" -eq 0 ] || {
-    # Conflict — abort merge, leave branch untouched. 125: the worker's job
-    # did not run, or what it did is not known (two Linux users).
-    local merge_what="merge conflict"
-    [ "$merge_rc" -ne 125 ] || merge_what="merge not confirmed"
-    echo "epic-branch: $merge_what syncing '$branch' with 'origin/$base': $merge_output" >&2
-    control_git_legacy -C "$repo_path" merge --abort 2>/dev/null || true
-    # Return to original branch if possible
-    control_git_legacy -C "$repo_path" checkout "$original_branch" >/dev/null 2>&1 || true
-    return 1
-  }
+  # branch that worktrees are based on. Origin's own epic branch comes first:
+  # child pull requests merge there on GitHub, and without them the push
+  # below is not a fast-forward. Normally that first merge is a fast-forward.
+  local merge_output merge_rc=0 merge_from
+  for merge_from in "origin/$branch" "origin/$base"; do
+    if [ "$merge_from" = "origin/$branch" ]; then
+      control_git "$repo_path" rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null 2>&1 || continue
+    fi
+    merge_output=$(control_git_legacy -C "$repo_path" merge "$merge_from" 2>&1) || merge_rc=$?
+    [ "$merge_rc" -eq 0 ] || {
+      # Conflict — abort merge, leave branch untouched. 125: the worker's job
+      # did not run, or what it did is not known (two Linux users).
+      local merge_what="merge conflict"
+      [ "$merge_rc" -ne 125 ] || merge_what="merge not confirmed"
+      echo "epic-branch: $merge_what syncing '$branch' with '$merge_from': $merge_output" >&2
+      control_git_legacy -C "$repo_path" merge --abort 2>/dev/null || true
+      # Return to original branch if possible
+      control_git_legacy -C "$repo_path" checkout "$original_branch" >/dev/null 2>&1 || true
+      return 1
+    }
+  done
 
   # Push the merged result (NOT force-pushed)
   if ! control_git_legacy -C "$repo_path" push origin "$branch" >/dev/null 2>&1; then

@@ -620,6 +620,30 @@ _push_from_second_clone() {
   git -C "$clone" push -q origin "$branch" >/dev/null 2>&1 || return 1
 }
 
+# Origin's epic branch moved (a child pull request merged there) and the base
+# moved too: the sync takes in origin's epic branch first, so its push is a
+# fast-forward and origin's epic branch ends with both commits.
+test_sync_takes_in_origin_epic_branch() {
+  _setup_fixture
+  ensure_epic_branch "CRE-100" "$FIXTURE_REPO" 2>&1 || return 1
+  _push_from_second_clone "epic/test-branch" "child.txt" || return 1
+  _push_from_second_clone "main" "base.txt" || return 1
+
+  epic_branch_sync "CRE-100" "$FIXTURE_REPO" 2>&1 || {
+    echo "  sync failed although both changes merge cleanly" >&2
+    return 1
+  }
+  local f
+  for f in child.txt base.txt; do
+    git -C "$ORIGIN_REPO" cat-file -e "epic/test-branch:$f" 2>/dev/null || {
+      echo "  origin's epic branch lacks $f" >&2
+      return 1
+    }
+  done
+  return 0
+}
+_run "sync takes in origin's epic branch before it merges the base" test_sync_takes_in_origin_epic_branch
+
 echo ""
 echo "=== Readiness tests ==="
 echo ""
