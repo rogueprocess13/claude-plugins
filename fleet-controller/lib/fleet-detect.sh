@@ -58,7 +58,7 @@ fi
 # their own. GitHub #314: fleet-controller's own orphan-reconciliation
 # appends `META|fleet-restart|...` to a completed ticket's log (e.g. after a
 # week of no heartbeat, misread as an orphan signal on an already-shipped
-# run); `_last_effective_line`/`_pipeline_last_effective_line` previously
+# run); `_last_effective_line` previously
 # skipped only `worker-exit`, so that restart marker became the new
 # "effective last line" and `fleet_ticket_terminal_state` re-classified a
 # fully-completed ticket as `incomplete` — restart-eligible forever after.
