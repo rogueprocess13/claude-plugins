@@ -239,6 +239,14 @@ verdict_recompute() {
       _count_checklist_boxes "$_WZ_PATH" "$_VR_STEP_HEADING"
       verified_total="$TOTAL_COUNT"
       verified_met=$((TOTAL_COUNT - UNCHECKED_COUNT))
+      # ticket-verify's trace ticks every step it ran, also `Step 5:
+      # Evaluate — FAIL` of a failed run. A ticked step that records FAIL is
+      # not a met one.
+      local failed_ticked
+      failed_ticked=$(sed -n "/^${_VR_STEP_HEADING}/,/^## /p" "$_WZ_PATH" 2>/dev/null |
+        grep -c '^- \[x\] .*[^[:alnum:]]FAIL[[:space:]]*$' || true)
+      case "$failed_ticked" in '' | *[!0-9]*) failed_ticked=0 ;; esac
+      verified_met=$((verified_met - failed_ticked))
     fi
   fi
 

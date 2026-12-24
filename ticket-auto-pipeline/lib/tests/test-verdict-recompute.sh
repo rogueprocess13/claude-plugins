@@ -344,6 +344,48 @@ test_missing_ticket_dir_exits_2() {
   [ "$rc" -eq 2 ]
 }
 
+# The trace ticket-verify writes ticks every step, also for a failed run
+# (skills/ticket-verify/SKILL.md, Step 1.5): a ticked step that records FAIL
+# is not a met one, so the recompute must not say PASS.
+_write_template_session() {
+  cat >"$_ws/ticket/verify-session.md" <<EOF
+# verify session — TEST-1
+**Verdict:** $1
+
+## Step trace
+- [x] Step 1.6: Env readiness — up; seed-apply skip
+- [x] Step 1.7: Verify pre-flight — user:u nav:n
+- [x] Step 2: Build verification plan — 3 criteria
+- [x] Step 3: Establish browser session — logged in
+- [x] Step 4: Navigate to feature — /x, 1 attempts
+- [x] Step 4b: Execute verification — 3 steps
+- [x] Step 5: Evaluate — $1
+- [x] Step 6/7: Report — report
+EOF
+}
+
+test_template_trace_with_failed_evaluate_is_not_pass() {
+  _setup
+  _write_bracket "2020-01-01T00:00:00Z"
+  _write_template_session FAIL
+  _claim_block FAIL 2 3 >"$_ws/ret.txt"
+  _recompute --log-file "$_ws/pipeline.log"
+  local ok=1
+  [ "$_RC" -eq 0 ] &&
+    [ "$(_json .verified_verdict)" = "FAIL" ] &&
+    [ "$(_json .direction)" = "aligned" ] && ok=0
+  # A PASS claimed over the same trace is optimistic.
+  _claim_block PASS 3 3 >"$_ws/ret.txt"
+  _recompute --log-file "$_ws/pipeline.log"
+  [ "$(_json .direction)" = "optimistic" ] || ok=1
+  # The same trace of a passed run still recomputes to PASS.
+  _write_template_session PASS
+  _recompute --log-file "$_ws/pipeline.log"
+  [ "$(_json .verified_verdict)" = "PASS" ] && [ "$(_json .direction)" = "aligned" ] || ok=1
+  _teardown
+  return "$ok"
+}
+
 # ── main ─────────────────────────────────────────────────────────────────────
 
 TESTS=(
@@ -364,6 +406,7 @@ TESTS=(
   test_missing_required_args_exits_2
   test_non_verify_phase_exits_2
   test_missing_ticket_dir_exits_2
+  test_template_trace_with_failed_evaluate_is_not_pass
 )
 
 FILTER="${1:-}"
