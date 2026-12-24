@@ -407,6 +407,31 @@ grep -qx 'RECONCILE_DECISION=clean-recorded' <<<"$out" &&
   _ok "decide: an explicit --new-input 0 still records and passes" || _ko "decide --new-input 0: $out"
 _ws_rm
 
+# ── amend: a plan copy that could not be written whole never replaces the
+# plan. A stub cat prints the start of the plan and fails.
+_amend_ws simple
+plan="$WS/$TID--fix/simple-fix.md"
+printf 'First answers: v2\n' >"$WS/a1.md"
+printf 'Second answers: use the batch endpoint\n' >"$WS/a2.md"
+_amend "$WS/a1.md" >/dev/null
+(cd "$WS" && REPOS_ROOT="$WS/root" bash "$GR_LIB_DIR/gate-reconcile-finish.sh" "$TID" clean >/dev/null 2>&1)
+cp "$plan" "$WS/before"
+mkdir -p "$WS/stubbin"
+printf '#!/usr/bin/env bash\ncase "${1:-}" in\n*/simple-fix.md)\n  head -c 5 "$1"\n  exit 1\n  ;;\nesac\nexec %q "$@"\n' "$(command -v cat)" >"$WS/stubbin/cat"
+chmod +x "$WS/stubbin/cat"
+rc=0
+out=$(cd "$WS" && PATH="$WS/stubbin:$PATH" REPOS_ROOT="$WS/root" bash "$GR_LIB_DIR/gate-reconcile-finish.sh" "$TID" amend --body-file "$WS/a2.md" 2>&1) || rc=$?
+if [ "$rc" != 0 ] && cmp -s "$WS/before" "$plan" && ! grep -qx 'AMEND=appended' <<<"$out" &&
+  [ "$(_gr_lines | grep -c '|info|amended')" = 1 ] && [ -z "$(ls -A "$WS/$TID--fix" | grep '^\.amend\.' || true)" ]; then
+  _ok "amend: a failed plan copy leaves the plan as it was and exits non-zero"
+else
+  _ko "amend: failed plan copy: rc=$rc out=$out plan=$(head -c 80 "$plan")"
+fi
+out=$(_amend "$WS/a2.md")
+grep -qx 'AMEND=appended' <<<"$out" && grep -qx 'Second answers: use the batch endpoint' "$plan" &&
+  _ok "amend: the same amendment is appended once the copy works" || _ko "amend after a failed copy: $out"
+_ws_rm
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
