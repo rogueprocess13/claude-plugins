@@ -41,6 +41,14 @@
 #      INTEGRATION_BRANCH when one is set (INTEGRATION_PR_GUARD), and equal
 #      the ticket branch (PR_HEAD_MISMATCH). Every miss skips, never merges.
 #   6. gh pr merge <n> --squash --auto.
+# Epic children (auto-mode-epic-child-merge, D4): step 0, before step 1,
+# asks merge_epic_child_check (lib/branch-resolve.sh), which reads every pull
+# request's base and head from GitHub once. When it holds (auto mode, a pull
+# request into the epic branch the epic manifest names, head the ticket
+# branch), steps 2 and 3 are not asked and step 5 uses that head read; every
+# other step runs as before. A merge under it also writes
+#   META|merge-rule|info|epic-child: base=<E> class=<c> outcome=<o>
+# With control facts on, step 1 skips it: fleetd merges an epic child.
 # A ticket with pull requests in several repositories (#1075): after step 4
 # pr-set-merge.sh checks and merges all of them in place of steps 5 and 6.
 # --set-only: such a ticket only; any other is skipped with nothing logged.
@@ -117,6 +125,13 @@ _am_usage() {
 _am_log() {
   [ -n "$_AM_LOG" ] || return 0
   wz_append "$_AM_LOG" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|pr-auto-merge|$1|$2" 2>/dev/null || true
+}
+
+# _am_epic_line <epic branch> — the record of a merge under the epic-child
+# rule (fixed words only; the branch passed the rule's name check).
+_am_epic_line() {
+  [ -n "${1:-}" ] && [ -n "$_AM_LOG" ] || return 0
+  wz_append "$_AM_LOG" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|merge-rule|info|epic-child: base=$1 class=${MERGE_EPIC_CHILD_CLASS:-unknown} outcome=${MERGE_EPIC_CHILD_OUTCOME:-unknown}" 2>/dev/null || true
 }
 
 _am_out() {
@@ -226,6 +241,16 @@ main() {
     return 3
   fi
 
+  # 0. The epic-child rule (auto-mode-epic-child-merge, D4), asked here in
+  # this shell: it reads every pull request's base and head from GitHub
+  # once (cached; step 5 reuses the head read), and merge_blocked_reason
+  # below inherits its memo. Under it steps 2 and 3 are not asked.
+  local epic=""
+  if declare -f merge_epic_child_check >/dev/null 2>&1 &&
+    merge_epic_child_check "$tid" "$_AM_LOG" ""; then
+    epic="$MERGE_EPIC_CHILD_BASE"
+  fi
+
   # 1. Merge authorization — the shared rule.
   local blocked
   # --skip-complexity: step 2 below checks complexity itself (a silent skip,
@@ -252,35 +277,38 @@ main() {
   _merge_cf_load "$tid" "$_AM_LOG"
   [ "$_MERGE_CF_CLASS" != complex ] || COMPLEXITY=complex
 
-  # 2. Complexity. A complex ticket passes only on the shared predicate
-  # (mode exactly auto + every recorded outcome Smooth); anything else that is not `simple`
-  # skips, as before.
-  case "${COMPLEXITY:-}" in
-  simple) ;;
-  complex)
-    if ! declare -f merge_complex_allowed >/dev/null 2>&1 ||
-      ! merge_complex_allowed "${AUTONOMY:-}" "$_AM_LOG" "$tid"; then
-      _am_out skipped "complexity=complex"
+  # 2 and 3 are not asked for an epic child under the rule (step 0).
+  if [ -z "$epic" ]; then
+    # 2. Complexity. A complex ticket passes only on the shared predicate
+    # (mode exactly auto + every recorded outcome Smooth); anything else that is not `simple`
+    # skips, as before.
+    case "${COMPLEXITY:-}" in
+    simple) ;;
+    complex)
+      if ! declare -f merge_complex_allowed >/dev/null 2>&1 ||
+        ! merge_complex_allowed "${AUTONOMY:-}" "$_AM_LOG" "$tid"; then
+        _am_out skipped "complexity=complex"
+        return 3
+      fi
+      ;;
+    *)
+      _am_out skipped "complexity=${COMPLEXITY:-unset}"
+      return 3
+      ;;
+    esac
+
+    # 3. Outcome label (never the IMPLEMENT terminal line).
+    local outcome
+    outcome=$(_am_last_msg "$_AM_LOG" '|META|outcome-label|info|')
+    if [ "$outcome" != "Smooth" ]; then
+      _am_out skipped "outcome=${outcome:-unrecorded}"
       return 3
     fi
-    ;;
-  *)
-    _am_out skipped "complexity=${COMPLEXITY:-unset}"
-    return 3
-    ;;
-  esac
-
-  # 3. Outcome label (never the IMPLEMENT terminal line).
-  local outcome
-  outcome=$(_am_last_msg "$_AM_LOG" '|META|outcome-label|info|')
-  if [ "$outcome" != "Smooth" ]; then
-    _am_out skipped "outcome=${outcome:-unrecorded}"
-    return 3
-  fi
-  _merge_cf_load "$tid" "$_AM_LOG"
-  if [ -n "$_MERGE_CF_BAD" ]; then
-    _am_out skipped "outcome=${_MERGE_CF_BAD}"
-    return 3
+    _merge_cf_load "$tid" "$_AM_LOG"
+    if [ -n "$_MERGE_CF_BAD" ]; then
+      _am_out skipped "outcome=${_MERGE_CF_BAD}"
+      return 3
+    fi
   fi
 
   # 3b. The latest PR-REVIEW|pr-review terminal must be `done|OK`. That line
@@ -391,6 +419,7 @@ main() {
       if [ "$dry_run" = 0 ]; then
         if grep -qx 'SET_RESULT=merged' <<<"$set_out" ||
           { wz_view "$_AM_LOG" && awk -F'|' '$2 == "META" && $3 == "pr-auto-merge" { l = $4 "|" $5 } END { exit l !~ /^skip[|]MERGE_SET_/ }' "$_WZ_PATH"; }; then
+          _am_epic_line "$epic"
           _am_log "done" "$pr_num"
         fi
       fi
@@ -411,7 +440,23 @@ main() {
   # 5. Head ref — always read, fail closed. First the integration-PR guard,
   # then the PR must be this ticket's own (head == recorded ticket branch).
   local head rc=0
-  head=$(GH_PROMPT_DISABLED=1 GH_PAGER=cat gh pr view "$pr_num" "${repo_args[@]}" --json headRefName --jq '.headRefName' 2>/dev/null) || rc=$?
+  if [ -n "$epic" ]; then
+    # The head the rule read in step 0 (no second gh call). The pair must be
+    # one the rule read, else this is not the pull request it judged.
+    local epic_pair="${pr_num}"
+    if [ "${ref%%$'\t'*}" = one ]; then
+      epic_pair="${ref#*$'\t'}:${pr_num}"
+    else
+      epic_pair=":${pr_num}"
+    fi
+    if grep -qxF -- "$epic_pair" <<<"$_MEC_PRS" && _mec_pr_read "${epic_pair%:*}" "$pr_num"; then
+      head="$_MEC_HEAD"
+    else
+      rc=1
+    fi
+  else
+    head=$(GH_PROMPT_DISABLED=1 GH_PAGER=cat gh pr view "$pr_num" "${repo_args[@]}" --json headRefName --jq '.headRefName' 2>/dev/null) || rc=$?
+  fi
   if [ "$rc" -ne 0 ] || [ -z "$head" ]; then
     _am_log skip "PR_HEAD_UNREADABLE: could not read PR ${pr_num} head ref, not auto-merging"
     _am_out skipped "could not read PR ${pr_num} head ref"
@@ -435,6 +480,7 @@ main() {
 
   # 6. Merge (soft failure).
   if GH_PROMPT_DISABLED=1 GH_PAGER=cat gh pr merge "$pr_num" "${repo_args[@]}" --squash --auto >/dev/null 2>&1; then
+    _am_epic_line "$epic"
     _am_log "done" "$pr_num"
     _am_out merged "merged ${pr_num}"
     return 0

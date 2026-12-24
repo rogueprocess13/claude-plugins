@@ -173,9 +173,11 @@ _mbr() {
 }
 
 row=0
-while IFS=$'\t' read -r score req logmode outcome want tcase; do
+while IFS=$'\t' read -r score req logmode outcome want tcase target; do
   case "$score" in "" | "#"*) continue ;; esac
-  [ -z "${tcase:-}" ] || continue
+  [ "${tcase:--}" = - ] || continue
+  # An epic child (column 7) needs the epic fixture; not an env-file case.
+  [ "${target:-base}" = base ] || continue
   row=$((row + 1))
   [ "$req" != - ] || req=""
   [ "$logmode" != - ] || logmode=""

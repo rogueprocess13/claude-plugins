@@ -483,6 +483,101 @@ test_router_delegates_to_script() {
   grep -q 'auto-merge.sh' <<<"$section" && ! grep -q 'gh pr merge "\$_pr_num"' <<<"$section"
 }
 
+# ── epic children (auto-mode-epic-child-merge, design D4) ───────────────────
+# _epic_setup [<pr view json|fail>] [<default branch>] — the epic manifest
+# (EPIC-1, branch epic/x, Merge Policy manual) under $_ws/root, a complex
+# ticket's log in auto mode with outcome Hard and branch-context
+# base=epic/x;integration=epic/x, and a gh that answers the rule's reads.
+_epic_setup() {
+  local view="${1:-}" dflt="${2:-main}"
+  [ -n "$view" ] || view='{"baseRefName":"epic/x","headRefName":"feat/cre-2"}'
+  _setup
+  mkdir -p "$_ws/root/.ticket-auto/initiatives/EPIC-1/epic"
+  printf '{"branch":"epic/x","merge_policy":"manual","uat_policy":"epic","children":["CRE-2"]}\n' \
+    >"$_ws/root/.ticket-auto/initiatives/EPIC-1/epic/manifest.json"
+  sed -i -e 's/base=develop;integration=;source=default;ticket=feat\/cre-2;uat-policy=per-ticket;merge-policy=/base=epic\/x;integration=epic\/x;source=epic-directive;ticket=feat\/cre-2;uat-policy=epic;merge-policy=manual/' \
+    -e 's/|META|outcome-label|info|Smooth/|META|outcome-label|info|Hard/' "$_ws/log"
+  sed -i '1i 2026-10-01T00:00:00Z|META|autonomy|info|auto' "$_ws/log"
+  printf '%s\n' "$view" >"$_ws/view.json"
+  cat >"$_ws/bin/gh" <<GHSTUB
+#!/usr/bin/env bash
+echo "\$*" >>"$_ws/gh.calls"
+case "\$1 \$2" in
+"pr view")
+  case "\$*" in
+  *baseRefName,headRefName*) [ "\$(cat "$_ws/view.json")" != fail ] || exit 1; cat "$_ws/view.json" ;;
+  *) echo feat/cre-2 ;;
+  esac
+  ;;
+"repo view") echo '{"defaultBranchRef":{"name":"$dflt"}}' ;;
+"pr merge") exit 0 ;;
+esac
+exit 0
+GHSTUB
+  chmod +x "$_ws/bin/gh"
+}
+
+_am_epic() {
+  _rc=0
+  _out=$(PATH="$_ws/bin:$PATH" AUTONOMY="" MERGE_POLICY="" INTEGRATION_BRANCH="" COMPLEXITY="" REPOS_ROOT="$_ws/root" \
+    bash "$AM" --env-file "$_ws/env.sh" --autonomy auto --complexity complex --merge-policy manual \
+    --integration-branch epic/x "$@" CRE-2 "$_ws/log" 2>/dev/null) || _rc=$?
+}
+
+# A complex child that ended Hard, Merge Policy manual: merged into epic/x,
+# with the record line, and the head comes from the rule's one read.
+test_epic_child_hard_merges() {
+  _epic_setup
+  _am_epic
+  local ok=1
+  [ "$_rc" = 0 ] && _merged &&
+    grep -q '|META|merge-rule|info|epic-child: base=epic/x class=complex outcome=Hard$' "$_ws/log" &&
+    grep -q '|META|pr-auto-merge|done|12' "$_ws/log" &&
+    [ "$(grep -c '^pr view' "$_ws/gh.calls")" = 1 ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# The same child in semi-auto mode: today's rule (the Merge Policy).
+test_epic_child_semi_auto_waits() {
+  _epic_setup
+  _am_epic --autonomy semi-auto
+  local ok=1
+  [ "$_rc" = 3 ] && ! _merged && grep -q 'Merge Policy: manual' <<<"$_out" &&
+    ! grep -q '|META|merge-rule|' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# GitHub cannot be read: the old rule, and one warning line.
+test_epic_child_base_unreadable_waits() {
+  _epic_setup fail
+  _am_epic
+  local ok=1
+  [ "$_rc" = 3 ] && ! _merged &&
+    [ "$(grep -c '|META|merge-rule|warn|epic-child-unavailable: base-unreadable$' "$_ws/log")" = 1 ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# The epic's own pull request (head epic/x), and a pull request into main:
+# never merged.
+test_epic_integration_and_base_prs_never_merge() {
+  local ok=1 view
+  for view in '{"baseRefName":"main","headRefName":"epic/x"}' '{"baseRefName":"main","headRefName":"feat/cre-2"}'; do
+    _epic_setup "$view"
+    _am_epic
+    [ "$_rc" = 3 ] && ! _merged && ! grep -q '|META|merge-rule|info|' "$_ws/log" || ok=0
+    _teardown
+  done
+  # The default branch of the repository is epic/x: the old rule.
+  _epic_setup "" epic/x
+  _am_epic
+  [ "$_rc" = 3 ] && ! _merged || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
 _run "happy path merges" test_happy_path_merges
 _run "semi-auto merges" test_semi_auto_merges
 _run "MERGE_POLICY=manual skips" test_merge_policy_manual_skips
@@ -519,6 +614,10 @@ _run "no-diff route refuses" test_no_diff_route_refuses
 _run "usage error rc 2" test_usage_rc2
 _run "router delegates to auto-merge.sh" test_router_delegates_to_script
 
+_run "epic child: complex Hard merges into its epic branch" test_epic_child_hard_merges
+_run "epic child: semi-auto keeps the Merge Policy" test_epic_child_semi_auto_waits
+_run "epic child: unreadable base waits, one warning" test_epic_child_base_unreadable_waits
+_run "epic child: integration and base pull requests never merge" test_epic_integration_and_base_prs_never_merge
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

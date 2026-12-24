@@ -19,13 +19,19 @@ TS = '2026-10-01T00:00:0'
 
 def rows():
     """`(score, requested, logmode, outcome, want, case)` per table row;
-    `-` reads as '' and a row with no sixth column has case ''."""
+    `-` reads as '' and a row with no sixth column has case ''.
+
+    The seventh column, `target` (auto-mode-epic-child-merge), is `base` or
+    `epic`. The `epic` rows are left out until fleetd has the epic-child
+    rule (that change's slice 2), which then reads them too."""
     out = []
     for line in TABLE.read_text().splitlines():
         if not line or line.startswith('#'):
             continue
         cells = line.split('\t')
-        cells += ['-'] * (6 - len(cells))
+        cells += ['-'] * (7 - len(cells))
+        if cells[6] == 'epic':
+            continue
         score, req, logmode, outcome, want, case = cells[:6]
         out.append(tuple('' if v == '-' else v
                          for v in (score, req, logmode, outcome))

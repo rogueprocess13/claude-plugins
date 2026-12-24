@@ -41,49 +41,98 @@
 #                    looser). This case row is asked of both bash paths too.
 # A `-` outcome or mode on a case row is a missing input too.
 #
+# A seventh column, `target` (auto-mode-epic-child-merge, design D6): `base`
+# (the pull request targets the base branch: every row above this change)
+# or `epic` (an epic child: the epic manifest names `epic/demo`, Merge Policy
+# `manual` in the manifest and the env file, the log's branch-context reads
+# `base=epic/demo;integration=epic/demo;ticket=feat`, and GitHub answers base
+# `epic/demo`, head `feat`, default branch `main`). Every `epic` row, case or
+# not, is asked of all three copies. A row with no case has `-` in column 6.
+# Epic cases (the old rule decides, unless the merge column says otherwise):
+#   epic-base-unreadable       `gh pr view` fails; one warn line
+#                              `META|merge-rule|warn|epic-child-unavailable: base-unreadable`
+#   epic-pr-into-base          GitHub answers base `main`
+#   epic-log-differs           the log's integration= is `epic/other`
+#   epic-not-epic-prefix       the manifest branch (and the log's) is `feature/demo`
+#   epic-is-default-branch     the repository's default branch is `epic/demo`
+#   epic-integration-head      the head is `epic/demo`: never merged
+#   epic-multi-repo-one-base   two repositories, acme/api #7 has base `main`
+#   epic-cf-directive-unverified  control facts on, directive state `unverified`
+#   epic-cf-directive-hold     control facts on, directive verified, a
+#                              directive-change hold open in fleetd (no merge;
+#                              the bash paths cannot see the hold and defer)
+#   epic-cf-pr-unverified      control facts on, verified directive, the pull
+#                              request not in the verified set: PR_UNVERIFIED
+#   epic-cf-verified           control facts on, verified directive, in the
+#                              set. Merge column `deferred`: the bash paths do
+#                              not merge and give the EPIC_CHILD_DEFERRED
+#                              reason (a deferral, never a person's stop);
+#                              fleetd merges (reads it as `yes`).
+# Until fleetd has the rule (slice 2), _merge_rule.rows() leaves the `epic`
+# rows out.
+#
 # The rows with control facts are in table-control.tsv.
-simple	auto	auto	Smooth	yes
-simple	semi-auto	semi-auto	Smooth	yes
-simple	auto	-	Smooth	yes
-simple	semi-auto	-	Smooth	yes
-simple	auto	semi-auto	Smooth	yes
-simple	manual	manual	Smooth	no
-simple	auto	manual	Smooth	no
-simple	semi-auto	manual	Smooth	no
-complex	auto	auto	Smooth	yes
-complex	auto	auto	Rough	no
-complex	auto	auto	Hard	no
-complex	auto	auto	-	no
-complex	auto	auto	smooth	no
-complex	auto	auto	Rough>Smooth	no
-complex	auto	auto	Hard>Smooth	no
-complex	auto	auto	Smooth>Smooth	yes
-complex	auto	auto	Smooth>Rough	no
-complex	auto	auto	Smoothish>Smooth	no
-complex	semi-auto	semi-auto	Smooth	no
-complex	semi-auto	semi-auto	Rough	no
-complex	semi-auto	auto	Smooth	no
-complex	auto	semi-auto	Smooth	no
-complex	manual	manual	Smooth	no
-complex	auto	manual	Smooth	no
-complex	auto	-	Smooth	no
-complex	-	auto	Smooth	no
-complex	auto	AUTO	Smooth	no
-complex	turbo	auto	Smooth	no
-none	auto	auto	Smooth	no
-none	semi-auto	semi-auto	Smooth	no
-simple	auto	auto	Smooth	no	review-warn
-simple	auto	auto	Smooth	no	review-unparsed
-simple	auto	auto	Smooth	no	no-pr
-simple	auto	auto	Smooth	no	no-branch
-simple	auto	auto	-	no	no-outcome
-simple	-	auto	Smooth	no	no-mode
-simple	auto	auto	Smooth	yes	multi-repo
-complex	auto	auto	Smooth	yes	multi-repo
-simple	auto	auto	Smooth	yes	multi-repo-older
-simple	auto	auto	Smooth	no	multi-repo-none
-complex	auto	auto	Smooth	no	multi-repo-none
-simple	auto	auto	Smooth	no	multi-repo-same-number
-simple	auto	auto	Smooth	observed	already-merged
-simple	manual	manual	Smooth	no	already-merged
-simple	auto	auto	Smooth	no	ledger-absent
+simple	auto	auto	Smooth	yes	-	base
+simple	semi-auto	semi-auto	Smooth	yes	-	base
+simple	auto	-	Smooth	yes	-	base
+simple	semi-auto	-	Smooth	yes	-	base
+simple	auto	semi-auto	Smooth	yes	-	base
+simple	manual	manual	Smooth	no	-	base
+simple	auto	manual	Smooth	no	-	base
+simple	semi-auto	manual	Smooth	no	-	base
+complex	auto	auto	Smooth	yes	-	base
+complex	auto	auto	Rough	no	-	base
+complex	auto	auto	Hard	no	-	base
+complex	auto	auto	-	no	-	base
+complex	auto	auto	smooth	no	-	base
+complex	auto	auto	Rough>Smooth	no	-	base
+complex	auto	auto	Hard>Smooth	no	-	base
+complex	auto	auto	Smooth>Smooth	yes	-	base
+complex	auto	auto	Smooth>Rough	no	-	base
+complex	auto	auto	Smoothish>Smooth	no	-	base
+complex	semi-auto	semi-auto	Smooth	no	-	base
+complex	semi-auto	semi-auto	Rough	no	-	base
+complex	semi-auto	auto	Smooth	no	-	base
+complex	auto	semi-auto	Smooth	no	-	base
+complex	manual	manual	Smooth	no	-	base
+complex	auto	manual	Smooth	no	-	base
+complex	auto	-	Smooth	no	-	base
+complex	-	auto	Smooth	no	-	base
+complex	auto	AUTO	Smooth	no	-	base
+complex	turbo	auto	Smooth	no	-	base
+none	auto	auto	Smooth	no	-	base
+none	semi-auto	semi-auto	Smooth	no	-	base
+simple	auto	auto	Smooth	no	review-warn	base
+simple	auto	auto	Smooth	no	review-unparsed	base
+simple	auto	auto	Smooth	no	no-pr	base
+simple	auto	auto	Smooth	no	no-branch	base
+simple	auto	auto	-	no	no-outcome	base
+simple	-	auto	Smooth	no	no-mode	base
+simple	auto	auto	Smooth	yes	multi-repo	base
+complex	auto	auto	Smooth	yes	multi-repo	base
+simple	auto	auto	Smooth	yes	multi-repo-older	base
+simple	auto	auto	Smooth	no	multi-repo-none	base
+complex	auto	auto	Smooth	no	multi-repo-none	base
+simple	auto	auto	Smooth	no	multi-repo-same-number	base
+simple	auto	auto	Smooth	observed	already-merged	base
+simple	manual	manual	Smooth	no	already-merged	base
+simple	auto	auto	Smooth	no	ledger-absent	base
+complex	auto	auto	Rough	yes	-	epic
+complex	auto	auto	Hard	yes	-	epic
+complex	auto	auto	-	yes	-	epic
+none	auto	auto	-	yes	-	epic
+simple	auto	auto	Smooth	yes	-	epic
+complex	auto	semi-auto	Smooth	no	-	epic
+complex	semi-auto	semi-auto	Smooth	no	-	epic
+complex	auto	-	Hard	no	-	epic
+complex	auto	auto	Hard	no	epic-base-unreadable	epic
+complex	auto	auto	Hard	no	epic-pr-into-base	epic
+complex	auto	auto	Hard	no	epic-log-differs	epic
+complex	auto	auto	Hard	no	epic-not-epic-prefix	epic
+complex	auto	auto	Hard	no	epic-is-default-branch	epic
+complex	auto	auto	Hard	no	epic-integration-head	epic
+complex	auto	auto	Hard	no	epic-multi-repo-one-base	epic
+complex	auto	auto	Hard	no	epic-cf-directive-unverified	epic
+complex	auto	auto	Hard	no	epic-cf-directive-hold	epic
+complex	auto	auto	Hard	no	epic-cf-pr-unverified	epic
+complex	auto	auto	Hard	deferred	epic-cf-verified	epic

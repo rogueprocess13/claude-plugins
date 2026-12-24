@@ -28,6 +28,13 @@
 #      Control facts on: a reason that is only PR_UNVERIFIED (also a --pr
 #      pair that differs from the log's) skips with its log line and no PR
 #      comment; fleetd's merge decides once it has verified the pull request.
+#      Epic children (auto-mode-epic-child-merge): in auto mode a pull request
+#      into the ticket's epic branch passes this step whatever the Merge
+#      Policy, class or outcome (merge_epic_child_check reads base and head
+#      from GitHub; --base/--head never reach it); with control facts on it
+#      is a deferral to fleetd, like PR_UNVERIFIED. A merge under it writes
+#        META|merge-rule|info|epic-child: base=<E> class=<c> outcome=<o>
+#      just before the done|merged line.
 #   1b. A ticket with pull requests in several repositories (#1075): when the
 #      rule allows the merge, pr-set-merge.sh checks and merges all of them in
 #      place of steps 2 to 4. Merged only when every one is:
@@ -98,6 +105,11 @@ _pmg_log() {
 # _pmg_finish <result> <reason> <log-status> <log-msg> <rc> [message]
 _pmg_finish() {
   local result="$1" reason="$2" status="$3" msg="$4" rc="$5" message="${6:-}"
+  # A merge under the epic-child rule is shown (fixed words only).
+  if [ "$result" = merged ] && [ -n "${_pmg_epic:-}" ] && [ -n "$_pmg_log_file" ]; then
+    bash "$_PMG_DIR/plog.sh" --log-file "$_pmg_log_file" META merge-rule info \
+      "epic-child: base=${_pmg_epic} class=${MERGE_EPIC_CHILD_CLASS:-unknown} outcome=${MERGE_EPIC_CHILD_OUTCOME:-unknown}" || true
+  fi
   _pmg_log "$status" "$msg"
   echo "MERGE_RESULT=$result"
   echo "MERGE_REASON=$reason"
@@ -166,11 +178,20 @@ _pmg_mbr_args=()
 # The pull request this run would merge: with FLEET_CONTROL_FACTS on it must
 # be in fleetd's verified set (control-recorded-facts slice 5); off, unused.
 _pmg_mbr_args+=(--pr "${_pmg_repo}:${_pmg_pr}")
+# The epic-child rule (auto-mode-epic-child-merge), asked in this shell so
+# its answer is kept for the log line after a merge. It reads the base and
+# head from GitHub itself: --base and --head above never reach it.
+_pmg_epic=""
+if declare -f merge_epic_child_check >/dev/null 2>&1 &&
+  merge_epic_child_check "$_pmg_tid" "$_pmg_log_file" "${_pmg_repo}:${_pmg_pr}"; then
+  _pmg_epic="$MERGE_EPIC_CHILD_BASE"
+fi
 _pmg_reason=$(merge_blocked_reason "${_pmg_mbr_args[@]}" "$_pmg_tid") || _pmg_reason="merge authorization could not be determined"
-# PR_UNVERIFIED alone: fleetd merges once it has verified the pull request,
-# so no "requires a human" comment and no gh call; the log line says why.
-if declare -f merge_reason_pr_unverified >/dev/null 2>&1 &&
-  merge_reason_pr_unverified "$_pmg_reason"; then
+# PR_UNVERIFIED alone, or an epic child fleetd merges (control facts on):
+# fleetd merges once it has verified the pull request, so no "requires a
+# human" comment and no gh call; the log line says why.
+if declare -f merge_reason_deferred >/dev/null 2>&1 &&
+  merge_reason_deferred "$_pmg_reason"; then
   _pmg_finish skipped "$_pmg_reason" done "skipped: $_pmg_reason" 3
 fi
 if [ -n "$_pmg_reason" ]; then
