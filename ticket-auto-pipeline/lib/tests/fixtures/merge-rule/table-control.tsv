@@ -45,6 +45,17 @@
 #  the control value replaces today's, empty included (D9: a person
 #  confirmed the loosening). With `unverified` or `none` today's value
 #  stands.
+#  15 reviewed (merge-at-reviewed-commit, D7): fleetd's own read of the
+#     pull request at the PR-REVIEW boundary (CONTROL_REVIEWED, merge_facts'
+#     `reviewed`) against the log's record and the live head, which agree
+#     unless the value says otherwise. match (- : left out) the fact is the
+#     live head and base; fact-other the fact names another commit;
+#     fact-stale the head moved during fleetd's read; fact-absent no fact;
+#     log-other the fact is the live head but the log's record names
+#     another commit. Every value but match is `rereview`: no merge,
+#     auto-merge.sh exit 5, pr-merge-gate.sh `blocked: <code>` (exit 3),
+#     fleetd a REVIEWED_* skip. With control facts on no value merges with
+#     the warn line.
 # Every other condition holds: PR review OK, the env file's MERGE_POLICY is
 # as column 10 says, checks pass, the head is the ticket branch. Each control
 # input other than a confirmed Merge Policy can only make the rule stricter: a stricter control mode wins (on both branches
@@ -98,3 +109,7 @@ simple	auto	auto	Smooth	auto	simple	Smooth	in	no	-	verified	manual	1	other
 simple	auto	auto	Smooth	auto	simple	Smooth	in	yes	-	verified	-	1	other
 complex	auto	auto	Smooth	auto	complex	Smooth	in	yes	manual	verified	-	1	same
 complex	auto	auto	Smooth	auto	complex	Smooth	in	no	manual	verified	-	1	other
+simple	auto	auto	Smooth	auto	simple	Smooth	in	rereview	-	-	-	-	-	fact-other
+simple	auto	auto	Smooth	auto	simple	Smooth	in	rereview	-	-	-	-	-	fact-stale
+simple	auto	auto	Smooth	auto	simple	Smooth	in	rereview	-	-	-	-	-	fact-absent
+simple	auto	auto	Smooth	auto	simple	Smooth	in	rereview	-	-	-	-	-	log-other

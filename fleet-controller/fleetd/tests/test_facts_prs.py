@@ -62,8 +62,14 @@ class _GitHub:
         return answer
 
 
-def _head(head, base='develop', state='OPEN', cross=False):
-    return {'head': head, 'base': base, 'state': state, 'cross': cross}
+# merge-at-reviewed-commit: the head commit every stub read answers, and the
+# one the reviews of the merge tests record.
+OID = 'd' * 40
+
+
+def _head(head, base='develop', state='OPEN', cross=False, oid=OID):
+    return {'head': head, 'base': base, 'state': state, 'cross': cross,
+            'oid': oid}
 
 
 class _Clock:
@@ -102,6 +108,122 @@ class _PrEnv(_Env):
         rec.reaped(TID, 'STEP_4_5', generation,
                    self.obs(log, step='STEP_4_5', bracket=log))
         rec.drain_once()
+
+
+# ── the reviewed commit (merge-at-reviewed-commit, D7) ─────────────────────
+
+def _reviewed_log(commit=OID, base='develop', number=12):
+    """The review run of STEP_4_6: the record of `commit` on `base`."""
+    return [_line('PR-REVIEW|find-pr|start|Finding PR'),
+            _line(f'META|pr-reviewed|info|o/app#{number} {commit} {base}'),
+            _line(f'PR-REVIEW|checkout-pr|done|{number}'),
+            _line('PR-REVIEW|pr-review|done|OK — Verdict: fine')]
+
+
+class ReviewedFact(unittest.TestCase):
+    """fleetd's own read of the reviewed pull request at the review's reap,
+    against the log's record: `match` or `stale`, kept in the ledger and
+    the facts file (`CONTROL_REVIEWED`)."""
+
+    def _reviewed(self, env, rec, log):
+        env.to_review(rec, [_ctx(), _pr(12)])
+        whole = [_ctx(), _pr(12)] + log
+        rec.reaped(TID, 'STEP_4_6', 5,
+                   env.obs(whole, step='STEP_4_6', bracket=log))
+        rec.drain_once()
+
+    def test_a_read_that_equals_the_record_is_a_match(self):
+        env = _PrEnv(self, _GitHub({('o/app', 12): _head('feat/TST-7-x')}))
+        rec = env.recorder()
+        self._reviewed(env, rec, _reviewed_log())
+        self.assertEqual(rec.facts_of(TID)['reviewed'], {
+            ('o/app', 12): {'commit': OID, 'base': 'develop',
+                            'state': f.REVIEWED_MATCH}})
+        self.assertEqual(env.facts_file()['CONTROL_REVIEWED'],
+                         f'o/app#12:{OID}:develop')
+        self.assertEqual(rec.merge_facts(TID)['reviewed'],
+                         [['o/app', 12, OID, 'develop']])
+        notes = [n for n in env.notes_of() if n['fact'] == f.FACT_REVIEWED]
+        self.assertEqual([n['value']['state'] for n in notes], ['match'])
+        # A rebuild from the ledger keeps it.
+        again = env.recorder(read=False)
+        again.drain_once()
+        self.assertEqual(again.facts_of(TID)['reviewed'],
+                         rec.facts_of(TID)['reviewed'])
+
+    def test_a_head_pushed_after_the_review_is_stale(self):
+        env = _PrEnv(self, _GitHub({('o/app', 12): _head(
+            'feat/TST-7-x', oid='f' * 40)}))
+        rec = env.recorder()
+        self._reviewed(env, rec, _reviewed_log())
+        self.assertEqual(env.facts_file()['CONTROL_REVIEWED'],
+                         'o/app#12:stale')
+        self.assertEqual(rec.merge_facts(TID)['reviewed'],
+                         [['o/app', 12, 'stale']])
+        # The first read of a record stands: the merge's own later read of
+        # the commit the record names never makes it a match.
+        self.assertEqual(rec.reviewed_seen(TID, 'o/app', 12, OID, 'develop',
+                                           OID, 'develop'), 'stale')
+        self.assertEqual(env.facts_file()['CONTROL_REVIEWED'],
+                         'o/app#12:stale')
+
+    def test_another_base_is_stale(self):
+        env = _PrEnv(self, _GitHub({('o/app', 12): _head(
+            'feat/TST-7-x', base='main')}))
+        rec = env.recorder()
+        self._reviewed(env, rec, _reviewed_log())
+        self.assertEqual(env.facts_file()['CONTROL_REVIEWED'],
+                         'o/app#12:stale')
+
+    def test_a_failed_read_records_nothing_and_the_merge_read_does(self):
+        env = _PrEnv(self, _GitHub({('o/app', 12): [
+            _head('feat/TST-7-x'), None]}))
+        rec = env.recorder()
+        self._reviewed(env, rec, _reviewed_log())
+        self.assertEqual(rec.facts_of(TID)['reviewed'], {})
+        self.assertEqual(env.facts_file()['CONTROL_REVIEWED'], '')
+        self.assertEqual(rec.reviewed_seen(TID, 'o/app', 12, OID, 'develop',
+                                           OID, 'develop'), 'match')
+        self.assertEqual(env.facts_file()['CONTROL_REVIEWED'],
+                         f'o/app#12:{OID}:develop')
+
+    def test_a_later_review_replaces_the_fact(self):
+        other = 'a' * 40
+        env = _PrEnv(self, _GitHub({('o/app', 12): [
+            _head('feat/TST-7-x'), _head('feat/TST-7-x'),
+            _head('feat/TST-7-x', oid=other)]}))
+        rec = env.recorder()
+        self._reviewed(env, rec, _reviewed_log())
+        log = _reviewed_log() + _reviewed_log(commit=other)
+        rec.reaped(TID, 'STEP_4_6', 6, env.obs(
+            [_ctx(), _pr(12)] + log, step='STEP_4_6', bracket=log))
+        rec.drain_once()
+        self.assertEqual(env.facts_file()['CONTROL_REVIEWED'],
+                         f'o/app#12:{other}:develop')
+
+    def test_no_record_reads_nothing(self):
+        env = _PrEnv(self, _GitHub({('o/app', 12): _head('feat/TST-7-x')}))
+        rec = env.recorder()
+        env.to_review(rec, [_ctx(), _pr(12)])
+        calls = list(env.gh.calls)
+        log = [_line('PR-REVIEW|find-pr|start|Finding PR'),
+               _line('META|pr-reviewed|info|o/app#012 ' + OID + ' develop'),
+               _line('PR-REVIEW|pr-review|done|OK — fine')]
+        rec.reaped(TID, 'STEP_4_6', 5, env.obs(
+            [_ctx(), _pr(12)] + log, step='STEP_4_6', bracket=log))
+        rec.drain_once()
+        self.assertEqual(env.gh.calls, calls)
+        self.assertEqual(rec.facts_of(TID)['reviewed'], {})
+
+    def test_the_note_shape(self):
+        value = {'repo': 'o/app', 'number': 12, 'commit': OID,
+                 'base': 'develop', 'state': 'match'}
+        self.assertTrue(f._value_ok(f.FACT_REVIEWED, value))
+        for bad in (dict(value, state='ok'), dict(value, commit='abc'),
+                    dict(value, number=0), dict(value, base='-x'),
+                    dict(value, repo='no-slash'), {**value, 'extra': 1}):
+            with self.subTest(bad=bad):
+                self.assertFalse(f._value_ok(f.FACT_REVIEWED, bad))
 
 
 # ── verify_pr ───────────────────────────────────────────────────────────────
@@ -206,14 +328,16 @@ class ReadThroughTheHelperRow(unittest.TestCase):
         with mock.patch.object(helper, 'run_helper',
                                return_value=done) as run:
             got = f.read_pr_gh('o/app', 12)
+        # merge-at-reviewed-commit: `oid` '' when GitHub gave no head
+        # commit of 40 lowercase hex.
         self.assertEqual(got, {'head': 'feat/a', 'base': 'dev',
-                               'cross': False, 'state': 'MERGED'})
+                               'cross': False, 'state': 'MERGED', 'oid': ''})
         (helper_id, argv), options = run.call_args
         self.assertEqual(helper_id, 'pr-verify')
         self.assertEqual(helper_id, f.PR_VERIFY_HELPER)
         self.assertEqual(argv, ['gh', 'pr', 'view', '12', '--repo=o/app',
                                 '--json', 'headRefName,baseRefName,state,'
-                                'isCrossRepository'])
+                                'isCrossRepository,headRefOid'])
         self.assertEqual(options['env']['GH_PROMPT_DISABLED'], '1')
         self.assertEqual(options['env']['GH_PAGER'], 'cat')
         self.assertNotIn('shell', options)
@@ -962,7 +1086,7 @@ class Supervisor(unittest.TestCase):
         self.assertEqual(reads, [['gh', 'pr', 'view', '12', '--repo=o/app',
                                   '--json',
                                   'headRefName,baseRefName,state,'
-                                  'isCrossRepository']])
+                                  'isCrossRepository,headRefOid']])
         self.assertEqual(state['prs_verified'], [('o/app', 12)])
         self.assertEqual(state['branch']['ticket'], 'feat/TST-1-x')
 

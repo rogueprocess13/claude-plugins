@@ -668,7 +668,21 @@ main() {
     return 3
     ;;
   *)
-    _am_log skip "${rv}: PR ${pr_num} head $(_am_sha12 "$live_oid") is not the reviewed commit ${rec:0:12}${rec:+ on }${rec#* }, not auto-merging"
+    # The words name what differs (fixed text, a commit and branch names
+    # that passed their checks; fleetd's _reviewed_reason is the twin).
+    local why="head $(_am_sha12 "$live_oid") is not the reviewed commit ${rec:0:12}${rec:+ on }$(_am_ref "${rec#* }")"
+    case "$rv" in
+    REVIEWED_COMMIT_UNRECORDED) why="no commit recorded by the latest review" ;;
+    REVIEWED_BASE_MOVED) why="base $(_am_ref "$live_base") is not the reviewed base $(_am_ref "${rec#* }")" ;;
+    REVIEWED_HEAD_MOVED)
+      # The record is the live pair: fleetd's own read after the review
+      # (CONTROL_REVIEWED, control facts on) is what differs.
+      [ "$rec" != "$live_oid $live_base" ] ||
+        why="head $(_am_sha12 "$live_oid") is not the commit fleetd read after the review"
+      ;;
+    esac
+    [ "$rv" = REVIEWED_COMMIT_UNRECORDED ] && why=": ${why}" || why=" ${why}"
+    _am_log skip "${rv}: PR ${pr_num}${why}, not auto-merging"
     _am_out skipped "$rv"
     return 5
     ;;

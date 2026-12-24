@@ -3,6 +3,12 @@ shared function, for the test that a fleetd that is not managed does what it
 did before (`test_enforce_guard.py`, `fixtures/enforce-guard-unmanaged.json`).
 No ledger, no worker, no network, a fixed clock. To record it again, run this
 file with the base version's `fleet-controller` folder as its argument.
+
+`merges` was recorded again for merge-at-reviewed-commit (pipeline 0.226.0,
+fleet 0.142.0), which changes the merge on purpose: the live read asks the
+head commit, every merge is bound to it (`--match-head-commit`, never
+`--auto`) after its checks passed, and a log with no `META|pr-reviewed`
+line at all (this one) merges with the one-release warn line.
 """
 
 import io
@@ -23,8 +29,10 @@ CODES = ('STOPPING', 'LIMIT_REACHED', 'SPAWNER_UNREACHABLE',
          'EARLIER_START_OPEN', 'EXECUTABLE_REFUSED', 'ENV_REFUSED',
          'WORKER_PROGRAM_NOT_FOUND', 'EXCHANGE_NAME_TAKEN',
          'EXCHANGE_NOT_READY', 'SPAWNER_BAD_REPLY')
+OID = 'c' * 40
 LIVE = json.dumps({'headRefName': 'feat', 'state': 'OPEN',
-                   'baseRefName': 'main', 'isCrossRepository': False})
+                   'baseRefName': 'main', 'isCrossRepository': False,
+                   'headRefOid': OID})
 DEFER = ('META|pr-auto-merge|skip|PR_UNVERIFIED: x, not auto-merging',
          'META|pr-auto-merge|skip|DIRECTIVE_CHANGED: x, not auto-merging',
          'META|pr-auto-merge|info|deferred: x',
@@ -108,7 +116,10 @@ def _merges(orchestration, root):
         called = []
         with mock.patch.object(
                 orchestration, '_gh',
-                lambda args, *_a, **_kw: called.append(args) or LIVE), \
+                lambda args, *_a, **_kw: called.append(args) or (
+                    f'{OID} main' if '--jq' in args else LIVE)), \
+                mock.patch.object(orchestration, 'epic_checks',
+                                  lambda *_a, **_kw: ('', '')), \
                 mock.patch.object(
                     orchestration, '_review_route',
                     lambda *_a: ('OK', 'phase-result')), \

@@ -956,7 +956,8 @@ until the first read (at start). A `verified` note is never taken as a
 duplicate of an earlier seen one.
 
 **The read** (`facts.verify_pr`, `facts.read_pr_gh`). fleetd runs `gh pr
-view <n> --repo=<r> --json headRefName,baseRefName,state,isCrossRepository`
+view <n> --repo=<r> --json headRefName,baseRefName,state,isCrossRepository,headRefOid`
+(the head commit since merge-at-reviewed-commit, for the reviewed-commit fact)
 through the `pr-verify` helper row (`fleetd/helpers.tsv`;
 `helper.run_helper`, an argument list, no shell, `GH_PROMPT_DISABLED=1`,
 `GH_PAGER=cat`, 30 s). It runs in the recorder's thread, never on the main

@@ -34,7 +34,7 @@ from fleetd import orchestration  # noqa: E402
 from fleetd import supervisor as sup_mod  # noqa: E402
 from fleetd.tests.test_facts import TID, _line  # noqa: E402
 from fleetd.tests.test_facts_prs import (  # noqa: E402
-    _ctx, _GitHub, _head, _pr, _PrEnv)
+    OID, _ctx, _GitHub, _head, _pr, _PrEnv)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 TICKET_AUTO_LIB = REPO_ROOT / 'ticket-auto-pipeline' / 'lib'
@@ -42,10 +42,13 @@ BRANCH = 'feat/TST-7-x'
 PAIR = ('o/app', 12)
 
 
-def _review(number=12):
-    """The PR review of one ticket, passed, for pull request `number`."""
+def _review(number=12, commit=OID, base='develop'):
+    """The PR review of one ticket, passed, for pull request `number`; it
+    recorded `commit` on `base` (merge-at-reviewed-commit)."""
     return [
         _line('PR-REVIEW|pr-review|waiting|Agent launched'),
+        _line('PR-REVIEW|find-pr|start|Finding PR'),
+        _line(f'META|pr-reviewed|info|o/app#{number} {commit} {base}'),
         _line(f'PR-REVIEW|checkout-pr|done|{number}'),
         _line('META|phase-route-anchor|info|PR-REVIEW attempt=1'),
         _line('META|phase-result|info|' + json.dumps(
@@ -60,15 +63,19 @@ class _Gh:
     the fields of `view` it asks for, `pr merge` succeeds."""
 
     def __init__(self, head=BRANCH, state='OPEN', base='develop',
-                 cross=False, merged_at=None):
+                 cross=False, merged_at=None, oid=OID):
         self.view = {'headRefName': head, 'state': state,
-                     'baseRefName': base, 'isCrossRepository': cross}
+                     'baseRefName': base, 'isCrossRepository': cross,
+                     'headRefOid': oid}
         if merged_at is not None:
             self.view['mergedAt'] = merged_at
         self.calls = []
 
     def __call__(self, args, timeout, env=None):
         self.calls.append(list(args))
+        if args[:2] == ['pr', 'view'] and '--jq' in args:
+            # The fresh read of head and base right before the merge.
+            return f"{self.view['headRefOid']} {self.view['baseRefName']}"
         if args[:2] == ['pr', 'view']:
             fields = args[args.index('--json') + 1].split(',')
             return json.dumps({k: v for k, v in self.view.items()
@@ -111,7 +118,9 @@ class _Base(unittest.TestCase):
 
     def merge(self, gh=None):
         gh = gh or _Gh()
-        with mock.patch.object(orchestration, '_gh', gh):
+        with mock.patch.object(orchestration, '_gh', gh), \
+                mock.patch.object(orchestration, 'epic_checks',
+                                  lambda *_a, **_kw: ('', '')):
             result = orchestration.run_auto_merge(
                 {'kind': 'auto_merge'},
                 {'tid': TID, 'LOG_FILE': str(self.log_path),
@@ -136,8 +145,10 @@ class MergeVerifiesFirst(_Base):
         result, gh = self.merge()
         self.assertEqual(result.status, orchestration.OK, self.text())
         self.assertEqual(len(gh.merges()), 1)
-        # fleetd's read was the live read: no second `gh pr view`.
-        self.assertEqual(gh.views(), [])
+        # fleetd's read was the live read: no second full `gh pr view`,
+        # only the head and base read right before the merge
+        # (merge-at-reviewed-commit).
+        self.assertEqual([v for v in gh.views() if '--jq' not in v], [])
         self.assertEqual(self.env.gh.calls, [PAIR])
         self.assertIn(PAIR, self.rec.facts_of(TID)['prs_verified'])
         self.rec.drain_once()
@@ -256,7 +267,8 @@ class ControlLiveRead(_Base):
         result, gh = self.merge()
         self.assertEqual(len(gh.merges()), 1, self.text())
         self.assertEqual(gh.views()[0][-1],
-                         'headRefName,state,baseRefName,isCrossRepository,'
+                         'headRefName,state,baseRefName,headRefOid,'
+                         'isCrossRepository,'
                          'mergedAt')
 
     def test_s1_a_retargeted_pull_request_is_not_merged(self):
@@ -428,7 +440,9 @@ class DeferredMergeRecorder(_Base):
         self.assertEqual(result.status, orchestration.SKIPPED)
         self.assertIn('PR_UNVERIFIED', self.text())
         self.assertEqual(self.env.gh.calls, [])
-        with mock.patch.object(orchestration, '_gh', _Gh()) as gh:
+        with mock.patch.object(orchestration, '_gh', _Gh()) as gh, \
+                mock.patch.object(orchestration, 'epic_checks',
+                                  lambda *_a, **_kw: ('', '')):
             result = orchestration.run_auto_merge(
                 {'kind': 'auto_merge'},
                 {'tid': TID, 'LOG_FILE': str(self.log_path),
@@ -508,12 +522,13 @@ class LedgerFault(_Base):
         self.rec._fault('LEDGER_UNREADABLE')
         self.assertTrue(self.rec.faulted_unread())
         for _ in range(2):
-            result, gh = self.merge(_Gh(base=None, cross=None))
+            result, gh = self.merge(_Gh(cross=None))
             self.assertEqual(result.status, orchestration.OK, self.text())
             self.assertEqual(len(gh.merges()), 1)
             # The read is the flag-off one: no control fields (the base is
             # always asked, auto-mode-epic-child-merge D5).
-            self.assertEqual(gh.views()[0][-1], 'headRefName,state,baseRefName')
+            self.assertEqual(gh.views()[0][-1],
+                             'headRefName,state,baseRefName,headRefOid')
         self.assertEqual(self.env.gh.calls, [])
         # One notice for the fault (the recorder's own), none per merge.
         self.assertEqual(len(self.env.notices), 1, self.env.notices)

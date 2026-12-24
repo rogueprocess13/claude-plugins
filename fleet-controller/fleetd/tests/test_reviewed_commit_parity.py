@@ -67,6 +67,23 @@ class TestReviewedCommitParity(unittest.TestCase):
                 self.assertEqual(records['none'], not anyline)
                 self.assertEqual(rc == 0, not anyline)
 
+    def test_fleetds_recorder_reads_the_same_records(self):
+        # D7: the control facts recorder parses the review run on its own
+        # (facts.py imports no orchestration); the same records, in order.
+        # One difference, stricter: a number with a leading zero is no
+        # record for the recorder (it keeps numbers as integers, and `012`
+        # must not become PR 12), so that pull request has no fact and goes
+        # back to review.
+        from fleetd import facts
+        for log in sorted({row[0] for row in _rows()}):
+            path = FX / log
+            with self.subTest(log=log):
+                lines = path.read_text().split('\n')
+                want = [(r, int(n), c, b) for r, n, c, b in
+                        orchestration.reviewed_records(str(path))['records']
+                        if not n.startswith('0')]
+                self.assertEqual(facts.reviewed_from_lines(lines), want)
+
     def test_check_codes(self):
         cases = [
             ('one-record.log', 'acme/app', '12', A, 'main'),

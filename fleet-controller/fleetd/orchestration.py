@@ -914,6 +914,7 @@ def gather_merge_inputs(ctx, lib_dir=None):
     repo_status, repo = _pr_repo(log_file, pr_raw, lib, env)
     sources['repo'] = {'one': 'log', 'ambiguous': 'ambiguous'}.get(
         repo_status, 'missing')
+    reviewed = reviewed_records(log_file)
     epic = epic_child_inputs(
         tid, log_file, requested, mode, complexity, ticket_branch, control,
         ctx.get('REPOS_ROOT') or env.get('REPOS_ROOT') or '', lib, env)
@@ -927,7 +928,7 @@ def gather_merge_inputs(ctx, lib_dir=None):
         outcome=outcome, review_terminal=_review_terminal(log_file, tid),
         route_verdict=verdict, route_source=route_source, pr_raw=pr_raw,
         ticket_branch=ticket_branch, repo=repo, live=None, sources=sources,
-        control=control, epic=epic)
+        control=control, epic=epic, reviewed=reviewed)
 
 
 # ── The epic-child rule (auto-mode-epic-child-merge, design D1 and D5) ──────
@@ -955,6 +956,9 @@ EPIC_DIRECTIVE_NOT_VERIFIED = 'control-directive-not-verified'
 # Checks of the epic child's head commit that keep the merge waiting
 # (a deferral the supervisor retries) or stop it.
 EPIC_CHECKS_FAILED = 'EPIC_CHECKS_FAILED'
+# The same for a pull request that is not an epic child
+# (merge-at-reviewed-commit, D5: CI is read for every pull request).
+CHECKS_FAILING = 'CHECKS_FAILING'
 EPIC_MERGE_BLOCKED = 'EPIC_MERGE_BLOCKED'
 
 
@@ -1258,7 +1262,72 @@ def _control_merge_inputs(recorder, tid, requested, mode, complexity,
              'epoch_since': since if isinstance(since, str) else '',
              'directive_verified': verified, 'merge_policy': merge_policy,
              'directive_confirmed': confirmed,
-             'directive_integration': dintegration})
+             'directive_integration': dintegration,
+             'reviewed': control_reviewed_facts(facts.get('reviewed'))})
+
+
+def control_reviewed_seen(ctx, inputs):
+    """merge-at-reviewed-commit (D7), flag on: the pull request's reviewed
+    fact once `inputs.live` holds fleetd's own read of its head commit and
+    base. When the fact is not of the review's record yet (the read the
+    review's reap planned has not landed, or the limits left it out),
+    fleetd's live read is that read: the recorder's `reviewed_seen` records
+    `match` or `stale` for the record, and `inputs.control['reviewed']` is
+    taken again. A fact already of the record stands (a first `stale` is
+    never made `match`). A recorder without the hook (an older one, a test
+    stub) changes nothing. Never raises."""
+    if inputs.control is None or not isinstance(inputs.reviewed, dict):
+        return inputs
+    recorder = ctx.get('control_facts')
+    seen = getattr(recorder, 'reviewed_seen', None)
+    live = inputs.live or {}
+    record = None
+    if _REVIEWED_NUMBER_RE.fullmatch(str(inputs.pr_raw or '')):
+        record = _reviewed_pick(inputs.reviewed, inputs.repo, inputs.pr_raw)
+    if (seen is None or record is None or not inputs.repo
+            or not _SHA_RE.fullmatch(str(live.get('oid') or ''))
+            or not _REVIEWED_NUMBER_RE_STRICT.fullmatch(str(inputs.pr_raw))):
+        return inputs
+    if control_reviewed(inputs.control, inputs.repo, inputs.pr_raw) == record:
+        return inputs
+    try:
+        seen(inputs.tid, inputs.repo, int(inputs.pr_raw), record[0],
+             record[1], str(live.get('oid')), str(live.get('base') or ''),
+             inactive_ok=bool(ctx.get('merge_retry')))
+        facts = recorder.merge_facts(inputs.tid)
+    except Exception:  # noqa: BLE001 - no fact: back to review
+        return inputs
+    if not isinstance(facts, dict):
+        return inputs
+    control = dict(inputs.control)
+    control['reviewed'] = control_reviewed_facts(facts.get('reviewed'))
+    return inputs._replace(control=control)
+
+
+def control_reviewed_facts(value):
+    """`merge_facts`' `reviewed` (merge-at-reviewed-commit, D7: fleetd's
+    own read of each pull request's head commit and base at the PR-REVIEW
+    boundary) as `control['reviewed']`: a list of `(repo, number, (commit,
+    base))` or `(repo, number, 'stale')`, in record order. An entry of
+    another shape is left out, so it never counts as a match."""
+    out = []
+    for item in value if isinstance(value, (list, tuple)) else ():
+        if not isinstance(item, (list, tuple)) or len(item) not in (3, 4):
+            continue
+        repo, number = item[0], item[1]
+        if not (isinstance(repo, str) and _REVIEWED_REPO_RE.fullmatch(repo)
+                and _REVIEWED_NUMBER_RE.fullmatch(str(number))):
+            continue
+        if len(item) == 3:
+            if item[2] == 'stale':
+                out.append((repo, str(number), 'stale'))
+            continue
+        commit, base = item[2], item[3]
+        if (isinstance(commit, str) and _SHA_RE.fullmatch(commit)
+                and isinstance(base, str)
+                and _REVIEWED_BASE_RE.fullmatch(base)):
+            out.append((repo, str(number), (commit, base)))
+    return out
 
 
 # The Merge Policy values fleetd's facts may carry (facts.MERGE_POLICIES
@@ -1447,6 +1516,10 @@ def decide_merge(inputs):
     An epic child in `auto` mode (auto-mode-epic-child-merge, D5): while
     `inputs.live` is None the Merge Policy, class and outcome skips wait;
     with the live read `epic_child_allowed` says whether they apply at all.
+
+    Last, an open pull request merges only at the commit its passing review
+    recorded (merge-at-reviewed-commit, `reviewed_check`): a re-review code
+    (`REVIEWED_REREVIEW_CODES`) or REVIEWED_HEAD_UNREADABLE is a skip.
     """
     if not inputs.requested:
         return _skip(MERGE_INPUT_MISSING, 'autonomy')
@@ -1518,7 +1591,39 @@ def decide_merge(inputs):
         return MergeDecision(MERGE_OBSERVED, '', f'PR {inputs.pr_raw}')
     if state == 'CLOSED':
         return _skip('PR_CLOSED', f'PR {inputs.pr_raw} is closed')
+    # merge-at-reviewed-commit (D4): only the commit the passing review
+    # recorded, on the base it recorded. A re-review code is a skip the
+    # route sends back to the PR review (REVIEWED_REREVIEW_CODES).
+    reviewed = reviewed_check(inputs)
+    if reviewed == REVIEWED_HEAD_UNREADABLE:
+        return _skip(reviewed, f'could not read PR {inputs.pr_raw} head '
+                               f'commit')
+    if reviewed in REVIEWED_REREVIEW_CODES:
+        return _skip(reviewed, _reviewed_reason(inputs, reviewed))
     return MergeDecision(MERGE, '', f'PR {inputs.pr_raw}')
+
+
+def _reviewed_reason(inputs, code):
+    """What differs, as `auto-merge.sh` step 5a words it (fixed text, a
+    commit and branch names that passed their checks): `PR <n> head <12>
+    is not the reviewed commit <12> on <base>`, `PR <n> base <b> is not
+    the reviewed base <b>`, `PR <n> head <12> is not the commit fleetd
+    read after the review` (the record is the live pair, fleetd's own
+    fact differs) or `PR <n>: no commit recorded by the latest review`."""
+    live = inputs.live or {}
+    record = _reviewed_pick(inputs.reviewed, inputs.repo, inputs.pr_raw)
+    if code == REVIEWED_COMMIT_UNRECORDED or record is None:
+        return (f'PR {inputs.pr_raw}: no commit recorded by the latest '
+                f'review')
+    head = _sha_text(live.get('oid') or '')
+    if code == REVIEWED_BASE_MOVED:
+        return (f'PR {inputs.pr_raw} base {_ref_text(live.get("base"))} is '
+                f'not the reviewed base {_ref_text(record[1])}')
+    if record == (live.get('oid'), live.get('base')):
+        return (f'PR {inputs.pr_raw} head {head} is not the commit fleetd '
+                f'read after the review')
+    return (f'PR {inputs.pr_raw} head {head} is not the reviewed commit '
+            f'{record[0][:12]} on {_ref_text(record[1])}')
 
 
 def _policy_class_outcome_skip(inputs):
@@ -1590,27 +1695,27 @@ def _pr_name(inputs):
 
 
 # The fields the live read always asks for (auto-mode-epic-child-merge, D5:
-# the base too), and the extra ones with FLEET_CONTROL_FACTS on.
-_LIVE_FIELDS = 'headRefName,state,baseRefName'
+# the base too; merge-at-reviewed-commit: the head commit too), and the
+# extra ones with FLEET_CONTROL_FACTS on.
+_LIVE_FIELDS = 'headRefName,state,baseRefName,headRefOid'
 _CONTROL_LIVE_FIELDS = 'isCrossRepository,mergedAt'
 
 
 def read_pr_live(inputs, ctx, timeout=120):
-    """The pull request's head ref, state and base (`head`, `state`,
-    `base`), read from GitHub now. With FLEET_CONTROL_FACTS on
-    (`inputs.control` set) also whether it is from another repository and
-    when it was merged: `cross` (None when not a boolean) and `merged_at`.
-    For an epic child (`epic_candidate`) also `cross`, its head commit
-    (`oid`) and, once base and head fit the rule, the repository's default
-    branch (`default`, '' when it could not be read)."""
+    """The pull request's head ref, state, base and head commit (`head`,
+    `state`, `base`, `oid`; `oid` '' when it is not a string), read from
+    GitHub now. With FLEET_CONTROL_FACTS on (`inputs.control` set) also
+    whether it is from another repository and when it was merged: `cross`
+    (None when not a boolean) and `merged_at`. For an epic child
+    (`epic_candidate`) also `cross` and, once base and head fit the rule,
+    the repository's default branch (`default`, '' when it could not be
+    read)."""
     fields = _LIVE_FIELDS
     if inputs.control is not None:
         fields += ',' + _CONTROL_LIVE_FIELDS
     epic = epic_candidate(inputs)
-    if epic:
-        if 'isCrossRepository' not in fields:
-            fields += ',isCrossRepository'
-        fields += ',headRefOid'
+    if epic and 'isCrossRepository' not in fields:
+        fields += ',isCrossRepository'
     env = _item_env(ctx, {'kind': 'auto_merge'})
     out = _gh(['pr', 'view', inputs.pr_raw] + _repo_args(inputs)
               + ['--json', fields], timeout, env)
@@ -1623,14 +1728,14 @@ def read_pr_live(inputs, ctx, timeout=120):
     live = {'head': str(data.get('headRefName') or ''),
             'state': str(data.get('state') or ''),
             'base': str(data.get('baseRefName') or '')}
+    oid = data.get('headRefOid')
+    live['oid'] = oid if isinstance(oid, str) else ''
     if inputs.control is not None or epic:
         cross = data.get('isCrossRepository')
         live['cross'] = cross if isinstance(cross, bool) else None
     if inputs.control is not None:
         live['merged_at'] = str(data.get('mergedAt') or '')
     if epic:
-        oid = data.get('headRefOid')
-        live['oid'] = oid if isinstance(oid, str) else ''
         branch = inputs.epic['branch']
         live['default'] = ''
         if (live['base'] == branch and live['head']
@@ -1737,7 +1842,12 @@ REVIEWED_WARN_LINE = ('|META|merge-rule|warn|reviewed-commit-unrecorded: '
                       'merged at the live head')
 _REVIEWED_REPO_RE = re.compile(
     r'[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*\Z')
+# A pull request named in a record: `<owner/repo>` and the number, split at
+# the one `\x23` (a hash sign; the literal is phase_dispatch's own).
+_PR_REF = re.compile(r'([^\x23\s]+)\x23([^\x23\s]+)')
 _REVIEWED_NUMBER_RE = re.compile(r'[0-9]+\Z')
+# A number fleetd's recorder keeps (no leading zero: `012` is not PR 12).
+_REVIEWED_NUMBER_RE_STRICT = re.compile(r'[1-9][0-9]{0,8}\Z')
 _REVIEWED_BASE_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._/-]*\Z')
 
 
@@ -1770,9 +1880,11 @@ def reviewed_records(log_file):
                 'META', 'pr-reviewed', 'info']:
             continue
         fields = parts[4].split(' ')
-        if len(fields) != 3 or '#' not in fields[0]:
+        # `<owner/repo>#<n>` (a pull request, not a position: `_PR_REF`).
+        ref = _PR_REF.fullmatch(fields[0]) if len(fields) == 3 else None
+        if ref is None:
             continue
-        repo, _, number = fields[0].partition('#')
+        repo, number = ref.group(1), ref.group(2)
         commit, base = fields[1], fields[2]
         if not (_REVIEWED_REPO_RE.fullmatch(repo)
                 and _REVIEWED_NUMBER_RE.fullmatch(number)
@@ -1942,21 +2054,27 @@ def _judge_live(ctx, inputs, decision, timeout):
                                    f'{PR_CONTROL_REASONS.get(code, code)}')
         elif found is not None and str(
                 found.get('state') or '').upper() != 'MERGED' and (
-                    not epic_candidate(inputs)):
+                    not epic_candidate(inputs)) and _SHA_RE.fullmatch(
+                        str(found.get('oid') or '')):
             # An epic child is read live below: the rule also needs its
             # head commit and the repository's default branch.
             # The read carries head, base, cross and state; a merged pull
-            # request is read again below for its merge time (S2).
+            # request is read again below for its merge time (S2). With no
+            # head commit in it (merge-at-reviewed-commit) it is read live
+            # below as well.
             cross = found.get('cross')
             inputs = inputs._replace(live={
                 'head': str(found.get('head') or ''),
                 'state': str(found.get('state') or ''),
                 'base': str(found.get('base') or ''),
+                'oid': str(found.get('oid') or ''),
                 'cross': cross if isinstance(cross, bool) else None,
                 'merged_at': ''})
+            inputs = control_reviewed_seen(ctx, inputs)
             decision = decide_merge(inputs)
     if decision.action == MERGE_LIVE:
         inputs = inputs._replace(live=read_pr_live(inputs, ctx, timeout))
+        inputs = control_reviewed_seen(ctx, inputs)
         decision = decide_merge(inputs)
     return decision, inputs
 
@@ -1965,7 +2083,16 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
     """Merge a passing pull request when the merge rule says so.
 
     Three parts (design D6): `gather_merge_inputs` reads, `decide_merge`
-    decides, and this runs `gh pr merge <n> --repo <r> --squash --auto`.
+    decides, and this runs `gh pr merge <n> --repo <r> --squash
+    --match-head-commit <reviewed commit>`, never `--auto`
+    (merge-at-reviewed-commit, D5): CI for that commit is read first
+    (`epic_checks`, for every pull request: MERGE_SET_OPEN while checks run,
+    a deferral the supervisor retries; CHECKS_FAILING, EPIC_CHECKS_FAILED
+    for an epic child, when one failed), and the head commit and base are
+    read together once more right before the call (`_still_bound`). A
+    re-review code (`REVIEWED_REREVIEW_CODES`) is the skip's code, which the
+    route sends back to the PR review. `warn-merge` (D1 option A, this
+    release only) writes `REVIEWED_WARN_LINE` after the merge.
     Every skip is written to the log as `META|pr-auto-merge|skip|<CODE>:
     <reason>`. A pull request that is merged already is
     `META|auto-merge|info|observed: merged by worker` and counts as done. A
@@ -2022,11 +2149,23 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
         decision = _skip(EPIC_MERGE_BLOCKED,
                          f'the PR review merge decision for {inputs.pr_raw} '
                          f'is blocked or unreadable')
-    if decision.action == MERGE and epic_ok:
-        # The epic-child rule merges only a commit whose CI passed.
+    if decision.action == MERGE:
+        # Only a commit whose CI passed is merged (the epic-child rule's
+        # check, now every pull request's: merge-at-reviewed-commit, D5).
         code, why = epic_checks(inputs, ctx, timeout)
+        if code == EPIC_CHECKS_FAILED and not epic_ok:
+            code = CHECKS_FAILING
         if code:
             decision = _skip(code, f'PR {inputs.pr_raw} {why}')
+    if decision.action == MERGE and not _SHA_RE.fullmatch(
+            str((inputs.live or {}).get('oid') or '')):
+        # Never a merge that is not bound to a commit.
+        decision = _skip(REVIEWED_HEAD_UNREADABLE,
+                         f'PR {inputs.pr_raw} head commit could not be read')
+    if decision.action == MERGE:
+        moved = _still_bound(inputs, ctx, timeout)
+        if moved is not None:
+            decision = moved
     if decision.action == MERGE_SKIP:
         _control_pr_contradiction(ctx, inputs, decision)
         return _merge_skipped(ctx, decision, log_file, inputs.tid)
@@ -2043,21 +2182,22 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
                           f'{_one_line(stale)}, not merging {inputs.pr_raw}',
                 note=_control_lines.MERGE_ATTEMPT, tid=inputs.tid, **noted)
         return StepResult('auto_merge', SUPERSEDED, stale, False, None)
-    # Under the epic-child rule the merge is bound to the commit judged:
-    # GitHub refuses it when the head moved since the live read.
-    # No `--auto` there: CI was read green for that commit, so the call
-    # merges now or fails, and the lines below follow a real merge.
-    match = (['--match-head-commit', inputs.live['oid']] if epic_ok
-             else ['--auto'])
+    # The merge is bound to the reviewed commit: GitHub refuses it when the
+    # head moved since the read. Never `--auto`: CI was read green for that
+    # commit, so the call merges now or fails, and the lines below follow
+    # a real merge.
     merged = _gh(['pr', 'merge', inputs.pr_raw] + _repo_args(inputs)
-                 + ['--squash'] + match, timeout,
-                 _item_env(ctx, {'kind': 'auto_merge'}))
+                 + ['--squash', '--match-head-commit', inputs.live['oid']],
+                 timeout, _item_env(ctx, {'kind': 'auto_merge'}))
     if merged is None:
         _append(log_file, f'|META|pr-auto-merge|warn|gh pr merge '
                           f'{inputs.pr_raw} failed',
                 note=_control_lines.MERGE_ATTEMPT, tid=inputs.tid, **noted)
         return StepResult('auto_merge', FAILED,
                           f'gh pr merge {inputs.pr_raw} failed', False, None)
+    if reviewed_check(inputs) == REVIEWED_WARN_MERGE:
+        # D1 option A (this release only): a log with no record.
+        _append(log_file, REVIEWED_WARN_LINE)
     if epic_ok:
         _epic_info(log_file, inputs)
     _append(log_file, f'|META|pr-auto-merge|done|{inputs.pr_raw}',
@@ -2074,6 +2214,29 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
                     note=_control_lines.MERGE_ATTEMPT, tid=inputs.tid,
                     **noted)
     return StepResult('auto_merge', OK, f'merged {inputs.pr_raw}', False, 0)
+
+
+def _still_bound(inputs, ctx, timeout):
+    """One fresh read of the head commit and the base together, right
+    before the merge call (as `auto-merge.sh` `_am_still_bound`): None when
+    both are still those `decide_merge` judged, else the skip,
+    REVIEWED_HEAD_MOVED or REVIEWED_BASE_MOVED (an unreadable answer is
+    REVIEWED_HEAD_MOVED). `--match-head-commit` binds the head only."""
+    live = inputs.live or {}
+    now = _gh(['pr', 'view', inputs.pr_raw] + _repo_args(inputs)
+              + ['--json', 'headRefOid,baseRefName', '--jq',
+                 '.headRefOid + " " + .baseRefName'],
+              timeout, _item_env(ctx, {'kind': 'auto_merge'})) or ''
+    oid, _, base = now.partition(' ')
+    if oid != live.get('oid'):
+        return _skip(REVIEWED_HEAD_MOVED,
+                     f'PR {inputs.pr_raw} head {_sha_text(oid)} is not the '
+                     f'reviewed commit {_sha_text(live.get("oid") or "")}')
+    if base != live.get('base'):
+        return _skip(REVIEWED_BASE_MOVED,
+                     f'PR {inputs.pr_raw} base {_ref_text(base)} is not '
+                     f'the reviewed base {_ref_text(live.get("base") or "")}')
+    return None
 
 
 def _epic_warn(ctx, inputs):
@@ -2140,7 +2303,7 @@ def _merge_set(ctx, inputs, pairs, lib, timeout):
                 epic_votes.add(allowed)
         if decision.action == MERGE_SKIP:
             _control_pr_contradiction(ctx, one, decision)
-            if decision.code in MERGE_DEFER_CODES:
+            if decision.code in MERGE_DEFER_CODES + REVIEWED_REREVIEW_CODES:
                 return left(f'{repo}: {decision.reason}', decision.code)
             return left(f'{repo}: {decision.code}: {decision.reason}')
         if decision.action == MERGE:
@@ -2153,10 +2316,14 @@ def _merge_set(ctx, inputs, pairs, lib, timeout):
         return left('its open pull requests are not all epic children '
                     'into the epic branch')
     if to_merge:
-        checked, reason = _check_set(ctx, inputs, pairs, lib,
-                                     ''.join(bases))
+        checked, reason, code = _check_set(ctx, inputs, pairs, lib,
+                                           ''.join(bases))
         if not reason and ['%s#%s' % c[:2] for c in checked] != to_merge:
             reason = 'the open pull requests changed during the checks'
+        if code:
+            # pr-set-merge.sh exit 6: one of them is not at its reviewed
+            # commit; the set goes back to review.
+            return left(reason, code)
         if reason:
             return left(reason)
         merged = [n for n in names if n not in to_merge]
@@ -2199,12 +2366,14 @@ def _merge_set(ctx, inputs, pairs, lib, timeout):
 
 def _check_set(ctx, inputs, pairs, lib, base):
     """Run `pr-set-merge.sh --control`, which merges nothing:
-    `([(repo, number, head commit, base), ...], '')` for the open pull requests when
-    all can be merged, else `([], why)` in the script's own words (fixed
-    text and `owner/repo#N`)."""
+    `([(repo, number, head commit, base), ...], '', '')` for the open pull
+    requests when all can be merged, else `([], why, code)` in the script's
+    own words (fixed text and `owner/repo#N`). `code` is the re-review code
+    of the script's exit 6 (a pull request not at its reviewed commit), with
+    `why` the rest of its reason; else ''."""
     script = lib / 'pr-set-merge.sh'
     if not script.is_file():
-        return [], 'pr-set-merge.sh is not installed (an older pipeline)'
+        return [], 'pr-set-merge.sh is not installed (an older pipeline)', ''
     args = ['bash', str(script), '--log-file', str(inputs.log_file),
             '--pr', f'{inputs.repo}:{inputs.pr_raw}',
             '--head', inputs.ticket_branch,
@@ -2217,15 +2386,21 @@ def _check_set(ctx, inputs, pairs, lib, base):
             text=True, timeout=MERGE_SET_TIMEOUT,
             env=_item_env(ctx, {'kind': 'auto_merge'}))
     except (subprocess.TimeoutExpired, OSError) as exc:
-        return [], f'pr-set-merge.sh did not finish ({type(exc).__name__})'
+        return [], (f'pr-set-merge.sh did not finish '
+                    f'({type(exc).__name__})'), ''
     out = proc.stdout or ''
     found = dict(re.findall(r'^(SET_RE[A-Z]+)=(.*)$', out, re.M))
     if proc.returncode == 0 and found.get('SET_RESULT') in ('merged',
                                                             'already'):
         return re.findall(r'^SET_PR=(\S+) (\d+) ([0-9a-f]{40}) (\S+)$',
-                          out, re.M), ''
-    return [], (found.get('SET_REASON') or
-                f'pr-set-merge.sh gave no answer (exit {proc.returncode})')
+                          out, re.M), '', ''
+    reason = (found.get('SET_REASON') or
+              f'pr-set-merge.sh gave no answer (exit {proc.returncode})')
+    code, sep, rest = reason.partition(': ')
+    if proc.returncode == 6 and sep and code in REVIEWED_REREVIEW_CODES:
+        return [], rest, code
+    return [], reason, ''
+
 
 
 def _merge_checked(ctx, repo, number, sha, base, timeout):
@@ -2284,7 +2459,22 @@ def _control_pr_contradiction(ctx, inputs, decision):
 
 
 def _one_line(text):
-    return str(text).replace('|', '/').replace('\n', ' ')
+    return str(text).replace('|', '/').replace('\r', ' ').replace('\n', ' ')
+
+
+def _ref_text(value):
+    """A branch name read from GitHub as a log line shows it: the value
+    when it is a plain ref name, `(invalid)` otherwise, `(unread)` when
+    empty (as `auto-merge.sh` `_am_ref`)."""
+    if not value:
+        return '(unread)'
+    return value if _REVIEWED_BASE_RE.fullmatch(value) else '(invalid)'
+
+
+def _sha_text(value):
+    """The first 12 characters of a commit read from GitHub, or
+    `(invalid)` (as `auto-merge.sh` `_am_sha12`)."""
+    return value[:12] if _SHA_RE.fullmatch(value or '') else '(invalid)'
 
 
 def _recorded_ticket_branch(log_file):
