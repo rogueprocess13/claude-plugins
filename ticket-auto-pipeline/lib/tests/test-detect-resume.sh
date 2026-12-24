@@ -1274,6 +1274,69 @@ test_resume_step_not_done_when_genuine_step_follows_outcome() {
   [ "$resume_step" != "done" ]
 }
 
+# ── Lines after a finished run's outcome (#1089) ────────────────────────────
+# The cases of fleet-controller/fleetd/tests/test_terminal_trailing_lines.py
+# (CASES), which holds fleet's two classifiers of "finished" to one answer.
+# detect-resume.sh is the third: a finished run keeps writing bookkeeping
+# after its outcome line, and only a new run or a later hold, gate-stop or
+# dead-letter marker takes the outcome's place.
+
+_T1089='2026-12-24T10:00:00Z'
+_DONE1089="$_T1089|META|outcome|info|completed: STEP_6"
+_RUN1089=("$_T1089|META|schema|info|1" "$_T1089|META|run-id|info|{\"run_id\":\"r1\"}"
+  "$_T1089|APPRAISE|appraise|start|investigating" "$_T1089|MAINTENANCE|maintenance|done|clean")
+
+_resume_1089() { _field "$(_detect_resume_with_log "GH-1089-$1" "${@:2}")" RESUME_STEP; }
+
+test_resume_step_done_despite_bookkeeping_after_outcome() {
+  local got ok=0 i tokens=()
+  got=$(_resume_1089 1 "${_RUN1089[@]}" "$_DONE1089" "$_T1089|META|tokens|info|in=1 out=2")
+  [ "$got" = "done" ] || { echo "  tokens: $got" && ok=1; }
+  got=$(_resume_1089 2 "${_RUN1089[@]}" "$_DONE1089" "$_T1089|MAINTENANCE|maintenance|done|clean")
+  [ "$got" = "done" ] || { echo "  maintenance done: $got" && ok=1; }
+  got=$(_resume_1089 3 "${_RUN1089[@]}" "$_DONE1089" "$_T1089|META|trigger-def|info|uat-pass")
+  [ "$got" = "done" ] || { echo "  trigger-def: $got" && ok=1; }
+  got=$(_resume_1089 4 "${_RUN1089[@]}" "$_DONE1089" \
+    "$_T1089|META|model|info|claude-opus" \
+    "$_T1089|META|cache-tokens|info|read=1" \
+    "$_T1089|META|verifier-result|info|PASS" \
+    "$_T1089|MAINTENANCE|wiki-verify|done|ok" \
+    "$_T1089|MAINTENANCE|retro|skip|not needed" \
+    "$_T1089|MAINTENANCE|prescan|skip|fresh" \
+    "$_T1089|META|log-misroute|warn|x" \
+    "$_T1089|META|worker-exit|done|code=0")
+  [ "$got" = "done" ] || { echo "  every bookkeeping kind: $got" && ok=1; }
+  got=$(_resume_1089 5 "${_RUN1089[@]}" "$_DONE1089" "${_RUN1089[@]:1}" "$_DONE1089")
+  [ "$got" = "done" ] || { echo "  a new run that ends: $got" && ok=1; }
+  got=$(_resume_1089 6 "${_RUN1089[@]}" "$_T1089|META|gate-stop|fail|ZERO_AC" \
+    "$_T1089|META|outcome|info|stopped: gate-stop ZERO_AC" "${_RUN1089[@]:1}" "$_DONE1089" \
+    "$_T1089|MAINTENANCE|maintenance|done|clean")
+  [ "$got" = "done" ] || { echo "  old gate-stop, later completed run: $got" && ok=1; }
+  for i in $(seq 1 3000); do tokens+=("$_T1089|META|tokens|info|in=$i out=$i"); done
+  got=$(_resume_1089 7 "${_RUN1089[@]}" "$_DONE1089" "${tokens[@]}")
+  [ "$got" = "done" ] || { echo "  a long tail of bookkeeping: $got" && ok=1; }
+  return $ok
+}
+
+test_resume_step_not_done_when_outcome_no_longer_decides() {
+  local got ok=0
+  got=$(_resume_1089 11 "${_RUN1089[@]}" "$_DONE1089" "${_RUN1089[@]:1:2}")
+  [ -n "$got" ] && [ "$got" != "done" ] || { echo "  a new run: $got" && ok=1; }
+  got=$(_resume_1089 12 "${_RUN1089[@]}" "$_DONE1089" "${_RUN1089[1]}" "$_T1089|META|autonomy|info|auto")
+  [ -n "$got" ] && [ "$got" != "done" ] || { echo "  a new run-id only: $got" && ok=1; }
+  got=$(_resume_1089 13 "${_RUN1089[@]}" "$_DONE1089" "$_T1089|META|gate-held|info|waiting")
+  [ -n "$got" ] && [ "$got" != "done" ] || { echo "  gate-held marker: $got" && ok=1; }
+  got=$(_resume_1089 14 "${_RUN1089[@]}" "$_DONE1089" "$_T1089|META|gate-stop|fail|ZERO_AC")
+  [ -n "$got" ] && [ "$got" != "done" ] || { echo "  gate-stop marker: $got" && ok=1; }
+  got=$(_resume_1089 15 "${_RUN1089[@]}" "$_DONE1089" "$_T1089|META|outcome|info|stopped: exit 1" \
+    "$_T1089|META|tokens|info|in=1")
+  [ -n "$got" ] && [ "$got" != "done" ] || { echo "  a later outcome that is not completed: $got" && ok=1; }
+  got=$(_resume_1089 16 "${_RUN1089[@]}" "$_T1089|META|outcome|info|held: gate" \
+    "$_T1089|MAINTENANCE|maintenance|done|clean")
+  [ -n "$got" ] && [ "$got" != "done" ] || { echo "  held outcome: $got" && ok=1; }
+  return $ok
+}
+
 # ── dispatch ──────────────────────────────────────────────────────────────────
 
 FILTER="${1:-}"
@@ -2121,6 +2184,8 @@ for fn in \
   test_resume_step_done_despite_multiple_trailing_bookkeeping_lines \
   test_resume_step_done_despite_trailing_manual_merge_and_pr_merged \
   test_resume_step_not_done_when_genuine_step_follows_outcome \
+  test_resume_step_done_despite_bookkeeping_after_outcome \
+  test_resume_step_not_done_when_outcome_no_longer_decides \
   test_verify_checkpoint_current_attempt \
   test_verify_from_is_never_checkpoint \
   test_verify_checkpoint_previous_attempt_ignored \

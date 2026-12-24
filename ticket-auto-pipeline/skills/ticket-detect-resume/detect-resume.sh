@@ -71,52 +71,37 @@ fi
 
 CURRENT_SCHEMA_VERSION=1
 
-# Trailing META subtypes that never invalidate a completed run when they
-# appear AFTER the terminal `META|outcome|info|completed:` line — pure
-# bookkeeping/observability annotations with no routing meaning of their
-# own. Deliberately conservative (GitHub #314): anything NOT on this list —
-# including a fresh run's own preamble writes (autonomy/branch-context/
-# title/run-id/version) — still invalidates completion, because those mean
-# a genuine new run actually started.
-#   worker-exit       — fleetd's post-reap annotation of a worker's exit.
-#   fleet-restart      — fleet-controller's orphan-reconciliation/live-reap
-#                        restart marker (the exact GitHub #314 trigger: a
-#                        fully-shipped ticket's log outliving its own
-#                        completion by long enough for orphan-reconciliation
-#                        to misread "no recent heartbeat" as unfinished).
-#   fleet-intervention — fleet-controller's other intervention marker.
-#   manual-merge / pr-merged — a human's post-completion merge annotation
-#                        (MERGE_POLICY: manual epics; GitHub #395).
-#   schema / migration — this script's own idempotent v0/v1-grace notices.
-#   tokens / cache-tokens — token-tracker.sh's SubagentStop-hook usage
-#                        lines, which land after the phase terminal write.
-_DONE_TRAILING_META_ALLOWLIST='^(worker-exit|fleet-restart|fleet-intervention|manual-merge|pr-merged|schema|migration|tokens|cache-tokens)$'
+# Lines that, written after the last `META|outcome|info|completed:` line,
+# mean that outcome no longer decides (GitHub #1089): a new run (`META|run-id`,
+# written by run-identity.sh at every run start, or a line of a pipeline
+# phase), a later outcome, or a later gate-held, gate-stop or dead-letter
+# marker. Any other line after it (tokens, model, verifier-result,
+# trigger-def, worker-exit, fleet-restart, a person's merge note, log notes,
+# MAINTENANCE steps) is bookkeeping of a finished run and leaves the outcome
+# in force. The same rule as fleet-detect.sh's `_POST_OUTCOME_RUN_PHASES` /
+# `_POST_OUTCOME_DECISIVE_META` and fleetd/supervisor.py's twins; change all
+# three together. Replaces the allowlist `_DONE_TRAILING_META_ALLOWLIST`
+# (lib/tests/test-detect-resume.sh holds this copy to the
+# cases of fleetd/tests/test_terminal_trailing_lines.py).
+_POST_OUTCOME_SUPERSEDES='^[^|]*\|((APPRAISE|EXEC|GATE|IMPLEMENT|VERIFY|PR-REVIEW)\||META\|(run-id|outcome|gate-held|gate-stop|dead-letter)\|)'
 
 # _log_effectively_done <log_file>
 # True when the LAST `META|outcome|info|completed:` line in the log is not
-# superseded by any later, substantive line — i.e. the "done" shortcut may
-# still fire even though a harmless trailing entry (see allowlist above) is
-# the log's literal last line. Without this, any post-completion write —
-# including fleet-controller's own bookkeeping — silently defeats the old
-# literal-last-line check and a fully-completed ticket reads as unfinished
-# on the next detect-resume.sh call (GitHub #314).
+# superseded by a later line of the kinds above, so the "done" shortcut
+# still fires when bookkeeping is the log's literal last line (GitHub #314:
+# without this a fully-completed ticket reads as unfinished on the next
+# detect-resume.sh call).
 _log_effectively_done() {
   local log_view="$1"
   local outcome_lineno
   outcome_lineno=$(grep -n '|META|outcome|info|completed:' "$log_view" 2>/dev/null | tail -1 | cut -d: -f1 || true)
   [ -n "$outcome_lineno" ] || return 1
 
-  local rest
-  rest=$(tail -n "+$((outcome_lineno + 1))" "$log_view" 2>/dev/null || true)
-  [ -z "$rest" ] && return 0
-
-  local line step
-  while IFS= read -r line; do
-    [ -z "$line" ] && continue
-    step=$(echo "$line" | awk -F'|' '{print $3}')
-    grep -qE "$_DONE_TRAILING_META_ALLOWLIST" <<<"$step" || return 1
-  done <<<"$rest"
-
+  # grep reads to the end (no -q): tail is never cut off under pipefail.
+  if tail -n "+$((outcome_lineno + 1))" "$log_view" 2>/dev/null |
+    grep -E "$_POST_OUTCOME_SUPERSEDES" >/dev/null; then
+    return 1
+  fi
   return 0
 }
 
