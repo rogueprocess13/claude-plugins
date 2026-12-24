@@ -559,7 +559,17 @@ _aq_merge_check() {
       done <<<"$out"
     fi
   fi
-  acs=$(tr ',' '\n' <<<"$acs" | grep . | sort -u | paste -sd, -) || acs=""
+  # A fixed order whatever the locale: numbers ascending, then `?`.
+  local nums="" unknown=""
+  while IFS= read -r line; do
+    if [ "$line" = "?" ]; then
+      unknown="?"
+    elif [ -n "$line" ]; then
+      nums="${nums}${line}"$'\n'
+    fi
+  done <<<"${acs//,/$'\n'}"
+  acs=$(printf '%s' "$nums" | LC_ALL=C sort -n -u | paste -sd, -) || acs=""
+  [ -z "$unknown" ] || acs="${acs:+$acs,}?"
   echo "ASSUMED_AC_CHANGED=$acs"
   return 0
 }

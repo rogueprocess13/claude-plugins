@@ -390,7 +390,12 @@ test_merge_check_reads_the_outbox() {
   [ "$(_merge --log-file "$LOG" "$TID")" = "ASSUMED_AC_CHANGED=2" ] || return 1
   # An event whose ac is not a criterion number or `-`: `?`.
   printf '{"event":"assumption-recorded","data":{"key":"bbbbbbbbbbbb"}}\n' >>"$OUTBOX"
-  [ "$(_merge --log-file "$LOG" "$TID")" = "ASSUMED_AC_CHANGED=?,2" ]
+  [ "$(_merge --log-file "$LOG" "$TID")" = "ASSUMED_AC_CHANGED=2,?" ] || return 1
+  # The order is fixed whatever the locale: numbers ascending, then `?`.
+  printf '{"event":"assumption-recorded","data":{"key":"cccccccccccc","ac":"10"}}\n' >>"$OUTBOX"
+  [ "$(LC_ALL=C _merge --log-file "$LOG" "$TID")" = "ASSUMED_AC_CHANGED=2,10,?" ] || return 1
+  [ "$(LC_ALL=C.UTF-8 _merge --log-file "$LOG" "$TID")" = "ASSUMED_AC_CHANGED=2,10,?" ] || return 1
+  [ "$(LC_ALL=en_US.UTF-8 _merge --log-file "$LOG" "$TID" 2>/dev/null)" = "ASSUMED_AC_CHANGED=2,10,?" ]
 }
 
 test_merge_check_reads_open_items_recorded_or_not() {
