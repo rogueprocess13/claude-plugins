@@ -80,6 +80,9 @@ _MIGRATIONS = {
     ]},
 }
 
+#: The kind of a hold that asks a person a question: the one kind
+#: `hold_attempts` counts.
+HUMAN_HOLD = 'human'
 #: The kind of a hold that asks a person for a decision (managed only), and
 #: what its first one changes in the `tickets` table.
 DECISION_HOLD = 'decision'
@@ -409,8 +412,11 @@ class FleetStore:
         row rather than a live process because that is what lets an
         indefinite wait for a human survive a fleetd restart.
 
-        `hold_attempts` counts the gate's tries. A hold that asks a person
-        (`decision`) is not one.
+        `hold_attempts` counts the `human` holds only: it is the number
+        `FLEET_HOLD_MAX_ATTEMPTS` bounds, how often a person was asked a
+        question. A hold at a gate (`gate`) asks no question and a
+        `decision` hold has its own count in the ledger, so neither adds
+        to it.
         """
         if kind == DECISION_HOLD:
             self._allow_decision_holds()
@@ -422,7 +428,7 @@ class FleetStore:
             'hold_attempts = hold_attempts + ?, updated_at = ? '
             'WHERE tid = ? AND held = 0',
             (kind, hold_id, reason or '', now, int(generation),
-             int(kind != DECISION_HOLD), now, tid))
+             int(kind == HUMAN_HOLD), now, tid))
         self.conn.commit()
         return cur.rowcount
 

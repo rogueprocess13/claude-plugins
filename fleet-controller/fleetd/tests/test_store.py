@@ -550,8 +550,8 @@ class TestHoldTransitions(StoreTestCase):
         """Exactly one caller sees rowcount 1; the resulting row is the same
         one a single call would have produced (design.md D2)."""
         with self._open() as st:
-            a = st.set_hold('CRE-1', 'gate', 'hold:CRE-1:g0:a1', 'r')
-            b = st.set_hold('CRE-1', 'gate', 'hold:CRE-1:g0:a1', 'r')
+            a = st.set_hold('CRE-1', 'human', 'hold:CRE-1:g0:a1', 'r')
+            b = st.set_hold('CRE-1', 'human', 'hold:CRE-1:g0:a1', 'r')
             ticket = st.get_ticket('CRE-1')
         self.assertEqual(sorted([a, b]), [0, 1])
         self.assertEqual(ticket['hold_id'], 'hold:CRE-1:g0:a1')
@@ -559,11 +559,19 @@ class TestHoldTransitions(StoreTestCase):
 
     def test_hold_release_hold_leaves_attempts_at_two(self):
         with self._open() as st:
-            st.set_hold('CRE-1', 'gate', 'hold:CRE-1:g0:a1', 'r1')
+            st.set_hold('CRE-1', 'human', 'hold:CRE-1:g0:a1', 'r1')
             st.release_hold('CRE-1', 'hold:CRE-1:g0:a1')
-            st.set_hold('CRE-1', 'gate', 'hold:CRE-1:g0:a2', 'r2')
+            st.set_hold('CRE-1', 'human', 'hold:CRE-1:g0:a2', 'r2')
             ticket = st.get_ticket('CRE-1')
         self.assertEqual(ticket['hold_attempts'], 2)
+
+    def test_a_gate_hold_is_not_a_question_to_a_person(self):
+        with self._open() as st:
+            st.set_hold('CRE-1', 'gate', 'hold:CRE-1:g0:a0', 'r1')
+            st.release_hold('CRE-1', 'hold:CRE-1:g0:a0')
+            st.set_hold('CRE-1', 'gate', 'hold:CRE-1:g0:a0', 'r2')
+            ticket = st.get_ticket('CRE-1')
+        self.assertEqual((ticket['held'], ticket['hold_attempts']), (1, 0))
 
     def test_held_tickets_are_oldest_first_and_carry_kind_and_id(self):
         with self._open() as st:

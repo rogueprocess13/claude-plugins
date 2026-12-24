@@ -10,7 +10,7 @@
 "fenced_generation": null,
 "generation": 0,
 "held": 1,
-"hold_attempts": 1,
+"hold_attempts": 0,
 "hold_generation": 3,
 "hold_id": "hold:gate",
 "hold_kind": "gate",
@@ -37,7 +37,7 @@
 "fenced_generation": null,
 "generation": 0,
 "held": 1,
-"hold_attempts": 2,
+"hold_attempts": 1,
 "hold_generation": 3,
 "hold_id": "hold:human",
 "hold_kind": "human",
@@ -64,7 +64,7 @@
 "fenced_generation": null,
 "generation": 0,
 "held": 1,
-"hold_attempts": 3,
+"hold_attempts": 1,
 "hold_generation": 3,
 "hold_id": "hold:gate",
 "hold_kind": "gate",
@@ -767,7 +767,7 @@ null,
 "gate",
 "hold:T-6:g0:a0",
 "complex-ticket",
-1
+0
 ]
 ]
 ]
@@ -1000,7 +1000,7 @@ null,
 "gate",
 "hold:TST-1:g1:a0",
 "gate held for approval",
-1
+0
 ],
 [
 [
@@ -1065,7 +1065,7 @@ null,
 "gate",
 "hold:TST-1:g1:a100",
 "reapprove-needs-human",
-2
+0
 ],
 [
 [],
@@ -1086,7 +1086,7 @@ null,
 "",
 "",
 "",
-2
+0
 ],
 [
 [],
@@ -1321,7 +1321,7 @@ null,
 "gate",
 "hold:TST-1:g1:a0",
 "gate held for approval",
-1
+0
 ],
 [
 [
@@ -1386,7 +1386,7 @@ null,
 "gate",
 "hold:TST-1:g1:a100",
 "reapprove-needs-human",
-2
+0
 ],
 [
 [],
@@ -1407,7 +1407,7 @@ null,
 "",
 "",
 "",
-2
+0
 ],
 [
 [],
@@ -1642,7 +1642,7 @@ null,
 "gate",
 "hold:TST-1:g1:a0",
 "gate held for approval",
-1
+0
 ],
 [
 [
@@ -1707,7 +1707,7 @@ null,
 "gate",
 "hold:TST-1:g1:a100",
 "reapprove-needs-human",
-2
+0
 ],
 [
 [],
@@ -1728,7 +1728,7 @@ null,
 "",
 "",
 "",
-2
+0
 ],
 [
 [],
@@ -1963,7 +1963,7 @@ null,
 "gate",
 "hold:TST-1:g1:a0",
 "gate held for approval",
-1
+0
 ],
 [
 [
@@ -2028,7 +2028,7 @@ null,
 "gate",
 "hold:TST-1:g1:a100",
 "reapprove-needs-human",
-2
+0
 ],
 [
 [],
@@ -2049,7 +2049,7 @@ null,
 "",
 "",
 "",
-2
+0
 ],
 [
 [],
@@ -2284,7 +2284,7 @@ null,
 "gate",
 "hold:TST-1:g1:a0",
 "gate held for approval",
-1
+0
 ],
 [
 [
@@ -2349,7 +2349,7 @@ null,
 "gate",
 "hold:TST-1:g1:a100",
 "reapprove-needs-human",
-2
+0
 ],
 [
 [],
@@ -2370,7 +2370,7 @@ null,
 "",
 "",
 "",
-2
+0
 ],
 [
 [],
@@ -2605,7 +2605,7 @@ null,
 "gate",
 "hold:TST-1:g1:a0",
 "gate held for approval",
-1
+0
 ],
 [
 [
@@ -2670,7 +2670,7 @@ null,
 "gate",
 "hold:TST-1:g1:a100",
 "reapprove-needs-human",
-2
+0
 ],
 [
 [],
@@ -2691,7 +2691,7 @@ null,
 "",
 "",
 "",
-2
+0
 ],
 [
 [],
@@ -2926,7 +2926,7 @@ null,
 "gate",
 "hold:TST-1:g1:a0",
 "gate held for approval",
-1
+0
 ],
 [
 [
@@ -2991,7 +2991,7 @@ null,
 "gate",
 "hold:TST-1:g1:a100",
 "reapprove-needs-human",
-2
+0
 ],
 [
 [],
@@ -3012,7 +3012,7 @@ null,
 "",
 "",
 "",
-2
+0
 ],
 [
 [],
@@ -3247,7 +3247,7 @@ null,
 "gate",
 "hold:TST-1:g1:a0",
 "gate held for approval",
-1
+0
 ],
 [
 [
@@ -3312,7 +3312,7 @@ null,
 "gate",
 "hold:TST-1:g1:a100",
 "reapprove-needs-human",
-2
+0
 ],
 [
 [],
@@ -3333,7 +3333,7 @@ null,
 "",
 "",
 "",
-2
+0
 ],
 [
 [],
@@ -3568,7 +3568,7 @@ null,
 "gate",
 "hold:TST-1:g1:a0",
 "gate held for approval",
-1
+0
 ],
 [
 [
@@ -3633,7 +3633,7 @@ null,
 "gate",
 "hold:TST-1:g1:a100",
 "reapprove-needs-human",
-2
+0
 ],
 [
 [],
@@ -3654,7 +3654,7 @@ null,
 "",
 "",
 "",
-2
+0
 ],
 [
 [],
@@ -3688,7 +3688,7 @@ null,
 "gate",
 "hold:TST-1:g1:a0",
 "gate held for approval",
-1
+0
 ],
 [
 [
@@ -3767,7 +3767,7 @@ null,
 "gate",
 "hold:TST-1:g1:a100",
 "reapprove-needs-human",
-2
+0
 ],
 [
 [],
@@ -3788,7 +3788,7 @@ null,
 "",
 "",
 "",
-2
+0
 ],
 [
 [],
@@ -3822,7 +3822,7 @@ null,
 "gate",
 "hold:TST-1:g1:a0",
 "gate held for approval",
-1
+0
 ],
 [
 [
@@ -3887,7 +3887,7 @@ null,
 "gate",
 "hold:TST-1:g1:a100",
 "reapprove-needs-human",
-2
+0
 ],
 [
 [],
@@ -3908,7 +3908,7 @@ null,
 "",
 "",
 "",
-2
+0
 ],
 [
 [],
@@ -3942,7 +3942,7 @@ null,
 "gate",
 "hold:TST-1:g1:a0",
 "gate held for approval",
-1
+0
 ],
 [
 [
@@ -4043,7 +4043,7 @@ null,
 "gate",
 "hold:TST-1:g1:a100",
 "reapprove-needs-human",
-2
+0
 ],
 [
 [
@@ -4087,7 +4087,7 @@ null,
 "",
 "",
 "",
-2
+0
 ],
 [
 [],
@@ -4121,7 +4121,7 @@ null,
 "gate",
 "hold:TST-1:g1:a0",
 "gate held for approval",
-1
+0
 ],
 [
 [
@@ -4186,7 +4186,7 @@ null,
 "gate",
 "hold:TST-1:g1:a100",
 "reapprove-needs-human",
-2
+0
 ],
 [
 [],
@@ -4207,7 +4207,7 @@ null,
 "",
 "",
 "",
-2
+0
 ],
 [
 [],
@@ -4446,7 +4446,7 @@ null,
 "gate",
 "hold:TST-1:g1:a0",
 "gate held for approval",
-1
+0
 ],
 [
 [
@@ -4511,7 +4511,7 @@ null,
 "gate",
 "hold:TST-1:g1:a100",
 "reapprove-needs-human",
-2
+0
 ],
 [
 [],
@@ -4532,7 +4532,7 @@ null,
 "",
 "",
 "",
-2
+0
 ],
 [
 [],
@@ -4566,7 +4566,7 @@ null,
 "gate",
 "hold:TST-1:g1:a0",
 "gate held for approval",
-1
+0
 ],
 [
 [
@@ -4645,7 +4645,7 @@ null,
 "gate",
 "hold:TST-1:g1:a100",
 "reapprove-needs-human",
-2
+0
 ],
 [
 [],
@@ -4666,7 +4666,7 @@ null,
 "",
 "",
 "",
-2
+0
 ],
 [
 [],
@@ -4700,7 +4700,7 @@ null,
 "gate",
 "hold:TST-1:g1:a0",
 "gate held for approval",
-1
+0
 ],
 [
 [
@@ -4765,7 +4765,7 @@ null,
 "gate",
 "hold:TST-1:g1:a100",
 "reapprove-needs-human",
-2
+0
 ],
 [
 [],
@@ -4786,7 +4786,7 @@ null,
 "",
 "",
 "",
-2
+0
 ],
 [
 [],
@@ -4820,7 +4820,7 @@ null,
 "gate",
 "hold:TST-1:g1:a0",
 "gate held for approval",
-1
+0
 ],
 [
 [
@@ -4921,7 +4921,7 @@ null,
 "gate",
 "hold:TST-1:g1:a100",
 "reapprove-needs-human",
-2
+0
 ],
 [
 [
@@ -4965,7 +4965,7 @@ null,
 "",
 "",
 "",
-2
+0
 ],
 [
 [],
@@ -4999,7 +4999,7 @@ null,
 "gate",
 "hold:TST-1:g1:a0",
 "gate held for approval",
-1
+0
 ],
 [
 [
@@ -5064,7 +5064,7 @@ null,
 "gate",
 "hold:TST-1:g1:a100",
 "reapprove-needs-human",
-2
+0
 ],
 [
 [],
@@ -5085,7 +5085,7 @@ null,
 "",
 "",
 "",
-2
+0
 ],
 [
 [],
@@ -5324,7 +5324,7 @@ null,
 "gate",
 "hold:TST-1:g1:a0",
 "gate held for approval",
-1
+0
 ],
 [
 [
@@ -5389,7 +5389,7 @@ null,
 "gate",
 "hold:TST-1:g1:a100",
 "reapprove-needs-human",
-2
+0
 ],
 [
 [],
@@ -5410,7 +5410,7 @@ null,
 "",
 "",
 "",
-2
+0
 ],
 [
 [],
@@ -5444,7 +5444,7 @@ null,
 "gate",
 "hold:TST-1:g1:a0",
 "gate held for approval",
-1
+0
 ],
 [
 [
@@ -5523,7 +5523,7 @@ null,
 "gate",
 "hold:TST-1:g1:a100",
 "reapprove-needs-human",
-2
+0
 ],
 [
 [],
@@ -5544,7 +5544,7 @@ null,
 "",
 "",
 "",
-2
+0
 ],
 [
 [],
@@ -5578,7 +5578,7 @@ null,
 "gate",
 "hold:TST-1:g1:a0",
 "gate held for approval",
-1
+0
 ],
 [
 [
@@ -5643,7 +5643,7 @@ null,
 "gate",
 "hold:TST-1:g1:a100",
 "reapprove-needs-human",
-2
+0
 ],
 [
 [],
@@ -5664,7 +5664,7 @@ null,
 "",
 "",
 "",
-2
+0
 ],
 [
 [],
@@ -5698,7 +5698,7 @@ null,
 "gate",
 "hold:TST-1:g1:a0",
 "gate held for approval",
-1
+0
 ],
 [
 [
@@ -5799,7 +5799,7 @@ null,
 "gate",
 "hold:TST-1:g1:a100",
 "reapprove-needs-human",
-2
+0
 ],
 [
 [
@@ -5843,7 +5843,7 @@ null,
 "",
 "",
 "",
-2
+0
 ],
 [
 [],
@@ -5877,7 +5877,7 @@ null,
 "gate",
 "hold:TST-1:g1:a0",
 "gate held for approval",
-1
+0
 ],
 [
 [
@@ -5942,7 +5942,7 @@ null,
 "gate",
 "hold:TST-1:g1:a100",
 "reapprove-needs-human",
-2
+0
 ],
 [
 [],
@@ -5963,7 +5963,7 @@ null,
 "",
 "",
 "",
-2
+0
 ],
 [
 [],
@@ -6202,7 +6202,7 @@ null,
 "gate",
 "hold:TST-1:g1:a0",
 "gate held for approval",
-1
+0
 ],
 [
 [
@@ -6267,7 +6267,7 @@ null,
 "gate",
 "hold:TST-1:g1:a100",
 "reapprove-needs-human",
-2
+0
 ],
 [
 [],
@@ -6288,7 +6288,7 @@ null,
 "",
 "",
 "",
-2
+0
 ],
 [
 [],
