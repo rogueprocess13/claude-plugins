@@ -329,10 +329,15 @@ _fleet_repos_under_root() {
   local root="${1:-${EPIC_REPO_PATH:-${REPOS_ROOT:-.}}}"
   local depth_limit="${FLEET_EPIC_REPOS_DEPTH:-3}"
 
+  # Only the top folder of a work tree is a repo. `rev-parse` answers in
+  # every subfolder of one, so a plain folder inside a repository (REPOS_ROOT
+  # itself being a repo) is not listed as a repo of its own.
   _fleet_is_worktree_repo() {
-    local d="$1"
-    { [ -d "$d/.git" ] || control_git "$d" rev-parse --git-dir >/dev/null 2>&1; } &&
-      [ "$(control_git "$d" rev-parse --is-bare-repository 2>/dev/null)" = "false" ]
+    local d="$1" top here
+    [ "$(control_git "$d" rev-parse --is-bare-repository 2>/dev/null)" = "false" ] || return 1
+    top=$(control_git "$d" rev-parse --show-toplevel 2>/dev/null) || return 1
+    here=$(cd "$d" 2>/dev/null && pwd -P) || return 1
+    [ "$top" = "$here" ]
   }
 
   if [ -n "${FLEET_EPIC_REPOS:-}" ]; then

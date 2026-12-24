@@ -1478,6 +1478,51 @@ test_repos_under_root_finds_nested_repos() {
   return 0
 }
 
+# A folder inside a repository's work tree is not a repository of its own:
+# `rev-parse --git-dir` answers in every subfolder of a work tree.
+test_repos_under_root_single_repo_root_lists_itself_only() {
+  local ws
+  ws=$(_setup_workspace)
+  local repos_root="${ws}/repos"
+  mkdir -p "$repos_root/a" "$repos_root/b/c"
+  git -C "$repos_root" init -q -b main 2>/dev/null || git -C "$repos_root" init -q
+
+  local output
+  output=$(bash -c "
+    source '$LIB_DIR/fleet-dispatch.sh'
+    _fleet_repos_under_root '$repos_root'
+  ")
+
+  [ "$output" = "$repos_root" ] || {
+    echo "expected the root only; got: $output" >&2
+    return 1
+  }
+}
+
+test_repos_under_root_repo_root_with_child_clones() {
+  # The tickets-root layout: the root is a repository and holds clones.
+  local ws
+  ws=$(_setup_workspace)
+  local repos_root="${ws}/repos"
+  mkdir -p "$repos_root/docs" "$repos_root/svc/src" "$repos_root/group/api/src"
+  git -C "$repos_root" init -q -b main 2>/dev/null || git -C "$repos_root" init -q
+  git -C "$repos_root/svc" init -q -b main 2>/dev/null || git -C "$repos_root/svc" init -q
+  git -C "$repos_root/group/api" init -q -b main 2>/dev/null || git -C "$repos_root/group/api" init -q
+
+  local output
+  output=$(bash -c "
+    source '$LIB_DIR/fleet-dispatch.sh'
+    _fleet_repos_under_root '$repos_root'
+  " | sed 's:/*$::' | sort)
+
+  local want
+  want=$(printf '%s\n' "$repos_root" "$repos_root/group/api" "$repos_root/svc" | sort)
+  [ "$output" = "$want" ] || {
+    echo "expected the root and its two clones; got: $output" >&2
+    return 1
+  }
+}
+
 test_repos_under_root_respects_depth_limit() {
   local ws
   ws=$(_setup_workspace)
@@ -2974,6 +3019,8 @@ _run "stop_initiative_idempotent" test_stop_initiative_idempotent
 _run "repos_under_root_finds_nested_repos" test_repos_under_root_finds_nested_repos
 _run "repos_under_root_respects_depth_limit" test_repos_under_root_respects_depth_limit
 _run "repos_under_root_explicit_override" test_repos_under_root_explicit_override
+_run "repos_under_root_single_repo_root_lists_itself_only" test_repos_under_root_single_repo_root_lists_itself_only
+_run "repos_under_root_repo_root_with_child_clones" test_repos_under_root_repo_root_with_child_clones
 
 # ── tracker-local-facts-read-migration (task 4.1-4.4) ───────────────────────
 
