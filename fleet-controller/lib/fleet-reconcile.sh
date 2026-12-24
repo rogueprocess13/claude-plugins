@@ -159,8 +159,13 @@ fleet_ticket_terminal_state() {
   # would otherwise become the log's literal last line and misclassify an
   # already-completed pipeline as `incomplete` on the very next call (e.g.
   # a stale queue entry would stop being recognized as already-done).
+  # _terminal_decision_line, not _last_effective_line alone (GitHub
+  # #1089): a finished run keeps writing after its outcome line (tokens,
+  # model, verifier-result, trigger-def, MAINTENANCE steps), so the last
+  # outcome line decides unless a new run or a later hold, gate-stop or
+  # dead-letter marker follows it.
   local last_line last_step last_status last_msg
-  if ! last_line=$(_last_effective_line "$log_file"); then
+  if ! last_line=$(_terminal_decision_line "$log_file"); then
     echo "unreadable"
     return 0
   fi

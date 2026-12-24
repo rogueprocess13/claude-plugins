@@ -967,6 +967,14 @@ _fleet_dispatch_initiative_locked() {
       continue
     fi
 
+    # A finished child is never dispatched again (GitHub #1090): a child run
+    # by hand with /ticket-auto keeps dispatch:false after it is Done.
+    local _mc_finished=""
+    if _mc_finished=$(_fleet_child_finished "$child_id" "$workspace"); then
+      echo "  skip ${child_id} (finished: ${_mc_finished})"
+      continue
+    fi
+
     # dispatch:false is the eligibility gate.
     local _mc_dispatch="" _mc_read_rc=0 _mc_lost=false
     _mc_dispatch=$(get_ticket_manifest_field "$child_id" dispatch 2>/dev/null) || _mc_read_rc=$?
