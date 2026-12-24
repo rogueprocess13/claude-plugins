@@ -38,7 +38,7 @@
 # (reconcile-comments.sh's output) and `=== OPEN_QUESTIONS ===`.
 #
 # Exit codes: 0 ok, 1 no plan artifact for an openspec ticket, 4 no way to
-# fetch comments, 2 usage.
+# fetch comments or the fetch failed, 2 usage.
 
 _gr_file="" RECONCILE_OUTPUT=""
 _GR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -156,7 +156,14 @@ if declare -f wz_managed >/dev/null 2>&1 && wz_managed; then
 elif [ -n "$_comments_file" ]; then
   COMMENTS_JSON=$(cat "$_comments_file" 2>/dev/null) || COMMENTS_JSON=""
 elif [ -n "${LINEAR_API_KEY:-}" ]; then
-  COMMENTS_JSON=$(bash -c 'source "$1/linear-api.sh"; get_comments "$2"' _ "$_GR_DIR" "$TID")
+  # A fetch that failed is not "no comments": get_comments exits non-zero
+  # with nothing on stdout when the tracker did not answer.
+  _gr_fetch_rc=0
+  COMMENTS_JSON=$(bash -c 'source "$1/linear-api.sh"; get_comments "$2"' _ "$_GR_DIR" "$TID") || _gr_fetch_rc=$?
+  if [ "$_gr_fetch_rc" -ne 0 ] || [ -z "$COMMENTS_JSON" ]; then
+    echo "gate-reconcile-prep: the comment fetch for $TID failed (rc=$_gr_fetch_rc) — the ticket's comments are not known (exit 4). Stop and report it; run the reconcile again when the tracker answers" >&2
+    exit 4
+  fi
 else
   echo "gate-reconcile-prep: LINEAR_API_KEY unset and no --comments-file — cannot fetch the ticket comments (exit 4). An agent stops here and reports it. An operator sets LINEAR_API_KEY, or saves the comments JSON to a file and re-runs with --comments-file <file>" >&2
   exit 4

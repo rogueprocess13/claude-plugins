@@ -432,6 +432,30 @@ grep -qx 'AMEND=appended' <<<"$out" && grep -qx 'Second answers: use the batch e
   _ok "amend: the same amendment is appended once the copy works" || _ko "amend after a failed copy: $out"
 _ws_rm
 
+# ── prep: a comment fetch that failed is not "no comments". linear-api.sh's
+# getters exit non-zero with nothing on stdout when the tracker did not answer.
+_ws_new simple
+mkdir -p "$WS/lib2"
+ln -s "$GR_LIB_DIR"/* "$WS/lib2/"
+rm -f "$WS/lib2/linear-api.sh"
+cat >"$WS/lib2/linear-api.sh" <<'EOF'
+get_comments() { [ -n "${GR_STUB_COMMENTS:-}" ] || return 1; printf '%s\n' "$GR_STUB_COMMENTS"; }
+normalize_comments() { cat; }
+get_issue() { echo '{"description":"desc"}'; }
+EOF
+rc=0
+out=$(cd "$WS" && LINEAR_API_KEY=stub bash "$WS/lib2/gate-reconcile-prep.sh" "$TID" 2>"$WS/err") || rc=$?
+if [ "$rc" = 4 ] && ! grep -q '(none)' <<<"$out" && ! grep -q 'RECONCILE_OUTPUT' <<<"$out" && grep -q 'fetch' "$WS/err"; then
+  _ok "prep: a failed comment fetch exits 4 and lists no comments"
+else
+  _ko "prep: failed fetch: rc=$rc out=$out err=$(cat "$WS/err")"
+fi
+rc=0
+out=$(cd "$WS" && LINEAR_API_KEY=stub GR_STUB_COMMENTS='[]' bash "$WS/lib2/gate-reconcile-prep.sh" "$TID" 2>/dev/null) || rc=$?
+[ "$rc" = 0 ] && grep -q '(none)' <<<"$out" &&
+  _ok "prep: an answered fetch with no comments still reads (none)" || _ko "prep: empty answer: rc=$rc out=$out"
+_ws_rm
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
