@@ -178,11 +178,15 @@ def cmd_merge(args):
         sys.exit("coverage-map: no rows for %s: that half of the map was not collected" % ", ".join(missing))
 
 
+MAX_LINE = 200000  # no code file is longer; a larger number is a broken or hostile map
+
+
 def expand(spec):
     for part in spec.split(","):
         a, _, b = part.partition("-")
-        if a.isdigit():
-            yield from range(int(a), int(b or a) + 1)
+        b = b or a
+        if a.isdigit() and b.isdigit() and 0 < int(a) <= int(b) <= MAX_LINE:
+            yield from range(int(a), int(b) + 1)
 
 
 def load(path):
@@ -198,12 +202,29 @@ def load(path):
                     commit = m.group(1) if m else commit
                     continue
                 parts = line.rstrip("\n").split("\t")
-                if len(parts) == 3:
+                if len(parts) == 3 and ROW.fullmatch(line.rstrip("\n")):
                     for n in expand(parts[2]):
                         out[parts[1]][n].add(parts[0])
     except (OSError, EOFError, UnicodeDecodeError):
         return None, {}
     return commit, out
+
+
+ROW = re.compile(r"[A-Za-z0-9_./-]+\t[A-Za-z0-9_./-]+\t[0-9,-]+")
+
+
+def cmd_check(args):
+    """Exit 0 when the file is a map of the given commit and nothing else."""
+    try:
+        with gzip.open(args.map, "rt", encoding="utf-8") as fh:
+            head = fh.readline().rstrip("\n")
+            if not re.fullmatch(r"# coverage-map v1\tcommit %s\tdate \d{4}-\d{2}-\d{2}" % re.escape(args.sha), head):
+                sys.exit(1)
+            for line in fh:
+                if not ROW.fullmatch(line.rstrip("\n")):
+                    sys.exit(1)
+    except (OSError, EOFError, UnicodeDecodeError):
+        sys.exit(1)
 
 
 def cmd_show(args):
@@ -228,12 +249,15 @@ def main():
     p.add_argument("--date", required=True)
     p.add_argument("--need", action="append", default=[])
     p.add_argument("parts", nargs="+")
+    p = sub.add_parser("check")
+    p.add_argument("map")
+    p.add_argument("sha")
     p = sub.add_parser("show")
     p.add_argument("map")
     p.add_argument("path")
     p.add_argument("line", type=int)
     args = ap.parse_args()
-    {"reduce": cmd_reduce, "python": cmd_python, "merge": cmd_merge, "show": cmd_show}[args.cmd](args)
+    {"reduce": cmd_reduce, "python": cmd_python, "merge": cmd_merge, "check": cmd_check, "show": cmd_show}[args.cmd](args)
 
 
 if __name__ == "__main__":

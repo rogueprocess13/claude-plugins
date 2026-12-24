@@ -80,8 +80,10 @@ jobs:
       - name: Join the shards
         run: bash scripts/deep-review/coverage-map.sh --merge "$RUNNER_TEMP/coverage-map.tsv.gz" "$RUNNER_TEMP/parts"
 
+      # A pull request's map gets another name: `coverage-map.sh --fetch` takes
+      # only the artifact of a run started by hand on the default branch.
       - uses: actions/upload-artifact@v4
         with:
-          name: coverage-map
+          name: ${{ github.event_name == 'workflow_dispatch' && 'coverage-map' || 'coverage-map-pr' }}
           path: ${{ runner.temp }}/coverage-map.tsv.gz
           retention-days: 90

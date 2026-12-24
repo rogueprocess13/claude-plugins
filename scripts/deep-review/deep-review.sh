@@ -342,7 +342,7 @@ _mutate() {
   local -a map=()
   if [ -s "$STATE/coverage-map.tsv.gz" ]; then
     map=(--map "$STATE/coverage-map.tsv.gz")
-    echo "deep-review: mutation sample uses $STATE/coverage-map.tsv.gz ($(zcat "$STATE/coverage-map.tsv.gz" 2>/dev/null | head -1 | cut -f2-))" >&2
+    echo "deep-review: mutation sample uses $STATE/coverage-map.tsv.gz ($(zcat "$STATE/coverage-map.tsv.gz" 2>/dev/null | head -1 | cut -f2- | tr -cd 'A-Za-z0-9 :-' | cut -c1-80))" >&2
   else
     echo "deep-review: no coverage map in $STATE (make deep-review-map fetches one); the mutation sample picks tests by file name" >&2
   fi

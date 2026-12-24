@@ -102,13 +102,24 @@ if [ "$MODE" = fetch ]; then
     STATE="$(dirname "$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)")/deep-reviews"
   fi
   mkdir -p "$STATE"
-  id="$(gh run list --workflow coverage-map.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
-  [ -n "$id" ] || _die "no finished run of the coverage-map workflow; start one: gh workflow run coverage-map.yml"
+  # Only a map that the default branch's own code built: a run started by hand
+  # on that branch, at a commit that is part of it. A pull request's run
+  # (its artifact has another name) is never taken.
+  def="$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name)" || _die "could not read the default branch"
+  run="$(gh run list --workflow coverage-map.yml --event workflow_dispatch --branch "$def" --status success --limit 1 \
+    --json databaseId,headSha --jq '.[0] | select(. != null) | "\(.databaseId) \(.headSha)"')"
+  id="${run%% *}" sha="${run##* }"
+  [ -n "$id" ] || _die "no finished run of the coverage-map workflow on $def; start one: gh workflow run coverage-map.yml"
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || _die "run $id has no usable commit id"
+  git -C "$ROOT" fetch -q origin "$def" 2>/dev/null || true
+  git -C "$ROOT" merge-base --is-ancestor "$sha" "origin/$def" 2>/dev/null ||
+    _die "run $id was built from $sha, which is not a commit of origin/$def; not taken"
   tmp="$(mktemp -d)"
   gh run download "$id" --name coverage-map --dir "$tmp" || _die "could not download the map of run $id"
+  python3 "$COVMAP" check "$tmp/coverage-map.tsv.gz" "$sha" || _die "the downloaded map is not well formed or names another commit; not taken"
   mv "$tmp/coverage-map.tsv.gz" "$STATE/coverage-map.tsv.gz"
   rm -rf "$tmp"
-  echo "coverage-map: $STATE/coverage-map.tsv.gz ($(zcat "$STATE/coverage-map.tsv.gz" | head -1 | cut -f2-))"
+  echo "coverage-map: $STATE/coverage-map.tsv.gz (commit ${sha:0:12})"
   exit 0
 fi
 

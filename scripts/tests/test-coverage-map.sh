@@ -136,6 +136,12 @@ fi
 _assert "merge: the map names the commit it was built from" bash -c 'zcat "$1" | head -1 | grep -q "commit $(git -C "$2" rev-parse HEAD)"' _ "$MAP" "$R"
 python3 "$COVMAP" show "$MAP" lib/a.sh 4 >"$WORK/show"
 _assert "show: line 4 of a.sh is run by test-a.sh only" [ "$(tail -n +2 "$WORK/show")" = "tests/test-a.sh" ]
+_assert "check: the map is well formed and of that commit" python3 "$COVMAP" check "$MAP" "$(git -C "$R" rev-parse HEAD)"
+_assert "check: another commit id is refused" _not python3 "$COVMAP" check "$MAP" 0000000000000000000000000000000000000000
+{ zcat "$MAP" && printf 'tests/x.sh\tlib/a.sh\t1-99999999999\n'; } | gzip >"$WORK/big.gz"
+_assert "a line range past any real file is ignored, not expanded" [ "$(python3 "$COVMAP" show "$WORK/big.gz" lib/a.sh 500 | wc -l)" -eq 1 ]
+{ zcat "$MAP" && printf 'tests/x.sh\tlib/$(id).sh\t1\n'; } | gzip >"$WORK/odd.gz"
+_assert "check: a row with other characters is refused" _not python3 "$COVMAP" check "$WORK/odd.gz" "$(git -C "$R" rev-parse HEAD)"
 bash "$SUT" --merge "$WORK/x.gz" "$WORK/nowhere" >/dev/null 2>&1
 _assert "merge: no rows at all is a usage error" [ $? -eq 2 ]
 
