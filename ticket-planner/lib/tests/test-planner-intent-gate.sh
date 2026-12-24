@@ -792,6 +792,51 @@ else
   echo "  SKIP verified-copy seal tests: grill-seal.sh or rendered fixture not available"
 fi
 
+# ── The recorded hash is the seal's, not an earlier line's ────────────────────
+echo "=== Recorded hash is the last Content-Hash line ==="
+
+if [ -n "$GRILL_SEAL" ]; then
+  # A body line shaped like a seal hash (an evidence string, an embedded
+  # earlier seal) above the real seal. grill-seal.sh verify and
+  # planner_intent_verified_copy both read the LAST such line.
+  EARLY_SRC=$(make_sealed_doc "87" "ready")
+  EARLY_DOC="$SCRATCH/doc-early-hash.md"
+  EARLY_FAKE=$(printf 'a%.0s' $(seq 1 64))
+  sed '/^## Intent Seal$/,$d' "$EARLY_SRC" |
+    sed "s/^Test objective\.\$/Test objective.\n\n**Content-Hash:** sha256:${EARLY_FAKE}/" >"$EARLY_DOC"
+  mkdir -p "${EARLY_DOC}.work"
+  printf '{"profile":"product-idea","round":1,"readiness":87,"recommendation":"ready"}\n' \
+    >"${EARLY_DOC}.work/result.json"
+  bash "$GRILL_SEAL" generate "$EARLY_DOC" "${EARLY_DOC}.work" >/dev/null 2>&1 || true
+  EARLY_LAST=$(grep '^\*\*Content-Hash:\*\* sha256:' "$EARLY_DOC" | tail -1 | sed 's/.*sha256://')
+  EARLY_N=$(grep -c '^\*\*Content-Hash:\*\* sha256:' "$EARLY_DOC" || true)
+  EARLY_REPOS="$SCRATCH/repos-early"
+  mkdir -p "$EARLY_REPOS"
+  # shellcheck disable=SC2016 # expanded by the inner shell
+  EARLY_OUT=$(REPOS_ROOT="$EARLY_REPOS" bash -c '
+    source "$1/planner-state.sh"; source "$1/planner-intent-gate.sh"
+    planner_intent_gate "$2" >/dev/null 2>&1 || { echo GATE_FAILED; exit 0; }
+    echo "HASH=${PLANNER_INTENT_HASH:-}"
+    planner_intent_record INIT-early >/dev/null 2>&1 || echo RECORD_FAILED
+    d=$(planner_initiative_dir_init INIT-early) && cp "$2" "$d/artifacts/intent.md"
+    out=$(planner_intent_verified_copy INIT-early); rc=$?
+    echo "COPY=${rc}:${out}"
+  ' _ "$LIB_DIR" "$EARLY_DOC" 2>&1)
+  if [ "$EARLY_N" = 2 ] && [ "$EARLY_LAST" != "$EARLY_FAKE" ] &&
+    grep -qx "HASH=${EARLY_LAST}" <<<"$EARLY_OUT"; then
+    pass "gate records the last Content-Hash line (the seal), not an earlier body line"
+  else
+    fail "gate records the seal hash" "n=$EARLY_N last=$EARLY_LAST out=$EARLY_OUT"
+  fi
+  if grep -qx "COPY=0:" <<<"$EARLY_OUT"; then
+    pass "verified copy accepts an intent with an earlier hash-shaped line"
+  else
+    fail "verified copy with an earlier hash-shaped line" "out=$EARLY_OUT"
+  fi
+else
+  echo "  SKIP: grill-seal.sh not available"
+fi
+
 # ── No grill-me change (planner-open-gap-overlap C1, task 1.4) ────────────────
 echo "=== grill-me byte-identity ==="
 

@@ -176,9 +176,10 @@ MSG
   recommendation=$(echo "$verify_out" | grep "^GRILL_RECOMMENDATION=" | cut -d= -f2)
   profile=$(echo "$verify_out" | grep "^GRILL_PROFILE=" | cut -d= -f2)
 
-  # Extract content hash from the seal
+  # Extract content hash from the seal: the LAST such line, the one
+  # grill-seal.sh verify and planner_intent_verified_copy read
   local content_hash
-  content_hash=$(grep '^\*\*Content-Hash:\*\* sha256:' "$intent_path" | head -1 | sed 's/.*sha256://')
+  content_hash=$(grep '^\*\*Content-Hash:\*\* sha256:' "$intent_path" | tail -1 | sed 's/.*sha256://')
 
   # Check recommendation
   case "$recommendation" in
