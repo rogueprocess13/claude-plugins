@@ -17,6 +17,29 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.227.2 (2026-12-24) — fleetd keeps a worker's spawn phase, an adopted worker's start time, and starts nothing during an epic stop
+
+With fleet-controller 0.144.1. No pipeline behaviour changes. First fixes
+from the December deep review (next.md Step 40, lane fa, round 1).
+
+- A detection cycle wrote the pipeline log's phase over a worker's spawn
+  phase. The reap then looked for the wrong capture file, so a
+  whole-ticket worker's cost was lost, and the worker could be handled as
+  a phase worker. The log's phase is now kept beside the spawn phase
+  (`log_phase`, shown through `ChildTable.display_phase`); what the
+  health payload and the worker status show does not change.
+- A worker adopted at start-up got the adoption time as its start time,
+  so the ownership check before a kill could refuse a worker that was
+  older than its window. It now keeps the start time of its run record.
+  Visible: `started_at` on `GET /health` for an adopted worker.
+- An epic stop writes its stop file only after its kills. A worker it
+  killed could be reaped, reconciled and started again before the file
+  existed. While a stop runs, the queue now starts no worker and a reaped
+  worker's reconcile waits until the stop has ended. Visible: a stop that
+  hangs pauses every queue start for up to its 300 second limit.
+- Known limit, as before: with phase dispatch on, the next phase's direct
+  start at the reap is not held back during a stop.
+
 ## 0.227.0 (2026-12-24) — in auto mode a valid assumption no longer holds the ticket
 
 With fleet-controller 0.143.0 (openspec change `agent-assumed-questions`,
