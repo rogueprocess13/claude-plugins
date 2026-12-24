@@ -261,6 +261,8 @@ EOF
 2026-10-01T00:00:00Z|META|branch-context|info|base=develop;integration=;source=default;ticket=feat/tst-2;uat-policy=per-ticket;merge-policy=
 2026-10-01T00:00:00Z|META|outcome-label|info|Smooth
 2026-10-01T00:00:01Z|PR-REVIEW|pr-review|waiting|Agent launched — Review the PR
+2026-10-01T00:00:01Z|PR-REVIEW|find-pr|start|Finding PR
+2026-10-01T00:00:01Z|META|pr-reviewed|info|acme/app#12 1111111111111111111111111111111111111111 develop
 2026-10-01T00:00:01Z|PR-REVIEW|checkout-pr|done|12
 2026-10-01T00:00:02Z|META|phase-route-anchor|info|PR-REVIEW attempt=1
 2026-10-01T00:00:02Z|META|phase-result|info|{"phase":"PR-REVIEW","claimed_verdict":"PASS","parse_status":"ok"}

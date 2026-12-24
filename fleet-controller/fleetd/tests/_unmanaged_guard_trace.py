@@ -7,8 +7,9 @@ file with the base version's `fleet-controller` folder as its argument.
 `merges` was recorded again for merge-at-reviewed-commit (pipeline 0.226.0,
 fleet 0.142.0), which changes the merge on purpose: the live read asks the
 head commit, every merge is bound to it (`--match-head-commit`, never
-`--auto`) after its checks passed, and a log with no `META|pr-reviewed`
-line at all (this one) merges with the one-release warn line.
+`--auto`) after its checks passed. The log records the review of that
+head and base (`META|pr-reviewed`), so a merge is the normal one, with no
+warn line.
 """
 
 import io
@@ -104,6 +105,8 @@ def _merges(orchestration, root):
         log.write_text(
             f'{_iso(NOW)}|META|autonomy|info|{mode}\n'
             f'{_iso(NOW)}|META|outcome-label|info|Smooth\n'
+            f'{_iso(NOW)}|PR-REVIEW|find-pr|start|Finding PR\n'
+            f'{_iso(NOW)}|META|pr-reviewed|info|acme/web#12 {OID} main\n'
             f'{_iso(NOW)}|PR-REVIEW|checkout-pr|done|12\n'
             f'{_iso(NOW)}|META|branch-context|info|ticket=feat;base=main\n')
         ctx = {'tid': TID, 'LOG_FILE': str(log), 'autonomy': mode,
@@ -130,7 +133,7 @@ def _merges(orchestration, root):
             result = orchestration.run_auto_merge({'kind': 'auto_merge'}, ctx)
         out.append([list(result), called,
                     [line.split('|', 1)[1]
-                     for line in log.read_text().splitlines()[4:]]])
+                     for line in log.read_text().splitlines()[6:]]])
     return out
 
 
