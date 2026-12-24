@@ -478,6 +478,12 @@ def cmd_facts(args):
     else:
         out.append("Not run for this unit.")
 
+    # Carried over: what the last review of this unit did not open.
+    skipped = [r[1] for r in tsv_rows(os.path.join(args.state, "unread.tsv")) if len(r) == 2 and r[0] == unit["id"] and r[1] in files] if args.state else []
+    out += ["", "## Not opened in the last review of this unit (%d)" % len(skipped), ""]
+    out.append("Read these first, before the files you would pick yourself.")
+    out += [""] + (["- `%s`" % p for p in skipped] or ["None, or no record."])
+
     # Known.
     out += ["", "## Already known", ""]
     known = [r for r in tsv_rows(os.path.join(args.state, "ledger.tsv")) if len(r) >= 9 and r[5] == unit["id"] and r[3] in ("open", "known-limit")] if args.state else []
@@ -819,6 +825,30 @@ def cmd_synth(args):
     md.append("")
     md.append("Kept, one row per defect: %d (%s). Of the P0 and P1 rows, %d are off the default path (a setting that is off, or no caller)." % (len(groups), ", ".join("%s %d" % (s, kept_sev[s]) for s in SEVERITIES), sum(g["off"] for g in groups if g["sev"] in ("P0", "P1"))))
     md.append("The verifier rated %d finding(s) lower than the reviewer and %d higher; the lower rating ranks a finding, the other is shown beside it." % (sum(f["vsev"] in SEVERITIES and f["vsev"] > f["rsev"] for f in live), sum(f["vsev"] in SEVERITIES and f["vsev"] < f["rsev"] for f in live)))
+    # What each unit's reviewers opened with Read, against the unit's file list.
+    opened, unread = {}, {}
+    for uid in all_lenses:
+        scope = [r[0] for r in tsv_rows(os.path.join(out, "files", uid + ".tsv")) if r]
+        seen, any_record = set(), False
+        for lens in all_lenses[uid]:
+            rec = os.path.join(out, "raw", "%s.%s.review.read" % (uid, lens))
+            if os.path.isfile(rec):
+                any_record = True
+                got = read(rec).split("\n")
+                seen |= {f for f in scope if any(g == f or g.endswith("/" + f) for g in got)}
+        if scope and any_record:
+            opened[uid] = (len(seen), len(scope))
+            unread[uid] = [f for f in scope if f not in seen]
+    kept_unread = [(r[0], r[1]) for r in tsv_rows(os.path.join(state, "unread.tsv")) if len(r) == 2 and r[0] not in unread]
+    with open(os.path.join(state, "unread.tsv"), "w", encoding="utf-8") as fh:
+        fh.write("# unit\tfile no reviewer opened in the unit's last review\n")
+        for uid, path in kept_unread:
+            fh.write("%s\t%s\n" % (uid, path))
+        for uid, paths in sorted(unread.items()):
+            for path in paths:
+                fh.write("%s\t%s\n" % (uid, path))
+    if opened:
+        md.append("Opened with the Read tool, by script: %d of %d files in scope (%d%%). Files nobody opened are listed under Not opened, and the next review of the unit is told to read them first." % (sum(v[0] for v in opened.values()), sum(v[1] for v in opened.values()), 100 * sum(v[0] for v in opened.values()) // max(1, sum(v[1] for v in opened.values()))))
     read_n = scope_n = 0
     cov_of = {}
     for run, text in coverage.items():
@@ -865,7 +895,7 @@ def cmd_synth(args):
                 ]
     else:
         md.append("None.")
-    md += ["## Numbers per unit", "", "| Unit | Findings kept | P0 | P1 | Mutants survived / run | Files read / in scope | Reviewer coverage |", "| --- | --- | --- | --- | --- | --- | --- |"]
+    md += ["## Numbers per unit", "", "| Unit | Findings kept | P0 | P1 | Mutants survived / run | Files opened / in scope | Files read, as the reviewer says | Reviewer coverage |", "| --- | --- | --- | --- | --- | --- | --- | --- |"]
     mut = collections.defaultdict(lambda: [0, 0])
     for r in tsv_rows(os.path.join(out, "mutation.tsv")):
         if len(r) >= 8 and r[7] in ("survived", "killed"):
@@ -875,7 +905,12 @@ def cmd_synth(args):
         mine = [f for f in live if f["unit"] == target]
         cov = "; ".join("%s: %s" % (k.split(".", 1)[1], v) for k, v in sorted(coverage.items()) if k.split(".")[0] == target)
         nums = "; ".join("%s %d/%d" % (k.split(".", 1)[1], v[0], v[1]) for k, v in sorted(cov_of.items()) if k.split(".")[0] == target) or "-"
-        md.append("| %s | %d | %d | %d | %s | %s | %s |" % (target, len(mine), sum(f["sev"] == "P0" for f in mine), sum(f["sev"] == "P1" for f in mine), "%d / %d" % tuple(mut[target]) if target in mut else "-", nums, cell(cov, 200)))
+        md.append("| %s | %d | %d | %d | %s | %s | %s | %s |" % (target, len(mine), sum(f["sev"] == "P0" for f in mine), sum(f["sev"] == "P1" for f in mine), "%d / %d" % tuple(mut[target]) if target in mut else "-", "%d / %d" % opened[target] if target in opened else "-", nums, cell(cov, 200)))
+    if unread:
+        md += ["", "## Not opened (%d files)" % sum(len(v) for v in unread.values()), "", "No reviewer of the unit opened these with Read. A search hit is not a read."]
+        for uid, paths in sorted(unread.items()):
+            if paths:
+                md.append("- %s (%d): %s" % (uid, len(paths), ", ".join("`%s`" % p for p in paths)))
     md += ["", "## Against the ledger", ""]
     md.append("- New: %d. Still open from an earlier run: %d. Came back after a fix: %d." % (sum(f["history"] == "new" for f in live), sum(f["history"].startswith("still") for f in live), sum(f["history"] == "came back" for f in live)))
     md.append("- Open in the ledger, unit reviewed, not raised again (%d): they stay open. Check and close them by hand in `ledger.tsv`." % len(quiet))

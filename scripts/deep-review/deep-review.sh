@@ -105,7 +105,7 @@ _agent() {
   local -a dirs=(--add-dir "$DR_OUT")
   [ -d "$DR_SPECS/openspec" ] && dirs+=(--add-dir "$DR_SPECS/openspec")
   timeout -k 10 "${DEEP_REVIEW_TIMEOUT:-2400}" "${DEEP_REVIEW_CLAUDE_BIN:-claude}" -p \
-    --output-format json \
+    --output-format stream-json --verbose \
     --model "$(_model_for "$kind")" \
     --tools Read,Grep,Glob \
     --permission-mode dontAsk \
@@ -114,7 +114,15 @@ _agent() {
     --strict-mcp-config \
     "${dirs[@]}" \
     --max-budget-usd "$budget" \
-    <"$prompt" >"$out" 2>"$err" || rc=$?
+    <"$prompt" >"$out.stream" 2>"$err" || rc=$?
+  # The stream is every message of the run. Kept from it: the files the agent
+  # opened with Read (what it says it read is checked against this), and the
+  # closing result record, which is what the parsers read.
+  jq -r 'select(.type == "assistant") | .message.content[]? | select(.type == "tool_use" and .name == "Read") | .input.file_path // empty' \
+    "$out.stream" 2>/dev/null | sort -u >"$DR_OUT/raw/$run.$stage.read"
+  jq -c 'select(type == "object" and .type == "result")' "$out.stream" 2>/dev/null | tail -1 >"$out"
+  [ -s "$out" ] || cp "$out.stream" "$out" # not a stream: leave what came for the parser to judge
+  rm -f "$out.stream"
   # What it cost: the agent's own figure, or the whole budget when it left none
   # (killed, timed out, not JSON), so the cap errs on the careful side.
   cost="$(jq -r 'if type == "object" and (.total_cost_usd | type) == "number" then .total_cost_usd else empty end' "$out" 2>/dev/null)"

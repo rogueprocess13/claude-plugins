@@ -118,7 +118,9 @@ REVIEW_RESULT v1
 RUN: $run
 COVERAGE: 2/2; nothing left out
 END" ;;
-two) _env "REVIEW_RESULT v1
+two)
+  jq -cn --arg f "$PWD/lib/a.sh" '{type:"assistant",message:{content:[{type:"tool_use",name:"Read",input:{file_path:$f}}]}}'
+  _env "REVIEW_RESULT v1
 RUN: $run
 COVERAGE: 1/2; long.sh not read
 FINDING F1
@@ -242,6 +244,8 @@ _assert "report: the known limit is listed apart" bash -c 'sed -n "/^## Known li
 _assert "report: the run that did not run is named" _has "$WORK/out/README.md" "- x1.architect (review): malformed"
 _assert "ledger: the confirmed finding is open, at the lower of the two ratings" grep -q "$(printf '\topen\tP2\tua\tbug\tlib/a.sh:3')" "$WORK/state/ledger.tsv"
 _assert "report: the verifier's own liveness is shown" _has "$WORK/out/README.md" "setting-off:SOME_FLAG"
+_assert "report: files opened, counted by script from the agent's Read calls" _has "$WORK/out/README.md" "Opened with the Read tool, by script: 1 of"
+_assert "report: the file nobody opened is named" grep -q '^- ua (1): `lib/long.sh`' "$WORK/out/README.md"
 _assert "report: files read against files in scope" _has "$WORK/out/README.md" "Reviewers say they read"
 _assert "the verifier is not given the reviewer's scenario" _hasnt "$WORK/out/raw/ua.analyzer.claims.txt" "prints an error to stderr"
 _assert "…nor the reviewer's severity" _hasnt "$WORK/out/raw/ua.analyzer.claims.txt" "P1"
@@ -291,6 +295,7 @@ _assert "a second report of the same day keeps 'new'" _hasnt "$WORK/out/README.m
 _assert "a resumed run keeps the commit it started on" grep -q "^Commit \`$(cut -c1-10 "$WORK/out/sha")\`" "$WORK/out/README.md"
 _assert "…which is not the newer HEAD" [ "$(head -1 "$WORK/out/sha")" != "$(git -C "$R" rev-parse HEAD)" ]
 _assert "a finding in a file that is not code does not break the report" python3 -c 'import importlib.util,sys;s=importlib.util.spec_from_file_location("d",sys.argv[1]);d=importlib.util.module_from_spec(s);s.loader.exec_module(d);sys.exit(0 if len(d.cluster([{"ref":"docs/readme.md:1","quote":"notes","claim":"c"}],sys.argv[2]))==1 else 1)' "$DRLIB" "$R"
+_assert "second run: the facts file names the file the last review did not open" grep -A4 '^## Not opened in the last review' "$WORK/out2/facts/ua.md" | grep -qF 'lib/long.sh'
 _assert "second run: the facts file lists what is already known" _has "$WORK/out2/facts/ua.md" "[open, P2]"
 _assert "ledger: one row per finding, not two" [ "$(grep -c 'lib/a.sh:3' "$WORK/state/ledger.tsv")" -eq 1 ]
 

@@ -14,8 +14,8 @@
 3. Give the failure scenario: the input or state, then the wrong result. If you cannot name one, drop the finding.
 4. Do not report: style, naming, wording, a missing comment, a limit that the docs already state as a limit, anything under "Already known" in the facts file, or the same thing twice.
 5. Severity. P0: wrong result, lost data or a bypassed approval on the default path, today. P1: the same, but it needs a setting that is in real use, or an input that will occur. P2: needs an unusual input or state; or a test that proves nothing for code that matters. P3: worth knowing, low cost if left.
-6. At most 12 findings. Choose the ones that matter most; depth on a few files beats a skim of all. Changed files first.
-7. Be honest in COVERAGE: how many files of your scope you read in full or in the relevant part, and what you left out.
+6. At most 12 findings. Choose the ones that matter most; depth on a few files beats a skim of all. Changed files first, then the files the facts file lists as not opened in the last review.
+7. Be honest in COVERAGE (a script records which files you open with Read and prints both numbers side by side): how many files of your scope you read in full or in the relevant part, and what you left out.
 
 ## Answer format
 
