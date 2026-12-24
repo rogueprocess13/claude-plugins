@@ -363,6 +363,46 @@ else
   fail "create done advances to TicketGen" "got '$pos', expected 'TicketGen'"
 fi
 
+# ── Test 11d: a failed Branch Directive step leaves Epic Gen unfinished ───────
+
+echo "--- Test 11d: EpicGen branch-directive fail does not complete EpicGen ---"
+
+# Epic Gen writes `create|done` before the Branch Directive write-back and the
+# epic manifest (steps 5c/5d). When that step then fails, the phase failed.
+_epicgen_directive_case() {
+  local id="$1" want="$2" label="$3" pos
+  shift 3
+  _seed_through_consensus "$id"
+  planner_state_write "$id" "Crosscheck" "check" "done" "clean"
+  planner_state_write "$id" "EpicGen" "project" "skip" "no project set"
+  planner_state_write "$id" "EpicGen" "create" "done" "EPIC_ID=X-1"
+  while [ $# -gt 0 ]; do
+    planner_state_write "$id" "$1" "$2" "$3" "test"
+    shift 3
+  done
+  pos=$(planner_position_derive "$id")
+  if [ "$pos" = "$want" ]; then
+    pass "$label"
+  else
+    fail "$label" "got '$pos', expected '$want'"
+  fi
+}
+_epicgen_directive_case "INIT-EPIC-7" EpicGen "create done, directive fail resumes at EpicGen" \
+  EpicGen branch-directive fail
+# Re-entry (a second `create|done` is a duplicate the log never takes): 5c
+# writes its done line, then 5d fails again.
+_epicgen_directive_case "INIT-EPIC-8" EpicGen "directive done, then fail (5d) resumes at EpicGen" \
+  EpicGen branch-directive fail EpicGen branch-directive done EpicGen branch-directive fail
+_epicgen_directive_case "INIT-EPIC-9" TicketGen "directive fail, then done on re-entry advances" \
+  EpicGen branch-directive fail EpicGen branch-directive done
+_epicgen_directive_case "INIT-EPIC-10" TicketGen "directive done advances to TicketGen" \
+  EpicGen branch-directive done
+# A log that already moved on keeps its position.
+_epicgen_directive_case "INIT-EPIC-11" TicketGen "Ticket Gen already started stays at TicketGen" \
+  EpicGen branch-directive fail TicketGen generate start
+_epicgen_directive_case "INIT-EPIC-12" Refinement "Ticket Gen already done stays past it" \
+  EpicGen branch-directive fail TicketGen verify done
+
 # ── Test 12: planner_phase_count / planner_phase_position ──────────────────────
 
 echo "--- Test 12: planner_phase_count / planner_phase_position ---"

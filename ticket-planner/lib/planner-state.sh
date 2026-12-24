@@ -462,7 +462,7 @@ planner_position_derive() {
   # We walk the log in reverse to find the most recently completed phase.
   local last_completed=""
   local last_started=""
-  local line phase status
+  local line phase status epic_directive_failed=0
 
   while IFS='|' read -r _iso phase _step status _msg; do
     # Skip META lines
@@ -478,6 +478,19 @@ planner_position_derive() {
     # gate's, not the phase's: reading it as one would advance to TicketGen
     # past an epic create that failed or never finished.
     if [ "$phase" = "EpicGen" ] && [ "$_step" = "project" ] &&
+      { [ "$status" = "done" ] || [ "$status" = "skip" ]; }; then
+      continue
+    fi
+
+    # Epic Gen writes `create|done` before its Branch Directive step, which
+    # also writes the epic manifest. When the latest line of the log's last
+    # phase is that step's `fail`, Epic Gen failed: its earlier done lines do
+    # not complete it, so the directive is written on resume.
+    if [ "$phase" = "EpicGen" ] && [ "$_step" = "branch-directive" ] &&
+      [ "$status" = "fail" ] && [ -z "$last_started" ]; then
+      epic_directive_failed=1
+    fi
+    if [ "$epic_directive_failed" = 1 ] && [ "$phase" = "EpicGen" ] &&
       { [ "$status" = "done" ] || [ "$status" = "skip" ]; }; then
       continue
     fi
