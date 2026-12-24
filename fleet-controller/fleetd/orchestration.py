@@ -889,8 +889,9 @@ def assumed_workspace(tid, roots):
     folder or a link, one or two levels under each root (links never
     entered; one path found from two roots counts once). None: (None,
     False). Exactly one real folder named `{tid}--[a-z0-9-]+`: (it, False).
-    Anything else (several names, a link, another slug, a root that cannot
-    be read, a bad id): (None, True)."""
+    Anything else (several names, a link, another slug, a configured root
+    that is missing, not a folder or cannot be read, a bad id): (None,
+    True). Only an empty root ('') is skipped."""
     if not tid or not _ASSUMED_TID_RE.fullmatch(tid):
         return None, True
     prefix = f'{tid.lower()}--'  # the id is ASCII (_ASSUMED_TID_RE)
@@ -912,8 +913,12 @@ def assumed_workspace(tid, roots):
 
     try:
         for root in roots:
-            if not root or not os.path.isdir(root):
+            # Only an empty (unconfigured) root is skipped: a configured one
+            # that is missing, not a folder or cannot be read is refused.
+            if not root:
                 continue
+            if not os.path.isdir(root) or not os.access(root, os.X_OK):
+                return None, True
             scan(os.path.realpath(root), 1)
     except OSError:
         return None, True

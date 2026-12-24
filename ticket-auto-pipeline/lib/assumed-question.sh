@@ -425,14 +425,19 @@ for key, reason, fields in items:
 # _aq_merge_ticket_dir — the ticket's folder for merge-check. Every name
 # `<TID>--*` (any case) that is a folder or a link, one or two levels under
 # the current folder and REPOS_ROOT (one list; the same path found from both
-# roots counts once; links are never entered). None: prints nothing, rc 0.
+# roots counts once; links are never entered; a configured root that is
+# missing, not a folder or not searchable is refused). None: prints
+# nothing, rc 0.
 # Exactly one real folder named `<TID>--[a-z0-9-]+`: prints it, rc 0.
 # Anything else (more than one name, a link, another slug, a root find
 # cannot read): rc 1, and the merge rule blocks (never "no folder").
 _aq_merge_ticket_dir() {
   local root croot entry found=() seen=$'\n' tid_lc base_lc
   for root in . "${REPOS_ROOT:-}"; do
-    [ -n "$root" ] && [ -d "$root" ] || continue
+    # Only an empty (unconfigured) root is skipped; a configured one that
+    # is missing, not a folder or not searchable is refused, never "none".
+    [ -n "$root" ] || continue
+    [ -d "$root" ] && [ -x "$root" ] || return 1
     croot=$(cd "$root" 2>/dev/null && pwd -P) || return 1
     while IFS= read -r -d '' entry; do
       # A find that failed (a folder it cannot read): refused.
@@ -466,8 +471,9 @@ _aq_merge_ticket_dir() {
 #     valid or not, recorded or not; an item whose fields cannot be read is
 #     `?`.
 # Exit 2 when either cannot be read: an outbox that exists and is refused
-# or is no file jq reads, a ticket folder with no readable notes.md, or
-# python3 missing. No outbox (no log dir either) and no ticket folder:
+# or is no file jq reads, a notes.md that is there and cannot be read (a
+# ticket folder with no notes.md at all holds no item), a ticket folder
+# that is ambiguous or refused, or python3 missing. No outbox (no log dir either) and no ticket folder:
 # nothing to read, nothing changed.
 _aq_merge_check() {
   local outbox="" acs="" line td="" tagged="" out ld outbox_view notes_view
@@ -501,7 +507,9 @@ _aq_merge_check() {
     echo "assumed-question: the ticket folder of $AQ_MTID is ambiguous or refused" >&2
     return 2
   fi
-  if [ -n "$td" ]; then
+  # A ticket folder with no notes.md at all (not even a link of that name)
+  # holds no item: nothing to read. One that is there must be read.
+  if [ -n "$td" ] && { [ -e "$td/notes.md" ] || [ -L "$td/notes.md" ]; }; then
     if [ ! -f "$td/notes.md" ] || ! wz_view "$td/notes.md" || ! notes_view="$_WZ_PATH" ||
       ! tagged=$(_aq_tagged "$notes_view"); then
       echo "assumed-question: cannot read $td/notes.md" >&2

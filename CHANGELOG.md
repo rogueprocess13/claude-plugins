@@ -66,12 +66,13 @@ slice B; next.md Step 37).
   `merge-check` modes.
 - Hardening from the security review: merge-check refuses (exit 2, so the
   merge waits for a person) a ticket folder that is ambiguous, a link or
-  has another slug, and fleetd does the same (`assumed_workspace`); a
-  criterion number is ASCII digits only and kept without leading zeros, so
-  `AC 01` and `AC 1` are one criterion for `ac-twice`, the record and
-  merge-check; `reconcile-decide.sh` takes the checker's count only when the
-  checker saw at least every item it counted itself, and never with a code
-  fence left open.
+  has another slug, and a configured root that is missing, not a folder or
+  not searchable; fleetd does the same (`assumed_workspace`). A criterion
+  number is ASCII digits only and kept without leading zeros, so `AC 01`
+  and `AC 1` are one criterion for `ac-twice`, the record and merge-check.
+  `reconcile-decide.sh` matches items by key, not by totals: an item comes
+  off only when the checker reported that item's own key valid (each report
+  used once), and never with a code fence left open.
 - fleetd: helper row `assumed-merge`; `lib/assumed-question.sh` is in the
   script root list. `fleet-controller/requires.tsv` raises the pipeline
   minimum to 0.227.0.

@@ -415,10 +415,15 @@ test_merge_check_unreadable_exits_2() {
   _merge --log-file "$LOG" "$TID" >/dev/null 2>&1 || rc=$?
   [ "$rc" = 2 ] || return 1
   rm -rf "$OUTBOX"
+  # A notes.md that is there and is no file it can read: refused.
   rm -f "$TD/notes.md"
+  mkdir "$TD/notes.md"
   rc=0
   _merge --log-file "$LOG" "$TID" >/dev/null 2>&1 || rc=$?
   [ "$rc" = 2 ] || return 1
+  # No notes.md at all: no item to read.
+  rmdir "$TD/notes.md"
+  [ "$(_merge --log-file "$LOG" "$TID")" = "ASSUMED_AC_CHANGED=" ] || return 1
   rc=0
   bash "$AQ" merge-check --log-file "$LOG" 'T-1;x' >/dev/null 2>&1 || rc=$?
   [ "$rc" = 1 ]
@@ -474,6 +479,25 @@ test_merge_check_refuses_ambiguous_folders() {
   mv "$T/repos/$TID--Lantern_x" "$TD"
   # One real folder found from both roots (cwd and REPOS_ROOT) is one.
   [ "$(cd "$T/repos" && REPOS_ROOT="$T/repos" bash "$AQ" merge-check --log-file "$LOG" "$TID")" = "ASSUMED_AC_CHANGED=1" ]
+}
+
+# Security review of slice B: a configured root that is missing or under
+# a folder nobody may search is refused (exit 2), never "no folder".
+test_merge_check_refuses_a_bad_root() {
+  local rc
+  _mk
+  _notes "$_ITEM_AC"
+  rc=0
+  (cd "$T" && REPOS_ROOT="$T/missing" bash "$AQ" merge-check --log-file "$LOG" "$TID") >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 2 ] || return 1
+  mkdir -p "$T/locked/repos"
+  chmod 000 "$T/locked"
+  rc=0
+  (cd "$T" && REPOS_ROOT="$T/locked/repos" bash "$AQ" merge-check --log-file "$LOG" "$TID") >/dev/null 2>&1 || rc=$?
+  chmod 755 "$T/locked"
+  [ "$rc" = 2 ] || return 1
+  # An unset REPOS_ROOT is not configured: only the current folder counts.
+  [ "$(cd "$T/repos" && env -u REPOS_ROOT bash "$AQ" merge-check --log-file "$LOG" "$TID")" = "ASSUMED_AC_CHANGED=1" ]
 }
 
 _qcount() {
@@ -567,6 +591,7 @@ _run "two items on different criteria stay valid" test_two_items_on_different_cr
 _run "list --valid: key, criterion and source of each valid item" test_list_valid
 _run "AC numbers: canonical, ASCII only, no ac-twice dodge" test_ac_number_is_canonical
 _run "merge-check: an ambiguous, linked or odd folder is refused" test_merge_check_refuses_ambiguous_folders
+_run "merge-check: a missing or unsearchable root is refused" test_merge_check_refuses_a_bad_root
 _run "merge-check: no outbox and no ticket folder, nothing changed" test_merge_check_nothing_to_read
 _run "merge-check: every recorded criterion, ? for an unreadable one" test_merge_check_reads_the_outbox
 _run "merge-check: open items, recorded or not; struck ones answered" test_merge_check_reads_open_items_recorded_or_not

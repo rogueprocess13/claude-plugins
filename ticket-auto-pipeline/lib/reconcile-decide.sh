@@ -77,22 +77,30 @@ case "$new_input" in *[!0-9]*) _rd_error "--new-input must be a count, got '${ne
 
 open=0
 if [ -n "$notes" ] && [ -f "$notes" ]; then
-  # The third number: 1 when a code fence (``` or ~~~) anywhere in the
-  # file is not closed. The checker skips fenced lines, so its view of the
-  # section is then not this one: no auto-mode subtraction below.
+  # First line: the [needs-human] count and 1 when a code fence (``` or
+  # ~~~) anywhere in the file is not closed. Then one line per
+  # `- [agent-assumed]` item of the section, as the checker keys it (no
+  # trailing CR).
   _rd_counts=$(awk '
+    { sub(/\r$/, "") }
     /^[ ]*(```|~~~)/ { fence = !fence }
     /^## Open Questions[[:space:]]*$/ { f = 1; next }
     f && /^## / { f = 0 }
     f && /^- \[needs-human\]/ { h++ }
-    f && /^- \[agent-assumed\]/ { a++ }
-    END { print h + 0, a + 0, fence + 0 }
-  ' "$notes")
-  read -r _rd_human _rd_assumed _rd_fence <<<"$_rd_counts"
+    f && /^- \[agent-assumed\]/ { items[++a] = $0 }
+    END { print h + 0, fence + 0; for (i = 1; i <= a; i++) print items[i] }
+  ' "$notes") || _rd_counts="1 1"
+  read -r _rd_human _rd_fence <<<"${_rd_counts%%$'\n'*}"
+  _rd_items=""
+  [[ "$_rd_counts" != *$'\n'* ]] || _rd_items="${_rd_counts#*$'\n'}"
   [[ "${_rd_human:-}" =~ ^[0-9]+$ ]] || _rd_human=1
-  [[ "${_rd_assumed:-}" =~ ^[0-9]+$ ]] || _rd_assumed=1
   [ "${_rd_fence:-1}" = 0 ] || _rd_fence=1
-  # Auto mode: only the demoted [agent-assumed] items are open.
+  _rd_assumed=0
+  [ -z "$_rd_items" ] || _rd_assumed=$(grep -c '' <<<"$_rd_items")
+  # Auto mode: an item comes off only when the checker reported its own key
+  # (the 12 hex of the line's sha256, as gate-reconcile-prep.sh keys it)
+  # as valid. An item the checker did not see or did not call valid stays
+  # open; no totals are compared. An unclosed fence keeps every item open.
   _rd_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   _rd_eff=""
   if [ "$_rd_assumed" -gt 0 ] && [ "$_rd_fence" = 0 ] && [ -n "$td" ] && [ -n "$log" ] &&
@@ -101,18 +109,23 @@ if [ -n "$notes" ] && [ -f "$notes" ]; then
     _rd_eff=$(bash -c 'source "$1" >/dev/null 2>&1 && autonomy_effective "$2"' _ "$_rd_dir/autonomy.sh" "$log" 2>/dev/null) || _rd_eff=""
   fi
   if [ "$_rd_eff" = auto ] && _rd_out=$(bash "$_rd_dir/assumed-question.sh" check "$td" --log-file "$log" 2>/dev/null); then
-    _rd_t=$(sed -n 's/^ASSUMED_TAGGED=//p' <<<"$_rd_out" | tail -1)
-    _rd_v=$(sed -n 's/^ASSUMED_VALID=//p' <<<"$_rd_out" | tail -1)
-    _rd_d=$(sed -n 's/^ASSUMED_DEMOTED=//p' <<<"$_rd_out" | tail -1)
-    # Only items the checker proved valid come off, and only when it saw at
-    # least every item this script counted (two readers of one section: a
-    # line only this one counts stays open). Then the checker's demoted
-    # count is never below this script's count less the valid ones.
-    if [[ "$_rd_t" =~ ^[0-9]+$ && "$_rd_v" =~ ^[0-9]+$ && "$_rd_d" =~ ^[0-9]+$ ]] &&
-      [ "$((_rd_t - _rd_v))" -eq "$_rd_d" ] && [ "$_rd_t" -ge "$_rd_assumed" ] &&
-      [ "$_rd_v" -le "$_rd_assumed" ]; then
-      _rd_assumed="$_rd_d"
-    fi
+    # Each valid report is used once: two items with one text (one fenced,
+    # one not) need two valid reports.
+    declare -A _rd_valid=()
+    while IFS='|' read -r _rd_tag _rd_key _rd_state _; do
+      [ "$_rd_tag" = ASSUMED ] && [ "$_rd_state" = valid ] && [[ "$_rd_key" =~ ^[0-9a-f]{12}$ ]] || continue
+      _rd_valid[$_rd_key]=$((${_rd_valid[$_rd_key]:-0} + 1))
+    done <<<"$_rd_out"
+    _rd_open=0
+    while IFS= read -r _rd_line; do
+      _rd_key=$(printf '%s' "$_rd_line" | sha256sum | cut -c1-12)
+      if [[ "$_rd_key" =~ ^[0-9a-f]{12}$ ]] && [ "${_rd_valid[$_rd_key]:-0}" -gt 0 ]; then
+        _rd_valid[$_rd_key]=$((${_rd_valid[$_rd_key]} - 1))
+      else
+        _rd_open=$((_rd_open + 1))
+      fi
+    done <<<"$_rd_items"
+    _rd_assumed="$_rd_open"
   fi
   open=$((_rd_human + _rd_assumed))
 fi

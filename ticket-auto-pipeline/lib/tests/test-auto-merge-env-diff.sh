@@ -191,6 +191,9 @@ test_bytes_that_are_not_utf8_do_not_change_the_decision() {
   for loc in C $u; do
     _setup
     printf 'export UAT_URL="http://uat.example/\xff\xfe"\nexport REPOS_ROOT="%s/r\xc3"\n' "$_ws" >>"$_ws/env.sh"
+    # The root must exist: a configured REPOS_ROOT that is missing blocks
+    # the merge (assumed-question.sh merge-check, 0.227.0).
+    mkdir -p "$(printf '%s/r\xc3' "$_ws")"
     LC_ALL="$loc" _am
     _would_merge || {
       echo "  $loc: rc=$_rc out=$_out"

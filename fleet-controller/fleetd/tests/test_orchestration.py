@@ -753,6 +753,32 @@ class TestAssumedWorkspace(unittest.TestCase):
             self.assertEqual(ws('TEST-7', (str(root), '')), (None, True))
             self.assertEqual(ws('TEST-7;x', (str(root), '')), (None, True))
 
+    def test_a_bad_configured_root_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'repos' / 'TEST-7--fix-thing').mkdir(parents=True)
+            ws = orchestration.assumed_workspace
+            # Missing, and a file where the root should be.
+            self.assertEqual(ws('TEST-7', (str(root / 'missing'), '')),
+                             (None, True))
+            (root / 'file').write_text('x')
+            self.assertEqual(ws('TEST-7', ('', str(root / 'file'))),
+                             (None, True))
+            # A root under a folder nobody may search.
+            (root / 'locked' / 'repos').mkdir(parents=True)
+            (root / 'locked').chmod(0)
+            try:
+                self.assertEqual(
+                    ws('TEST-7', (str(root / 'repos'),
+                                  str(root / 'locked' / 'repos'))),
+                    (None, True))
+            finally:
+                (root / 'locked').chmod(0o755)
+            # Empty roots are not configured: skipped.
+            self.assertEqual(ws('TEST-7', ('', str(root / 'repos'))),
+                             (str(root / 'repos' / 'TEST-7--fix-thing'),
+                              False))
+
     def test_a_refused_folder_blocks_the_merge(self):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / 'TEST-7--a').mkdir()
