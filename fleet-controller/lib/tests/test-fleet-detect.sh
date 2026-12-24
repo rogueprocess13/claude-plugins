@@ -1307,6 +1307,46 @@ test_auto_dispatch_forwards_workspace() {
   }
 }
 
+# GitHub #1090: an epic whose children are all finished (here: manifest
+# stage Done, dispatch:false, run by hand) is not an auto-dispatch
+# candidate, so the sweep never dispatches it again. One unfinished child
+# keeps it a candidate.
+test_auto_dispatch_skips_epic_with_all_children_finished() {
+  local ws repos_root tap_lib
+  ws=$(_setup_workspace)
+  repos_root=$(mktemp -d)
+  tap_lib="$SCRIPT_DIR/../../../ticket-auto-pipeline/lib"
+  get_issue() { :; }
+  fleet_dispatch_initiative() {
+    echo "$1" >>"$ws/dispatch-args.txt"
+  }
+  source "$LIB_DIR/fleet-detect.sh"
+  _seed_dispatch_child_manifest "$repos_root" "CRE-970" "ready"
+  _seed_dispatch_child_manifest "$repos_root" "CRE-971" "ready"
+  _seed_dispatch_child_manifest "$repos_root" "CRE-972" "ready"
+  (
+    source "$tap_lib/manifest-write.sh"
+    for tid in CRE-970 CRE-971; do
+      p=$(REPOS_ROOT="$repos_root" get_ticket_manifest_path "$tid" 2>/dev/null)
+      content=$(jq -c '.stage = "Done"' "$p")
+      echo "$content" >"$p"
+    done
+  )
+  _seed_epic_manifest "$repos_root" "INIT-91" "epic/init-91" "true" '["CRE-970","CRE-971"]'
+  _seed_epic_manifest "$repos_root" "INIT-92" "epic/init-92" "true" '["CRE-971","CRE-972"]'
+
+  local r findings args
+  r=$(REPOS_ROOT="$repos_root" FLEET_AUTO_DISPATCH=true _fleet_scan_initiative_dispatch "$ws" 2>/dev/null)
+  findings=$(echo "$r" | jq -r '.findings')
+  args=$(cat "$ws/dispatch-args.txt" 2>/dev/null)
+  rm -rf "$ws" "$repos_root"
+  [ "$args" = "INIT-92" ] && ! grep -q 'INIT-91' <<<"$findings" &&
+    grep -q 'INIT-92(1)' <<<"$findings" || {
+    echo "dispatched: '$args'; findings: $findings" >&2
+    return 1
+  }
+}
+
 # ── D-11 stop-file note ──────────────────────────────────────────────────────────
 
 test_initiative_dispatch_notes_stop_file() {
@@ -2164,6 +2204,7 @@ for fn in \
   test_tool_errors_no_registry_falls_back_to_whole_file \
   test_tool_errors_unreadable_started_at_falls_back_to_whole_file \
   test_auto_dispatch_forwards_workspace \
+  test_auto_dispatch_skips_epic_with_all_children_finished \
   test_gate_held_fresh_not_stall \
   test_gate_held_abandoned_detected \
   test_gate_stop_from_gate_check_detected \

@@ -409,6 +409,32 @@ _fleet_control_dir_or() {
 # skills/ticket-flow/workflow.json (a test holds the two equal).
 _FLEET_INITIAL_STAGE=Backlog
 
+# _fleet_child_finished <tid> <log_dir>: 0 when the child's work is finished,
+# whatever its manifest `dispatch` flag says (GitHub #1090): its manifest
+# stage is Done, or its pipeline log classifies `done`
+# (fleet_ticket_terminal_state, when loaded). Prints why on stdout. A child
+# run by hand with /ticket-auto keeps `dispatch:false` for ever, so the flag
+# alone would queue a finished ticket again. A refused manifest or log, and
+# any other state, is 1 (not known to be finished: the caller's own rules
+# decide). Read only: no tracker read, no manifest write.
+_fleet_child_finished() {
+  local tid="$1" log_dir="$2" stage="" rc=0 log state
+  stage=$(get_ticket_manifest_field "$tid" stage 2>/dev/null) || rc=$?
+  if [ "$rc" -eq 0 ] && [ "$stage" = "Done" ]; then
+    echo "manifest stage Done"
+    return 0
+  fi
+  declare -f fleet_ticket_terminal_state >/dev/null 2>&1 || return 1
+  log="${log_dir}/${tid}-pipeline.log"
+  [ -f "$log" ] && [ ! -L "$log" ] || return 1
+  state=$(fleet_ticket_terminal_state "$tid" "$log" 2>/dev/null) || return 1
+  if [ "$state" = "done" ]; then
+    echo "pipeline log done"
+    return 0
+  fi
+  return 1
+}
+
 # _fleet_child_lost <tid> <workspace> <queue_file>: 0 when a child that was
 # dispatched (`dispatch: true`) never started and nothing will start it: its
 # stamp carries `dispatched_at` (a strict ISO time: written by
