@@ -632,6 +632,34 @@ test_version_from_install_record_when_lib_is_flat() {
   return $ok
 }
 
+# ticket-auto SKILL.md STEP_6 releases the worktree in a Bash call of its own,
+# where only the env file the preamble wrote says where the repositories are.
+test_step6_block_releases_the_worktree_from_the_env_file() {
+  _sandbox_new
+  local skill="$LIB_DIR/../skills/ticket-auto/SKILL.md" block home ok=0
+  REPOS_ROOT="$_SANDBOX" _preamble TEST-PRE-WT1 >/dev/null || ok=1
+  block=$(awk '/^### STEP_6 /{s=1} s && /^```bash/{f=1; buf=""; next}
+    s && f && /^```/{f=0; if (buf ~ /release_worktree/) {printf "%s", buf; exit}; next}
+    s && f {buf = buf $0 "\n"}' "$skill")
+  [ -n "$block" ] || ok=1
+  block="${block//\{TICKET_ID\}/TEST-PRE-WT1}"
+  block="${block//\{LOG_FILE\}/$_SANDBOX/logs/TEST-PRE-WT1-pipeline.log}"
+  home="$_SANDBOX/home"
+  mkdir -p "$home/.claude/skills/lib"
+  cp "$LIB_DIR"/*.sh "$home/.claude/skills/lib/"
+  cat >"$home/.claude/skills/lib/worktree.sh" <<'STUB'
+release_worktree() { echo "$1 ${REPOS_ROOT:-}" >>"$WT_CALLS"; }
+STUB
+  (cd "$_SANDBOX" && env -u REPOS_ROOT -u WORKTREE_ROOT HOME="$home" \
+    WT_CALLS="$_SANDBOX/wt-calls.txt" bash -c "$block") >/dev/null 2>&1 || ok=1
+  [ "$(cat "$_SANDBOX/wt-calls.txt" 2>/dev/null)" = "TEST-PRE-WT1 $_SANDBOX" ] || {
+    echo "  release_worktree calls: $(cat "$_SANDBOX/wt-calls.txt" 2>/dev/null)"
+    ok=1
+  }
+  _sandbox_rm
+  return $ok
+}
+
 # ── Manual-router mode (skill-glue-collapse) ──────────────────────────────────
 #
 # ticket-auto SKILL.md Step 0.1 calls the preamble with TICKET_ARG,
@@ -1094,6 +1122,7 @@ _run "a minimum version that is not met is one warning line and blocks nothing" 
 _run "a minimum version that is met writes no warning" test_requirement_met_writes_no_warning
 _run "first run of a ticket writes no version-change line" test_first_run_writes_no_version_change
 _run "pipeline version comes from the install record when the lib is the flat synced copy" test_version_from_install_record_when_lib_is_flat
+_run "the STEP_6 block releases the worktree with the env file's REPOS_ROOT" test_step6_block_releases_the_worktree_from_the_env_file
 _run "NEW_RUN opens a run where the default rehydrates" test_new_run_opens_a_run_where_the_default_rehydrates
 _run "NEW_RUN after an outcome opens a new run" test_new_run_after_an_outcome_opens_a_new_run
 _run "TICKET_ARG strips every flag" test_ticket_arg_strips_every_flag

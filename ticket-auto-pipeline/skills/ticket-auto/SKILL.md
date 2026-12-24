@@ -757,8 +757,8 @@ It prints `NEEDS_RETRO=true|false`, `DRIFT` and `RETRO_REASONS`. Any one of five
 
 ```bash
 # After STEP_5: the document agents still need the worktree.
-if [ -n "${WORKTREE_ROOT:-}" ] && [ -f "$HOME/.claude/skills/lib/worktree.sh" ]; then
-  source "$HOME/.claude/skills/lib/worktree.sh"
+source ~/.claude/skills/lib/ticket-env.sh {TICKET_ID}
+if [ -n "${REPOS_ROOT:-}" ] && source ~/.claude/skills/lib/worktree.sh; then
   release_worktree "{TICKET_ID}" || \
     bash ~/.claude/skills/lib/plog.sh --log-file "{LOG_FILE}" META worktree-release warn "release_worktree failed for {TICKET_ID}"
 fi
