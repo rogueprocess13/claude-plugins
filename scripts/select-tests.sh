@@ -42,7 +42,9 @@
 # DEPENDENTS[P] — what else a change to plugin P runs: a group (a plugin
 # directory, or `scripts` for the repo-level tests in scripts/tests/) or one
 # test file. Found by grepping every plugin's code and tests for paths into
-# the others; re-check when a plugin starts sourcing another one's files.
+# the others; scripts/tests/test-select-tests.sh repeats that search and fails
+# on a path into another plugin that has no edge here and no row with a reason
+# in scripts/tests/fixtures/select-tests/edges-allow.tsv.
 #   ticket-auto-pipeline  fleet-controller's libs and fleetd source its lib/
 #                         and run its flow.sh, and fleetd's
 #                         test_content_id_compare.py runs its plan-binding.sh
@@ -68,10 +70,16 @@
 #                         reject and gate-check tests; control-git.sh,
 #                         detect-resume.sh and cancel.sh run its
 #                         bin/spawner-run in a two-user deployment.
-#   ticket-planner        only test-ticket-create.sh outside it reads its files
-#                         (the business-framing fixtures).
+#   ticket-planner        four test files outside it read its files:
+#                         test-ticket-create.sh (the business-framing
+#                         fixtures), test-agent-tool-coverage.sh
+#                         (planner-phase-prompts.sh), test-lib-sync-callers.sh
+#                         (its hooks and planner-lib-root.sh) and
+#                         scripts/tests/test-corpus-scrub.sh (runs its
+#                         test-corpus-privacy.sh).
 #   grill-me              ticket-planner's intent gate, project gate, answers
-#                         and doctor source grill-me's lib/.
+#                         and doctor source grill-me's lib/;
+#                         test-lib-sync-callers.sh reads its hooks.
 # ANY_PLUGIN — test files that scan every plugin, so any plugin change runs
 # them: test-fleet-features.sh (a boolean feature flag in any plugin needs a
 # catalog entry), test-diagram-drift.sh (every plugin's README.md and
@@ -94,8 +102,8 @@ PLUGINS=(ticket-auto-pipeline fleet-controller ticket-planner grill-me)
 declare -A DEPENDENTS=(
   ["ticket-auto-pipeline"]="fleet-controller ticket-planner grill-me scripts"
   ["fleet-controller"]="ticket-auto-pipeline ticket-planner scripts"
-  ["ticket-planner"]="ticket-auto-pipeline/lib/tests/test-ticket-create.sh"
-  ["grill-me"]="ticket-planner"
+  ["ticket-planner"]="ticket-auto-pipeline/lib/tests/test-ticket-create.sh ticket-auto-pipeline/lib/tests/test-agent-tool-coverage.sh ticket-auto-pipeline/lib/tests/test-lib-sync-callers.sh scripts/tests/test-corpus-scrub.sh"
+  ["grill-me"]="ticket-planner ticket-auto-pipeline/lib/tests/test-lib-sync-callers.sh"
 )
 
 ANY_PLUGIN=(
