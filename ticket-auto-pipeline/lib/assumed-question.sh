@@ -472,11 +472,13 @@ _aq_merge_ticket_dir() {
 #     `?`.
 # Exit 2 when either cannot be read: an outbox that exists and is refused
 # or is no file jq reads, a notes.md that is there and cannot be read (a
-# ticket folder with no notes.md at all holds no item), a ticket folder
-# that is ambiguous or refused, or python3 missing. No outbox (no log dir either) and no ticket folder:
+# ticket folder with no notes.md at all holds no item, unless the log has
+# an APPRAISE done line or the outbox a record), a ticket folder that is
+# ambiguous, refused or cannot be listed and entered, or python3 missing. No outbox (no log dir either) and no ticket folder:
 # nothing to read, nothing changed.
 _aq_merge_check() {
-  local outbox="" acs="" line td="" tagged="" out ld outbox_view notes_view
+  local outbox="" acs="" line td="" tagged="" out ld outbox_view notes_view log_view
+  local recorded=0 mlog=""
   [[ "$AQ_MTID" =~ ^[A-Za-z0-9][-A-Za-z0-9_]*$ ]] || _aq_usage
   if [ -n "$AQ_LOG" ]; then
     outbox="$(dirname "$AQ_LOG")/${AQ_MTID}-outbox.jsonl"
@@ -490,6 +492,7 @@ _aq_merge_check() {
       echo "assumed-question: cannot read $outbox" >&2
       return 2
     fi
+    [ -z "$out" ] || recorded=1
     while IFS= read -r line; do
       [ -n "$line" ] && [ "$line" != "-" ] || continue
       # ASCII digits only, without leading zeros (the check's own form).
@@ -507,8 +510,34 @@ _aq_merge_check() {
     echo "assumed-question: the ticket folder of $AQ_MTID is ambiguous or refused" >&2
     return 2
   fi
-  # A ticket folder with no notes.md at all (not even a link of that name)
-  # holds no item: nothing to read. One that is there must be read.
+  # The folder must be one this process can list and enter, so that a
+  # missing notes.md is proven missing.
+  if [ -n "$td" ] && ! { [ -d "$td" ] && [ -r "$td" ] && [ -x "$td" ]; }; then
+    echo "assumed-question: cannot search the ticket folder $td" >&2
+    return 2
+  fi
+  # No notes.md at all (not even a link of that name) holds no item, unless
+  # the ticket was appraised (an APPRAISE done line in the log, or an
+  # assumption-recorded event): then notes.md should be there, and its
+  # absence is not proof of no item.
+  if [ -n "$td" ] && [ ! -e "$td/notes.md" ] && [ ! -L "$td/notes.md" ]; then
+    if [ "$recorded" = 1 ]; then
+      echo "assumed-question: $td/notes.md is missing after assumptions were recorded" >&2
+      return 2
+    fi
+    mlog="$AQ_LOG"
+    [ -n "$mlog" ] || { [ -z "$ld" ] || mlog="$ld/${AQ_MTID}-pipeline.log"; }
+    if [ -n "$mlog" ] && { [ -e "$mlog" ] || [ -L "$mlog" ]; }; then
+      if ! wz_view "$mlog" || ! log_view="$_WZ_PATH" || [ ! -r "$log_view" ]; then
+        echo "assumed-question: cannot read $mlog" >&2
+        return 2
+      fi
+      if grep -qE '^[^|]*\|APPRAISE\|[^|]*\|done\|' "$log_view" 2>/dev/null; then
+        echo "assumed-question: $td/notes.md is missing after the ticket was appraised" >&2
+        return 2
+      fi
+    fi
+  fi
   if [ -n "$td" ] && { [ -e "$td/notes.md" ] || [ -L "$td/notes.md" ]; }; then
     if [ ! -f "$td/notes.md" ] || ! wz_view "$td/notes.md" || ! notes_view="$_WZ_PATH" ||
       ! tagged=$(_aq_tagged "$notes_view"); then

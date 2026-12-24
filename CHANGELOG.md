@@ -70,9 +70,13 @@ slice B; next.md Step 37).
   not searchable; fleetd does the same (`assumed_workspace`). A criterion
   number is ASCII digits only and kept without leading zeros, so `AC 01`
   and `AC 1` are one criterion for `ac-twice`, the record and merge-check.
-  `reconcile-decide.sh` matches items by key, not by totals: an item comes
-  off only when the checker reported that item's own key valid (each report
-  used once), and never with a code fence left open.
+  `reconcile-decide.sh` no longer parses `[agent-assumed]` items itself: in
+  `auto` mode the checker's own item list decides (every item it does not
+  report `valid` is open), and the strict count stands when the checker
+  fails, a fence is left open, or a tagged line anywhere in notes.md (any
+  bullet marker or indent) has no report of its own. merge-check reads a
+  missing notes.md as "no item" only in a ticket folder it can list and
+  enter, and never after an APPRAISE done line or a recorded assumption.
 - fleetd: helper row `assumed-merge`; `lib/assumed-question.sh` is in the
   script root list. `fleet-controller/requires.tsv` raises the pipeline
   minimum to 0.227.0.

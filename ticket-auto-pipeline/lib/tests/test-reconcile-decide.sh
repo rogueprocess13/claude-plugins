@@ -97,20 +97,23 @@ _check "auto, a demoted bullet and a [needs-human] one hold" \
 _rd_ticket auto "$_RD_VALID" "- ~~${_RD_BAD#- }~~"
 _check "auto, the demoted bullet struck by a person's answer -> clean-recorded" \
   "OPEN_QUESTIONS=0 RECONCILE_DECISION=clean-recorded HOLD_REASON=" "$(_rd)"
-# Security review of slice B: two readers of one section, matched by item
-# identity (the key), never by totals. An item this script counts and the
-# checker does not report valid stays open: here the same text twice, one
-# copy inside a fence the checker skips, so one valid report takes off one
-# item only. An unclosed fence anywhere keeps every item open.
+# Security review of slice B: the checker's own item list is the only
+# source in auto mode. A tagged line the checker did not report (here a
+# copy inside a fence it skips) keeps the strict count; a demoted item with
+# another bullet marker holds next to a valid one.
 _rd_ticket auto "$_RD_VALID" '```' "$_RD_VALID" '```'
-_check "auto, an item only this script sees (fenced) stays open" \
+_check "auto, a tagged line the checker did not report -> strict count" \
+  "OPEN_QUESTIONS=2 RECONCILE_DECISION=hold HOLD_REASON=unanswered_questions" "$(_rd)"
+_rd_ticket auto "$_RD_VALID" "* ${_RD_BAD#- }"
+_check "auto, a valid - item and a demoted * item -> hold" \
   "OPEN_QUESTIONS=1 RECONCILE_DECISION=hold HOLD_REASON=unanswered_questions" "$(_rd)"
-# The totals agree (one each) but the items differ: the checker's one is a
-# valid `*` bullet this script does not count, this script's one is fenced
-# and unseen by the checker. Nothing comes off.
-_rd_ticket auto "* ${_RD_VALID#- }" '```' "$_RD_BAD" '```'
-_check "auto, equal totals of different items take nothing off" \
-  "OPEN_QUESTIONS=1 RECONCILE_DECISION=hold HOLD_REASON=unanswered_questions" "$(_rd)"
+_rd_ticket auto "$_RD_VALID" "  + ${_RD_VALID#- }"
+_check "auto, valid items with any marker and indent -> clean-recorded" \
+  "OPEN_QUESTIONS=0 RECONCILE_DECISION=clean-recorded HOLD_REASON=" "$(_rd)"
+# An item tagged outside the section is not the checker's: strict.
+_rd_ticket auto "$_RD_VALID" '## Notes' "$_RD_VALID"
+_check "auto, a tagged line outside Open Questions -> strict count" \
+  "OPEN_QUESTIONS=2 RECONCILE_DECISION=hold HOLD_REASON=unanswered_questions" "$(_rd)"
 _rd_ticket auto "$_RD_VALID" '```'
 _check "auto, an unclosed fence -> strict count" \
   "OPEN_QUESTIONS=1 RECONCILE_DECISION=hold HOLD_REASON=unanswered_questions" "$(_rd)"

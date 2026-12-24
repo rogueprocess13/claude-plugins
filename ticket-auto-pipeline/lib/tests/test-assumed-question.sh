@@ -500,6 +500,43 @@ test_merge_check_refuses_a_bad_root() {
   [ "$(cd "$T/repos" && env -u REPOS_ROOT bash "$AQ" merge-check --log-file "$LOG" "$TID")" = "ASSUMED_AC_CHANGED=1" ]
 }
 
+# Security review of slice B: notes.md counts as absent only when that is
+# proven. A ticket folder this process cannot search, a --ticket-dir that
+# does not exist, and a missing notes.md on an appraised ticket (an
+# APPRAISE done line, or a recorded assumption) are refused (exit 2).
+test_merge_check_proves_notes_absent() {
+  local rc
+  _mk
+  _notes "$_ITEM_AC"
+  # Unsearchable at depth 2 (find lists it without entering it).
+  mkdir -p "$T/repos/sub"
+  mv "$TD" "$T/repos/sub/"
+  chmod 000 "$T/repos/sub/$TID--lantern"
+  rc=0
+  _merge --log-file "$LOG" "$TID" >/dev/null 2>&1 || rc=$?
+  chmod 755 "$T/repos/sub/$TID--lantern"
+  mv "$T/repos/sub/$TID--lantern" "$TD" && rmdir "$T/repos/sub"
+  [ "$rc" = 2 ] || return 1
+  # A --ticket-dir that does not exist.
+  rc=0
+  _merge --log-file "$LOG" --ticket-dir "$T/nowhere" "$TID" >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 2 ] || return 1
+  # No notes.md, nothing appraised: no item.
+  rm -f "$TD/notes.md"
+  [ "$(_merge --log-file "$LOG" "$TID")" = "ASSUMED_AC_CHANGED=" ] || return 1
+  # No notes.md after an APPRAISE done line.
+  echo "2026-01-01T00:00:00Z|APPRAISE|appraise|done|ok" >>"$LOG"
+  rc=0
+  _merge --log-file "$LOG" "$TID" >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 2 ] || return 1
+  # No notes.md after a recorded assumption (no APPRAISE line).
+  sed -i '/|APPRAISE|/d' "$LOG"
+  printf '{"event":"assumption-recorded","data":{"key":"aaaaaaaaaaaa","ac":"-","source":"Scope"}}\n' >>"$OUTBOX"
+  rc=0
+  _merge --log-file "$LOG" "$TID" >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 2 ]
+}
+
 _qcount() {
   REPOS_ROOT="$T/repos" bash -c 'source "$1" >/dev/null 2>&1; get_open_question_count "$2" "$3" "$4"' _ \
     "$LIB_DIR/notes-parse.sh" "$TD" "$1" "${2-$LOG}"
@@ -592,6 +629,7 @@ _run "list --valid: key, criterion and source of each valid item" test_list_vali
 _run "AC numbers: canonical, ASCII only, no ac-twice dodge" test_ac_number_is_canonical
 _run "merge-check: an ambiguous, linked or odd folder is refused" test_merge_check_refuses_ambiguous_folders
 _run "merge-check: a missing or unsearchable root is refused" test_merge_check_refuses_a_bad_root
+_run "merge-check: notes.md is absent only when proven" test_merge_check_proves_notes_absent
 _run "merge-check: no outbox and no ticket folder, nothing changed" test_merge_check_nothing_to_read
 _run "merge-check: every recorded criterion, ? for an unreadable one" test_merge_check_reads_the_outbox
 _run "merge-check: open items, recorded or not; struck ones answered" test_merge_check_reads_open_items_recorded_or_not
