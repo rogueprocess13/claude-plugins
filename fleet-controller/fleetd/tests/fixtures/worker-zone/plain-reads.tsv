@@ -68,7 +68,6 @@ observer.py:poll_once	1	control: the exit record, in fleetd's own folder with tw
 observer.py:read_new_lines	2	one-user: the checked read is beside it
 openat2.py:available	1	control: /
 orchestration.py:_check_set	1	control: the pipeline's own pr-set-merge.sh
-# allow-growth: agent-assumed-questions slice B (fleet 0.143.0): the merge rule asks the pipeline's assumed-question.sh
 orchestration.py:assumed_ac_changed	1	control: the pipeline's own assumed-question.sh
 orchestration.py:_pr_repo	1	control: whether a script or file of a plugin is there
 orchestration.py:_review_route	1	control: whether a script or file of a plugin is there

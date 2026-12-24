@@ -147,7 +147,9 @@ _AM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # --log-demoted path runs plog.sh, which reads it (merge-check never logs).
 # lib/tests/test-auto-merge-env-diff.sh fails when one of those files starts
 # to read a name that is not in this list.
-_AM_ENV_NAMES="REPOS_ROOT UAT_URL BASE_BRANCH INTEGRATION_BRANCH TICKET_BRANCH UAT_POLICY AUTONOMY MERGE_POLICY TAP_LOG TICKET_ID"
+# BRANCH_SOURCE and TICKET_ENV (0.228.0): env-branches.sh, through
+# branch-resolve.sh, picks each repo's base from them (environment-branches).
+_AM_ENV_NAMES="REPOS_ROOT UAT_URL BASE_BRANCH INTEGRATION_BRANCH TICKET_BRANCH UAT_POLICY AUTONOMY MERGE_POLICY TAP_LOG TICKET_ID BRANCH_SOURCE TICKET_ENV"
 
 _am_usage() {
   echo "Usage: auto-merge.sh [--complexity C] [--autonomy A] [--merge-policy P] [--integration-branch B] [--env-file F] [--dry-run] [--set-only] <TICKET-ID> <LOG-FILE>" >&2
