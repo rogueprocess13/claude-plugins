@@ -1337,6 +1337,53 @@ test_resume_step_not_done_when_outcome_no_longer_decides() {
   return $ok
 }
 
+# The ticket was opened again after a completed run, and no new run has
+# written its META|run-id yet (fleetd adopts a first position from this
+# script before any worker starts). Each of these lines must take the
+# outcome's place: "done" here would drop a ticket a person sent back.
+test_resume_step_not_done_when_reopened_without_a_new_run() {
+  local got ok=0 name line
+  while IFS=$'\t' read -r name line; do
+    [ -n "$name" ] || continue
+    got=$(_resume_1089 "R-${name// /-}" "${_RUN1089[@]}" "$_DONE1089" \
+      "$_T1089|META|tokens|info|in=1 out=2" "$_T1089|$line")
+    [ -n "$got" ] && [ "$got" != "done" ] || { echo "  $name: ${got:-<none>}" && ok=1; }
+  done <<'CASES'
+uat-fail	META|trigger-def|info|uat-fail:{"from":"UAT","to":"Ready","adds":["rejected"],"removes":["reviewed"]}
+re-claim	META|trigger-def|info|re-claim:{"from":null,"to":null,"adds":[],"removes":["pre-approved"]}
+human-reject	META|trigger-def|info|human-reject:{"from":"Approve","to":"Todo"}
+human-approve	META|trigger-def|info|human-approve:{"from":"Approve","to":"Ready"}
+pr-iterate	META|trigger-def|info|pr-iterate:{"from":"Review","to":"Ready"}
+needs-info	META|trigger-def|info|needs-info:{"from":null,"to":null,"adds":["needs-info"]}
+cancel	META|trigger-def|info|cancel:{"from":null,"to":"Canceled"}
+a trigger this script does not know	META|trigger-def|info|some-later-trigger:{"from":"Done","to":"Ready"}
+person start	META|ticket-start|info|by=person epoch=1 from-line=9
+verify reset	META|verify-attempts-reset|info|person asked for a fresh verify
+human hold	META|human-hold|waiting|{"schema_version":1,"phase":"APPRAISE","reason":"SCOPE_UNDEFINED"}
+preamble autonomy	META|autonomy|info|auto
+preamble branch context	META|branch-context|info|base=develop;source=default;ticket=feat/x
+a META kind nobody listed	META|some-later-kind|info|x
+CASES
+  return $ok
+}
+
+# Lines flow.sh, merge-poll and the board pusher write for a finished ticket
+# leave it finished.
+test_resume_step_done_despite_closing_flow_lines() {
+  local got ok=0
+  got=$(_resume_1089 C1 "${_RUN1089[@]}" "$_DONE1089" \
+    "$_T1089|META|trigger-def|info|uat-pass:{\"from\":\"UAT\",\"to\":\"Done\"}" \
+    "$_T1089|META|verdict-gate|warn|UNARMED trigger=uat-pass — no verifier result" \
+    "$_T1089|META|flow-warn|warn|EMIT_FAILED event=uat-passed rev=9 rc=1; kept as pending_event")
+  [ "$got" = "done" ] || { echo "  uat-pass: $got" && ok=1; }
+  got=$(_resume_1089 C2 "${_RUN1089[@]}" "$_DONE1089" \
+    "$_T1089|META|trigger-def|info|merge-observed:{\"from\":\"Review\",\"to\":\"Done\"}" \
+    "$_T1089|META|pr-merged|info|PR#61 merged" \
+    "$_T1089|META|board-projection|fail|linear: state not found")
+  [ "$got" = "done" ] || { echo "  merge-observed: $got" && ok=1; }
+  return $ok
+}
+
 # ── dispatch ──────────────────────────────────────────────────────────────────
 
 FILTER="${1:-}"
@@ -2186,6 +2233,8 @@ for fn in \
   test_resume_step_not_done_when_genuine_step_follows_outcome \
   test_resume_step_done_despite_bookkeeping_after_outcome \
   test_resume_step_not_done_when_outcome_no_longer_decides \
+  test_resume_step_not_done_when_reopened_without_a_new_run \
+  test_resume_step_done_despite_closing_flow_lines \
   test_verify_checkpoint_current_attempt \
   test_verify_from_is_never_checkpoint \
   test_verify_checkpoint_previous_attempt_ignored \

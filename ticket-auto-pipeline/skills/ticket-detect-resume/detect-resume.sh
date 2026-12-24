@@ -71,26 +71,46 @@ fi
 
 CURRENT_SCHEMA_VERSION=1
 
-# Lines that, written after the last `META|outcome|info|completed:` line,
-# mean that outcome no longer decides (GitHub #1089): a new run (`META|run-id`,
-# written by run-identity.sh at every run start, or a line of a pipeline
-# phase), a later outcome, or a later gate-held, gate-stop or dead-letter
-# marker. Any other line after it (tokens, model, verifier-result,
-# trigger-def, worker-exit, fleet-restart, a person's merge note, log notes,
-# MAINTENANCE steps) is bookkeeping of a finished run and leaves the outcome
-# in force. The same rule as fleet-detect.sh's `_POST_OUTCOME_RUN_PHASES` /
-# `_POST_OUTCOME_DECISIVE_META` and fleetd/supervisor.py's twins; change all
-# three together. Replaces the allowlist `_DONE_TRAILING_META_ALLOWLIST`
-# (lib/tests/test-detect-resume.sh holds this copy to the
-# cases of fleetd/tests/test_terminal_trailing_lines.py).
-_POST_OUTCOME_SUPERSEDES='^[^|]*\|((APPRAISE|EXEC|GATE|IMPLEMENT|VERIFY|PR-REVIEW)\||META\|(run-id|outcome|gate-held|gate-stop|dead-letter)\|)'
+# Lines that may follow the last `META|outcome|info|completed:` line and
+# leave it in force: bookkeeping of the finished run. An allowlist on
+# purpose: any line that is not listed here takes the outcome's place, so a
+# new kind of line makes a finished ticket run STEP_6 once more (harmless)
+# and never makes a ticket that was opened again read as done. fleetd adopts
+# a first position from this script before any worker has written a new
+# `META|run-id`, so "a new run writes run-id first" is not enough.
+#
+# Bookkeeping (allowed):
+#   - every MAINTENANCE line (GitHub #1089: document, wiki, retro and
+#     prescan steps keep writing after the outcome line);
+#   - META worker-exit, fleet-restart, fleet-intervention (fleetd's and
+#     fleet-controller's notes about a worker or a restart decision, #314),
+#     manual-merge, pr-merged (a merge after completion, #395), schema,
+#     migration (this script's own notices), tokens, cache-tokens, model,
+#     verifier-result, log-misroute (#1089), board-projection,
+#     board-dead-letter (the tracker projection of events already written);
+#   - META trigger-def of the two triggers that close a finished ticket,
+#     uat-pass and merge-observed, and the lines flow.sh writes beside any
+#     trigger (flow-env, flow-warn, flow-refused, fence-guard, precondition,
+#     verdict-gate, verdict-override): the trigger-def line itself decides.
+# The ticket was opened again (not allowed, each has a test): a line of a
+# pipeline phase, META run-id, a later outcome, gate-held, gate-stop,
+# dead-letter, the trigger-def of any other trigger (uat-fail, re-claim,
+# human-reject, human-approve, pr-iterate, needs-info, ...), ticket-start,
+# verify-attempts-reset, human-hold, and a preamble line (autonomy,
+# branch-context, title, version).
+#
+# Stricter than fleet-detect.sh's `_terminal_decision_line` and
+# fleetd/supervisor.py's `_TerminalDecisionScan`, which let every line stand
+# but a phase line and META run-id, gate-held, gate-stop, dead-letter. Every
+# "done" case of fleetd/tests/test_terminal_trailing_lines.py is "done" here
+# too (lib/tests/test-detect-resume.sh). Replaces
+# `_DONE_TRAILING_META_ALLOWLIST`.
+_DONE_TRAILING_ALLOWED='^([^|]*\|(MAINTENANCE\||META\|(worker-exit|fleet-restart|fleet-intervention|manual-merge|pr-merged|schema|migration|tokens|cache-tokens|model|verifier-result|log-misroute|board-projection|board-dead-letter|flow-env|flow-warn|flow-refused|fence-guard|precondition|verdict-gate|verdict-override)\||META\|trigger-def\|[^|]*\|(uat-pass|merge-observed)(:|$))|[[:space:]]*$)'
 
 # _log_effectively_done <log_file>
-# True when the LAST `META|outcome|info|completed:` line in the log is not
-# superseded by a later line of the kinds above, so the "done" shortcut
-# still fires when bookkeeping is the log's literal last line (GitHub #314:
-# without this a fully-completed ticket reads as unfinished on the next
-# detect-resume.sh call).
+# True when every line after the LAST `META|outcome|info|completed:` line is
+# bookkeeping by the list above, so the "done" shortcut still fires when the
+# outcome is not the log's literal last line (GitHub #314, #1089).
 _log_effectively_done() {
   local log_view="$1"
   local outcome_lineno
@@ -99,7 +119,7 @@ _log_effectively_done() {
 
   # grep reads to the end (no -q): tail is never cut off under pipefail.
   if tail -n "+$((outcome_lineno + 1))" "$log_view" 2>/dev/null |
-    grep -E "$_POST_OUTCOME_SUPERSEDES" >/dev/null; then
+    grep -vE "$_DONE_TRAILING_ALLOWED" >/dev/null; then
     return 1
   fi
   return 0
