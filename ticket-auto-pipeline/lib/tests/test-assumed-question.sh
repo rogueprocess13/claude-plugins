@@ -500,6 +500,24 @@ test_merge_check_refuses_a_bad_root() {
   [ "$(cd "$T/repos" && env -u REPOS_ROOT bash "$AQ" merge-check --log-file "$LOG" "$TID")" = "ASSUMED_AC_CHANGED=1" ]
 }
 
+# No ticket folder at all: "nothing to read" only with a clean log and no
+# recorded assumption.
+test_merge_check_no_folder_needs_proof() {
+  local rc
+  _mk
+  rm -rf "$TD"
+  [ "$(_merge --log-file "$LOG" "$TID")" = "ASSUMED_AC_CHANGED=" ] || return 1
+  echo "2026-01-01T00:00:00Z|APPRAISE|appraise|done|ok" >>"$LOG"
+  rc=0
+  _merge --log-file "$LOG" "$TID" >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 2 ] || return 1
+  sed -i '/|APPRAISE|/d' "$LOG"
+  printf '{"event":"assumption-recorded","data":{"key":"aaaaaaaaaaaa","ac":"-","source":"Scope"}}\n' >>"$OUTBOX"
+  rc=0
+  _merge --log-file "$LOG" "$TID" >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 2 ]
+}
+
 # Security review of slice B: notes.md counts as absent only when that is
 # proven. A ticket folder this process cannot search, a --ticket-dir that
 # does not exist, and a missing notes.md on an appraised ticket (an
@@ -630,6 +648,7 @@ _run "AC numbers: canonical, ASCII only, no ac-twice dodge" test_ac_number_is_ca
 _run "merge-check: an ambiguous, linked or odd folder is refused" test_merge_check_refuses_ambiguous_folders
 _run "merge-check: a missing or unsearchable root is refused" test_merge_check_refuses_a_bad_root
 _run "merge-check: notes.md is absent only when proven" test_merge_check_proves_notes_absent
+_run "merge-check: no ticket folder is nothing only when not appraised" test_merge_check_no_folder_needs_proof
 _run "merge-check: no outbox and no ticket folder, nothing changed" test_merge_check_nothing_to_read
 _run "merge-check: every recorded criterion, ? for an unreadable one" test_merge_check_reads_the_outbox
 _run "merge-check: open items, recorded or not; struck ones answered" test_merge_check_reads_open_items_recorded_or_not

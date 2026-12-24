@@ -516,13 +516,13 @@ _aq_merge_check() {
     echo "assumed-question: cannot search the ticket folder $td" >&2
     return 2
   fi
-  # No notes.md at all (not even a link of that name) holds no item, unless
-  # the ticket was appraised (an APPRAISE done line in the log, or an
-  # assumption-recorded event): then notes.md should be there, and its
-  # absence is not proof of no item.
-  if [ -n "$td" ] && [ ! -e "$td/notes.md" ] && [ ! -L "$td/notes.md" ]; then
+  # No ticket folder, or no notes.md at all (not even a link of that name),
+  # holds no item, unless the ticket was appraised (an APPRAISE done line in
+  # the log, or an assumption-recorded event): then notes.md should be
+  # there, and its absence is not proof of no item.
+  if [ -z "$td" ] || { [ ! -e "$td/notes.md" ] && [ ! -L "$td/notes.md" ]; }; then
     if [ "$recorded" = 1 ]; then
-      echo "assumed-question: $td/notes.md is missing after assumptions were recorded" >&2
+      echo "assumed-question: the notes of $AQ_MTID are missing after assumptions were recorded" >&2
       return 2
     fi
     mlog="$AQ_LOG"
@@ -533,7 +533,7 @@ _aq_merge_check() {
         return 2
       fi
       if grep -qE '^[^|]*\|APPRAISE\|[^|]*\|done\|' "$log_view" 2>/dev/null; then
-        echo "assumed-question: $td/notes.md is missing after the ticket was appraised" >&2
+        echo "assumed-question: the notes of $AQ_MTID are missing after the ticket was appraised" >&2
         return 2
       fi
     fi

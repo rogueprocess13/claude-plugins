@@ -76,7 +76,8 @@ slice B; next.md Step 37).
   fails, a fence is left open, or a tagged line anywhere in notes.md (any
   bullet marker or indent) has no report of its own. merge-check reads a
   missing notes.md as "no item" only in a ticket folder it can list and
-  enter, and never after an APPRAISE done line or a recorded assumption.
+  enter, and never after an APPRAISE done line or a recorded assumption;
+  the same holds when no ticket folder is found at all.
 - fleetd: helper row `assumed-merge`; `lib/assumed-question.sh` is in the
   script root list. `fleet-controller/requires.tsv` raises the pipeline
   minimum to 0.227.0.
