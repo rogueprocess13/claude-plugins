@@ -334,13 +334,37 @@ _veu_touched_repos() {
   return 0
 }
 
+# _veu_fe_has_branch <tickets_root> <branch>: gateway-fe is a repo under
+# REPOS_ROOT and has the ticket branch, on origin or locally.
+_veu_fe_has_branch() {
+  local rel
+  rel=$(_veu_resolve_repo gateway-fe "$1") || return 1
+  git -C "$REPOS_ROOT/$rel" fetch origin "$2" >/dev/null 2>&1 || true
+  git -C "$REPOS_ROOT/$rel" rev-parse --verify -q "refs/remotes/origin/$2" >/dev/null ||
+    git -C "$REPOS_ROOT/$rel" rev-parse --verify -q "refs/heads/$2" >/dev/null
+}
+
 veu_worktrees() { # tid branch services tickets_root claude_md
   local tid="$1" _branch="$2" _verify_services="$3" tickets_root="$4" claude_md="$5"
   verify_env_init "$tid" "$claude_md" || {
     _veu_stop "VERIFY_WORKTREE_FAILED — REPOS_ROOT unresolved" "REPOS_ROOT could not be resolved — see stderr above."
     return 1
   }
-  [ -n "$_verify_services" ] || _verify_services=$(_veu_all_repos "$tickets_root" "$_branch")
+  if [ -z "$_verify_services" ]; then
+    _verify_services=$(_veu_all_repos "$tickets_root" "$_branch")
+  else
+    # With a service list veu_start always restarts gateway-fe too, and
+    # Step 1.6a never lists it: it gets a worktree when it has the branch,
+    # so it is not restarted from the primary checkout.
+    case " $_verify_services " in
+    *" gateway-fe "*) ;;
+    *)
+      if _veu_fe_has_branch "$tickets_root" "$_branch"; then
+        _verify_services="$_verify_services gateway-fe"
+      fi
+      ;;
+    esac
+  fi
   local _wt_count=0 _svc _repo_path _wt
   local _rel
   for _svc in $_verify_services; do

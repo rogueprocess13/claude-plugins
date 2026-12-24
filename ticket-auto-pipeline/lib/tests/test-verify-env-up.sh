@@ -635,6 +635,35 @@ _same "lock: acquires and logs" "0|TS|VERIFY|verify-lock|done|acquired" "$rc|$(_
 _same "lock: still held after the call returns" "$TID" "$(_lock_ticket)"
 _ws_rm
 
+echo "=== stage 3: gateway-fe gets a worktree when a service list restarts it ==="
+# Step 1.6a never lists gateway-fe, and env-start.sh --restart always names
+# it. A ticket that changed svc-a and gateway-fe must serve both from the
+# ticket's worktrees; a gateway-fe without the ticket branch gets none.
+for fe in branch no-branch; do
+  _ws_new
+  _mk_repo svc-a
+  _mk_repo gateway-fe
+  if [ "$fe" = no-branch ]; then
+    git -C "$WS/repos/gateway-fe" branch -qD "$VE_BRANCH"
+    git -C "$WS/repos/gateway-fe" push -q origin --delete "$VE_BRANCH" 2>/dev/null || true
+  fi
+  export STUB_SERVED_RC=0 STUB_SERVED_MSG='port 3000: ok' STUB_PORTS=3000
+  rc=0
+  (cd "$WS" && bash "$VEU" up "$TID" --branch "$VE_BRANCH" --services "svc-a" --tickets-root "$WS/tickets" --local-url "http://localhost:3000") 2>"$WS/err" || rc=$?
+  _up_unenv
+  _same "gateway-fe ($fe): exit" 0 "$rc"
+  grep -q '^args: --restart svc-a gateway-fe$' "$STUB_CALLS" && _ok "gateway-fe ($fe): restart list unchanged" || _ko "gateway-fe ($fe): $(cat "$STUB_CALLS" 2>/dev/null)"
+  grep -q "^VERIFY_REPO_PATH_SVC_A=$WS/repos/.verify-worktrees/svc-a/$TID\$" "$STUB_CALLS" && _ok "gateway-fe ($fe): svc-a worktree exported" || _ko "gateway-fe ($fe): $(cat "$STUB_CALLS" 2>/dev/null)"
+  if [ "$fe" = branch ]; then
+    grep -q "^VERIFY_REPO_PATH_GATEWAY_FE=$WS/repos/.verify-worktrees/gateway-fe/$TID\$" "$STUB_CALLS" &&
+      _ok "gateway-fe (branch): env-start.sh gets the ticket's gateway-fe worktree" || _ko "gateway-fe (branch): $(cat "$STUB_CALLS" 2>/dev/null)"
+  else
+    ! grep -q '^VERIFY_REPO_PATH_GATEWAY_FE=' "$STUB_CALLS" && ! grep -q 'gate-stop' "$TAP_LOG" &&
+      _ok "gateway-fe (no-branch): no worktree, no stop" || _ko "gateway-fe (no-branch): $(cat "$STUB_CALLS" "$TAP_LOG" 2>/dev/null)"
+  fi
+  _ws_rm
+done
+
 echo "=== usage ==="
 _ws_new
 rc=0
