@@ -712,10 +712,17 @@ merge_blocked_reason() {
   # rule, so a changed criterion waits for a person in an epic too.
   local assumed_reason
   assumed_reason=$(merge_assumption_reason "$ticket_id" "$log_file")
+  # environment-branches (owner decision Q2): an environment ticket's pull
+  # request always waits for a person, in every mode; no epic rule or
+  # Merge Policy loosens it.
+  local env_reason
+  env_reason=$(merge_env_ticket_reason "$ticket_id" "$log_file")
   if [ -n "$autonomy" ] && [ "$autonomy" != "auto" ] && [ "$autonomy" != "semi-auto" ]; then
     echo "pipeline autonomy=${autonomy} requires human merge"
   elif [ -n "$assumed_reason" ]; then
     echo "$assumed_reason"
+  elif [ -n "$env_reason" ]; then
+    echo "$env_reason"
   elif merge_epic_child_check "$ticket_id" "$log_file" "$pr_pair"; then
     # auto-mode-epic-child-merge (D2): a child's pull request into its epic
     # branch, in auto mode. Merge Policy, complexity and outcome are not
@@ -752,6 +759,82 @@ merge_blocked_reason() {
     # set, not known, or no facts to say: a person merges. Off: nothing.
     [ -n "$reason" ] || reason=$(_merge_cf_pr_reason "$ticket_id" "$log_file" "$pr_pair")
     echo "$reason"
+  fi
+  return 0
+}
+
+# merge_env_ticket_reason <TID> [LOG] — the merge rule's block for an
+# environment ticket (environment-branches, owner decision Q2). Prints
+#   environment ticket (env=<b>) requires human merge
+# when any of these is set: TICKET_ENV (the env file), the ticket manifest's
+# `env` or `env_carry`, the `env=` field of the log's last
+# META|branch-context line. Prints
+#   environment ticket (env=unreadable) requires human merge
+# when a source that is there cannot be read: the manifest read exits 2
+# (refused, malformed JSON, a link or not a regular file), or the log is
+# there and refused by wz_view, is not a regular file or cannot be read.
+# "Not there" is not "cannot be read": no manifest (exit 1), no log file, a
+# log with no branch-context line, and a line with no `env` field all read
+# as "no environment" (REPOS_ROOT unset or the id not a ticket id: there is
+# no store; with one, an index naming no valid initiative, exit 3, blocks),
+# so a ticket that never had one, whose files read
+# cleanly, passes. fleetd's copy is orchestration.merge_env_reason; table
+# rows env-ticket, env-empty, env-manifest and env-unreadable hold the two
+# equal. Known limit: with one Linux user a worker can edit both sources.
+merge_env_ticket_reason() {
+  local tid="${1:-}" log="${2:-}" env="${TICKET_ENV:-}" v rc line field fields=()
+  # A manifest store is asked when there is one: REPOS_ROOT resolves and the
+  # id is a ticket id. Then only "no manifest" (exit 1) is not a block; an
+  # index naming no valid initiative (exit 3) is a malformed file.
+  local store=0
+  if [ -z "$env" ] && [ -n "$tid" ] && [[ "$tid" =~ ^_?[A-Za-z0-9][-A-Za-z0-9]*$ ]] &&
+    [ -n "${REPOS_ROOT:-}" ]; then
+    store=1
+    declare -f get_ticket_manifest_field >/dev/null 2>&1 || env=unreadable
+  fi
+  if [ -z "$env" ] && [ "$store" = 1 ]; then
+    # The reader takes a link at the manifest or its index for "no manifest"
+    # with one user; here it is a file that cannot be trusted, as in fleetd.
+    local p
+    for p in "$REPOS_ROOT/.ticket-auto/initiatives/_index/$tid.initiative" \
+      "$(get_ticket_manifest_path "$tid" 2>/dev/null)"; do
+      [ -n "$p" ] || continue
+      if [ -L "$p" ] || { [ -e "$p" ] && [ ! -f "$p" ]; }; then env=unreadable; fi
+    done
+  fi
+  if [ -z "$env" ] && [ "$store" = 1 ]; then
+    for field in env env_carry; do
+      rc=0
+      v=$(get_ticket_manifest_field "$tid" "$field" 2>/dev/null) || rc=$?
+      if [ "$rc" != 0 ] && [ "$rc" != 1 ]; then
+        env=unreadable
+        break
+      fi
+      [ "$rc" = 0 ] || v=""
+      case "$v" in "" | null | '""' | '{}') continue ;; esac
+      if [ "$field" = env ]; then env="$v"; else env=carry; fi
+      break
+    done
+  fi
+  if [ -z "$env" ] && [ -n "$log" ] && { [ -e "$log" ] || [ -L "$log" ]; }; then
+    if [ -L "$log" ] || [ ! -f "$log" ] || ! wz_view "$log" || [ ! -r "$_WZ_PATH" ]; then
+      env=unreadable
+    else
+      line=$(grep '|META|branch-context|info|' "$_WZ_PATH" 2>/dev/null | tail -n 1 | cut -d'|' -f5-)
+      IFS=';' read -ra fields <<<"$line"
+      for field in "${fields[@]}"; do
+        case "$field" in env=*) env="${field#env=}" ;; esac
+      done
+    fi
+  elif [ -z "$env" ] && [ -n "$log" ] && wz_on && ! wz_view "$log"; then
+    # Two-user: a folder above the log hides whether it is there.
+    env=unreadable
+  fi
+  if [ -n "$env" ]; then
+    # Only the characters of a branch name are shown; a value with none of
+    # them still blocks.
+    v="${env//[!A-Za-z0-9._\/-]/}"
+    echo "environment ticket (env=${v:-invalid}) requires human merge"
   fi
   return 0
 }

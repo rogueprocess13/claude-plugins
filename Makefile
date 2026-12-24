@@ -147,6 +147,8 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-review-notes.sh
 	bash ticket-auto-pipeline/lib/tests/test-epic-review-notes.sh
 	bash ticket-auto-pipeline/lib/tests/test-epic-cleanup-sweep.sh
+	bash ticket-auto-pipeline/lib/tests/test-env-tickets.sh
+	bash ticket-auto-pipeline/lib/tests/test-env-carry.sh
 	bash ticket-auto-pipeline/lib/tests/test-plan-append-review.sh
 	bash ticket-auto-pipeline/lib/tests/test-router-step.sh
 	bash ticket-auto-pipeline/lib/tests/test-pr-feedback-check.sh

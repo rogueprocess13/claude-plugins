@@ -17,6 +17,39 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.229.0 (2026-12-25) — environment tickets: a merge into a work branch is carried to each environment
+
+With fleet-controller 0.144.1 (openspec change `environment-branches`, PR 2;
+it builds on PR 1, the per-repo branch lookup, 0.228.0 and fleet 0.144.0).
+
+- New `lib/env-tickets.sh`. After a source ticket's pull request merges into
+  an environment repo's work branch, it creates one held environment ticket
+  per other branch of the repo's `REPO_ENV_BRANCHES` list, through
+  `create.sh --type chore --kind enabler --parent <source>` (parent link
+  only). Title `<repo>: carry <TID> to <branch>`; body the merged commits read
+  from GitHub, then the branch's note or the fixed line "No note: check the
+  values for this environment.". A note `Applies: no` makes no ticket.
+  Per-ticket lock and state file, a nonce marker for adoption as in the epic
+  cleanup sweep, three tries, one notice on the final failure; never blocks
+  the source. Called by `pr-merge-gate.sh`, `auto-merge.sh`, `merge-poll.sh`
+  after `merge-observed`, and `merge_poll_sweep`. `META|env-tickets` lines go
+  to `runs.jsonl` once the source's run is closed.
+- New `lib/env-carry.sh` and ticket-implement `references/env-carry.md`: an
+  environment ticket refuses any repo but its environment repo, cherry-picks
+  its commits with `-x` onto `origin/<branch>`, skips one already carried,
+  and stops on any conflict (gate-stops `ENV_REPO_REFUSED`,
+  `ENV_CHERRY_PICK_CONFLICT`, `ENV_CARRY_UNREADABLE`).
+- `verify-mode.sh`: an environment ticket is `build-only`
+  (`VERIFY_MODE_OVERRIDE=environment-ticket`); no `env-start.sh`.
+- Merge rule (owner decision Q2): an environment ticket's pull request
+  always waits for a person, in every mode, and no epic Merge Policy loosens
+  it. `merge_env_ticket_reason` in `branch-resolve.sh`, fleetd's
+  `decide_merge` (`MergeInputs.env`); table rows `env-ticket`, `env-empty`, `env-manifest`, `env-unreadable`.
+- `set_ticket_env_carry` in `lib/manifest-write.sh` writes the manifest's
+  `env` and `env_carry`.
+- Two-user deployment (Q1): control creates no environment ticket; one log
+  line and one notice per pull request. Known limit.
+
 ## 0.228.0 (2026-12-24) — environment repos: each repo of a ticket gets its own base
 
 With fleet-controller 0.144.0 and ticket-planner 0.96.0 (openspec change
