@@ -21,6 +21,8 @@
 #       Last line PROCEED, or DEDUP (an audit comment already exists: the item
 #       is marked done). Exit 0 either way.
 #   ticket-audit-exec.sh done|failed <file> <ticket-id>
+#       `done` marks the ticket's item of the current phase only (Phase
+#       needs-info: the Needs Info section; later: Structural and Drift).
 #   ticket-audit-exec.sh advance <file> <needs-info-done|structural-done>
 #   ticket-audit-exec.sh archive <file>
 #       Archives when no item is pending (prints ARCHIVE_PATH), else prints
@@ -206,7 +208,51 @@ parse_checklist() {
 
 # ── File mutations ──────────────────────────────────────────────────────────────
 
-# write_ahead_mark <file> <ticket_id>
+# _tae_item_lines <file> <ticket_id> <needs-info|structural>
+# Prints the line number of each item of the ticket in the sections
+# parse_checklist reads as that kind (the same section rules).
+_tae_item_lines() {
+  local file="$1" tid="$2" kind="$3" line n=0 in_section="none"
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    if [[ "$line" =~ ^##\ Needs\ Info ]]; then
+      in_section="needs-info"
+    elif [[ "$line" =~ ^##\ (Structural|Drift) ]]; then
+      in_section="structural"
+    elif [[ "$line" =~ ^##\ (Goal\ Context|Ticket\ Inventory|Audit\ Summary) ]]; then
+      in_section="none"
+    elif [ "$in_section" = "$kind" ] && [[ "$line" == "- ["?"] $tid "* ]]; then
+      echo "$n"
+    fi
+  done <"$file"
+}
+
+# _tae_mark <file> <ticket_id> <kind> <from> <to>
+# Rewrites the state of the ticket's items from <from> (a sed bracket
+# atom) to <to>: with a kind only in that kind's sections, so the same
+# ticket's item in the other section keeps its state; with no kind on
+# every line of the ticket (the callers from before the kind existed).
+_tae_mark() {
+  local file="$1" tid="$2" kind="$3" from="$4" to="$5" n
+  if [ -z "$kind" ]; then
+    sed -i "s/^- \[$from\] \($tid \)/- [$to] \1/" "$file"
+    return
+  fi
+  for n in $(_tae_item_lines "$file" "$tid" "$kind"); do
+    sed -i "${n}s/^- \[$from\] /- [$to] /" "$file"
+  done
+}
+
+# _tae_phase_kind <file>
+# The kind of item the file's Phase header says is being worked on.
+_tae_phase_kind() {
+  case "$(grep -m1 '^Phase:' "$1" 2>/dev/null | sed 's/^Phase: *//' | tr -d '\r')" in
+  needs-info-done | structural-done) echo "structural" ;;
+  *) echo "needs-info" ;;
+  esac
+}
+
+# write_ahead_mark <file> <ticket_id> [needs-info|structural]
 # Marks item as in-progress: "- [ ] TICKET" or "- [>] TICKET" → "- [>] TICKET"
 # Idempotent — no-op if already [>] or [x] or [!].
 write_ahead_mark() {
@@ -219,17 +265,17 @@ write_ahead_mark() {
   fi
 
   # Only change [ ] → [>]; leave [x], [!], [>] alone
-  sed -i "s/^- \[ \] \($tid \)/- [>] \1/" "$file"
+  _tae_mark "$file" "$tid" "${3:-}" " " ">"
   echo "write_ahead_mark: $tid marked [>]"
 }
 
-# mark_item_done <file> <ticket_id>
+# mark_item_done <file> <ticket_id> [needs-info|structural]
 # Marks an in-progress or pending item as complete.
 mark_item_done() {
   local file="$1"
   local tid="$2"
 
-  sed -i "s/^- \[.\] \($tid \)/- [x] \1/" "$file"
+  _tae_mark "$file" "$tid" "${3:-}" "." "x"
   echo "mark_item_done: $tid marked [x]"
 }
 
@@ -352,9 +398,9 @@ _tae_cli() {
   start)
     [ $# -eq 4 ] || return 2
     case "$4" in needs-info | structural) ;; *) return 2 ;; esac
-    write_ahead_mark "$1" "$2"
+    write_ahead_mark "$1" "$2" "$4"
     if bash "$lib/audit-comment-guard.sh" "$2" "$3:$2:$4" >/dev/null 2>&1; then
-      mark_item_done "$1" "$2"
+      mark_item_done "$1" "$2" "$4"
       echo "DEDUP"
     else
       echo "PROCEED"
@@ -362,7 +408,7 @@ _tae_cli() {
     ;;
   done)
     [ $# -eq 2 ] || return 2
-    mark_item_done "$1" "$2"
+    mark_item_done "$1" "$2" "$(_tae_phase_kind "$1")"
     ;;
   failed)
     [ $# -eq 2 ] || return 2

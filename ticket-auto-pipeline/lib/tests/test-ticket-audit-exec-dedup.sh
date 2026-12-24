@@ -369,6 +369,88 @@ test_single_ticket_has_only_itself_in_all_tids() {
   fi
 }
 
+# ── One ticket id in both sections ────────────────────────────────────────────
+
+# setup_two_section_recfile <tmpdir> — the same ticket under Needs Info and
+# under Structural and Drift. Echoes the file path.
+setup_two_section_recfile() {
+  local recfile="$1/recommendations/test-two-sections.md"
+  cat >"$recfile" <<'EOF'
+# Audit Recommendations: two-sections
+Source: two-src
+Generated: 2026-06-07T12:00:00Z
+Phase: needs-info
+
+## Needs Info
+- [ ] WIL-78 — needs-info: missing repro steps
+- [ ] WIL-79 — needs-info: scope unclear
+
+## Structural
+- [ ] WIL-78 — split candidate: too large
+
+## Drift
+- [ ] WIL-79 — drift: references payment flow
+EOF
+  echo "$recfile"
+}
+
+_tae_cli_real() { bash "$PLUGIN_LIB/ticket-audit-exec.sh" "$@" </dev/null; }
+
+test_done_in_needs_info_phase_keeps_structural_item() {
+  setup_mock_env
+  local recfile out
+  recfile=$(setup_two_section_recfile "$_TEST_TMPDIR")
+
+  _tae_cli_real done "$recfile" WIL-78 >/dev/null
+  out=$(_tae_cli_real run --file "$recfile")
+  cleanup
+  [ "$(grep -c '^ITEM=structural|pending|WIL-78|' <<<"$out")" = 1 ] || {
+    echo "structural WIL-78 must still be pending: $out"
+    return 1
+  }
+  ! grep -q '^ITEM=needs-info|[a-z]*|WIL-78|' <<<"$out" || return 1
+  grep -qx 'PENDING_NEEDS_INFO=1' <<<"$out" && grep -qx 'PENDING_STRUCTURAL=2' <<<"$out"
+}
+
+test_done_in_structural_phase_keeps_needs_info_item() {
+  setup_mock_env
+  local recfile
+  recfile=$(setup_two_section_recfile "$_TEST_TMPDIR")
+
+  # A needs-info item left failed by run 1 must not turn [x] in run 2.
+  sed -i 's/^- \[ \] WIL-79 — needs-info/- [!] WIL-79 — needs-info/' "$recfile"
+  _tae_cli_real advance "$recfile" needs-info-done >/dev/null
+  _tae_cli_real done "$recfile" WIL-79 >/dev/null
+  local ok=0
+  grep -q '^- \[!\] WIL-79 — needs-info' "$recfile" && grep -q '^- \[x\] WIL-79 — drift' "$recfile" &&
+    grep -q '^- \[ \] WIL-78 — split' "$recfile" || ok=1
+  [ "$ok" = 0 ] || cat "$recfile"
+  cleanup
+  return "$ok"
+}
+
+test_start_marks_only_its_own_section() {
+  setup_mock_env
+  local recfile ok=0 lib out
+  recfile=$(setup_two_section_recfile "$_TEST_TMPDIR")
+  # A lib copy with the guard stub, as the CLI calls the guard beside itself.
+  lib="$_TEST_TMPDIR/libcopy"
+  mkdir -p "$lib"
+  cp "$PLUGIN_LIB/ticket-audit-exec.sh" "$PLUGIN_LIB/config.sh" "$_TEST_TMPDIR/lib/audit-comment-guard.sh" "$lib/"
+
+  out=$(bash "$lib/ticket-audit-exec.sh" start "$recfile" WIL-78 two-src structural </dev/null | tail -1)
+  [ "$out" = PROCEED ] && grep -q '^- \[>\] WIL-78 — split' "$recfile" &&
+    grep -q '^- \[ \] WIL-78 — needs-info' "$recfile" || ok=1
+  # Dedup hit for the needs-info item: only that item is marked done.
+  echo "found" >"$_TEST_GUARD_RESPONSE"
+  out=$(bash "$lib/ticket-audit-exec.sh" start "$recfile" WIL-78 two-src needs-info </dev/null | tail -1)
+  [ "$out" = DEDUP ] && grep -q '^- \[x\] WIL-78 — needs-info' "$recfile" &&
+    grep -q '^- \[>\] WIL-78 — split' "$recfile" || ok=1
+  [ "$ok" = 0 ] || cat "$recfile"
+  cleanup
+  return "$ok"
+}
+
 # ── dispatch ──────────────────────────────────────────────────────────────────
 
 FILTER="${1:-}"
@@ -382,7 +464,10 @@ for fn in \
   test_multi_ticket_extraction_merge_candidate \
   test_detail_clean_strips_finding_type_prefix \
   test_comment_body_no_redundancy \
-  test_single_ticket_has_only_itself_in_all_tids; do
+  test_single_ticket_has_only_itself_in_all_tids \
+  test_done_in_needs_info_phase_keeps_structural_item \
+  test_done_in_structural_phase_keeps_needs_info_item \
+  test_start_marks_only_its_own_section; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
 done
