@@ -5614,6 +5614,10 @@ class Supervisor:
         self._reconcile_unanswered = set()
         self._reconcile_again_at = 0.0
         self._reconcile_again_wait = 0
+        # Epic stops that run now (`stop_epic`), and the tickets whose
+        # reap-time reconcile waits for them to end.
+        self._epic_stops_running = 0
+        self._reconcile_after_stop = []
         # Gate hold intake's own cadence (tracker-inbound-approval, Track B
         # Phase B4) — tracked separately from both timers above, same
         # `None`-means-never-run-yet convention.
@@ -11032,7 +11036,9 @@ class Supervisor:
         and writes the stop-file, all under the epic-scoped dispatch lock.
         The subprocess runs OUTSIDE _state_lock (kill escalations take
         grace periods and must not freeze the main loop); only the
-        child-table update below is locked.
+        child-table update below is locked. While it runs the queue pass
+        starts no worker and a reaped worker's reconcile waits: the stop
+        file is written only after the kills.
 
         Returns {'purged': [...], 'killed': [...], 'pinned': [...], 'message': str}.
         """
@@ -11050,14 +11056,20 @@ class Supervisor:
             'fleet_stop_initiative "$FLEET_STOP_EPIC" "$FLEET_STOP_REASON" '
             '"$FLEET_STOP_STATE_DIR"'
         )
-        rc, stdout, stderr = self._bash_dispatch(
-            [bash_cmd, str(dispatch_script)],
-            extra_env={
-                'FLEET_STOP_EPIC': str(epic_id),
-                'FLEET_STOP_REASON': str(reason),
-                'FLEET_STOP_STATE_DIR': str(self._state_dir),
-            },
-        )
+        with self._state_lock:
+            self._epic_stops_running += 1
+        try:
+            rc, stdout, stderr = self._bash_dispatch(
+                [bash_cmd, str(dispatch_script)],
+                extra_env={
+                    'FLEET_STOP_EPIC': str(epic_id),
+                    'FLEET_STOP_REASON': str(reason),
+                    'FLEET_STOP_STATE_DIR': str(self._state_dir),
+                },
+            )
+        finally:
+            with self._state_lock:
+                self._epic_stops_running -= 1
 
         purged, killed, pinned = [], [], []
         # End-anchored: with lazy groups an unanchored search would stop at
@@ -11196,6 +11208,16 @@ class Supervisor:
         _spawn_backend.get().poll()
         with self._state_lock:
             non_terminal_tids = self._reap_children_locked()
+            # An epic stop writes its stop file only after its kills: a
+            # worker reaped before that is reconciled once the stop has
+            # ended, when the stop file can pin it.
+            if self._epic_stops_running:
+                self._reconcile_after_stop.extend(non_terminal_tids)
+                non_terminal_tids = []
+            elif self._reconcile_after_stop:
+                non_terminal_tids = (
+                    self._reconcile_after_stop + non_terminal_tids)
+                self._reconcile_after_stop = []
         self._drain_offlock()
         for tid in non_terminal_tids:
             _notify_worker_event(
@@ -11460,6 +11482,10 @@ class Supervisor:
             # deployment file: never blocks.
             return set()
         if self._enforce_busy():
+            return set()
+        if self._epic_stops_running:
+            # The stop file that pins the epic's tickets is not written
+            # yet: nothing starts until the stop has ended.
             return set()
 
         active_count = len(self._children)

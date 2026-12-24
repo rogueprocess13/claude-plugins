@@ -2120,6 +2120,76 @@ class SpawnAndReapTest(unittest.TestCase):
             return json.loads(run_file.read_text())
         return None
 
+    def test_a_worker_killed_by_an_epic_stop_is_not_started_again(self):
+        """While the bash stop runs, its stop file is not written yet. A
+        worker it killed, reaped by the main loop in that time, is not
+        queued and started again: nothing starts while a stop runs, and the
+        reconcile of what was reaped waits for the stop file."""
+        from fleetd import supervisor as sup_mod
+        from fleetd.supervisor import Supervisor
+
+        sup = Supervisor(
+            state_dir=str(self.workspace),
+            pidfile=str(self.workspace / 'test.pid'),
+            spawn_enabled=True, max_concurrent=1, cycle_interval=5,
+        )
+        cmd = _make_worker_cmd(sleep_secs=30)
+        queue_file = self.workspace / 'fleet-default-spawn-queue.jsonl'
+        reconciled = []
+
+        def reconcile(scope_tids=None):
+            # What fleet-reconcile.sh does with a crashed ticket: queue it,
+            # unless a stop file pins it.
+            pinned = sup_mod._collect_stop_pinned_tids(self.workspace)
+            for tid in scope_tids or ():
+                reconciled.append(tid)
+                if tid not in pinned:
+                    self._append_queue_entry(tid, 'orphan-restart', 2)
+
+        def main_loop_cycle():
+            sup._reap_children()
+            return sup._consume_queue(cmd_override=cmd)
+
+        started_in_stop = []
+
+        def bash_stop(bash_cmd, timeout=300, extra_env=None):
+            # The stop kills the worker; the main loop runs one cycle before
+            # the stop file exists.
+            pid = sup._children.get('TST-S1')['pid']
+            os.killpg(pid, signal.SIGKILL)
+            self.assertTrue(_wait_exited(pid, 10))
+            started_in_stop.extend(main_loop_cycle())
+            (self.workspace / 'stop-INIT-1.json').write_text(json.dumps(
+                {'initiative_id': 'INIT-1', 'tickets': ['TST-S1']}))
+            return 0, 'STOP_RESULT|purged=[]|killed=["TST-S1"]|pinned=[]', ''
+
+        sup.acquire_lock()
+        try:
+            self.assertEqual(sup._consume_queue(cmd_override=cmd), {'TST-S1'})
+            first_pid = sup._children.get('TST-S1')['pid']
+            sup.reconcile_orphaned_tickets = reconcile
+            sup._bash_dispatch = bash_stop
+
+            result = sup.stop_epic('INIT-1', 'test')
+            self.assertEqual(result['killed'], ['TST-S1'])
+            started_after = main_loop_cycle()
+
+            self.assertEqual(started_in_stop, [])
+            self.assertEqual(started_after, set())
+            self.assertIsNone(sup._children.get('TST-S1'))
+            self.assertFalse(_pid_is_alive(first_pid))
+            # The reconcile was not lost: it ran once the stop had ended.
+            self.assertEqual(reconciled, ['TST-S1'])
+            queued = (queue_file.read_text() if queue_file.is_file() else '')
+            self.assertNotIn('TST-S1', queued)
+        finally:
+            for child in list(sup._children):
+                try:
+                    os.killpg(child['pid'], signal.SIGKILL)
+                except OSError:
+                    pass
+            sup.release_lock()
+
     def test_spawned_worker_pid_matches_registry(self):
         """Spawned worker's PID matches the run registry entry."""
         from fleetd.supervisor import Supervisor
