@@ -1507,12 +1507,14 @@ A worker can write that line too, so fleetd records its own fact.
 source `boundary`). Value `{repo, number, commit, base, state, review}`.
 
 1. At the reap of `STEP_4_6`, after the review worker exited, fleetd takes
-   the records of the latest review run in the log (from its
-   `PR-REVIEW|find-pr|start` line to the next review terminal) and stores
-   each as `state: unread`, with `review` the generation of that review
-   worker. Then it plans one read of the pull request (`pr-verify` row,
-   with `headRefOid`), counted in the ticket's hourly budget and the
-   per-pass cap.
+   the records of that worker's own bracket only (the lines after the
+   spawn's offset, the latest review run there), and only when the log
+   before the offset still has the hash fleetd took at the spawn. It
+   stores each as `state: unread`, with `review` the generation of that
+   review worker. Then it plans one read of the pull request (`pr-verify`
+   row, with `headRefOid`), counted in the ticket's hourly budget and the
+   per-pass cap. An adopted worker, a worker from before a restart and a
+   log rewritten before the offset give no record.
 2. The read fills the fact in: `match` when GitHub's head commit and base
    equal the stored record, `stale` when they do not. A failed read
    leaves it `unread`.
@@ -1522,9 +1524,16 @@ source `boundary`). Value `{repo, number, commit, base, state, review}`.
    record that differs from the stored one is never taken. The merge then
    finds no match.
 4. Only the reap of a later review generation replaces a fact. A reap of
-   the same generation, or one whose generation fleetd does not know,
-   keeps what is stored, so a `stale` holds for the whole generation. The
-   first read of a record stands: a `stale` is never made `match`.
+   the same generation keeps what is stored, so a `stale` holds for the
+   whole generation. The first read of a record stands: a `stale` is never
+   made `match`.
+5. Fail closed: a review generation with no record of its own for a pull
+   request (none in its bracket, or no provenance) makes that pull
+   request's earlier fact `stale`, and a review whose generation fleetd
+   does not know stores its records as `stale`. The merge then goes back
+   to review.
+6. The key is `(repo.lower(), number)`, as every consumer compares
+   repositories; the name as written is kept for the facts file.
 
 **The facts file** carries `CONTROL_REVIEWED`: `<repo>#<n>:<commit>:<base>`
 for a `match`, `<repo>#<n>:stale` for `stale` and for `unread`. The bash
@@ -1544,8 +1553,9 @@ base that moved between the two is `REVIEWED_HEAD_MOVED` or
 
 - A ticket that was past its review when the setting was turned on has
   no stored fact, so its merge goes back to review once.
-- A review worker whose generation fleetd does not know (an adopted
-  worker) stores a fact only when none is stored for that pull request.
+- A review worker fleetd did not spawn and hash (adopted, or from before
+  a restart) records nothing, so its ticket goes back to review once more
+  when the merge comes.
 - A deferred merge that fleetd tries again after the run ended, and that
   finds a moved head, does not start a new review: the merge is given up
   and a person is told, as for any other skip of a retry.

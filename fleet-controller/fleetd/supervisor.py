@@ -6413,7 +6413,8 @@ class Supervisor:
         self._notify_control(tid, text)
 
     def _facts_obs(self, tid, log_file, step='', offset=None, whole=False,
-                   explicit='', preamble_mode='', preamble_branch=None):
+                   explicit='', preamble_mode='', preamble_branch=None,
+                   review_lines=None):
         """What a boundary sees: the log (whole, and the reaped bracket from
         `offset`), notes.md through the hardened reader, and at a dispatch
         the preamble's branch fields (slice 4a)."""
@@ -6425,7 +6426,7 @@ class Supervisor:
             lines, notes, step=step, bracket=bracket, explicit=explicit,
             preamble_mode=preamble_mode, whole=whole,
             preamble_branch=preamble_branch,
-            exact=self._deployment.managed)
+            exact=self._deployment.managed, review_lines=review_lines)
 
     def _facts_say(self, what, tid, exc):
         print(f"fleetd[{os.getpid()}]: control facts: {what} for {tid} not "
@@ -6555,7 +6556,9 @@ class Supervisor:
             obs = self._facts_obs(
                 tid, log_file, step=entry.get('step_id', ''),
                 offset=(None if adopted
-                        else entry.get('log_line_offset', 0)))
+                        else entry.get('log_line_offset', 0)),
+                review_lines=(None if adopted else self._facts_review_lines(
+                    tid, generation, entry.get('step_id', ''), log_file)))
             # Slice 4b: the worker's process group (spawn_backend starts
             # each worker as its own group leader) for the manifest path.
             pid = entry.get('pid')
@@ -6565,6 +6568,26 @@ class Supervisor:
             self._facts_say('reap', tid, exc)
         if bracket:
             self._facts_bracket_reaped(tid, entry)
+
+    def _facts_review_lines(self, tid, generation, step, log_file):
+        """merge-at-reviewed-commit (design E): the lines of a reaped
+        STEP_4_6 worker's own bracket, or None. Only for a worker this
+        fleetd spawned and whose bracket it hashed at the spawn, and only
+        when the log before the bracket still has that hash: no records
+        from an adopted worker, from before a restart or from a log
+        rewritten before the offset."""
+        bm = self._brackets_mod
+        if bm is None or step != getattr(self._facts_mod, 'REVIEW_STEP', ''):
+            return None
+        info = self._facts_brackets.get((tid, generation))
+        if not info or not info.get('offset') or not info.get('digest'):
+            return None
+        try:
+            scan = bm.reap(info.get('log_file') or log_file, info['offset'],
+                           info['digest'])
+        except Exception:  # noqa: BLE001 - no provenance, no record
+            return None
+        return scan.lines if scan.state == bm.OK else None
 
     def _facts_bracket_open(self, tid):
         if self._facts is None:

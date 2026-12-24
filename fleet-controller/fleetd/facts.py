@@ -2671,7 +2671,7 @@ def add_notes_headings(tid, repos_root, tickets_root=''):
 
 def gather(log_lines=None, notes=None, step='', bracket=None, explicit='',
            preamble_mode='', whole=False, preamble_branch=None,
-           exact=False):
+           exact=False, review_lines=None):
     """What one boundary saw, as an observation dict (only the keys it
     could read). `log_lines` is the whole log, `bracket` the lines of the
     reaped worker's bracket, `notes` notes.md as bytes. `whole` also reads
@@ -2714,11 +2714,16 @@ def gather(log_lines=None, notes=None, step='', bracket=None, explicit='',
             if prs:
                 obs['prs'] = [list(pair) for pair in prs]
         if step == REVIEW_STEP:
-            # merge-at-reviewed-commit (D7): the review's own records,
-            # which fleetd reads against GitHub after the worker exited.
-            found = reviewed_from_lines(log_lines)
-            if found:
-                obs['reviewed'] = [list(r) for r in found]
+            # merge-at-reviewed-commit (D7): the reaped review worker's own
+            # records, from its own bracket only (`review_lines`: the lines
+            # after the spawn's offset, given only when the log before them
+            # still has the hash fleetd took at the spawn). An adopted
+            # worker or a log rewritten before the offset gives None, so no
+            # record: always a list, so the recorder knows this review
+            # recorded nothing.
+            found = (reviewed_from_lines(review_lines)
+                     if review_lines is not None else [])
+            obs['reviewed'] = [list(r) for r in found]
     for value in (explicit, preamble_mode):
         if value:
             mode = stricter_mode(mode, _as_mode(value))
@@ -3317,9 +3322,10 @@ class FactsIndex:
                     and pair not in facts.prs_verified):
                 facts.prs_verified.append(pair)
         elif fact == FACT_REVIEWED:
-            pair = (value['repo'], value['number'])
+            pair = reviewed_key(value['repo'], value['number'])
             facts.reviewed.pop(pair, None)
-            facts.reviewed[pair] = {'commit': value['commit'],
+            facts.reviewed[pair] = {'repo': value['repo'],
+                                    'commit': value['commit'],
                                     'base': value['base'],
                                     'state': value['state'],
                                     'review': value['review']}
@@ -3633,13 +3639,20 @@ def _join_whole(items):
     return ','.join(out)
 
 
+def reviewed_key(repo, number):
+    """The one key of a reviewed fact: GitHub's repository names are not
+    case-sensitive, and every consumer compares them so."""
+    return (str(repo).lower(), number)
+
+
 def reviewed_list(reviewed):
     """`merge_facts`' `reviewed`: `[repo, number, commit, base]` for a
     read that equalled the record, `[repo, number, 'stale']` otherwise, in
     record order (orchestration's `control_reviewed_facts` reads it). An
     `unread` fact is not a match."""
     out = []
-    for (repo, number), entry in reviewed.items():
+    for (key, number), entry in reviewed.items():
+        repo = entry.get('repo') or key
         if entry.get('state') == REVIEWED_MATCH:
             out.append([repo, number, entry['commit'], entry['base']])
         else:
@@ -3649,7 +3662,8 @@ def reviewed_list(reviewed):
 
 def reviewed_items(reviewed):
     """`CONTROL_REVIEWED`'s items, in record order."""
-    for (repo, number), entry in reviewed.items():
+    for (key, number), entry in reviewed.items():
+        repo = entry.get('repo') or key
         if entry.get('state') == REVIEWED_MATCH:
             yield '%s#%s:%s:%s' % (repo, number, entry['commit'],
                                    entry['base'])
@@ -6845,14 +6859,21 @@ class Recorder:
 
     def _plan_reviewed(self, tid, generation, position, records):
         """merge-at-reviewed-commit (D7, design E): at the review's reap
-        (after the review worker exited) store each record the review wrote
-        as an `unread` fact of that review generation, then plan fleetd's
-        read of it. Only a later review generation replaces a fact: a reap
-        of the same generation, or one whose generation fleetd does not
-        know, keeps what is stored, so a `stale` holds for the generation.
-        The read is counted in the ticket's hourly budget and the per-pass
-        cap; for a read the limits leave out, the merge's own live read
-        fills the fact in (`reviewed_seen`), never a different record."""
+        (after the review worker exited) store each record of that worker's
+        own bracket as an `unread` fact of its review generation, then plan
+        fleetd's read of it. The rule fails closed:
+
+        - Only a later review generation replaces a fact. A reap of the same
+          generation keeps what is stored, so a `stale` holds for it.
+        - A review whose generation fleetd does not know stores its records
+          as `stale`: no provenance, no match.
+        - A fact a new review generation has no record of (none of its own,
+          an adopted worker, a rewritten log) becomes `stale`.
+
+        Keys are `(repo.lower(), number)`; the name as written is kept. The
+        read is counted in the ticket's hourly budget and the per-pass cap;
+        for a read the limits leave out, the merge's own live read fills
+        the fact in (`reviewed_seen`), never a different record."""
         if not isinstance(records, list):
             return
         review = generation if _int_ok(generation) and generation > 0 \
@@ -6864,6 +6885,7 @@ class Recorder:
                 return
             facts = self.index.ticket(tid)
             epoch = facts.epoch
+            seen = set()
             for item in records:
                 if not (isinstance(item, (list, tuple)) and len(item) == 4):
                     continue
@@ -6874,22 +6896,21 @@ class Recorder:
                         and isinstance(base, str)
                         and _REVIEWED_BASE.match(base)):
                     continue
-                pair = (repo, number)
+                pair = reviewed_key(repo, number)
+                seen.add(pair)
                 entry = facts.reviewed.get(pair)
-                if entry is not None and (review is None
-                                          or entry.get('review') == review):
+                if (entry is not None and review is not None
+                        and entry.get('review') == review):
                     continue
-                before = ({'repo': repo, 'number': number, **entry}
-                          if entry else None)
-                stored = {'commit': commit, 'base': base,
-                          'state': REVIEWED_UNREAD, 'review': review}
-                facts.reviewed.pop(pair, None)
-                facts.reviewed[pair] = stored
-                facts.recorded = True
-                self.counts['reviewed_' + REVIEWED_UNREAD] += 1
-                jobs.append(self._reviewed_job(
-                    tid, epoch, pair, stored, before, generation, position))
-                if self._pr_read is None:
+                state = REVIEWED_UNREAD if review is not None \
+                    else REVIEWED_STALE
+                stored = {'repo': repo, 'commit': commit, 'base': base,
+                          'state': state, 'review': review}
+                if entry == stored:
+                    continue
+                jobs.append(self._store_reviewed_locked(
+                    tid, facts, epoch, pair, stored, generation, position))
+                if state != REVIEWED_UNREAD or self._pr_read is None:
                     continue
                 key = (tid, epoch, ('reviewed',) + pair)
                 if key in self._planned:
@@ -6907,18 +6928,44 @@ class Recorder:
                 self._planned.add(key)
                 self._read_tasks.append({
                     'kind': FACT_REVIEWED, 'tid': tid, 'epoch': epoch,
-                    'pair': pair, 'commit': commit, 'base': base,
-                    'review': review, 'generation': generation,
-                    'position': position})
+                    'pair': pair, 'repo': repo, 'commit': commit,
+                    'base': base, 'review': review,
+                    'generation': generation, 'position': position})
+            for pair, entry in list(facts.reviewed.items()):
+                # A fact this review has no record of: not this review's.
+                if pair in seen or entry.get('state') == REVIEWED_STALE:
+                    continue
+                if review is not None and entry.get('review') == review:
+                    continue
+                jobs.append(self._store_reviewed_locked(
+                    tid, facts, epoch, pair,
+                    dict(entry, state=REVIEWED_STALE, review=review),
+                    generation, position))
         for job in jobs:
             self._queue_job(job)
         if jobs:
             self._write_file(tid)
 
+    def _store_reviewed_locked(self, tid, facts, epoch, pair, stored,
+                               generation, position):
+        """Store one reviewed fact (lock held); its note job."""
+        entry = facts.reviewed.get(pair)
+        before = ({'number': pair[1], **entry} if entry else None)
+        if before is not None:
+            before.setdefault('repo', pair[0])
+        facts.reviewed.pop(pair, None)
+        facts.reviewed[pair] = dict(stored)
+        facts.recorded = True
+        self.counts['reviewed_' + stored['state']] += 1
+        return self._reviewed_job(tid, epoch, pair, stored, before,
+                                  generation, position)
+
     @staticmethod
     def _reviewed_job(tid, epoch, pair, stored, before, generation,
                       position):
-        value = {'repo': pair[0], 'number': pair[1], **stored}
+        value = {'repo': stored.get('repo') or pair[0], 'number': pair[1],
+                 'commit': stored['commit'], 'base': stored['base'],
+                 'state': stored['state'], 'review': stored.get('review')}
         gen = generation if _int_ok(generation) else None
         return Job('note', tid, {'topic': TOPIC, 'ext': {
             'ticket': tid, 'fact': FACT_REVIEWED, 'value': value,
@@ -9335,7 +9382,7 @@ class Recorder:
                 if facts is None or (tid not in self._active
                                      and not inactive_ok):
                     return ''
-                entry = facts.reviewed.get((repo, number))
+                entry = facts.reviewed.get(reviewed_key(repo, number))
                 if entry is None or (entry['commit'], entry['base']) != (
                         commit, base):
                     return ''
@@ -9345,7 +9392,7 @@ class Recorder:
                 review = entry.get('review')
                 generation = self._generation.get(tid)
             return self._settle_reviewed(
-                tid, epoch, (repo, number), commit, base,
+                tid, epoch, reviewed_key(repo, number), commit, base,
                 {'oid': oid, 'base': live_base}, generation, None,
                 review=review, inactive_ok=inactive_ok)
         except Exception as exc:  # noqa: BLE001
@@ -9374,6 +9421,7 @@ class Recorder:
             facts = self.index.ticket(tid)
             if facts.epoch != epoch:
                 return ''
+            pair = reviewed_key(*pair)
             entry = facts.reviewed.get(pair)
             if entry is None or (entry['commit'], entry['base'],
                                  entry.get('review')) != (commit, base,
@@ -9383,15 +9431,9 @@ class Recorder:
                 # The first read of a record stands: a `stale` is never
                 # made `match` by a later read.
                 return entry['state']
-            before = {'repo': pair[0], 'number': pair[1], **entry}
-            stored = {'commit': commit, 'base': base, 'state': state,
-                      'review': review}
-            facts.reviewed.pop(pair, None)
-            facts.reviewed[pair] = stored
-            facts.recorded = True
-            self.counts['reviewed_' + state] += 1
-            job = self._reviewed_job(tid, epoch, pair, stored, before,
-                                     generation, position)
+            job = self._store_reviewed_locked(
+                tid, facts, epoch, pair, dict(entry, state=state),
+                generation, position)
         self._queue_job(job)
         if active:
             self._write_file(tid)

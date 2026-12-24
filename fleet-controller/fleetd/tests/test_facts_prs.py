@@ -137,7 +137,8 @@ class ReviewedFact(unittest.TestCase):
         rec = env.recorder()
         self._reviewed(env, rec, _reviewed_log())
         self.assertEqual(rec.facts_of(TID)['reviewed'], {
-            ('o/app', 12): {'commit': OID, 'base': 'develop',
+            ('o/app', 12): {'repo': 'o/app', 'commit': OID,
+                            'base': 'develop',
                             'state': f.REVIEWED_MATCH, 'review': 5}})
         self.assertEqual(env.facts_file()['CONTROL_REVIEWED'],
                          f'o/app#12:{OID}:develop')
@@ -184,7 +185,8 @@ class ReviewedFact(unittest.TestCase):
         self._reviewed(env, rec, _reviewed_log())
         # The reap stored the record; unread is no match.
         self.assertEqual(rec.facts_of(TID)['reviewed'], {
-            ('o/app', 12): {'commit': OID, 'base': 'develop',
+            ('o/app', 12): {'repo': 'o/app', 'commit': OID,
+                            'base': 'develop',
                             'state': f.REVIEWED_UNREAD, 'review': 5}})
         self.assertEqual(env.facts_file()['CONTROL_REVIEWED'],
                          'o/app#12:stale')
@@ -256,6 +258,88 @@ class ReviewedFact(unittest.TestCase):
         rec.drain_once()
         self.assertEqual(env.facts_file()['CONTROL_REVIEWED'],
                          f'o/app#12:{other}:develop')
+
+    def _reap_review(self, env, rec, gen, log, review_lines=True):
+        whole = [_ctx(), _pr(12)] + log
+        rec.reaped(TID, 'STEP_4_6', gen, env.obs(
+            whole, step='STEP_4_6', bracket=log,
+            **({} if review_lines else {'review_lines': None})))
+        rec.drain_once()
+
+    def test_a_record_before_the_bracket_is_not_this_review_s(self):
+        # Security review (provenance): a record the reaped worker did not
+        # write in its own bracket never binds the fact to its generation.
+        env = _PrEnv(self, _GitHub({('o/app', 12): _head('feat/TST-7-x')}))
+        rec = env.recorder()
+        env.to_review(rec, [_ctx(), _pr(12)])
+        before = _reviewed_log()
+        log = [_line('PR-REVIEW|find-pr|start|Finding PR'),
+               _line('PR-REVIEW|pr-review|done|OK — fine')]
+        whole = [_ctx(), _pr(12)] + before + log
+        rec.reaped(TID, 'STEP_4_6', 5,
+                   env.obs(whole, step='STEP_4_6', bracket=log))
+        rec.drain_once()
+        self.assertEqual(rec.facts_of(TID)['reviewed'], {})
+        self.assertEqual(rec.merge_facts(TID)['reviewed'], [])
+
+    def test_no_provenance_records_nothing(self):
+        # An adopted worker or a log rewritten before the offset.
+        env = _PrEnv(self, _GitHub({('o/app', 12): _head('feat/TST-7-x')}))
+        rec = env.recorder()
+        env.to_review(rec, [_ctx(), _pr(12)])
+        self._reap_review(env, rec, 5, _reviewed_log(), review_lines=False)
+        self.assertEqual(rec.facts_of(TID)['reviewed'], {})
+
+    def test_a_new_review_with_no_record_makes_the_fact_stale(self):
+        env = _PrEnv(self, _GitHub({('o/app', 12): _head('feat/TST-7-x')}))
+        rec = env.recorder()
+        self._reviewed(env, rec, _reviewed_log())
+        self.assertEqual(rec.merge_facts(TID)['reviewed'],
+                         [['o/app', 12, OID, 'develop']])
+        log = [_line('PR-REVIEW|find-pr|start|Finding PR'),
+               _line('PR-REVIEW|pr-review|done|OK — fine')]
+        self._reap_review(env, rec, 6, log)
+        self.assertEqual(rec.merge_facts(TID)['reviewed'],
+                         [['o/app', 12, 'stale']])
+        # And an adopted review (no provenance) the same.
+        env2 = _PrEnv(self, _GitHub({('o/app', 12): _head('feat/TST-7-x')}))
+        rec2 = env2.recorder()
+        self._reviewed(env2, rec2, _reviewed_log())
+        self._reap_review(env2, rec2, 6, _reviewed_log(), review_lines=False)
+        self.assertEqual(rec2.merge_facts(TID)['reviewed'],
+                         [['o/app', 12, 'stale']])
+
+    def test_a_review_of_unknown_generation_is_stale(self):
+        env = _PrEnv(self, _GitHub({('o/app', 12): _head('feat/TST-7-x')}))
+        rec = env.recorder()
+        env.to_review(rec, [_ctx(), _pr(12)])
+        rec._plan_reviewed(TID, None, 'STEP_4_6',
+                           [['o/app', 12, OID, 'develop']])
+        self.assertEqual(rec.facts_of(TID)['reviewed'][('o/app', 12)][
+            'state'], f.REVIEWED_STALE)
+        self.assertEqual(rec.reviewed_seen(TID, 'o/app', 12, OID, 'develop',
+                                           OID, 'develop'), 'stale')
+
+    def test_a_case_changed_repository_is_the_same_fact(self):
+        # Security review (key normalisation): the same generation reaped
+        # again with the repository's case changed keeps the stale.
+        other = 'a' * 40
+        env = _PrEnv(self, _GitHub({('o/app', 12): _head(
+            'feat/TST-7-x', oid=other)}))
+        rec = env.recorder()
+        self._reviewed(env, rec, _reviewed_log())
+        self.assertEqual(env.facts_file()['CONTROL_REVIEWED'],
+                         'o/app#12:stale')
+        log = [_line('PR-REVIEW|find-pr|start|Finding PR'),
+               _line('META|pr-reviewed|info|O/App#12 ' + OID + ' develop'),
+               _line('PR-REVIEW|pr-review|done|OK — fine')]
+        self._reap_review(env, rec, 5, log)
+        self.assertEqual(list(rec.facts_of(TID)['reviewed']), [('o/app', 12)])
+        self.assertEqual(rec.merge_facts(TID)['reviewed'],
+                         [['o/app', 12, 'stale']])
+        # The merge's read under another case finds the same stale fact.
+        self.assertEqual(rec.reviewed_seen(TID, 'O/APP', 12, OID, 'develop',
+                                           OID, 'develop'), 'stale')
 
     def test_no_record_reads_nothing(self):
         env = _PrEnv(self, _GitHub({('o/app', 12): _head('feat/TST-7-x')}))
