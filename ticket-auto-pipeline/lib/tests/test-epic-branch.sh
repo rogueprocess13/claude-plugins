@@ -672,6 +672,33 @@ test_sync_pushes_again_after_failed_push() {
 }
 _run "sync pushes again after a failed push" test_sync_pushes_again_after_failed_push
 
+# Origin's epic branch was deleted (its integration pull request merged) and
+# the tracking ref is still here: no fetch prunes it. The local branch holds
+# the base already, so there is nothing to do, and the sync must not push
+# (a push would make the deleted branch again, on every run).
+test_sync_does_not_push_a_deleted_epic_branch() {
+  _setup_fixture
+  ensure_epic_branch "CRE-100" "$FIXTURE_REPO" 2>&1 || return 1
+  git -C "$ORIGIN_REPO" branch -D "epic/test-branch" >/dev/null 2>&1 || return 1
+  _push_from_second_clone "main" "base.txt" || return 1
+  git -C "$FIXTURE_REPO" fetch -q origin >/dev/null 2>&1
+  git -C "$FIXTURE_REPO" checkout -q "epic/test-branch" 2>/dev/null || return 1
+  git -C "$FIXTURE_REPO" merge -q origin/main >/dev/null 2>&1 || return 1
+  git -C "$FIXTURE_REPO" checkout -q main 2>/dev/null
+  git -C "$FIXTURE_REPO" rev-parse --verify --quiet "refs/remotes/origin/epic/test-branch" >/dev/null || {
+    echo "  fixture: the stale tracking ref is gone" >&2
+    return 1
+  }
+
+  epic_branch_sync "CRE-100" "$FIXTURE_REPO" 2>&1 || return 1
+  if git -C "$ORIGIN_REPO" rev-parse --verify --quiet "refs/heads/epic/test-branch" >/dev/null; then
+    echo "  sync pushed the epic branch that origin had deleted" >&2
+    return 1
+  fi
+  return 0
+}
+_run "sync does not push an epic branch that origin deleted" test_sync_does_not_push_a_deleted_epic_branch
+
 echo ""
 echo "=== Readiness tests ==="
 echo ""

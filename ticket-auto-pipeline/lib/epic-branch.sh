@@ -444,11 +444,21 @@ epic_branch_sync() {
   local branch="$_DIRECTIVE_BRANCH"
   local base="$_DIRECTIVE_BASE"
 
-  # Fetch latest from origin
-  control_git_legacy -C "$repo_path" fetch origin 2>/dev/null || {
-    echo "epic-branch: fetch failed for $epic_id" >&2
-    return 1
-  }
+  # Fetch latest from origin, then the epic branch by name: that second fetch
+  # succeeds only while the branch is on origin now. No fetch here prunes, so
+  # the tracking ref alone outlives a branch origin deleted.
+  local fetch_branch on_origin=false
+  local -a fetch_args
+  for fetch_branch in "" "$branch"; do
+    fetch_args=(fetch origin)
+    [ -z "$fetch_branch" ] || fetch_args=(fetch origin "$fetch_branch" --quiet)
+    if control_git_legacy -C "$repo_path" "${fetch_args[@]}" 2>/dev/null; then
+      [ -z "$fetch_branch" ] || on_origin=true
+    elif [ -z "$fetch_branch" ]; then
+      echo "epic-branch: fetch failed for $epic_id" >&2
+      return 1
+    fi
+  done
 
   # Ensure the epic branch exists
   if ! _branch_exists "$repo_path" "$branch"; then
@@ -456,11 +466,13 @@ epic_branch_sync() {
     return 1
   fi
 
-  # Check if base has advanced. Origin's epic branch is the one judged when it
-  # exists: after a failed push the local branch already holds the base, and
-  # judging that one would end every later run here with nothing pushed.
+  # Check if base has advanced. Origin's epic branch is the one judged while
+  # it is on origin: after a failed push the local branch already holds the
+  # base, and judging that one would end every later run here with nothing
+  # pushed. Not on origin, or not confirmed: the local branch, as before.
   local sync_ref="$branch"
-  if control_git "$repo_path" rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null 2>&1; then
+  if [ "$on_origin" = true ] &&
+    control_git "$repo_path" rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null 2>&1; then
     sync_ref="origin/$branch"
   fi
   if ! _base_advanced "$repo_path" "$sync_ref" "$base"; then
@@ -469,7 +481,7 @@ epic_branch_sync() {
   fi
 
   if [ "$dry_run" = "true" ]; then
-    echo "[DRY-RUN] would merge 'origin/$base' into '$branch' for epic $epic_id"
+    echo "[DRY-RUN] would merge 'origin/$branch' and 'origin/$base' into '$branch' for epic $epic_id"
     return 0
   fi
 
