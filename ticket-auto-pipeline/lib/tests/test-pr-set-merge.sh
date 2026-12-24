@@ -13,7 +13,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 unset LOG_FILE TAP_LOG HB_LOG_FILE AUTONOMY MERGE_POLICY UAT_POLICY UAT_URL COMPLEXITY TICKET_DIR
 unset INTEGRATION_BRANCH BASE_BRANCH TICKET_BRANCH REPOS_ROOT FLEET_CONTROL_FACTS FLEET_CONTROL_FACTS_DIR
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 _PSM_RETRY_SLEEP=0
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 _PSM_RETRY_SLEEP=0 AUTO_MERGE_CHECKS_WAIT_SEC=0
 PASS=0
 FAIL=0
 FILTER="${1:-}"
@@ -51,6 +51,8 @@ _setup() {
   : >"$WS/calls"
   : >"$WS/env.sh"
   echo "${_T}0Z|META|branch-context|info|base=main;integration=epic/x;source=default;ticket=feat;uat-policy=per-ticket;merge-policy=" >"$WS/log"
+  # The review run the records of _rec belong to (reviewed_commit).
+  echo "${_T}0Z|PR-REVIEW|find-pr|start|Finding PR" >>"$WS/log"
   cat >"$WS/bin/gh" <<EOF
 #!/usr/bin/env bash
 echo "\$*" >>"$WS/calls"
@@ -156,7 +158,7 @@ _stops() {
     _two
     printf '%s\n' "$3" >"$WS/gh/$d/$2"
     _sm
-    [ "$RC" = 3 ] && [ -z "$(_merges)" ] && _reason "$1" || {
+    [ "$RC" = "${_STOPS_RC:-3}" ] && [ -z "$(_merges)" ] && _reason "$1" || {
       echo "  $d $2=$3: rc=$RC $OUT"
       ok=0
     }
@@ -185,7 +187,11 @@ test_a_check_named_like_no_checks_merges_none() {
   _teardown
   [ "$ok" = 1 ]
 }
-test_a_commit_that_was_not_reviewed_merges_none() { _stops 'is not the one that was reviewed' sha "$(printf '%040d' 99)"; }
+# A moved head is exit 6 with its code: the callers review it again
+# (merge-at-reviewed-commit, D4).
+test_a_commit_that_was_not_reviewed_merges_none() {
+  _STOPS_RC=6 _stops 'REVIEWED_HEAD_MOVED: o/.*is not the one that was reviewed' sha "$(printf '%040d' 99)"
+}
 # Reviewed against another base, then pointed at the recorded one: the commit
 # is the same and the diff is not.
 test_a_base_changed_after_the_review_merges_none() {
@@ -193,7 +199,25 @@ test_a_base_changed_after_the_review_merges_none() {
   sed -i 's/\(pr-reviewed|info|o\/api#7 .*\) main$/\1 other/' "$WS/log"
   _sm
   local ok=1
-  [ "$RC" = 3 ] && [ -z "$(_merges)" ] && _reason 'o/api#7: its head commit or base is not' || ok=0
+  [ "$RC" = 6 ] && [ -z "$(_merges)" ] && _reason 'REVIEWED_BASE_MOVED: o/api#7: its base is not' || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+# Only a record of the latest review run counts: a record from a review
+# before the last `find-pr|start` (an earlier cycle) is no record.
+test_a_record_of_an_earlier_review_counts_for_nothing() {
+  _two
+  sed -i '0,/|PR-REVIEW|find-pr|start|/{/|PR-REVIEW|find-pr|start|/d}' "$WS/log"
+  sed -i 's/^\(.*|META|pr-reviewed|info|o\/api#7 .*\)$/\1\n'"${_T}"'1Z|PR-REVIEW|find-pr|start|Finding PR/' "$WS/log"
+  _sm
+  local ok=1
+  [ "$RC" = 6 ] && [ -z "$(_merges)" ] && _reason 'REVIEWED_COMMIT_UNRECORDED: o/api#7' || ok=0
+  # pr-merge-gate.sh and auto-merge.sh send it back to review.
+  _gate
+  [ "$RC" = 3 ] && grep -q '|PR-REVIEW|merge-decision|done|blocked: REVIEWED_COMMIT_UNRECORDED: o/api#7' "$WS/log" &&
+    ! grep -q 'issues/12/comments' "$WS/calls" || ok=0
+  _am
+  [ "$RC" = 5 ] && grep -q '|META|pr-auto-merge|skip|REVIEWED_COMMIT_UNRECORDED: o/api#7.*, not auto-merging$' "$WS/log" || ok=0
   _teardown
   [ "$ok" = 1 ]
 }

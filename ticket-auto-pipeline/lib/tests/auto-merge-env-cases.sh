@@ -42,11 +42,19 @@ for n in $AE_NAMES; do
   if [ -n "\${!n+x}" ]; then printf '%s=%s\n' "\$n" "\${!n}"; else printf '%s unset\n' "\$n"; fi
 done >"$W/gh.env"
 case "\$1 \$2" in
-"pr view") echo "feat/tst-2" ;;
+"pr view")
+  case "\$*" in
+  *headRefOid*) echo '{"headRefName":"feat/tst-2","headRefOid":"1111111111111111111111111111111111111111","baseRefName":"develop"}' ;;
+  *) echo "feat/tst-2" ;;
+  esac
+  ;;
+"pr checks") echo '[]' ;;
 esac
 exit 0
 EOF
 chmod +x "$W/bin/gh"
+# auto-merge.sh reads CI once (merge-at-reviewed-commit's wait is not run).
+export AUTO_MERGE_CHECKS_WAIT_SEC=0
 
 _q() { # spawn-helper.sh's _spawn_env_quote
   local v="$1"
@@ -173,8 +181,10 @@ _mbr() {
 }
 
 row=0
-while IFS=$'\t' read -r score req logmode outcome want tcase target; do
+while IFS=$'\t' read -r score req logmode outcome want tcase target reviewed; do
   case "$score" in "" | "#"*) continue ;; esac
+  # Column 8 (merge-at-reviewed-commit): the rows the fixture was recorded on.
+  [ "${reviewed:-match}" = match ] || continue
   [ "${tcase:--}" = - ] || continue
   # An epic child (column 7) needs the epic fixture; not an env-file case.
   [ "${target:-base}" = base ] || continue

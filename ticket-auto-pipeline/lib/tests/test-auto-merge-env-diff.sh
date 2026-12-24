@@ -45,14 +45,24 @@ unset LOG_FILE TAP_LOG HB_LOG_FILE AUTONOMY MERGE_POLICY INTEGRATION_BRANCH COMP
 
 TOP=$(mktemp -d)
 trap 'rm -rf "$TOP"' EXIT
+export AUTO_MERGE_CHECKS_WAIT_SEC=0
 
 # ── old against new over the merge-rule table ────────────────────────────────
+# merge-at-reviewed-commit (pipeline 0.226.0) changed auto-merge.sh's gh
+# calls, not what it reads from the env file: the one head read became the
+# head, its commit and its base, and CI is read before the merge. _recorded
+# applies exactly that to the recorded file; every other line (exit code,
+# output, log lines, what gh saw, merge_blocked_reason) is compared as it
+# was recorded.
+_recorded() {
+  sed -E 's/^(am\|[^|]*\|[^|]*\|gh\|)pr view 12 --json headRefName --jq \.headRefName$/\1pr view 12 --json headRefName,headRefOid,baseRefName\n\1pr checks 12 --json name,state,bucket/' "$FIXTURE"
+}
 test_same_as_sourcing_the_file() {
   local out="$TOP/new.txt"
   bash "$CASES" "$LIB_DIR" new >"$out" 2>"$out.err" || return 1
-  cmp -s "$out" "$FIXTURE" || {
+  cmp -s "$out" <(_recorded) || {
     echo "  differs from the recorded old behaviour (first lines):"
-    diff "$FIXTURE" "$out" | head -8 | sed 's/^/    /'
+    diff <(_recorded) "$out" | head -8 | sed 's/^/    /'
     return 1
   }
 }
@@ -235,7 +245,13 @@ _setup() {
 echo "\$*" >>"$_ws/gh.calls"
 printf '%s|%s|%s\n' "\${BE_TEST_CMD-unset}" "\${TICKET_ID-unset}" "\${TICKET_BRANCH-unset}" >"$_ws/gh.env"
 case "\$1 \$2" in
-"pr view") echo "feat/tst-2" ;;
+"pr view")
+  case "\$*" in
+  *headRefOid*) echo '{"headRefName":"feat/tst-2","headRefOid":"1111111111111111111111111111111111111111","baseRefName":"develop"}' ;;
+  *) echo "feat/tst-2" ;;
+  esac
+  ;;
+"pr checks") echo '[]' ;;
 esac
 exit 0
 EOF

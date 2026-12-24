@@ -34,6 +34,9 @@ _run() {
 }
 
 _ws=""
+# The head commit the stub answers. auto-merge.sh reads CI once (no wait).
+_OID=1111111111111111111111111111111111111111
+export AUTO_MERGE_CHECKS_WAIT_SEC=0
 _setup() {
   _ws=$(mktemp -d)
   mkdir -p "$_ws/bin"
@@ -59,7 +62,15 @@ _stub_gh() {
 #!/usr/bin/env bash
 echo "\$*" >>"$_ws/gh.calls"
 case "\$1 \$2" in
-"pr view") [ "$2" = 0 ] || exit "$2"; echo "$1" ;;
+"pr view")
+  [ "$2" = 0 ] || exit "$2"
+  case "\$*" in
+  *headRefName,headRefOid*) echo '{"headRefName":"$1","headRefOid":"$_OID","baseRefName":"develop"}' ;;
+  *headRefOid*) echo '$_OID' ;;
+  *) echo "$1" ;;
+  esac
+  ;;
+"pr checks") echo '[]' ;;
 "pr merge") exit "$3" ;;
 esac
 exit 0
@@ -619,7 +630,7 @@ test_epic_child_ci_rule() {
   _epic_setup
   _epic_checks 0 '[{"name":"ci","state":"PENDING","bucket":"pending"}]'
   _am_epic
-  [ "$_rc" = 3 ] && ! _merged && grep -q '|META|pr-auto-merge|skip|EPIC_CHECKS_FAILING' "$_ws/log" || {
+  [ "$_rc" = 3 ] && ! _merged && grep -q '|META|pr-auto-merge|skip|CHECKS_PENDING' "$_ws/log" || {
     echo "  ci pending: rc=$_rc" >&2
     ok=0
   }
@@ -628,7 +639,7 @@ test_epic_child_ci_rule() {
   _epic_setup
   _epic_checks 8 '[{"name":"ci","state":"PENDING","bucket":"pending"}]'
   _am_epic
-  [ "$_rc" = 3 ] && ! _merged && grep -q '|META|pr-auto-merge|skip|EPIC_CHECKS_' "$_ws/log" || {
+  [ "$_rc" = 3 ] && ! _merged && grep -q '|META|pr-auto-merge|skip|CHECKS_PENDING' "$_ws/log" || {
     echo "  ci pending rc 8: rc=$_rc" >&2
     ok=0
   }
@@ -682,6 +693,81 @@ test_epic_child_blocked_merge_decision_not_merged() {
   [ "$ok" = 1 ]
 }
 
+# ── The reviewed commit (merge-at-reviewed-commit, D4 and D5) ─────────────
+# _rv_log <commit> — the review run records <commit> on develop.
+_rv_log() {
+  sed -i '/|PR-REVIEW|pr-review|waiting|/a 2026-10-01T00:00:01Z|PR-REVIEW|find-pr|start|Finding PR\n2026-10-01T00:00:01Z|META|pr-reviewed|info|acme/app#12 '"$1"' develop' "$_ws/log"
+}
+test_reviewed_commit_merges_bound_and_never_auto() {
+  _setup
+  _rv_log "$_OID"
+  _am
+  local ok=1
+  [ "$_rc" = 0 ] && grep -qx "pr merge 12 --squash --match-head-commit $_OID" "$_ws/gh.calls" &&
+    ! grep -q -- '--auto' "$_ws/gh.calls" && ! grep -q 'reviewed-commit-unrecorded' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+test_moved_head_is_exit_5_and_no_merge() {
+  _setup
+  _rv_log 2222222222222222222222222222222222222222
+  _am
+  local ok=1
+  [ "$_rc" = 5 ] && ! _merged &&
+    grep -q '|META|pr-auto-merge|skip|REVIEWED_HEAD_MOVED: PR 12 head 111111111111 is not the reviewed commit 222222222222 on develop, not auto-merging$' "$_ws/log" || ok=0
+  _teardown
+  _setup
+  sed -i '/|PR-REVIEW|pr-review|waiting|/a 2026-10-01T00:00:01Z|PR-REVIEW|find-pr|start|Finding PR\n2026-10-01T00:00:01Z|META|pr-reviewed|info|acme/app#12 '"$_OID"' main' "$_ws/log"
+  _am
+  [ "$_rc" = 5 ] && ! _merged && grep -q '|skip|REVIEWED_BASE_MOVED: ' "$_ws/log" || ok=0
+  _teardown
+  # A record of an earlier review run only: no record that counts.
+  _setup
+  sed -i '1i 2026-09-01T00:00:00Z|PR-REVIEW|find-pr|start|Finding PR\n2026-09-01T00:00:00Z|META|pr-reviewed|info|acme/app#12 '"$_OID"' develop\n2026-09-01T00:00:00Z|PR-REVIEW|pr-review|done|WARN — changes' "$_ws/log"
+  _rv_log ""
+  sed -i '/|META|pr-reviewed|info|acme\/app#12  develop$/d' "$_ws/log"
+  _am
+  [ "$_rc" = 5 ] && ! _merged && grep -q '|skip|REVIEWED_COMMIT_UNRECORDED: ' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+# D1 option A: a log with no record at all merges at the live head, bound,
+# with the warn line after the merge.
+test_old_log_merges_with_the_warn_line() {
+  _setup
+  _am
+  local ok=1
+  [ "$_rc" = 0 ] && grep -qx "pr merge 12 --squash --match-head-commit $_OID" "$_ws/gh.calls" &&
+    grep -q '|META|merge-rule|warn|reviewed-commit-unrecorded: merged at the live head$' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+# Checks that still run: read again until the wait ends (CHECKS_PENDING);
+# a head that moved during the wait is exit 5; failed checks skip.
+test_checks_wait_and_head_moves() {
+  local ok=1
+  _setup
+  sed -i 's/^"pr checks") echo .\[\]. ;;$/"pr checks") echo '"'"'[{"name":"ci","bucket":"pending"}]'"'"'; exit 8 ;;/' "$_ws/bin/gh"
+  _am
+  [ "$_rc" = 3 ] && ! _merged && grep -q '|skip|CHECKS_PENDING: PR 12 checks are still running after 0s' "$_ws/log" || ok=0
+  _teardown
+  _setup
+  sed -i 's/^"pr checks") echo .\[\]. ;;$/"pr checks") echo '"'"'[{"name":"ci","bucket":"fail"}]'"'"'; exit 1 ;;/' "$_ws/bin/gh"
+  _am
+  [ "$_rc" = 3 ] && ! _merged && grep -q '|skip|CHECKS_FAILING: ' "$_ws/log" || ok=0
+  _teardown
+  # A wait of one step: the head moved meanwhile.
+  _setup
+  sed -i 's/^"pr checks") echo .\[\]. ;;$/"pr checks") echo '"'"'[{"name":"ci","bucket":"pending"}]'"'"' ;;/' "$_ws/bin/gh"
+  sed -i "s/^  \*headRefOid\*) echo '$_OID' ;;\$/  *headRefOid*) echo 3333333333333333333333333333333333333333 ;;/" "$_ws/bin/gh"
+  _rc=0
+  _out=$(PATH="$_ws/bin:$PATH" AUTONOMY="" MERGE_POLICY="" INTEGRATION_BRANCH="" COMPLEXITY="" AUTO_MERGE_CHECKS_WAIT_SEC=1 \
+    bash "$AM" --env-file "$_ws/env.sh" --autonomy auto --complexity simple CRE-2 "$_ws/log" 2>/dev/null) || _rc=$?
+  [ "$_rc" = 5 ] && ! _merged && grep -q '|skip|REVIEWED_HEAD_MOVED: PR 12 head 333333333333' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
 _run "happy path merges" test_happy_path_merges
 _run "semi-auto merges" test_semi_auto_merges
 _run "MERGE_POLICY=manual skips" test_merge_policy_manual_skips
@@ -725,6 +811,10 @@ _run "epic child: integration and base pull requests never merge" test_epic_inte
 _run "epic child: CI red, pending, unreadable and none" test_epic_child_ci_rule
 _run "epic child: a moved head is not merged" test_epic_child_moved_head_not_merged
 _run "epic child: a blocked merge decision is not merged over" test_epic_child_blocked_merge_decision_not_merged
+_run "reviewed commit: merge bound, never --auto" test_reviewed_commit_merges_bound_and_never_auto
+_run "reviewed commit: moved head, base, earlier record are exit 5" test_moved_head_is_exit_5_and_no_merge
+_run "reviewed commit: an old log merges with the warn line" test_old_log_merges_with_the_warn_line
+_run "checks: pending waits, failing skips, moved head exit 5" test_checks_wait_and_head_moves
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
