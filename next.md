@@ -3568,19 +3568,20 @@ Also, found while Phase 10 was built and with no issue yet: the second look at t
 
 ---
 
-## Step 39 — Every pipeline merge is tied to the commit the review read — added 2026-12-24, proposed (no openspec change yet)
+## Step 39 — Every pipeline merge is tied to the commit the review read — added 2026-12-24; openspec change `merge-at-reviewed-commit` written 2026-12-24 (slices A–F); owner chose D1 option A; being built (pipeline 0.226.0, fleet 0.142.0)
 
 Why: a security review of Step 38 found that, for a pull request in one repository, nothing records which commit the review agent read. Only a ticket with pull requests in several repositories gets `META|pr-reviewed|info|<repo>#<n> <commit> <base>` (`pr-set.sh diff --record`), and `pr-set-merge.sh` then merges only that commit. Every other merge (`auto-merge.sh`, `pr-merge-gate.sh`, fleetd `run_auto_merge`) is tied at most to the live head with green CI. A commit pushed after the review passed is merged unreviewed. This was true before Step 38, and Step 38 widens it to complex epic children. Step 38 documents it as a known limit.
 
 - [ ] The review records the commit it read for a single-repository pull request too: the same `META|pr-reviewed` line, written by bash from the checked-out head (not from agent text), at the point the review agent starts reading the diff.
 - [ ] `auto-merge.sh`, `pr-merge-gate.sh` and fleetd `run_auto_merge` require the live head to equal that commit and pass it to GitHub (`--match-head-commit`, or `sha=` on the REST call). No recorded commit, or a different head, is a skip that names the reason, never a merge. A head that moved after the review goes back to review (a new STEP_4_6), not to a person.
 - [ ] The shared merge-rule table gets rows for a recorded commit, a moved head and no record; bash and fleetd both run them.
-- [ ] Decide what an old log with no record does at upgrade: merge as today with one warning line for one release, or wait for a new review.
+- [x] Decide what an old log with no record does at upgrade (owner, 2026-12-24): **option A**, merge as today with one warning line (`META|merge-rule|warn|reviewed-commit-unrecorded`) for one release. Only a log with no `META|pr-reviewed` line at all takes that path; a log with a record that does not count goes back to review.
+- [ ] Follow-up release (task 6.8): remove the warn-merge path, so no record goes back to review for every log.
 - [ ] Docs: the "Merge, by mode" bullet in the root `CLAUDE.md`, `pipeline-log-format.md`; remove the known-limit lines that Step 38 added to `CHANGELOG.md` and `fleet-controller/CLAUDE.md`.
 
 ---
 
-## Step 38 — In auto mode, a child's pull request into its epic branch merges by itself — added 2026-12-24, built 2026-12-24 (openspec change `auto-mode-epic-child-merge`, PR #1093, pipeline 0.224.0, fleet 0.140.0). Left: the owner's live check
+## Step 38 — In auto mode, a child's pull request into its epic branch merges by itself — added 2026-12-24, MERGED 2026-12-24 (openspec change `auto-mode-epic-child-merge`, PR #1093, 7f49d082, pipeline 0.224.0, fleet 0.140.0). Left: the owner's live check
 
 Why: a live 15-ticket epic in `auto` mode stopped after its first two children. Both pull requests into the epic branch had passed CI and review, and the fleet sat idle because the other 13 tickets waited on them. Two rules made the stop. The planner writes `Merge Policy: manual` into every Branch Directive by default, and any Merge Policy blocks every child's merge. A complex child also merges by itself only with outcome `Smooth`, and the two ended `Rough` and `Hard`. The owner asked that `auto` mode merge children into the epic branch with no person: "otherwise i have to merge every ticket". The change adds one rule, in all three copies of the merge rule and the shared table. In `auto` mode, a pull request whose base (read from GitHub) is the epic branch (read from the epic manifest, not the log) merges after review and CI, whatever the Merge Policy, class or outcome. The epic's own pull request into the base branch still always waits for a person. It lists every child the pipeline merged, with its outcome. Two Sonnet agents reviewed the change (safety, goal fit), and their findings are folded in:
 - The first draft compared the epic branch with the log's `base=`. For a child that value is the epic branch itself, so the rule would never have fired.
@@ -3600,12 +3601,12 @@ Why: a live 15-ticket epic in `auto` mode stopped after its first two children. 
 
 ---
 
-## Step 37 — In auto mode, a question the ticket already answers does not stop the ticket — added 2026-12-24, proposed (openspec change `agent-assumed-questions`); waits for the owner's two decisions
+## Step 37 — In auto mode, a question the ticket already answers does not stop the ticket — added 2026-12-24, openspec change `agent-assumed-questions`; owner decided D7 option A and the cap of 3 on 2026-12-24; slice A being built (pipeline 0.225.0, fleet 0.141.0); slice B lands after Step 39
 
 Why: a ticket in a live project held at the entry gate for one question. It was the ticket's only stop. Read literally, an acceptance criterion needed edits outside the ticket's Scope, while the ticket's own Technical Context stated the narrower intent. The agent recommended that reading and the person accepted it unchanged. Today the appraisal has only two tags, `[agent-resolvable]` (a fact) and `[needs-human]` (a judgment call, which always holds). The change adds `[agent-assumed]`: a judgment call whose decision stays in Scope and quotes the ticket's own text. Bash checks it, and in `auto` mode a valid one does not hold the ticket. It is shown in the appraisal comment and the PR body, and verify and PR review use the changed wording. Reviewed by two Sonnet agents (safety, goal fit) before it was written down. Their findings are folded in: strict counters in bash and fleetd from the first slice, an assumption only before IMPLEMENT (`late` rule), quotes from the description only and not from comments, the normalisation of backticks and quote marks, and a deny list on the decision field only.
 
-- [ ] Owner decision D7: does a changed acceptance criterion make the pull request wait for a person's merge (option A, recommended), or merge under the normal rules (option B)? The two reviewers disagreed; both views are in `design.md`.
-- [ ] Owner decision: default cap of 3 assumptions per ticket.
+- [x] Owner decision D7 (2026-12-24): **option A**. A pull request whose acceptance criterion an assumption changed waits for a person's merge.
+- [x] Owner decision (2026-12-24): default cap of 3 assumptions per ticket.
 - [ ] Slice A: the tag, `lib/assumed-question.sh`, where it is shown. Still strict: every `[agent-assumed]` item holds in every mode, in bash and in fleetd (`facts.py`).
 - [ ] Slice B: `auto` mode lets a recorded assumption through. Gate reconcile, verify and PR review follow, plus the merge rule if option A.
 - [ ] Owner's live check (tasks section 4).
@@ -3635,6 +3636,18 @@ Owner's decisions, 2026-12-19: ticket-auto does the merges, on multi-repo ticket
 - [ ] Owner's live check on a real two-repository ticket. So far the code ran only against a simulated GitHub. Upgrade both plugins together first and rebuild `FLEET_SCRIPT_ROOT` where it is used.
 
 Known limits: with `FLEET_CONTROL_FACTS` off, a restart of fleetd ends its tries and a person merges the rest; a merge that fails half way leaves the first pull request merged until a later try; fleetd does not merge a pull request with more than 3000 files; one base branch name per ticket.
+
+---
+
+## Openspec change triage — 2026-12-24
+
+`openspec/` is gitignored, so the change folders are local to the maintainer's checkout. The tick counts in many `tasks.md` files are stale (for example `dispatch-faults-everywhere` 0/45, `spawn-backend-and-env-allowlist` 0/39, `workspace-claude-md` 4/46), so this sort comes from next.md, CHANGELOG, commits and the code on main, not from the ticks.
+
+- **Archived 2026-12-24:** `board-cursor-first-drain`, `human-cost-evidence`, `seam-bash-derives`.
+- **Finished, held for the owner's word:** `planner-draft-readiness` (its open tasks were Step 16 rehearsal exit criteria; Step 16 is closed), `seam-gate-safety` (slice 5, H5 block-after-revise, was never built and Step 19 closed it as "not done"). Archive both unless H5 is still wanted.
+- **Really open (7):** `agent-assumed-questions` (Step 37), `control-plane-preconditions` (0/13; Phase 0 of the control plane, which shipped Phases 1–4 and 8–10 without it: stale or still wanted?), `planner-initiative-review` (promote slice 3.1–3.5, waits on the E3 shadow numbers), `shared-folder-launchers` (not started), `skill-progressive-disclosure` (group 14: the Target Symbols grammar still in the planner SKILL.md), `trusted-control-plane` (umbrella; Phases 0, 5–7, 11–13), `workspace-claude-md` (managed slices 6a and 6b).
+- **Waiting on a live check, then archive (32):** `app-knowledge-in-wiki`, `auto-mode-epic-child-merge` (Step 38), `auto-mode-no-complexity-hold`, `control-enforcement`, `control-state-split`, `dispatch-faults-everywhere`, `dor-semantic-paraphrase`, `epic-cleanup-sweep`, `epic-walkthrough`, `fleetd-shared-router-steps` (its task 6.1, the flag flip and Python port removal, is a separate change), `independent-qa`, `installed-root-resolution`, `langfuse-evidence-layer`, `multi-repo-review-and-merge`, `one-approval-action`, `phase-dispatch-complete`, `planner-ac-code-precondition`, `planner-crosscheck-ownership`, `planner-draft-blocker-context`, `planner-goldfish-review`, `planner-halt-recall`, `planner-persona-panel`, `planner-specify-parameters`, `planner-ui-foundation-and-design-map`, `pre-fix-fails-gate`, `record-stitch-overlay`, `review-finding-rule`, `spawn-backend-and-env-allowlist`, `spec-doc-drift-report` (archive now if its full sweep, task 4.1, is optional), `state-root-anchor` (only 6.4 left), `ticket-auto-record`, `verify-qa-persona`. Step 26 (consolidated live-check pass) is the place to run these together.
+- **New:** `merge-at-reviewed-commit` (Step 39).
 
 ---
 
