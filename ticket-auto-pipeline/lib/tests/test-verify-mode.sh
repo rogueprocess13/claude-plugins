@@ -349,6 +349,14 @@ out=$(bash "$VM" "$TID" --ticket-dir "$TD" --root "$TICKETS_ROOT" --no-log)
 printf '# Simple fix\nRun mvn test; expect BUILD SUCCESS.\n\n## Verification #1\n\nClick the Save button.\n' >"$TD/simple-fix.md"
 out=$(bash "$VM" "$TID" --ticket-dir "$TD" --root "$TICKETS_ROOT" --no-log)
 [ "$out" = "VERIFY_MODE=browser" ] && _ok "a section with no closing marker is not dropped" || _ko "no closing marker: $out"
+# An unclosed section, then plan text under its own heading, then a closed
+# brief: only the closed brief is dropped.
+printf '# Simple fix\nRun mvn test; expect BUILD SUCCESS.\n\n## Verification #1\n\ncut short\n\n## Steps\nClick the Save button on the page.\n\n## Verification #2\n\n%s\n\n<!-- /REMEDIATION_BRIEF -->\n' "$_brief" >"$TD/simple-fix.md"
+out=$(bash "$VM" "$TID" --ticket-dir "$TD" --root "$TICKETS_ROOT" --no-log)
+[ "$out" = "VERIFY_MODE=browser" ] && _ok "text between an unclosed section and a later brief is kept" || _ko "unclosed then closed: $out"
+printf '# Simple fix\nRun mvn test; expect BUILD SUCCESS.\n\n## Verification #1\n\nClick the Save button.\n\n## Verification #2\n\n%s\n\n<!-- /REMEDIATION_BRIEF -->\n' "$_brief" >"$TD/simple-fix.md"
+out=$(bash "$VM" "$TID" --ticket-dir "$TD" --root "$TICKETS_ROOT" --no-log)
+[ "$out" = "VERIFY_MODE=browser" ] && _ok "an unclosed section directly before a brief is kept" || _ko "unclosed directly before: $out"
 _ws_rm
 
 echo "=== gate-check.sh scores through verify-readiness.sh (no second classifier) ==="
