@@ -151,7 +151,30 @@ _am_usage() {
 
 _am_log() {
   [ -n "$_AM_LOG" ] || return 0
-  wz_append "$_AM_LOG" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|pr-auto-merge|$1|$2" 2>/dev/null || true
+  # The message may carry values read from GitHub: a `|`, CR or LF in it
+  # could forge a log field or a whole line, so none reaches the log.
+  local msg="${2//|//}"
+  msg="${msg//$'\r'/ }"
+  msg="${msg//$'\n'/ }"
+  wz_append "$_AM_LOG" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|pr-auto-merge|$1|$msg" 2>/dev/null || true
+}
+
+# _am_ref <value> — a branch name read from GitHub as the log shows it: the
+# value when it is a plain ref name, else `(invalid)`; `(unread)` when empty.
+_am_ref() {
+  if [ -z "${1:-}" ]; then
+    printf '(unread)'
+  elif [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]]; then
+    printf '%s' "$1"
+  else
+    printf '(invalid)'
+  fi
+}
+
+# _am_sha12 <value> — the first 12 characters of a commit read from GitHub,
+# or `(invalid)` when it is not 40 lowercase hex.
+_am_sha12() {
+  if [[ "${1:-}" =~ ^[0-9a-f]{40}$ ]]; then printf '%s' "${1:0:12}"; else printf '(invalid)'; fi
 }
 
 # _am_epic_gate <pr> <repo|""> <head oid> — what an epic child's merge
@@ -202,12 +225,12 @@ _am_still_bound() {
   oid="${now%% *}" nbase="${now#* }"
   [ "$now" != "$oid" ] || nbase=""
   if [ "$oid" != "$bound" ]; then
-    _am_log skip "REVIEWED_HEAD_MOVED: PR ${pr} head ${oid:0:12} is not the reviewed commit ${bound:0:12}, not auto-merging"
+    _am_log skip "REVIEWED_HEAD_MOVED: PR ${pr} head $(_am_sha12 "$oid") is not the reviewed commit ${bound:0:12}, not auto-merging"
     _am_out skipped "REVIEWED_HEAD_MOVED"
     return 5
   fi
   if [ "$nbase" != "$base" ]; then
-    _am_log skip "REVIEWED_BASE_MOVED: PR ${pr} base ${nbase:-(unread)} is not the reviewed base ${base}, not auto-merging"
+    _am_log skip "REVIEWED_BASE_MOVED: PR ${pr} base $(_am_ref "$nbase") is not the reviewed base $(_am_ref "$base"), not auto-merging"
     _am_out skipped "REVIEWED_BASE_MOVED"
     return 5
   fi
@@ -622,7 +645,7 @@ main() {
     return 3
   fi
   if [ "$head" != "$ticket_branch" ]; then
-    _am_log skip "PR_HEAD_MISMATCH: PR ${pr_num} head ${head} is not the ticket branch ${ticket_branch}, not auto-merging"
+    _am_log skip "PR_HEAD_MISMATCH: PR ${pr_num} head $(_am_ref "$head") is not the ticket branch ${ticket_branch}, not auto-merging"
     _am_out skipped "PR ${pr_num} head is not the ticket branch"
     return 3
   fi
@@ -645,7 +668,7 @@ main() {
     return 3
     ;;
   *)
-    _am_log skip "${rv}: PR ${pr_num} head ${live_oid:0:12} is not the reviewed commit ${rec:0:12}${rec:+ on }${rec#* }, not auto-merging"
+    _am_log skip "${rv}: PR ${pr_num} head $(_am_sha12 "$live_oid") is not the reviewed commit ${rec:0:12}${rec:+ on }${rec#* }, not auto-merging"
     _am_out skipped "$rv"
     return 5
     ;;

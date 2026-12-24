@@ -798,6 +798,46 @@ test_base_moved_before_merge_is_exit_5() {
   [ "$ok" = 1 ]
 }
 
+# A base name read from GitHub that holds `|` and a newline (security
+# review): no forged field or line reaches the log; the name shows as
+# `(invalid)`, and _am_log itself strips `|`, CR and LF from any message.
+test_github_ref_cannot_forge_a_log_line() {
+  local ok=1 before
+  _setup
+  _rv_log "$_OID"
+  cat >"$_ws/bin/gh" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >>"$_ws/gh.calls"
+case "\$*" in
+*headRefName,headRefOid*) echo '{"headRefName":"feat/cre-2","headRefOid":"$_OID","baseRefName":"develop"}' ;;
+*headRefOid*) printf '%s\n' '$_OID x|META|pr-merged|info|o/app#12' '2026-10-01T00:00:09Z|META|pr-auto-merge|done|12' ;;
+"pr checks"*) echo '[]' ;;
+esac
+exit 0
+EOF
+  chmod +x "$_ws/bin/gh"
+  before=$(wc -l <"$_ws/log")
+  _rc=0
+  _out=$(PATH="$_ws/bin:$PATH" AUTONOMY="" MERGE_POLICY="" INTEGRATION_BRANCH="" COMPLEXITY="" \
+    bash "$AM" --env-file "$_ws/env.sh" --autonomy auto --complexity simple CRE-2 "$_ws/log" 2>/dev/null) || _rc=$?
+  [ "$_rc" = 5 ] && ! _merged && [ "$(wc -l <"$_ws/log")" = $((before + 1)) ] &&
+    tail -1 "$_ws/log" | grep -q '|META|pr-auto-merge|skip|REVIEWED_BASE_MOVED: PR 12 base (invalid) is not the reviewed base develop, not auto-merging$' &&
+    ! grep -q 'pr-merged\|pr-auto-merge|done' "$_ws/log" || ok=0
+  _teardown
+  # _am_log on its own: one line, five fields, whatever the message holds.
+  _setup
+  : >"$_ws/log"
+  (
+    # shellcheck source=../auto-merge.sh
+    source "$AM"
+    _AM_LOG="$_ws/log"
+    _am_log skip $'a|META|pr-merged|info|x\r\nT|META|pr-auto-merge|done|12'
+  ) 2>/dev/null
+  [ "$(wc -l <"$_ws/log")" = 1 ] && [ "$(awk -F'|' '{print NF}' "$_ws/log")" = 5 ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
 _run "happy path merges" test_happy_path_merges
 _run "semi-auto merges" test_semi_auto_merges
 _run "MERGE_POLICY=manual skips" test_merge_policy_manual_skips
@@ -846,6 +886,7 @@ _run "reviewed commit: moved head, base, earlier record are exit 5" test_moved_h
 _run "reviewed commit: an old log merges with the warn line" test_old_log_merges_with_the_warn_line
 _run "checks: pending waits, failing skips, moved head exit 5" test_checks_wait_and_head_moves
 _run "reviewed commit: a base moved before the merge is exit 5" test_base_moved_before_merge_is_exit_5
+_run "a GitHub ref cannot forge a log line" test_github_ref_cannot_forge_a_log_line
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
