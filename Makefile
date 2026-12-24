@@ -1,6 +1,6 @@
 SCRIPTS := $(shell find . -name "*.sh" -not -path "./.git/*")
 
-.PHONY: test test-serial test-lib test-fleetd test-flow lint fmt-check fmt test-grill test-planner-intent-gate check-generated check-test-registration check-skill-size skill-baseline print-test-targets test-durations eval-render eval eval-accept check-evals
+.PHONY: test test-serial test-lib test-fleetd test-flow lint fmt-check fmt test-grill test-planner-intent-gate check-generated check-test-registration check-skill-size skill-baseline print-test-targets test-durations eval-render eval eval-accept check-evals deep-review deep-review-list
 
 TEST_TARGETS := test-lib test-fleetd test-planner test-flow test-grill test-planner-intent-gate
 
@@ -81,6 +81,16 @@ eval-accept:
 # Model-free: is every eval group's prompt material what its last real run
 # (`make eval`) tested, and is every agent owned by a group or listed in
 # scripts/eval-unowned.tsv? See scripts/check-eval-stamp.sh for the codes.
+# The monthly deep review (scripts/deep-review/deep-review.sh): a person runs it
+# by hand, it calls a real model and it is never part of `make test` or CI.
+# ARGS passes options through, e.g. make deep-review ARGS="--full" or
+# ARGS="--only u02 --resume".
+deep-review:
+	@bash scripts/deep-review/deep-review.sh $(ARGS)
+
+deep-review-list:
+	@bash scripts/deep-review/deep-review.sh --list $(ARGS)
+
 check-evals:
 	@bash scripts/check-eval-stamp.sh
 
@@ -327,6 +337,7 @@ test-lib:
 	bash scripts/tests/test-ci-nightly-issue.sh
 	bash scripts/tests/test-check-grep-q-pipe.sh
 	bash scripts/tests/test-drift-report.sh
+	bash scripts/tests/test-deep-review.sh
 	bash scripts/tests/test-corpus-scrub.sh
 	bash scripts/tests/test-eval-render.sh
 	bash scripts/tests/test-eval-grade.sh

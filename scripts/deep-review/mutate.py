@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""mutate.py: a small mutation sample for one unit of the deep review.
+
+"This test proves nothing" is an opinion until a changed line survives it.
+For a few code files of the unit, this script changes one line at a time
+(flips a comparison, an exit code, a boolean), runs the test files that name
+the changed file, and records whether any of them noticed. It works in a
+separate checkout (--sandbox), never in the repository itself, runs one test
+at a time, and stops at a time budget. No model is involved.
+
+Usage: mutate.py --root DIR --sandbox DIR --unit U --out FILE
+                 [--state DIR] [--files N] [--per-file N] [--budget SECONDS]
+                 [--wrap CMD]      a command to run each test under (capped.sh)
+
+Appends to --out: unit, file, line, operator, original, mutated, tests,
+result, seconds. Result is survived | killed | timeout. A file whose tests
+fail before any change is recorded once with result baseline-fail, and a
+file with no usable test with no-test. The tests are the (at most 3) that
+are most about the file: its name in the test's name first, then the number
+of times the test mentions it; tests slower than 120 s are left out.
+"""
+import argparse
+import hashlib
+import os
+import random
+import re
+import shlex
+import signal
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import drlib  # noqa: E402
+
+# (pattern, replacement): the first pattern that matches a line is used.
+BASH_OPS = [
+    (r" -eq ", " -ne "),
+    (r" -ne ", " -eq "),
+    (r" -lt ", " -ge "),
+    (r" -gt ", " -le "),
+    (r" -ge ", " -lt "),
+    (r" -le ", " -gt "),
+    (r" == ", " != "),
+    (r" != ", " == "),
+    (r"\[ -z ", "[ -n "),
+    (r"\[ -n ", "[ -z "),
+    (r"\breturn 0\b(?![\d.])", "return 1"),
+    (r"\breturn 1\b(?![\d.])", "return 0"),
+    (r"\bexit 0\b(?![\d.])", "exit 1"),
+    (r"\bexit 1\b(?![\d.])", "exit 0"),
+]
+PY_OPS = [
+    (r" == ", " != "),
+    (r" != ", " == "),
+    (r" is not None\b", " is None"),
+    (r" is None\b", " is not None"),
+    (r" < ", " >= "),
+    (r" > ", " <= "),
+    (r" >= ", " < "),
+    (r" <= ", " > "),
+    (r"\breturn True\b", "return False"),
+    (r"\breturn False\b", "return True"),
+    (r"\bif not ", "if "),
+    (r" and ", " or "),
+]
+SKIP_LINE = re.compile(r"^\s*(#|echo\b|printf\b|log\w*\b|plog\b|print\(|\"|'|raise\b|logger\.|_log\()")
+HEREDOC = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
+SLOW_TEST = 120.0  # seconds: slower tests are left out of the sample
+DEFAULT_SECONDS = 20.0
+CHILD = None  # the test that is running, so a signal can stop it
+
+
+def test_env(sandbox):
+    """The tests' environment: a scratch home and temp folder beside the
+    checkout, so a changed line that breaks a clean-up step cannot reach the
+    person's own files, and the checkout's own libraries, not an installed
+    copy, so the changed line is the one that runs."""
+    scratch = sandbox.rstrip("/") + ".scratch"
+    for sub in ("home", "tmp", "ticket-tmp"):
+        os.makedirs(os.path.join(scratch, sub), exist_ok=True)
+    real_home = os.path.expanduser("~")
+    env = dict(os.environ)
+    env.update(HOME=scratch + "/home", TMPDIR=scratch + "/tmp", TICKET_TMP_DIR=scratch + "/ticket-tmp", PYTHONDONTWRITEBYTECODE="1")
+    env["PATH"] = os.path.dirname(os.path.realpath(sys.executable)) + os.pathsep + env.get("PATH", "")
+    env.setdefault("PYTHONUSERBASE", os.path.join(real_home, ".local"))
+    if os.path.isfile(os.path.join(real_home, ".gitconfig")):
+        env.setdefault("GIT_CONFIG_GLOBAL", os.path.join(real_home, ".gitconfig"))
+    lib = os.path.join(sandbox, "ticket-auto-pipeline", "lib")
+    if os.path.isdir(lib):
+        env["CLAUDE_SKILLS_LIB"] = lib
+    return env
+
+
+def stop(signum, _frame):
+    if CHILD is not None:
+        try:
+            os.killpg(CHILD.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    raise KeyboardInterrupt
+
+
+def durations(root):
+    out = {}
+    for row in drlib.tsv_rows(os.path.join(root, "scripts/test-durations.tsv")):
+        if len(row) == 2:
+            try:
+                out[row[0].split()[-1]] = float(row[1])
+            except ValueError:
+                pass
+    return out
+
+
+def test_cmd(test):
+    if test.endswith(".py"):
+        return [sys.executable, "-m", "pytest", test, "-q", "-x", "-p", "no:cacheprovider"]
+    return ["bash", test]
+
+
+def run_test(sandbox, test, limit, wrap, env):
+    """True passed, False failed, None timed out."""
+    global CHILD
+    cmd = wrap + test_cmd(test)
+    CHILD = proc = subprocess.Popen(cmd, cwd=sandbox, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        return proc.wait(timeout=limit) == 0
+    except subprocess.TimeoutExpired:
+        return None
+    finally:  # also stops what a finished test left running
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        proc.wait()
+        CHILD = None
+
+
+def parses(path):
+    if path.endswith(".py"):
+        return subprocess.run(["python3", "-m", "py_compile", path], capture_output=True, check=False, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1")).returncode == 0
+    return subprocess.run(["bash", "-n", path], capture_output=True, check=False).returncode == 0
+
+
+def candidates(path, lines, first, last):
+    """(line number, operator, changed line) for lines of code: not a comment, a
+    message, a here-document or a multi-line string, and only before a trailing
+    comment."""
+    py = path.endswith(".py")
+    ops = PY_OPS if py else BASH_OPS
+    out, until, in_string = [], None, False
+    for i, line in enumerate(lines, 1):
+        if py:
+            quotes = line.count('"""') + line.count("'''")
+            if in_string or quotes:
+                in_string = in_string != (quotes % 2 == 1)
+                continue
+        else:
+            if until is not None:
+                if line.strip() == until:
+                    until = None
+                continue
+            m = HEREDOC.search(line)
+            if m:
+                until = m.group(1)
+                continue
+        if not (first <= i <= last) or SKIP_LINE.match(line):
+            continue
+        code_end = line.find(" #") if line.find(" #") >= 0 else len(line)
+        for pat, new in ops:
+            m = re.search(pat, line)
+            if m and m.end() <= code_end:
+                out.append((i, "%s→%s" % (m.group(0).strip(), new.strip()), line[: m.start()] + new + line[m.end() :]))
+                break
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--root", required=True)
+    ap.add_argument("--sandbox", required=True)
+    ap.add_argument("--unit", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--state")
+    ap.add_argument("--files", type=int, default=5)
+    ap.add_argument("--per-file", type=int, default=3)
+    ap.add_argument("--budget", type=float, default=480)
+    ap.add_argument("--wrap", default="")
+    args = ap.parse_args()
+    root, sandbox = os.path.abspath(args.root), os.path.abspath(args.sandbox)
+    if not os.path.isdir(sandbox) or os.path.samefile(root, sandbox):
+        drlib.die("mutate: --sandbox must be a separate checkout")
+    wrap = shlex.split(args.wrap)
+    env = test_env(sandbox)
+    signal.signal(signal.SIGTERM, stop)
+    units = drlib.load_units()
+    by_unit, _, tests = drlib.assign(root, units)
+    if args.unit not in by_unit:
+        drlib.die("no unit " + args.unit)
+    texts = drlib.test_refs(root, tests)
+    secs = durations(root)
+    base = drlib.load_baseline(args.state).get(args.unit, ("", ""))[0] if args.state else ""
+    code = [f for f in by_unit[args.unit] if f.endswith(drlib.CODE_EXT)]
+    changed = set(drlib.changed_since(root, base, code)) if base else set()
+    rng = random.Random(int(hashlib.sha1(args.unit.encode()).hexdigest()[:8], 16))
+    # Changed files first, then files with the most lines; stable for one commit.
+    code.sort(key=lambda f: (f not in changed, -drlib.line_count(root, f), f))
+    started, baseline_ok, done_files = time.time(), {}, 0
+    rows = []
+
+    def record(path, line, op, old, new, used, result, took):
+        rows.append([args.unit, path, str(line), op, drlib.clean(old), drlib.clean(new), ",".join(os.path.basename(t) for t in used), result, "%.0f" % took])
+        with open(args.out, "a", encoding="utf-8") as fh:  # at once: an interrupted unit keeps its rows
+            fh.write("\t".join(rows[-1]) + "\n")
+
+    for path in code:
+        if done_files >= args.files or time.time() - started > args.budget:
+            break
+        # The tests most about this file first: its name in the test's name, then
+        # how often the test mentions it. A test that only names the file in
+        # passing would let every change "survive" and prove nothing.
+        stem = re.sub(r"[-_]", "", os.path.splitext(os.path.basename(path))[0]).lower()
+        base = os.path.basename(path)
+
+        def about(test):
+            named = stem in re.sub(r"[-_]", "", os.path.basename(test)).lower()
+            return (not named, -texts[test].count(base if path.endswith(".sh") else base[:-3]), secs.get(test, DEFAULT_SECONDS))
+
+        mapped = sorted((t for t in drlib.tests_for(path, texts) if secs.get(t, DEFAULT_SECONDS) <= SLOW_TEST), key=about)
+        usable = []
+        for test in mapped[:4]:
+            if test not in baseline_ok:
+                baseline_ok[test] = run_test(sandbox, test, max(90, 4 * secs.get(test, DEFAULT_SECONDS)), wrap, env) is True
+            if baseline_ok[test]:
+                usable.append(test)
+            if len(usable) == 3:
+                break
+        if not usable:
+            record(path, 0, "-", "", "", mapped[:4], "baseline-fail" if mapped else "no-test", 0)
+            continue
+        target = os.path.join(sandbox, path)
+        original = drlib.read(target)
+        lines = original.split("\n")
+        first, last = drlib.slice_range(root, args.unit, path)
+        cands = candidates(path, lines, first, last)
+        rng.shuffle(cands)
+        made = 0
+        for line_no, op, mutated in cands:
+            if made >= args.per_file or time.time() - started > args.budget:
+                break
+            patched = list(lines)
+            patched[line_no - 1] = mutated
+            try:
+                with open(target, "w", encoding="utf-8") as fh:
+                    fh.write("\n".join(patched))
+                if not parses(target):
+                    continue
+                t0, result = time.time(), "survived"
+                for test in usable:
+                    passed = run_test(sandbox, test, max(90, 4 * secs.get(test, DEFAULT_SECONDS)), wrap, env)
+                    if passed is None:
+                        result = "timeout"
+                        break
+                    if not passed:
+                        result = "killed"
+                        break
+                record(path, line_no, op, lines[line_no - 1], mutated, usable, result, time.time() - t0)
+                made += 1
+            finally:
+                with open(target, "w", encoding="utf-8") as fh:
+                    fh.write(original)
+        done_files += 1
+    tally = {k: sum(r[7] == k for r in rows) for k in ("survived", "killed", "timeout", "no-test", "baseline-fail")}
+    print("%s: %s" % (args.unit, " ".join("%s=%d" % kv for kv in tally.items())))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(130)
