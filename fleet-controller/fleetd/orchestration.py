@@ -2290,6 +2290,10 @@ def _merge_set(ctx, inputs, pairs, lib, timeout):
         return left(f'{_pr_name(inputs)} is not one of the ticket\'s '
                     f'recorded pull requests')
     to_merge, bases, epic_votes, warned = [], set(), set(), False
+    # The head commit and base each pull request was judged at
+    # (merge-at-reviewed-commit): the checks' answer must name the same,
+    # and the merge is bound to it.
+    judged = {}
     for (repo, number), name in zip(pairs, names):
         one = inputs._replace(repo=repo, pr_raw=number, live=None)
         decision, one = _judge_live(ctx, one, decide_merge(one), timeout)
@@ -2310,6 +2314,8 @@ def _merge_set(ctx, inputs, pairs, lib, timeout):
             to_merge.append(name)
             # '' with the flag off: the live base is not read there.
             bases.add((one.live or {}).get('base') or '')
+            judged[name.lower()] = (str((one.live or {}).get('oid') or ''),
+                                    str((one.live or {}).get('base') or ''))
     if len(bases) > 1:
         return left('its open pull requests have different bases')
     if len(epic_votes) > 1:
@@ -2326,6 +2332,20 @@ def _merge_set(ctx, inputs, pairs, lib, timeout):
             return left(reason, code)
         if reason:
             return left(reason)
+        for repo, number, sha, base in checked:
+            # Between the judgement and the checks a head or base moved:
+            # back to review, never a merge of what was not judged.
+            want = judged.get(('%s#%s' % (repo, number)).lower())
+            if want is None or not _SHA_RE.fullmatch(want[0]) \
+                    or sha != want[0]:
+                return left(f'{repo}: PR {number} head {_sha_text(sha)} is '
+                            f'not the commit judged '
+                            f'{_sha_text(want[0] if want else "")}',
+                            REVIEWED_HEAD_MOVED)
+            if want[1] and base != want[1]:
+                return left(f'{repo}: PR {number} base {_ref_text(base)} is '
+                            f'not the base judged {_ref_text(want[1])}',
+                            REVIEWED_BASE_MOVED)
         merged = [n for n in names if n not in to_merge]
         for index, (repo, number, sha, base) in enumerate(checked):
             name = to_merge[index]
@@ -2341,7 +2361,10 @@ def _merge_set(ctx, inputs, pairs, lib, timeout):
                         **noted)
                 return StepResult('auto_merge', SUPERSEDED, stale, False,
                                   None)
-            why = _merge_checked(ctx, repo, number, sha, base, timeout)
+            # Bound to the commit judged (equal to the checks' answer above).
+            why = _merge_checked(ctx, repo, number,
+                                 judged[('%s#%s' % (repo, number)).lower()][0], base,
+                                 timeout)
             if why:
                 return left(f'{why}; merged: {", ".join(merged) or "none"}; '
                             f'not merged: {rest}')

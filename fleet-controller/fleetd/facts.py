@@ -216,12 +216,17 @@ FACT_DIRECTIVE = 'directive'
 # merge-at-reviewed-commit (D7): fleetd's own read of one pull request's head
 # commit and base at the PR-REVIEW boundary, against the log's
 # `META|pr-reviewed` record of that review. `{repo, number, commit, base,
-# state}`: `commit` and `base` are the record's; `state` is `match` (the read
-# equalled them) or `stale` (it did not).
+# state, review}`: `commit` and `base` are the record's as the review's reap
+# found it; `review` is the generation of that review's worker (None when
+# fleetd did not know it). `state` is `unread` (stored at the reap, not read
+# yet), `match` (fleetd's read equalled the record) or `stale` (it did not).
+# Only a later review generation's reap replaces the fact; a read only fills
+# in an `unread` one, and a log record that differs from it is never taken.
 FACT_REVIEWED = 'reviewed'
 REVIEWED_MATCH = 'match'
 REVIEWED_STALE = 'stale'
-REVIEWED_STATES = (REVIEWED_MATCH, REVIEWED_STALE)
+REVIEWED_UNREAD = 'unread'
+REVIEWED_STATES = (REVIEWED_MATCH, REVIEWED_STALE, REVIEWED_UNREAD)
 # The step whose reap is the review's end (the ticket-pr-review phase).
 REVIEW_STEP = 'STEP_4_6'
 FACTS = (FACT_MODE, FACT_CLASS, FACT_QUESTIONS, FACT_OUTCOME, FACT_PRS,
@@ -2072,7 +2077,9 @@ def _value_ok(fact, value):
     if fact == FACT_REVIEWED:
         return (isinstance(value, dict)
                 and set(value) == {'repo', 'number', 'commit', 'base',
-                                   'state'}
+                                   'state', 'review'}
+                and (value['review'] is None
+                     or (_int_ok(value['review']) and value['review'] > 0))
                 and isinstance(value['repo'], str)
                 and bool(_REVIEWED_REPO.match(value['repo']))
                 and _int_ok(value['number']) and 0 < value['number'] < 10 ** 9
@@ -3314,7 +3321,8 @@ class FactsIndex:
             facts.reviewed.pop(pair, None)
             facts.reviewed[pair] = {'commit': value['commit'],
                                     'base': value['base'],
-                                    'state': value['state']}
+                                    'state': value['state'],
+                                    'review': value['review']}
         elif fact == FACT_BRANCH:
             # The epoch's first branch record stands; a later one is a
             # `branch-changed` note, never a second fact. Slice 6b-C: a
@@ -3628,7 +3636,8 @@ def _join_whole(items):
 def reviewed_list(reviewed):
     """`merge_facts`' `reviewed`: `[repo, number, commit, base]` for a
     read that equalled the record, `[repo, number, 'stale']` otherwise, in
-    record order (orchestration's `control_reviewed_facts` reads it)."""
+    record order (orchestration's `control_reviewed_facts` reads it). An
+    `unread` fact is not a match."""
     out = []
     for (repo, number), entry in reviewed.items():
         if entry.get('state') == REVIEWED_MATCH:
@@ -6835,15 +6844,21 @@ class Recorder:
         self._plan_directive(tid, generation)
 
     def _plan_reviewed(self, tid, generation, position, records):
-        """merge-at-reviewed-commit (D7): plan fleetd's read of each pull
-        request the review recorded, at the review's reap (after the review
-        worker exited). Counted in the ticket's hourly budget and the
-        per-pass cap; for a read the limits leave out, the merge's own live
-        read records the fact (`reviewed_seen`). A record whose fact is
-        already of the same commit and base is not read again."""
-        if self._pr_read is None or not isinstance(records, list):
+        """merge-at-reviewed-commit (D7, design E): at the review's reap
+        (after the review worker exited) store each record the review wrote
+        as an `unread` fact of that review generation, then plan fleetd's
+        read of it. Only a later review generation replaces a fact: a reap
+        of the same generation, or one whose generation fleetd does not
+        know, keeps what is stored, so a `stale` holds for the generation.
+        The read is counted in the ticket's hourly budget and the per-pass
+        cap; for a read the limits leave out, the merge's own live read
+        fills the fact in (`reviewed_seen`), never a different record."""
+        if not isinstance(records, list):
             return
+        review = generation if _int_ok(generation) and generation > 0 \
+            else None
         now = self._clock()
+        jobs = []
         with self._lock:
             if tid not in self._active:
                 return
@@ -6861,8 +6876,20 @@ class Recorder:
                     continue
                 pair = (repo, number)
                 entry = facts.reviewed.get(pair)
-                if entry and (entry['commit'], entry['base']) == (commit,
-                                                                  base):
+                if entry is not None and (review is None
+                                          or entry.get('review') == review):
+                    continue
+                before = ({'repo': repo, 'number': number, **entry}
+                          if entry else None)
+                stored = {'commit': commit, 'base': base,
+                          'state': REVIEWED_UNREAD, 'review': review}
+                facts.reviewed.pop(pair, None)
+                facts.reviewed[pair] = stored
+                facts.recorded = True
+                self.counts['reviewed_' + REVIEWED_UNREAD] += 1
+                jobs.append(self._reviewed_job(
+                    tid, epoch, pair, stored, before, generation, position))
+                if self._pr_read is None:
                     continue
                 key = (tid, epoch, ('reviewed',) + pair)
                 if key in self._planned:
@@ -6881,7 +6908,24 @@ class Recorder:
                 self._read_tasks.append({
                     'kind': FACT_REVIEWED, 'tid': tid, 'epoch': epoch,
                     'pair': pair, 'commit': commit, 'base': base,
-                    'generation': generation, 'position': position})
+                    'review': review, 'generation': generation,
+                    'position': position})
+        for job in jobs:
+            self._queue_job(job)
+        if jobs:
+            self._write_file(tid)
+
+    @staticmethod
+    def _reviewed_job(tid, epoch, pair, stored, before, generation,
+                      position):
+        value = {'repo': pair[0], 'number': pair[1], **stored}
+        gen = generation if _int_ok(generation) else None
+        return Job('note', tid, {'topic': TOPIC, 'ext': {
+            'ticket': tid, 'fact': FACT_REVIEWED, 'value': value,
+            'from': before, 'source': 'boundary', 'generation': gen,
+            'position': position if isinstance(position, str)
+            and _POSITION.match(position) else None,
+            'epoch': epoch}})
 
     def _approval_check(self, tid, obs, generation, baseline):
         """The approval in the facts, kept in step with the manifest at a
@@ -7456,7 +7500,7 @@ class Recorder:
                     self._settle_reviewed(
                         tid, task['epoch'], task['pair'], task['commit'],
                         task['base'], result[1], task['generation'],
-                        task['position'])
+                        task['position'], review=task.get('review'))
                 continue
             key = (tid, task['epoch'], task['pair'])
             self._planned.discard(key)
@@ -9268,14 +9312,16 @@ class Recorder:
 
     def reviewed_seen(self, tid, repo, number, commit, base, oid,
                       live_base, inactive_ok=False):
-        """merge-at-reviewed-commit (D7): fleetd's merge read the pull
-        request's head commit `oid` and base `live_base` itself (its live
-        read, at the PR-REVIEW boundary). When the ticket's `reviewed`
-        fact is not of the review record `(commit, base)` yet, that read
-        records it, as the reap's planned read would: `match` or `stale`.
-        A fact already of the record stands. `inactive_ok`: a retry of a
+        """merge-at-reviewed-commit (D7, design E): fleetd's merge read the
+        pull request's head commit `oid` and base `live_base` itself. When
+        the stored `reviewed` fact is `unread` and of the same record
+        `(commit, base)` the log names now, that read fills it in, as the
+        reap's planned read would: `match` or `stale`. Nothing else is
+        written: a fact already read stands, and a log record that differs
+        from the stored one (a line rewritten after the review) is never
+        taken; the merge then finds no match. `inactive_ok`: a retry of a
         deferred merge after the ticket's run ended (as `verify_for_use`).
-        Returns the state recorded or found, '' when nothing was recorded.
+        Returns the stored state when the fact is of this record, else ''.
         No read, so no budget. Never raises."""
         try:
             if not (self._loaded_once and isinstance(repo, str)
@@ -9289,30 +9335,38 @@ class Recorder:
                 if facts is None or (tid not in self._active
                                      and not inactive_ok):
                     return ''
+                entry = facts.reviewed.get((repo, number))
+                if entry is None or (entry['commit'], entry['base']) != (
+                        commit, base):
+                    return ''
+                if entry['state'] != REVIEWED_UNREAD:
+                    return entry['state']
                 epoch = facts.epoch
+                review = entry.get('review')
                 generation = self._generation.get(tid)
             return self._settle_reviewed(
                 tid, epoch, (repo, number), commit, base,
                 {'oid': oid, 'base': live_base}, generation, None,
-                inactive_ok=inactive_ok)
+                review=review, inactive_ok=inactive_ok)
         except Exception as exc:  # noqa: BLE001
             self._log(f'reviewed-commit fact for {tid} not recorded '
                       f'({type(exc).__name__}: {exc})')
             return ''
 
     def _settle_reviewed(self, tid, epoch, pair, commit, base, found,
-                         generation, position, inactive_ok=False):
-        """Record one reviewed-commit read (D7): `match` when the read's
-        head commit and base equal the record's, `stale` when they do not.
-        A failed read (`found` not a dict) records nothing and returns ''.
-        Nothing is recorded for a ticket that is not active or whose epoch
-        changed during the read."""
+                         generation, position, review=None,
+                         inactive_ok=False):
+        """Fill in one `unread` reviewed-commit fact from a read (D7):
+        `match` when the read's head commit and base equal the stored
+        record's, `stale` when they do not. Only the stored fact of the same
+        record and review generation is filled in; a fact already read, or
+        replaced by a later review, stands. A failed read (`found` not a
+        dict) records nothing and returns ''. Nothing is recorded for a
+        ticket that is not active or whose epoch changed during the read."""
         if not isinstance(found, dict):
             return ''
         state = (REVIEWED_MATCH if found.get('oid') == commit
                  and found.get('base') == base else REVIEWED_STALE)
-        value = {'repo': pair[0], 'number': pair[1], 'commit': commit,
-                 'base': base, 'state': state}
         with self._lock:
             active = tid in self._active
             if not active and not inactive_ok:
@@ -9321,24 +9375,23 @@ class Recorder:
             if facts.epoch != epoch:
                 return ''
             entry = facts.reviewed.get(pair)
-            new = {'commit': commit, 'base': base, 'state': state}
-            if entry and (entry['commit'], entry['base']) == (commit, base):
+            if entry is None or (entry['commit'], entry['base'],
+                                 entry.get('review')) != (commit, base,
+                                                          review):
+                return ''
+            if entry['state'] != REVIEWED_UNREAD:
                 # The first read of a record stands: a `stale` is never
                 # made `match` by a later read.
                 return entry['state']
-            before = ({'repo': pair[0], 'number': pair[1], **entry}
-                      if entry else None)
+            before = {'repo': pair[0], 'number': pair[1], **entry}
+            stored = {'commit': commit, 'base': base, 'state': state,
+                      'review': review}
             facts.reviewed.pop(pair, None)
-            facts.reviewed[pair] = new
+            facts.reviewed[pair] = stored
             facts.recorded = True
             self.counts['reviewed_' + state] += 1
-            gen = generation if _int_ok(generation) else None
-            job = Job('note', tid, {'topic': TOPIC, 'ext': {
-                'ticket': tid, 'fact': FACT_REVIEWED, 'value': value,
-                'from': before, 'source': 'boundary', 'generation': gen,
-                'position': position if isinstance(position, str)
-                and _POSITION.match(position) else None,
-                'epoch': epoch}})
+            job = self._reviewed_job(tid, epoch, pair, stored, before,
+                                     generation, position)
         self._queue_job(job)
         if active:
             self._write_file(tid)

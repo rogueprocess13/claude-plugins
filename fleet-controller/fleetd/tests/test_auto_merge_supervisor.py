@@ -641,6 +641,44 @@ class _SetMergeCases:
         self._open('acme/web#12 changed after the checks; merged: acme/api#7')
         self.assertEqual(self._merges(), [self.API])
 
+    def _checks_answer(self, sha=None, base=None):
+        """`_check_set` answers with another head commit or base for
+        acme/web than the one `_judge_live` judged."""
+        real = orchestration._check_set
+
+        def _moved(*args):
+            checked, why, code = real(*args)
+            out = []
+            for repo, number, head, on in checked:
+                if repo == 'acme/web':
+                    head, on = sha or head, base or on
+                out.append((repo, number, head, on))
+            return out, why, code
+        return mock.patch.object(orchestration, '_check_set',
+                                 side_effect=_moved)
+
+    def test_a_head_that_moved_between_judgement_and_checks_is_rereview(
+            self):
+        # Security review (TOCTOU): the checks' answer must name the
+        # commit each pull request was judged at.
+        self._ticket(case='multi-repo')
+        with self._checks_answer(sha='b' * 40):
+            self._reap()
+        self.assertEqual(self._merges(), [])
+        self.assertIn('|META|pr-auto-merge|skip|REVIEWED_HEAD_MOVED: '
+                      'acme/web: PR 12 head bbbbbbbbbbbb is not the '
+                      'commit judged', self._log())
+
+    def test_a_base_that_moved_between_judgement_and_checks_is_rereview(
+            self):
+        self._ticket(case='multi-repo')
+        with self._checks_answer(base='release'):
+            self._reap()
+        self.assertEqual(self._merges(), [])
+        self.assertIn('|META|pr-auto-merge|skip|REVIEWED_BASE_MOVED: '
+                      'acme/web: PR 12 base release is not the base '
+                      'judged', self._log())
+
     def test_after_a_day_a_person_is_told_once(self):
         self._ticket(case='multi-repo')
         self._checks('web', 'fail')

@@ -115,6 +115,18 @@ class _Base(unittest.TestCase):
         self.assertNotIn(PAIR, facts['prs_verified'])
         self.rec._pr_read = self.env.gh
         self.log_path.write_text('\n'.join(log + _review()) + '\n')
+        self.reviewed()
+
+    def reviewed(self, records=(('o/app', 12, OID, 'develop'),), gen=5):
+        """The review's reap stores its record as an `unread` fact
+        (merge-at-reviewed-commit, design E); with no read planned, the
+        merge's own live read fills it in."""
+        reader, self.rec._pr_read = self.rec._pr_read, None
+        try:
+            self.rec._plan_reviewed(TID, gen, 'STEP_4_6',
+                                    [list(r) for r in records])
+        finally:
+            self.rec._pr_read = reader
 
     def merge(self, gh=None):
         gh = gh or _Gh()
@@ -138,6 +150,23 @@ class _Base(unittest.TestCase):
 
 class MergeVerifiesFirst(_Base):
     """F4 (revision 9) and F17/F17b at fleetd's merge."""
+
+    def test_a_record_rewritten_after_the_review_is_not_merged(self):
+        # Security review (merge-at-reviewed-commit, design E): a worker
+        # that rewrites the log's record after the review's reap, to the
+        # commit it pushed since, does not make that commit the fact.
+        other = 'a' * 40
+        self.ticket()
+        self.log_path.write_text('\n'.join(
+            self.head + [_pr(12)] + _review(commit=other)) + '\n')
+        self.env.gh.answers[PAIR] = _head(BRANCH, oid=other)
+        result, gh = self.merge(_Gh(oid=other))
+        self.assertEqual(gh.merges(), [])
+        self.assertIn('|META|pr-auto-merge|skip|REVIEWED_HEAD_MOVED: ',
+                      self.text())
+        self.assertEqual(self.rec.facts_of(TID)['reviewed'][('o/app', 12)],
+                         {'commit': OID, 'base': 'develop',
+                          'state': f.REVIEWED_UNREAD, 'review': 5})
 
     def test_f4_a_matching_read_verifies_and_the_merge_goes_on(self):
         self.ticket()

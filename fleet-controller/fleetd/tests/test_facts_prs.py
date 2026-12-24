@@ -138,13 +138,14 @@ class ReviewedFact(unittest.TestCase):
         self._reviewed(env, rec, _reviewed_log())
         self.assertEqual(rec.facts_of(TID)['reviewed'], {
             ('o/app', 12): {'commit': OID, 'base': 'develop',
-                            'state': f.REVIEWED_MATCH}})
+                            'state': f.REVIEWED_MATCH, 'review': 5}})
         self.assertEqual(env.facts_file()['CONTROL_REVIEWED'],
                          f'o/app#12:{OID}:develop')
         self.assertEqual(rec.merge_facts(TID)['reviewed'],
                          [['o/app', 12, OID, 'develop']])
         notes = [n for n in env.notes_of() if n['fact'] == f.FACT_REVIEWED]
-        self.assertEqual([n['value']['state'] for n in notes], ['match'])
+        self.assertEqual([n['value']['state'] for n in notes],
+                         ['unread', 'match'])
         # A rebuild from the ledger keeps it.
         again = env.recorder(read=False)
         again.drain_once()
@@ -175,17 +176,72 @@ class ReviewedFact(unittest.TestCase):
         self.assertEqual(env.facts_file()['CONTROL_REVIEWED'],
                          'o/app#12:stale')
 
-    def test_a_failed_read_records_nothing_and_the_merge_read_does(self):
+    def test_a_failed_read_stores_the_record_and_the_merge_read_fills_it(
+            self):
         env = _PrEnv(self, _GitHub({('o/app', 12): [
             _head('feat/TST-7-x'), None]}))
         rec = env.recorder()
         self._reviewed(env, rec, _reviewed_log())
-        self.assertEqual(rec.facts_of(TID)['reviewed'], {})
-        self.assertEqual(env.facts_file()['CONTROL_REVIEWED'], '')
+        # The reap stored the record; unread is no match.
+        self.assertEqual(rec.facts_of(TID)['reviewed'], {
+            ('o/app', 12): {'commit': OID, 'base': 'develop',
+                            'state': f.REVIEWED_UNREAD, 'review': 5}})
+        self.assertEqual(env.facts_file()['CONTROL_REVIEWED'],
+                         'o/app#12:stale')
+        self.assertEqual(rec.merge_facts(TID)['reviewed'],
+                         [['o/app', 12, 'stale']])
         self.assertEqual(rec.reviewed_seen(TID, 'o/app', 12, OID, 'develop',
                                            OID, 'develop'), 'match')
         self.assertEqual(env.facts_file()['CONTROL_REVIEWED'],
                          f'o/app#12:{OID}:develop')
+
+    def test_a_record_rewritten_after_the_review_is_never_taken(self):
+        # Security review: a worker that rewrites the log's record after
+        # the review's reap cannot make its own commit the fact.
+        other = 'a' * 40
+        env = _PrEnv(self, _GitHub({('o/app', 12): [
+            _head('feat/TST-7-x'), None]}))
+        rec = env.recorder()
+        self._reviewed(env, rec, _reviewed_log())
+        self.assertEqual(rec.reviewed_seen(TID, 'o/app', 12, other,
+                                           'develop', other, 'develop'), '')
+        self.assertEqual(rec.reviewed_seen(TID, 'o/app', 12, OID, 'main',
+                                           OID, 'main'), '')
+        self.assertEqual(rec.facts_of(TID)['reviewed'][('o/app', 12)][
+            'state'], f.REVIEWED_UNREAD)
+        self.assertEqual(rec.merge_facts(TID)['reviewed'],
+                         [['o/app', 12, 'stale']])
+
+    def test_no_stored_fact_is_not_recorded_at_the_merge(self):
+        # A record the review's reap never stored (for example a ticket
+        # under way when the flag was turned on) gets no fact from the
+        # merge's read: the merge sends it back to review.
+        env = _PrEnv(self, _GitHub({('o/app', 12): _head('feat/TST-7-x')}))
+        rec = env.recorder()
+        env.to_review(rec, [_ctx(), _pr(12)])
+        self.assertEqual(rec.reviewed_seen(TID, 'o/app', 12, OID, 'develop',
+                                           OID, 'develop'), '')
+        self.assertEqual(rec.facts_of(TID)['reviewed'], {})
+
+    def test_a_reap_of_the_same_generation_keeps_a_stale(self):
+        other = 'a' * 40
+        env = _PrEnv(self, _GitHub({('o/app', 12): [
+            _head('feat/TST-7-x', oid=other), _head('feat/TST-7-x',
+                                                   oid=other)]}))
+        rec = env.recorder()
+        self._reviewed(env, rec, _reviewed_log())
+        self.assertEqual(env.facts_file()['CONTROL_REVIEWED'],
+                         'o/app#12:stale')
+        # The same review generation again, now with the pushed commit as
+        # its record: the stale stands.
+        log = _reviewed_log(commit=other)
+        rec.reaped(TID, 'STEP_4_6', 5, env.obs(
+            [_ctx(), _pr(12)] + log, step='STEP_4_6', bracket=log))
+        rec.drain_once()
+        self.assertEqual(env.facts_file()['CONTROL_REVIEWED'],
+                         'o/app#12:stale')
+        self.assertEqual(rec.facts_of(TID)['reviewed'][('o/app', 12)][
+            'commit'], OID)
 
     def test_a_later_review_replaces_the_fact(self):
         other = 'a' * 40
@@ -217,9 +273,17 @@ class ReviewedFact(unittest.TestCase):
 
     def test_the_note_shape(self):
         value = {'repo': 'o/app', 'number': 12, 'commit': OID,
-                 'base': 'develop', 'state': 'match'}
+                 'base': 'develop', 'state': 'match', 'review': 5}
         self.assertTrue(f._value_ok(f.FACT_REVIEWED, value))
+        self.assertTrue(f._value_ok(f.FACT_REVIEWED,
+                                    dict(value, review=None)))
+        self.assertTrue(f._value_ok(f.FACT_REVIEWED,
+                                    dict(value, state='unread')))
+        no_review = dict(value)
+        del no_review['review']
         for bad in (dict(value, state='ok'), dict(value, commit='abc'),
+                    dict(value, review=0), dict(value, review='5'),
+                    no_review,
                     dict(value, number=0), dict(value, base='-x'),
                     dict(value, repo='no-slash'), {**value, 'extra': 1}):
             with self.subTest(bad=bad):
