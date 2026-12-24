@@ -44,6 +44,7 @@ question is still the worker's claim (trust on first use).
 - [Readers (slice 3)](#readers-slice-3)
 - [Pull requests and the branch fact (slice 4a)](#pull-requests-and-the-branch-fact-slice-4a)
 - [The merge rule and the merge observation (slice 5)](#the-merge-rule-and-the-merge-observation-slice-5)
+- [The reviewed commit (merge-at-reviewed-commit)](#the-reviewed-commit-merge-at-reviewed-commit)
 - [Questions, the class reset and the approval's plan (slice 4b)](#questions-the-class-reset-and-the-approvals-plan-slice-4b)
 - [The control hold and contradictions (slice 4c)](#the-control-hold-and-contradictions-slice-4c)
 - [The directive as a fact (slice 6a)](#the-directive-as-a-fact-slice-6a)
@@ -956,7 +957,8 @@ until the first read (at start). A `verified` note is never taken as a
 duplicate of an earlier seen one.
 
 **The read** (`facts.verify_pr`, `facts.read_pr_gh`). fleetd runs `gh pr
-view <n> --repo=<r> --json headRefName,baseRefName,state,isCrossRepository`
+view <n> --repo=<r> --json headRefName,baseRefName,state,isCrossRepository,headRefOid`
+(the head commit since merge-at-reviewed-commit, for the reviewed-commit fact)
 through the `pr-verify` helper row (`fleetd/helpers.tsv`;
 `helper.run_helper`, an argument list, no shell, `GH_PROMPT_DISABLED=1`,
 `GH_PAGER=cat`, 30 s). It runs in the recorder's thread, never on the main
@@ -1492,6 +1494,73 @@ change of the setting's default (R7-5) until 0.115.3.
   days (`MERGE_DEFER_CEILING_S`, equal to `post_dispatch.MAX_AGE_S`, the
   age at which an open record is stale) the merge is given up whatever
   keeps it waiting, and the line names what it waited for.
+
+## The reviewed commit (merge-at-reviewed-commit)
+
+fleet-controller 0.142.0 with ticket-auto-pipeline 0.226.0, setting on
+only. A pipeline merge is made only at the commit the PR review saw. The
+log's record of that is `META|pr-reviewed|info|<owner/repo>#<n> <commit>
+<base>`, which `pr-set.sh diff --record` writes during the review (Step 4).
+A worker can write that line too, so fleetd records its own fact.
+
+**The fact** (`reviewed`, one per pull request, in a `ticket-fact` note,
+source `boundary`). Value `{repo, number, commit, base, state, review}`.
+
+1. At the reap of `STEP_4_6`, after the review worker exited, fleetd takes
+   the records of that worker's own bracket only (the lines after the
+   spawn's offset, the latest review run there), and only when the log
+   before the offset still has the hash fleetd took at the spawn. It
+   stores each as `state: unread`, with `review` the generation of that
+   review worker. Then it plans one read of the pull request (`pr-verify`
+   row, with `headRefOid`), counted in the ticket's hourly budget and the
+   per-pass cap. An adopted worker, a worker from before a restart and a
+   log rewritten before the offset give no record.
+2. The read fills the fact in: `match` when GitHub's head commit and base
+   equal the stored record, `stale` when they do not. A failed read
+   leaves it `unread`.
+3. A fact a read left `unread` (the limits left the read out, or it failed)
+   is filled in by the merge's own live read (`reviewed_seen`), but only
+   for the stored record: the merge passes the log's record of now, and a
+   record that differs from the stored one is never taken. The merge then
+   finds no match.
+4. Only the reap of a later review generation replaces a fact. A reap of
+   the same generation keeps what is stored, so a `stale` holds for the
+   whole generation. The first read of a record stands: a `stale` is never
+   made `match`.
+5. Fail closed: a review generation with no record of its own for a pull
+   request (none in its bracket, or no provenance) makes that pull
+   request's earlier fact `stale`, and a review whose generation fleetd
+   does not know stores its records as `stale`. The merge then goes back
+   to review.
+6. The key is `(repo.lower(), number)`, as every consumer compares
+   repositories; the name as written is kept for the facts file.
+
+**The facts file** carries `CONTROL_REVIEWED`: `<repo>#<n>:<commit>:<base>`
+for a `match`, `<repo>#<n>:stale` for `stale` and for `unread`. The bash
+merge paths (`merge_reviewed_check`) and fleetd's (`reviewed_check`) take
+the stricter of the fact and the log: both must equal the live head and
+base. No fact, an `unread` one or a `stale` one is `REVIEWED_HEAD_MOVED`:
+back to review, never a merge. `table-control.tsv` has the rows where the
+two disagree (`fact-other`, `fact-stale`, `fact-absent`, `log-other`).
+
+**Several pull requests.** fleetd judges each pull request of the set at
+its live head and base, keeps that pair, and requires the answer of
+`pr-set-merge.sh --control` to name the same pair for each one. A head or
+base that moved between the two is `REVIEWED_HEAD_MOVED` or
+`REVIEWED_BASE_MOVED`, and each merge call is bound to the judged commit.
+
+**Known limits.**
+
+- A ticket that was past its review when the setting was turned on has
+  no stored fact, so its merge goes back to review once.
+- A review worker fleetd did not spawn and hash (adopted, or from before
+  a restart) records nothing, so its ticket goes back to review once more
+  when the merge comes.
+- A deferred merge that fleetd tries again after the run ended, and that
+  finds a moved head, does not start a new review: the merge is given up
+  and a person is told, as for any other skip of a retry.
+- Not a security boundary: with one Linux user a worker can write the
+  ledger. See [Not a security boundary](#not-a-security-boundary).
 
 ## Questions, the class reset and the approval's plan (slice 4b)
 

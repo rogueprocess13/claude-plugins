@@ -41,10 +41,23 @@ unset LOG_FILE TAP_LOG HB_LOG_FILE AUTONOMY MERGE_POLICY UAT_POLICY UAT_URL REPO
 unset FLEET_CONTROL_FACTS FLEET_CONTROL_FACTS_DIR
 
 _ws=""
+# The head every default gh stub answers (merge-at-reviewed-commit): no test
+# reaches the real gh.
+_RV_LIVE=7777777777777777777777777777777777777777
 _setup() {
   _ws=$(mktemp -d)
   : >"$_ws/log"
   : >"$_ws/flow.calls"
+  mkdir -p "$_ws/bin"
+  cat >"$_ws/bin/gh" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >>"$_ws/gh.calls"
+case "\$*" in
+*headRefOid,baseRefName*) echo "$_RV_LIVE main" ;;
+esac
+exit 0
+EOF
+  chmod +x "$_ws/bin/gh"
   cat >"$_ws/flow.sh" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >>"$_ws/flow.calls"
@@ -65,7 +78,7 @@ _prt() {
     shift
   done
   shift
-  _out=$(cd "$_ws" && env FLOW_RUN_FLOW_SH="$_ws/flow.sh" "${envs[@]}" \
+  _out=$(cd "$_ws" && env PATH="$_ws/bin:$PATH" FLOW_RUN_FLOW_SH="$_ws/flow.sh" "${envs[@]}" \
     bash "$PRT" --log-file "$_ws/log" "$@" TEST-7 2>/dev/null) || _rc=$?
 }
 
@@ -266,6 +279,8 @@ test_simple_ticket_unchanged_by_recorded_mode() {
 _cf() {
   mkdir -p "$_ws/facts"
   printf 'CONTROL_FACTS_V=1\nCONTROL_FACTS_STATE=ok\nCONTROL_MODE=auto\nCONTROL_PRS=%s\n' "$1" >"$_ws/facts/TEST-7.facts"
+  # fleetd's read at the review: the head the stub answers.
+  echo "CONTROL_REVIEWED=acme/app#12:$_RV_LIVE:main" >>"$_ws/facts/TEST-7.facts"
 }
 _PRT_PR12='2026-10-01T00:00:00Z|META|pr-created|info|{"pr":12,"url":"https://github.com/acme/app/pull/12","repo":"acme/app"}'
 _PRT_UNVERIFIED="pull request not in fleetd's verified set (PR_UNVERIFIED) requires human merge"
@@ -281,6 +296,8 @@ _cf_case() {
   shift 2
   _setup
   printf '%s\n' "$_PRT_PR12" "2026-10-01T00:00:02Z|PR-REVIEW|checkout-pr|done|$checkout" >>"$_ws/log"
+  printf '%s\n' '2026-10-01T00:00:02Z|PR-REVIEW|find-pr|start|Finding PR' \
+    "2026-10-01T00:00:02Z|META|pr-reviewed|info|acme/app#12 $_RV_LIVE main" >>"$_ws/log"
   _cf "$prs"
   _prt FLEET_CONTROL_FACTS_DIR="$_ws/facts" AUTONOMY=auto COMPLEXITY=simple "$@"
 }
@@ -483,6 +500,84 @@ test_epic_child_semi_auto_is_merge_pending() {
   [ "$_rc" = 0 ] && _flow_once pr-review-pass-merge-pending &&
     grep -q 'merge pending: epic Branch Directive Merge Policy: manual requires human merge' "$_ws/log" &&
     [ ! -s "$_ws/gh.calls" ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# ── the reviewed commit (merge-at-reviewed-commit, design 2.4) ──────────────
+# _rv_child <recorded commit> <recorded base> — a simple auto ticket's log
+# with a review run that recorded acme/app#12 at <commit> on <base>, and a
+# gh that answers head 7…7 on main.
+_rv_child() {
+  mkdir -p "$_ws/bin"
+  cat >"$_ws/log" <<LOG
+2026-10-01T00:00:00Z|META|autonomy|info|auto
+2026-10-01T00:00:00Z|META|outcome-label|info|Smooth
+2026-10-01T00:00:00Z|META|branch-context|info|base=main;integration=;source=default;ticket=feat/test-7;uat-policy=per-ticket;merge-policy=
+2026-10-01T00:00:01Z|PR-REVIEW|find-pr|start|Finding PR
+2026-10-01T00:00:01Z|META|pr-reviewed|info|acme/app#12 $1 $2
+2026-10-01T00:00:01Z|PR-REVIEW|checkout-pr|done|12
+LOG
+  cat >"$_ws/bin/gh" <<GHSTUB
+#!/usr/bin/env bash
+echo "\$*" >>"$_ws/gh.calls"
+case "\$*" in
+*headRefOid,baseRefName*) echo "$_RV_LIVE main" ;;
+esac
+exit 0
+GHSTUB
+  chmod +x "$_ws/bin/gh"
+}
+_rv_prt() {
+  _prt PATH="$_ws/bin:$PATH" UAT_POLICY=per-ticket AUTONOMY=auto MERGE_POLICY= COMPLEXITY=simple -- \
+    --pr acme/app:12 --verdict pass
+}
+
+# The reviewed head is the live head: Done, as before.
+test_reviewed_head_closes_to_done() {
+  local ok=1
+  _setup
+  _rv_child "$_RV_LIVE" main
+  _rv_prt
+  [ "$_rc" = 0 ] && _flow_once pr-review-pass-done && ! grep -q 'merge deferred' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# A head or base that moved, or no record of the latest review run: stays
+# in Review (--merge-deferred) with the code; never Done before the merge.
+test_moved_head_is_merge_deferred() {
+  local ok=1 code
+  for code in REVIEWED_HEAD_MOVED REVIEWED_BASE_MOVED REVIEWED_COMMIT_UNRECORDED; do
+    _setup
+    case "$code" in
+    REVIEWED_HEAD_MOVED) _rv_child 8888888888888888888888888888888888888888 main ;;
+    REVIEWED_BASE_MOVED) _rv_child "$_RV_LIVE" develop ;;
+    *)
+      _rv_child "$_RV_LIVE" main
+      echo '2026-10-01T00:00:02Z|PR-REVIEW|find-pr|start|Finding PR' >>"$_ws/log"
+      ;;
+    esac
+    _rv_prt
+    [ "$_rc" = 0 ] && _flow_once pr-review-pass-merge-pending &&
+      grep -q "|META|uat-decision|info|trigger=pr-review-pass-merge-pending; merge deferred: $code\$" "$_ws/log" || {
+      echo "  $code: not deferred" >&2
+      ok=0
+    }
+    _teardown
+  done
+  [ "$ok" = 1 ]
+}
+
+# An old log (no META|pr-reviewed line at all, D1 option A): as before, and
+# no GitHub read for it.
+test_old_log_is_unchanged_and_reads_nothing() {
+  local ok=1
+  _setup
+  _rv_child "$_RV_LIVE" main
+  sed -i '/|META|pr-reviewed|/d' "$_ws/log"
+  _rv_prt
+  [ "$_rc" = 0 ] && _flow_once pr-review-pass-done && [ ! -s "$_ws/gh.calls" ] || ok=0
   _teardown
   [ "$ok" = 1 ]
 }

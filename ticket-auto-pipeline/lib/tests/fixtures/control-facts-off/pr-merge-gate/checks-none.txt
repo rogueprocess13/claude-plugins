@@ -9,7 +9,9 @@ MERGE_REASON=
 ## stderr
 ## log added
 @TS@|PR-REVIEW|merge-decision|start|Merge decision
+@TS@|META|merge-rule|warn|reviewed-commit-unrecorded: merged at the live head
 @TS@|PR-REVIEW|merge-decision|done|merged
 ## gh calls
+pr view 12 --repo acme/app --json headRefOid,baseRefName
 pr checks 12 --repo acme/app --json name,state,bucket
-api repos/acme/app/pulls/12/merge -X PUT -f merge_method=squash
+api repos/acme/app/pulls/12/merge -X PUT -f merge_method=squash -f sha=9f5dfdfd9760d3b0f122ac0a306192873ddc6854

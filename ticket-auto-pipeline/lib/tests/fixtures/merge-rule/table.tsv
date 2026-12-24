@@ -73,69 +73,115 @@
 # Until fleetd has the rule (slice 2), _merge_rule.rows() leaves the `epic`
 # rows out.
 #
+# An eighth column, `reviewed` (merge-at-reviewed-commit, design D8): the
+# record the review wrote (`META|pr-reviewed`) against the live head and
+# base GitHub answers. Every row before this change reads `match`.
+#   match            the record of the latest review run is the live head
+#                    and base
+#   moved            the record names another head commit
+#   base-moved       the same head, another base (the pull request was
+#                    retargeted)
+#   earlier-review   the only record is before the latest
+#                    PR-REVIEW|find-pr|start (an earlier review cycle)
+#   none-old         the log has no META|pr-reviewed line at all and its
+#                    review run was made by pipeline 0.225.4 (its
+#                    META|version line): an old log, D1 option A
+#   none-new         the same with a review run made by 0.226.0, the
+#                    first version that records (its record step failed)
+#   none             no META|pr-reviewed line and no META|version line:
+#                    the version cannot be read, so it counts as new
+#   other-pr         the only record is of another pull request (#13)
+#   head-unreadable  GitHub's answer has no head commit
+# Two more merge values: `rereview` (no merge; auto-merge.sh exits 5,
+# pr-merge-gate.sh exits 3 with `merge-decision|done|blocked: <code>` and no
+# comment, fleetd returns its route to the PR review) and `yes-warn` (D1
+# option A, this release only, and only for `none-old`: a merge at the live
+# head plus the line
+# `META|merge-rule|warn|reviewed-commit-unrecorded: merged at the live head`;
+# the follow-up release changes it to `rereview`). Every row that merges
+# also asserts that the merge call carried the commit (`-f sha=` or
+# `--match-head-commit`) and no `--auto`.
+# Case rows of this column (column 6):
+#   multi-repo with `moved`   acme/api #7's record names another commit:
+#                             pr-set-merge.sh exit 6, the set is reviewed again
+#   checks-pending            checks still run after the wait: no merge
+#                             (CHECKS_PENDING in bash, MERGE_SET_OPEN in fleetd)
+#
 # The rows with control facts are in table-control.tsv.
-simple	auto	auto	Smooth	yes	-	base
-simple	semi-auto	semi-auto	Smooth	yes	-	base
-simple	auto	-	Smooth	yes	-	base
-simple	semi-auto	-	Smooth	yes	-	base
-simple	auto	semi-auto	Smooth	yes	-	base
-simple	manual	manual	Smooth	no	-	base
-simple	auto	manual	Smooth	no	-	base
-simple	semi-auto	manual	Smooth	no	-	base
-complex	auto	auto	Smooth	yes	-	base
-complex	auto	auto	Rough	no	-	base
-complex	auto	auto	Hard	no	-	base
-complex	auto	auto	-	no	-	base
-complex	auto	auto	smooth	no	-	base
-complex	auto	auto	Rough>Smooth	no	-	base
-complex	auto	auto	Hard>Smooth	no	-	base
-complex	auto	auto	Smooth>Smooth	yes	-	base
-complex	auto	auto	Smooth>Rough	no	-	base
-complex	auto	auto	Smoothish>Smooth	no	-	base
-complex	semi-auto	semi-auto	Smooth	no	-	base
-complex	semi-auto	semi-auto	Rough	no	-	base
-complex	semi-auto	auto	Smooth	no	-	base
-complex	auto	semi-auto	Smooth	no	-	base
-complex	manual	manual	Smooth	no	-	base
-complex	auto	manual	Smooth	no	-	base
-complex	auto	-	Smooth	no	-	base
-complex	-	auto	Smooth	no	-	base
-complex	auto	AUTO	Smooth	no	-	base
-complex	turbo	auto	Smooth	no	-	base
-none	auto	auto	Smooth	no	-	base
-none	semi-auto	semi-auto	Smooth	no	-	base
-simple	auto	auto	Smooth	no	review-warn	base
-simple	auto	auto	Smooth	no	review-unparsed	base
-simple	auto	auto	Smooth	no	no-pr	base
-simple	auto	auto	Smooth	no	no-branch	base
-simple	auto	auto	-	no	no-outcome	base
-simple	-	auto	Smooth	no	no-mode	base
-simple	auto	auto	Smooth	yes	multi-repo	base
-complex	auto	auto	Smooth	yes	multi-repo	base
-simple	auto	auto	Smooth	yes	multi-repo-older	base
-simple	auto	auto	Smooth	no	multi-repo-none	base
-complex	auto	auto	Smooth	no	multi-repo-none	base
-simple	auto	auto	Smooth	no	multi-repo-same-number	base
-simple	auto	auto	Smooth	observed	already-merged	base
-simple	manual	manual	Smooth	no	already-merged	base
-simple	auto	auto	Smooth	no	ledger-absent	base
-complex	auto	auto	Rough	yes	-	epic
-complex	auto	auto	Hard	yes	-	epic
-complex	auto	auto	-	yes	-	epic
-none	auto	auto	-	yes	-	epic
-simple	auto	auto	Smooth	yes	-	epic
-complex	auto	semi-auto	Smooth	no	-	epic
-complex	semi-auto	semi-auto	Smooth	no	-	epic
-complex	auto	-	Hard	no	-	epic
-complex	auto	auto	Hard	no	epic-base-unreadable	epic
-complex	auto	auto	Hard	no	epic-pr-into-base	epic
-complex	auto	auto	Hard	no	epic-log-differs	epic
-complex	auto	auto	Hard	no	epic-not-epic-prefix	epic
-complex	auto	auto	Hard	no	epic-is-default-branch	epic
-complex	auto	auto	Hard	no	epic-integration-head	epic
-complex	auto	auto	Hard	no	epic-fork-head	epic
-complex	auto	auto	Hard	no	epic-multi-repo-one-base	epic
-complex	auto	auto	Hard	no	epic-cf-directive-unverified	epic
-complex	auto	auto	Hard	no	epic-cf-directive-hold	epic
-complex	auto	auto	Hard	no	epic-cf-pr-unverified	epic
-complex	auto	auto	Hard	deferred	epic-cf-verified	epic
+simple	auto	auto	Smooth	yes	-	base	match
+simple	semi-auto	semi-auto	Smooth	yes	-	base	match
+simple	auto	-	Smooth	yes	-	base	match
+simple	semi-auto	-	Smooth	yes	-	base	match
+simple	auto	semi-auto	Smooth	yes	-	base	match
+simple	manual	manual	Smooth	no	-	base	match
+simple	auto	manual	Smooth	no	-	base	match
+simple	semi-auto	manual	Smooth	no	-	base	match
+complex	auto	auto	Smooth	yes	-	base	match
+complex	auto	auto	Rough	no	-	base	match
+complex	auto	auto	Hard	no	-	base	match
+complex	auto	auto	-	no	-	base	match
+complex	auto	auto	smooth	no	-	base	match
+complex	auto	auto	Rough>Smooth	no	-	base	match
+complex	auto	auto	Hard>Smooth	no	-	base	match
+complex	auto	auto	Smooth>Smooth	yes	-	base	match
+complex	auto	auto	Smooth>Rough	no	-	base	match
+complex	auto	auto	Smoothish>Smooth	no	-	base	match
+complex	semi-auto	semi-auto	Smooth	no	-	base	match
+complex	semi-auto	semi-auto	Rough	no	-	base	match
+complex	semi-auto	auto	Smooth	no	-	base	match
+complex	auto	semi-auto	Smooth	no	-	base	match
+complex	manual	manual	Smooth	no	-	base	match
+complex	auto	manual	Smooth	no	-	base	match
+complex	auto	-	Smooth	no	-	base	match
+complex	-	auto	Smooth	no	-	base	match
+complex	auto	AUTO	Smooth	no	-	base	match
+complex	turbo	auto	Smooth	no	-	base	match
+none	auto	auto	Smooth	no	-	base	match
+none	semi-auto	semi-auto	Smooth	no	-	base	match
+simple	auto	auto	Smooth	no	review-warn	base	match
+simple	auto	auto	Smooth	no	review-unparsed	base	match
+simple	auto	auto	Smooth	no	no-pr	base	match
+simple	auto	auto	Smooth	no	no-branch	base	match
+simple	auto	auto	-	no	no-outcome	base	match
+simple	-	auto	Smooth	no	no-mode	base	match
+simple	auto	auto	Smooth	yes	multi-repo	base	match
+complex	auto	auto	Smooth	yes	multi-repo	base	match
+simple	auto	auto	Smooth	yes	multi-repo-older	base	match
+simple	auto	auto	Smooth	no	multi-repo-none	base	match
+complex	auto	auto	Smooth	no	multi-repo-none	base	match
+simple	auto	auto	Smooth	no	multi-repo-same-number	base	match
+simple	auto	auto	Smooth	observed	already-merged	base	match
+simple	manual	manual	Smooth	no	already-merged	base	match
+simple	auto	auto	Smooth	no	ledger-absent	base	match
+complex	auto	auto	Rough	yes	-	epic	match
+complex	auto	auto	Hard	yes	-	epic	match
+complex	auto	auto	-	yes	-	epic	match
+none	auto	auto	-	yes	-	epic	match
+simple	auto	auto	Smooth	yes	-	epic	match
+complex	auto	semi-auto	Smooth	no	-	epic	match
+complex	semi-auto	semi-auto	Smooth	no	-	epic	match
+complex	auto	-	Hard	no	-	epic	match
+complex	auto	auto	Hard	no	epic-base-unreadable	epic	match
+complex	auto	auto	Hard	no	epic-pr-into-base	epic	match
+complex	auto	auto	Hard	no	epic-log-differs	epic	match
+complex	auto	auto	Hard	no	epic-not-epic-prefix	epic	match
+complex	auto	auto	Hard	no	epic-is-default-branch	epic	match
+complex	auto	auto	Hard	no	epic-integration-head	epic	match
+complex	auto	auto	Hard	no	epic-fork-head	epic	match
+complex	auto	auto	Hard	no	epic-multi-repo-one-base	epic	match
+complex	auto	auto	Hard	no	epic-cf-directive-unverified	epic	match
+complex	auto	auto	Hard	no	epic-cf-directive-hold	epic	match
+complex	auto	auto	Hard	no	epic-cf-pr-unverified	epic	match
+complex	auto	auto	Hard	deferred	epic-cf-verified	epic	match
+simple	auto	auto	Smooth	rereview	-	base	moved
+simple	auto	auto	Smooth	rereview	-	base	base-moved
+simple	auto	auto	Smooth	rereview	-	base	earlier-review
+simple	auto	auto	Smooth	yes-warn	-	base	none-old
+simple	auto	auto	Smooth	rereview	-	base	none-new
+simple	auto	auto	Smooth	rereview	-	base	none
+simple	auto	auto	Smooth	rereview	-	base	other-pr
+simple	auto	auto	Smooth	no	-	base	head-unreadable
+complex	auto	auto	Hard	rereview	-	epic	moved
+simple	manual	manual	Smooth	no	-	base	moved
+simple	auto	auto	Smooth	rereview	multi-repo	base	moved
+simple	auto	auto	Smooth	no	checks-pending	base	match

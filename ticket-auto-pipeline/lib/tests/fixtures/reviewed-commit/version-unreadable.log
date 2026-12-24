@@ -1,0 +1,5 @@
+2026-12-24T00:00:00Z|META|autonomy|info|auto
+2026-12-24T00:00:00Z|META|version|info|{"ticket_auto":"0.225.4","fleet":null,"cc":"2.1.261 (Claude Code)","model_default":null}
+2026-12-24T00:00:00Z|META|version|info|{"ticket_auto":null,"fleet":null}
+2026-12-24T00:00:01Z|PR-REVIEW|find-pr|start|Finding PR
+2026-12-24T00:00:09Z|PR-REVIEW|pr-review|done|OK — Verdict: all requirements addressed

@@ -5,7 +5,7 @@
 # Usage:
 #   pr-merge-gate.sh [--log-file F] [--skip skipped|gate-blocked]
 #                    --repo OWNER/REPO --pr N --base REF --head REF
-#                    --worktree PATH <TICKET-ID>
+#                    --worktree PATH [--reviewed-commit SHA] <TICKET-ID>
 #
 # Replaces the Step 6b prose block. The decision order is unchanged, and every
 # step fails closed (no merge):
@@ -40,6 +40,20 @@
 #      place of steps 2 to 4. Merged only when every one is:
 #        PR-REVIEW|merge-decision|done|blocked: <reason>
 #        PR-REVIEW|merge-decision|fail|<reason>   (some may be merged)
+#   1c. The reviewed commit (merge-at-reviewed-commit, design D4):
+#      merge_reviewed_check (branch-resolve.sh) on the live head and base
+#      (`gh pr view --json headRefOid,baseRefName`, or the epic-child rule's
+#      read). Not `ok`: no merge and no PR comment,
+#        PR-REVIEW|merge-decision|done|blocked: <code>
+#      with REVIEWED_HEAD_MOVED, REVIEWED_BASE_MOVED,
+#      REVIEWED_COMMIT_UNRECORDED or REVIEWED_HEAD_UNREADABLE; the router
+#      (auto-merge.sh exit 5) or fleetd sends the ticket back to review. A
+#      --reviewed-commit other than the live head is REVIEWED_HEAD_MOVED.
+#      `warn-merge` (D1 option A, this release only: the log has no
+#      META|pr-reviewed line at all) merges at the live head and writes
+#        META|merge-rule|warn|reviewed-commit-unrecorded: merged at the live head
+#      after the merge. A set that pr-set-merge.sh finds moved (its exit 6)
+#      is the same blocked line, `blocked: <code>: <its reason>`.
 #   2. `gh pr checks --json name,state,bucket` (#365: there is no status or
 #      conclusion field). A checkless PR exits non-zero with "no checks
 #      reported" — that alone is not a failure. Any other non-zero exit, output
@@ -48,12 +62,15 @@
 #      Buckets: pass/skipping do not block; pending/fail/cancel block.
 #      The rule is merge_checks_read (branch-resolve.sh), which auto-merge.sh
 #      runs too before it merges an epic child.
-#   3. conflict-marker-scan.sh over `git diff origin/BASE...origin/HEAD` in
-#      the worktree. Any non-zero scan exit (markers found, unreadable input,
-#      or a failed git diff) blocks.
-#   4. REST merge (`gh api .../pulls/N/merge -X PUT`, squash; under the
-#      epic-child rule also `-f sha=<the head commit the rule checked>`, and
-#      no merge when that commit cannot be read) — not
+#   3. conflict-marker-scan.sh over `git diff origin/BASE...<commit>` in the
+#      worktree: <commit> is the commit of step 1c, the one the merge is
+#      tied to (--reviewed-commit, when given, must equal it, for `ok` and
+#      `warn-merge` alike, or it is REVIEWED_HEAD_MOVED). Any non-zero scan
+#      exit (markers found, unreadable input, or a failed git diff) blocks.
+#   4. REST merge (`gh api .../pulls/N/merge -X PUT`, squash, always with
+#      `-f sha=<the commit of 1c>`; under the epic-child rule that is the
+#      head commit the rule checked too, and no merge when that commit cannot
+#      be read or differs) — not
 #      `gh pr merge`, whose GraphQL view lags on a new PR. Never forced.
 #
 # Each refusal message is printed after the result lines and posted as a PR
@@ -85,7 +102,7 @@ set -eo pipefail
 _PMG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 _pmg_usage() {
-  echo "Usage: pr-merge-gate.sh [--log-file F] [--skip skipped|gate-blocked] --repo OWNER/REPO --pr N --base REF --head REF --worktree PATH <TICKET-ID>" >&2
+  echo "Usage: pr-merge-gate.sh [--log-file F] [--skip skipped|gate-blocked] --repo OWNER/REPO --pr N --base REF --head REF --worktree PATH [--reviewed-commit SHA] <TICKET-ID>" >&2
   exit 2
 }
 
@@ -126,10 +143,10 @@ _pmg_finish() {
   exit "$rc"
 }
 
-_pmg_skip="" _pmg_repo="" _pmg_pr="" _pmg_base="" _pmg_head="" _pmg_wt="" _pmg_tid=""
+_pmg_skip="" _pmg_repo="" _pmg_pr="" _pmg_base="" _pmg_head="" _pmg_wt="" _pmg_tid="" _pmg_rcommit=""
 while [ $# -gt 0 ]; do
   case "$1" in
-  --log-file | --skip | --repo | --pr | --base | --head | --worktree)
+  --log-file | --skip | --repo | --pr | --base | --head | --worktree | --reviewed-commit)
     [ $# -ge 2 ] || _pmg_usage
     case "$1" in
     --log-file) _pmg_set_log "$2" ;;
@@ -139,6 +156,7 @@ while [ $# -gt 0 ]; do
     --base) _pmg_base="$2" ;;
     --head) _pmg_head="$2" ;;
     --worktree) _pmg_wt="$2" ;;
+    --reviewed-commit) _pmg_rcommit="$2" ;;
     esac
     shift 2
     ;;
@@ -159,6 +177,9 @@ if [ -z "$_pmg_skip" ]; then
     [ -z "$_pmg_base" ] || [ -z "$_pmg_head" ] || [ -z "$_pmg_wt" ]; then
     _pmg_usage
   fi
+  # The agent's placeholder for "no commit" ({REVIEWED_COMMIT} unfilled) is
+  # a usage error, never a scan of the moving ref.
+  [ -z "$_pmg_rcommit" ] || [[ "$_pmg_rcommit" =~ ^[0-9a-f]{40}$ ]] || _pmg_usage
 fi
 
 _pmg_log start "Merge decision"
@@ -218,6 +239,12 @@ _pmg_set_reason=$(sed -n 's/^SET_REASON=//p' <<<"$_pmg_set_out")
 case "$_pmg_set_rc" in
 0) _pmg_finish merged "" done "merged" 0 ;;
 5) ;; # one repository: the steps below
+6)
+  # A pull request of the set moved after the review: back to review, no
+  # person's stop and no comment (merge-at-reviewed-commit, D4).
+  _pmg_set_code=$(grep -oE '^SET_REASON=REVIEWED_[A-Z_]+' <<<"$_pmg_set_out" | sed 's/^SET_REASON=//' | head -1)
+  _pmg_finish blocked "${_pmg_set_code:-REVIEWED_HEAD_MOVED}" done "blocked: ${_pmg_set_reason:-REVIEWED_HEAD_MOVED}" 3
+  ;;
 4)
   _pmg_finish failed "$_pmg_set_reason" fail "$_pmg_set_reason" 4 \
     "⛔ ${_pmg_tid}: not every pull request of this ticket is merged.
@@ -234,6 +261,41 @@ The next run of the pipeline merges the rest. The ticket stays open until all ar
 ${_pmg_set_reason}."
   ;;
 esac
+
+# 1c. The reviewed commit (merge-at-reviewed-commit, design D4): the live
+# head and base must be those the review recorded (merge_reviewed_check).
+# One read of GitHub: the epic-child rule's (cached in this shell), else one
+# `gh pr view`. Not ok: no merge and no PR comment (it is not a finding);
+# the router or fleetd sends the ticket back to review.
+_pmg_live_oid="" _pmg_live_base=""
+if [ -n "$_pmg_epic" ] && declare -f _mec_pr_read >/dev/null 2>&1 && _mec_pr_read "$_pmg_repo" "$_pmg_pr"; then
+  _pmg_live_oid="$_MEC_HEAD_OID" _pmg_live_base="$_MEC_BASE"
+else
+  _pmg_live=$(GH_PROMPT_DISABLED=1 GH_PAGER=cat gh pr view "$_pmg_pr" --repo "$_pmg_repo" \
+    --json headRefOid,baseRefName </dev/null 2>/dev/null) || _pmg_live=""
+  _pmg_live_oid=$(jq -r '.headRefOid // empty' <<<"$_pmg_live" 2>/dev/null) || _pmg_live_oid=""
+  _pmg_live_base=$(jq -r '.baseRefName // empty' <<<"$_pmg_live" 2>/dev/null) || _pmg_live_base=""
+fi
+_pmg_rv=REVIEWED_HEAD_UNREADABLE
+if declare -f merge_reviewed_check >/dev/null 2>&1; then
+  _pmg_rv=$(merge_reviewed_check "$_pmg_log_file" "$_pmg_repo" "$_pmg_pr" "$_pmg_live_oid" "$_pmg_live_base" "$_pmg_tid")
+fi
+# The agent's Step 4 commit, when given, must be the one bound below, for
+# `ok` and for `warn-merge` alike: a commit the review read that is not the
+# live head is never merged.
+case "$_pmg_rv" in
+ok | warn-merge)
+  if [ -n "$_pmg_rcommit" ] && [ "$_pmg_rcommit" != "$_pmg_live_oid" ]; then
+    _pmg_rv=REVIEWED_HEAD_MOVED
+  fi
+  ;;
+esac
+case "$_pmg_rv" in
+ok | warn-merge) ;;
+*) _pmg_finish blocked "$_pmg_rv" done "blocked: $_pmg_rv" 3 ;;
+esac
+# The commit every merge below is tied to (-f sha=).
+_pmg_bound="$_pmg_live_oid"
 
 # 2. CI checks (merge_checks_read, branch-resolve.sh: the one rule, shared
 # with auto-merge.sh's epic-child path).
@@ -268,11 +330,13 @@ Fix the failing checks and re-run \`/ticket-pr-review ${_pmg_tid}\` or merge man
   ;;
 esac
 
-# 3. Conflict markers (a setext `=======` underline never blocks).
+# 3. Conflict markers (a setext `=======` underline never blocks), in the
+# diff of the commit the merge is tied to (1c), never a moving ref.
+_pmg_scan_head="$_pmg_bound"
 _pmg_cms_rc=0
 _pmg_cms_out=$(
   set -o pipefail
-  git -C "$_pmg_wt" diff "origin/${_pmg_base}...origin/${_pmg_head}" 2>/dev/null |
+  git -C "$_pmg_wt" diff "origin/${_pmg_base}...${_pmg_scan_head}" 2>/dev/null |
     bash "$_PMG_DIR/conflict-marker-scan.sh"
 ) || _pmg_cms_rc=$?
 if [ "$_pmg_cms_rc" -ne 0 ]; then
@@ -286,20 +350,20 @@ ${_pmg_cms_out}
 Resolve the conflicts on the branch and re-run \`/ticket-pr-review ${_pmg_tid}\`."
 fi
 
-# 4. Merge. Under the epic-child rule the merge is tied to the head commit
-# the rule checked (-f sha=, as pr-set-merge.sh does): GitHub refuses it when
-# the head moved since. No commit to tie it to: no merge.
+# 4. Merge, always tied to the commit of 1c (-f sha=, as pr-set-merge.sh
+# does): GitHub refuses it when the head moved since. Under the epic-child
+# rule that is also the commit the rule checked; the two can never differ.
 _pmg_merge_args=(-X PUT -f merge_method=squash)
 if [ -n "$_pmg_epic" ]; then
   _pmg_oid=$(merge_epic_child_oid "$_pmg_pr") || _pmg_oid=""
-  if [ -z "$_pmg_oid" ]; then
+  if [ -z "$_pmg_oid" ] || [ "$_pmg_oid" != "$_pmg_bound" ]; then
     _pmg_finish blocked "head commit unreadable" done "blocked: epic child head commit unreadable" 3 \
       "⛔ PR #${_pmg_pr} — the head commit the merge rule checked could not be read, merge blocked.
 
 Re-run \`/ticket-pr-review ${_pmg_tid}\` or merge manually."
   fi
-  _pmg_merge_args+=(-f sha="$_pmg_oid")
 fi
+_pmg_merge_args+=(-f sha="$_pmg_bound")
 if ! gh api "repos/${_pmg_repo}/pulls/${_pmg_pr}/merge" "${_pmg_merge_args[@]}" >/dev/null 2>&1; then
   echo "ERROR: REST API merge failed for PR #${_pmg_pr}" >&2
   bash "$_PMG_DIR/hb-wrap.sh" retry "pr-merge" "fail" "REST API merge failed for PR #${_pmg_pr}" \
@@ -309,4 +373,6 @@ if ! gh api "repos/${_pmg_repo}/pulls/${_pmg_pr}/merge" "${_pmg_merge_args[@]}" 
   echo "MERGE_REASON=gh api merge failed"
   exit 4
 fi
+# D1 option A (this release only): a log with no record merged at the head.
+[ "$_pmg_rv" != warn-merge ] || merge_reviewed_warn "$_pmg_log_file"
 _pmg_finish merged "" done "merged" 0

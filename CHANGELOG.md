@@ -17,6 +17,64 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.226.0 (2026-12-24) — every pipeline merge is the commit the review saw
+
+With fleet-controller 0.142.0 (openspec change `merge-at-reviewed-commit`,
+next.md Step 39).
+
+- PR review Step 4 records the commit it reads for one pull request too:
+  `pr-set.sh diff --record --pr <owner/repo>:<n> --worktree <path>` prints
+  the diff of that commit and writes `META|pr-reviewed|info|<owner/repo>#<n>
+  <commit> <base>`. Step 4.5's file list and Step 6b's conflict-marker scan
+  use the same commit. There is no fallback to the raw diff.
+- One rule for "the reviewed commit" (`reviewed_commit`, `merge_reviewed_check`
+  in `lib/branch-resolve.sh`; `reviewed_check` in fleetd): the latest review
+  run's record, which must equal the pull request's live head and base.
+  Codes: `REVIEWED_HEAD_MOVED`, `REVIEWED_BASE_MOVED`,
+  `REVIEWED_COMMIT_UNRECORDED`, `REVIEWED_HEAD_UNREADABLE`.
+- Every pipeline merge is bound: `gh pr merge --match-head-commit <commit>`,
+  or `-f sha=` for a set, with the head and base read again right before the
+  call. No merge uses `--auto`: checks are read for the reviewed commit
+  (`AUTO_MERGE_CHECKS_WAIT_SEC`, default 900; `CHECKS_PENDING`,
+  `CHECKS_FAILING`) and the merge is made now. fleetd reads the checks of
+  every pull request.
+- A moved head or base goes back to review, not to a person: `auto-merge.sh`
+  exit 5, `pr-set-merge.sh` exit 6, `pr-merge-gate.sh` `blocked: <code>`.
+  `lib/rereview.sh` writes `META|rereview|info|<owner/repo>#<n> reason=<code>
+  cycle=<k>`, the router and fleetd spawn the STEP_4_6 PR review again, and
+  the merge runs after it. Past `PR_REREVIEW_MAX` (default 2, counted after
+  a person's start point) the ticket gate-stops with `REVIEW_HEAD_UNSTABLE`.
+  `detect-resume.sh` resumes at STEP_4_6 for it. `ITERATION` is unchanged.
+- Step 6a (`pr-review-transition.sh`) defers a merge whose head moved, so
+  such a ticket is never closed before the merge path sees it.
+- Owner's decision D1, option A, for this one release: a log with no
+  `META|pr-reviewed` line at all (a ticket under way at the upgrade) merges
+  at the live head and writes `META|merge-rule|warn|reviewed-commit-unrecorded:
+  merged at the live head`, but only when its latest review run was made by
+  a pipeline before 0.226.0 (the last `META|version` or `META|version-change`
+  line at or before the run's end). Step 3 of the PR review now writes
+  `META|pr-reviewed|info|begin` at the start of the run. A run of 0.226.0 or
+  later, or one whose version cannot be read, with no record is
+  `REVIEWED_COMMIT_UNRECORDED` and goes back to review (push security
+  review: a new review whose record step failed or was skipped never merges
+  at the live head). The next release makes every such log a re-review.
+- With `FLEET_CONTROL_FACTS` on, fleetd records a `reviewed` fact: stored at
+  the review's reap as `unread`, with the review worker's generation, and
+  filled in by fleetd's own read (`match` or `stale`). A log record that
+  differs from the stored one is never taken, and only a later review
+  replaces the fact. The facts file carries `CONTROL_REVIEWED`; no fact or a
+  stale one is `REVIEWED_HEAD_MOVED`. A set's merge requires the checks'
+  answer to name the commit and base each pull request was judged at.
+- Values read from GitHub reach the log only cleaned (no `|`, CR or LF).
+- STEP_6 runs `auto-merge.sh` again without `--set-only` when the latest
+  skip was `CHECKS_PENDING`.
+- `fleet-controller/requires.tsv` raises the pipeline minimum to 0.226.0.
+- Known limits: the record is a log line a worker can write (with control
+  facts on, fleetd's fact must agree); a deferred merge that fleetd retries
+  after the run ended and that finds a moved head is given up and a person
+  is told, with no new review; in a deployment with no fleetd, a pull
+  request whose CI runs longer than the wait is left open for a person.
+
 ## 0.225.0 (2026-12-24) — the `[agent-assumed]` tag and its check (still strict)
 
 With fleet-controller 0.141.0 (openspec change `agent-assumed-questions`,
@@ -80,10 +138,11 @@ With fleet-controller 0.140.0 (openspec change `auto-mode-epic-child-merge`).
   unchanged. The shared merge-rule table gains a `target` column and epic
   rows, which the bash and fleetd tests both run.
 - `fleet-controller/requires.tsv` raises the pipeline minimum to 0.224.0.
-- Known limit: for a pull request in one repository nothing records the
-  commit the review agent read, so the merge is tied to the live head with
-  green CI, not to a commit the review is proven to have seen. Pull requests
-  in several repositories are tied to the reviewed commit as before.
+- Known limit (fixed in 0.226.0): for a pull request in one repository
+  nothing records the commit the review agent read, so the merge is tied to
+  the live head with green CI, not to a commit the review is proven to have
+  seen. Pull requests in several repositories are tied to the reviewed
+  commit as before.
 
 ## 0.223.35 (2026-12-24) — a finished ticket is not queued again
 

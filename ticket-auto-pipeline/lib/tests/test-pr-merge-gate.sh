@@ -40,15 +40,18 @@ _run() {
 
 unset LOG_FILE TAP_LOG HB_LOG_FILE AUTONOMY MERGE_POLICY UAT_POLICY COMPLEXITY TICKET_DIR REPOS_ROOT
 unset FLEET_CONTROL_FACTS FLEET_CONTROL_FACTS_DIR
+# auto-merge.sh reads CI once (no wait for running checks) in these tests.
+export AUTO_MERGE_CHECKS_WAIT_SEC=0
 
 _ws=""
+# The head commit every stub answers; _setup sets it to the worktree's head.
+_OID=""
 # _setup [conflict] — temp workspace, a worktree whose origin/main...origin/feat
 # diff is clean (or carries a real conflict block), and a default gh stub.
 _setup() {
   _ws=$(mktemp -d)
   mkdir -p "$_ws/bin" "$_ws/wt"
   : >"$_ws/gh.calls"
-  : >"$_ws/log"
   (
     cd "$_ws/wt"
     git init -q -b main .
@@ -65,12 +68,19 @@ _setup() {
     git commit -qam change
     git update-ref refs/remotes/origin/feat HEAD
   ) >/dev/null 2>&1
+  # The head every stub answers is the worktree's own head commit (the scan
+  # reads that commit), and the review run recorded it
+  # (merge-at-reviewed-commit); _masked_log leaves these lines out.
+  _OID=$(git -C "$_ws/wt" rev-parse refs/remotes/origin/feat)
+  printf '%s\n' '2026-10-01T00:00:00Z|PR-REVIEW|find-pr|start|Finding PR' \
+    "2026-10-01T00:00:00Z|META|pr-reviewed|info|acme/app#12 $_OID main" >"$_ws/log"
   _stub_gh 0 '[]' 0
 }
 _teardown() {
   rm -rf "$_ws" 2>/dev/null || true
   # Set by _epic_fixture; never carried into the next test.
   _BP_CTX="" _BP_EXTRA=""
+  unset _BP_REVIEWED _BP_REVIEWED_EARLY _BP_SET_MOVED _BP_VERSION _BP_LIVE_OID _BP_LIVE_BASE
 }
 
 # _stub_gh <checks_rc> <checks_output> <merge_rc>
@@ -84,7 +94,8 @@ case "\$1 \$2" in
 "pr view")
   case "\$*" in
   *mergeStateStatus*) echo '{"mergeStateStatus":"CLEAN","headRefOid":"1111111111111111111111111111111111111111","baseRefName":"main"}' ;;
-  *baseRefName*) echo '{"state":"OPEN","baseRefName":"main","headRefName":"feat","isCrossRepository":false}' ;;
+  *baseRefName*) echo '{"state":"OPEN","baseRefName":"main","headRefName":"feat","headRefOid":"$_OID","isCrossRepository":false}' ;;
+  *headRefOid*) echo '$_OID main' ;;
   *) echo feat ;;
   esac
   exit 0
@@ -110,7 +121,7 @@ _pmg() {
     --worktree "$_ws/wt" "$@" TEST-7 2>/dev/null) || _rc=$?
 }
 
-_masked_log() { sed -E 's/^[^|]+\|/TS|/' "$_ws/log"; }
+_masked_log() { grep -v -e '|PR-REVIEW|find-pr|' -e '|META|pr-reviewed|' "$_ws/log" | sed -E 's/^[^|]+\|/TS|/'; }
 _log_is() { diff <(_masked_log) "$FX/$1" >/dev/null; }
 # The message is everything after the first blank line of stdout.
 _msg_is() { diff <(sed '1,/^$/d' <<<"$_out") "$FX/$1" >/dev/null; }
@@ -167,7 +178,7 @@ test_green_checks_merge_via_rest() {
   _pmg
   local ok=1
   [ "$_rc" = 0 ] && _log_is merge-gate-merged.log &&
-    grep -qx 'api repos/acme/app/pulls/12/merge -X PUT -f merge_method=squash' "$_ws/gh.calls" &&
+    grep -qx "api repos/acme/app/pulls/12/merge -X PUT -f merge_method=squash -f sha=$_OID" "$_ws/gh.calls" &&
     grep -q '^MERGE_RESULT=merged' <<<"$_out" && ! grep -q 'pr merge' "$_ws/gh.calls" || ok=0
   _teardown
   [ "$ok" = 1 ]
@@ -495,11 +506,29 @@ _bp_review_lines() {
   multi-repo-same-number) set -- 12:acme/api 12:acme/web ;;
   *) set -- ;;
   esac
+  # A record of an earlier review run (the `earlier-review` value).
+  [ -z "${_BP_REVIEWED_EARLY:-}" ] || echo "2026-10-01T00:00:00Z|META|pr-reviewed|info|$_BP_REVIEWED_EARLY"
+  # The version of the pipeline that ran the review (`none-old`/`none-new`).
+  [ -z "${_BP_VERSION:-}" ] || echo "2026-10-01T00:00:00Z|META|version|info|{\"ticket_auto\":\"$_BP_VERSION\"}"
+  # The review run (reviewed_commit): Step 3's line, then the records.
+  echo '2026-10-01T00:00:01Z|PR-REVIEW|find-pr|start|Finding PR'
+  local sha
   for pair in "$@"; do
     printf '2026-10-01T00:00:00Z|META|pr-created|info|{"pr":%s,"url":"https://github.com/%s/pull/%s","repo":"%s"}\n' \
       "${pair%%:*}" "${pair#*:}" "${pair%%:*}" "${pair#*:}"
-    echo "2026-10-01T00:00:01Z|META|pr-reviewed|info|${pair#*:}#${pair%%:*} 1111111111111111111111111111111111111111 main"
+    sha=1111111111111111111111111111111111111111
+    # `moved` on a multi-repo row: acme/api #7 was reviewed at another commit.
+    [ "${_BP_SET_MOVED:-}" != 1 ] || [ "$pair" != 7:acme/api ] || sha=2222222222222222222222222222222222222222
+    echo "2026-10-01T00:00:01Z|META|pr-reviewed|info|${pair#*:}#${pair%%:*} $sha main"
   done
+  # _BP_REVIEWED: the record of a one-repository review (the table's
+  # `reviewed` column), `<repo>#<n> <commit> <base>`; set and empty: none.
+  # Unset: the record of the head and base the stub answers.
+  if [ -z "${_BP_REVIEWED+x}" ]; then
+    echo "2026-10-01T00:00:01Z|META|pr-reviewed|info|acme/app#12 ${_BP_LIVE_OID:-$_OID} ${_BP_LIVE_BASE:-main}"
+  elif [ -n "$_BP_REVIEWED" ]; then
+    echo "2026-10-01T00:00:01Z|META|pr-reviewed|info|$_BP_REVIEWED"
+  fi
   echo '2026-10-01T00:00:01Z|PR-REVIEW|pr-review|waiting|Agent launched — Review the PR'
   [ "$c" = no-pr ] || echo '2026-10-01T00:00:01Z|PR-REVIEW|checkout-pr|done|12'
   if [ "$c" = review-warn ]; then
@@ -564,10 +593,61 @@ test_both_merge_paths_agree() {
 # none), as before this change.
 _MERGE_RULE_TABLE="$SCRIPT_DIR/fixtures/merge-rule/table.tsv"
 
+# _bp_reviewed <value> <base> <oid> — the `reviewed` column (column 8) as
+# _bp_review_lines' variables, and for `head-unreadable` a gh with no head
+# commit. Run after the row's gh stub is written.
+_bp_reviewed() {
+  local v="${1:-match}" base="$2" oid="$3"
+  _BP_REVIEWED="" _BP_REVIEWED_EARLY="" _BP_SET_MOVED="" _BP_VERSION=""
+  case "$v" in
+  none-old) _BP_VERSION=0.225.4 ;;
+  none-new) _BP_VERSION=0.226.0 ;;
+  match) _BP_REVIEWED="acme/app#12 $oid $base" ;;
+  moved) _BP_REVIEWED="acme/app#12 2222222222222222222222222222222222222222 $base" _BP_SET_MOVED=1 ;;
+  base-moved) _BP_REVIEWED="acme/app#12 $oid other" ;;
+  earlier-review) _BP_REVIEWED_EARLY="acme/app#12 $oid $base" ;;
+  other-pr) _BP_REVIEWED="acme/app#13 $oid $base" ;;
+  head-unreadable)
+    _BP_REVIEWED="acme/app#12 $oid $base"
+    sed -i -e "s/\"headRefOid\":\"$oid\",//" -e "s/echo '$oid' ;;/echo '' ;;/" "$_ws/bin/gh"
+    ;;
+  esac
+}
+# _bp_reviewed_asserts <want> <reviewed> <oid> — what a row of both paths
+# left: the merge is bound; the warn line only on `yes-warn`; a re-review is
+# Step 6b's `blocked: <code>` with no comment and auto-merge.sh's skip.
+_bp_reviewed_asserts() {
+  local want="$1" reviewed="$2" oid="$3" ok=1
+  case "$want" in
+  yes | yes-warn | deferred) ;;
+  *) ! grep -qE -- '^(api repos/[^ ]*/merge|pr merge)' "$_ws/gh.calls" || ok=0 ;;
+  esac
+  if [ "$want" = yes ] || [ "$want" = yes-warn ]; then
+    _bp_merge_bound "$oid" || ok=0
+  fi
+  if [ "$want" = yes-warn ]; then
+    grep -q '|META|merge-rule|warn|reviewed-commit-unrecorded: merged at the live head$' "$_ws/log" || ok=0
+  elif grep -q 'reviewed-commit-unrecorded' "$_ws/log"; then
+    ok=0
+  fi
+  if [ "$want" = rereview ]; then
+    grep -qE '\|PR-REVIEW\|merge-decision\|done\|blocked: REVIEWED_(HEAD_MOVED|BASE_MOVED|COMMIT_UNRECORDED)$' "$_ws/log" &&
+      grep -qE '\|META\|pr-auto-merge\|skip\|REVIEWED_' "$_ws/am.log" && ! _comment_posted || ok=0
+  fi
+  [ "$ok" = 1 ] || echo "  reviewed=$reviewed want=$want: the log or gh calls do not say so" >&2
+  [ "$ok" = 1 ]
+}
+# _bp_merge_bound <oid> — the merge calls of a row that merged carried the
+# commit and never --auto.
+_bp_merge_bound() {
+  ! grep -q -- '--auto' "$_ws/gh.calls" &&
+    grep -qE -- "(sha=|--match-head-commit )$1" "$_ws/gh.calls"
+}
+
 test_merge_rule_table_both_bash_paths() {
-  local ok=1 n=0 score req logmode outcome want tcase target got exp
+  local ok=1 n=0 score req logmode outcome want tcase target reviewed got exp
   [ -f "$_MERGE_RULE_TABLE" ] || return 1
-  while IFS=$'\t' read -r score req logmode outcome want tcase target; do
+  while IFS=$'\t' read -r score req logmode outcome want tcase target reviewed; do
     case "$score" in "" | "#"*) continue ;; esac
     # Epic children (column 7): test_merge_rule_table_epic_rows.
     [ "${target:-base}" = base ] || continue
@@ -578,6 +658,8 @@ test_merge_rule_table_both_bash_paths() {
     # auto-merge.sh has no already-merged rule (see the table's header).
     [ "$tcase" != already-merged ] || continue
     _setup
+    _bp_reviewed "$reviewed" main "$_OID"
+    [ "$tcase" != checks-pending ] || _stub_gh 8 '[{"name":"ci","state":"PENDING","bucket":"pending"}]' 0
     if [ "$tcase" = ledger-absent ]; then
       # FLEET_CONTROL_FACTS on, no facts file: both paths are asked.
       mkdir -p "$_ws/facts"
@@ -590,6 +672,15 @@ test_merge_rule_table_both_bash_paths() {
       # A case row: auto-merge.sh alone.
       exp="3"
       [ "$want" != yes ] || exp="0"
+      [ "$want" != rereview ] || exp="5"
+      case "$tcase" in
+      checks-pending)
+        grep -q '|META|pr-auto-merge|skip|CHECKS_PENDING: ' "$_ws/am.log" || {
+          echo "  $tcase: no CHECKS_PENDING skip" >&2
+          ok=0
+        }
+        ;;
+      esac
       case "$tcase" in
       multi-repo | multi-repo-older)
         # A dry run: every pull request was read in its own repository.
@@ -608,11 +699,15 @@ test_merge_rule_table_both_bash_paths() {
       esac
     else
       exp="3 3"
-      [ "$want" != yes ] || exp="0 0"
+      case "$want" in
+      yes | yes-warn) exp="0 0" ;;
+      rereview) exp="5 3" ;;
+      esac
+      _bp_reviewed_asserts "$want" "$reviewed" "$_OID" || ok=0
     fi
     _teardown
     if [ "$got" != "$exp" ]; then
-      echo "  $score req=$req log=$logmode outcome=$outcome case=$tcase: want $want, got '$got'" >&2
+      echo "  $score req=$req log=$logmode outcome=$outcome case=$tcase reviewed=$reviewed: want $want, got '$got'" >&2
       ok=0
     fi
     n=$((n + 1))
@@ -641,6 +736,9 @@ _epic_fixture() {
   epic-integration-head) head=epic/demo ;;
   epic-fork-head) cross=true ;;
   esac
+  # The head GitHub answers is the worktree's head (the scan reads it), and
+  # the review recorded it on the base GitHub answers.
+  _EPIC_OID="$_OID" _BP_LIVE_OID="$_OID" _BP_LIVE_BASE="$base"
   mkdir -p "$_ws/root/.ticket-auto/initiatives/EPIC-1/epic"
   printf '{"branch":"%s","merge_policy":"manual","uat_policy":"epic","children":["TEST-7"]}\n' "$branch" \
     >"$_ws/root/.ticket-auto/initiatives/EPIC-1/epic/manifest.json"
@@ -668,7 +766,8 @@ case "\$1 \$2" in
     esac
     ;;
   *mergeStateStatus*) echo '{"mergeStateStatus":"CLEAN","headRefOid":"1111111111111111111111111111111111111111","baseRefName":"$base"}' ;;
-  *baseRefName*) echo '{"state":"OPEN","baseRefName":"$base","headRefName":"$head","isCrossRepository":false}' ;;
+  *baseRefName*) echo '{"state":"OPEN","baseRefName":"$base","headRefName":"$head","headRefOid":"$_EPIC_OID","isCrossRepository":false}' ;;
+  *headRefOid*) echo '$_EPIC_OID $base' ;;
   *) echo "$head" ;;
   esac
   exit 0
@@ -712,9 +811,9 @@ _epic_review_case() {
 }
 
 test_merge_rule_table_epic_rows() {
-  local ok=1 n=0 score req logmode outcome want tcase target got exp cls out facts
+  local ok=1 n=0 score req logmode outcome want tcase target reviewed got exp cls out facts
   [ -f "$_MERGE_RULE_TABLE" ] || return 1
-  while IFS=$'\t' read -r score req logmode outcome want tcase target; do
+  while IFS=$'\t' read -r score req logmode outcome want tcase target reviewed; do
     case "$score" in "" | "#"*) continue ;; esac
     [ "${target:-base}" = epic ] || continue
     [ "$req" != - ] || req=""
@@ -723,6 +822,7 @@ test_merge_rule_table_epic_rows() {
     [ "$tcase" != - ] || tcase=""
     _setup
     _epic_fixture "$tcase"
+    _bp_reviewed "$reviewed" epic/demo "$_EPIC_OID"
     facts=""
     case "$tcase" in epic-cf-*) facts="$_ws/facts" ;; esac
     # _BP_CASE stays empty (both paths are asked); _BP_REVIEW names the
@@ -731,6 +831,8 @@ test_merge_rule_table_epic_rows() {
       _BP_REVIEW="$(_epic_review_case "$tcase")" _both_paths "$score" "$logmode" "$outcome" "$_BP_EXTRA")
     exp="3 3"
     [ "$want" != yes ] || exp="0 0"
+    [ "$want" != rereview ] || exp="5 3"
+    [ -n "$tcase" ] || _bp_reviewed_asserts "$want" "$reviewed" "$_EPIC_OID" || ok=0
     if [ "$got" != "$exp" ]; then
       echo "  epic $score req=$req log=$logmode outcome=$outcome case=$tcase: want $want, got '$got'" >&2
       ok=0
@@ -850,13 +952,74 @@ test_epic_merge_tied_to_checked_head() {
   [ "$ok" = 1 ]
 }
 
-# A pull request outside the epic rule keeps its old merge call (no sha=).
-test_base_merge_has_no_sha() {
+# _old_run_log [version] — a log whose one review run that pipeline version
+# made (default 0.225.0, before the record existed) and that has no record.
+_old_run_log() {
+  printf '%s\n' "2026-10-01T00:00:00Z|META|version|info|{\"ticket_auto\":\"${1:-0.225.0}\"}" \
+    '2026-10-01T00:00:01Z|PR-REVIEW|find-pr|start|Finding PR' >"$_ws/log"
+}
+
+# --reviewed-commit (Step 4's commit) that is not the live head blocks for
+# `warn-merge` too (security review): an old log with no record never merges
+# a head other than the one the agent read. The same commit merges, bound.
+test_warn_merge_checks_the_given_commit() {
   local ok=1
   _setup
-  _pmg
-  [ "$_rc" = 0 ] && _merge_called && ! grep -q 'sha=' "$_ws/gh.calls" || ok=0
+  _old_run_log
+  _pmg --reviewed-commit 9999999999999999999999999999999999999999
+  [ "$_rc" = 3 ] && ! _merge_called && ! _comment_posted &&
+    grep -q '|PR-REVIEW|merge-decision|done|blocked: REVIEWED_HEAD_MOVED$' "$_ws/log" || ok=0
   _teardown
+  _setup
+  _old_run_log
+  _pmg --reviewed-commit "$_OID"
+  [ "$_rc" = 0 ] && grep -q "/merge -X PUT -f merge_method=squash -f sha=$_OID\$" "$_ws/gh.calls" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# The conflict scan reads the commit the merge is tied to, for `warn-merge`
+# too: markers in that commit block, whatever --reviewed-commit was.
+test_scan_reads_the_bound_commit() {
+  local ok=1
+  _setup conflict
+  _old_run_log
+  _pmg
+  [ "$_rc" = 3 ] && ! _merge_called && grep -q 'merge-decision|done|blocked: conflict markers' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# Every merge is tied to a commit (merge-at-reviewed-commit, D4): here a
+# log with no record (D1 option A), so the live head, and the warn line.
+test_base_merge_is_tied_to_the_head() {
+  local ok=1
+  _setup
+  _old_run_log
+  _pmg
+  [ "$_rc" = 0 ] && grep -q "/merge -X PUT -f merge_method=squash -f sha=$_OID\$" "$_ws/gh.calls" &&
+    grep -q '|META|merge-rule|warn|reviewed-commit-unrecorded: merged at the live head$' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# The same log from a review run of 0.226.0 or later (or one whose version
+# cannot be read) is no old log: its record step failed or was skipped, so
+# Step 6b blocks with REVIEWED_COMMIT_UNRECORDED and the review runs again.
+test_new_run_with_no_record_blocks() {
+  local ok=1 v
+  for v in 0.226.0 1.0.0 0.226 x; do
+    _setup
+    _old_run_log "$v"
+    _pmg
+    [ "$_rc" = 3 ] && ! _merge_called && ! _comment_posted &&
+      grep -q '|PR-REVIEW|merge-decision|done|blocked: REVIEWED_COMMIT_UNRECORDED$' "$_ws/log" &&
+      ! grep -q 'reviewed-commit-unrecorded' "$_ws/log" || {
+      echo "  $v: rc $_rc" >&2
+      ok=0
+    }
+    _teardown
+  done
   [ "$ok" = 1 ]
 }
 
@@ -902,6 +1065,7 @@ test_failing_check_named_like_no_checks_blocks() {
 
 test_usage_errors_log_nothing() {
   _setup
+  : >"$_ws/log"
   local ok=1 rc=0
   PATH="$_ws/bin:$PATH" bash "$PMG" --log-file "$_ws/log" --repo 'bad repo' --pr 12 --base main \
     --head feat --worktree "$_ws/wt" TEST-7 >/dev/null 2>&1 || rc=$?
@@ -943,6 +1107,9 @@ _facts() {
     echo "CONTROL_CLASS=${2#-}"
     echo "CONTROL_OUTCOMES=${3#-}"
     echo "CONTROL_PRS=$prs"
+    # The commit fleetd read at the review (merge-at-reviewed-commit): the
+    # head and base the stub answers, unless _FACTS_REVIEWED says otherwise.
+    echo "CONTROL_REVIEWED=${_FACTS_REVIEWED-acme/app#12:${_BP_LIVE_OID:-$_OID}:${_BP_LIVE_BASE:-main}}"
     if [ -n "${5:-}" ] && [ "$5" != - ]; then
       echo "CONTROL_DIRECTIVE_STATE=$5"
       echo "CONTROL_MERGE_POLICY=${6#-}"
@@ -967,9 +1134,9 @@ _current_epic() {
 }
 
 test_merge_rule_control_table_both_bash_paths() {
-  local ok=1 n=0 score req logmode outcome cmode cclass couts cprs want envmp dstate cmp conf cur got exp
+  local ok=1 n=0 score req logmode outcome cmode cclass couts cprs want envmp dstate cmp conf cur rvw got exp
   [ -f "$_MERGE_RULE_CONTROL" ] || return 1
-  while IFS=$'\t' read -r score req logmode outcome cmode cclass couts cprs want envmp dstate cmp conf cur; do
+  while IFS=$'\t' read -r score req logmode outcome cmode cclass couts cprs want envmp dstate cmp conf cur rvw; do
     case "$score" in "" | "#"*) continue ;; esac
     [ "$req" != - ] || req=""
     [ "$logmode" != - ] || logmode=""
@@ -977,16 +1144,28 @@ test_merge_rule_control_table_both_bash_paths() {
     # Slice 6b-D columns 10-13 and round R column 14 (may be left out).
     [ "${envmp:--}" != - ] || envmp=""
     _setup
+    # Column 15: fleetd's reviewed fact and the log's record.
+    case "${rvw:--}" in
+    fact-other) _FACTS_REVIEWED="acme/app#12:2222222222222222222222222222222222222222:main" ;;
+    fact-stale) _FACTS_REVIEWED="acme/app#12:stale" ;;
+    fact-absent) _FACTS_REVIEWED="" ;;
+    log-other) _BP_REVIEWED="acme/app#12 2222222222222222222222222222222222222222 main" ;;
+    esac
     _facts "$cmode" "$cclass" "$couts" "$cprs" "${dstate:--}" "${cmp:--}" "${conf:--}"
+    unset _FACTS_REVIEWED
     _current_epic "${cur:--}"
     got=$(FLEET_CONTROL_FACTS_DIR="$_ws/facts" _BP_AUTONOMY="$req" _BP_CASE="" _BP_MERGE_POLICY="$envmp" \
       _both_paths "$score" "$logmode" "$outcome" "$_PR_CREATED")
     exp="3 3"
     [ "$want" != yes ] || exp="0 0"
     [ "$want" != 6b-only ] || exp="3 0"
+    [ "$want" != rereview ] || exp="5 3"
     if [ "$got" != "$exp" ]; then
-      echo "  $score req=$req log=$logmode outcome=$outcome control=$cmode/$cclass/$couts/$cprs env-merge=$envmp directive=${dstate:--}/${cmp:--}/confirmed=${conf:--}/epic=${cur:--}: want $want, got '$got'" >&2
+      echo "  $score req=$req log=$logmode outcome=$outcome control=$cmode/$cclass/$couts/$cprs env-merge=$envmp directive=${dstate:--}/${cmp:--}/confirmed=${conf:--}/epic=${cur:--} reviewed=${rvw:--}: want $want, got '$got'" >&2
       ok=0
+    fi
+    if [ "$want" = rereview ]; then
+      _bp_reviewed_asserts rereview "${rvw}" "$_OID" || ok=0
     fi
     if [ "$cprs" = out ] && ! grep -q '|META|pr-auto-merge|skip|PR_UNVERIFIED: PR 12 ' "$_ws/am.log"; then
       echo "  out-of-set row: auto-merge.sh did not say PR_UNVERIFIED" >&2

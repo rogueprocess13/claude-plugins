@@ -248,6 +248,43 @@ echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|mode-change|warn|auto (was semi-auto)"
 The mode is the strictest `META|autonomy` line (`lib/autonomy.sh`; none is `manual`). A
 stricter new mode also appends `META|autonomy|info|<new>` after `mode-change`.
 
+### Reviewed commit entries (merge-at-reviewed-commit)
+
+PR review Step 4 (`pr-set.sh diff --record`) writes one record per pull request it read, from
+git and GitHub, never from agent text:
+
+```bash
+echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|pr-reviewed|info|acme/app#12 <40-hex commit> develop" >> "$LOG_FILE"
+```
+
+A review run starts at the latest `PR-REVIEW|find-pr|start` line and ends at the first
+`PR-REVIEW|pr-review|done|` or `fail|` after it; the last record of a pull request in that run
+counts. Every pipeline merge is bound to that commit, and one that is not at it skips with
+`META|pr-auto-merge|skip|<code>: …` (`pr-merge-gate.sh`: `PR-REVIEW|merge-decision|done|blocked:
+<code>`): `REVIEWED_HEAD_MOVED`, `REVIEWED_BASE_MOVED` and `REVIEWED_COMMIT_UNRECORDED` (no
+record of the latest review run for it) go back to review; `REVIEWED_HEAD_UNREADABLE` is a
+plain skip. Checks read for that commit: `CHECKS_PENDING` (still running after
+`AUTO_MERGE_CHECKS_WAIT_SEC`), `CHECKS_FAILING`, `CHECKS_UNREADABLE`.
+
+Before the PR review runs again, the router (`lib/rereview.sh mark`) or fleetd writes:
+
+```bash
+echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|rereview|info|acme/app#12 reason=REVIEWED_HEAD_MOVED cycle=1" >> "$LOG_FILE"
+```
+
+`cycle` counts these lines after a person's start point. Past `PR_REREVIEW_MAX` (default 2) the
+ticket stops with `META|gate-stop|fail|REVIEW_HEAD_UNSTABLE: <pr> moved off its reviewed commit
+after <n> re-reviews (<code>)`. `ITERATION` does not count a re-review.
+
+Step 3 also writes `META|pr-reviewed|info|begin` (not a record). For this one release (owner's
+decision D1, option A) a log with no `META|pr-reviewed` line at all, whose review run a pipeline
+before 0.226.0 made (the last `META|version` or `version-change` line at or before the run's end;
+none or unreadable counts as new), merges at the live head and says so:
+
+```bash
+echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|merge-rule|warn|reviewed-commit-unrecorded: merged at the live head" >> "$LOG_FILE"
+```
+
 ### Blockers and starts (dispatch-faults-everywhere)
 
 - `META|blockers|warn|open: <ids>`: a hand run (`NEW_RUN=true`, not a fleetd worker) of a ticket

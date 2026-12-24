@@ -783,9 +783,11 @@ ticket_pipeline_merge_state() {
   # ── 2. the pipeline's own merge record, after the PR reference ──────────
   # (`manual-merge|info|not-needed ...` leaves a pull request out; it is no
   # merge record, #1075.)
-  if grep -qE '\|PR-REVIEW\|merge-decision\|done\|merged|\|META\|(manual-merge|pr-merged)\|' \
+  # Anchored at the line's own fields (`^[^|]*\|`): text inside a message
+  # field never counts as a record.
+  if grep -qE '^[^|]*\|PR-REVIEW\|merge-decision\|done\|merged|^[^|]*\|META\|(manual-merge|pr-merged)\|' \
     < <(tail -n "+$((pr_ln + 1))" "$log_view" 2>/dev/null |
-      grep -vE '\|META\|manual-merge\|[a-z]*\|not-needed'); then
+      grep -vE '^[^|]*\|META\|manual-merge\|[a-z]*\|not-needed'); then
     echo "merged"
     return 0
   fi

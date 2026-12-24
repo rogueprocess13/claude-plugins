@@ -346,6 +346,18 @@ def off_lock_pending(record, stage=STAGE_ALL):
     return any(is_off_lock(entry) for entry in pending(record, stage))
 
 
+def rereview(record):
+    """`(code, detail)` of a merge skip that goes back to review, kept in
+    the record (merge-at-reviewed-commit, D6), or None."""
+    value = record.get('rereview')
+    if not isinstance(value, dict):
+        return None
+    code = value.get('code')
+    if code not in orchestration.REVIEWED_REREVIEW_CODES:
+        return None
+    return code, str(value.get('detail') or '')
+
+
 def feedback(record):
     """The feedback check's answer kept in the record, or ''."""
     value = str(record.get('feedback') or '')
@@ -562,6 +574,15 @@ def run_pending(state_dir, record, table, ctx, stage=STAGE_ALL, lib_dir=None,
                 and result.status == orchestration.OK):
             # Kept with the mark, in one write: the route survives a stop.
             record['feedback'] = result.detail
+        if (entry.get('kind') == 'auto_merge'
+                and result.status == orchestration.SKIPPED
+                and getattr(result, 'code', '')
+                in orchestration.REVIEWED_REREVIEW_CODES):
+            # merge-at-reviewed-commit (D6): the pull request is not at the
+            # commit the review saw; the ticket goes back to review. Kept
+            # with the mark, as the feedback answer is.
+            record['rereview'] = {'code': result.code,
+                                  'detail': str(result.detail or '')[:512]}
         mark(state_dir, tid, record, entry['key'], result.status)
         if result.status == orchestration.FAILED:
             if item.get('fail_log') == 'info-once':

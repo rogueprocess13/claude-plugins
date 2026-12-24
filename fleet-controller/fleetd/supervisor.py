@@ -6413,7 +6413,8 @@ class Supervisor:
         self._notify_control(tid, text)
 
     def _facts_obs(self, tid, log_file, step='', offset=None, whole=False,
-                   explicit='', preamble_mode='', preamble_branch=None):
+                   explicit='', preamble_mode='', preamble_branch=None,
+                   review_lines=None):
         """What a boundary sees: the log (whole, and the reaped bracket from
         `offset`), notes.md through the hardened reader, and at a dispatch
         the preamble's branch fields (slice 4a)."""
@@ -6425,7 +6426,7 @@ class Supervisor:
             lines, notes, step=step, bracket=bracket, explicit=explicit,
             preamble_mode=preamble_mode, whole=whole,
             preamble_branch=preamble_branch,
-            exact=self._deployment.managed)
+            exact=self._deployment.managed, review_lines=review_lines)
 
     def _facts_say(self, what, tid, exc):
         print(f"fleetd[{os.getpid()}]: control facts: {what} for {tid} not "
@@ -6555,7 +6556,9 @@ class Supervisor:
             obs = self._facts_obs(
                 tid, log_file, step=entry.get('step_id', ''),
                 offset=(None if adopted
-                        else entry.get('log_line_offset', 0)))
+                        else entry.get('log_line_offset', 0)),
+                review_lines=(None if adopted else self._facts_review_lines(
+                    tid, generation, entry.get('step_id', ''), log_file)))
             # Slice 4b: the worker's process group (spawn_backend starts
             # each worker as its own group leader) for the manifest path.
             pid = entry.get('pid')
@@ -6565,6 +6568,26 @@ class Supervisor:
             self._facts_say('reap', tid, exc)
         if bracket:
             self._facts_bracket_reaped(tid, entry)
+
+    def _facts_review_lines(self, tid, generation, step, log_file):
+        """merge-at-reviewed-commit (design E): the lines of a reaped
+        STEP_4_6 worker's own bracket, or None. Only for a worker this
+        fleetd spawned and whose bracket it hashed at the spawn, and only
+        when the log before the bracket still has that hash: no records
+        from an adopted worker, from before a restart or from a log
+        rewritten before the offset."""
+        bm = self._brackets_mod
+        if bm is None or step != getattr(self._facts_mod, 'REVIEW_STEP', ''):
+            return None
+        info = self._facts_brackets.get((tid, generation))
+        if not info or not info.get('offset') or not info.get('digest'):
+            return None
+        try:
+            scan = bm.reap(info.get('log_file') or log_file, info['offset'],
+                           info['digest'])
+        except Exception:  # noqa: BLE001 - no provenance, no record
+            return None
+        return scan.lines if scan.state == bm.OK else None
 
     def _facts_bracket_open(self, tid):
         if self._facts is None:
@@ -8438,7 +8461,7 @@ class Supervisor:
             return ''
         return 'NOT_READY' if self._facts is None else 'FACTS_PENDING'
 
-    def _loop_counters(self, tid, lines, log_file):
+    def _loop_counters(self, tid, lines, log_file, rereview=False):
         """`phase_dispatch.resolve_loop_counters` for the ticket. Counted
         from the latest start record, so each time a person starts the
         ticket the limits begin again. Managed: the ledger's. Not managed:
@@ -8465,7 +8488,8 @@ class Supervisor:
                          else ''}
         return _phase_mod.resolve_loop_counters(
             lines, _phase_mod.read_verify_ctl(log_file) if ctl is None
-            else ctl, noted_lines=_noted_step_lines(tid), **since)
+            else ctl, noted_lines=_noted_step_lines(tid), rereview=rereview,
+            **since)
 
     # ── Start records, not managed (dispatch-faults-everywhere R1) ───────
 
@@ -13488,6 +13512,11 @@ class Supervisor:
         if result.status not in (_orchestration_mod.SKIPPED,
                                  _orchestration_mod.FAILED):
             return
+        if (_post_dispatch_mod is not None
+                and _post_dispatch_mod.rereview(record) is not None):
+            # merge-at-reviewed-commit (D6): the ticket goes back to review
+            # (`_settle_record_locked`); nothing is given up.
+            return
         code = _merge_answer_code(result.status, result.detail,
                                   getattr(result, 'code', ''))
         log_file = record.get('log_file', '')
@@ -14467,6 +14496,18 @@ class Supervisor:
         """A record with no item left: apply the feedback check's answer to
         `decision`, move the stored position, close the record. Returns the
         decision to act on."""
+        rereview = _post_dispatch_mod.rereview(record)
+        if (rereview is not None
+                and decision.kind == _phase_mod.NEXT_ADVANCE
+                and record.get('step') in _post_dispatch_mod.FEEDBACK_STEPS):
+            decision = self._rereview_route_locked(tid, table, record,
+                                                   rereview, counters)
+            if (decision.kind == _phase_mod.NEXT_ADVANCE
+                    and decision.step_id):
+                _store_record_position(str(self._state_dir), tid,
+                                       decision.step_id, source='dispatch')
+            _post_dispatch_mod.finish(str(self._state_dir), record)
+            return decision
         feedback = _post_dispatch_mod.feedback(record)
         if (feedback and decision.kind == _phase_mod.NEXT_ADVANCE
                 and record.get('step') in _post_dispatch_mod.FEEDBACK_STEPS):
@@ -14481,6 +14522,28 @@ class Supervisor:
                 _store_record_position(str(self._state_dir), tid,
                                        decision.step_id, source='dispatch')
         _post_dispatch_mod.finish(str(self._state_dir), record)
+        return decision
+
+    def _rereview_route_locked(self, tid, table, record, rereview, counters):
+        """merge-at-reviewed-commit (D6): the merge found the pull request
+        off the commit the review saw. Back to STEP_4_6's PR review, with
+        the `META|rereview` marker written first; past PR_REREVIEW_MAX the
+        table's gate-stop terminal. The counter is counted again from the
+        log (after a person's start point, floored by fleetd's own noted
+        markers), never taken from the counters of the finished step."""
+        code, detail = rereview
+        log_file = record.get('log_file', '')
+        lines = _log_lines(log_file)
+        counters = self._loop_counters(tid, lines, log_file, rereview=True)
+        pr = _phase_mod.rereview_pr(detail, lines)
+        decision, cycle = _phase_mod.route_rereview(table, code, counters,
+                                                    pr=pr)
+        if cycle:
+            _orchestration_mod._append(
+                log_file, _phase_mod.rereview_marker(pr, code, cycle),
+                note=_control_lines.STEP_RESULT, tid=tid)
+        print(f"fleetd[{os.getpid()}]: {tid} back to review "
+              f"({code}, cycle {cycle or 'past the cap'})", file=sys.stderr)
         return decision
 
     def _finish_post_dispatch_locked(self, tid, table, decision,

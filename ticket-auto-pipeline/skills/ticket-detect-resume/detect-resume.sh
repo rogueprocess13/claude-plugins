@@ -254,6 +254,41 @@ if [ -s "$LOG_VIEW" ] && declare -f plan_review_state >/dev/null 2>&1; then
   PLAN_REVIEW=$(plan_review_state "$LOG_FILE" 2>/dev/null || echo off)
 fi
 
+# _rereview_due <LOG> — merge-at-reviewed-commit (design D6): whether the
+# PR review runs again. True when the latest `META|pr-auto-merge|skip|` line
+# after the last passing PR-review terminal has a re-review code
+# (REVIEWED_HEAD_MOVED, REVIEWED_BASE_MOVED, REVIEWED_COMMIT_UNRECORDED) and
+# either a `META|rereview` marker follows that terminal already or fewer than
+# PR_REREVIEW_MAX (default 2) markers are in the counted lines. The same rule
+# as lib/rereview.sh `check`. The counted lines are those after the start
+# point when start-point.sh is loaded, else the whole log (more counted,
+# never fewer). Never fails.
+_rereview_due() {
+  local log_view="$1" max="${PR_REREVIEW_MAX:-2}" start=0 got
+  [[ "$max" =~ ^[0-9]{1,4}$ ]] || max=2
+  if [ -n "${FLEET_START_POINT:-}" ] && declare -f start_point_line >/dev/null 2>&1; then
+    start=$(start_point_line "$TICKET_ID" "$LOG_FILE" 2>/dev/null) || start=0
+    [[ "$start" =~ ^[0-9]+$ ]] || start=0
+  fi
+  got=$(awk -F'|' -v start="$start" -v max="$max" '
+    { sub(/\r$/, "") }
+    $2 == "PR-REVIEW" && $3 == "pr-review" && $4 == "done" {
+      ok = (substr($5, 1, 2) == "OK"); code = 0; marked = 0
+    }
+    $2 == "META" && $3 == "pr-auto-merge" && $4 == "skip" && ok {
+      c = $5; sub(/:.*/, "", c)
+      code = (c == "REVIEWED_HEAD_MOVED" || c == "REVIEWED_BASE_MOVED" ||
+              c == "REVIEWED_COMMIT_UNRECORDED")
+    }
+    $2 == "META" && $3 == "rereview" && $4 == "info" {
+      if (ok) marked = 1
+      if (NR > start) count++
+    }
+    END { print ((code && (marked || count + 0 < max + 0)) ? "due" : "no") }
+  ' "$log_view" 2>/dev/null) || got=no
+  [ "$got" = due ]
+}
+
 # _reapprove_since_review <LOG> — the reapprove gate's latest result after
 # the last PR-review terminal: `held` (GATE|reapprove|fail|held: …),
 # `passed` (GATE|reapprove|done|) or `none`. Never fails (set -e/pipefail).
@@ -425,6 +460,12 @@ else
     # route to STEP_4_6 (re-review; a still-WARN verdict then enters the
     # pr-iterate sub-loop, bounded by the ITERATION counter below) instead of
     # skipping straight to Document + merge on an unresolved WARN (#407).
+    RESUME_STEP="STEP_4_6"
+  elif grep -q '^[^|]*|PR-REVIEW|pr-review|done|' "$LOG_VIEW" &&
+    _rereview_due "$LOG_VIEW"; then
+    # merge-at-reviewed-commit (D6): the merge found the pull request off
+    # its reviewed commit; the PR review runs again (no pr-iterate, no
+    # implement), and the merge after it.
     RESUME_STEP="STEP_4_6"
   elif grep -q '^[^|]*|PR-REVIEW|pr-review|done|' "$LOG_VIEW"; then
     # PR status check: closed without a merge → STEP_6, open with human

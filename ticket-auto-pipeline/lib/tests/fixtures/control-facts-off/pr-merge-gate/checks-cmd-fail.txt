@@ -19,6 +19,7 @@ manually once you've confirmed checks are green.
 @TS@|PR-REVIEW|merge-decision|start|Merge decision
 @TS@|PR-REVIEW|merge-decision|done|blocked: checks command failed
 ## gh calls
+pr view 12 --repo acme/app --json headRefOid,baseRefName
 pr checks 12 --repo acme/app --json name,state,bucket
 api repos/acme/app/issues/12/comments -f body=⛔ PR #12 — could not read CI check status, merge blocked.
 

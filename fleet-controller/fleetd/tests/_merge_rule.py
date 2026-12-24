@@ -18,8 +18,14 @@ TS = '2026-10-01T00:00:0'
 
 
 def rows():
-    """`(score, requested, logmode, outcome, want, case, target)` per table
-    row; `-` reads as '' and a row with no sixth column has case ''.
+    """`(score, requested, logmode, outcome, want, case, target, reviewed)`
+    per table row; `-` reads as '' and a row with no sixth column has case
+    ''.
+
+    The eighth column, `reviewed` (merge-at-reviewed-commit, D8), is what
+    the review recorded against what GitHub answers (`match` when left
+    out); `want` may then read `rereview` (no merge, the code sends the
+    ticket back to review) or `yes-warn` (a merge plus `REVIEWED_WARN_LINE`).
 
     The seventh column, `target` (auto-mode-epic-child-merge), is `base` or
     `epic` (`base` when left out). `want` may read `deferred` on an `epic`
@@ -30,12 +36,14 @@ def rows():
         if not line or line.startswith('#'):
             continue
         cells = line.split('\t')
-        cells += ['-'] * (7 - len(cells))
-        score, req, logmode, outcome, want, case, target = cells[:7]
+        cells += ['-'] * (8 - len(cells))
+        score, req, logmode, outcome, want, case, target, reviewed = \
+            cells[:8]
         out.append(tuple('' if v == '-' else v
                          for v in (score, req, logmode, outcome))
                    + (want, '' if case == '-' else case,
-                      'base' if target in ('-', '') else target))
+                      'base' if target in ('-', '') else target,
+                      'match' if reviewed in ('-', '') else reviewed))
     return out
 
 
@@ -45,10 +53,21 @@ def fleetd_want(want):
     return 'yes' if want == 'deferred' else want
 
 
+def merges(want):
+    """True when the row's merge call is made (`yes`, `yes-warn`)."""
+    return fleetd_want(want) in ('yes', 'yes-warn')
+
+
+def oid(number):
+    """The head commit GitHub answers for pull request `number` in every
+    harness: `printf '%040d' <number>` (the supervisor test's gh stub)."""
+    return '%040d' % int(number)
+
+
 # ── The epic fixture of every `epic` row (the table header names it) ──────
 EPIC = 'EPIC-1'
 EPIC_BRANCH = 'epic/demo'
-SHA = '1' * 40
+SHA = oid(12)
 # Cases that need fleetd's control facts (FLEET_CONTROL_FACTS on).
 EPIC_CF = ('epic-cf-directive-unverified', 'epic-cf-directive-hold',
            'epic-cf-pr-unverified', 'epic-cf-verified')
@@ -120,7 +139,9 @@ def epic_control_facts(case):
                       'uat_policy': 'epic',
                       'integration': EPIC_BRANCH if state == 'verified'
                       else '',
-                      'confirmed': False, 'epic': EPIC, 'parent': EPIC}}
+                      'confirmed': False, 'epic': EPIC, 'parent': EPIC},
+        # fleetd's own read at the review (merge-at-reviewed-commit, D7).
+        'reviewed': [['acme/app', 12, SHA, EPIC_BRANCH]]}
 
 
 # The `META|pr-created` records of the multi-repository cases, in log order.
@@ -171,19 +192,50 @@ def head_lines(logmode, outcome, case='', target='base'):
     return lines
 
 
-def agent_lines(case=''):
-    """The lines the review agent itself writes inside its bracket."""
+OTHER_SHA = '2' * 40
+
+
+def agent_lines(case='', reviewed='match', target='base'):
+    """The lines the review agent itself writes inside its bracket: Step
+    3's `find-pr|start` (the start of the review run reviewed_commit reads),
+    the `META|pr-reviewed` records the `reviewed` column says, and the
+    checkout line."""
     if case == 'no-pr':
         return []
-    # What the review of a set records: commit and base of each.
-    return [f'{TS}1Z|META|pr-reviewed|info|{repo}#{number} {number:040d} main'
-            for number, repo in PR_CREATED.get(case, ())
-            if case in REVIEWED_SET] + [
-        f'{TS}1Z|PR-REVIEW|checkout-pr|done|12']
+    base = EPIC_BRANCH if target == 'epic' else 'main'
+    start = f'{TS}1Z|PR-REVIEW|find-pr|start|Finding PR'
+    if case in REVIEWED_SET:
+        # What the review of a set records: commit and base of each; on a
+        # `moved` row acme/api #7 was reviewed at another commit.
+        records = [f'{TS}1Z|META|pr-reviewed|info|{repo}#{number} '
+                   f'{OTHER_SHA if reviewed == "moved" and number == 7 else oid(number)}'
+                   f' main' for number, repo in PR_CREATED.get(case, ())]
+        return [start] + records + [f'{TS}1Z|PR-REVIEW|checkout-pr|done|12']
+    # The repository of a case's one recorded pull request (`one-repo`:
+    # acme/web), else acme/app.
+    created = PR_CREATED.get(case, ())
+    repo = created[0][1] if len(created) == 1 else 'acme/app'
+    one = {'match': f'{repo}#12 {SHA} {base}',
+           'moved': f'{repo}#12 {OTHER_SHA} {base}',
+           'base-moved': f'{repo}#12 {SHA} other',
+           'other-pr': f'{repo}#13 {SHA} {base}',
+           'head-unreadable': f'{repo}#12 {SHA} {base}'}.get(reviewed)
+    lines = []
+    # The version of the pipeline that ran the review (D1 option A: only a
+    # run made before 0.226.0 with no record merges with the warn line).
+    version = {'none-old': '0.225.4', 'none-new': '0.226.0'}.get(reviewed)
+    if version:
+        lines.append(f'{TS}0Z|META|version|info|{{"ticket_auto":"{version}"}}')
+    if reviewed == 'earlier-review':
+        lines.append(f'{TS}0Z|META|pr-reviewed|info|acme/app#12 {SHA} {base}')
+    lines.append(start)
+    if one:
+        lines.append(f'{TS}1Z|META|pr-reviewed|info|{one}')
+    return lines + [f'{TS}1Z|PR-REVIEW|checkout-pr|done|12']
 
 
 def log_lines(logmode, outcome, case='', review=True, bracket=True,
-              target='base'):
+              target='base', reviewed='match'):
     """The fixture log of one row, as a list of lines. With `review=False`
     it ends where the review agent returned: no anchor, result or terminal.
     With `bracket=False` the `PR-REVIEW|pr-review|waiting|` line is left
@@ -192,7 +244,7 @@ def log_lines(logmode, outcome, case='', review=True, bracket=True,
     lines = head_lines(logmode, outcome, case, target)
     if bracket:
         lines.append(f'{TS}1Z|PR-REVIEW|pr-review|waiting|Agent launched')
-    lines += agent_lines(case)
+    lines += agent_lines(case, reviewed, target)
     if not review:
         return lines
     verdict, terminal = 'PASS', 'OK — Verdict: all requirements addressed'
@@ -208,8 +260,13 @@ def log_lines(logmode, outcome, case='', review=True, bracket=True,
     return lines
 
 
-def pr_view_json(case=''):
-    """What `gh pr view 12 --json headRefName,state` answers for a row."""
-    return json.dumps({'headRefName': 'feat',
-                       'state': 'MERGED' if case == 'already-merged'
-                       else 'OPEN'})
+def pr_view_json(case='', args=(), reviewed='match'):
+    """What `gh pr view <n> --json headRefName,state,baseRefName,headRefOid`
+    answers for a row (`args` as given to gh: the number is `args[2]`): no
+    head commit on a `head-unreadable` row."""
+    number = args[2] if len(args) > 2 and str(args[2]).isdigit() else 12
+    data = {'headRefName': 'feat', 'baseRefName': 'main',
+            'state': 'MERGED' if case == 'already-merged' else 'OPEN'}
+    if reviewed != 'head-unreadable':
+        data['headRefOid'] = oid(number)
+    return json.dumps(data)

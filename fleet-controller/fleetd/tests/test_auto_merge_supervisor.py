@@ -71,7 +71,10 @@ case "$1 $2" in
   exit 0
   ;;
 "pr checks")
-  if [ -e "@PR@.${5##*/}.checks" ]; then cat "@PR@.${5##*/}.checks"
+  # `@PR@.<repo name>.checks`, or `@PR@.checks` for a call with no --repo.
+  own="@PR@.checks"
+  [ "$4" != --repo ] || own="@PR@.${5##*/}.checks"
+  if [ -e "$own" ]; then cat "$own"
   else echo '[{"name":"ci","state":"SUCCESS","bucket":"pass"}]'; fi
   exit 0
   ;;
@@ -162,15 +165,18 @@ class _Base(unittest.TestCase):
     # ── fixtures ────────────────────────────────────────────────────────────
 
     def _pr(self, state='OPEN', comments=(), head='feat', base='main',
-            fork=False):
-        self.pr_json.write_text(json.dumps(
-            {'headRefName': head, 'state': state, 'baseRefName': base,
-             'isCrossRepository': fork, 'comments': list(comments)}))
+            fork=False, oid_unreadable=False):
+        fields = {'headRefName': head, 'state': state, 'baseRefName': base,
+                  'isCrossRepository': fork, 'comments': list(comments)}
+        if oid_unreadable:
+            # merge-at-reviewed-commit: GitHub answers no head commit.
+            fields['headRefOid'] = None
+        self.pr_json.write_text(json.dumps(fields))
         for path in self.root.glob('pr.json.*'):
             path.unlink()
 
     def _ticket(self, score='simple', requested='auto', logmode='auto',
-                outcome='Smooth', case='', target='base'):
+                outcome='Smooth', case='', target='base', reviewed='match'):
         """One merge-rule row as a ticket on disk: notes, env file, log;
         for an `epic` row also the epic manifest and what GitHub answers
         (the table header names the fixture)."""
@@ -194,12 +200,18 @@ class _Base(unittest.TestCase):
         # writes the `|waiting|` line; the fork itself is a stub.
         self._spawn_review()
         with open(self.log_file, 'a') as fh:
-            fh.writelines(line + '\n' for line in _merge_rule.agent_lines(case))
+            fh.writelines(line + '\n' for line in _merge_rule.agent_lines(
+                case, reviewed, target))
         for path in (self.root / 'view.fail', self.root / 'pr.json.default'):
             if path.exists():
                 path.unlink()
         if epic is None:
-            self._pr(state='MERGED' if case == 'already-merged' else 'OPEN')
+            self._pr(state='MERGED' if case == 'already-merged' else 'OPEN',
+                     oid_unreadable=reviewed == 'head-unreadable')
+            if case == 'checks-pending':
+                # merge-at-reviewed-commit (D5): no --auto, so checks that
+                # still run are no merge.
+                self._checks_of('', 'pending')
             return
         _merge_rule.write_epic_manifest(self.tickets, case)
         self._pr(head=epic['head'], base=epic['base'], fork=epic['fork'])
@@ -210,6 +222,11 @@ class _Base(unittest.TestCase):
         if case == 'epic-multi-repo-one-base':
             (self.root / 'pr.json.api').write_text(
                 json.dumps({'baseRefName': 'main'}))
+
+    def _checks_of(self, repo, bucket):
+        name = f'pr.json.{repo}.checks' if repo else 'pr.json.checks'
+        (self.root / name).write_text(json.dumps(
+            [{'name': 'ci', 'state': bucket.upper(), 'bucket': bucket}]))
 
     def _spawn_review(self):
         """`spawn_phase(STEP_4_6)` with the fork stubbed out; keeps the
@@ -332,17 +349,20 @@ class MergeRuleTableTest(_Base):
         self.assertGreaterEqual(len(rows), 30)
         self.assertGreaterEqual(len([r for r in rows if r[6] == 'epic']),
                                 15)
-        for score, req, logmode, outcome, want, case, target in rows:
+        for (score, req, logmode, outcome, want, case, target,
+             reviewed) in rows:
             want = _merge_rule.fleetd_want(want)
             with self.subTest(score=score, requested=req, log=logmode,
-                              outcome=outcome, case=case, target=target):
+                              outcome=outcome, case=case, target=target,
+                              reviewed=reviewed):
                 for path in self.tickets.glob(f'{TID}--*/notes.md'):
                     path.unlink()
                 for path in self.tickets.glob('.ticket-auto/initiatives'):
                     shutil.rmtree(path)
                 post_dispatch.close(str(self.state_dir), TID)
                 self.calls.write_text('')
-                self._ticket(score, req, logmode, outcome, case, target)
+                self._ticket(score, req, logmode, outcome, case, target,
+                             reviewed)
                 if case in _merge_rule.EPIC_CF:
                     real_ctx = self.sup._post_dispatch_ctx
 
@@ -355,7 +375,8 @@ class MergeRuleTableTest(_Base):
                         self._reap(verdict='PASS')
                     log = self._log()
                     merges = self._gh_calls('pr merge')
-                    self.assertEqual(bool(merges), want == 'yes', log)
+                    self.assertEqual(bool(merges), _merge_rule.merges(want),
+                                     log)
                     if want == 'yes':
                         self.assertIn('--match-head-commit ' + '0' * 38
                                       + '12', merges[0])
@@ -389,13 +410,24 @@ class MergeRuleTableTest(_Base):
                 merges = (self._gh_calls('pr merge')
                           + self._gh_calls('api repos/'))
                 log = self._log()
-                self.assertEqual(bool(merges), want == 'yes', log)
+                self.assertEqual(bool(merges), _merge_rule.merges(want), log)
+                # merge-at-reviewed-commit (D5): never --auto, every merge
+                # bound to its commit; the warn line only on `yes-warn`.
+                self.assertFalse([m for m in merges if '--auto' in m], log)
+                for m in merges:
+                    self.assertTrue('--match-head-commit ' in m
+                                    or ' -f sha=' in m, m)
+                self.assertEqual(orchestration.REVIEWED_WARN_LINE in log,
+                                 want == 'yes-warn', log)
+                if want == 'rereview':
+                    self.assertRegex(log, r'\|META\|pr-auto-merge\|skip\|'
+                                     r'REVIEWED_[A-Z_]+: ')
                 self.assertEqual(
                     '|META|auto-merge|info|observed: merged by worker' in log,
                     want == 'observed', log)
                 self.assertEqual('|META|pr-auto-merge|done|12' in log,
-                                 want == 'yes', log)
-                if want == 'no' and case not in self.VERDICT:
+                                 _merge_rule.merges(want), log)
+                if want in ('no', 'rereview') and case not in self.VERDICT:
                     # The review passed and the merge did not happen: the
                     # log says why.
                     self.assertIn('|META|pr-auto-merge|skip|', log)
@@ -417,14 +449,15 @@ class MergeRuleTableTest(_Base):
                         if case == 'multi-repo-none' else
                         {'pr view 12 --repo acme/api',
                          'pr view 12 --repo acme/web'}, log)
-                if case in _merge_rule.MERGE_SET:
+                if case in _merge_rule.MERGE_SET and _merge_rule.merges(want):
                     self.assertEqual(
                         [m.split(' -X')[0] for m in merges],
                         [f'api repos/{repo}/pulls/{number}/merge'
                          for number, repo in _merge_rule.PR_CREATED[case]])
-                    # The live read always asks the base (D5).
+                    # The live read always asks the base and the head
+                    # commit (D5).
                     self.assertIn('pr view 12 --repo acme/web --json '
-                                  'headRefName,state,baseRefName',
+                                  'headRefName,state,baseRefName,headRefOid',
                                   self._gh_calls())
                 if target == 'epic':
                     info = '|META|merge-rule|info|epic-child: base=epic/demo '
@@ -607,6 +640,44 @@ class _SetMergeCases:
             self._reap()
         self._open('acme/web#12 changed after the checks; merged: acme/api#7')
         self.assertEqual(self._merges(), [self.API])
+
+    def _checks_answer(self, sha=None, base=None):
+        """`_check_set` answers with another head commit or base for
+        acme/web than the one `_judge_live` judged."""
+        real = orchestration._check_set
+
+        def _moved(*args):
+            checked, why, code = real(*args)
+            out = []
+            for repo, number, head, on in checked:
+                if repo == 'acme/web':
+                    head, on = sha or head, base or on
+                out.append((repo, number, head, on))
+            return out, why, code
+        return mock.patch.object(orchestration, '_check_set',
+                                 side_effect=_moved)
+
+    def test_a_head_that_moved_between_judgement_and_checks_is_rereview(
+            self):
+        # Security review (TOCTOU): the checks' answer must name the
+        # commit each pull request was judged at.
+        self._ticket(case='multi-repo')
+        with self._checks_answer(sha='b' * 40):
+            self._reap()
+        self.assertEqual(self._merges(), [])
+        self.assertIn('|META|pr-auto-merge|skip|REVIEWED_HEAD_MOVED: '
+                      'acme/web: PR 12 head bbbbbbbbbbbb is not the '
+                      'commit judged', self._log())
+
+    def test_a_base_that_moved_between_judgement_and_checks_is_rereview(
+            self):
+        self._ticket(case='multi-repo')
+        with self._checks_answer(base='release'):
+            self._reap()
+        self.assertEqual(self._merges(), [])
+        self.assertIn('|META|pr-auto-merge|skip|REVIEWED_BASE_MOVED: '
+                      'acme/web: PR 12 base release is not the base '
+                      'judged', self._log())
 
     def test_after_a_day_a_person_is_told_once(self):
         self._ticket(case='multi-repo')
@@ -922,6 +993,22 @@ class DecideMergeTest(unittest.TestCase):
             route_source='phase-result', pr_raw='12', ticket_branch='feat',
             repo='', live=None, sources={})
         base.update(over)
+        # merge-at-reviewed-commit: unless a case says otherwise, the
+        # review recorded the live head and base, and (flag on) fleetd's
+        # own read equalled them.
+        live = base['live']
+        if live:
+            live = base['live'] = dict(live)
+            live.setdefault('oid', _merge_rule.SHA)
+        pair = ((live or {}).get('oid') or _merge_rule.SHA,
+                (live or {}).get('base') or '')
+        base.setdefault('reviewed', {
+            'records': [(base['repo'], base['pr_raw']) + pair],
+            'none': False})
+        if isinstance(base.get('control'), dict):
+            base['control'] = dict(base['control'])
+            base['control'].setdefault(
+                'reviewed', [(base['repo'], base['pr_raw'], pair)])
         return orchestration.MergeInputs(**base)
 
     def _live(self, head='feat', state='OPEN'):
@@ -1058,7 +1145,8 @@ class FeedbackRouteTest(_Base):
         self._ticket()
         self._reap()
         calls = self._gh_calls()
-        merge = calls.index('pr merge 12 --squash --auto')
+        merge = calls.index('pr merge 12 --squash --match-head-commit '
+                            + _merge_rule.SHA)
         states = [i for i, line in enumerate(calls)
                   if line.startswith('pr view 12 --json state')]
         self.assertTrue(states and min(states) > merge, calls)
@@ -1134,6 +1222,94 @@ class FeedbackRouteTest(_Base):
 
 
 # ── the terminal lines fleetd writes ────────────────────────────────────────
+
+class RereviewRouteTest(_Base):
+    """merge-at-reviewed-commit (D6): a merge that finds the pull request
+    off its reviewed commit sends the ticket back to STEP_4_6's PR review,
+    with the `META|rereview` marker; past PR_REREVIEW_MAX the table's
+    gate-stop."""
+
+    def _act(self):
+        with mock.patch.object(self.sup, '_act_on_next_step_locked') as act:
+            self._reap()
+        return act.call_args[0][1]
+
+    def test_a_moved_head_goes_back_to_review(self):
+        self._ticket(reviewed='moved')
+        decision = self._act()
+        self.assertEqual((decision.kind, decision.step_id),
+                         (phase_mod.NEXT_ADVANCE, 'STEP_4_6'))
+        self.assertEqual(self._gh_calls('pr merge'), [])
+        self.assertIn('|META|pr-auto-merge|skip|REVIEWED_HEAD_MOVED: ',
+                      self._log())
+        self.assertIn('|META|rereview|info|acme/app#12 '
+                      'reason=REVIEWED_HEAD_MOVED cycle=1', self._log())
+        # No give-up and no notice: it is not a person's stop.
+        self.assertNotIn('given up', self._log())
+
+    def test_a_moved_base_goes_back_to_review(self):
+        self._ticket(reviewed='base-moved')
+        decision = self._act()
+        self.assertEqual(decision.step_id, 'STEP_4_6')
+        self.assertIn('reason=REVIEWED_BASE_MOVED cycle=1', self._log())
+
+    def test_past_the_cap_it_gate_stops(self):
+        self._ticket(reviewed='moved')
+        with open(self.log_file, 'a') as fh:
+            for k in (1, 2):
+                fh.write(f'2026-10-01T00:00:00Z|META|rereview|info|'
+                         f'acme/app#12 reason=REVIEWED_HEAD_MOVED '
+                         f'cycle={k}\n')
+        decision = self._act()
+        self.assertEqual((decision.kind, decision.gate_stop_code),
+                         (phase_mod.NEXT_TERMINAL, 'REVIEW_HEAD_UNSTABLE'))
+        self.assertEqual(self._log().count('|META|rereview|'), 2)
+
+    def test_the_cap_is_the_setting(self):
+        self._ticket(reviewed='moved')
+        with open(self.log_file, 'a') as fh:
+            for k in (1, 2):
+                fh.write(f'2026-10-01T00:00:00Z|META|rereview|info|'
+                         f'acme/app#12 reason=REVIEWED_HEAD_MOVED '
+                         f'cycle={k}\n')
+        with mock.patch.dict(os.environ, {'PR_REREVIEW_MAX': '3'}):
+            decision = self._act()
+        self.assertEqual(decision.step_id, 'STEP_4_6')
+        self.assertIn('cycle=3', self._log())
+
+    def test_a_re_review_does_not_raise_iteration(self):
+        self._ticket(reviewed='moved')
+        self._act()
+        lines = self._log().splitlines()
+        counters = phase_mod.resolve_loop_counters(lines, rereview=True)
+        self.assertEqual(counters['ITERATION'], 0)
+        self.assertEqual(counters['REREVIEW_CYCLE'], 1)
+
+    def test_a_log_with_no_record_merges_with_the_warn_line(self):
+        # D1 option A, this release (task 4.6): no META|pr-reviewed line at
+        # all, in a review run pipeline 0.225.4 made, merges at the live head
+        # and says so; no re-review.
+        self._ticket(reviewed='none-old')
+        decision = self._act()
+        self.assertEqual(decision.step_id, 'STEP_5')
+        self.assertEqual(len(self._gh_calls('pr merge')), 1)
+        self.assertIn('|META|merge-rule|warn|reviewed-commit-unrecorded: '
+                      'merged at the live head', self._log())
+        self.assertNotIn('|META|rereview|', self._log())
+
+    def test_a_new_run_with_no_record_goes_back_to_review(self):
+        # A review run of 0.226.0 (or one whose version cannot be read)
+        # whose record step failed: no merge, back to the PR review.
+        for reviewed in ('none-new', 'none'):
+            with self.subTest(reviewed=reviewed):
+                self._ticket(reviewed=reviewed)
+                decision = self._act()
+                self.assertEqual(decision.step_id, 'STEP_4_6')
+                self.assertEqual(len(self._gh_calls('pr merge')), 0)
+                self.assertIn('reason=REVIEWED_COMMIT_UNRECORDED',
+                              self._log())
+                self.assertNotIn('reviewed-commit-unrecorded', self._log())
+
 
 class ReviewTerminalTest(_Base):
 
@@ -1301,7 +1477,8 @@ class OffLockTest(_Base):
             pidfile=str(self.state_dir / 'again.pid'))
         self._resume()
         self.assertEqual(self._gh_calls('pr merge'),
-                         ['pr merge 12 --squash --auto'])
+                         ['pr merge 12 --squash --match-head-commit '
+                          + _merge_rule.SHA])
         self.assertIsNone(post_dispatch.open_for(self.state_dir, TID))
         # And a second start has nothing left to do.
         self._resume()
@@ -1632,6 +1809,9 @@ class _Facts:
         # fleetd's recorded lines, as the ledger keeps them across a
         # restart: `{'kind', 'line', 'at', 'generation'?}` per tid.
         self.lines = {}
+        # merge-at-reviewed-commit (D7): fleetd's reads of the reviewed
+        # pull requests, `(repo, number) -> [commit, base] or 'stale'`;
+        self.reviewed = {}
 
     def loading(self):
         return not self.loaded
@@ -1666,7 +1846,22 @@ class _Facts:
                 'branch': {'ticket': 'feat', 'base': 'main',
                            'integration': ''},
                 'prs_verified': sorted(self.verified), 'pr_settled': {},
-                'epoch_since': '2026-01-01T00:00:00Z'}
+                'epoch_since': '2026-01-01T00:00:00Z',
+                'reviewed': [[repo, number] + (
+                    [value] if value == 'stale' else list(value))
+                    for (repo, number), value in self.reviewed.items()]}
+
+    def reviewed_seen(self, tid, repo, number, commit, base, oid,
+                      live_base, inactive_ok=False):
+        if not self.loaded:
+            return ''
+        if (repo, number) not in self.reviewed or self.reviewed[
+                (repo, number)] not in ([commit, base], 'stale'):
+            self.reviewed[(repo, number)] = (
+                [commit, base] if (oid, live_base) == (commit, base)
+                else 'stale')
+        return 'stale' if self.reviewed[(repo, number)] == 'stale' else (
+            'match')
 
     def verify_for_use(self, tid, repo, number, timeout=30,
                        inactive_ok=False):
@@ -1691,7 +1886,8 @@ class DeferredMergeTest(_Base):
     maximum age, and never with the flag off."""
 
     PAIR = ('acme/web', 12)
-    MERGE = 'pr merge 12 --repo acme/web --squash --auto'
+    MERGE = ('pr merge 12 --repo acme/web --squash --match-head-commit '
+             + _merge_rule.SHA)
 
     def setUp(self):
         super().setUp()

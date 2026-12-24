@@ -109,6 +109,7 @@ bash ~/.claude/skills/lib/plog.sh PR-REVIEW extract-requirements done "{N} requi
 **If the ticket has pull requests in several repositories** (#1075): before Step 3, or resuming past it via `--from-step`, run `bash ~/.claude/skills/lib/pr-set.sh list {TICKET_ID} --log-file "{LOG_FILE}"`. Non-zero: stop, report its message. Nothing printed: go on. Lines printed: run `bash ~/.claude/skills/lib/skill-ref.sh ticket-pr-review references/multi-repo.md`, Read the printed path in full and follow it. If `skill-ref.sh` exits non-zero, stop.
 
 bash ~/.claude/skills/lib/plog.sh PR-REVIEW find-pr start "Finding PR"
+bash ~/.claude/skills/lib/plog.sh META pr-reviewed info begin
 
 **Resolve the code repo before searching** (#366: cwd is the `tickets` repo, so an unscoped
 `gh pr list` always returns `[]`). Derive `owner/repo` from the worktree's remote, never cwd:
@@ -158,9 +159,13 @@ bash ~/.claude/skills/lib/plog.sh PR-REVIEW checkout-pr done "{number}"
 source ~/.claude/skills/lib/ticket-env.sh {TICKET_ID}
 source "$HOME/.claude/skills/lib/worktree.sh"
 WORKTREE_PATH=$(worktree_path "$TICKET_ID" "{repo-slug}")
-git -C "$WORKTREE_PATH" fetch origin
-git -C "$WORKTREE_PATH" diff origin/{baseRefName}...origin/{headRefName}
+bash ~/.claude/skills/lib/pr-set.sh diff {TICKET_ID} --log-file "{LOG_FILE}" --record \
+  --pr {owner}/{repo}:{number} --worktree "$WORKTREE_PATH"
 ```
+
+This records the head commit you review; the pipeline merges no other. The first line is
+`=== {owner}/{repo}#{number} <commit> <base> ===`: keep `<commit>` as `{REVIEWED_COMMIT}`.
+Non-zero exit: stop the review and report its message. Never read the diff another way.
 
 ---
 
@@ -181,7 +186,7 @@ bash ~/.claude/skills/lib/plog.sh PR-REVIEW gitnexus-impact start "Running detec
 Only once both checks pass: call `mcp__gitnexus__detect_changes` with `repo: "{path}"`, `scope: "compare"` and `base_ref: "{baseRefName}"`. This maps the full PR diff against the knowledge graph.
 
 **If results are returned:**
-- **Sanity-check the result set (#359):** write `detect_changes`' affected files and the Step 4 PR diff (`git diff --name-only origin/{baseRefName}...origin/{headRefName}`), one path per line, and run:
+- **Sanity-check the result set (#359):** write `detect_changes`' affected files and the Step 4 PR diff (`git diff --name-only origin/{baseRefName}...{REVIEWED_COMMIT}`), one path per line, and run:
   ```bash
   gitnexus_check_result_subset "$RETURNED_FILES" "$KNOWN_PR_FILES"
   ```
@@ -292,13 +297,14 @@ bash ~/.claude/skills/lib/plog.sh PR-REVIEW post-findings done "Verdict: {✅|�
 One script makes the whole merge decision and fails closed on every `gh`/git error:
 `merge_blocked_reason` first (the same rule as Step 6a), then `gh pr checks` buckets (only
 `pass`/`skipping` pass; a checkless PR is fine), then `conflict-marker-scan.sh` over the Step 4
-diff, then a REST squash merge — never forced. It logs `merge-decision` and posts any refusal as
+diff, then a REST squash merge of `{REVIEWED_COMMIT}` only — never forced. It logs `merge-decision` and posts any refusal as
 a PR comment itself.
 
 ```bash
 source ~/.claude/skills/lib/ticket-env.sh {TICKET_ID}
 bash ~/.claude/skills/lib/pr-merge-gate.sh --log-file "{LOG_FILE}" {SKIP} --repo {owner}/{repo} --pr {number} \
-  --base {baseRefName} --head {headRefName} --worktree "{Step 4 WORKTREE_PATH}" {TICKET-ID}
+  --base {baseRefName} --head {headRefName} --worktree "{Step 4 WORKTREE_PATH}" \
+  --reviewed-commit {REVIEWED_COMMIT} {TICKET-ID}
 ```
 
 `{SKIP}` is `--skip gate-blocked` when `_gate_blocked=true`, `--skip skipped` when

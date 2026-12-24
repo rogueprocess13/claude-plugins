@@ -13,7 +13,8 @@
     "VERIFY_ATTEMPTS": "Verify retry counter, derived by detect-resume.sh from VERIFY terminal lines.",
     "ITERATION": "PR-review iteration counter, derived from PR-REVIEW terminal lines carrying a canonical VERDICT token.",
     "RECONCILE_CYCLE": "Gate hold -> re-approve -> re-hold counter.",
-    "PR_FEEDBACK_CYCLE": "PR comment reconciliation counter, derived from the cycle#N marker in the pr-reconcile terminal line."
+    "PR_FEEDBACK_CYCLE": "PR comment reconciliation counter, derived from the cycle#N marker in the pr-reconcile terminal line.",
+    "REREVIEW_CYCLE": "Re-review counter (merge-at-reviewed-commit D6): META|rereview|info| marker lines, written before each PR review that runs again because the merge found the pull request off its reviewed commit."
   },
   "steps": [
     {
@@ -424,6 +425,15 @@
         "checked": "post_dispatch",
         "body": "pr-review -> (on WARN) pr-iterate -> gate-check.sh --mode reapprove -> implement -> outcome-label-check -> flow.sh implement-complete -> verify -> pr-review",
         "description": "Router-managed pr-review -> pr-iterate -> re-implement -> verify -> pr-review cycle."
+      },
+      "rereview": {
+        "counter": "REREVIEW_CYCLE",
+        "codes": ["REVIEWED_HEAD_MOVED", "REVIEWED_BASE_MOVED", "REVIEWED_COMMIT_UNRECORDED"],
+        "max_setting": "PR_REREVIEW_MAX",
+        "max_default": 2,
+        "gate_stop_code": "REVIEW_HEAD_UNSTABLE",
+        "marker": "META|rereview|info|<owner/repo>#<n> reason=<code> cycle=<k>",
+        "description": "merge-at-reviewed-commit D6: a merge skip with one of these codes (the pull request is not at the commit the review saw) sends the ticket back to this step's pr-review spawn, with no pr-iterate and no implement; the merge runs again after it. Past the cap the ticket gate-stops. lib/rereview.sh (router) and fleetd's route_rereview hold the same rule."
       },
       "spawn": {
         "step": "pr-review",

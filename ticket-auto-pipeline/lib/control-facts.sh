@@ -70,6 +70,12 @@
 #                              and whose start time is FLEETD_START. A stale
 #                              file (a crash) names a dead or other process
 #                              and is ignored. Linux /proc only.
+#                              CONTROL_REVIEWED (merge-at-reviewed-commit,
+#                              D7): comma-separated
+#                              `<owner/repo>#<n>:<commit>:<base>` (fleetd's
+#                              own read at the review's end equalled the
+#                              log's record) or `<owner/repo>#<n>:stale`;
+#                              one bad item empties it.
 #   control_facts_pr_listed <owner/repo> <number>
 #                              rc 0 when `<owner/repo>:<number>` is one of
 #                              CONTROL_PRS (after control_facts_load): the
@@ -139,7 +145,8 @@ CONTROL_FACTS_GEN CONTROL_MODE CONTROL_CLASS CONTROL_OPEN_UNRELEASED
 CONTROL_OPEN_KEYS CONTROL_POSITION CONTROL_WORKER_RUNNING CONTROL_APPROVAL
 CONTROL_APPROVAL_CONTENT_ID CONTROL_OUTCOMES CONTROL_PRS
 CONTROL_DIRECTIVE_STATE CONTROL_MERGE_POLICY CONTROL_UAT_POLICY
-CONTROL_INTEGRATION_BRANCH CONTROL_DIRECTIVE_CONFIRMED CONTROL_DIRECTIVE_EPIC"
+CONTROL_INTEGRATION_BRANCH CONTROL_DIRECTIVE_CONFIRMED CONTROL_DIRECTIVE_EPIC
+CONTROL_REVIEWED"
 
 # CONTROL_ENFORCED is not in the list above, which is the facts file of every
 # deployment: fleetd writes that line in a managed one only.
@@ -247,6 +254,12 @@ control_facts_load() {
   [[ "${CONTROL_OPEN_UNRELEASED:-}" =~ ^[0-9]{1,9}$ ]] || CONTROL_OPEN_UNRELEASED=""
   [ -z "$CONTROL_OPEN_UNRELEASED" ] || CONTROL_OPEN_UNRELEASED=$((10#$CONTROL_OPEN_UNRELEASED))
   [[ "${CONTROL_OPEN_KEYS:-}" =~ ^([0-9a-f]{12}(,[0-9a-f]{12})*)?$ ]] || CONTROL_OPEN_KEYS=""
+  # merge-at-reviewed-commit (D7): what fleetd read at the end of each
+  # review, comma-separated `<owner/repo>#<n>:<commit>:<base>` or
+  # `<owner/repo>#<n>:stale`. One bad item empties the value (no fact: the
+  # merge goes back to review, never looser).
+  local _cf_rv='[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*#[1-9][0-9]{0,8}:([0-9a-f]{40}:[A-Za-z0-9][A-Za-z0-9._/-]*|stale)'
+  [[ "${CONTROL_REVIEWED:-}" =~ ^(${_cf_rv}(,${_cf_rv})*)?$ ]] || CONTROL_REVIEWED=""
   _control_facts_directive_check
   if [ "${CONTROL_ENFORCED:-}" != 1 ] || ! wz_managed ||
     ! _control_owns f "$file"; then
