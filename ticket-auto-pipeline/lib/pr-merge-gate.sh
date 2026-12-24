@@ -5,7 +5,7 @@
 # Usage:
 #   pr-merge-gate.sh [--log-file F] [--skip skipped|gate-blocked]
 #                    --repo OWNER/REPO --pr N --base REF --head REF
-#                    --worktree PATH <TICKET-ID>
+#                    --worktree PATH [--reviewed-commit SHA] <TICKET-ID>
 #
 # Replaces the Step 6b prose block. The decision order is unchanged, and every
 # step fails closed (no merge):
@@ -48,8 +48,9 @@
 #      Buckets: pass/skipping do not block; pending/fail/cancel block.
 #      The rule is merge_checks_read (branch-resolve.sh), which auto-merge.sh
 #      runs too before it merges an epic child.
-#   3. conflict-marker-scan.sh over `git diff origin/BASE...origin/HEAD` in
-#      the worktree. Any non-zero scan exit (markers found, unreadable input,
+#   3. conflict-marker-scan.sh over `git diff origin/BASE...<commit>` in the
+#      worktree: <commit> is --reviewed-commit (the commit of Step 4's diff,
+#      `pr-set.sh diff --record`), else origin/HEAD. Any non-zero scan exit (markers found, unreadable input,
 #      or a failed git diff) blocks.
 #   4. REST merge (`gh api .../pulls/N/merge -X PUT`, squash; under the
 #      epic-child rule also `-f sha=<the head commit the rule checked>`, and
@@ -85,7 +86,7 @@ set -eo pipefail
 _PMG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 _pmg_usage() {
-  echo "Usage: pr-merge-gate.sh [--log-file F] [--skip skipped|gate-blocked] --repo OWNER/REPO --pr N --base REF --head REF --worktree PATH <TICKET-ID>" >&2
+  echo "Usage: pr-merge-gate.sh [--log-file F] [--skip skipped|gate-blocked] --repo OWNER/REPO --pr N --base REF --head REF --worktree PATH [--reviewed-commit SHA] <TICKET-ID>" >&2
   exit 2
 }
 
@@ -126,10 +127,10 @@ _pmg_finish() {
   exit "$rc"
 }
 
-_pmg_skip="" _pmg_repo="" _pmg_pr="" _pmg_base="" _pmg_head="" _pmg_wt="" _pmg_tid=""
+_pmg_skip="" _pmg_repo="" _pmg_pr="" _pmg_base="" _pmg_head="" _pmg_wt="" _pmg_tid="" _pmg_rcommit=""
 while [ $# -gt 0 ]; do
   case "$1" in
-  --log-file | --skip | --repo | --pr | --base | --head | --worktree)
+  --log-file | --skip | --repo | --pr | --base | --head | --worktree | --reviewed-commit)
     [ $# -ge 2 ] || _pmg_usage
     case "$1" in
     --log-file) _pmg_set_log "$2" ;;
@@ -139,6 +140,7 @@ while [ $# -gt 0 ]; do
     --base) _pmg_base="$2" ;;
     --head) _pmg_head="$2" ;;
     --worktree) _pmg_wt="$2" ;;
+    --reviewed-commit) _pmg_rcommit="$2" ;;
     esac
     shift 2
     ;;
@@ -159,6 +161,9 @@ if [ -z "$_pmg_skip" ]; then
     [ -z "$_pmg_base" ] || [ -z "$_pmg_head" ] || [ -z "$_pmg_wt" ]; then
     _pmg_usage
   fi
+  # The agent's placeholder for "no commit" ({REVIEWED_COMMIT} unfilled) is
+  # a usage error, never a scan of the moving ref.
+  [ -z "$_pmg_rcommit" ] || [[ "$_pmg_rcommit" =~ ^[0-9a-f]{40}$ ]] || _pmg_usage
 fi
 
 _pmg_log start "Merge decision"
@@ -268,11 +273,13 @@ Fix the failing checks and re-run \`/ticket-pr-review ${_pmg_tid}\` or merge man
   ;;
 esac
 
-# 3. Conflict markers (a setext `=======` underline never blocks).
+# 3. Conflict markers (a setext `=======` underline never blocks), in the
+# diff of the reviewed commit when there is one.
+_pmg_scan_head="${_pmg_rcommit:-origin/${_pmg_head}}"
 _pmg_cms_rc=0
 _pmg_cms_out=$(
   set -o pipefail
-  git -C "$_pmg_wt" diff "origin/${_pmg_base}...origin/${_pmg_head}" 2>/dev/null |
+  git -C "$_pmg_wt" diff "origin/${_pmg_base}...${_pmg_scan_head}" 2>/dev/null |
     bash "$_PMG_DIR/conflict-marker-scan.sh"
 ) || _pmg_cms_rc=$?
 if [ "$_pmg_cms_rc" -ne 0 ]; then

@@ -4,6 +4,7 @@
 #
 # Usage: pr-set.sh list       <TICKET-ID> --log-file L
 #        pr-set.sh diff       <TICKET-ID> --log-file L [--record]
+#                             [--pr <owner/repo>:<n> [--worktree <path>]]
 #        pr-set.sh comment    <TICKET-ID> --log-file L --body FILE
 #        pr-set.sh check-rows <TICKET-ID> --log-file L --rows FILE
 #
@@ -23,6 +24,18 @@
 #             --record (the review): logs the head commit and the base of each
 #             diff as META|pr-reviewed|info|<owner/repo>#<n> <commit> <base>.
 #             pr-set-merge.sh merges no other commit and into no other base.
+#             --pr (merge-at-reviewed-commit, design D2): a ticket with no
+#             set has the one pull request named. GitHub must call it OPEN,
+#             not a fork, with plain base and head names, a 40-hex head, and
+#             the head must be the log's branch-context `ticket=`. With
+#             --worktree, after a fetch the local ref of the head must equal
+#             GitHub's head commit (read once more on a difference), and the
+#             diff is `origin/<base>...<commit>`: the diff of that commit,
+#             not of the moving ref. Without a worktree, `gh pr diff` with
+#             the head read before and after. The first line printed is
+#             `=== <owner/repo>#<n> <commit> <base> ===`. --record appends
+#             the same META|pr-reviewed line as for a set. A set ignores
+#             --pr and --worktree.
 # comment     posts FILE as a comment on every open pull request.
 # check-rows  every row of pr-review-rows.tsv that is not ✅ must start its
 #             requirement with `[<owner/repo>]`, one of the set. Exit 3 when
@@ -75,7 +88,7 @@ source "$_PS_DIR/manifest-read.sh"
 source "$_PS_DIR/pr-evidence.sh"
 
 _ps_usage() {
-  sed -n '5,8p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  sed -n '5,9p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
 _ps_die() {
@@ -86,7 +99,7 @@ _ps_gh() { GH_PROMPT_DISABLED=1 GH_PAGER=cat gh "$@"; }
 # _ps_head_base <repo> <n> — "<head commit> <base>", from GitHub.
 _ps_head_base() { _ps_gh pr view "$2" --repo "$1" --json headRefOid,baseRefName --jq '.headRefOid + " " + .baseRefName' </dev/null 2>/dev/null; }
 
-_ps_cmd="${1:-}" _ps_tid="${2:-}" _ps_log="${LOG_FILE:-${TAP_LOG:-}}" _ps_file=""
+_ps_cmd="${1:-}" _ps_tid="${2:-}" _ps_log="${LOG_FILE:-${TAP_LOG:-}}" _ps_file="" _ps_one="" _ps_one_wt=""
 case "$_ps_cmd" in list | diff | comment | check-rows) ;; *) _ps_usage ;; esac
 [[ "$_ps_tid" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || _ps_usage
 shift 2
@@ -101,11 +114,18 @@ while [ $# -gt 0 ]; do
   case "$_ps_cmd $1" in
   *" --log-file") case "$2" in "" | "{"*"}") ;; *) _ps_log="$2" ;; esac ;;
   "comment --body" | "check-rows --rows") _ps_file="$2" ;;
+  "diff --pr") _ps_one="$2" ;;
+  "diff --worktree") _ps_one_wt="$2" ;;
   *) _ps_usage ;;
   esac
   shift 2
 done
 case "$_ps_cmd" in comment | check-rows) [ -n "$_ps_file" ] && [ -r "$_ps_file" ] || _ps_usage ;; esac
+[ -z "$_ps_one" ] || [[ "$_ps_one" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*:[0-9]+$ ]] || _ps_usage
+# One pull request to record needs the log: there is nothing to record into.
+if [ -n "$_ps_one" ] && [ "$_ps_record" = 1 ] && { [ -z "$_ps_log" ] || [ ! -f "$_ps_log" ]; }; then
+  _ps_die "${_ps_one/:/#}: no pipeline log to record the reviewed commit in"
+fi
 [ -n "$_ps_log" ] && [ -f "$_ps_log" ] || exit 0
 
 _ps_refs=$(ticket_pipeline_pr_refs "$_ps_log") || _ps_die "the log of $_ps_tid cannot be read"
@@ -145,7 +165,70 @@ if [ -n "$_ps_recorded" ] && [ -n "$_ps_wts" ]; then
     [ "$_ps_n" -eq 0 ] || _ps_die "PR_NOT_RECORDED: $_ps_r has $_ps_n commit(s) for $_ps_tid and no recorded pull request. Open it and record it (pr-evidence.sh record), then review again."
   done <<<"$_ps_wts"
 fi
-[ -n "$_ps_refs" ] || exit 0
+
+# _ps_gh20 <args...> — _ps_gh with 20 s where timeout is.
+_ps_gh20() {
+  if command -v timeout >/dev/null 2>&1; then
+    GH_PROMPT_DISABLED=1 GH_PAGER=cat timeout 20 gh "$@" </dev/null
+  else
+    _ps_gh "$@" </dev/null
+  fi
+}
+
+# _ps_one_pr <owner/repo> <n> <worktree|""> — the diff of one pull request's
+# head commit, and with --record its META|pr-reviewed line (design D2).
+_ps_one_pr() {
+  local r="$1" n="$2" w="$3" j v st b h oid x want sha i now
+  j=$(_ps_gh20 pr view "$n" --repo "$r" --json state,baseRefName,headRefName,headRefOid,isCrossRepository 2>/dev/null) ||
+    _ps_die "$r#$n cannot be read from GitHub"
+  v=$(jq -r '[(.isCrossRepository | if . == false then "same" elif . == true then "fork" else "unknown" end),
+    (.state // ""), (.baseRefName // ""), (.headRefName // ""), (.headRefOid // "")] | @tsv' <<<"$j" 2>/dev/null) || v=""
+  IFS=$'\t' read -r x st b h oid <<<"$v"
+  [ "$x" = same ] || _ps_die "$r#$n comes from a fork, or GitHub does not say where its head is"
+  [ "$st" = OPEN ] || _ps_die "$r#$n is not open (${st:-unknown})"
+  [[ "$b" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] && [[ "$h" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] &&
+    [[ "$oid" =~ ^[0-9a-f]{40}$ ]] || _ps_die "$r#$n: GitHub's answer is not usable"
+  want=$(grep '|META|branch-context|info|' "$_ps_view" 2>/dev/null | tail -1 | _mr_field5 |
+    tr ';' '\n' | sed -n 's/^ticket=//p' | head -1) || want=""
+  [ -n "$want" ] || _ps_die "$r#$n: the log records no ticket branch to compare its head with"
+  [ "$h" = "$want" ] || _ps_die "$r#$n: its head $h is not the ticket branch $want"
+  # A worktree whose branches cannot be fetched: GitHub's diff, as for a set.
+  if [ -n "$w" ] && [ "$w" != - ] && [ -d "$w" ] &&
+    git -C "$w" fetch -q origin "+refs/heads/$b:refs/remotes/origin/$b" "+refs/heads/$h:refs/remotes/origin/$h" </dev/null >/dev/null 2>&1; then
+    sha=""
+    for i in 1 2; do
+      [ "$i" = 1 ] ||
+        git -C "$w" fetch -q origin "+refs/heads/$b:refs/remotes/origin/$b" "+refs/heads/$h:refs/remotes/origin/$h" </dev/null >/dev/null 2>&1 ||
+        _ps_die "$r#$n: the branches cannot be fetched in $w"
+      sha=$(git -C "$w" rev-parse --verify -q "refs/remotes/origin/$h^{commit}") || sha=""
+      [ "$sha" != "$oid" ] || break
+      [ "$i" = 2 ] || {
+        now=$(_ps_head_base "$r" "$n") || now=""
+        [ "${now#* }" = "$b" ] || _ps_die "$r#$n: its base changed during the review; read the diff again"
+        oid="${now%% *}"
+      }
+    done
+    [ "$sha" = "$oid" ] || _ps_die "$r#$n: the head moved during the review; read the diff again"
+    echo "=== $r#$n $sha $b ==="
+    git -C "$w" diff "refs/remotes/origin/$b...$sha" -- || _ps_die "$r#$n: git diff failed"
+  else
+    echo "=== $r#$n $oid $b ==="
+    _ps_gh pr diff "$n" --repo "$r" </dev/null || _ps_die "$r#$n: the diff cannot be read"
+    now=$(_ps_head_base "$r" "$n") || now=""
+    [ "$now" = "$oid $b" ] || _ps_die "$r#$n: the head moved during the review; read the diff again"
+    sha="$oid"
+  fi
+  [ "$_ps_record" = 1 ] || return 0
+  wz_append "$_ps_log" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|pr-reviewed|info|$r#$n $sha $b" ||
+    _ps_die "$r#$n: the reviewed commit was not recorded"
+}
+
+if [ -z "$_ps_refs" ]; then
+  # No set: the one pull request --pr names, else nothing (as before).
+  [ "$_ps_cmd" = diff ] && [ -n "$_ps_one" ] || exit 0
+  _ps_one_pr "${_ps_one%:*}" "${_ps_one##*:}" "$_ps_one_wt"
+  exit 0
+fi
 
 # One read per pull request; any that cannot be read refuses the whole set.
 _ps_set="" _ps_primary="" _ps_last_open=""

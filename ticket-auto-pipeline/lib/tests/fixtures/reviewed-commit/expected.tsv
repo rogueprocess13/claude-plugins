@@ -1,0 +1,30 @@
+# reviewed-commit/expected.tsv — the answer of both readers of the reviewed
+# commit (bash reviewed_commit in lib/branch-resolve.sh, fleetd's
+# orchestration.reviewed_commit) for each fixture log here, asked by
+# lib/tests/test-reviewed-commit.sh and fleetd/tests/test_reviewed_commit_parity.py.
+# Columns: log, repository asked (- = none given), number, the answer
+# (<commit> <base>, or - for no record that counts), and whether the log has
+# any META|pr-reviewed line at all (yes|no; D1's transition reads it).
+one-record.log	acme/app	12	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa main	yes
+one-record.log	-	12	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa main	yes
+one-record.log	acme/other	12	-	yes
+two-cycles.log	acme/app	12	bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb main	yes
+after-terminal.log	acme/app	12	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa main	yes
+before-start.log	acme/app	12	-	yes
+other-pr.log	acme/app	12	-	yes
+other-pr.log	acme/app	13	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa main	yes
+upper-case-repo.log	acme/app	12	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa main	yes
+upper-case-repo.log	ACME/APP	12	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa main	yes
+bad-hex.log	acme/app	12	-	yes
+bad-base.log	acme/app	12	-	yes
+last-wins.log	acme/app	12	cccccccccccccccccccccccccccccccccccccccc epic/demo	yes
+bad-shape.log	acme/app	12	-	yes
+two-repos.log	acme/api	12	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa main	yes
+two-repos.log	acme/web	12	bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb main	yes
+two-repos.log	-	12	bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb main	yes
+no-line.log	acme/app	12	-	no
+no-start.log	acme/app	12	-	yes
+fail-terminal.log	acme/app	12	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa main	yes
+inside-review.log	acme/app	12	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa main	yes
+leading-zero.log	acme/app	12	-	yes
+leading-zero.log	acme/app	012	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa main	yes

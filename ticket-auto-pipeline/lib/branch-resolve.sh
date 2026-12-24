@@ -724,6 +724,7 @@ _MERGE_CF_MODE=""
 _MERGE_CF_CLASS=""
 _MERGE_CF_BAD=""
 _MERGE_CF_PRS=""
+_MERGE_CF_REVIEWED=""
 _MERGE_CF_TOLD=""
 
 # _merge_cf_load <TID> [LOG] — sets _MERGE_CF (off | ok | unavailable) and
@@ -731,7 +732,7 @@ _MERGE_CF_TOLD=""
 # (<tid>-pipeline.log), as autonomy.sh reads it.
 _merge_cf_load() {
   local tid="${1:-}" log="${2:-}" base lib
-  _MERGE_CF="off" _MERGE_CF_MODE="" _MERGE_CF_CLASS="" _MERGE_CF_BAD="" _MERGE_CF_PRS=""
+  _MERGE_CF="off" _MERGE_CF_MODE="" _MERGE_CF_CLASS="" _MERGE_CF_BAD="" _MERGE_CF_PRS="" _MERGE_CF_REVIEWED=""
   _branch_cf_clear
   [ -n "${FLEET_CONTROL_FACTS_DIR:-}" ] || return 0
   # From here on a failure leaves "unavailable": no pull request verified.
@@ -762,6 +763,8 @@ _merge_cf_load() {
   _MERGE_CF_CLASS="${CONTROL_CLASS:-}"
   _MERGE_CF_BAD="$(control_facts_outcome_bad)"
   _MERGE_CF_PRS="${CONTROL_PRS:-}"
+  # merge-at-reviewed-commit (D7): what fleetd read at the review's end.
+  _MERGE_CF_REVIEWED="${CONTROL_REVIEWED:-}"
   # Slice 6b-D: the epic's directive from the same read (_BR_CF_*).
   _branch_cf_take "$tid" || true
 }
@@ -1057,6 +1060,155 @@ merge_checks_read() {
     MERGE_CHECKS=blocking
   fi
   return 0
+}
+
+# ── The reviewed commit (merge-at-reviewed-commit, design D3 and D4) ────────
+# Every pipeline merge is of the commit the passing review recorded:
+# `META|pr-reviewed|info|<owner/repo>#<n> <commit> <base>`, which bash writes
+# (pr-set.sh diff --record) when it prints the diff the review agent reads.
+#
+# reviewed_commit <log> <owner/repo|""> <n> — prints `<commit> <base>` of
+#   the record that counts, or nothing (rc 1). The review run starts at the
+#   latest `PR-REVIEW|find-pr|start` line and ends at the first
+#   `PR-REVIEW|pr-review|done|` or `fail|` terminal after it; only a record
+#   inside that run counts (so Step 6b, before the terminal, and a caller
+#   after it read the same record, and a record from an earlier review
+#   cycle never counts). The repository is compared without case (an empty
+#   one, a log that names no repository for the pull request, matches any);
+#   the number is digits only and compared as written; the commit is 40
+#   lowercase hex; the base is one plain branch word; the line has exactly
+#   five `|` fields. The last record for the pair wins. The twin is
+#   fleetd's orchestration.reviewed_commit; test_reviewed_commit_parity.py
+#   runs both on lib/tests/fixtures/reviewed-commit/.
+#
+# merge_reviewed_check <log> <owner/repo|""> <n> <live head> <live base> [<tid>] —
+#   echoes one code (<tid>: the ticket whose facts are read, else the one
+#   the log's name says):
+#     ok                          a record counts and equals the live pair
+#     REVIEWED_HEAD_MOVED         a record counts and the live head differs
+#     REVIEWED_BASE_MOVED         the same head, another live base
+#     REVIEWED_COMMIT_UNRECORDED  no record counts
+#     REVIEWED_HEAD_UNREADABLE    the live head is not 40 hex
+#     warn-merge                  the transition (design D1 option A): no
+#                                 record counts and the log has no
+#                                 META|pr-reviewed line at all. The caller
+#                                 merges at the live head and writes
+#                                 META|merge-rule|warn|reviewed-commit-unrecorded:
+#                                 merged at the live head (merge_reviewed_warn)
+#   With control facts (FLEET_CONTROL_FACTS_DIR set; design D7) the
+#   stricter of both: fleetd's CONTROL_REVIEWED entry for the pull request
+#   must also equal the live pair. No entry, a `stale` one, or facts that
+#   cannot be read: REVIEWED_HEAD_MOVED (never warn-merge). Returns 0.
+#   The twin is fleetd's orchestration.reviewed_check.
+#
+# _MERGE_REVIEWED_UNRECORDED: `warn-merge` for this one release (D1 option
+# A, decided 2026-12-24); the follow-up release sets it to `rereview`, and
+# then no record is REVIEWED_COMMIT_UNRECORDED for every log. Its fleetd
+# twin is orchestration.REVIEWED_UNRECORDED_ACTION.
+_MERGE_REVIEWED_UNRECORDED=warn-merge
+MERGE_REVIEWED_WARN_LINE="reviewed-commit-unrecorded: merged at the live head"
+
+reviewed_commit() {
+  local log="${1:-}" repo="${2:-}" n="${3:-}"
+  [[ "$n" =~ ^[0-9]+$ ]] || return 1
+  _merge_log_readable "$log" || return 1
+  awk -F'|' -v want="${repo,,}" -v n="$n" '
+    $2 == "PR-REVIEW" && $3 == "find-pr" && $4 == "start" { run = 1; ended = 0; rec = ""; next }
+    $2 == "PR-REVIEW" && $3 == "pr-review" && ($4 == "done" || $4 == "fail") { if (run) ended = 1; next }
+    run && !ended && NF == 5 && $2 == "META" && $3 == "pr-reviewed" && $4 == "info" {
+      if (split($5, f, " ") != 3 || $5 != f[1] " " f[2] " " f[3]) next
+      k = index(f[1], "#")
+      if (k == 0) next
+      r = substr(f[1], 1, k - 1); num = substr(f[1], k + 1)
+      if (r !~ /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/) next
+      if (num !~ /^[0-9]+$/ || num != n) next
+      if (want != "" && tolower(r) != want) next
+      if (length(f[2]) != 40 || f[2] !~ /^[0-9a-f]+$/) next
+      if (f[3] !~ /^[A-Za-z0-9][A-Za-z0-9._\/-]*$/) next
+      rec = f[2] " " f[3]
+    }
+    END { if (rec == "") exit 1; print rec }' "$_WZ_PATH" 2>/dev/null
+}
+
+# _merge_reviewed_none <log> — rc 0 when the log can be read and has no
+# META|pr-reviewed line at all (an old log, D1).
+_merge_reviewed_none() {
+  _merge_log_readable "${1:-}" || return 1
+  ! awk -F'|' '$2 == "META" && $3 == "pr-reviewed" { found = 1; exit } END { exit !found }' "$_WZ_PATH" 2>/dev/null
+}
+
+# _merge_cf_reviewed <owner/repo|""> <n> — prints `<commit> <base>` of
+# fleetd's CONTROL_REVIEWED entry for the pull request (after
+# _merge_cf_load), `stale`, or nothing. Entries are comma-separated
+# `<owner/repo>#<n>:<commit>:<base>` or `<owner/repo>#<n>:stale`.
+_merge_cf_reviewed() {
+  local repo="${1,,}" n="${2:-}" e r rest found=""
+  [ "$_MERGE_CF" = ok ] || return 0
+  while IFS= read -r e; do
+    [ -n "$e" ] || continue
+    r="${e%%#*}"
+    rest="${e#*#}"
+    [ "${rest%%:*}" = "$n" ] || continue
+    [ -z "$repo" ] || [ "${r,,}" = "$repo" ] || continue
+    rest="${rest#*:}"
+    case "$rest" in
+    stale) found=stale ;;
+    *:*) found="${rest%%:*} ${rest#*:}" ;;
+    esac
+  done < <(tr ',' '\n' <<<"${_MERGE_CF_REVIEWED:-}")
+  printf '%s' "$found"
+}
+
+merge_reviewed_check() {
+  local log="${1:-}" repo="${2:-}" n="${3:-}" head="${4:-}" base="${5:-}" tid="${6:-}" rec cf
+  if ! [[ "$head" =~ ^[0-9a-f]{40}$ ]]; then
+    echo REVIEWED_HEAD_UNREADABLE
+    return 0
+  fi
+  if ! rec=$(reviewed_commit "$log" "$repo" "$n"); then
+    if [ "$_MERGE_REVIEWED_UNRECORDED" = warn-merge ] && [ -z "${FLEET_CONTROL_FACTS_DIR:-}" ] &&
+      _merge_reviewed_none "$log"; then
+      echo warn-merge
+    else
+      echo REVIEWED_COMMIT_UNRECORDED
+    fi
+    return 0
+  fi
+  if [ "${rec%% *}" != "$head" ]; then
+    echo REVIEWED_HEAD_MOVED
+    return 0
+  fi
+  if [ "${rec#* }" != "$base" ]; then
+    echo REVIEWED_BASE_MOVED
+    return 0
+  fi
+  # Control facts (D7): fleetd's own read at the PR-REVIEW boundary must
+  # say the same commit. Missing, stale or unreadable: back to review.
+  if [ -n "${FLEET_CONTROL_FACTS_DIR:-}" ]; then
+    _merge_cf_load "$tid" "$log"
+    cf=$(_merge_cf_reviewed "$repo" "$n")
+    if [ "$cf" != "$head $base" ]; then
+      echo REVIEWED_HEAD_MOVED
+      return 0
+    fi
+  fi
+  echo ok
+}
+
+# merge_reviewed_rereview <code> — rc 0 when the code sends the ticket back
+# to a new PR review (design D6), never to a person.
+merge_reviewed_rereview() {
+  case "${1:-}" in
+  REVIEWED_HEAD_MOVED | REVIEWED_BASE_MOVED | REVIEWED_COMMIT_UNRECORDED) return 0 ;;
+  esac
+  return 1
+}
+
+# merge_reviewed_warn <log> — the transition's warn line (D1 option A).
+merge_reviewed_warn() {
+  [ -n "${1:-}" ] || return 0
+  declare -f wz_append >/dev/null 2>&1 || return 0
+  wz_append "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|merge-rule|warn|$MERGE_REVIEWED_WARN_LINE" 2>/dev/null || true
 }
 
 # _mec_default_read <repo> — sets _MEC_DEFAULT (cached in this shell).

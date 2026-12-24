@@ -603,8 +603,8 @@ MergeInputs = namedtuple(
     'MergeInputs',
     'tid log_file requested mode merge_policy integration_branch complexity '
     'complex_allowed outcome review_terminal route_verdict route_source '
-    'pr_raw ticket_branch repo live sources control epic',
-    defaults=(None, None))
+    'pr_raw ticket_branch repo live sources control epic reviewed',
+    defaults=(None, None, None))
 MergeInputs.__doc__ = """Everything the merge rule reads, gathered once.
 
 `sources` names where each value came from (`ctx`, `env-file`, `notes`,
@@ -1710,6 +1710,143 @@ def epic_checks(inputs, ctx, timeout=120):
     if all(b == 'pending' for b in bad):
         return MERGE_SET_OPEN, 'its checks are still running; the merge waits'
     return EPIC_CHECKS_FAILED, 'its checks did not pass; no merge'
+
+
+# ── The reviewed commit (merge-at-reviewed-commit, design D3, D4) ──────────
+# The Python twin of `reviewed_commit` and `merge_reviewed_check`
+# (lib/branch-resolve.sh); `tests/test_reviewed_commit_parity.py` runs both
+# readers on `lib/tests/fixtures/reviewed-commit/`. Every pipeline merge is of
+# the commit the passing review recorded as `META|pr-reviewed|info|<owner/
+# repo>#<n> <commit> <base>` (written by `pr-set.sh diff --record`).
+REVIEWED_OK = 'ok'
+REVIEWED_WARN_MERGE = 'warn-merge'
+REVIEWED_HEAD_MOVED = 'REVIEWED_HEAD_MOVED'
+REVIEWED_BASE_MOVED = 'REVIEWED_BASE_MOVED'
+REVIEWED_COMMIT_UNRECORDED = 'REVIEWED_COMMIT_UNRECORDED'
+REVIEWED_HEAD_UNREADABLE = 'REVIEWED_HEAD_UNREADABLE'
+#: The codes that send the ticket back to a new PR review (design D6),
+#: never to a person.
+REVIEWED_REREVIEW_CODES = (REVIEWED_HEAD_MOVED, REVIEWED_BASE_MOVED,
+                           REVIEWED_COMMIT_UNRECORDED)
+#: What no record means (design D1, decided 2026-12-24: option A).
+#: `warn-merge` for this one release: a log with no `META|pr-reviewed` line
+#: at all merges at the live head with `REVIEWED_WARN_LINE`. The follow-up
+#: release sets `rereview`. The bash twin is `_MERGE_REVIEWED_UNRECORDED`.
+REVIEWED_UNRECORDED_ACTION = REVIEWED_WARN_MERGE
+REVIEWED_WARN_LINE = ('|META|merge-rule|warn|reviewed-commit-unrecorded: '
+                      'merged at the live head')
+_REVIEWED_REPO_RE = re.compile(
+    r'[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*\Z')
+_REVIEWED_NUMBER_RE = re.compile(r'[0-9]+\Z')
+_REVIEWED_BASE_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._/-]*\Z')
+
+
+def reviewed_records(log_file):
+    """The records of the latest review run, `{'records': [(repo, number,
+    commit, base), ...], 'none': <no META|pr-reviewed line at all>}`, or
+    None when the log cannot be read (through `worker_file`).
+
+    The run starts at the latest `PR-REVIEW|find-pr|start` line and ends at
+    the first `PR-REVIEW|pr-review|done|` or `fail|` terminal after it; a
+    record counts only inside it. A record has exactly five `|` fields and
+    the message `<owner/repo>#<n> <commit> <base>` (single spaces, a plain
+    repository, digits, 40 lowercase hex, one plain branch word)."""
+    text = _log_text(log_file)
+    if text is None:
+        return None
+    records, running, ended, seen = [], False, False, False
+    for line in text.split('\n'):
+        parts = line.split('|')
+        if len(parts) >= 4 and parts[1] == 'PR-REVIEW':
+            if parts[2] == 'find-pr' and parts[3] == 'start':
+                records, running, ended = [], True, False
+                continue
+            if parts[2] == 'pr-review' and parts[3] in ('done', 'fail'):
+                ended = ended or running
+                continue
+        if len(parts) >= 3 and parts[1] == 'META' and parts[2] == 'pr-reviewed':
+            seen = True
+        if not running or ended or len(parts) != 5 or parts[1:4] != [
+                'META', 'pr-reviewed', 'info']:
+            continue
+        fields = parts[4].split(' ')
+        if len(fields) != 3 or '#' not in fields[0]:
+            continue
+        repo, _, number = fields[0].partition('#')
+        commit, base = fields[1], fields[2]
+        if not (_REVIEWED_REPO_RE.fullmatch(repo)
+                and _REVIEWED_NUMBER_RE.fullmatch(number)
+                and _SHA_RE.fullmatch(commit)
+                and _REVIEWED_BASE_RE.fullmatch(base)):
+            continue
+        records.append((repo, number, commit, base))
+    return {'records': records, 'none': not seen}
+
+
+def _reviewed_pick(reviewed, repo, number):
+    """`(commit, base)` of the last record for the pair, or None. An empty
+    `repo` (the log names none for the pull request) matches any."""
+    if not reviewed:
+        return None
+    want = (repo or '').lower()
+    found = None
+    for r, n, commit, base in reviewed.get('records') or ():
+        if n == str(number) and (not want or r.lower() == want):
+            found = (commit, base)
+    return found
+
+
+def reviewed_commit(log_file, repo, number):
+    """`(commit, base)` of the record that counts for the pull request, or
+    None. The bash twin is `reviewed_commit` (lib/branch-resolve.sh)."""
+    if not _REVIEWED_NUMBER_RE.fullmatch(str(number or '')):
+        return None
+    return _reviewed_pick(reviewed_records(log_file), repo, number)
+
+
+def reviewed_check(inputs):
+    """The code of `merge_reviewed_check` for `inputs` once `inputs.live`
+    is filled (its `oid` and `base`): `ok`, `warn-merge` (no record and no
+    `META|pr-reviewed` line at all, D1 option A, flag off only),
+    REVIEWED_HEAD_MOVED, REVIEWED_BASE_MOVED, REVIEWED_COMMIT_UNRECORDED or
+    REVIEWED_HEAD_UNREADABLE. With FLEET_CONTROL_FACTS on (`inputs.control`
+    set, design D7) fleetd's own `reviewed` fact must equal the live pair
+    too; none or `stale` is REVIEWED_HEAD_MOVED. Pure."""
+    live = inputs.live or {}
+    head = live.get('oid') or ''
+    base = live.get('base') or ''
+    if not _SHA_RE.fullmatch(head):
+        return REVIEWED_HEAD_UNREADABLE
+    record = None
+    if _REVIEWED_NUMBER_RE.fullmatch(str(inputs.pr_raw or '')):
+        record = _reviewed_pick(inputs.reviewed, inputs.repo, inputs.pr_raw)
+    if record is None:
+        if (REVIEWED_UNRECORDED_ACTION == REVIEWED_WARN_MERGE
+                and inputs.control is None and inputs.reviewed is not None
+                and inputs.reviewed.get('none')):
+            return REVIEWED_WARN_MERGE
+        return REVIEWED_COMMIT_UNRECORDED
+    if record[0] != head:
+        return REVIEWED_HEAD_MOVED
+    if record[1] != base:
+        return REVIEWED_BASE_MOVED
+    if inputs.control is not None and control_reviewed(
+            inputs.control, inputs.repo, inputs.pr_raw) != (head, base):
+        return REVIEWED_HEAD_MOVED
+    return REVIEWED_OK
+
+
+def control_reviewed(control, repo, number):
+    """fleetd's `reviewed` fact for the pull request (design D7): `(commit,
+    base)`, 'stale', or None. `control['reviewed']` is a list of `(repo,
+    number, value)` in record order, the last one for the pair wins; an
+    empty `repo` matches any, as `_merge_cf_reviewed` reads it."""
+    want = (repo or '').lower()
+    found = None
+    for r, n, value in (control or {}).get('reviewed') or ():
+        if str(n) == str(number) and (not want or str(r).lower() == want):
+            found = value
+    return found
 
 
 def superseded_reason(ctx):
