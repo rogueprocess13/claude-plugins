@@ -125,8 +125,12 @@ new=$(bash "$ARC" --ticket-json "$WS/messy.json" --wiki-services "$SVCS")
 _same "messy: headers in SKILL.md order" "CHECK 2,CHECK 3,CHECK 4,CHECK 5,CHECK 6,CHECK 8,SPLIT,RESULT" \
   "$(grep '^=== ' <<<"$new" | sed 's/=== \(.*\) ===/\1/' | paste -sd,)"
 grep -q '^REVIEW=CHECK_2|.*should work properly' <<<"$new" && _ok "messy: vague AC sent to the LLM" || _ko "messy: CHECK_2 review: $new"
-grep -qx "FINDING=WARNING|Bug without repro steps: no numbered steps, action bullets, or 'Steps to reproduce' section found." <<<"$new" &&
-  _ok "messy: bug without repro" || _ko "messy: repro finding"
+# messy's two numbered lines are numbered steps, so the bug with no steps at
+# all is its own ticket.
+_ticket norepro '{identifier:"T-4",title:"Fix export",description:"The attorney-service export is broken for staff since the last release and nobody can download the weekly list any more.",labels:{nodes:[{name:"bug"}]},updatedAt:(now|todate),state:{name:"Todo"}}'
+grep -qx "FINDING=WARNING|Bug without repro steps: no numbered steps, action bullets, or 'Steps to reproduce' section found." \
+  <<<"$(bash "$ARC" --ticket-json "$WS/norepro.json" --wiki-services "$SVCS" </dev/null)" &&
+  _ok "norepro: bug without repro" || _ko "norepro: repro finding"
 printf '{"title":"x","description":"Tiny.","labels":[],"updatedAt":"","state":{"name":"Done"}}' >"$WS/tiny.json"
 grep -qx 'FINDING=BLOCKER|Empty ticket (< 20 substantive words)' <<<"$(bash "$ARC" --ticket-json "$WS/tiny.json")" &&
   _ok "tiny: empty ticket" || _ko "tiny: empty"
@@ -138,6 +142,20 @@ grep -q '^FINDING=WARNING|Split candidate: ' <<<"$new" && _ok "big: split candid
 ! grep -q 'Stale\|Empty' <<<"$new" && _ok "big: not stale (In Progress), not empty" || _ko "big: $new"
 new=$(bash "$ARC" --ticket-json "$WS/clean.json" --wiki-services "$SVCS")
 [ -z "$(grep '^FINDING=\|^REVIEW=' <<<"$new")" ] && _ok "clean: no findings" || _ko "clean: $(grep '^FINDING=\|^REVIEW=' <<<"$new")"
+
+echo "=== numbered lines (GNU grep has no \\d) ==="
+# One lib call in its own shell, as audit-run-checks.sh makes it.
+_lib() { # <lib> <function> <args...> -> output, then RC=<n>
+  bash -c 'source "$1"; set +eo pipefail; f="$2"; shift 2; "$f" "$@"; echo "RC=$?"' _ "$AR_LIB_DIR/$1.sh" "${@:2}"
+}
+out=$(_lib audit-repro-check audit_repro_check $'1. Open x\n2. Click y\n3. See z' "bug")
+_same "repro: three numbered steps" $'IS_BUG=true\nHAS_REPRO=true\nREPRO_COUNT=3\nREPRO_FOUND_PATTERN="numbered:3_steps"\nRC=0' "$out"
+out=$(_lib audit-repro-check audit_repro_check $'1) Open x\n  2) Click y' "bug")
+grep -qx 'REPRO_COUNT=2' <<<"$out" && grep -qx 'RC=0' <<<"$out" && _ok "repro: 1) form, indented" || _ko "repro: 1) form: $out"
+out=$(_lib audit-repro-check audit_repro_check $'1. Open x\nd. not a step\nd) nor this' "bug")
+grep -qx 'HAS_REPRO=false' <<<"$out" && grep -qx 'RC=1' <<<"$out" && _ok "repro: one numbered step and letter lines are no repro" || _ko "repro: letter lines: $out"
+new=$(bash "$ARC" --ticket-json "$WS/messy.json" --wiki-services "$SVCS")
+! grep -q '^FINDING=WARNING|Bug without repro' <<<"$new" && _ok "messy: two numbered lines are steps" || _ko "messy: repro finding on numbered lines"
 
 rc=0
 echo '[]' >"$WS/bad.json"

@@ -65,7 +65,7 @@ audit_repro_check() {
 
   # ── Pattern 1: Numbered steps like "1. Go to..." "2. Click..." ──────────
   local numbered_count
-  numbered_count=$(echo "$text" | grep -cE '^\s*\d+[.)]\s+' 2>/dev/null || true)
+  numbered_count=$(echo "$text" | grep -cE '^\s*[0-9]+[.)]\s+' 2>/dev/null || true)
   numbered_count=${numbered_count:-0}
 
   # ── Pattern 2: "Steps to reproduce" section with bullets ─────────────────
