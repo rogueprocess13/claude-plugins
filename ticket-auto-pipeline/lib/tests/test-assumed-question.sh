@@ -424,6 +424,58 @@ test_merge_check_unreadable_exits_2() {
   [ "$rc" = 1 ]
 }
 
+# Security review of slice B: a leading zero or a non-ASCII digit does not
+# dodge ac-twice, and every output carries the canonical number.
+test_ac_number_is_canonical() {
+  _mk
+  local zero arabic out
+  zero="${_ITEM_AC2/AC 1 reads/AC 01 reads}"
+  _notes "$_ITEM_AC" "$zero"
+  out=$(_check)
+  grep -qxF "ASSUMED|$(_key "$_ITEM_AC")|demoted|ac-twice" <<<"$out" &&
+    grep -qxF "ASSUMED|$(_key "$zero")|demoted|ac-twice" <<<"$out" || return 1
+  # Alone, `AC 01` is criterion 1 in every output.
+  _notes "$zero"
+  out=$(_check)
+  grep -qxF "ASSUMED|$(_key "$zero")|valid|1" <<<"$out" || return 1
+  [ "$(REPOS_ROOT="$T/repos" bash "$AQ" list --valid "$TD" --log-file "$LOG" | cut -f2)" = 1 ] || return 1
+  [ "$(_merge --log-file "$LOG" "$TID")" = "ASSUMED_AC_CHANGED=1" ] || return 1
+  # A non-ASCII digit (ARABIC-INDIC DIGIT ONE) is not a criterion number.
+  arabic="${_ITEM_AC2/AC 1 reads/AC $'\u0661' reads}"
+  _notes "$_ITEM_AC" "$arabic"
+  out=$(_check)
+  grep -qxF "ASSUMED|$(_key "$_ITEM_AC")|valid|1" <<<"$out" &&
+    grep -qxF "ASSUMED|$(_key "$arabic")|demoted|shape" <<<"$out" || return 1
+  # The outbox's `01` is criterion 1, once.
+  _notes "$_ITEM_AC"
+  printf '{"event":"assumption-recorded","data":{"key":"aaaaaaaaaaaa","ac":"01","source":"Scope"}}\n' >>"$OUTBOX"
+  [ "$(_merge --log-file "$LOG" "$TID")" = "ASSUMED_AC_CHANGED=1" ]
+}
+
+# Security review of slice B: a folder that is ambiguous, a link or has
+# another slug is refused (exit 2), never read as "no folder".
+test_merge_check_refuses_ambiguous_folders() {
+  local rc
+  _mk
+  _notes "$_ITEM_AC"
+  mkdir -p "$T/repos/sub/$TID--other"
+  rc=0 && _merge --log-file "$LOG" "$TID" >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 2 ] || return 1
+  rm -rf "$T/repos/sub"
+  # A link as the only name.
+  mv "$TD" "$T/elsewhere" && ln -s "$T/elsewhere" "$TD"
+  rc=0 && _merge --log-file "$LOG" "$TID" >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 2 ] || return 1
+  rm "$TD" && mv "$T/elsewhere" "$TD"
+  # Another slug.
+  mv "$TD" "$T/repos/$TID--Lantern_x"
+  rc=0 && _merge --log-file "$LOG" "$TID" >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 2 ] || return 1
+  mv "$T/repos/$TID--Lantern_x" "$TD"
+  # One real folder found from both roots (cwd and REPOS_ROOT) is one.
+  [ "$(cd "$T/repos" && REPOS_ROOT="$T/repos" bash "$AQ" merge-check --log-file "$LOG" "$TID")" = "ASSUMED_AC_CHANGED=1" ]
+}
+
 _qcount() {
   REPOS_ROOT="$T/repos" bash -c 'source "$1" >/dev/null 2>&1; get_open_question_count "$2" "$3" "$4"' _ \
     "$LIB_DIR/notes-parse.sh" "$TD" "$1" "${2-$LOG}"
@@ -513,6 +565,8 @@ _run "list: a recorded key that is now demoted is left out" test_list_skips_a_re
 _run "two items on one criterion: both demoted (ac-twice)" test_two_items_on_one_criterion_are_both_demoted
 _run "two items on different criteria stay valid" test_two_items_on_different_criteria_stay_valid
 _run "list --valid: key, criterion and source of each valid item" test_list_valid
+_run "AC numbers: canonical, ASCII only, no ac-twice dodge" test_ac_number_is_canonical
+_run "merge-check: an ambiguous, linked or odd folder is refused" test_merge_check_refuses_ambiguous_folders
 _run "merge-check: no outbox and no ticket folder, nothing changed" test_merge_check_nothing_to_read
 _run "merge-check: every recorded criterion, ? for an unreadable one" test_merge_check_reads_the_outbox
 _run "merge-check: open items, recorded or not; struck ones answered" test_merge_check_reads_open_items_recorded_or_not

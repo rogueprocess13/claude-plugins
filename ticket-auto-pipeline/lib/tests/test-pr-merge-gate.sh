@@ -560,6 +560,7 @@ _bp_assumed_files() {
     ;;
   assumed-notes-ac) printf '\n## Open Questions\n%s AC 2 reads: "One line."\n' "$_BP_ASSUMED_ITEM" >>"$notes" ;;
   assumed-unreadable) mkdir -p "$box" ;;
+  assumed-two-folders) mkdir -p "$_ws/root/TEST-7--other" ;;
   esac
 }
 # _bp_assumed_asserts <case> <want> — both bash paths named the block.
@@ -567,7 +568,7 @@ _bp_assumed_asserts() {
   local c="$1" want="$2" why="acceptance criteria 1 changed"
   [ "$want" = no ] || return 0
   [ "$c" != assumed-notes-ac ] || why="acceptance criteria 2 changed"
-  [ "$c" != assumed-unreadable ] || why="the assumptions could not be read"
+  case "$c" in assumed-unreadable | assumed-two-folders) why="the assumptions could not be read" ;; esac
   grep -qF "|PR-REVIEW|merge-decision|done|skipped: assumption-changed-ac: $why" "$_ws/log" &&
     grep -qF "|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: assumption-changed-ac: $why" "$_ws/am.log" || {
     echo "  $c: the block is not named in both logs" >&2

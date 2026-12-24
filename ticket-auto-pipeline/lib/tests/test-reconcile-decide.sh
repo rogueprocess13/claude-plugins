@@ -97,6 +97,15 @@ _check "auto, a demoted bullet and a [needs-human] one hold" \
 _rd_ticket auto "$_RD_VALID" "- ~~${_RD_BAD#- }~~"
 _check "auto, the demoted bullet struck by a person's answer -> clean-recorded" \
   "OPEN_QUESTIONS=0 RECONCILE_DECISION=clean-recorded HOLD_REASON=" "$(_rd)"
+# Security review of slice B: two readers of one section. An item this
+# script counts and the checker does not see (inside a fence) stays open,
+# and an unclosed fence anywhere keeps every item open.
+_rd_ticket auto "$_RD_VALID" '```' "$_RD_VALID" '```'
+_check "auto, an item only this script sees (fenced) -> strict count" \
+  "OPEN_QUESTIONS=2 RECONCILE_DECISION=hold HOLD_REASON=unanswered_questions" "$(_rd)"
+_rd_ticket auto "$_RD_VALID" '```'
+_check "auto, an unclosed fence -> strict count" \
+  "OPEN_QUESTIONS=1 RECONCILE_DECISION=hold HOLD_REASON=unanswered_questions" "$(_rd)"
 _rd_ticket semi-auto "$_RD_VALID"
 _check "semi-auto, valid bullet -> hold" \
   "OPEN_QUESTIONS=1 RECONCILE_DECISION=hold HOLD_REASON=unanswered_questions" "$(_rd)"

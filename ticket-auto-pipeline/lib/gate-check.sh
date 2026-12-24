@@ -590,7 +590,7 @@ _gate_record_assumptions() {
   out=$(bash "$SCRIPT_DIR/assumed-question.sh" list --valid "$td" --log-file "$LOG_FILE" 2>/dev/null) || return 0
   [ -n "$out" ] || return 0
   while IFS=$'\t' read -r key ac src; do
-    [[ "$key" =~ ^[0-9a-f]{12}$ ]] && [[ "$ac" =~ ^([0-9]+|-)$ ]] || continue
+    [[ "$key" =~ ^[0-9a-f]{12}$ ]] && [[ "$ac" =~ ^([0123456789]+|-)$ ]] || continue
     case "$src" in
     "Technical Context" | Scope | "Acceptance Criteria" | Description | "Planner Context") ;;
     *) continue ;;

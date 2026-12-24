@@ -122,6 +122,9 @@
 #   assumed-unreadable  the outbox cannot be read (a folder in its place):
 #                       no merge, `assumption-changed-ac: the assumptions
 #                       could not be read …`
+#   assumed-two-folders two folders named TEST-7--<slug>: the ticket
+#                       folder is ambiguous, never "no folder": no merge,
+#                       `… the assumptions could not be read …`
 #
 # The rows with control facts are in table-control.tsv.
 simple	auto	auto	Smooth	yes	-	base	match
@@ -210,3 +213,5 @@ simple	auto	auto	Smooth	no	assumed-unreadable	base	match
 complex	auto	auto	Hard	no	assumed-ac	epic	match
 complex	auto	auto	Hard	yes	assumed-none	epic	match
 complex	auto	auto	Hard	no	assumed-unreadable	epic	match
+simple	auto	auto	Smooth	no	assumed-two-folders	base	match
+complex	auto	auto	Hard	no	assumed-two-folders	epic	match

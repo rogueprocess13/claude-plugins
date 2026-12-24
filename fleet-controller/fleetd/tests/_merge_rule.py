@@ -276,7 +276,7 @@ def pr_view_json(case='', args=(), reviewed='match'):
 # agent-assumed-questions D7 (option A): the `assumed-*` case rows (the
 # table's header), as `_bp_assumed_files` writes them in the bash test.
 ASSUMED = ('assumed-ac', 'assumed-none', 'assumed-notes-ac',
-           'assumed-unreadable')
+           'assumed-unreadable', 'assumed-two-folders')
 _ASSUMED_ITEM = ('- [agent-assumed] One line? **Decision:** one line. '
                  '**Basis:** "the footer component and its test" (Scope). '
                  '**AC change:**')
@@ -298,10 +298,17 @@ def write_assumed(case, log_dir, ticket_dir):
         shutil.rmtree(box)
     elif box.exists() or box.is_symlink():
         box.unlink()
+    other = Path(ticket_dir).parent / 'TEST-7--other'
+    if other.is_dir():
+        shutil.rmtree(other)
     if case not in ASSUMED:
         return
     if case == 'assumed-unreadable':
         box.mkdir()
+        return
+    if case == 'assumed-two-folders':
+        Path(ticket_dir).mkdir(parents=True, exist_ok=True)
+        other.mkdir()
         return
     notes = Path(ticket_dir) / 'notes.md'
     notes.parent.mkdir(parents=True, exist_ok=True)
@@ -319,7 +326,7 @@ def write_assumed(case, log_dir, ticket_dir):
 
 def assumed_reason(case):
     """The reason text a `no` row of an `assumed-*` case logs."""
-    if case == 'assumed-unreadable':
+    if case in ('assumed-unreadable', 'assumed-two-folders'):
         return 'assumption-changed-ac: the assumptions could not be read'
     n = '2' if case == 'assumed-notes-ac' else '1'
     return f'assumption-changed-ac: acceptance criteria {n} changed'

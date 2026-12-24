@@ -883,6 +883,53 @@ def assumed_ac_changed(tid, log_file, workspace, lib, env, cwd=None,
     return tuple(match.group(1).split(',')) if match.group(1) else ()
 
 
+def assumed_workspace(tid, roots):
+    """(folder, refused) for `assumed_ac_changed`, by the rule of bash
+    `_aq_merge_ticket_dir`: every name `{tid}--*` (any case) that is a
+    folder or a link, one or two levels under each root (links never
+    entered; one path found from two roots counts once). None: (None,
+    False). Exactly one real folder named `{tid}--[a-z0-9-]+`: (it, False).
+    Anything else (several names, a link, another slug, a root that cannot
+    be read, a bad id): (None, True)."""
+    if not tid or not _ASSUMED_TID_RE.fullmatch(tid):
+        return None, True
+    prefix = f'{tid.lower()}--'  # the id is ASCII (_ASSUMED_TID_RE)
+    found = []
+
+    def scan(folder, depth):
+        with os.scandir(folder) as it:
+            entries = sorted(it, key=lambda e: e.name)
+        for entry in entries:
+            link = entry.is_symlink()
+            real_dir = not link and entry.is_dir(follow_symlinks=False)
+            # Matched broadly (any case folding); the answer must be ASCII.
+            if (link or real_dir) and \
+                    entry.name.casefold().startswith(prefix):
+                if entry.path not in found:
+                    found.append(entry.path)
+            if real_dir and depth < 2:
+                scan(entry.path, depth + 1)
+
+    try:
+        for root in roots:
+            if not root or not os.path.isdir(root):
+                continue
+            scan(os.path.realpath(root), 1)
+    except OSError:
+        return None, True
+    if not found:
+        return None, False
+    if len(found) != 1:
+        return None, True
+    path = found[0]
+    name = os.path.basename(path)
+    if os.path.islink(path) or not os.path.isdir(path) or \
+            not name.isascii() or not name.lower().startswith(prefix) or \
+            not re.fullmatch(r'[A-Za-z0-9-]+', name[len(prefix):]):
+        return None, True
+    return path, False
+
+
 def assumed_reason(assumed):
     """The reason text of the block, word for word the bash rule's."""
     if assumed is None:
@@ -977,15 +1024,11 @@ def gather_merge_inputs(ctx, lib_dir=None):
         repo_status, 'missing')
     reviewed = reviewed_records(log_file)
     repos_root = ctx.get('REPOS_ROOT') or env.get('REPOS_ROOT') or ''
-    workspace = None
-    if tid and (repos_root or ctx.get('tickets_root')):
-        try:
-            workspace = phase_dispatch.resolve_workspace_dir(
-                tid, ctx.get('tickets_root') or '', repos_root)
-        except Exception:  # noqa: BLE001 - the script looks itself
-            workspace = None
-    assumed = assumed_ac_changed(tid, log_file, workspace, lib, env,
-                                 cwd=repos_root or None)
+    workspace, refused = assumed_workspace(
+        tid, (ctx.get('tickets_root') or '', repos_root))
+    # An ambiguous or refused folder is never "no folder": blocked.
+    assumed = None if refused else assumed_ac_changed(
+        tid, log_file, workspace, lib, env, cwd=repos_root or None)
     sources['assumed'] = 'script' if assumed is not None else 'unreadable'
     epic = epic_child_inputs(
         tid, log_file, requested, mode, complexity, ticket_branch, control,

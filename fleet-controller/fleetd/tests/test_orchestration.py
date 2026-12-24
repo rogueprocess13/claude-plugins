@@ -725,6 +725,50 @@ class TestMergeRuleParity(unittest.TestCase):
             self.assertIn('|META|pr-auto-merge|skip|PR_UNVERIFIED: ', text)
 
 
+class TestAssumedWorkspace(unittest.TestCase):
+    """Security review of agent-assumed-questions slice B: the merge rule's
+    ticket folder is ambiguous or refused, never "no folder"."""
+
+    def test_one_folder_none_and_refusals(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(os.path.realpath(tmp))
+            ws = orchestration.assumed_workspace
+            self.assertEqual(ws('TEST-7', (str(root), '')), (None, False))
+            one = root / 'TEST-7--fix-thing'
+            one.mkdir()
+            # The same folder from both roots counts once.
+            self.assertEqual(ws('TEST-7', (str(root), str(root))),
+                             (str(one), False))
+            (root / 'sub').mkdir()
+            (root / 'sub' / 'test-7--other').mkdir()
+            self.assertEqual(ws('TEST-7', (str(root), '')), (None, True))
+            (root / 'sub' / 'test-7--other').rmdir()
+            # A link as the only name, and another slug.
+            one.rmdir()
+            (root / 'elsewhere').mkdir()
+            one.symlink_to(root / 'elsewhere')
+            self.assertEqual(ws('TEST-7', (str(root), '')), (None, True))
+            one.unlink()
+            (root / 'TEST-7--Fix_thing').mkdir()
+            self.assertEqual(ws('TEST-7', (str(root), '')), (None, True))
+            self.assertEqual(ws('TEST-7;x', (str(root), '')), (None, True))
+
+    def test_a_refused_folder_blocks_the_merge(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'TEST-7--a').mkdir()
+            (Path(tmp) / 'TEST-7--b').mkdir()
+            log = Path(tmp) / 'TEST-7-pipeline.log'
+            log.write_text('x|META|autonomy|info|auto\n')
+            with mock.patch.object(orchestration, 'assumed_ac_changed') as run:
+                inputs = orchestration.gather_merge_inputs(
+                    {'tid': 'TEST-7', 'LOG_FILE': str(log),
+                     'REPOS_ROOT': tmp, 'autonomy': 'auto',
+                     'complexity': 'simple', 'integration_branch': '',
+                     'merge_policy': ''})
+            run.assert_not_called()
+            self.assertIsNone(inputs.assumed)
+
+
 class TestEpicChildGuards(unittest.TestCase):
     """The epic-child rule's GitHub guards (security review of slice 1): a
     fork's pull request, a head that moved after the rule judged it, and

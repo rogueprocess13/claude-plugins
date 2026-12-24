@@ -216,8 +216,10 @@ ITEM = re.compile(
     r"(?P<q>.*?)\*\*Decision:\*\*[ \t]*(?P<d>.+?)[ \t]*\*\*Basis:\*\*[ \t]*"
     r"\"(?P<quote>.+)\"[ \t]*\((?P<src>[^()]*)\)[ \t]*\.?[ \t]*"
     r"\*\*AC change:\*\*[ \t]*(?P<ac>.+?)[ \t]*\Z", re.S)
-AC_NEW = re.compile(r"AC[ \t]*(\d+)[ \t]+reads:[ \t]*\"(.+)\"[ \t]*\.?\Z", re.S)
-AC_LINE = re.compile(r"\s*(\d+\.\s|- \[[ xX]\]\s)")
+# ASCII digits only; the number is kept as str(int(...)), so `01` and `1`
+# are one criterion (ac-twice, the record, merge-check and list agree).
+AC_NEW = re.compile(r"AC[ \t]*([0-9]+)[ \t]+reads:[ \t]*\"(.+)\"[ \t]*\.?\Z", re.S)
+AC_LINE = re.compile(r"\s*([0-9]+\.\s|- \[[ xX]\]\s)")
 
 
 def norm(text):
@@ -324,7 +326,8 @@ def judge(line):
             ac, new = "-", ""
         else:
             acm = AC_NEW.fullmatch(ac_text)
-            ac, new = (acm.group(1), acm.group(2).strip()) if acm else (None, "")
+            ac, new = ((str(int(acm.group(1))), acm.group(2).strip())
+                       if acm else (None, ""))
         if question and decision and ac is not None and (ac == "-" or new):
             fields = (question, decision, item.group("quote").strip(),
                       item.group("src").strip(), ac, new)
@@ -419,20 +422,38 @@ for key, reason, fields in items:
               % (ac, key, original, new))
 '
 
-# _aq_merge_ticket_dir — the one folder named <TID>--<slug> under the
-# current folder or REPOS_ROOT (two levels down), as the merge rule's class
-# lookup finds it (branch-resolve.sh _merge_ticket_complexity). Prints
-# nothing when there is none or more than one.
+# _aq_merge_ticket_dir — the ticket's folder for merge-check. Every name
+# `<TID>--*` (any case) that is a folder or a link, one or two levels under
+# the current folder and REPOS_ROOT (one list; the same path found from both
+# roots counts once; links are never entered). None: prints nothing, rc 0.
+# Exactly one real folder named `<TID>--[a-z0-9-]+`: prints it, rc 0.
+# Anything else (more than one name, a link, another slug, a root find
+# cannot read): rc 1, and the merge rule blocks (never "no folder").
 _aq_merge_ticket_dir() {
-  local root matches kind=(-type d)
-  ! wz_on 2>/dev/null || kind=(\( -type d -o -type l \))
+  local root croot entry found=() seen=$'\n' tid_lc base_lc
   for root in . "${REPOS_ROOT:-}"; do
     [ -n "$root" ] && [ -d "$root" ] || continue
-    matches=$(find "$root" -maxdepth 2 "${kind[@]}" -iregex ".*/${AQ_MTID}--[a-z0-9-]+$" 2>/dev/null || true)
-    [ "$(grep -c . <<<"$matches" || true)" -eq 1 ] || continue
-    printf '%s\n' "$matches"
-    return 0
+    croot=$(cd "$root" 2>/dev/null && pwd -P) || return 1
+    while IFS= read -r -d '' entry; do
+      # A find that failed (a folder it cannot read): refused.
+      [ "$entry" != FIND_FAILED ] || return 1
+      case "$seen" in *$'\n'"$entry"$'\n'*) continue ;; esac
+      seen+="$entry"$'\n'
+      found+=("$entry")
+    done < <(find "$croot" -mindepth 1 -maxdepth 2 \( -type d -o -type l \) \
+      -iname "${AQ_MTID}--*" -print0 2>/dev/null || printf 'FIND_FAILED\0')
   done
+  [ "${#found[@]}" -gt 0 ] || return 0
+  [ "${#found[@]}" -eq 1 ] || return 1
+  entry="${found[0]}"
+  [ ! -L "$entry" ] && [ -d "$entry" ] || return 1
+  base_lc="${entry##*/}"
+  # ASCII letters, digits, `-` and `_` only, before any case folding.
+  [[ "$base_lc" =~ ^[ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-]+$ ]] || return 1
+  tid_lc="${AQ_MTID,,}" base_lc="${base_lc,,}"
+  [[ "$base_lc" == "$tid_lc"--* ]] || return 1
+  [[ "${base_lc#"$tid_lc"--}" =~ ^[abcdefghijklmnopqrstuvwxyz0123456789-]+$ ]] || return 1
+  printf '%s\n' "$entry"
 }
 
 # _aq_merge_check — `merge-check`: every acceptance criterion an assumption
@@ -465,12 +486,21 @@ _aq_merge_check() {
     fi
     while IFS= read -r line; do
       [ -n "$line" ] && [ "$line" != "-" ] || continue
-      [[ "$line" =~ ^[0-9]+$ ]] || line="?"
+      # ASCII digits only, without leading zeros (the check's own form).
+      if [[ "$line" =~ ^[0123456789]+$ ]]; then
+        line="${line#"${line%%[!0]*}"}"
+        line="${line:-0}"
+      else
+        line="?"
+      fi
       acs="${acs:+$acs,}$line"
     done <<<"$out"
   fi
   td="$AQ_MTD"
-  [ -n "$td" ] || td=$(_aq_merge_ticket_dir)
+  if [ -z "$td" ] && ! td=$(_aq_merge_ticket_dir); then
+    echo "assumed-question: the ticket folder of $AQ_MTID is ambiguous or refused" >&2
+    return 2
+  fi
   if [ -n "$td" ]; then
     if [ ! -f "$td/notes.md" ] || ! wz_view "$td/notes.md" || ! notes_view="$_WZ_PATH" ||
       ! tagged=$(_aq_tagged "$notes_view"); then
