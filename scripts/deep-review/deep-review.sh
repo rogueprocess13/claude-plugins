@@ -336,6 +336,16 @@ _mutate() {
     return 0
   }
   touch "$OUT/mutation.tsv" "$OUT/mutation.done"
+  # With a coverage map (built in CI, fetched with `make deep-review-map`) a
+  # changed line meets the tests that run it. Without one, tests are picked by
+  # file name, which misses tests and overstates what survives.
+  local -a map=()
+  if [ -s "$STATE/coverage-map.tsv.gz" ]; then
+    map=(--map "$STATE/coverage-map.tsv.gz")
+    echo "deep-review: mutation sample uses $STATE/coverage-map.tsv.gz ($(zcat "$STATE/coverage-map.tsv.gz" 2>/dev/null | head -1 | cut -f2-))" >&2
+  else
+    echo "deep-review: no coverage map in $STATE (make deep-review-map fetches one); the mutation sample picks tests by file name" >&2
+  fi
   for u in "${UNITS[@]:-}"; do
     [ -n "$u" ] || continue
     grep -qx "$u" "$OUT/mutation.done" && continue
@@ -344,7 +354,7 @@ _mutate() {
     mv "$OUT/mutation.tsv.tmp" "$OUT/mutation.tsv"
     python3 "$HERE/mutate.py" --root "$ROOT" --sandbox "$BOX" --unit "$u" --state "$STATE" \
       --out "$OUT/mutation.tsv" --budget "${DEEP_REVIEW_MUTATE_BUDGET:-480}" \
-      --wrap "${DEEP_REVIEW_WRAP:-nice -n 19}" >&2 && echo "$u" >>"$OUT/mutation.done"
+      --wrap "${DEEP_REVIEW_WRAP:-nice -n 19}" "${map[@]}" >&2 && echo "$u" >>"$OUT/mutation.done"
   done
   _cleanup
 }

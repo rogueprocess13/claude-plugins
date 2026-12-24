@@ -1,0 +1,87 @@
+name: coverage-map
+
+# Builds the map "which test file runs which line of code" for the monthly
+# deep review's mutation sample (scripts/deep-review/coverage-map.sh). It runs
+# the whole suite with tracing on, so it is started by hand, about once a
+# month, before the review:  gh workflow run coverage-map.yml
+# then, when it is done:      make deep-review-map
+#
+# It is not a check on any pull request and gates nothing: a test that fails
+# under tracing is listed in the log and the rest of the map stands. It also
+# runs on a pull request that changes the map's own scripts, as their live
+# test; no other change starts it.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - scripts/deep-review/coverage-map.sh
+      - scripts/deep-review/covmap.py
+      - scripts/deep-review/trace-env.sh
+      - scripts/deep-review/covsite/**
+      - .github/workflows/coverage-map.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coverage-map-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  trace:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    name: trace (shard ${{ matrix.shard }}/4)
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Some tests build git fixtures from this checkout.
+          fetch-depth: 0
+
+      - uses: ./.github/actions/install-deps
+
+      - name: Install coverage.py
+        run: sudo apt-get install -y -qq python3-coverage
+
+      - name: Run the suite with tracing (shard ${{ matrix.shard }}/4)
+        run: bash scripts/deep-review/coverage-map.sh --shard ${{ matrix.shard }}/4 --jobs 4 --out "$RUNNER_TEMP/covmap"
+
+      - name: Tests that failed under tracing
+        if: always()
+        run: |
+          awk -F'\t' '$1 != 0 { print "rc=" $1 "\t" $3 }' "$RUNNER_TEMP/covmap/results-${{ matrix.shard }}.tsv" || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-rows-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/covmap/rows-${{ matrix.shard }}.tsv
+            ${{ runner.temp }}/covmap/results-${{ matrix.shard }}.tsv
+          retention-days: 7
+
+  merge:
+    needs: trace
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-rows-*
+          path: ${{ runner.temp }}/parts
+          merge-multiple: true
+
+      # Fails when the bash half or the Python half of the map is empty.
+      - name: Join the shards
+        run: bash scripts/deep-review/coverage-map.sh --merge "$RUNNER_TEMP/coverage-map.tsv.gz" "$RUNNER_TEMP/parts"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-map
+          path: ${{ runner.temp }}/coverage-map.tsv.gz
+          retention-days: 90
