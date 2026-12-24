@@ -216,6 +216,51 @@ class TestCollection:
         write_log(logs, "DDD-3", [f"{iso(5)}|META|outcome|info|complete"])
         assert dashboard.collect_fleet_rows(logs, NOW) == []
 
+    def test_a_held_run_stays_in_the_view(self, logs):
+        """`held: gate` is an outcome of a run that waits for a person, not of
+        a finished ticket: the row and its hold column must show."""
+        write_log(
+            logs,
+            "DDD-4",
+            [
+                f"{iso(300)}|GATE|gate|fail|held: complex ticket needs approval",
+                f"{iso(290)}|META|outcome|info|held: gate",
+            ],
+        )
+        rows = dashboard.collect_fleet_rows(logs, NOW)
+        assert [r.tid for r in rows] == ["DDD-4"]
+        assert rows[0].hold_reason.startswith("held:")
+
+    def test_a_new_run_after_an_outcome_is_visible(self, logs):
+        """The outcome of an earlier run does not hide the run that follows
+        it (a resume after an approval, a re-run of a stopped ticket)."""
+        for tid, outcome in (("DDD-5", "held: gate"), ("DDD-6", "stopped: exit 1")):
+            write_log(
+                logs,
+                tid,
+                [
+                    f"{iso(900)}|META|outcome|info|{outcome}",
+                    f"{iso(200)}|META|run-id|info|{{\"run_id\":\"r2\"}}",
+                    f"{iso(100)}|IMPLEMENT|implement|waiting|Agent launched",
+                ],
+            )
+        rows = dashboard.collect_fleet_rows(logs, NOW)
+        assert sorted(r.tid for r in rows) == ["DDD-5", "DDD-6"]
+        assert all(r.bracket_age == 100 for r in rows)
+
+    def test_bookkeeping_after_a_final_outcome_keeps_it_finished(self, logs):
+        write_log(
+            logs,
+            "DDD-7",
+            [
+                f"{iso(300)}|META|run-id|info|{{\"run_id\":\"r1\"}}",
+                f"{iso(200)}|META|outcome|info|completed: STEP_6",
+                f"{iso(190)}|META|tokens|info|in=1 out=2",
+                f"{iso(180)}|MAINTENANCE|maintenance|done|clean",
+            ],
+        )
+        assert dashboard.collect_fleet_rows(logs, NOW) == []
+
     def test_oldest_open_bracket_sorts_first(self, logs):
         write_log(logs, "EEE-1", [f"{iso(60)}|IMPLEMENT|implement|waiting|x"])
         write_log(logs, "EEE-2", [f"{iso(900)}|VERIFY|verify|waiting|x"])
