@@ -3602,9 +3602,25 @@ Every package starts by writing the failing test the finding names; a finding wh
 - [ ] **H. Triage of the rest** (about 290 P2 and P3 defects). Most P3s checked were comment or doc drift. The owner or an agent goes through the report once, marks rows in `deep-reviews/ledger.tsv` as accepted or not worth fixing, and files what is left as issues (none are filed yet; the security findings stay out of public issues until fixed).
 - [ ] **Next run**: `make deep-review` from a checkout of `main` in the last week of January 2027 (changed units plus the six reviewed longest ago). The first run used about 250 dollars of usage at API prices on the subscription login.
 
+**Fix programme (added 2026-12-24, reviewed by three readers the same day; the owner asked for a plan several agents can work from, covering every finding).** The working files are local, in `deep-reviews/2026-12/fix/` (not committed: an open finding is not published): `PLAN.md`, `BRIEF.md` (the rules every fixing agent gets), one `lane-<id>.md` work list per lane, `owners.tsv` (the lane of every code file) and `status.tsv` (one row per finding). The packages A to H above stay as the record of what was checked by hand; the work itself runs by lane and round.
+
+- **16 lanes** cut along the review's units, so two lanes never edit the same code file: 7 in ticket-auto-pipeline (pa to pg), 5 in fleet-controller (fa to fe; `supervisor.py` is one lane), 2 in ticket-planner (na, nb), `xa` (shared copies and grill-me) and `xb` (CI and scripts).
+- **6 rounds**, harm first and what cannot hurt today last: (1) P1 and P2 on the default path, 45 findings; (2) P2 that needs an unusual state, 93; (3) P3 in code, 92; (4) docs and dead code, 18, one editing pass per plugin; (5) missing and hollow tests, 60, only after the coverage map and a new mutation sample; (6) findings behind a setting that is off or in code with no caller, 52.
+- **One session = one lane, one round, one branch**, at most 10 fixes, one commit per finding. Per finding the agent reads the code as it is now and records a state: fixed (failing test first), already fixed, not a defect, known limit, decision needed, blocked on another lane's file, or not worth fixing with a reason. An agent never decides a change of behaviour.
+- **The coordinator** (the main session) re-runs new tests against the code before the fix, reads the closures that are not fixes, sends gate, merge, approval, hold and `supervisor.py` diffs to an independent reviewer, and writes the version bump and changelog entry as the last commit before the pull request. The owner merges.
+- **Chain rules**: at most 2 agents at once, in different plugins; at most 2 pull requests waiting for the owner; files changed by an open pull request are frozen for that session; `main` red pauses every lane; a full CI run on `main` after each round; stop and re-plan when more than 1 in 5 pull requests of a round needed a follow-up.
+- **Done** means: rounds 1 and 2 have no open row; every decision has the owner's answer; the shares per state are reported; and the January 2027 review marks each December finding as fixed, still open or back again.
+- **Size**: about 65 to 70 sessions and pull requests, each with a full CI run. The owner's merges set the pace: about a week for round 1, several weeks in all. The owner can stop after any round; rounds 3 to 6 are 222 findings of low severity or no present reach, and stopping after round 2 is a reasonable choice.
+- [ ] Round 1 (10 sessions: pa, pd, pe, pf, pg, fa, fb, fe, na, xa)
+- [ ] Round 2
+- [ ] Round 3
+- [ ] Round 4
+- [ ] Round 5 (after PR #1098 and a coverage map from `main`)
+- [ ] Round 6
+
 Kit changes made after the check (same PR): the verifier no longer sees the reviewer's scenario or severity and gives its own severity and default-path reading, and the lower severity ranks a finding; reports of one defect are joined; the report states files read against files in scope; the mutation sampler skips copied lines and message text and runs up to seven tests before it calls a change survived; a resumed run keeps the commit it started on.
 
-Order proposed: F first (small, checked, live on every host); then the checked items of B, D and C; A when a host runs fleetd with spawn on, before that host is relied on; E and G in the gaps. Conflicts: B with Step 39 (same files); A with any open fleetd work on `supervisor.py`.
+Order: the fix programme above replaces the order first proposed here (F first (small, checked, live on every host); then the checked items of B, D and C; A when a host runs fleetd with spawn on, before that host is relied on; E and G in the gaps.). Conflicts: B with Step 39 (same files); A with any open fleetd work on `supervisor.py`.
 
 ---
 
