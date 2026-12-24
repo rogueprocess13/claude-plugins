@@ -80,7 +80,7 @@ _teardown() {
   rm -rf "$_ws" 2>/dev/null || true
   # Set by _epic_fixture; never carried into the next test.
   _BP_CTX="" _BP_EXTRA=""
-  unset _BP_REVIEWED _BP_REVIEWED_EARLY _BP_SET_MOVED _BP_LIVE_OID _BP_LIVE_BASE
+  unset _BP_REVIEWED _BP_REVIEWED_EARLY _BP_SET_MOVED _BP_VERSION _BP_LIVE_OID _BP_LIVE_BASE
 }
 
 # _stub_gh <checks_rc> <checks_output> <merge_rc>
@@ -508,6 +508,8 @@ _bp_review_lines() {
   esac
   # A record of an earlier review run (the `earlier-review` value).
   [ -z "${_BP_REVIEWED_EARLY:-}" ] || echo "2026-10-01T00:00:00Z|META|pr-reviewed|info|$_BP_REVIEWED_EARLY"
+  # The version of the pipeline that ran the review (`none-old`/`none-new`).
+  [ -z "${_BP_VERSION:-}" ] || echo "2026-10-01T00:00:00Z|META|version|info|{\"ticket_auto\":\"$_BP_VERSION\"}"
   # The review run (reviewed_commit): Step 3's line, then the records.
   echo '2026-10-01T00:00:01Z|PR-REVIEW|find-pr|start|Finding PR'
   local sha
@@ -596,8 +598,10 @@ _MERGE_RULE_TABLE="$SCRIPT_DIR/fixtures/merge-rule/table.tsv"
 # commit. Run after the row's gh stub is written.
 _bp_reviewed() {
   local v="${1:-match}" base="$2" oid="$3"
-  _BP_REVIEWED="" _BP_REVIEWED_EARLY="" _BP_SET_MOVED=""
+  _BP_REVIEWED="" _BP_REVIEWED_EARLY="" _BP_SET_MOVED="" _BP_VERSION=""
   case "$v" in
+  none-old) _BP_VERSION=0.225.4 ;;
+  none-new) _BP_VERSION=0.226.0 ;;
   match) _BP_REVIEWED="acme/app#12 $oid $base" ;;
   moved) _BP_REVIEWED="acme/app#12 2222222222222222222222222222222222222222 $base" _BP_SET_MOVED=1 ;;
   base-moved) _BP_REVIEWED="acme/app#12 $oid other" ;;
@@ -948,19 +952,26 @@ test_epic_merge_tied_to_checked_head() {
   [ "$ok" = 1 ]
 }
 
+# _old_run_log [version] — a log whose one review run that pipeline version
+# made (default 0.225.0, before the record existed) and that has no record.
+_old_run_log() {
+  printf '%s\n' "2026-10-01T00:00:00Z|META|version|info|{\"ticket_auto\":\"${1:-0.225.0}\"}" \
+    '2026-10-01T00:00:01Z|PR-REVIEW|find-pr|start|Finding PR' >"$_ws/log"
+}
+
 # --reviewed-commit (Step 4's commit) that is not the live head blocks for
 # `warn-merge` too (security review): an old log with no record never merges
 # a head other than the one the agent read. The same commit merges, bound.
 test_warn_merge_checks_the_given_commit() {
   local ok=1
   _setup
-  : >"$_ws/log"
+  _old_run_log
   _pmg --reviewed-commit 9999999999999999999999999999999999999999
   [ "$_rc" = 3 ] && ! _merge_called && ! _comment_posted &&
     grep -q '|PR-REVIEW|merge-decision|done|blocked: REVIEWED_HEAD_MOVED$' "$_ws/log" || ok=0
   _teardown
   _setup
-  : >"$_ws/log"
+  _old_run_log
   _pmg --reviewed-commit "$_OID"
   [ "$_rc" = 0 ] && grep -q "/merge -X PUT -f merge_method=squash -f sha=$_OID\$" "$_ws/gh.calls" || ok=0
   _teardown
@@ -972,7 +983,7 @@ test_warn_merge_checks_the_given_commit() {
 test_scan_reads_the_bound_commit() {
   local ok=1
   _setup conflict
-  : >"$_ws/log"
+  _old_run_log
   _pmg
   [ "$_rc" = 3 ] && ! _merge_called && grep -q 'merge-decision|done|blocked: conflict markers' "$_ws/log" || ok=0
   _teardown
@@ -984,11 +995,31 @@ test_scan_reads_the_bound_commit() {
 test_base_merge_is_tied_to_the_head() {
   local ok=1
   _setup
-  : >"$_ws/log"
+  _old_run_log
   _pmg
   [ "$_rc" = 0 ] && grep -q "/merge -X PUT -f merge_method=squash -f sha=$_OID\$" "$_ws/gh.calls" &&
     grep -q '|META|merge-rule|warn|reviewed-commit-unrecorded: merged at the live head$' "$_ws/log" || ok=0
   _teardown
+  [ "$ok" = 1 ]
+}
+
+# The same log from a review run of 0.226.0 or later (or one whose version
+# cannot be read) is no old log: its record step failed or was skipped, so
+# Step 6b blocks with REVIEWED_COMMIT_UNRECORDED and the review runs again.
+test_new_run_with_no_record_blocks() {
+  local ok=1 v
+  for v in 0.226.0 1.0.0 0.226 x; do
+    _setup
+    _old_run_log "$v"
+    _pmg
+    [ "$_rc" = 3 ] && ! _merge_called && ! _comment_posted &&
+      grep -q '|PR-REVIEW|merge-decision|done|blocked: REVIEWED_COMMIT_UNRECORDED$' "$_ws/log" &&
+      ! grep -q 'reviewed-commit-unrecorded' "$_ws/log" || {
+      echo "  $v: rc $_rc" >&2
+      ok=0
+    }
+    _teardown
+  done
   [ "$ok" = 1 ]
 }
 

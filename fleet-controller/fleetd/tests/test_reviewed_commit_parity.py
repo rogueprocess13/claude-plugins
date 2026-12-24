@@ -5,7 +5,8 @@ design D3).
 `orchestration.reviewed_commit` must give the same answer on every fixture
 log of `lib/tests/fixtures/reviewed-commit/`, and that answer must be the one
 `expected.tsv` names. The same holds for "the log has no META|pr-reviewed
-line at all" (the D1 transition) and for the codes of `merge_reviewed_check`
+line at all" and "the latest review run was made by a pipeline before
+0.226.0" (the D1 transition) and for the codes of `merge_reviewed_check`
 against `orchestration.reviewed_check`.
 """
 
@@ -31,10 +32,10 @@ def _rows():
     for line in (FX / 'expected.tsv').read_text().splitlines():
         if not line or line.startswith('#'):
             continue
-        log, repo, number, want, anyline = line.split('\t')
+        log, repo, number, want, anyline, old = line.split('\t')
         out.append((log, '' if repo == '-' else repo, number,
                     None if want == '-' else tuple(want.split(' ')),
-                    anyline == 'yes'))
+                    anyline == 'yes', old == 'yes'))
     return out
 
 
@@ -53,8 +54,8 @@ class TestReviewedCommitParity(unittest.TestCase):
 
     def test_every_fixture_row(self):
         rows = _rows()
-        self.assertGreaterEqual(len(rows), 20)
-        for log, repo, number, want, anyline in rows:
+        self.assertGreaterEqual(len(rows), 30)
+        for log, repo, number, want, anyline, old in rows:
             path = str(FX / log)
             with self.subTest(log=log, repo=repo, number=number):
                 py = orchestration.reviewed_commit(path, repo, number)
@@ -66,6 +67,9 @@ class TestReviewedCommitParity(unittest.TestCase):
                 rc, _ = _bash('_merge_reviewed_none "$@"', path)
                 self.assertEqual(records['none'], not anyline)
                 self.assertEqual(rc == 0, not anyline)
+                rc, _ = _bash('_merge_reviewed_old_run "$@"', path)
+                self.assertEqual(records['old'], old)
+                self.assertEqual(rc == 0, old)
 
     def test_fleetds_recorder_reads_the_same_records(self):
         # D7: the control facts recorder parses the review run on its own
@@ -94,6 +98,14 @@ class TestReviewedCommitParity(unittest.TestCase):
             ('before-start.log', 'acme/app', '12', A, 'main'),
             ('other-pr.log', 'acme/app', '12', A, 'main'),
             ('no-line.log', 'acme/app', '12', A, 'main'),
+            ('old-run.log', 'acme/app', '12', A, 'main'),
+            ('new-run.log', 'acme/app', '12', A, 'main'),
+            ('begin-marker.log', 'acme/app', '12', A, 'main'),
+            ('version-change-new.log', 'acme/app', '12', A, 'main'),
+            ('version-after-run.log', 'acme/app', '12', A, 'main'),
+            ('version-unreadable.log', 'acme/app', '12', A, 'main'),
+            ('old-open-run.log', 'acme/app', '12', A, 'main'),
+            ('old-no-run.log', 'acme/app', '12', A, 'main'),
             ('two-cycles.log', 'acme/app', '12', A, 'main'),
             ('last-wins.log', 'acme/app', '12', 'c' * 40, 'epic/demo'),
         ]

@@ -276,8 +276,10 @@ echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|rereview|info|acme/app#12 reason=REVIE
 ticket stops with `META|gate-stop|fail|REVIEW_HEAD_UNSTABLE: <pr> moved off its reviewed commit
 after <n> re-reviews (<code>)`. `ITERATION` does not count a re-review.
 
-For this one release (owner's decision D1, option A), a log with no `META|pr-reviewed` line at
-all merges at the live head and says so; the next release sends it back to review:
+Step 3 also writes `META|pr-reviewed|info|begin` (not a record). For this one release (owner's
+decision D1, option A) a log with no `META|pr-reviewed` line at all, whose review run a pipeline
+before 0.226.0 made (the last `META|version` or `version-change` line at or before the run's end;
+none or unreadable counts as new), merges at the live head and says so:
 
 ```bash
 echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|merge-rule|warn|reviewed-commit-unrecorded: merged at the live head" >> "$LOG_FILE"

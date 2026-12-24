@@ -43,9 +43,15 @@ _setup() {
   : >"$_ws/gh.calls"
   # Default gh: `pr view` prints a ticket head ref, `pr merge` succeeds.
   _stub_gh 'feat/cre-2' 0 0
+  # A review run made by pipeline 0.225.0 (no record: D1 option A's warn
+  # merge, unless a test adds a record or a newer version). Its find-pr
+  # line comes first so that a test's own run, added after the waiting
+  # line, is the latest.
   cat >"$_ws/log" <<'EOF'
+2026-10-01T00:00:00Z|META|version|info|{"ticket_auto":"0.225.0"}
 2026-10-01T00:00:00Z|META|branch-context|info|base=develop;integration=;source=default;ticket=feat/cre-2;uat-policy=per-ticket;merge-policy=
 2026-10-01T00:00:00Z|META|outcome-label|info|Smooth
+2026-10-01T00:00:01Z|PR-REVIEW|find-pr|start|Finding PR
 2026-10-01T00:00:01Z|PR-REVIEW|pr-review|waiting|Agent launched — Review the PR
 2026-10-01T00:00:01Z|PR-REVIEW|checkout-pr|done|12
 2026-10-01T00:00:02Z|META|phase-route-anchor|info|PR-REVIEW attempt=1
@@ -738,8 +744,9 @@ test_moved_head_is_exit_5_and_no_merge() {
   _teardown
   [ "$ok" = 1 ]
 }
-# D1 option A: a log with no record at all merges at the live head, bound,
-# with the warn line after the merge.
+# D1 option A: a log with no record at all, whose review run pipeline
+# 0.225.0 made, merges at the live head, bound, with the warn line after the
+# merge.
 test_old_log_merges_with_the_warn_line() {
   _setup
   _am
@@ -747,6 +754,29 @@ test_old_log_merges_with_the_warn_line() {
   [ "$_rc" = 0 ] && grep -qx "pr merge 12 --squash --match-head-commit $_OID" "$_ws/gh.calls" &&
     grep -q '|META|merge-rule|warn|reviewed-commit-unrecorded: merged at the live head$' "$_ws/log" || ok=0
   _teardown
+  [ "$ok" = 1 ]
+}
+# A review run made by 0.226.0 or later (its META|version line, a
+# version-change to it, or the `begin` marker Step 3 writes), or one whose
+# version cannot be read, with no record: exit 5, back to review, no merge.
+test_new_run_with_no_record_is_exit_5() {
+  local ok=1 edit
+  for edit in \
+    's/"ticket_auto":"0.225.0"/"ticket_auto":"0.226.0"/' \
+    's/"ticket_auto":"0.225.0"/"ticket_auto":null/' \
+    '/|META|version|info|/d' \
+    '/|PR-REVIEW|find-pr|start|/a 2026-10-01T00:00:01Z|META|pr-reviewed|info|begin' \
+    '/|PR-REVIEW|find-pr|start|/i 2026-10-01T00:00:01Z|META|version-change|warn|0.225.0 -> 0.226.0'; do
+    _setup
+    sed -i "$edit" "$_ws/log"
+    _am
+    if ! { [ "$_rc" = 5 ] && ! _merged && grep -q '|skip|REVIEWED_COMMIT_UNRECORDED: ' "$_ws/log" &&
+      ! grep -q 'reviewed-commit-unrecorded' "$_ws/log"; }; then
+      echo "  $edit: rc $_rc" >&2
+      ok=0
+    fi
+    _teardown
+  done
   [ "$ok" = 1 ]
 }
 # Checks that still run: read again until the wait ends (CHECKS_PENDING);
@@ -884,6 +914,7 @@ _run "epic child: a blocked merge decision is not merged over" test_epic_child_b
 _run "reviewed commit: merge bound, never --auto" test_reviewed_commit_merges_bound_and_never_auto
 _run "reviewed commit: moved head, base, earlier record are exit 5" test_moved_head_is_exit_5_and_no_merge
 _run "reviewed commit: an old log merges with the warn line" test_old_log_merges_with_the_warn_line
+_run "reviewed commit: a new run with no record is exit 5" test_new_run_with_no_record_is_exit_5
 _run "checks: pending waits, failing skips, moved head exit 5" test_checks_wait_and_head_moves
 _run "reviewed commit: a base moved before the merge is exit 5" test_base_moved_before_merge_is_exit_5
 _run "a GitHub ref cannot forge a log line" test_github_ref_cannot_forge_a_log_line

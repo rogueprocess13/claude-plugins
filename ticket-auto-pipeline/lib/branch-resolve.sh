@@ -1090,8 +1090,12 @@ merge_checks_read() {
 #     REVIEWED_COMMIT_UNRECORDED  no record counts
 #     REVIEWED_HEAD_UNREADABLE    the live head is not 40 hex
 #     warn-merge                  the transition (design D1 option A): no
-#                                 record counts and the log has no
-#                                 META|pr-reviewed line at all. The caller
+#                                 record counts, the log has no
+#                                 META|pr-reviewed line at all (not even
+#                                 the `begin` marker Step 3 writes) and its
+#                                 latest review run was provably made by a
+#                                 pipeline before 0.226.0
+#                                 (_merge_reviewed_old_run). The caller
 #                                 merges at the live head and writes
 #                                 META|merge-rule|warn|reviewed-commit-unrecorded:
 #                                 merged at the live head (merge_reviewed_warn)
@@ -1137,6 +1141,55 @@ _merge_reviewed_none() {
   ! awk -F'|' '$2 == "META" && $3 == "pr-reviewed" { found = 1; exit } END { exit !found }' "$_WZ_PATH" 2>/dev/null
 }
 
+# _merge_reviewed_old_run <log> — rc 0 when the latest review run of the
+# log was provably made by a pipeline before 0.226.0, the first that records
+# the reviewed commit (D1 option A applies to such runs only). The run's
+# version is the last `META|version|info|` line (its `"ticket_auto":"X.Y.Z"`)
+# or `META|version-change|warn|<a> -> X.Y.Z` line at or before the run's end
+# (the first PR-REVIEW|pr-review|done| or fail| after the latest
+# PR-REVIEW|find-pr|start; the log's end while the run is open). No run, no
+# version line, or a last line whose version cannot be read: rc 1 (counts as
+# new, fail closed). The twin is fleetd's orchestration.reviewed_records.
+_MERGE_REVIEWED_FIRST_VERSION="0 226 0"
+_merge_reviewed_old_run() {
+  _merge_log_readable "${1:-}" || return 1
+  awk -F'|' -v first="$_MERGE_REVIEWED_FIRST_VERSION" '
+    function vers(s, t) {
+      if (s == "") return ""
+      if (s !~ /^[0-9]+[.][0-9]+[.][0-9]+$/) return ""
+      return s
+    }
+    $2 == "META" && $3 == "version" && $4 == "info" {
+      t = $0; sub(/^[^|]*[|][^|]*[|][^|]*[|][^|]*[|]/, "", t)
+      cur = ""
+      if (match(t, /"ticket_auto":"[0-9]+[.][0-9]+[.][0-9]+"/))
+        cur = substr(t, RSTART + 15, RLENGTH - 16)
+      next
+    }
+    $2 == "META" && $3 == "version-change" && $4 == "warn" {
+      cur = ""
+      if (NF == 5 && match($5, / -> [0-9]+[.][0-9]+[.][0-9]+$/) && $5 ~ /^[^ ]+ -> [^ ]+$/)
+        cur = substr($5, RSTART + 4)
+      next
+    }
+    $2 == "PR-REVIEW" && $3 == "find-pr" && $4 == "start" { run = 1; ended = 0; next }
+    $2 == "PR-REVIEW" && $3 == "pr-review" && ($4 == "done" || $4 == "fail") {
+      if (run && !ended) { ended = 1; runver = cur }
+      next
+    }
+    END {
+      if (!run) exit 1
+      v = ended ? runver : cur
+      if (vers(v) == "") exit 1
+      split(v, a, "."); split(first, b, " ")
+      for (i = 1; i <= 3; i++) {
+        if (a[i] + 0 < b[i] + 0) exit 0
+        if (a[i] + 0 > b[i] + 0) exit 1
+      }
+      exit 1
+    }' "$_WZ_PATH" 2>/dev/null
+}
+
 # _merge_cf_reviewed <owner/repo|""> <n> — prints `<commit> <base>` of
 # fleetd's CONTROL_REVIEWED entry for the pull request (after
 # _merge_cf_load), `stale`, or nothing. Entries are comma-separated
@@ -1167,7 +1220,7 @@ merge_reviewed_check() {
   fi
   if ! rec=$(reviewed_commit "$log" "$repo" "$n"); then
     if [ "$_MERGE_REVIEWED_UNRECORDED" = warn-merge ] && [ -z "${FLEET_CONTROL_FACTS_DIR:-}" ] &&
-      _merge_reviewed_none "$log"; then
+      _merge_reviewed_none "$log" && _merge_reviewed_old_run "$log"; then
       echo warn-merge
     else
       echo REVIEWED_COMMIT_UNRECORDED

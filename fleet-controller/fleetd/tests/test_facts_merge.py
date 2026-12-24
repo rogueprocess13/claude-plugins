@@ -165,7 +165,7 @@ class MergeVerifiesFirst(_Base):
         self.assertIn('|META|pr-auto-merge|skip|REVIEWED_HEAD_MOVED: ',
                       self.text())
         self.assertEqual(self.rec.facts_of(TID)['reviewed'][('o/app', 12)],
-                         {'commit': OID, 'base': 'develop',
+                         {'repo': 'o/app', 'commit': OID, 'base': 'develop',
                           'state': f.REVIEWED_UNREAD, 'review': 5})
 
     def test_f4_a_matching_read_verifies_and_the_merge_goes_on(self):

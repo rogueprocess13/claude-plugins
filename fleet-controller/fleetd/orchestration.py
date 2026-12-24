@@ -1836,7 +1836,9 @@ REVIEWED_REREVIEW_CODES = (REVIEWED_HEAD_MOVED, REVIEWED_BASE_MOVED,
 #: What no record means (design D1, decided 2026-12-24: option A).
 #: `warn-merge` for this one release: a log with no `META|pr-reviewed` line
 #: at all merges at the live head with `REVIEWED_WARN_LINE`. The follow-up
-#: release sets `rereview`. The bash twin is `_MERGE_REVIEWED_UNRECORDED`.
+#: release sets `rereview`. Only a review run that an older pipeline made
+#: (`reviewed_records`' `old`) gets it; a new run with no record is
+#: REVIEWED_COMMIT_UNRECORDED. The bash twin is `_MERGE_REVIEWED_UNRECORDED`.
 REVIEWED_UNRECORDED_ACTION = REVIEWED_WARN_MERGE
 REVIEWED_WARN_LINE = ('|META|merge-rule|warn|reviewed-commit-unrecorded: '
                       'merged at the live head')
@@ -1851,10 +1853,37 @@ _REVIEWED_NUMBER_RE_STRICT = re.compile(r'[1-9][0-9]{0,8}\Z')
 _REVIEWED_BASE_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._/-]*\Z')
 
 
+#: The first pipeline version that records the reviewed commit. A review
+#: run made by an older one is the only kind D1 option A merges with the warn
+#: line; the bash twin is `_MERGE_REVIEWED_FIRST_VERSION`.
+REVIEWED_FIRST_VERSION = (0, 226, 0)
+_VERSION_JSON_RE = re.compile(r'"ticket_auto":"([0-9]+\.[0-9]+\.[0-9]+)"')
+_VERSION_CHANGE_RE = re.compile(r'[^ ]+ -> ([0-9]+\.[0-9]+\.[0-9]+)')
+
+
+def _version_of_line(parts):
+    """`(True, 'X.Y.Z' or '')` for a version line, else `(False, '')`."""
+    if len(parts) >= 4 and parts[1:4] == ['META', 'version', 'info']:
+        found = _VERSION_JSON_RE.search('|'.join(parts[4:]))
+        return True, found.group(1) if found else ''
+    if len(parts) >= 4 and parts[1:4] == ['META', 'version-change', 'warn']:
+        found = (_VERSION_CHANGE_RE.fullmatch(parts[4])
+                 if len(parts) == 5 else None)
+        return True, found.group(1) if found else ''
+    return False, ''
+
+
 def reviewed_records(log_file):
     """The records of the latest review run, `{'records': [(repo, number,
-    commit, base), ...], 'none': <no META|pr-reviewed line at all>}`, or
-    None when the log cannot be read (through `worker_file`).
+    commit, base), ...], 'none': <no META|pr-reviewed line at all>, 'old':
+    <the run was provably made by a pipeline before REVIEWED_FIRST_VERSION>}`,
+    or None when the log cannot be read (through `worker_file`).
+
+    The run's version is that of the last `META|version|info|` line (its
+    `"ticket_auto":"X.Y.Z"`) or `META|version-change|warn|<a> -> X.Y.Z` line
+    at or before the run's end; no run, no such line or one whose version
+    cannot be read is not old (fail closed). The bash twin is
+    `_merge_reviewed_old_run`.
 
     The run starts at the latest `PR-REVIEW|find-pr|start` line and ends at
     the first `PR-REVIEW|pr-review|done|` or `fail|` terminal after it; a
@@ -1865,14 +1894,20 @@ def reviewed_records(log_file):
     if text is None:
         return None
     records, running, ended, seen = [], False, False, False
+    current, run_version = '', ''
     for line in text.split('\n'):
         parts = line.split('|')
+        is_version, version = _version_of_line(parts)
+        if is_version:
+            current = version
+            continue
         if len(parts) >= 4 and parts[1] == 'PR-REVIEW':
             if parts[2] == 'find-pr' and parts[3] == 'start':
                 records, running, ended = [], True, False
                 continue
             if parts[2] == 'pr-review' and parts[3] in ('done', 'fail'):
-                ended = ended or running
+                if running and not ended:
+                    ended, run_version = True, current
                 continue
         if len(parts) >= 3 and parts[1] == 'META' and parts[2] == 'pr-reviewed':
             seen = True
@@ -1892,7 +1927,10 @@ def reviewed_records(log_file):
                 and _REVIEWED_BASE_RE.fullmatch(base)):
             continue
         records.append((repo, number, commit, base))
-    return {'records': records, 'none': not seen}
+    version = run_version if ended else current
+    old = bool(running and version and tuple(
+        int(x) for x in version.split('.')) < REVIEWED_FIRST_VERSION)
+    return {'records': records, 'none': not seen, 'old': old}
 
 
 def _reviewed_pick(reviewed, repo, number):
@@ -1918,8 +1956,9 @@ def reviewed_commit(log_file, repo, number):
 
 def reviewed_check(inputs):
     """The code of `merge_reviewed_check` for `inputs` once `inputs.live`
-    is filled (its `oid` and `base`): `ok`, `warn-merge` (no record and no
-    `META|pr-reviewed` line at all, D1 option A, flag off only),
+    is filled (its `oid` and `base`): `ok`, `warn-merge` (no record, no
+    `META|pr-reviewed` line at all and a latest review run made by a
+    pipeline before 0.226.0, D1 option A, flag off only),
     REVIEWED_HEAD_MOVED, REVIEWED_BASE_MOVED, REVIEWED_COMMIT_UNRECORDED or
     REVIEWED_HEAD_UNREADABLE. With FLEET_CONTROL_FACTS on (`inputs.control`
     set, design D7) fleetd's own `reviewed` fact must equal the live pair
@@ -1935,7 +1974,8 @@ def reviewed_check(inputs):
     if record is None:
         if (REVIEWED_UNRECORDED_ACTION == REVIEWED_WARN_MERGE
                 and inputs.control is None and inputs.reviewed is not None
-                and inputs.reviewed.get('none')):
+                and inputs.reviewed.get('none')
+                and inputs.reviewed.get('old')):
             return REVIEWED_WARN_MERGE
         return REVIEWED_COMMIT_UNRECORDED
     if record[0] != head:

@@ -221,6 +221,11 @@ def agent_lines(case='', reviewed='match', target='base'):
            'other-pr': f'{repo}#13 {SHA} {base}',
            'head-unreadable': f'{repo}#12 {SHA} {base}'}.get(reviewed)
     lines = []
+    # The version of the pipeline that ran the review (D1 option A: only a
+    # run made before 0.226.0 with no record merges with the warn line).
+    version = {'none-old': '0.225.4', 'none-new': '0.226.0'}.get(reviewed)
+    if version:
+        lines.append(f'{TS}0Z|META|version|info|{{"ticket_auto":"{version}"}}')
     if reviewed == 'earlier-review':
         lines.append(f'{TS}0Z|META|pr-reviewed|info|acme/app#12 {SHA} {base}')
     lines.append(start)

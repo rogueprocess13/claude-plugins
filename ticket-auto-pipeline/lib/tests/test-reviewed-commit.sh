@@ -32,20 +32,22 @@ A=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 B=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 
 test_every_fixture_row() {
-  local ok=1 n=0 log repo num want any got have
-  while IFS=$'\t' read -r log repo num want any; do
+  local ok=1 n=0 log repo num want any old got have was
+  while IFS=$'\t' read -r log repo num want any old; do
     case "$log" in "" | "#"*) continue ;; esac
     [ "$repo" != - ] || repo=""
     got=$(reviewed_commit "$FX/$log" "$repo" "$num") || got=-
     have=yes
     ! _merge_reviewed_none "$FX/$log" || have=no
-    if [ "$got" != "$want" ] || [ "$have" != "$any" ]; then
-      echo "  $log $repo $num: want '$want' ($any), got '$got' ($have)" >&2
+    was=no
+    ! _merge_reviewed_old_run "$FX/$log" || was=yes
+    if [ "$got" != "$want" ] || [ "$have" != "$any" ] || [ "$was" != "$old" ]; then
+      echo "  $log $repo $num: want '$want' ($any, old $old), got '$got' ($have, old $was)" >&2
       ok=0
     fi
     n=$((n + 1))
   done <"$FX/expected.tsv"
-  [ "$n" -ge 20 ] && [ "$ok" = 1 ]
+  [ "$n" -ge 30 ] && [ "$ok" = 1 ]
 }
 
 test_check_codes() {
@@ -58,7 +60,14 @@ test_check_codes() {
     "REVIEWED_HEAD_UNREADABLE:$(merge_reviewed_check "$FX/one-record.log" acme/app 12 "${A^^}" main)" \
     "REVIEWED_COMMIT_UNRECORDED:$(merge_reviewed_check "$FX/before-start.log" acme/app 12 "$A" main)" \
     "REVIEWED_COMMIT_UNRECORDED:$(merge_reviewed_check "$FX/other-pr.log" acme/app 12 "$A" main)" \
-    "warn-merge:$(merge_reviewed_check "$FX/no-line.log" acme/app 12 "$A" main)" \
+    "warn-merge:$(merge_reviewed_check "$FX/old-run.log" acme/app 12 "$A" main)" \
+    "warn-merge:$(merge_reviewed_check "$FX/version-after-run.log" acme/app 12 "$A" main)" \
+    "REVIEWED_COMMIT_UNRECORDED:$(merge_reviewed_check "$FX/no-line.log" acme/app 12 "$A" main)" \
+    "REVIEWED_COMMIT_UNRECORDED:$(merge_reviewed_check "$FX/new-run.log" acme/app 12 "$A" main)" \
+    "REVIEWED_COMMIT_UNRECORDED:$(merge_reviewed_check "$FX/begin-marker.log" acme/app 12 "$A" main)" \
+    "REVIEWED_COMMIT_UNRECORDED:$(merge_reviewed_check "$FX/version-change-new.log" acme/app 12 "$A" main)" \
+    "REVIEWED_COMMIT_UNRECORDED:$(merge_reviewed_check "$FX/version-unreadable.log" acme/app 12 "$A" main)" \
+    "REVIEWED_COMMIT_UNRECORDED:$(merge_reviewed_check "$FX/old-no-run.log" acme/app 12 "$A" main)" \
     "REVIEWED_COMMIT_UNRECORDED:$(merge_reviewed_check /nonexistent acme/app 12 "$A" main)"; do
     [ "${got%%:*}" = "${got#*:}" ] || {
       echo "  want ${got%%:*}, got ${got#*:}" >&2
@@ -75,7 +84,7 @@ test_check_codes() {
 # then a re-review too.
 test_strict_value_rereviews_an_old_log() {
   local got
-  got=$(_MERGE_REVIEWED_UNRECORDED=rereview merge_reviewed_check "$FX/no-line.log" acme/app 12 "$A" main)
+  got=$(_MERGE_REVIEWED_UNRECORDED=rereview merge_reviewed_check "$FX/old-run.log" acme/app 12 "$A" main)
   [ "$got" = REVIEWED_COMMIT_UNRECORDED ]
 }
 
@@ -85,7 +94,7 @@ test_control_fact_is_the_stricter() {
   local ok=1 ws got
   ws=$(mktemp -d)
   cp "$FX/one-record.log" "$ws/T-1-pipeline.log"
-  cp "$FX/no-line.log" "$ws/T-2-pipeline.log"
+  cp "$FX/old-run.log" "$ws/T-2-pipeline.log"
   _facts() { printf 'CONTROL_FACTS_V=1\nCONTROL_FACTS_STATE=ok\nCONTROL_REVIEWED=%s\n' "$2" >"$ws/$1.facts"; }
   _facts T-1 "acme/app#12:$A:main"
   got=$(FLEET_CONTROL_FACTS_DIR="$ws" merge_reviewed_check "$ws/T-1-pipeline.log" acme/app 12 "$A" main T-1 2>/dev/null)
@@ -107,6 +116,15 @@ test_control_fact_is_the_stricter() {
   [ "$got" = REVIEWED_COMMIT_UNRECORDED ] || ok=0
   rm -rf "$ws"
   [ "$ok" = 1 ]
+}
+
+# Step 3 of the PR review writes the `begin` marker right after the line
+# that starts the review run, so a run whose record step fails is never
+# taken for an old log (D1 option A).
+test_step3_writes_the_begin_marker() {
+  local skill="$LIB_DIR/../skills/ticket-pr-review/SKILL.md"
+  grep -A1 -x 'bash ~/.claude/skills/lib/plog.sh PR-REVIEW find-pr start "Finding PR"' "$skill" |
+    grep -qx 'bash ~/.claude/skills/lib/plog.sh META pr-reviewed info begin'
 }
 
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do _run "$t"; done

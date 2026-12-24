@@ -50,7 +50,14 @@ next.md Step 39).
 - Owner's decision D1, option A, for this one release: a log with no
   `META|pr-reviewed` line at all (a ticket under way at the upgrade) merges
   at the live head and writes `META|merge-rule|warn|reviewed-commit-unrecorded:
-  merged at the live head`. The next release makes it a re-review.
+  merged at the live head`, but only when its latest review run was made by
+  a pipeline before 0.226.0 (the last `META|version` or `META|version-change`
+  line at or before the run's end). Step 3 of the PR review now writes
+  `META|pr-reviewed|info|begin` at the start of the run. A run of 0.226.0 or
+  later, or one whose version cannot be read, with no record is
+  `REVIEWED_COMMIT_UNRECORDED` and goes back to review (push security
+  review: a new review whose record step failed or was skipped never merges
+  at the live head). The next release makes every such log a re-review.
 - With `FLEET_CONTROL_FACTS` on, fleetd records a `reviewed` fact: stored at
   the review's reap as `unread`, with the review worker's generation, and
   filled in by fleetd's own read (`match` or `stale`). A log record that

@@ -208,15 +208,20 @@ class TestAutoMerge(unittest.TestCase):
     PR = REVIEW_OPEN + '\n' + PR_LINE + '\n' + REVIEW_OK
 
     # The head commit and base the fake GitHub answers. The log has no
-    # META|pr-reviewed line (an old log, D1 option A): it merges at that
-    # head with the warn line (merge-at-reviewed-commit).
+    # META|pr-reviewed line and its review run pipeline 0.225.0 made (an
+    # old log, D1 option A): it merges at that head with the warn line
+    # (merge-at-reviewed-commit).
     OID = 'c' * 40
+    VERSION = ('2026-09-03T09:00:00Z|META|version|info|'
+               '{"ticket_auto":"0.225.0"}')
+    FIND_PR = '2026-09-03T10:04:30Z|PR-REVIEW|find-pr|start|Finding PR'
+    PR = REVIEW_OPEN + '\n' + FIND_PR + '\n' + PR_LINE + '\n' + REVIEW_OK
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.log = Path(self._tmp.name) / 'CRE-2-pipeline.log'
         self.log.write_text('\n'.join([
-            self.BRANCH, self.OUTCOME, self.PR]) + '\n')
+            self.VERSION, self.BRANCH, self.OUTCOME, self.PR]) + '\n')
         # CI of the commit (every pull request since merge-at-reviewed-
         # commit): green, never a real gh.
         checks = mock.patch.object(orchestration, 'epic_checks',
@@ -307,7 +312,8 @@ class TestAutoMerge(unittest.TestCase):
 
     def _mode_log(self, *modes, outcome='Smooth', tail=()):
         """Rewrite the log with these recorded modes, in order."""
-        lines = [f'2026-09-03T08:59:00Z|META|autonomy|info|{m}' for m in modes]
+        lines = [self.VERSION]
+        lines += [f'2026-09-03T08:59:00Z|META|autonomy|info|{m}' for m in modes]
         lines.append(self.BRANCH)
         if outcome is not None:
             lines.append(
@@ -513,7 +519,8 @@ class TestAutoMerge(unittest.TestCase):
 
     def test_the_latest_branch_context_is_the_record(self):
         self.log.write_text(
-            self.BRANCH.replace('feat/cre-2', 'feat/old') + '\n'
+            self.VERSION + '\n'
+            + self.BRANCH.replace('feat/cre-2', 'feat/old') + '\n'
             + self.BRANCH + '\n' + self.OUTCOME + '\n' + self.PR + '\n')
         result = orchestration.run_auto_merge({'kind': 'auto_merge'},
                                               self._ctx())

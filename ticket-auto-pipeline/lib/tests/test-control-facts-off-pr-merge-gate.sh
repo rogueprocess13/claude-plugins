@@ -123,6 +123,11 @@ EOF
       if [ "$labels" != - ]; then
         for l in ${labels//,/ }; do echo "2026-07-01T09:10:00Z|META|outcome-label|info|$l"; done
       fi
+      # A review run that pipeline 0.225.0 made, with no reviewed-commit
+      # record (merge-at-reviewed-commit D1 option A: such a log merges at
+      # the live head with the warn line, as these cases were recorded).
+      echo '2026-07-01T09:00:00Z|META|version|info|{"ticket_auto":"0.225.0"}'
+      echo '2026-07-01T09:20:00Z|PR-REVIEW|find-pr|start|Finding PR'
     } >"$log"
     local n
     n=$(wc -l <"$log")

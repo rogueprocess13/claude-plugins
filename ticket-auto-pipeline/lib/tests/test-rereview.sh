@@ -143,9 +143,12 @@ is "no start point: the whole log" "$(field "$out" CYCLE)" 3
 
 # ── detect-resume.sh: STEP_4_6, ITERATION unchanged ────────────────────────
 dr_root="$W/root"
-mkdir -p "$dr_root/logs"
+mkdir -p "$dr_root/logs" "$W/home"
 dr() {
-  (cd "$dr_root" && REPOS_ROOT="$dr_root" bash "$DR" T-1 2>/dev/null) |
+  # This checkout's lib and a scratch HOME: no synced ~/.claude/skills/lib
+  # is needed (CI has none) and none is read.
+  (cd "$dr_root" && HOME="$W/home" CLAUDE_SKILLS_LIB="$PLUGIN/lib" REPOS_ROOT="$dr_root" \
+    bash "$DR" T-1 2>/dev/null) |
     sed -n "s/^  $1: *//p"
 }
 dr_log() {

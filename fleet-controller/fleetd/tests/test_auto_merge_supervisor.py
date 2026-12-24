@@ -1287,14 +1287,28 @@ class RereviewRouteTest(_Base):
 
     def test_a_log_with_no_record_merges_with_the_warn_line(self):
         # D1 option A, this release (task 4.6): no META|pr-reviewed line at
-        # all merges at the live head and says so; no re-review.
-        self._ticket(reviewed='none')
+        # all, in a review run pipeline 0.225.4 made, merges at the live head
+        # and says so; no re-review.
+        self._ticket(reviewed='none-old')
         decision = self._act()
         self.assertEqual(decision.step_id, 'STEP_5')
         self.assertEqual(len(self._gh_calls('pr merge')), 1)
         self.assertIn('|META|merge-rule|warn|reviewed-commit-unrecorded: '
                       'merged at the live head', self._log())
         self.assertNotIn('|META|rereview|', self._log())
+
+    def test_a_new_run_with_no_record_goes_back_to_review(self):
+        # A review run of 0.226.0 (or one whose version cannot be read)
+        # whose record step failed: no merge, back to the PR review.
+        for reviewed in ('none-new', 'none'):
+            with self.subTest(reviewed=reviewed):
+                self._ticket(reviewed=reviewed)
+                decision = self._act()
+                self.assertEqual(decision.step_id, 'STEP_4_6')
+                self.assertEqual(len(self._gh_calls('pr merge')), 0)
+                self.assertIn('reason=REVIEWED_COMMIT_UNRECORDED',
+                              self._log())
+                self.assertNotIn('reviewed-commit-unrecorded', self._log())
 
 
 class ReviewTerminalTest(_Base):
