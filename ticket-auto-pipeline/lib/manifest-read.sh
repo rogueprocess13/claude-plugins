@@ -66,6 +66,9 @@ fi
 # log-dir.sh — the per-ticket state dir resolver (state-root-anchor).
 declare -f ticket_log_dir_or >/dev/null 2>&1 ||
   source "$(dirname "${BASH_SOURCE[0]}")/log-dir.sh" 2>/dev/null || true
+# env-branches.sh — each repo's branch for a ticket (environment-branches).
+declare -f repo_branch_for_ticket >/dev/null 2>&1 ||
+  source "$(dirname "${BASH_SOURCE[0]}")/env-branches.sh" 2>/dev/null || true
 
 # Leading `_` is allowed (and only meaningful) on an initiative name — the
 # reserved `_adhoc` initiative (tracker-approval-by-script) must pass this
@@ -511,6 +514,27 @@ ticket_pipeline_pr_refs() {
   return 0
 }
 
+# _mr_want_base <log view> <owner/repo> — the base a merge of this repo's pull
+# request must have: repo_branch_for_ticket (lib/env-branches.sh) over the
+# last META|branch-context line's base=, source= and env=. An environment repo
+# of REPO_ENV_BRANCHES has its own branch, so a merge into its work branch is
+# a merge, not merged-other-base. Nothing printed: no base recorded.
+_mr_want_base() {
+  local log_view="$1" repo="$2" bctx base src env
+  bctx=$(grep '|META|branch-context|info|' "$log_view" 2>/dev/null | tail -1 | _mr_field5 |
+    tr ';' '\n') || bctx=""
+  base=$(sed -n 's/^base=//p' <<<"$bctx" | head -1)
+  [ -n "$base" ] || return 0
+  src=$(sed -n 's/^source=//p' <<<"$bctx" | head -1)
+  env=$(sed -n 's/^env=//p' <<<"$bctx" | head -1)
+  if [ -z "$repo" ] || ! declare -f repo_branch_for_ticket >/dev/null 2>&1; then
+    printf '%s\n' "$base"
+    return 0
+  fi
+  repo_branch_for_ticket "$repo" --base "$base" --source "$src" --env "$env" ||
+    printf '%s\n' "$base"
+}
+
 # _mr_multi_merge_state <TID> <workspace> <log view> <refs>
 # ticket_pipeline_merge_state for a multi-repo ticket: <refs> is what
 # ticket_pipeline_pr_refs printed. Each pull request is judged by the same
@@ -529,12 +553,11 @@ _mr_multi_merge_state() {
     return 1
   }
   runs_view="$_WZ_PATH"
-  want_base=$(grep '|META|branch-context|info|' "$log_view" 2>/dev/null | tail -1 | _mr_field5 |
-    tr ';' '\n' | sed -n 's/^base=//p' | head -1) || want_base=""
 
   local ln pr repo seen state base uniq states=" "
   while IFS=$'\t' read -r ln pr repo; do
     seen=""
+    want_base=$(_mr_want_base "$log_view" "$repo")
     if [ -f "$runs_file" ]; then
       seen=$(jq -rRs --arg tid "$tid" --arg pr "$pr" --arg repo "$repo" '
         [split("\n")[] | fromjson? | objects
@@ -765,8 +788,7 @@ ticket_pipeline_merge_state() {
   case "$gh_state" in
   merged)
     local want_base
-    want_base=$(grep '|META|branch-context|info|' "$log_view" 2>/dev/null | tail -1 | _mr_field5 |
-      tr ';' '\n' | sed -n 's/^base=//p' | head -1) || want_base=""
+    want_base=$(_mr_want_base "$log_view" "$(printf '%s\n' "$pr_ref" | cut -f3)")
     if [ -n "$gh_base" ] && [ -n "$want_base" ] && [ "$gh_base" != "$want_base" ]; then
       echo "merged-other-base"
       return 1

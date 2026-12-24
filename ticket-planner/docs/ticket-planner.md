@@ -839,7 +839,10 @@ then `master`. One shared answer is persisted and recorded as
 `META|base-branch-source|done|detected:<repo>=<branch>,...`. With no pinned repos the base is
 `BASE_BRANCH` (`...|done|project`), else `develop` (`...|done|default`). `BASE_BRANCH` is read when
 Epic Gen first resolves the base; the persisted answer is reused after that. An invalid
-`BASE_BRANCH` is ignored. Repos that disagree
+`BASE_BRANCH` is ignored. A repo listed in `REPO_ENV_BRANCHES` (an environment repo, whose
+branches are environments; `lib/env-branches.sh`, a copy of ticket-auto-pipeline's) is left out
+of the detection and of the check of an explicit base: it gets no epic branch, and its tickets use
+its work branch. When only such repos are pinned, the base is the no-repo answer. Repos that disagree
 (`BASE_BRANCH_AMBIGUOUS`), a repo with no candidate or no checkout, or an explicit base a repo
 lacks (`BASE_BRANCH_UNRESOLVED`) make prompt rendering fail, so Epic Gen stops before any
 Linear write. The message names each repo's result; the fix is `resume <ID> --base-branch <name>`.

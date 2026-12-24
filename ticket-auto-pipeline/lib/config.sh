@@ -79,6 +79,15 @@ unset _cfg_log_dir _cfg_log_dir_lib
 BASE_BRANCH="${BASE_BRANCH:-develop}"
 BRANCH_PREFIX="${BRANCH_PREFIX:-feat/}"
 
+# Repositories whose branches are environments (REPO_ENV_BRANCHES,
+# environment-branches): repo_branch_for_ticket <repo> gives each repo's
+# branch for the ticket. Empty or unset: BASE_BRANCH for every repo.
+if ! declare -f repo_branch_for_ticket >/dev/null 2>&1 &&
+  [ -f "$(dirname "${BASH_SOURCE[0]}")/env-branches.sh" ]; then
+  # shellcheck source=env-branches.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/env-branches.sh"
+fi
+
 # ── ticket-verify isolated worktrees + single-flight lock ──────────────────
 # Consumed by: lib/verify-worktree.sh, lib/verify-lock.sh.
 

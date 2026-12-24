@@ -383,6 +383,32 @@ _ms_log M-6 '2026-01-02T00:00:00Z|META|manual-merge|info|not-needed o/b#2'
 _ms_expect "not-needed for another number changes nothing" M-6 open 1
 _ms_log M-6 '2026-01-02T00:00:00Z|META|manual-merge|info|not-needed o/b#22'
 _ms_expect "a PR marked not-needed is left out" M-6 merged 0
+
+# environment-branches: an environment repo's merge into its work branch is a
+# merge, not merged-other-base, so merge-observed fires and blocked-by releases.
+_MS_ENV='cloud-config=local:demo:uat'
+_ms_reset
+_ms_log E-1 "$_MS_CTX" "$(_mp_pr 1 bom 11)" "$(_mp_pr 2 cloud-config 22)" "$_MS_DONE"
+_mp_ev E-1 bom 11 merged develop
+_mp_ev E-1 cloud-config 22 merged local
+REPO_ENV_BRANCHES="$_MS_ENV" _ms_expect "mixed ticket: bom into develop, cloud-config into local -> released" E-1 merged 0
+REPO_ENV_BRANCHES="" _ms_expect "no setting: cloud-config into local is another base" E-1 merged-other-base 1
+_ms_reset
+_ms_log E-2 "$_MS_CTX" "$(_mp_pr 1 bom 11)" "$(_mp_pr 2 cloud-config 22)" "$_MS_DONE"
+_mp_ev E-2 bom 11 merged develop
+_mp_ev E-2 cloud-config 22 merged develop
+REPO_ENV_BRANCHES="$_MS_ENV" _ms_expect "mixed ticket: cloud-config into develop is another base" E-2 merged-other-base 1
+_ms_reset
+_ms_log E-3 '2026-01-01T00:00:00Z|META|branch-context|info|base=develop;integration=;source=default;ticket=feat/x;uat-policy=per-ticket;merge-policy=;env=demo' \
+  "$(_mp_pr 1 cloud-config 5)" "$_MS_DONE"
+_mp_ev E-3 cloud-config 5 merged demo
+REPO_ENV_BRANCHES="$_MS_ENV" _ms_expect "one repo, env=demo, merged into demo -> released" E-3 merged 0
+_ms_reset
+_ms_log E-4 '2026-01-01T00:00:00Z|META|branch-context|info|base=local;integration=local;source=flag;ticket=feat/x;uat-policy=per-ticket;merge-policy=;env=' \
+  "$(_mp_pr 1 bom 3)" "$(_mp_pr 2 cloud-config 4)" "$_MS_DONE"
+_mp_ev E-4 bom 3 merged local
+_mp_ev E-4 cloud-config 4 merged local
+REPO_ENV_BRANCHES="$_MS_ENV" _ms_expect "--branch local: every repo into local -> released" E-4 merged 0
 _ms_reset
 _ms_log M-7 "$_MS_CTX" "$(_mp_pr 1 a 11)" "$(_mp_pr 2 b 22)" '2026-01-02T00:00:00Z|META|manual-merge|info|not-needed o/b#22' "$_MS_DONE"
 _ms_expect "not-needed is no merge record for the other PR" M-7 unknown 1

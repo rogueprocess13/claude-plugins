@@ -94,4 +94,11 @@
 # D7, option A). An older pipeline has no such mode, the answer is read as
 # "could not be read", and every pull request waits for a person's merge.
 # Rebuild FLEET_SCRIPT_ROOT after upgrading.
-ticket-auto-pipeline	0.227.0
+# ticket-auto-pipeline 0.228.0: fleetd (0.144.0) gives each repository of a
+# ticket its own base when REPO_ENV_BRANCHES lists environment repos
+# (environment-branches), and passes `--env` and `--source` to
+# `pr-set-merge.sh --control`. An older pipeline refuses those options, so
+# no pull request set of a ticket whose record has an environment is merged
+# and, after 24 hours, a person is told. Rebuild FLEET_SCRIPT_ROOT after
+# upgrading.
+ticket-auto-pipeline	0.228.0

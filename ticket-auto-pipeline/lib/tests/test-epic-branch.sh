@@ -1577,6 +1577,55 @@ _run "epic_branch_children_done: a cancelled cleanup ticket still blocks its dep
 # test-manifest-read.sh/test-fleet-detect-new.sh) asserted retired behavior
 # and are removed rather than adapted.
 
+# ── environment-branches (D4): an environment repo gets no epic branch ──────
+echo ""
+echo "=== Environment repos ==="
+echo ""
+
+# A git and gh stub that records every call: a listed repo must see none.
+ENV_STUB_DIR=$(mktemp -d)
+mkdir -p "$ENV_STUB_DIR/bin" "$ENV_STUB_DIR/cloud-config"
+for _t in git gh; do
+  printf '#!/bin/sh\necho "%s $*" >>"%s/calls.log"\nexit 1\n' "$_t" "$ENV_STUB_DIR" >"$ENV_STUB_DIR/bin/$_t"
+  chmod +x "$ENV_STUB_DIR/bin/$_t"
+done
+
+_env_skip_case() { # function, then its args after the epic id
+  local fn="$1" out rc=0
+  shift
+  : >"$ENV_STUB_DIR/calls.log"
+  out=$(REPO_ENV_BRANCHES='Cloud-Config=local:demo:uat' PATH="$ENV_STUB_DIR/bin:$PATH" \
+    "$fn" "CRE-100" "$ENV_STUB_DIR/cloud-config" "$@" 2>/dev/null) || rc=$?
+  [ "$rc" -eq 0 ] &&
+    [ "$out" = "epic-branch: cloud-config is an environment repo: no epic branch" ] &&
+    [ ! -s "$ENV_STUB_DIR/calls.log" ]
+}
+_run "env repo: ensure_epic_branch skips, one line, no git or gh call" _env_skip_case ensure_epic_branch
+_run "env repo: epic_branch_sync skips, one line, no git or gh call" _env_skip_case epic_branch_sync
+_run "env repo: epic_branch_open_pr skips, one line, no git or gh call" _env_skip_case epic_branch_open_pr "" ""
+
+_env_open_pr_state() {
+  EPIC_BRANCH_PR_STATE=open
+  REPO_ENV_BRANCHES='cloud-config=local:demo' epic_branch_open_pr CRE-100 "$ENV_STUB_DIR/cloud-config" >/dev/null 2>&1
+  [ "$EPIC_BRANCH_PR_STATE" = none ]
+}
+_run "env repo: epic_branch_open_pr leaves EPIC_BRANCH_PR_STATE=none" _env_open_pr_state
+
+_env_not_listed() { # a repo that is not listed is not skipped (it fails as before: not a git repo)
+  local out rc=0
+  out=$(REPO_ENV_BRANCHES='platform=local:demo' ensure_epic_branch CRE-100 "$ENV_STUB_DIR/cloud-config" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] && ! grep -q 'environment repo' <<<"$out"
+}
+_run "env repo: an unlisted repo is not skipped" _env_not_listed
+
+_env_empty() {
+  local out rc=0
+  out=$(REPO_ENV_BRANCHES='' ensure_epic_branch CRE-100 "$ENV_STUB_DIR/cloud-config" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] && ! grep -q 'environment repo' <<<"$out"
+}
+_run "env repo: empty REPO_ENV_BRANCHES changes nothing" _env_empty
+rm -rf "$ENV_STUB_DIR"
+
 # ── Cleanup mock gh dirs ─────────────────────────────────────────────────────
 # The fixture cleanup is done via mktemp (system cleans /tmp eventually).
 # Mock gh dirs are in FIXTURE_DIR or MOCK_GH_DIR which are under /tmp.
