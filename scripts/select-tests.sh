@@ -11,7 +11,8 @@
 # The reason for each changed path goes to stderr.
 #
 # Usage: select-tests.sh [--base REF] [--files FILE]
-#   --base REF    changed paths are `git diff --name-only REF HEAD`
+#   --base REF    changed paths are `git diff --name-only --no-renames REF
+#                 HEAD`: a moved file counts at its old path and its new one
 #   --files FILE  changed paths, one per line ("-" = stdin, the default)
 # Exit 0 with a selection, 2 on usage or a failed git diff. A caller that
 # gets a non-zero exit must run everything.
@@ -135,7 +136,9 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ -n "$BASE" ]; then
-  if ! CHANGED=$(git diff --name-only "$BASE" HEAD); then
+  # --no-renames: a move is listed as the path that went and the path that
+  # came, so the plugin a file left runs its tests too.
+  if ! CHANGED=$(git diff --name-only --no-renames "$BASE" HEAD); then
     echo "select-tests.sh: git diff against '$BASE' failed" >&2
     exit 2
   fi

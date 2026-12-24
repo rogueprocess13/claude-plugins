@@ -133,6 +133,35 @@ got=$(cd "$R" && bash "$SEL" --base HEAD~1 2>/dev/null)
 (cd "$R" && bash "$SEL" --base no-such-ref >/dev/null 2>&1)
 [ $? -eq 2 ] && ok "a bad --base ref exits 2 (the caller runs everything)" || bad "bad ref did not exit 2"
 
+# A moved file changes two places: the one it left and the one it arrived at.
+# The old path must reach the rules too, or the tests of the plugin the file
+# left (which may still source the old path) are not selected.
+(
+  cd "$R" &&
+    mkdir -p fleet-controller/lib ticket-planner/lib scripts &&
+    printf 'one\ntwo\nthree\nfour\n' >fleet-controller/lib/x.sh &&
+    printf 'five\nsix\nseven\neight\n' >scripts/foo.sh &&
+    git add . &&
+    git commit -qm three &&
+    git mv fleet-controller/lib/x.sh ticket-planner/lib/x.sh &&
+    git commit -qm four &&
+    git mv scripts/foo.sh grill-me/lib/foo.sh &&
+    git commit -qm five
+) || bad "fixture repo setup for the moved files failed"
+got=$(cd "$R" && git -c diff.renames=true diff --name-only HEAD~2 HEAD~1)
+[ "$got" = "ticket-planner/lib/x.sh" ] && ok "fixture: plain git diff lists a moved file by its new path only" ||
+  bad "fixture: git diff did not detect the move, got [$got]"
+got=$(cd "$R" && git checkout -q HEAD~1 && bash "$SEL" --base HEAD~1 2>"$TMP/why-mv.txt")
+case " $got " in
+*" fleet-controller/ "*" ticket-planner/ "*) ok "a file moved out of fleet-controller selects fleet-controller's tests" ;;
+*) bad "a file moved from fleet-controller to ticket-planner gave [$got]" ;;
+esac
+grep -q "fleet-controller/lib/x.sh -> fleet-controller" "$TMP/why-mv.txt" &&
+  ok "the old path of a moved file is given its own reason" || bad "reasons: $(cat "$TMP/why-mv.txt")"
+got=$(cd "$R" && git checkout -q - && bash "$SEL" --base HEAD~1 2>/dev/null)
+[ "$got" = all ] && ok "a file moved out of scripts/ into a plugin runs everything" ||
+  bad "a file moved from scripts/ to grill-me gave [$got]"
+
 echo "=== the map matches the repo ==="
 plugins_script=$(sed -n 's/^PLUGINS=(\(.*\))$/\1/p' "$SEL" | tr ' ' '\n' | sort)
 plugins_disk=$(cd "$ROOT" && for d in */.claude-plugin/plugin.json; do echo "${d%%/*}"; done | sort)
