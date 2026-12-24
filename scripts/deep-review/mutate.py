@@ -6,7 +6,10 @@ For a few code files of the unit, this script changes one line at a time
 (flips a comparison, an exit code, a boolean), runs the test files that name
 the changed file, and records whether any of them noticed. It works in a
 separate checkout (--sandbox), never in the repository itself, runs one test
-at a time, and stops at a time budget. No model is involved.
+at a time, and stops at a time budget. A changed line may break a clean-up
+step, so each test runs with an allow-listed environment, a scratch HOME and
+temp folder and, where bubblewrap works, a read-only file system outside the
+checkout. No model is involved.
 
 Usage: mutate.py --root DIR --sandbox DIR --unit U --out FILE
                  [--state DIR] [--files N] [--per-file N] [--budget SECONDS]
@@ -25,6 +28,7 @@ import os
 import random
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -69,27 +73,45 @@ HEREDOC = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
 SLOW_TEST = 120.0  # seconds: slower tests are left out of the sample
 DEFAULT_SECONDS = 20.0
 CHILD = None  # the test that is running, so a signal can stop it
+JAIL = []  # the bubblewrap prefix, set in main()
+
+
+KEEP_ENV = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "USER", "LOGNAME", "SHELL", "TZ")
 
 
 def test_env(sandbox):
-    """The tests' environment: a scratch home and temp folder beside the
-    checkout, so a changed line that breaks a clean-up step cannot reach the
-    person's own files, and the checkout's own libraries, not an installed
-    copy, so the changed line is the one that runs."""
+    """The tests' environment, built from a short allow-list: no token, agent
+    socket or fleet setting of the person reaches a changed line. HOME, the
+    temp folder and the git config are scratch copies beside the checkout, and
+    the libraries are the checkout's own, not an installed copy, so the changed
+    line is the one that runs."""
     scratch = sandbox.rstrip("/") + ".scratch"
     for sub in ("home", "tmp", "ticket-tmp"):
         os.makedirs(os.path.join(scratch, sub), exist_ok=True)
-    real_home = os.path.expanduser("~")
-    env = dict(os.environ)
-    env.update(HOME=scratch + "/home", TMPDIR=scratch + "/tmp", TICKET_TMP_DIR=scratch + "/ticket-tmp", PYTHONDONTWRITEBYTECODE="1")
-    env["PATH"] = os.path.dirname(os.path.realpath(sys.executable)) + os.pathsep + env.get("PATH", "")
-    env.setdefault("PYTHONUSERBASE", os.path.join(real_home, ".local"))
-    if os.path.isfile(os.path.join(real_home, ".gitconfig")):
-        env.setdefault("GIT_CONFIG_GLOBAL", os.path.join(real_home, ".gitconfig"))
+    gitconfig = os.path.join(scratch, "home", ".gitconfig")
+    with open(gitconfig, "w", encoding="utf-8") as fh:
+        fh.write("[user]\n\tname = deep-review\n\temail = deep-review@example.invalid\n[init]\n\tdefaultBranch = main\n")
+    env = {k: os.environ[k] for k in KEEP_ENV if k in os.environ}
+    env.update(HOME=scratch + "/home", TMPDIR=scratch + "/tmp", TICKET_TMP_DIR=scratch + "/ticket-tmp", GIT_CONFIG_GLOBAL=gitconfig, PYTHONDONTWRITEBYTECODE="1")
+    env["PATH"] = os.path.dirname(os.path.realpath(sys.executable)) + os.pathsep + env.get("PATH", "/usr/bin:/bin")
+    env["PYTHONUSERBASE"] = os.path.join(os.path.expanduser("~"), ".local")  # read, never written
     lib = os.path.join(sandbox, "ticket-auto-pipeline", "lib")
     if os.path.isdir(lib):
         env["CLAUDE_SKILLS_LIB"] = lib
     return env
+
+
+def jail(sandbox):
+    """A bubblewrap prefix: the whole file system read-only, only the checkout
+    and its scratch folder writable, /tmp a scratch folder. Empty when bwrap is
+    missing, does not work here, or DEEP_REVIEW_NO_BWRAP is set; the scratch
+    environment above is then the only fence, and main() says so."""
+    scratch = sandbox.rstrip("/") + ".scratch"
+    if os.environ.get("DEEP_REVIEW_NO_BWRAP") or not shutil.which("bwrap"):
+        return []
+    cmd = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--bind", scratch + "/tmp", "/tmp", "--bind", sandbox, sandbox, "--bind", scratch, scratch, "--die-with-parent"]
+    ok = subprocess.run(cmd + ["true"], capture_output=True, check=False).returncode == 0
+    return cmd if ok else []
 
 
 def stop(signum, _frame):
@@ -119,10 +141,12 @@ def test_cmd(test):
 
 
 def run_test(sandbox, test, limit, wrap, env):
-    """True passed, False failed, None timed out."""
+    """True passed, False failed, None timed out. The wrapper keeps the caller's
+    environment (a CPU cap may need it); the test gets only `env`."""
     global CHILD
-    cmd = wrap + test_cmd(test)
-    CHILD = proc = subprocess.Popen(cmd, cwd=sandbox, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    clean_env = ["env", "-i"] + ["%s=%s" % kv for kv in env.items()]
+    cmd = wrap + JAIL + clean_env + test_cmd(test)
+    CHILD = proc = subprocess.Popen(cmd, cwd=sandbox, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     try:
         return proc.wait(timeout=limit) == 0
     except subprocess.TimeoutExpired:
@@ -192,6 +216,10 @@ def main():
         drlib.die("mutate: --sandbox must be a separate checkout")
     wrap = shlex.split(args.wrap)
     env = test_env(sandbox)
+    global JAIL
+    JAIL = jail(sandbox)
+    if not JAIL:
+        print("mutate: no bubblewrap sandbox here; tests run with a scratch HOME and temp folder only", file=sys.stderr)
     signal.signal(signal.SIGTERM, stop)
     units = drlib.load_units()
     by_unit, _, tests = drlib.assign(root, units)

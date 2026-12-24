@@ -273,10 +273,12 @@ RUNS=() UNITS=()
 while IFS=$'\t' read -r target lens; do
   [ -n "$target" ] || continue
   if [ -n "$LENS" ] && [[ ",$LENS," != *",$lens,"* ]]; then continue; fi
+  # With --resume the month's run list is kept, and --only narrows it.
+  if [ "$RESUME" = true ] && [ -n "$ONLY" ] && [[ ",$ONLY," != *",$target,"* ]]; then continue; fi
   RUNS+=("$target.$lens")
   if grep -q "^$target	" "$KIT/units.tsv" && [[ " ${UNITS[*]:-} " != *" $target "* ]]; then UNITS+=("$target"); fi
 done <"$OUT/runs.tsv"
-[ "${#RUNS[@]}" -gt 0 ] || _die "no run matches --lens '$LENS'"
+[ "${#RUNS[@]}" -gt 0 ] || _die "no run matches --lens '$LENS' --only '$ONLY'"
 SHA="$(git -C "$ROOT" rev-parse HEAD)"
 export DR_ROOT="$ROOT" DR_OUT="$OUT" DR_SPECS="$SPECS"
 
