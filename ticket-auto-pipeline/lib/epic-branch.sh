@@ -581,8 +581,8 @@ _epic_branch_merged_children() {
     fi
     lines=$(grep -F '|META|merge-rule|info|epic-child: ' "$view" 2>/dev/null) || lines=""
     [ -n "$lines" ] || continue
-    # Same order as the rule's own _mec_worst_outcome: Hard, then unknown,
-    # then Rough, then Smooth.
+    # Same order as the rule's own _mec_worst_outcome: Hard, then Rough,
+    # then unknown, then Smooth.
     seen=""
     while IFS= read -r line; do
       msg="${line#*|META|merge-rule|info|epic-child: }"
@@ -596,8 +596,8 @@ _epic_branch_merged_children() {
     done <<<"$lines"
     case "$seen " in
     *" Hard "*) worst="Hard" ;;
-    *" unknown "*) worst="unknown" ;;
     *" Rough "*) worst="Rough" ;;
+    *" unknown "*) worst="unknown" ;;
     *) worst="Smooth" ;;
     esac
     pr="-"
