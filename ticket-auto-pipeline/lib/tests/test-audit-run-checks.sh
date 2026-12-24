@@ -163,6 +163,10 @@ grep -qx 'REPRO_FOUND_PATTERN="section_header:1_actions"' <<<"$out" && grep -qx 
   _ok "repro: header and one action bullet" || _ko "repro: header: $out"
 out=$(_lib audit-repro-check audit_repro_check $'- Click save\n- the page is slow' "bug")
 grep -qx 'HAS_REPRO=false' <<<"$out" && _ok "repro: one action bullet is no repro" || _ko "repro: one bullet: $out"
+out=$(_lib audit-ac-testability audit_ac_testability $'- a note\n1. It should work properly')
+_same "testability: vague numbered line beside a bullet" $'VAGUE_AC_COUNT=1\nVAGUE_ACS="1. It should work properly"\nALL_CLEAR=false\nRC=1' "$out"
+out=$(_lib audit-ac-testability audit_ac_testability $'Notes: it should work\n- a note\n1) The export returns a CSV\nd. looks good')
+_same "testability: only bullet, numbered and AC: lines are criteria" $'VAGUE_AC_COUNT=0\nVAGUE_ACS=""\nALL_CLEAR=true\nRC=0' "$out"
 
 rc=0
 echo '[]' >"$WS/bad.json"

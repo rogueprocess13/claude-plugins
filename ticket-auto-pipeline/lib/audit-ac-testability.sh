@@ -64,7 +64,7 @@ audit_ac_testability() {
   # ── Split text into individual AC lines ──────────────────────────────────
   # ACs are typically bullet points: "- ..." or "* ..." or "1. ..." or "AC: ..."
   local ac_lines
-  ac_lines=$(echo "$text" | grep -E '^\s*[-*]|^\s*\d+[.)]|^\s*AC[:]' 2>/dev/null || echo "")
+  ac_lines=$(echo "$text" | grep -E '^\s*[-*]|^\s*[0-9]+[.)]|^\s*AC[:]' 2>/dev/null || echo "")
 
   if [ -z "$ac_lines" ]; then
     # No bullet-separated ACs — treat the whole text as one AC
