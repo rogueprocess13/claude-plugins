@@ -183,7 +183,10 @@ CONTROL_GIT_TIME_LIMIT=120
 # Seconds a job of the worker may run: a write or network call, the look-up
 # of a push that is not known, and a read (its own limit is the one above).
 # The first two together stay well below the 300 seconds that fleetd gives
-# fleet-dispatch.sh: a helper stopped in between reports nothing.
+# fleet-dispatch.sh: a helper stopped in between reports nothing. That holds
+# for one call and its look-up only. A caller that runs several jobs in one
+# helper (ensure_epic_branch: a fetch, a branch and a push, per repository)
+# can pass the 300 seconds, so it must not rely on its own clean-up running.
 CONTROL_GIT_JOB_LIMIT=180
 _CONTROL_GIT_LOOKUP_LIMIT=30
 _CONTROL_GIT_READ_JOB_LIMIT=150
