@@ -89,4 +89,9 @@
 # older pipeline a single pull request's log has no record and merges with
 # the one-release warn line; a set whose records are older goes back to
 # review. Rebuild FLEET_SCRIPT_ROOT after upgrading.
-ticket-auto-pipeline	0.226.0
+# ticket-auto-pipeline 0.227.0: fleetd (0.143.0) asks the pipeline's
+# `assumed-question.sh merge-check` before a merge (agent-assumed-questions
+# D7, option A). An older pipeline has no such mode, the answer is read as
+# "could not be read", and every pull request waits for a person's merge.
+# Rebuild FLEET_SCRIPT_ROOT after upgrading.
+ticket-auto-pipeline	0.227.0

@@ -64,6 +64,94 @@ _check "open [agent-assumed] bullet -> hold unanswered_questions (slice A: stric
   "OPEN_QUESTIONS=1 RECONCILE_DECISION=hold HOLD_REASON=unanswered_questions" \
   "$(_decide --notes "$TMP/assumed.md" --comments 1 --new-input 0)"
 
+# Slice B: a ticket dir and its log. In effective mode `auto` a valid item
+# does not hold; a demoted one does; any other mode holds on every item.
+_rd_ticket() { # <autonomy line value or ""> <item>...
+  local mode="$1"
+  shift
+  rm -rf "$TMP/t"
+  mkdir -p "$TMP/t/T-1--lantern" "$TMP/t/logs"
+  cp "$SCRIPT_DIR/fixtures/assumed/context.md" "$TMP/t/T-1--lantern/context.md"
+  {
+    printf '## Open Questions\n'
+    printf '%s\n' "$@"
+  } >"$TMP/t/T-1--lantern/notes.md"
+  : >"$TMP/t/logs/T-1-pipeline.log"
+  [ -z "$mode" ] || echo "2026-01-01T00:00:00Z|META|autonomy|info|$mode" >"$TMP/t/logs/T-1-pipeline.log"
+}
+_rd() { _decide --notes "$TMP/t/T-1--lantern/notes.md" --comments 1 --new-input 0 \
+  --ticket-dir "$TMP/t/T-1--lantern" --log-file "$TMP/t/logs/T-1-pipeline.log" "$@"; }
+_RD_VALID='- [agent-assumed] Which footer file? **Decision:** change the footer component only. **Basis:** "The lantern panel footer component and its test." (Scope). **AC change:** none'
+_RD_BAD='- [agent-assumed] Who may save? **Decision:** relax the permission check on save. **Basis:** "The lantern panel footer component and its test." (Scope). **AC change:** none'
+
+_rd_ticket auto "$_RD_VALID"
+_check "auto, valid [agent-assumed] bullet -> clean-recorded" \
+  "OPEN_QUESTIONS=0 RECONCILE_DECISION=clean-recorded HOLD_REASON=" "$(_rd)"
+_check "auto, --mode auto agrees -> clean-recorded" \
+  "OPEN_QUESTIONS=0 RECONCILE_DECISION=clean-recorded HOLD_REASON=" "$(_rd --mode auto)"
+_check "auto log, --mode semi-auto -> hold" \
+  "OPEN_QUESTIONS=1 RECONCILE_DECISION=hold HOLD_REASON=unanswered_questions" "$(_rd --mode semi-auto)"
+_rd_ticket auto "$_RD_VALID" "$_RD_BAD" '- [needs-human] Which colour?'
+_check "auto, a demoted bullet and a [needs-human] one hold" \
+  "OPEN_QUESTIONS=2 RECONCILE_DECISION=hold HOLD_REASON=unanswered_questions" "$(_rd)"
+_rd_ticket auto "$_RD_VALID" "- ~~${_RD_BAD#- }~~"
+_check "auto, the demoted bullet struck by a person's answer -> clean-recorded" \
+  "OPEN_QUESTIONS=0 RECONCILE_DECISION=clean-recorded HOLD_REASON=" "$(_rd)"
+# Security review of slice B: the checker's own item list is the only
+# source in auto mode. A tagged line the checker did not report (here a
+# copy inside a fence it skips) keeps the strict count; a demoted item with
+# another bullet marker holds next to a valid one.
+_rd_ticket auto "$_RD_VALID" '```' "$_RD_VALID" '```'
+_check "auto, a tagged line the checker did not report -> strict count" \
+  "OPEN_QUESTIONS=2 RECONCILE_DECISION=hold HOLD_REASON=unanswered_questions" "$(_rd)"
+_rd_ticket auto "$_RD_VALID" "* ${_RD_BAD#- }"
+_check "auto, a valid - item and a demoted * item -> hold" \
+  "OPEN_QUESTIONS=1 RECONCILE_DECISION=hold HOLD_REASON=unanswered_questions" "$(_rd)"
+_rd_ticket auto "$_RD_VALID" "  + ${_RD_VALID#- }"
+_check "auto, valid items with any marker and indent -> clean-recorded" \
+  "OPEN_QUESTIONS=0 RECONCILE_DECISION=clean-recorded HOLD_REASON=" "$(_rd)"
+# An item tagged outside the section is not the checker's: strict.
+_rd_ticket auto "$_RD_VALID" '## Notes' "$_RD_VALID"
+_check "auto, a tagged line outside Open Questions -> strict count" \
+  "OPEN_QUESTIONS=2 RECONCILE_DECISION=hold HOLD_REASON=unanswered_questions" "$(_rd)"
+_rd_ticket auto "$_RD_VALID" '```'
+_check "auto, an unclosed fence -> strict count" \
+  "OPEN_QUESTIONS=1 RECONCILE_DECISION=hold HOLD_REASON=unanswered_questions" "$(_rd)"
+_rd_ticket semi-auto "$_RD_VALID"
+_check "semi-auto, valid bullet -> hold" \
+  "OPEN_QUESTIONS=1 RECONCILE_DECISION=hold HOLD_REASON=unanswered_questions" "$(_rd)"
+_rd_ticket "" "$_RD_VALID"
+_check "no mode in the log (manual), valid bullet -> hold" \
+  "OPEN_QUESTIONS=1 RECONCILE_DECISION=hold HOLD_REASON=unanswered_questions" "$(_rd)"
+_rd_ticket auto "$_RD_VALID"
+_check "auto, no --log-file -> hold" \
+  "OPEN_QUESTIONS=1 RECONCILE_DECISION=hold HOLD_REASON=unanswered_questions" \
+  "$(_decide --notes "$TMP/t/T-1--lantern/notes.md" --comments 1 --new-input 0 --ticket-dir "$TMP/t/T-1--lantern")"
+rm -f "$TMP/t/T-1--lantern/context.md"
+_check "auto, the check cannot read the ticket text -> hold" \
+  "OPEN_QUESTIONS=1 RECONCILE_DECISION=hold HOLD_REASON=unanswered_questions" "$(_rd)"
+
+# gate-reconcile-prep.sh lists the bullets for the agent: in auto mode a
+# valid [agent-assumed] bullet is left out and a demoted one carries its
+# reason; in semi-auto every bullet is listed as it is.
+_rd_prep() { # <mode>
+  local ws="$TMP/prep"
+  rm -rf "$ws"
+  mkdir -p "$ws/logs" "$ws/T-1--lantern" -m 700 "$ws/.scratch"
+  cp "$SCRIPT_DIR/fixtures/assumed/context.md" "$ws/T-1--lantern/context.md"
+  printf '## Complexity\n**Score:** simple\n\n## Open Questions\n%s\n%s\n- [needs-human] Which colour?\n' \
+    "$_RD_VALID" "$_RD_BAD" >"$ws/T-1--lantern/notes.md"
+  printf '1|META|schema|info|1\n1|META|autonomy|info|%s\n1|EXEC|create-artifact|done|simple-fix\n' "$1" >"$ws/logs/T-1-pipeline.log"
+  echo '- [ ] fix' >"$ws/T-1--lantern/simple-fix.md"
+  echo '[]' >"$ws/.comments.json"
+  (cd "$ws" && env -u LINEAR_API_KEY -u REPOS_ROOT -u FLEET_PIPELINE_LOG_DIR HOME="$ws" TICKET_TMP_DIR="$ws/.scratch" \
+    bash "$LIB_DIR/gate-reconcile-prep.sh" T-1 --comments-file .comments.json 2>/dev/null) | sed -n '/^=== OPEN_QUESTIONS ===$/,$p'
+}
+_check "prep, auto: valid left out, demoted with its reason" \
+  "$(printf '=== OPEN_QUESTIONS ===\n%s\n  (demoted: denied-topic)\n- [needs-human] Which colour?' "$_RD_BAD")" "$(_rd_prep auto)"
+_check "prep, semi-auto: every bullet" \
+  "$(printf '=== OPEN_QUESTIONS ===\n%s\n%s\n- [needs-human] Which colour?' "$_RD_VALID" "$_RD_BAD")" "$(_rd_prep semi-auto)"
+
 _check "both -> combined reason" \
   "OPEN_QUESTIONS=1 RECONCILE_DECISION=hold HOLD_REASON=unanswered_questions+unprocessed_comments" \
   "$(_decide --notes "$TMP/open.md" --comments 1 --new-input 1)"

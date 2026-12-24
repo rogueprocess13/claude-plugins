@@ -544,9 +544,42 @@ _bp_review_lines() {
 # same answer. _both_paths <score> <mode> <outcome> [extra log line]
 # With _BP_CASE set, only auto-merge.sh is asked and one number is printed.
 # <score> `none` writes no notes.md (unknown complexity).
+# _bp_assumed_files <case> — the outbox and notes.md of an `assumed-*` row
+# (the table's header): written after _notes, beside both logs.
+_BP_ASSUMED_ITEM='- [agent-assumed] One line? **Decision:** one line. **Basis:** "the footer component and its test" (Scope). **AC change:**'
+_bp_assumed_files() {
+  local c="${1:-}" box="$_ws/TEST-7-outbox.jsonl" notes="$_ws/root/TEST-7--fix-thing/notes.md"
+  case "$c" in
+  assumed-ac)
+    echo '{"seq":1,"tid":"TEST-7","event":"assumption-recorded","data":{"key":"0123456789ab","ac":"1","source":"Scope"}}' >"$box"
+    printf '\n## Open Questions\n%s AC 1 reads: "One line."\n' "$_BP_ASSUMED_ITEM" >>"$notes"
+    ;;
+  assumed-none)
+    echo '{"seq":1,"tid":"TEST-7","event":"assumption-recorded","data":{"key":"0123456789ab","ac":"-","source":"Scope"}}' >"$box"
+    printf '\n## Open Questions\n%s none\n' "$_BP_ASSUMED_ITEM" >>"$notes"
+    ;;
+  assumed-notes-ac) printf '\n## Open Questions\n%s AC 2 reads: "One line."\n' "$_BP_ASSUMED_ITEM" >>"$notes" ;;
+  assumed-unreadable) mkdir -p "$box" ;;
+  assumed-two-folders) mkdir -p "$_ws/root/TEST-7--other" ;;
+  esac
+}
+# _bp_assumed_asserts <case> <want> — both bash paths named the block.
+_bp_assumed_asserts() {
+  local c="$1" want="$2" why="acceptance criteria 1 changed"
+  [ "$want" = no ] || return 0
+  [ "$c" != assumed-notes-ac ] || why="acceptance criteria 2 changed"
+  case "$c" in assumed-unreadable | assumed-two-folders) why="the assumptions could not be read" ;; esac
+  grep -qF "|PR-REVIEW|merge-decision|done|skipped: assumption-changed-ac: $why" "$_ws/log" &&
+    grep -qF "|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: assumption-changed-ac: $why" "$_ws/am.log" || {
+    echo "  $c: the block is not named in both logs" >&2
+    return 1
+  }
+}
+
 _both_paths() {
   local score="$1" mode="$2" outcome="$3" extra="${4:-}" am_rc=0 log="$_ws/am.log"
   [ "$score" = none ] || _notes "$score"
+  _bp_assumed_files "${_BP_ASSUMED:-}"
   : >"$log"
   [ -z "$mode" ] || echo "2026-10-01T00:00:00Z|META|autonomy|info|$mode" >>"$log"
   # `A>B` in the table: label A, then label B.
@@ -664,6 +697,11 @@ test_merge_rule_table_both_bash_paths() {
       # FLEET_CONTROL_FACTS on, no facts file: both paths are asked.
       mkdir -p "$_ws/facts"
       got=$(FLEET_CONTROL_FACTS_DIR="$_ws/facts" _BP_AUTONOMY="$req" _BP_CASE="" _both_paths "$score" "$logmode" "$outcome")
+      tcase=""
+    elif [ "${tcase#assumed-}" != "$tcase" ]; then
+      # agent-assumed-questions D7: both paths are asked.
+      got=$(_BP_ASSUMED="$tcase" _BP_AUTONOMY="$req" _BP_CASE="" _both_paths "$score" "$logmode" "$outcome")
+      _bp_assumed_asserts "$tcase" "$want" || ok=0
       tcase=""
     else
       got=$(_BP_AUTONOMY="$req" _BP_CASE="$tcase" _both_paths "$score" "$logmode" "$outcome")
@@ -828,7 +866,9 @@ test_merge_rule_table_epic_rows() {
     # _BP_CASE stays empty (both paths are asked); _BP_REVIEW names the
     # review fixture of the multi-repo case.
     got=$(FLEET_CONTROL_FACTS_DIR="$facts" _BP_AUTONOMY="$req" _BP_CASE="" _BP_MERGE_POLICY=manual \
-      _BP_REVIEW="$(_epic_review_case "$tcase")" _both_paths "$score" "$logmode" "$outcome" "$_BP_EXTRA")
+      _BP_REVIEW="$(_epic_review_case "$tcase")" _BP_ASSUMED="$tcase" \
+      _both_paths "$score" "$logmode" "$outcome" "$_BP_EXTRA")
+    case "$tcase" in assumed-*) _bp_assumed_asserts "$tcase" "$want" || ok=0 ;; esac
     exp="3 3"
     [ "$want" != yes ] || exp="0 0"
     [ "$want" != rereview ] || exp="5 3"

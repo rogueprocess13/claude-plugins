@@ -1053,8 +1053,11 @@ test_merge_blocked_reason_reads_notes() {
   printf '## Complexity\n**Score:** complex\n' >"$tmp/T-607--x/notes.md"
   a=$(cd "$tmp" && AUTONOMY=auto MERGE_POLICY="" COMPLEXITY="" TICKET_DIR="" REPOS_ROOT="$tmp" merge_blocked_reason T-607)
   printf '## Complexity\n**Score:** simple\n' >"$tmp/T-607--x/notes.md"
-  b=$(cd / && AUTONOMY=auto MERGE_POLICY="" COMPLEXITY="" TICKET_DIR="" REPOS_ROOT="$tmp" merge_blocked_reason T-607)
-  rm -rf "$tmp"
+  # From another folder (not `/`: the assumption check refuses a working
+  # folder it cannot search to two levels, and `/` has unreadable ones).
+  mkdir -p "$tmp.elsewhere"
+  b=$(cd "$tmp.elsewhere" && AUTONOMY=auto MERGE_POLICY="" COMPLEXITY="" TICKET_DIR="" REPOS_ROOT="$tmp" merge_blocked_reason T-607)
+  rm -rf "$tmp" "$tmp.elsewhere"
   [ "$a" = "complex ticket (no merge policy) requires human merge" ] && [ -z "$b" ] || {
     echo "  got '$a' / '$b'" >&2
     return 1

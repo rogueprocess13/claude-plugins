@@ -23,6 +23,9 @@
 #      an unset AUTONOMY never auto-merges from the router. The log is passed
 #      to it, so a log that records a stricter mode than AUTONOMY wins
 #      (AUTONOMY in the env file is the requested mode, not the effective one).
+#      An acceptance criterion an assumption changed, or assumptions that
+#      cannot be read, is `assumption-changed-ac: …` there too
+#      (agent-assumed-questions D7, merge_assumption_reason).
 #   2. COMPLEXITY must be `simple`, in auto and semi-auto alike — or
 #      `complex` when merge_complex_allowed (lib/branch-resolve.sh) agrees:
 #      mode exactly `auto` (AUTONOMY and the log's effective mode) and the
@@ -140,9 +143,11 @@ _AM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # name spawn_write_env writes through those files; the env file's other
 # names (test commands, URLs of the app, recording fields, WORKTREE_ROOT, ...)
 # are read by none of them and are no longer set or exported here.
+# TICKET_ID (0.227.0): branch-resolve.sh runs assumed-question.sh, whose
+# --log-demoted path runs plog.sh, which reads it (merge-check never logs).
 # lib/tests/test-auto-merge-env-diff.sh fails when one of those files starts
 # to read a name that is not in this list.
-_AM_ENV_NAMES="REPOS_ROOT UAT_URL BASE_BRANCH INTEGRATION_BRANCH TICKET_BRANCH UAT_POLICY AUTONOMY MERGE_POLICY TAP_LOG"
+_AM_ENV_NAMES="REPOS_ROOT UAT_URL BASE_BRANCH INTEGRATION_BRANCH TICKET_BRANCH UAT_POLICY AUTONOMY MERGE_POLICY TAP_LOG TICKET_ID"
 
 _am_usage() {
   echo "Usage: auto-merge.sh [--complexity C] [--autonomy A] [--merge-policy P] [--integration-branch B] [--env-file F] [--dry-run] [--set-only] <TICKET-ID> <LOG-FILE>" >&2

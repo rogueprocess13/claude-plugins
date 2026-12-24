@@ -22,7 +22,7 @@ ticket's plan artifact (`ARTIFACT_PATH`: its openspec change under the tickets r
 and prints the `reconcile-comments.sh` output (`LAST_RECONCILE_AT`, `APPRAISAL_COMMENT_AT` and
 `UNPROCESSED_COMMENTS`: the user comments, `timestamp|user|body`, after the latest marked
 appraisal/amendment comment) and the unstruck `- [needs-human]` and `- [agent-assumed]` bullets of `## Open Questions`
-(`[agent-resolvable]` ones are closed by ticket-appraise Step 3.5). Exit 1: no unique openspec
+(`[agent-resolvable]` ones are closed by ticket-appraise Step 3.5). In `auto` mode a valid `[agent-assumed]` bullet is not listed, and a demoted one is followed by `  (demoted: <reason>)`. Exit 1: no unique openspec
 change, already logged; stop and report it, and never amend another change's `tasks.md`. Exit 4:
 no `LINEAR_API_KEY`, and no agent holds a Linear tool (#667): stop, report it. Interactive:
 re-run with `--comments-file <JSON>`, write the description to
@@ -58,7 +58,7 @@ Update `## Open Questions` in notes.md:
 
 ## Step 7 — Decide, post amendment, re-claim, hold
 
-Bash decides (#599): `decide` runs `reconcile-decide.sh`, which holds on any unstruck `[needs-human]` or `[agent-assumed]` bullet or new-input comment, never on answers alone.
+Bash decides (#599): `decide` runs `reconcile-decide.sh`, which holds on any unstruck `[needs-human]` bullet, `[agent-assumed]` bullet (in `auto` mode only a demoted one) or new-input comment, never on answers alone.
 
 ```bash
 bash ~/.claude/skills/lib/gate-reconcile-finish.sh {TICKET-ID} decide --comments {COMMENTS_N} --new-input {NEW_INPUT_N}

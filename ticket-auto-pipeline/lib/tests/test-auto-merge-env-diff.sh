@@ -191,6 +191,9 @@ test_bytes_that_are_not_utf8_do_not_change_the_decision() {
   for loc in C $u; do
     _setup
     printf 'export UAT_URL="http://uat.example/\xff\xfe"\nexport REPOS_ROOT="%s/r\xc3"\n' "$_ws" >>"$_ws/env.sh"
+    # The root must exist: a configured REPOS_ROOT that is missing blocks
+    # the merge (assumed-question.sh merge-check, 0.227.0).
+    mkdir -p "$(printf '%s/r\xc3' "$_ws")"
     LC_ALL="$loc" _am
     _would_merge || {
       echo "  $loc: rc=$_rc out=$_out"
@@ -243,7 +246,7 @@ _setup() {
   cat >"$_ws/bin/gh" <<EOF
 #!/usr/bin/env bash
 echo "\$*" >>"$_ws/gh.calls"
-printf '%s|%s|%s\n' "\${BE_TEST_CMD-unset}" "\${TICKET_ID-unset}" "\${TICKET_BRANCH-unset}" >"$_ws/gh.env"
+printf '%s|%s|%s\n' "\${BE_TEST_CMD-unset}" "\${WORKTREE_ROOT-unset}" "\${TICKET_BRANCH-unset}" >"$_ws/gh.env"
 case "\$1 \$2" in
 "pr view")
   case "\$*" in
@@ -304,7 +307,8 @@ test_nothing_in_the_file_runs() {
 
 test_unlisted_name_is_not_exported() {
   _setup
-  printf 'export BE_TEST_CMD="mvn test"\nexport TICKET_ID="TST-9"\n' >>"$_ws/env.sh"
+  # TICKET_ID is listed since 0.227.0 (plog.sh, through assumed-question.sh).
+  printf 'export BE_TEST_CMD="mvn test"\nexport WORKTREE_ROOT="/w"\n' >>"$_ws/env.sh"
   _am
   _would_merge && [ "$(cat "$_ws/gh.env")" = "unset|unset|feat/tst-2" ]
 }

@@ -107,6 +107,25 @@
 #   checks-pending            checks still run after the wait: no merge
 #                             (CHECKS_PENDING in bash, MERGE_SET_OPEN in fleetd)
 #
+# Case rows of agent-assumed-questions (D7, option A), asked of all three
+# copies (both bash paths and fleetd, `base` and `epic`). The block comes
+# right after the mode test, before the epic-child rule:
+#   assumed-ac          the outbox records an assumption that changed
+#                       acceptance criterion 1, and notes.md holds its open
+#                       item: no merge, `assumption-changed-ac: acceptance
+#                       criteria 1 changed by an assumption …`
+#   assumed-none        the outbox records an assumption that changed no
+#                       criterion, and notes.md holds its item: the rule as
+#                       without it
+#   assumed-notes-ac    no record; an open [agent-assumed] item of notes.md
+#                       changes criterion 2: no merge
+#   assumed-unreadable  the outbox cannot be read (a folder in its place):
+#                       no merge, `assumption-changed-ac: the assumptions
+#                       could not be read …`
+#   assumed-two-folders two folders named TEST-7--<slug>: the ticket
+#                       folder is ambiguous, never "no folder": no merge,
+#                       `… the assumptions could not be read …`
+#
 # The rows with control facts are in table-control.tsv.
 simple	auto	auto	Smooth	yes	-	base	match
 simple	semi-auto	semi-auto	Smooth	yes	-	base	match
@@ -185,3 +204,14 @@ complex	auto	auto	Hard	rereview	-	epic	moved
 simple	manual	manual	Smooth	no	-	base	moved
 simple	auto	auto	Smooth	rereview	multi-repo	base	moved
 simple	auto	auto	Smooth	no	checks-pending	base	match
+simple	auto	auto	Smooth	no	assumed-ac	base	match
+complex	auto	auto	Smooth	no	assumed-ac	base	match
+simple	semi-auto	semi-auto	Smooth	no	assumed-ac	base	match
+simple	auto	auto	Smooth	yes	assumed-none	base	match
+simple	auto	auto	Smooth	no	assumed-notes-ac	base	match
+simple	auto	auto	Smooth	no	assumed-unreadable	base	match
+complex	auto	auto	Hard	no	assumed-ac	epic	match
+complex	auto	auto	Hard	yes	assumed-none	epic	match
+complex	auto	auto	Hard	no	assumed-unreadable	epic	match
+simple	auto	auto	Smooth	no	assumed-two-folders	base	match
+complex	auto	auto	Hard	no	assumed-two-folders	epic	match

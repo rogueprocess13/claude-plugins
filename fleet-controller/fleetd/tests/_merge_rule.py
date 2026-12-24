@@ -8,6 +8,7 @@ here is the one `_bp_review_lines` builds in the bash test.
 """
 
 import json
+import shutil
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
@@ -270,3 +271,62 @@ def pr_view_json(case='', args=(), reviewed='match'):
     if reviewed != 'head-unreadable':
         data['headRefOid'] = oid(number)
     return json.dumps(data)
+
+
+# agent-assumed-questions D7 (option A): the `assumed-*` case rows (the
+# table's header), as `_bp_assumed_files` writes them in the bash test.
+ASSUMED = ('assumed-ac', 'assumed-none', 'assumed-notes-ac',
+           'assumed-unreadable', 'assumed-two-folders')
+_ASSUMED_ITEM = ('- [agent-assumed] One line? **Decision:** one line. '
+                 '**Basis:** "the footer component and its test" (Scope). '
+                 '**AC change:**')
+
+
+def _recorded(ac):
+    return json.dumps({'seq': 1, 'tid': 'TEST-7',
+                       'event': 'assumption-recorded',
+                       'data': {'key': '0123456789ab', 'ac': ac,
+                                'source': 'Scope'}}) + '\n'
+
+
+def write_assumed(case, log_dir, ticket_dir):
+    """The outbox beside the log and the notes.md item of an `assumed-*`
+    row. Any other case: the outbox an earlier row left is removed, and
+    nothing is written."""
+    box = Path(log_dir) / 'TEST-7-outbox.jsonl'
+    if box.is_dir() and not box.is_symlink():
+        shutil.rmtree(box)
+    elif box.exists() or box.is_symlink():
+        box.unlink()
+    other = Path(ticket_dir).parent / 'TEST-7--other'
+    if other.is_dir():
+        shutil.rmtree(other)
+    if case not in ASSUMED:
+        return
+    if case == 'assumed-unreadable':
+        box.mkdir()
+        return
+    if case == 'assumed-two-folders':
+        Path(ticket_dir).mkdir(parents=True, exist_ok=True)
+        other.mkdir()
+        return
+    notes = Path(ticket_dir) / 'notes.md'
+    notes.parent.mkdir(parents=True, exist_ok=True)
+    text = notes.read_text() if notes.exists() else ''
+    item = {'assumed-ac': ' AC 1 reads: "One line."',
+            'assumed-none': ' none',
+            'assumed-notes-ac': ' AC 2 reads: "One line."'}[case]
+    notes.write_text(text + '\n## Open Questions\n' + _ASSUMED_ITEM + item
+                     + '\n')
+    if case == 'assumed-ac':
+        box.write_text(_recorded('1'))
+    elif case == 'assumed-none':
+        box.write_text(_recorded('-'))
+
+
+def assumed_reason(case):
+    """The reason text a `no` row of an `assumed-*` case logs."""
+    if case in ('assumed-unreadable', 'assumed-two-folders'):
+        return 'assumption-changed-ac: the assumptions could not be read'
+    n = '2' if case == 'assumed-notes-ac' else '1'
+    return f'assumption-changed-ac: acceptance criteria {n} changed'

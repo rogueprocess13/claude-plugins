@@ -631,6 +631,8 @@ class TestMergeRuleParity(unittest.TestCase):
                     if target == 'epic':
                         _merge_rule.write_epic_manifest(tmp, case)
                         ctx['merge_policy'] = 'manual'
+                    _merge_rule.write_assumed(
+                        case, tmp, Path(tmp) / 'TEST-7--fix-thing')
                     if case == 'ledger-absent':
                         # FLEET_CONTROL_FACTS on, the ledger not read yet.
                         ctx['control_facts'] = _ControlStub(None)
@@ -670,6 +672,11 @@ class TestMergeRuleParity(unittest.TestCase):
                     if case in _merge_rule.REPO_UNKNOWN:
                         self.assertIn('|META|pr-auto-merge|skip|'
                                       'MERGE_INPUT_MISSING: repo, ', text)
+                    if case in _merge_rule.ASSUMED and want == 'no':
+                        self.assertIn('|META|pr-auto-merge|skip|'
+                                      'MERGE_AUTHORIZATION: '
+                                      + _merge_rule.assumed_reason(case),
+                                      text)
                     if case == 'checks-pending':
                         self.assertIn('|META|pr-auto-merge|skip|'
                                       'MERGE_SET_OPEN: ', text)
@@ -716,6 +723,76 @@ class TestMergeRuleParity(unittest.TestCase):
                           text)
         if case == 'epic-cf-pr-unverified':
             self.assertIn('|META|pr-auto-merge|skip|PR_UNVERIFIED: ', text)
+
+
+class TestAssumedWorkspace(unittest.TestCase):
+    """Security review of agent-assumed-questions slice B: the merge rule's
+    ticket folder is ambiguous or refused, never "no folder"."""
+
+    def test_one_folder_none_and_refusals(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(os.path.realpath(tmp))
+            ws = orchestration.assumed_workspace
+            self.assertEqual(ws('TEST-7', (str(root), '')), (None, False))
+            one = root / 'TEST-7--fix-thing'
+            one.mkdir()
+            # The same folder from both roots counts once.
+            self.assertEqual(ws('TEST-7', (str(root), str(root))),
+                             (str(one), False))
+            (root / 'sub').mkdir()
+            (root / 'sub' / 'test-7--other').mkdir()
+            self.assertEqual(ws('TEST-7', (str(root), '')), (None, True))
+            (root / 'sub' / 'test-7--other').rmdir()
+            # A link as the only name, and another slug.
+            one.rmdir()
+            (root / 'elsewhere').mkdir()
+            one.symlink_to(root / 'elsewhere')
+            self.assertEqual(ws('TEST-7', (str(root), '')), (None, True))
+            one.unlink()
+            (root / 'TEST-7--Fix_thing').mkdir()
+            self.assertEqual(ws('TEST-7', (str(root), '')), (None, True))
+            self.assertEqual(ws('TEST-7;x', (str(root), '')), (None, True))
+
+    def test_a_bad_configured_root_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'repos' / 'TEST-7--fix-thing').mkdir(parents=True)
+            ws = orchestration.assumed_workspace
+            # Missing, and a file where the root should be.
+            self.assertEqual(ws('TEST-7', (str(root / 'missing'), '')),
+                             (None, True))
+            (root / 'file').write_text('x')
+            self.assertEqual(ws('TEST-7', ('', str(root / 'file'))),
+                             (None, True))
+            # A root under a folder nobody may search.
+            (root / 'locked' / 'repos').mkdir(parents=True)
+            (root / 'locked').chmod(0)
+            try:
+                self.assertEqual(
+                    ws('TEST-7', (str(root / 'repos'),
+                                  str(root / 'locked' / 'repos'))),
+                    (None, True))
+            finally:
+                (root / 'locked').chmod(0o755)
+            # Empty roots are not configured: skipped.
+            self.assertEqual(ws('TEST-7', ('', str(root / 'repos'))),
+                             (str(root / 'repos' / 'TEST-7--fix-thing'),
+                              False))
+
+    def test_a_refused_folder_blocks_the_merge(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'TEST-7--a').mkdir()
+            (Path(tmp) / 'TEST-7--b').mkdir()
+            log = Path(tmp) / 'TEST-7-pipeline.log'
+            log.write_text('x|META|autonomy|info|auto\n')
+            with mock.patch.object(orchestration, 'assumed_ac_changed') as run:
+                inputs = orchestration.gather_merge_inputs(
+                    {'tid': 'TEST-7', 'LOG_FILE': str(log),
+                     'REPOS_ROOT': tmp, 'autonomy': 'auto',
+                     'complexity': 'simple', 'integration_branch': '',
+                     'merge_policy': ''})
+            run.assert_not_called()
+            self.assertIsNone(inputs.assumed)
 
 
 class TestEpicChildGuards(unittest.TestCase):

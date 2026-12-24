@@ -17,6 +17,78 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.227.0 (2026-12-24) — in auto mode a valid assumption no longer holds the ticket
+
+With fleet-controller 0.143.0 (openspec change `agent-assumed-questions`,
+slice B; next.md Step 37).
+
+- New `get_open_question_count <ticket-dir> <mode> [log]` in
+  `lib/notes-parse.sh` (design D4). In `auto` mode it is the strict count
+  less the valid `[agent-assumed]` items; in any other mode, and when
+  `assumed-question.sh` fails or its counts disagree, it is the strict
+  count. `get_open_needs_human_count` stays strict, and now prints 0 and
+  returns 1 when it cannot read the section.
+- The entry gate (`_gate_open_human_for_need`, Check 5a, the auto branch and
+  the reapprove gate) uses it. When the counter fails on a notes.md that can
+  be read, every tagged item counts, never 0; a complex `auto` ticket stays
+  `unreadable`. Demoted items are logged as before.
+- The entry gate's `auto` pass, on a policy approval or a person's, records
+  each valid item before IMPLEMENT: the outbox event `assumption-recorded
+  {key, ac, source}` (idem `<tid>:assumption:<key>`, so a re-run adds
+  nothing) and `META|assumption|info|<key> ac=<n or -> source=<source>`.
+  An item not recorded before IMPLEMENT is `late` and holds.
+- New demote reason `ac-twice`: two otherwise valid items that change the
+  same acceptance criterion are both demoted.
+- Gate reconcile: `reconcile-decide.sh` takes `--ticket-dir`, `--log-file`
+  and `--mode` and, in effective `auto` mode, counts only demoted
+  `[agent-assumed]` items; `gate-reconcile-prep.sh` leaves valid ones out of
+  the list and writes `(demoted: <reason>)` under a demoted one.
+  `detect-resume.sh` routes a held `auto` ticket whose only open items are
+  now valid assumptions back to the entry gate (STEP_2_5).
+- ticket-verify uses a changed criterion's new wording in the Verification
+  Plan, marked `(changed by assumption <key>; original: "…")`, and the pull
+  request body gets a section "Assumptions (not approved by a person)" from
+  `list --markdown` (recorded items only). ticket-pr-review checks changed
+  criteria the same way and adds one item: the code follows every recorded
+  assumption.
+- Owner's decision D7, option A: a pull request whose ticket has an
+  acceptance criterion changed by an assumption waits for a person's merge,
+  in every mode and for an epic child too. `merge_blocked_reason` (and so
+  `auto-merge.sh`, `pr-merge-gate.sh`, `pr-review-transition.sh`) and
+  fleetd's `decide_merge` say `assumption-changed-ac: acceptance criteria
+  <n,…> changed by an assumption (not approved by a person) requires human
+  merge`. It reads `assumed-question.sh merge-check`: the outbox's
+  `assumption-recorded` events and every open `[agent-assumed]` item of
+  notes.md (recorded or not, valid or not). An outbox or notes.md that
+  cannot be read blocks too (`the assumptions could not be read`). New rows
+  in `merge-rule/table.tsv`, asked of all three copies.
+- `list --ac` prints a fourth column (the key); new `list --valid` and
+  `merge-check` modes.
+- Hardening from the security review: merge-check refuses (exit 2, so the
+  merge waits for a person) a ticket folder that is ambiguous, a link or
+  has another slug, and a configured root that is missing, not a folder or
+  not searchable; fleetd does the same (`assumed_workspace`). A criterion
+  number is ASCII digits only and kept without leading zeros, so `AC 01`
+  and `AC 1` are one criterion for `ac-twice`, the record and merge-check.
+  `reconcile-decide.sh` no longer parses `[agent-assumed]` items itself: in
+  `auto` mode the checker's own item list decides (every item it does not
+  report `valid` is open), and the strict count stands when the checker
+  fails, a fence is left open, or a tagged line anywhere in notes.md (any
+  bullet marker or indent) has no report of its own. merge-check reads a
+  missing notes.md as "no item" only in a ticket folder it can list and
+  enter, and never after an APPRAISE done line or a recorded assumption;
+  the same holds when no ticket folder is found at all.
+- fleetd: helper row `assumed-merge`; `lib/assumed-question.sh` is in the
+  script root list. `fleet-controller/requires.tsv` raises the pipeline
+  minimum to 0.227.0.
+- Unchanged: `semi-auto` and `manual` hold on every `[agent-assumed]` item,
+  and fleetd's own question reader (`facts.py`, control facts on) still
+  counts every item, so with `FLEET_CONTROL_FACTS` on an `auto` ticket with
+  an assumption still holds (slice C).
+- Known limits: the record and notes.md are worker-written; a merge check
+  with no log, no log dir and no ticket folder has nothing to read and does
+  not block.
+
 ## 0.226.0 (2026-12-24) — every pipeline merge is the commit the review saw
 
 With fleet-controller 0.142.0 (openspec change `merge-at-reviewed-commit`,

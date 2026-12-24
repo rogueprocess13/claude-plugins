@@ -610,6 +610,13 @@ resolve_merge_policy() {
 # from the log's gets the same reason. That reason is
 # $MERGE_PR_UNVERIFIED_REASON (merge_reason_pr_unverified). Unset: no change.
 #
+# Assumptions (agent-assumed-questions D7, option A): right after the mode
+# test, merge_assumption_reason. An acceptance criterion an assumption
+# changed (recorded in the outbox, or an open `[agent-assumed]` item of
+# notes.md that changes one), or an outbox or notes.md that cannot be read,
+# is `assumption-changed-ac: … requires human merge`, in every mode and
+# for an epic child too.
+#
 # Epic children (auto-mode-epic-child-merge, design D2): right after the
 # mode test, merge_epic_child_check decides whether the pull request(s) are
 # a child's into its epic branch in `auto` mode. Then Merge Policy,
@@ -653,12 +660,14 @@ merge_blocked_reason() {
   # confirmed it; before that the stricter of it and today's.
   merge_policy=$(_branch_cf_merge "$merge_policy")
 
+  # agent-assumed-questions D7 (option A): asked before the epic-child
+  # rule, so a changed criterion waits for a person in an epic too.
+  local assumed_reason
+  assumed_reason=$(merge_assumption_reason "$ticket_id" "$log_file")
   if [ -n "$autonomy" ] && [ "$autonomy" != "auto" ] && [ "$autonomy" != "semi-auto" ]; then
     echo "pipeline autonomy=${autonomy} requires human merge"
-  # Slot for agent-assumed-questions (Step 37) design D7 option A: a block
-  # for an assumption that changed an acceptance criterion goes HERE, before
-  # the epic-child rule, so a changed criterion still waits for a person in
-  # an epic.
+  elif [ -n "$assumed_reason" ]; then
+    echo "$assumed_reason"
   elif merge_epic_child_check "$ticket_id" "$log_file" "$pr_pair"; then
     # auto-mode-epic-child-merge (D2): a child's pull request into its epic
     # branch, in auto mode. Merge Policy, complexity and outcome are not
@@ -696,6 +705,43 @@ merge_blocked_reason() {
     [ -n "$reason" ] || reason=$(_merge_cf_pr_reason "$ticket_id" "$log_file" "$pr_pair")
     echo "$reason"
   fi
+  return 0
+}
+
+# merge_assumption_reason <TID> [LOG] — the merge rule's block for an
+# acceptance criterion an `[agent-assumed]` item changed
+# (agent-assumed-questions D7, option A): the pull request waits for a
+# person's merge. Asks `assumed-question.sh merge-check` (beside this file),
+# which reads the outbox next to LOG (else the anchored log dir) and the
+# ticket's notes.md (TICKET_DIR when it holds one, else the one
+# `<TID>--<slug>` folder under the current folder or REPOS_ROOT). Prints
+# nothing when no criterion changed; else one reason, which ends in
+# `requires human merge`:
+#   assumption-changed-ac: acceptance criteria <n,…> changed by an assumption (not approved by a person) requires human merge
+#   assumption-changed-ac: the assumptions could not be read requires human merge
+# The second also when the script is missing (an older synced lib) or its
+# answer is not the one line it prints. Never fails. Known limit: with no
+# log, no log dir and no ticket folder there is nothing to read, and the
+# answer is empty.
+MERGE_ASSUMED_PREFIX="assumption-changed-ac:"
+merge_assumption_reason() {
+  local tid="${1:-}" log="${2:-}" out rc=0 list args=()
+  [ -n "$tid" ] || return 0
+  if [ ! -f "$_BR_LIB_DIR/assumed-question.sh" ]; then
+    echo "$MERGE_ASSUMED_PREFIX the assumptions could not be read requires human merge"
+    return 0
+  fi
+  [ -z "$log" ] || args+=(--log-file "$log")
+  [ -z "${TICKET_DIR:-}" ] || [ ! -f "${TICKET_DIR}/notes.md" ] || args+=(--ticket-dir "$TICKET_DIR")
+  out=$(bash "$_BR_LIB_DIR/assumed-question.sh" merge-check "${args[@]}" "$tid" 2>/dev/null) || rc=$?
+  if [ "$rc" -ne 0 ] || [[ "$out" != ASSUMED_AC_CHANGED=* ]] || [ "$(grep -c . <<<"$out")" -ne 1 ]; then
+    echo "$MERGE_ASSUMED_PREFIX the assumptions could not be read requires human merge"
+    return 0
+  fi
+  list="${out#ASSUMED_AC_CHANGED=}"
+  [ -n "$list" ] || return 0
+  [[ "$list" =~ ^[0-9?]+(,[0-9?]+)*$ ]] || list="?"
+  echo "$MERGE_ASSUMED_PREFIX acceptance criteria ${list} changed by an assumption (not approved by a person) requires human merge"
   return 0
 }
 
