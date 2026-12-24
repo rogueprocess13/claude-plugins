@@ -594,6 +594,60 @@ test_unknown_owner_not_taken_over() {
 }
 _run "old-format info with no owner is not taken over" test_unknown_owner_not_taken_over
 
+# ticket-verify Step 5 calls verify_lock_release in every run, also one that
+# never took the lock (build-only, --env uat). Another live run's lock must
+# stay; the run that took it, a caller with no known owner (a person at a
+# terminal) and a holder whose owner is dead are released as before.
+test_release_by_another_run_is_a_noop() {
+  _setup_fixture
+  local owner_a owner_b holder rc=0
+  owner_a=$(_live_owner)
+  owner_b=$(_live_owner)
+  VERIFY_LOCK_OWNER_PID=$owner_a verify_lock_acquire "T-A" >/dev/null 2>&1 || {
+    kill "$owner_a" "$owner_b" 2>/dev/null || true
+    _teardown_fixture
+    return 1
+  }
+  holder=$(_track_holder)
+  VERIFY_LOCK_OWNER_PID=$owner_b verify_lock_release >/dev/null 2>&1
+  sleep 1.2
+  verify_lock_held_by "T-A" && kill -0 "$holder" 2>/dev/null || {
+    echo "  ticket B's Step 5 release ended ticket A's holder" >&2
+    rc=1
+  }
+  [ ! -e "${VERIFY_LOCK_FILE}.stop" ] || {
+    echo "  ticket B's release left a stop file for ticket A's holder" >&2
+    rc=1
+  }
+  VERIFY_LOCK_OWNER_PID=$owner_a verify_lock_release >/dev/null 2>&1
+  verify_lock_held_by "T-A" && {
+    echo "  the run that took the lock could not release it" >&2
+    rc=1
+  }
+  kill "$owner_a" "$owner_b" 2>/dev/null || true
+  _teardown_fixture
+  return "$rc"
+}
+_run "release by a run that never took the lock is a no-op" test_release_by_another_run_is_a_noop
+
+test_release_of_a_dead_owners_holder_still_works() {
+  _setup_fixture
+  local owner_b rc=0
+  owner_b=$(_live_owner)
+  VERIFY_LOCK_OWNER_PID=$(_dead_pid) verify_lock_acquire "T-A" >/dev/null 2>&1 || {
+    kill "$owner_b" 2>/dev/null || true
+    _teardown_fixture
+    return 1
+  }
+  _track_holder >/dev/null
+  VERIFY_LOCK_OWNER_PID=$owner_b verify_lock_release >/dev/null 2>&1
+  verify_lock_held_by "T-A" && rc=1
+  kill "$owner_b" 2>/dev/null || true
+  _teardown_fixture
+  return "$rc"
+}
+_run "release of a holder whose owner is dead still works" test_release_of_a_dead_owners_holder_still_works
+
 test_owner_pid_resolution() {
   local got rc=0
   got=$(VERIFY_LOCK_OWNER_PID=4242 FLEET_WORKER_PID=99 _verify_lock_owner_pid)

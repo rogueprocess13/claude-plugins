@@ -423,6 +423,7 @@ _verify_lock_stop_same_ticket() {
 # waiter promptly rather than only after its next poll tick. Idempotent —
 # safe to call when no lock is held, and never fails the caller: release
 # is cleanup, not a correctness gate, so it always returns 0.
+# A no-op for a run that never took the lock, see the owner check below.
 #
 # Identity-safe by construction: this function can only ever have one
 # holder in mind — whichever pid token_file names the instant this call
@@ -454,6 +455,19 @@ verify_lock_release() {
     # No live holder recorded — nothing to signal. A leftover info/stop
     # file with no token is definitionally stale.
     rm -f "$info_file" "$stop_file" 2>/dev/null || true
+    return 0
+  fi
+
+  # A run that never took the lock releases nothing (ticket-verify Step 5
+  # calls this in every run): a live holder whose recorded owner is alive
+  # and is not this caller's owner is another run's. A caller with no known
+  # owner (a person at a terminal), a holder with no recorded owner and a
+  # holder whose owner is dead are handled as before.
+  local _mine _theirs
+  _mine=$(_verify_lock_owner_pid 2>/dev/null)
+  _theirs=$(sed -n 's/^owner_pid=//p' "$info_file" 2>/dev/null | head -n 1)
+  if [ -n "$_mine" ] && [ -n "$_theirs" ] && [ "$_mine" != "$_theirs" ] &&
+    kill -0 "$_my_token" 2>/dev/null && [ "$(_verify_lock_owner_state)" = alive ]; then
     return 0
   fi
 
