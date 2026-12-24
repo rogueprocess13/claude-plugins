@@ -988,12 +988,12 @@ def ticket_epic(repos_root, tid):
         return 'unreadable', ''
     base = Path(repos_root) / '.ticket-auto' / 'initiatives'
     try:
-        if not base.exists():
-            return 'none', ''
-        if base.is_symlink() or not base.is_dir():
+        if base.is_symlink():
             return 'unreadable', ''
         names = sorted(e.name for e in os.scandir(base)
                        if e.is_dir(follow_symlinks=False))
+    except FileNotFoundError:
+        return 'none', ''
     except OSError:
         return 'unreadable', ''
     unread = False
@@ -1001,7 +1001,7 @@ def ticket_epic(repos_root, tid):
         if name.startswith('_') or not _EPIC_ID_RE.match(name):
             continue
         manifest = _epic_manifest_file(repos_root, name)
-        if manifest.parent.is_symlink() or not manifest.exists():
+        if manifest.parent.is_symlink():
             continue
         try:
             res = worker_file.read_json_path(
@@ -1010,7 +1010,10 @@ def ticket_epic(repos_root, tid):
             unread = True
             continue
         if not res.ok:
-            unread = True
+            # No manifest (or no epic folder) is not an epic; anything else
+            # the reader refused is not known.
+            if res.reason != worker_file.ABSENT:
+                unread = True
             continue
         children = res.data.get('children')
         if isinstance(children, list) and tid in children:
@@ -1043,8 +1046,6 @@ def project_base_branch(repos_root):
         return ''
     path = Path(repos_root) / 'CLAUDE.md'
     try:
-        if not path.exists():
-            return ''
         res = worker_file.read_text_path(str(path))
     except Exception:  # noqa: BLE001
         return ''

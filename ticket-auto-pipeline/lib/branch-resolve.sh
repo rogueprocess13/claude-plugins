@@ -34,6 +34,7 @@ if ! declare -f _wz_deployment >/dev/null 2>&1; then
       echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
       return 1
     }
+    wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
     wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
     wz_on() { ! _wz_absent 2>/dev/null; }
   fi
@@ -1081,6 +1082,7 @@ _mec_default_read() {
 # _mec_worst_outcome <log view> — Hard, Rough, Smooth (every label Smooth)
 # or unknown (no label, or one that is none of the three).
 _mec_worst_outcome() {
+  local log_view="$1"
   awk -F'|' '
     NF >= 5 && $2 == "META" && $3 == "outcome-label" && $4 == "info" {
       s = $5
@@ -1095,7 +1097,7 @@ _mec_worst_outcome() {
       else if (r) print "Rough"
       else if (o || !m) print "unknown"
       else print "Smooth"
-    }' "$1" 2>/dev/null || echo unknown
+    }' "$log_view" 2>/dev/null || echo unknown
 }
 
 _merge_epic_child_eval() {
@@ -1107,11 +1109,11 @@ _merge_epic_child_eval() {
   # 1. Mode: requested, effective, and fleetd's.
   [ "$mode" = auto ] || return 1
   _merge_log_readable "$log" || return 1
-  local log_view="$_WZ_PATH" ctx integ ticket_branch
-  ctx=$(grep '^[^|]*|META|branch-context|info|' "$log_view" 2>/dev/null | tail -1 |
-    awk -F'|' '{s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print s}') || ctx=""
-  integ=$(tr ';' '\n' <<<"$ctx" | sed -n 's/^integration=//p' | head -1) || integ=""
-  ticket_branch=$(tr ';' '\n' <<<"$ctx" | sed -n 's/^ticket=//p' | head -1) || ticket_branch=""
+  local log_view="$_WZ_PATH" branch_ctx integ ticket_branch
+  branch_ctx=$(grep '^[^|]*|META|branch-context|info|' "$log_view" 2>/dev/null | tail -1 |
+    awk -F'|' '{s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print s}') || branch_ctx=""
+  integ=$(tr ';' '\n' <<<"$branch_ctx" | sed -n 's/^integration=//p' | head -1) || integ=""
+  ticket_branch=$(tr ';' '\n' <<<"$branch_ctx" | sed -n 's/^ticket=//p' | head -1) || ticket_branch=""
   declare -f autonomy_effective >/dev/null 2>&1 || return 1
   [ "$(autonomy_effective "$log")" = auto ] || return 1
   _merge_cf_load "$tid" "$log"
