@@ -310,6 +310,59 @@ else
   fail "done → done without an intervening start is still suppressed, rc 3" "got $n done entries, rc ${dup_rc}, stderr '$err'"
 fi
 
+# ── Test 11c: Epic Gen's project sub-step is not the end of the phase ─────────
+
+echo "--- Test 11c: EpicGen project done/skip does not complete EpicGen ---"
+
+# Epic Gen's project gate writes `EpicGen|project|done` (a project was
+# resolved) or `EpicGen|project|skip` (none set) before it creates the epic.
+# A create that then fails, or a run that dies after `create|start`, has not
+# finished Epic Gen: the position stays EpicGen so the epic is created on resume.
+_epicgen_case() {
+  local id="$1" project_status="$2" tail_status="$3" label="$4" pos
+  _seed_through_consensus "$id"
+  planner_state_write "$id" "Crosscheck" "check" "done" "clean"
+  planner_state_write "$id" "EpicGen" "project" "$project_status" "project gate"
+  planner_state_write "$id" "EpicGen" "create" "start" "Creating Linear epic for initiative"
+  if [ "$tail_status" = "fail" ]; then
+    planner_state_write "$id" "EpicGen" "create" "fail" "Linear issueCreate failed"
+  fi
+  pos=$(planner_position_derive "$id")
+  if [ "$pos" = "EpicGen" ]; then
+    pass "$label"
+  else
+    fail "$label" "got '$pos', expected 'EpicGen'"
+  fi
+}
+_epicgen_case "INIT-EPIC-1" done fail "project done, create fail resumes at EpicGen"
+_epicgen_case "INIT-EPIC-2" skip fail "project skip, create fail resumes at EpicGen"
+_epicgen_case "INIT-EPIC-3" done start "project done, create start resumes at EpicGen"
+_epicgen_case "INIT-EPIC-4" skip start "project skip, create start resumes at EpicGen"
+
+# The project line alone (run died right after the gate) is not a finished phase.
+_seed_through_consensus "INIT-EPIC-5"
+planner_state_write "INIT-EPIC-5" "Crosscheck" "check" "done" "clean"
+planner_state_write "INIT-EPIC-5" "EpicGen" "project" "skip" "no project set"
+pos=$(planner_position_derive "INIT-EPIC-5")
+if [ "$pos" = "EpicGen" ]; then
+  pass "project skip alone resumes at EpicGen"
+else
+  fail "project skip alone resumes at EpicGen" "got '$pos', expected 'EpicGen'"
+fi
+
+# A created epic still completes the phase.
+_seed_through_consensus "INIT-EPIC-6"
+planner_state_write "INIT-EPIC-6" "Crosscheck" "check" "done" "clean"
+planner_state_write "INIT-EPIC-6" "EpicGen" "project" "skip" "no project set"
+planner_state_write "INIT-EPIC-6" "EpicGen" "create" "start" "Creating Linear epic for initiative"
+planner_state_write "INIT-EPIC-6" "EpicGen" "create" "done" "EPIC_ID=X-1"
+pos=$(planner_position_derive "INIT-EPIC-6")
+if [ "$pos" = "TicketGen" ]; then
+  pass "create done advances to TicketGen"
+else
+  fail "create done advances to TicketGen" "got '$pos', expected 'TicketGen'"
+fi
+
 # ── Test 12: planner_phase_count / planner_phase_position ──────────────────────
 
 echo "--- Test 12: planner_phase_count / planner_phase_position ---"

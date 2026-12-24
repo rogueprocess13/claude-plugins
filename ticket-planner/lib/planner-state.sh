@@ -473,6 +473,14 @@ planner_position_derive() {
     # phase's: reading it as one would advance past a Crosscheck that
     # crashed in a later check family.
     [ "$_step" = "testdata-synth" ] && continue
+    # Epic Gen's project gate logs `EpicGen|project|done` or
+    # `EpicGen|project|skip` before the epic is created. That line is the
+    # gate's, not the phase's: reading it as one would advance to TicketGen
+    # past an epic create that failed or never finished.
+    if [ "$phase" = "EpicGen" ] && [ "$_step" = "project" ] &&
+      { [ "$status" = "done" ] || [ "$status" = "skip" ]; }; then
+      continue
+    fi
 
     # A failed phase has not completed — treat it like an incomplete start
     # so that the router re-runs it rather than advancing past it.
