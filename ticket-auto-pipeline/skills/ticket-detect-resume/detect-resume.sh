@@ -455,11 +455,14 @@ else
     # implemented since: the loop body's next step is the re-implement.
     RESUME_STEP="STEP_4"
   elif _last_pr=$(grep '^[^|]*|PR-REVIEW|pr-review|done|' "$LOG_VIEW" | tail -1) &&
-    [[ "$_last_pr" == *'|pr-review|done|WARN'* ]]; then
+    [[ "$_last_pr" == *'|pr-review|done|WARN'* || "$_last_pr" == *'|pr-review|done|BLOCK'* ]]; then
     # Latest PR-review verdict is WARN and nothing was re-implemented since:
     # route to STEP_4_6 (re-review; a still-WARN verdict then enters the
     # pr-iterate sub-loop, bounded by the ITERATION counter below) instead of
     # skipping straight to Document + merge on an unresolved WARN (#407).
+    # The same for BLOCK (a blocking finding, or a missing or invalid
+    # PHASE_RESULT): the router gate-stopped on it, and a later run reviews
+    # again; a still-BLOCK verdict gate-stops again.
     RESUME_STEP="STEP_4_6"
   elif grep -q '^[^|]*|PR-REVIEW|pr-review|done|' "$LOG_VIEW" &&
     _rereview_due "$LOG_VIEW"; then
