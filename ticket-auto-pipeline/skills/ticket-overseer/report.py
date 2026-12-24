@@ -58,7 +58,7 @@ class TicketSummary:
     ticket_id: str
     title: str = ""
     complexity: str = ""               # simple | complex
-    outcome: str = ""                  # complete | stopped: {reason}
+    outcome: str = ""                  # completed: … | held: … | stopped: {reason}
     implement_outcome: str = ""        # Smooth | Rough | Hard
     phases: dict = field(default_factory=dict)  # phase → status
     active_phase: str = ""
@@ -262,7 +262,13 @@ def build_summaries(workspace: str) -> dict[str, TicketSummary]:
                         ts.gate_result = ev.msg
                     elif ev.step == "outcome":
                         ts.outcome = ev.msg
+                    elif ev.step == "run-id":
+                        # A new run: the outcome of the run before it is history.
+                        ts.outcome = ""
                     continue
+
+                # A phase line after an outcome belongs to a later run.
+                ts.outcome = ""
 
                 # Track phase status
                 if ev.status == "start" and ev.phase not in ts.phases:
@@ -341,11 +347,14 @@ def is_active(ts: TicketSummary) -> bool:
 
 
 def is_completed(ts: TicketSummary) -> bool:
-    return ts.outcome == "complete"
+    """pipeline-finalize.sh writes `completed: STEP_6`; a session trace
+    writes `complete`."""
+    return ts.outcome == "complete" or ts.outcome.startswith("completed")
 
 
 def is_stopped(ts: TicketSummary) -> bool:
-    return ts.outcome.startswith("stopped") if ts.outcome else False
+    """Stopped or held: `stopped: <reason>`, `held: gate`, `held: human`."""
+    return ts.outcome.startswith(("stopped", "held:")) if ts.outcome else False
 
 
 def was_yesterday(ts: TicketSummary, ref_date: datetime) -> bool:

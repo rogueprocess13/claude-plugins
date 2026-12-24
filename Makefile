@@ -422,6 +422,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-verify-agent-guard.sh
 	# version-aware plugin-cache lookup (#468)
 	bash ticket-auto-pipeline/lib/tests/test-plugin-cache.sh
+	bash ticket-auto-pipeline/lib/tests/test-overseer-report.sh
 	# the one resolver of a plugin's folder (installed-root-resolution PR B)
 	bash ticket-auto-pipeline/lib/tests/test-plugin-root.sh
 	# script-root completion: the lookups' unset side, frozen before they changed

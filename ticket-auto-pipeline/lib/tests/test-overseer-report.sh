@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# test-overseer-report.sh — ticket-overseer's report.py reads the outcome line
+# the pipeline really writes.
+#
+# pipeline-finalize.sh writes `META|outcome|info|completed: STEP_6`,
+# `held: gate`, `held: human` and `stopped: <reason>`. The report must list a
+# completed ticket under Completed, a held one under Stopped / Held, and a
+# ticket that runs again after an outcome under Active.
+#
+# Run: bash ticket-auto-pipeline/lib/tests/test-overseer-report.sh
+
+set -eo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPORT="$(cd "${SCRIPT_DIR}/../../skills/ticket-overseer" && pwd)/report.py"
+
+PASS=0
+FAIL=0
+pass() {
+  echo "  PASS $1"
+  PASS=$((PASS + 1))
+}
+fail() {
+  echo "  FAIL $1: $2"
+  FAIL=$((FAIL + 1))
+}
+
+WS="$(mktemp -d)"
+trap 'rm -rf "$WS"' EXIT
+mkdir -p "$WS/logs"
+
+REF="2026-03-10"
+YDAY="2026-03-09"
+NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+# section <report> <heading>: the lines of one heading, up to the next one.
+section() {
+  awk -v h="$2" '
+    /^#/ { on = ($0 == h) ; next }
+    on { print }
+  ' <<<"$1"
+}
+
+# T-1: completed yesterday, the line pipeline-finalize.sh writes.
+cat >"$WS/logs/T-1-pipeline.log" <<EOF
+${YDAY}T10:00:00Z|META|schema|info|1
+${YDAY}T10:00:00Z|META|run-id|info|T-1-${YDAY}T10:00:00Z-1
+${YDAY}T10:00:01Z|META|title|info|First ticket
+${YDAY}T10:00:02Z|APPRAISE|appraise|start|x
+${YDAY}T10:05:00Z|APPRAISE|appraise|done|x
+${YDAY}T10:06:00Z|IMPLEMENT|implement|start|x
+${YDAY}T10:30:00Z|IMPLEMENT|implement|done|x
+${YDAY}T10:40:00Z|META|outcome|info|completed: STEP_6
+EOF
+
+# T-2: held at the gate yesterday.
+cat >"$WS/logs/T-2-pipeline.log" <<EOF
+${YDAY}T11:00:00Z|META|schema|info|1
+${YDAY}T11:00:00Z|META|run-id|info|T-2-${YDAY}T11:00:00Z-1
+${YDAY}T11:00:01Z|META|title|info|Second ticket
+${YDAY}T11:00:02Z|APPRAISE|appraise|start|x
+${YDAY}T11:05:00Z|APPRAISE|appraise|done|x
+${YDAY}T11:06:00Z|META|outcome|info|held: gate
+EOF
+
+# T-3: held, then a later run that is in IMPLEMENT now.
+cat >"$WS/logs/T-3-pipeline.log" <<EOF
+${YDAY}T12:00:00Z|META|schema|info|1
+${YDAY}T12:00:00Z|META|run-id|info|T-3-${YDAY}T12:00:00Z-1
+${YDAY}T12:00:01Z|META|title|info|Third ticket
+${YDAY}T12:00:02Z|APPRAISE|appraise|start|x
+${YDAY}T12:05:00Z|APPRAISE|appraise|done|x
+${YDAY}T12:06:00Z|META|outcome|info|held: gate
+${NOW}|META|run-id|info|T-3-${NOW}-2
+${NOW}|IMPLEMENT|implement|start|x
+EOF
+
+echo "=== standup ==="
+out="$(python3 "$REPORT" standup --date "$REF" --workspace "$WS")"
+
+done_sec="$(section "$out" "### Completed")"
+if grep -q '\*\*T-1\*\*' <<<"$done_sec"; then
+  pass "completed: STEP_6 is listed under Completed"
+else
+  fail "completed: STEP_6 is listed under Completed" "$(head -3 <<<"$done_sec")"
+fi
+if grep -q '\*\*T-2\*\*' <<<"$done_sec"; then
+  fail "a held ticket is not under Completed" "T-2 listed"
+else
+  pass "a held ticket is not under Completed"
+fi
+
+held_sec="$(section "$out" "### Stopped / Held")"
+if grep -q '\*\*T-2\*\*' <<<"$held_sec"; then
+  pass "held: gate is listed under Stopped / Held"
+else
+  fail "held: gate is listed under Stopped / Held" "$(head -3 <<<"$held_sec")"
+fi
+if grep -q '\*\*T-1\*\*' <<<"$held_sec"; then
+  fail "a completed ticket is not under Stopped / Held" "T-1 listed"
+else
+  pass "a completed ticket is not under Stopped / Held"
+fi
+
+echo "=== status ==="
+out="$(python3 "$REPORT" status --workspace "$WS")"
+
+active_sec="$(awk '/^## /{on=($0=="## Active"); next} on' <<<"$out")"
+if grep -q '^### T-3 ' <<<"$active_sec" && grep -q 'Phase: IMPLEMENT' <<<"$active_sec"; then
+  pass "a ticket that runs again after held: is Active"
+else
+  fail "a ticket that runs again after held: is Active" "$(head -3 <<<"$active_sec")"
+fi
+if grep -q '^### T-1 \|^### T-2 ' <<<"$active_sec"; then
+  fail "a finished or held ticket is not Active" "$(grep '^### ' <<<"$active_sec" | tr '\n' ' ')"
+else
+  pass "a finished or held ticket is not Active"
+fi
+
+echo ""
+echo "Results: $PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]
