@@ -206,8 +206,6 @@ test_hook_sanitizes_field_separator_in_tool_name() {
   }
 }
 
-# ── Orphan-sweep tests ───────────────────────────────────────────────────────────
-
 # The stamp is UTC whatever the host's zone is: every reader (the stall and
 # runaway engines, fleetd's last_activity_epoch) parses it as UTC.
 test_hook_stamp_is_utc_in_any_zone() {
@@ -230,6 +228,42 @@ test_hook_stamp_is_utc_in_any_zone() {
       return 1
     fi
   done
+}
+
+# ── Orphan-sweep tests ───────────────────────────────────────────────────────────
+
+# Both plugins' SessionStart hooks copy their lib files flat into
+# ~/.claude/skills/lib. A router started by hand sources spawn-helper.sh from
+# there with FLEET_STATE_DIR unset, and must watch the stop file that
+# fleet_stop_background writes (fleet-config.sh's _fleet_stop_file).
+test_synced_spawn_helper_watches_the_fleet_stop_file() {
+  local home ws fleet_lib="$LIB_DIR/../../fleet-controller/lib"
+  [ -f "$fleet_lib/fleet-config.sh" ] || {
+    echo "  fleet-controller/lib/fleet-config.sh not in this checkout"
+    return 1
+  }
+  home=$(_mktemp_test_dir)
+  ws=$(_mktemp_test_dir)
+  mkdir -p "$home/.claude/skills/lib" "$ws/logs"
+  cp "$fleet_lib"/*.sh "$home/.claude/skills/lib/"
+  cp "$LIB_DIR"/*.sh "$home/.claude/skills/lib/"
+  (
+    export HOME="$home"
+    unset FLEET_STATE_DIR FLEET_SCRIPT_ROOT FLEET_CONTROL_STATE_DIR \
+      FLEET_WORKER_EXCHANGE_DIR FLEET_PIPELINE_LOG_DIR REPOS_ROOT
+    cd "$ws" || exit 1
+    TICKET_ID="TESTACT-SYNC"
+    # shellcheck source=/dev/null
+    source "$home/.claude/skills/lib/spawn-helper.sh"
+    got=$(_worker_stop_file pinger)
+    # shellcheck source=/dev/null
+    source "$home/.claude/skills/lib/fleet-config.sh"
+    want=$(_fleet_stop_file "$TICKET_ID" pinger "$(_worker_workspace)")
+    [ -n "$want" ] && [ "$got" = "$want" ] || {
+      echo "  worker watches $got, fleet writes $want"
+      exit 1
+    }
+  ) || return 1
 }
 
 _load_spawn_helper() {
@@ -332,6 +366,7 @@ for t in \
   test_hook_rejects_traversal_ticket_id \
   test_hook_sanitizes_field_separator_in_tool_name \
   test_hook_stamp_is_utc_in_any_zone \
+  test_synced_spawn_helper_watches_the_fleet_stop_file \
   test_sweep_kills_orphaned_watchdog \
   test_sweep_skips_recycled_pid \
   test_sweep_is_noop_without_ledger \

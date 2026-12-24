@@ -72,7 +72,8 @@ fi
 #   type: pinger | watchdog
 
 # Discover and source fleet-config.sh for _fleet_stop_file constructor.
-# Look relative to this script (monorepo), then installed plugin paths.
+# Look relative to this script (monorepo), then beside it (both plugins'
+# hooks copy their lib files flat into one folder), then installed plugin paths.
 # The old config.sh name is kept as a fallback for installed pre-rename
 # fleet-controller versions.
 #
@@ -91,6 +92,7 @@ fi
 if [ -z "$_worker_script_root" ]; then
   for _w_cand in \
     "$(dirname "${BASH_SOURCE[0]}")/../../fleet-controller/lib/fleet-config.sh" \
+    "$(dirname "${BASH_SOURCE[0]}")/fleet-config.sh" \
     "$HOME/.claude/skills/fleet-controller/lib/fleet-config.sh" \
     "$HOME/.claude/plugins/fleet-controller/lib/fleet-config.sh" \
     "$(dirname "${BASH_SOURCE[0]}")/../../fleet-controller/lib/config.sh" \
