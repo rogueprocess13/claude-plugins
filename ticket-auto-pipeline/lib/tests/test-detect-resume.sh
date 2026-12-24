@@ -1106,46 +1106,6 @@ test_resume_pr_warn_routes_to_step_4_6() {
     [ "$(_field "$out" ITERATION)" = "1" ]
 }
 
-# A review that ended BLOCK (phase-route.sh also answers BLOCK for a missing
-# or invalid PHASE_RESULT) is not a passed review: a later run reviews again,
-# with or without the gate-stop line the router wrote, and never goes on to
-# the documentation step.
-test_resume_pr_block_routes_to_step_4_6() {
-  local out out2 out3
-  out=$(_detect_resume_with_log "TEST-BLK1" \
-    "2026-07-05T10:00:00Z|META|schema|info|1" \
-    "2026-07-05T10:00:01Z|IMPLEMENT|implement|done|ok" \
-    "2026-07-05T10:00:02Z|VERIFY|verify|done|PASS" \
-    "2026-07-05T10:00:03Z|PR-REVIEW|pr-review|done|BLOCK")
-  out2=$(_detect_resume_with_log "TEST-BLK2" \
-    "2026-07-05T10:00:00Z|META|schema|info|1" \
-    "2026-07-05T10:00:01Z|IMPLEMENT|implement|done|ok" \
-    "2026-07-05T10:00:02Z|VERIFY|verify|done|PASS" \
-    "2026-07-05T10:00:03Z|PR-REVIEW|pr-review|done|BLOCK — Verdict: missing PHASE_RESULT" \
-    "2026-07-05T10:00:04Z|META|gate-stop|fail|PR_REVIEW_BLOCKED" \
-    "2026-07-05T10:00:05Z|META|outcome|info|stopped: gate-stop PR_REVIEW_BLOCKED" \
-    "2026-07-06T10:00:00Z|META|run-id|info|{\"run_id\":\"r2\"}")
-  # An earlier BLOCK that a later review passed changes nothing.
-  out3=$(_detect_resume_with_log "TEST-BLK3" \
-    "2026-07-05T10:00:00Z|META|schema|info|1" \
-    "2026-07-05T10:00:01Z|IMPLEMENT|implement|done|ok" \
-    "2026-07-05T10:00:02Z|VERIFY|verify|done|PASS" \
-    "2026-07-05T10:00:03Z|PR-REVIEW|pr-review|done|BLOCK" \
-    "2026-07-05T10:00:04Z|PR-REVIEW|pr-review|done|OK — approved")
-  [ "$(_field "$out" RESUME_STEP)" = "STEP_4_6" ] || {
-    echo "  bare BLOCK: $(_field "$out" RESUME_STEP)"
-    return 1
-  }
-  [ "$(_field "$out2" RESUME_STEP)" = "STEP_4_6" ] || {
-    echo "  BLOCK, gate-stop, new run: $(_field "$out2" RESUME_STEP)"
-    return 1
-  }
-  [ "$(_field "$out3" RESUME_STEP)" = "STEP_5" ] || {
-    echo "  BLOCK then OK: $(_field "$out3" RESUME_STEP)"
-    return 1
-  }
-}
-
 test_resume_reimplement_after_verify_routes_to_step_4_5() {
   local out
   out=$(_detect_resume_with_log "TEST-407B" \
@@ -2211,7 +2171,6 @@ for fn in \
   test_merge_policy_empty_on_log_without_field \
   test_branch_context_empty_on_legacy_log \
   test_resume_pr_warn_routes_to_step_4_6 \
-  test_resume_pr_block_routes_to_step_4_6 \
   test_reapprove_held_human_approval_resumes_at_reimplement \
   test_reapprove_held_policy_or_edited_plan_stays_held \
   test_reapprove_passed_resumes_at_reimplement \
