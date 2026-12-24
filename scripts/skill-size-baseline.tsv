@@ -74,7 +74,8 @@ ticket-auto-pipeline/skills/ticket-audit-exec/SKILL.md	8285	185
 ticket-auto-pipeline/skills/ticket-audit/SKILL.md	14729	301
 # exception: router floor ~22-26 KB (spawn bracketing, Agent-tool instruction, dispatch table, verdict rules)
 # allow-growth: #865 — STEP_4_5 env-blocked branch: an env stop halts for a person, never re-implements (+350 bytes, 0.178.0)
-ticket-auto-pipeline/skills/ticket-auto/SKILL.md	42217	755
+# allow-growth: merge-at-reviewed-commit — the Auto-merge logic exit-5 route to a new PR review (rereview.sh) and the STEP_6 rerun for CHECKS_PENDING (+1,097 bytes, 0.226.0)
+ticket-auto-pipeline/skills/ticket-auto/SKILL.md	43314	773
 ticket-auto-pipeline/skills/ticket-batch-appraise/SKILL.md	4821	134
 ticket-auto-pipeline/skills/ticket-batch-verify/SKILL.md	9396	207
 ticket-auto-pipeline/skills/ticket-cancel/SKILL.md	2076	30
@@ -101,7 +102,8 @@ ticket-auto-pipeline/skills/ticket-plan-review/SKILL.md	4037	65
 # allow-growth: review-finding-rule — Step 2b names the tag, severity, NOTES and THRESHOLD fields of parse; the work list is the GAP rows and session-file rows are all gaps (+144 bytes)
 ticket-auto-pipeline/skills/ticket-pr-iterate/SKILL.md	10027	224
 # allow-growth: #858 — Step 5 adds one row per match region from design-ref.sh review (+441 bytes, 0.179.0)
-ticket-auto-pipeline/skills/ticket-pr-review/SKILL.md	19868	353
+# allow-growth: merge-at-reviewed-commit slice A — Step 4 records the reviewed commit for one pull request (pr-set.sh diff --record) and Steps 4.5 and 6b use it (+371 bytes, 0.226.0)
+ticket-auto-pipeline/skills/ticket-pr-review/SKILL.md	20239	358
 ticket-auto-pipeline/skills/ticket-prescan/SKILL.md	17107	265
 ticket-auto-pipeline/skills/ticket-qa/SKILL.md	3728	80
 # allow-growth: epic-walkthrough — one usage line for `--epic <EPIC-ID>` (+133 bytes)

@@ -3568,16 +3568,18 @@ Also, found while Phase 10 was built and with no issue yet: the second look at t
 
 ---
 
-## Step 39 — Every pipeline merge is tied to the commit the review read — added 2026-12-24; openspec change `merge-at-reviewed-commit` written 2026-12-24 (slices A–F); owner chose D1 option A; being built (pipeline 0.226.0, fleet 0.142.0)
+## Step 39 — Every pipeline merge is tied to the commit the review read — added 2026-12-24; openspec change `merge-at-reviewed-commit` written 2026-12-24 (slices A–F); owner chose D1 option A; built on branch `feat/merge-at-reviewed-commit` (pipeline 0.226.0, fleet 0.142.0), PR not opened yet
 
 Why: a security review of Step 38 found that, for a pull request in one repository, nothing records which commit the review agent read. Only a ticket with pull requests in several repositories gets `META|pr-reviewed|info|<repo>#<n> <commit> <base>` (`pr-set.sh diff --record`), and `pr-set-merge.sh` then merges only that commit. Every other merge (`auto-merge.sh`, `pr-merge-gate.sh`, fleetd `run_auto_merge`) is tied at most to the live head with green CI. A commit pushed after the review passed is merged unreviewed. This was true before Step 38, and Step 38 widens it to complex epic children. Step 38 documents it as a known limit.
 
-- [ ] The review records the commit it read for a single-repository pull request too: the same `META|pr-reviewed` line, written by bash from the checked-out head (not from agent text), at the point the review agent starts reading the diff.
-- [ ] `auto-merge.sh`, `pr-merge-gate.sh` and fleetd `run_auto_merge` require the live head to equal that commit and pass it to GitHub (`--match-head-commit`, or `sha=` on the REST call). No recorded commit, or a different head, is a skip that names the reason, never a merge. A head that moved after the review goes back to review (a new STEP_4_6), not to a person.
-- [ ] The shared merge-rule table gets rows for a recorded commit, a moved head and no record; bash and fleetd both run them.
+- [x] The review records the commit it read for a single-repository pull request too: the same `META|pr-reviewed` line, written by bash from the checked-out head (not from agent text), at the point the review agent starts reading the diff.
+- [x] `auto-merge.sh`, `pr-merge-gate.sh` and fleetd `run_auto_merge` require the live head to equal that commit and pass it to GitHub (`--match-head-commit`, or `sha=` on the REST call). No recorded commit, or a different head, is a skip that names the reason, never a merge. A head that moved after the review goes back to review (a new STEP_4_6), not to a person.
+- [x] The shared merge-rule table gets rows for a recorded commit, a moved head and no record; bash and fleetd both run them.
 - [x] Decide what an old log with no record does at upgrade (owner, 2026-12-24): **option A**, merge as today with one warning line (`META|merge-rule|warn|reviewed-commit-unrecorded`) for one release. Only a log with no `META|pr-reviewed` line at all takes that path; a log with a record that does not count goes back to review.
-- [ ] Follow-up release (task 6.8): remove the warn-merge path, so no record goes back to review for every log.
-- [ ] Docs: the "Merge, by mode" bullet in the root `CLAUDE.md`, `pipeline-log-format.md`; remove the known-limit lines that Step 38 added to `CHANGELOG.md` and `fleet-controller/CLAUDE.md`.
+- [ ] Follow-up release (task 6.8): set `_MERGE_REVIEWED_UNRECORDED` (`lib/branch-resolve.sh`, and its copy in `lib/auto-merge.sh`) and `REVIEWED_UNRECORDED_ACTION` (`fleetd/orchestration.py`) to `rereview`, change the `reviewed=none` row of `lib/tests/fixtures/merge-rule/table.tsv` to `rereview`, drop the warn line from `pipeline-log-format.md`, minor bumps for both plugins.
+- [x] Control facts (D7): fleetd's own `reviewed` fact, stored at the review's reap from the worker's hashed bracket, must agree with the log.
+- [ ] Owner's live check (tasks 7.1), then archive.
+- [x] Docs: the "Merge, by mode" bullet in the root `CLAUDE.md`, `pipeline-log-format.md`; remove the known-limit lines that Step 38 added to `CHANGELOG.md` and `fleet-controller/CLAUDE.md`.
 
 ---
 
