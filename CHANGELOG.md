@@ -17,6 +17,40 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.229.6 (2026-12-25) — verify: fixes from the December deep review
+
+With fleet-controller 0.145.4 (two doc sections and one test).
+
+Stricter checks (a run that passed before may now stop):
+
+- `uat-pass` is refused (exit 11, `--override` does not pass it) while a
+  pull request the ticket recorded is not known to be merged. A ticket
+  whose pull request waits for a person's merge passes once the merge is
+  observed (fleetd's merge poll, or `merge-poll.sh --observe`). A ticket
+  with no pull request passes as before. A pull request record that
+  cannot be read counts as unknown, not as none.
+- Verify: a ticket with commits in gateway-fe gets a verify worktree
+  when a service list restarts it. A project whose `env-start.sh`
+  ignores `VERIFY_REPO_PATH_GATEWAY_FE` now stops with a gate-stop that
+  names the variable; make the script honour it.
+- A headless verify run with no test user ends in BLOCK.
+- The reset cap of `verify-attempts-reset.sh` is checked and written
+  under one lock, so two resets at once cannot both pass it.
+
+Other fixes:
+
+- A verifier result record that is no JSON object no longer hides the
+  verdicts beside it. A ticked trace step that records FAIL is not a met
+  step in the verdict recompute.
+- A build-only retry runs the named tests on the pushed branch tip.
+- The failure brief appended to a plan no longer moves the verify mode.
+- Verify lock: a run that never took the lock does not release another
+  run's; an interrupted wait stops its own waiter.
+- Design reference: a checklist result stays with its region; two design
+  files with one base name get two copies.
+- Step 1c finds the workspace by the whole ticket id. The reproduce plan
+  template has no password field.
+
 ## 0.229.5 (2026-12-25) — ticket-planner 0.97.0: fixes from the December deep review
 
 ticket-planner 0.97.0. No pipeline code change.
