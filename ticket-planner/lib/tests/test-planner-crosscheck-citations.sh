@@ -386,6 +386,33 @@ else
 fi
 rm -rf "${APP_DIR}/node_modules"
 
+# ── last line of a file with no final newline ───────────────────────────────
+
+echo "--- the last line of a file with no final newline is in range ---"
+printf '{\n  "a": 1,\n  "b": 2 }' >"${APP_DIR}/lib/no-final-newline.json"
+NONL_SPEC="${TMPDIR}/nonl-spec.md"
+cat >"$NONL_SPEC" <<'EOF'
+## Title
+No final newline spec
+
+## Description
+The setting is at `lib/no-final-newline.json:3`.
+EOF
+OUT=$(planner_crosscheck_citations_one "$NONL_SPEC" "$REPOS_ROOT" 2>&1)
+if [ $? -eq 0 ] && ! grep -q "CITATION_LINE_OUT_OF_RANGE" <<<"$OUT"; then
+  pass "last line without a final newline is not out of range"
+else
+  fail "last line without a final newline is not out of range" "$OUT"
+fi
+sed -i 's|json:3|json:4|' "$NONL_SPEC"
+OUT=$(planner_crosscheck_citations_one "$NONL_SPEC" "$REPOS_ROOT" 2>&1)
+if [ $? -ne 0 ] && grep -q "CITATION_LINE_OUT_OF_RANGE.*has 3 lines" <<<"$OUT"; then
+  pass "the line after it is out of range"
+else
+  fail "the line after it is out of range" "$OUT"
+fi
+rm -f "${APP_DIR}/lib/no-final-newline.json"
+
 # ── summary ──────────────────────────────────────────────────────────────────
 
 echo ""

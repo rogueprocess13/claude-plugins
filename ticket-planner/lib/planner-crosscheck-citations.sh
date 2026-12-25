@@ -404,7 +404,8 @@ _planner_crosscheck_check_citation() {
   # number is unverified — file/symbol existence still matters, but the
   # precise line it points at does not, so both the range check and the
   # proximity check below are skipped for it.
-  total_lines=$(wc -l <"$resolved" | tr -d ' ')
+  # grep -c counts a last line that has no final newline; wc -l does not.
+  total_lines=$(grep -c "" "$resolved" 2>/dev/null || true)
   if [ "$approximate" -ne 1 ] && [ -n "$end_line" ] && [ "$end_line" -gt "$total_lines" ] 2>/dev/null; then
     echo "planner-crosscheck-citations: CITATION_LINE_OUT_OF_RANGE ${spec_file}:${spec_line} → ${token} (${resolved} has ${total_lines} lines)"
     return 1
