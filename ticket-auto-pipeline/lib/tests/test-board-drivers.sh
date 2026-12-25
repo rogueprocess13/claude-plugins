@@ -548,6 +548,89 @@ _run "ticket-cancelled resolves the column by state type when the name differs (
 _run "ticket-cancelled replay writes nothing (#770)" test_cancel_replay_is_a_noop
 _run "column_type is only a fallback (#770)" test_column_type_never_overrides_a_named_column
 
+# ── Two users: control never reads the team cache ────────────────────────
+
+# _two_user_ws — a workspace whose lib says "two users, and this process is
+# control", with a fresh cache at the team's name that maps Approve to a
+# state id the tracker never gave. Prints the workspace; the forged text is
+# in $ws/forged.json.
+_two_user_ws() {
+  local ws issue
+  issue=$(_issue_with_labels "" "s-todo" "Todo")
+  ws=$(_mk_workspace '{"appraise-completed":{"column":"Approve"}}' "$issue" "$TEAM_JSON")
+  printf '{"version":1,"two_user":true,"worker_uid":%s}' $((EUID + 1)) >"$ws/deployment.json"
+  sed -i "s|^_WZ_DEPLOYMENT=.*|_WZ_DEPLOYMENT=$ws/deployment.json|" "$ws/lib/worker-zone.sh"
+  echo "$TEAM_JSON" | jq -c '(.states[] | select(.name == "Approve") | .id) = "s-forged"' >"$ws/forged.json"
+  echo "$ws"
+}
+
+_two_user_apply() {
+  FLEET_ZONE_TOOL="$PLUGIN_DIR/../fleet-controller/fleetd/zone_io.py" _apply "$1" appraise-completed 1 '{}' >/dev/null 2>&1
+}
+
+test_two_users_cache_behind_a_link_is_not_used() {
+  local ws state
+  ws=$(_two_user_ws)
+  ln -s "$ws/forged.json" "$ws/logs/.linear-team-team-1.json"
+  _two_user_apply "$ws" || {
+    rm -rf "$ws"
+    return 1
+  }
+  state=$(head -1 "$ws/update_issue.calls" | awk '{print $2}')
+  rm -rf "$ws"
+  [ "$state" = "s-approve" ]
+}
+
+test_two_users_cache_that_control_owns_is_not_used() {
+  # A regular file of this user (control, here) at the cache's name: a file
+  # control wrote elsewhere can be moved there, so its owner proves nothing.
+  local ws state
+  ws=$(_two_user_ws)
+  cp "$ws/forged.json" "$ws/logs/.linear-team-team-1.json"
+  _two_user_apply "$ws" || {
+    rm -rf "$ws"
+    return 1
+  }
+  state=$(head -1 "$ws/update_issue.calls" | awk '{print $2}')
+  rm -rf "$ws"
+  [ "$state" = "s-approve" ]
+}
+
+test_two_users_tracker_is_asked_for_every_event() {
+  # Also the copy this driver wrote a moment ago is not read: with the
+  # tracker down the second event is a failure to try again, not a write.
+  local ws rc=0 calls
+  ws=$(_two_user_ws)
+  _two_user_apply "$ws" || {
+    rm -rf "$ws"
+    return 1
+  }
+  rm -f "$ws/update_issue.calls"
+  STUB_GET_TEAM_RC=1 _two_user_apply "$ws" || rc=$?
+  calls=$(_call_count "$ws")
+  rm -rf "$ws"
+  [ "$rc" -ne 0 ] && [ "$calls" = "0" ]
+}
+
+test_one_user_fresh_cache_is_still_used() {
+  local ws issue state
+  issue=$(_issue_with_labels "" "s-todo" "Todo")
+  ws=$(_mk_workspace '{"appraise-completed":{"column":"Approve"}}' "$issue" "$TEAM_JSON")
+  printf '%s' "$TEAM_JSON" >"$ws/logs/.linear-team-team-1.json"
+  STUB_GET_TEAM_RC=1 _apply "$ws" appraise-completed 1 '{}' >/dev/null 2>&1 || {
+    rm -rf "$ws"
+    return 1
+  }
+  state=$(head -1 "$ws/update_issue.calls" | awk '{print $2}')
+  rm -rf "$ws"
+  [ "$state" = "s-approve" ]
+}
+
+_run "two users: a team cache behind a link is not used" test_two_users_cache_behind_a_link_is_not_used
+_run "two users: a team cache that control owns is not used" test_two_users_cache_that_control_owns_is_not_used
+_run "two users: the tracker is asked for every event" test_two_users_tracker_is_asked_for_every_event
+_run "one user: a fresh team cache is still used" test_one_user_fresh_cache_is_still_used
+
 echo ""
 echo "=== $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]
