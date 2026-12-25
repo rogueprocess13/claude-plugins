@@ -1,6 +1,6 @@
 # Fleet Controller — Architecture & Operations
 
-Parent orchestrator above ticket-planner and ticket-auto. Dispatches planned tickets from initiative epics, monitors all active pipeline health via 14 detection engines, escalates autonomously through OBSERVE → WARN → KILL → KILL+RESTART severity levels, and aggregates execution feedback back to the planner. Bash-only — zero Claude agents, zero LLM reasoning. All detection and intervention is deterministic.
+Parent orchestrator above ticket-planner and ticket-auto. Dispatches planned tickets from initiative epics, monitors all active pipeline health via 19 detection engines, escalates autonomously through OBSERVE → WARN → KILL → KILL+RESTART severity levels, and aggregates execution feedback back to the planner. Bash-only — zero Claude agents, zero LLM reasoning. All detection and intervention is deterministic.
 
 ## Architecture Overview
 
@@ -9,7 +9,7 @@ Parent orchestrator above ticket-planner and ticket-auto. Dispatches planned tic
 │              Fleet Controller                │
 │  ┌─────────┐ ┌──────────┐ ┌──────────────┐ │
 │  │ Detect  │→│Intervene │→│   Dispatch    │ │
-│  │(12 eng) │ │(verified │ │(spawn queue + │ │
+│  │(19 eng) │ │(verified │ │(spawn queue + │ │
 │  │         │ │ escalate)│ │   flock)      │ │
 │  └─────────┘ └──────────┘ └──────────────┘ │
 │         ↑            ↓           ↓          │
@@ -48,9 +48,9 @@ Parent orchestrator above ticket-planner and ticket-auto. Dispatches planned tic
 
 **Kill requests**: fleetd reads `{state_dir}/kill-requests/{tid}.json` each cycle and stops the named worker. Nothing in this repository writes such a file today: the skill's `intervene` and epic `stop`, and the bash monitor, stop a worker through `fleet_kill_pipeline` in `lib/fleet-intervene.sh`, and `POST /stop` goes to fleetd directly. The directory is an entry point for an operator's own tooling.
 
-## Detection Engines (12 total)
+## Detection Engines (19 total)
 
-Each engine scores pipelines 0–3 (OBSERVE/WARN/KILL/KILL+RESTART) and returns structured JSON with anomalies. Detection is stateless — engines read pipeline/heartbeat logs on each cycle.
+Each engine scores pipelines 0–3 (OBSERVE/WARN/KILL/KILL+RESTART; engines 9 to 19 never score above 1) and returns structured JSON with anomalies. Detection is stateless — engines read pipeline/heartbeat logs on each cycle.
 
 ### 1. Phase Failures (`detect_phase_failures`)
 **What it catches**: `|fail|` entries on non-MAINTENANCE phases.
@@ -112,6 +112,20 @@ Each engine scores pipelines 0–3 (OBSERVE/WARN/KILL/KILL+RESTART) and returns 
 **Severity**: 1 (WARN, ready epic with no integration PR yet).
 **Actuation**: When `FLEET_EPIC_AUTO_PR=true`, the detector calls `epic_branch_open_pr` once per repository the epic branch was created in (the same repo set dispatch's precondition iterates — shared `_fleet_repos_under_root` enumeration, not a re-guess). With actuation off (default) the finding is reported but no PR opens. Repeated cycles are no-ops via `epic_branch_open_pr`'s existing-PR idempotency check. The integration PR is **never auto-merged** under any configuration — merging stays a permanent human gate enforced by two independent guards. Its body lists the children the pipeline merged into the epic branch under the `auto`-mode epic-child rule ("Children merged by the pipeline": ticket, worst outcome, pull request number; fixed words and digits only, taken from each child's `META|merge-rule|info|epic-child:` line). It is written when the PR opens and never updated; a PR a person opens by hand has no such section.
 **Readiness**: Delegated to the canonical `epic_branch_children_done` helper — no independent inline evaluation. This codebase has exactly one implementation of "are all of this epic's children Done".
+
+### 13 to 19. Report-only engines
+
+These seven never score above 1 (WARN): none of them leads to a kill or a restart. Details of each: `fleet-controller/CLAUDE.md`, "Detection engines".
+
+| # | Engine | What it reports |
+|---|--------|-----------------|
+| 13 | `detect_runaway_calls` | More tool calls in the open spawn bracket than `FLEET_RUNAWAY_CALL_THRESHOLD` (default 300). |
+| 14 | `detect_workspace_config` | Fleet-wide: the pipeline log directory is missing, not a directory or unreadable. |
+| 15 | `detect_human_hold` | A ticket that waits for a person (`held: human` outcome), or a `META\|human-hold` record the parser rejected. A louder notice for a long wait comes from `fleet_notify_hold`, never from the severity. |
+| 16 | `detect_observer_findings` | A `HIGH` finding of the observer sidecar in the open spawn bracket. |
+| 17 | `detect_worker_api_errors` | A `META\|worker-api-error` line in the open spawn bracket (a turn that ended on an API error). |
+| 18 | `detect_stalled_approved_children` | Fleet-wide: an approved child of a dispatch-eligible epic at Ready, Approve, Review or UAT with no live worker and no queue entry; a not-ready child only when stale or blocking a sibling. Queues a resume only with `FLEET_AUTO_RESUME_STALLED=true`. |
+| 19 | `detect_outbox_staleness` | A ticket's outbox entry that a board has not taken for longer than `FLEET_OUTBOX_STALE_THRESHOLD_SECS` (default 3600), or a `META\|board-dead-letter` marker (a lost board update). |
 
 ### Detection Output Format
 
