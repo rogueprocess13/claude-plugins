@@ -11,6 +11,11 @@
 # A run whose agent fails, times out or returns no well-formed block is NOT
 # RUN, never clean. Findings never change the exit code.
 #
+# Limit: "read-only" is about the agents' tools. Each agent starts in --root
+# with that checkout's own Claude settings loaded (.claude/settings.json and
+# settings.local.json, with their hooks), beside the person's own settings and
+# plugins. Review only a checkout whose settings files you trust.
+#
 # Usage: scripts/deep-review/deep-review.sh [options]
 #   --full            review every unit (default: units changed since their last
 #                     review, plus the DEEP_REVIEW_ROTATE reviewed longest ago)
