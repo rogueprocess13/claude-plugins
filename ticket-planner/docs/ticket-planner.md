@@ -1679,7 +1679,12 @@ individually, so a held ticket does not stop its ready siblings from
 dispatching. The planner itself is stricter: while any child is not ready,
 Refinement halts (no `Refinement|gate|done`, no retry-budget consumption —
 same "content decision, not a transient failure" treatment as a Crosscheck
-halt) and the run does not advance to Completed.
+halt) and the run does not advance to Completed. Refinement judges the epic
+manifest's `children[]` only, so the gate also fails when a ticket this
+initiative created (an intent file with status `created`) is not in that
+list: it adds the ticket when the epic manifest takes it, and the next run
+judges it. An epic with no children and no created ticket passes and is not
+stamped.
 
 A halt prints a report per not-ready ticket: its deterministic codes, its
 round, each semantic finding with its quote and label (`Blocking (new)`,
