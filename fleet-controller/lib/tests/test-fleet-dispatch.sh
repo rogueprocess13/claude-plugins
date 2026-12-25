@@ -2489,6 +2489,9 @@ test_stop_purge_keeps_entry_appended_at_lock_time() {
 }
 
 # F3: a refused kill (rc != 0) must pin the tid WITHOUT reporting it killed.
+# The stand-in is defined after the source (sourcing loads the real
+# fleet_kill_pipeline over an earlier one) and records its call, so the
+# "refused" branch of the stop is the one that runs.
 test_stop_kill_refused_pins_not_killed() {
   local ws
   ws=$(_setup_workspace)
@@ -2498,13 +2501,26 @@ test_stop_kill_refused_pins_not_killed() {
 
   local output
   output=$(bash -c "
-    fleet_kill_pipeline() { return 1; }
-    export -f fleet_kill_pipeline
     source '$LIB_DIR/fleet-dispatch.sh'
+    fleet_kill_pipeline() {
+      printf '%s|%s\n' \"\$1\" \"\$2\" >>'$ws/kill-calls'
+      return 1
+    }
     fleet_stop_initiative 'INIT-42' 'test' '$ws' 2>&1
   " 2>/dev/null || true)
   kill "$worker_pid" 2>/dev/null || true
+  wait "$worker_pid" 2>/dev/null || true
 
+  [ "$(cat "$ws/kill-calls" 2>/dev/null)" = "CRE-102|epic-stop INIT-42" ] || {
+    echo "kill stand-in calls: $(cat "$ws/kill-calls" 2>/dev/null || echo none)" >&2
+    rm -rf "$ws"
+    return 1
+  }
+  grep -q '^  kill refused for CRE-102 — pinned, still supervised$' <<<"$output" || {
+    echo "no refused line: $output" >&2
+    rm -rf "$ws"
+    return 1
+  }
   grep -q 'STOP_RESULT|purged=\[\]|killed=\[\]|pinned=\["CRE-102"\]' <<<"$output" || {
     echo "output: $output" >&2
     rm -rf "$ws"
@@ -2555,7 +2571,10 @@ test_stop_pins_before_the_kill() {
 }
 
 # F6: a kill that returns success without terminating (kill-unverified
-# survivor) is pinned, never reported killed.
+# survivor) is pinned, never reported killed. The stand-in is defined after
+# the source and records its call: it says "killed" and leaves the worker
+# alive, so only the stop's own liveness check keeps the ticket out of
+# `killed`.
 test_stop_unverified_survivor_pinned_not_killed() {
   local ws
   ws=$(_setup_workspace)
@@ -2565,13 +2584,26 @@ test_stop_unverified_survivor_pinned_not_killed() {
 
   local output
   output=$(bash -c "
-    fleet_kill_pipeline() { return 0; }
-    export -f fleet_kill_pipeline
     source '$LIB_DIR/fleet-dispatch.sh'
+    fleet_kill_pipeline() {
+      printf '%s|%s\n' \"\$1\" \"\$2\" >>'$ws/kill-calls'
+      return 0
+    }
     fleet_stop_initiative 'INIT-42' 'test' '$ws' 2>&1
   " 2>/dev/null || true)
   kill "$worker_pid" 2>/dev/null || true
+  wait "$worker_pid" 2>/dev/null || true
 
+  [ "$(cat "$ws/kill-calls" 2>/dev/null)" = "CRE-102|epic-stop INIT-42" ] || {
+    echo "kill stand-in calls: $(cat "$ws/kill-calls" 2>/dev/null || echo none)" >&2
+    rm -rf "$ws"
+    return 1
+  }
+  grep -q '^  CRE-102 survived escalation (kill-unverified) — pinned$' <<<"$output" || {
+    echo "no survivor line: $output" >&2
+    rm -rf "$ws"
+    return 1
+  }
   grep -q 'killed=\[\]|pinned=\["CRE-102"\]' <<<"$output" || {
     echo "output: $output" >&2
     rm -rf "$ws"
@@ -3760,6 +3792,45 @@ test_cli_resume_after_workspace_clears_stop_file() {
   return 0
 }
 _run "cli_resume_after_workspace_clears_stop_file" test_cli_resume_after_workspace_clears_stop_file
+
+# A kill that the stand-in really makes (it ends the test's own sleeper and
+# says so) is the one case reported in `killed`. With the two tests above
+# (refused, and "killed" with the worker still alive) this pins what an epic
+# stop reports today for a worker whose run file names the epic.
+test_stop_verified_kill_is_reported_killed() {
+  local ws output
+  ws=$(_setup_workspace)
+  output=$(bash -c "
+    source '$LIB_DIR/fleet-dispatch.sh'
+    sleep 30 &
+    worker_pid=\$!
+    echo '{\"tid\":\"CRE-102\",\"pid\":\"'\$worker_pid'\",\"generation\":1,\"started_at\":\"2026-08-18T00:00:00Z\",\"reason\":\"planned-dispatch from INIT-42\"}' >'$ws/CRE-102-run.json'
+    fleet_kill_pipeline() {
+      kill \"\$worker_pid\" 2>/dev/null
+      wait \"\$worker_pid\" 2>/dev/null
+      return 0
+    }
+    fleet_stop_initiative 'INIT-42' 'test' '$ws' 2>&1
+    kill \"\$worker_pid\" 2>/dev/null
+    wait \"\$worker_pid\" 2>/dev/null
+    true
+  " 2>/dev/null || true)
+
+  grep -q '^  killed CRE-102$' <<<"$output" &&
+    grep -q 'STOP_RESULT|purged=\[\]|killed=\["CRE-102"\]|pinned=\[\]' <<<"$output" || {
+    echo "output: $output" >&2
+    rm -rf "$ws"
+    return 1
+  }
+  jq -e '.tickets == ["CRE-102"]' "$ws/stop-INIT-42.json" >/dev/null 2>&1 || {
+    echo "stop-file tickets: $(cat "$ws/stop-INIT-42.json")" >&2
+    rm -rf "$ws"
+    return 1
+  }
+  rm -rf "$ws"
+  return 0
+}
+_run "stop_verified_kill_is_reported_killed" test_stop_verified_kill_is_reported_killed
 
 echo ""
 echo "=== Results ==="
