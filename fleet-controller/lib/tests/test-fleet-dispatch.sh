@@ -3743,6 +3743,24 @@ test_dispatch_summary_counts_dead_lettered_child() {
 }
 _run "dispatch_summary_counts_dead_lettered_child" test_dispatch_summary_counts_dead_lettered_child
 
+# The script run as a command passes --resume on when it follows the workspace.
+test_cli_resume_after_workspace_clears_stop_file() {
+  local ws repos_root
+  ws=$(_setup_workspace)
+  repos_root=$(mktemp -d)
+  echo '{"initiative_id":"INIT-42","stopped_at":"2026-08-18T00:00:00Z","reason":"test","tickets":[]}' >"$ws/stop-INIT-42.json"
+  REPOS_ROOT="$repos_root" FLEET_DRY_RUN=true TICKET_LIB_SYNC_CHECK=off \
+    bash "$LIB_DIR/fleet-dispatch.sh" INIT-42 "$ws" --resume >"$ws/out" 2>&1 || true
+  if [ -f "$ws/stop-INIT-42.json" ]; then
+    echo "stop file kept: $(cat "$ws/out")" >&2
+    rm -rf "$repos_root" "$ws"
+    return 1
+  fi
+  rm -rf "$repos_root" "$ws"
+  return 0
+}
+_run "cli_resume_after_workspace_clears_stop_file" test_cli_resume_after_workspace_clears_stop_file
+
 echo ""
 echo "=== Results ==="
 echo "PASS: $PASS | FAIL: $FAIL"
