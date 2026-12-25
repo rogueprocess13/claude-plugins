@@ -1547,6 +1547,11 @@ class Headings(unittest.TestCase):
                 (b'', both), (b'# N\n', both), (b'# N', b'\n' + both),
                 (b'## Session Log\nx\n', b'\n## Review Notes\n'),
                 (b'## Session Log\n\n## Review Notes\n', b''),
+                # No final newline: nothing is due, so no newline either;
+                # one heading due gets the newline before it.
+                (b'## Session Log\n\n## Review Notes', b''),
+                (b'## Review Notes\nx', b'\n\n## Session Log\n'),
+                (b'# N\n\n## Session Log', b'\n\n## Review Notes\n'),
                 (b'## A\n\n## A\n', b''), (b'```\nopen\n', b''),
                 (None, b'')):
             with self.subTest(notes=notes):
