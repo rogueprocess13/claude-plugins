@@ -7311,5 +7311,63 @@ class SpawnQueueParseTest(unittest.TestCase):
                 [good])
 
 
+class DispatchRequestBodyTest(unittest.TestCase):
+    """POST /dispatch and POST /stop: what the handler does with the body.
+    The handler is called directly; no server, no port."""
+
+    def setUp(self):
+        from fleetd import supervisor as sup_mod
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.workspace = Path(self._tmp.name)
+        self.sup = sup_mod.Supervisor(
+            state_dir=str(self.workspace),
+            pidfile=str(self.workspace / 'test.pid'))
+
+    def tearDown(self):
+        _safe_tmp_cleanup(self._tmp)
+
+    def _dispatch(self, data):
+        """(status, body, dispatch_epic calls) for a parsed body."""
+        from fleetd import supervisor as sup_mod
+
+        handler = sup_mod.HealthHandler.__new__(sup_mod.HealthHandler)
+        sent = []
+        handler._send_json = lambda code, body: sent.append((code, body))
+        handler._require_epic_id = lambda: data
+        handler.supervisor = self.sup
+        with mock.patch.object(self.sup, 'dispatch_epic',
+                               return_value={'queued': []}) as run:
+            handler._handle_dispatch()
+        self.assertEqual(len(sent), 1)
+        return sent[0][0], sent[0][1], run.call_args_list
+
+    def test_only_the_boolean_true_resumes(self):
+        """README, POST /dispatch: "Only an explicit resume (`resume:
+        true` / `--resume`) clears the stop-file." The text "false" is no
+        boolean and must not count as true."""
+        for value in ('false', 'true', 'no', 1, [0], {'a': 1}):
+            with self.subTest(resume=value):
+                status, body, calls = self._dispatch(
+                    {'epic_id': 'INIT-4', 'resume': value})
+                self.assertEqual(status, 400)
+                self.assertIn('resume', body['error'])
+                self.assertEqual(calls, [])
+
+    def test_a_boolean_or_absent_resume_is_passed_on(self):
+        for data, want in (({'resume': True}, True),
+                           ({'resume': False}, False),
+                           ({'resume': None}, False),
+                           ({'resume': 0}, False),
+                           ({'resume': ''}, False),
+                           ({}, False)):
+            with self.subTest(data=data):
+                status, _body, calls = self._dispatch(
+                    dict(data, epic_id='INIT-4'))
+                self.assertEqual(status, 200)
+                self.assertEqual(calls, [mock.call(
+                    'INIT-4', dry_run=False, resume=want)])
+
+
 if __name__ == '__main__':
     unittest.main()
