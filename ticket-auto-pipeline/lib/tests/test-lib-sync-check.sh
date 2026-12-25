@@ -479,6 +479,75 @@ expect "cache preamble: synced and ran" \
   "body 0.10.0 executed reexec=1 note=re-synced shared scripts 0.9.0 -> 0.10.0 args=" "$out"
 expect "cache preamble: files synced" "0.10.0" "$(_marker "$H")"
 
+# 28. Two Linux users (a deployment file). Control, every process that is not
+#     the worker the file names, runs no sync hook and reports the plugin as
+#     it is. The worker and a host with no deployment file sync as before.
+#     The file's path, the caller's user id and the folder the walk starts at
+#     are shell variables of plugin-root.sh, set after sourcing as its own
+#     test does: no case reads or writes /etc.
+ME=$(id -u)
+_two_user_home() { # -> a HOME with a stale pipeline and a hook that leaves a mark
+  local h
+  h=$(_mk_home)
+  _install "$h" "$PIPE=0.10.0"
+  # shellcheck disable=SC2016
+  sed -i '1a touch "$HOME/hook-ran"' "$(_cache "$h")/0.10.0/hooks/lib-sync.sh"
+  chmod -R go-w "$h"
+  echo "$h"
+}
+# _two_user_ensure <home> <deployment file> [<function>] — prints the result
+# variables, then the report; stderr to <home>/stderr.
+_two_user_ensure() {
+  # shellcheck disable=SC2016
+  HOME="$1" bash -c 'source "$1"; source "$2"; _PLUGIN_ROOT_DEPLOYMENT_FILE="$3"; _PLUGIN_ROOT_TOP="$HOME"
+    "$4" ticket-auto-pipeline; echo "$LIB_SYNC_RESULT/$LIB_SYNC_ATTEMPTED/$LIB_SYNC_NOTE"; printf "%s" "$LIB_SYNC_REPORT"' _ \
+    "$LIB_DIR/plugin-root.sh" "$LIB_DIR/lib-sync-check.sh" "$2" "${3:-lib_sync_ensure}" 2>"$1/stderr"
+}
+_hook_ran() { if [ -e "$1/hook-ran" ]; then echo yes; else echo no; fi; }
+
+H=$(_two_user_home)
+printf '{"version": 1, "two_user": true, "worker_uid": %s, "control_uid": %s}\n' "$((ME + 1))" "$ME" >"$H/deployment.json"
+before=$(cat "$(_stamp "$H")")
+out=$(_two_user_ensure "$H" "$H/deployment.json")
+expect "two users, control: stale is reported, nothing attempted" "stale//
+$PIPE|stale|0.9.0|0.10.0" "$out"
+expect "two users, control: the hook did not run" "no" "$(_hook_ran "$H")"
+expect "two users, control: no copy" "0.9.0" "$(_marker "$H")"
+expect "two users, control: stamp untouched" "$before" "$(cat "$(_stamp "$H")")"
+expect "two users, control: one stderr line that names the plugin" \
+  "lib-sync: two-user deployment: no sync hook is run as control; shared scripts stay as they are ($PIPE 0.9.0, 0.10.0 is installed); a session start as this user syncs them" \
+  "$(cat "$H/stderr")"
+out=$(_two_user_ensure "$H" "$H/deployment.json" lib_sync_state)
+expect "two users, control: check still says stale" "$PIPE|stale|0.9.0|0.10.0" "$(sed -n 2p <<<"$out")"
+
+# A deployment file that names no worker (empty) gives control's rule.
+H=$(_two_user_home)
+: >"$H/deployment.json"
+out=$(_two_user_ensure "$H" "$H/deployment.json")
+expect "two users, a file that names no worker: control's rule" "stale//|no" "$(sed -n 1p <<<"$out")|$(_hook_ran "$H")"
+
+# Control with nothing stale: no line at all.
+H=$(_two_user_home)
+_install "$H" "$PIPE=0.9.0"
+chmod -R go-w "$H"
+printf '{"worker_uid": %s}\n' "$((ME + 1))" >"$H/deployment.json"
+out=$(_two_user_ensure "$H" "$H/deployment.json")
+expect "two users, control, in sync: ok and no stderr" "ok//|" "$(sed -n 1p <<<"$out")|$(cat "$H/stderr")"
+
+# The worker's own process syncs as before.
+H=$(_two_user_home)
+printf '{"version": 1, "two_user": true, "worker_uid": %s, "control_uid": %s}\n' "$ME" "$((ME + 1))" >"$H/deployment.json"
+out=$(_two_user_ensure "$H" "$H/deployment.json")
+expect "two users, the worker: synced as before" "synced/1/$PIPE 0.9.0 -> 0.10.0|yes|0.10.0" \
+  "$(sed -n 1p <<<"$out")|$(_hook_ran "$H")|$(_marker "$H")"
+
+# No deployment file: nothing changes.
+H=$(_two_user_home)
+out=$(_two_user_ensure "$H" "$H/no-such-deployment.json")
+expect "no deployment file: synced as before" "synced/1/$PIPE 0.9.0 -> 0.10.0|yes|0.10.0" \
+  "$(sed -n 1p <<<"$out")|$(_hook_ran "$H")|$(_marker "$H")"
+expect "no deployment file: the same stderr line as before" "lib-sync: $PIPE re-synced 0.9.0 -> 0.10.0" "$(cat "$H/stderr")"
+
 # 26. The real preamble writes the note as one META|lib-sync line.
 if grep -q '_plog "$LOG_FILE" "META" "lib-sync" "info" "$_TP_LIB_SYNC_NOTE"' "$LIB_DIR/ticket-preamble.sh"; then
   pass "preamble logs META|lib-sync"

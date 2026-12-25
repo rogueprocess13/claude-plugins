@@ -34,6 +34,14 @@
 #   sync            the installed version's own hook (table below), run with
 #                   CLAUDE_PLUGIN_ROOT set to the recorded folder. This file
 #                   holds no copy list. The stamp is then read again.
+#   two users       on a host with the deployment file of a two-user image,
+#                   control (every process that is not the worker the file
+#                   names; the role is plugin-root.sh's own reading) runs no
+#                   sync hook: a stale plugin is reported as `stale`, with one
+#                   stderr line for the run. The synced folder is then brought
+#                   up to date by the image or by a session start as that
+#                   user. The worker's own process syncs as on any host, and
+#                   with no deployment file nothing changes.
 #
 # Fail-open: every function returns 0, prints nothing on stdout, and an error
 # changes nothing. TICKET_LIB_SYNC_CHECK=off disables the check.
@@ -43,7 +51,8 @@
 # CLI (one line per plugin on stdout, exit 0; exit 2 on a usage error):
 #   lib-sync-check.sh check  [plugin...]   LIB_SYNC|<plugin>|ok|stale|unknown|<stamp version>|<installed version>
 #   lib-sync-check.sh ensure [plugin...]   same after a sync when stale; the
-#                                          state is ok|synced|failed|unknown|off
+#                                          state is ok|synced|failed|unknown|off,
+#                                          or stale where no hook may run
 #   lib-sync-check.sh entry <caller file> [plugin...]
 #                                          `ensure` when <caller file> is an
 #                                          installed copy, else no output
@@ -158,9 +167,20 @@ lib_sync_state() {
   return 0
 }
 
+# rc 0 when this process is control in a two-user deployment, by the
+# resolver's own role (plugin-root.sh, _plugin_root_role). rc 1 with no
+# deployment file, for the worker, and when that function is not loaded.
+_lsc_control() {
+  declare -f _plugin_root_role >/dev/null 2>&1 || return 1
+  _plugin_root_role || return 1
+  [ "${_PLUGIN_ROOT_ROLE:-}" = "control" ] || return 1
+  return 0
+}
+
 # Sync every stale plugin. Sets:
 #   LIB_SYNC_RESULT     off | synced (any plugin was synced) | failed (none
-#                       synced, one failed) | ok | unknown
+#                       synced, one failed) | stale (control in a two-user
+#                       deployment: no hook was run) | ok | unknown
 #   LIB_SYNC_ATTEMPTED  1 when a hook was run, whatever came of it: files under
 #                       ~/.claude/skills may have changed
 #   LIB_SYNC_FROM/_TO   versions of the first plugin synced (else the first
@@ -173,7 +193,7 @@ lib_sync_state() {
 lib_sync_ensure() {
   LIB_SYNC_RESULT=off LIB_SYNC_ATTEMPTED="" LIB_SYNC_FROM="" LIB_SYNC_TO=""
   LIB_SYNC_NOTE="" LIB_SYNC_REPORT=""
-  local plugin state from to any_ok="" any_synced="" any_failed="" fail_from="" fail_to=""
+  local plugin state from to any_ok="" any_synced="" any_failed="" fail_from="" fail_to="" held=""
   # shellcheck disable=SC2086
   if [ $# -eq 0 ]; then set -- $_LSC_PLUGINS; fi
   if [ "${TICKET_LIB_SYNC_CHECK:-}" = "off" ]; then
@@ -187,7 +207,11 @@ lib_sync_ensure() {
   for plugin in "$@"; do
     _lsc_plugin_state "$plugin" || true
     state="$_LSC_S"
-    if [ "$state" = "stale" ] && [ -n "$_LSC_HOOK" ]; then
+    if [ "$state" = "stale" ] && [ -n "$_LSC_HOOK" ] && _lsc_control; then
+      # Two users: control neither runs a script from the synced folder's
+      # source nor writes into that folder. The plugin is reported as it is.
+      held="${held}${held:+; }${plugin} ${_LSC_SV:-unknown}, ${_LSC_IV} is installed"
+    elif [ "$state" = "stale" ] && [ -n "$_LSC_HOOK" ]; then
       from="${_LSC_SV:-unknown}" to="$_LSC_IV"
       LIB_SYNC_ATTEMPTED=1
       if command -v timeout >/dev/null 2>&1; then
@@ -216,8 +240,13 @@ lib_sync_ensure() {
     LIB_SYNC_RESULT=synced
   elif [ -n "$any_failed" ]; then
     LIB_SYNC_RESULT=failed LIB_SYNC_FROM="$fail_from" LIB_SYNC_TO="$fail_to"
+  elif [ -n "$held" ]; then
+    LIB_SYNC_RESULT=stale
   elif [ -n "$any_ok" ]; then
     LIB_SYNC_RESULT=ok
+  fi
+  if [ -n "$held" ]; then
+    echo "lib-sync: two-user deployment: no sync hook is run as control; shared scripts stay as they are (${held}); a session start as this user syncs them" >&2
   fi
   return 0
 }
