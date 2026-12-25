@@ -181,7 +181,10 @@ else
   } >&9
   answer=""
   IFS= read -r answer <&9 || answer=""
-  answer=$(printf '%s' "$answer" | tr -d '[:space:]' | tr 'A-F' 'a-f') || answer=""
+  # Blanks at the two ends are dropped; a blank inside is another answer.
+  answer="${answer#"${answer%%[![:space:]]*}"}"
+  answer="${answer%"${answer##*[![:space:]]}"}"
+  answer=$(printf '%s' "$answer" | tr 'A-F' 'a-f') || answer=""
   [ "$answer" = "$id" ] || die 6 "not acknowledged — the id typed did not match. Nothing was recorded."
 
   by="${TICKET_ACK_BY:-}"

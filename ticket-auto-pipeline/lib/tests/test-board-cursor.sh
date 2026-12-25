@@ -291,6 +291,29 @@ _run "start: get writes no cursor file" test_start_get_writes_no_file
 _run "start: note_failure on a legacy ticket seeds seq = tail" test_start_note_failure_on_legacy_seeds_tail
 _run "start: get racing an emit never skips the new record (20 runs)" test_start_race_with_emit_never_skips_new_record
 
+# A cursor file that is there and holds no cursor is a failed read, never
+# seq 0: 0 means "apply the whole outbox again".
+test_cursor_file_without_a_cursor_fails() {
+  _setup
+  _seed_outbox_n T-U1 5
+  local text got rc bad=0 f="$_ws/.T-U1-cursor-linear.json"
+  for text in '' 'not json' '[]' '{}' '{"seq":"x"}' '{"seq":null}'; do
+    printf '%s' "$text" >"$f"
+    rc=0
+    got=$(board_cursor_get T-U1 linear 2>/dev/null) || rc=$?
+    if [ "$rc" -eq 0 ] || [ -n "$got" ]; then
+      bad=1
+      echo "  cursor text '$text': rc=$rc stdout='$got'"
+    fi
+  done
+  printf '{"tid":"T-U1","board_id":"linear","seq":0,"attempts":0}' >"$f"
+  got=$(board_cursor_get T-U1 linear) || bad=1
+  [ "$got" = "0" ] || bad=1
+  _teardown
+  [ "$bad" -eq 0 ]
+}
+_run "a cursor file that holds no cursor is a failed read, not seq 0" test_cursor_file_without_a_cursor_fails
+
 echo ""
 echo "=== $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]

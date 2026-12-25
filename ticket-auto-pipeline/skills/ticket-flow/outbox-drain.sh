@@ -31,8 +31,9 @@
 #
 # Exit codes:
 #   0  drained cleanly (including "nothing to drain")
-#   1  a driver failed on some entry — its cursor is left at the last
-#      successful entry to retry next drain; never fatal to the caller
+#   1  a driver failed on some entry, or a cursor could not be read or
+#      written — the cursor is left at the last successful entry to retry
+#      next drain; never fatal to the caller
 #   2  usage error
 #   13 per-ticket log dir unresolvable under STATE_ROOT_STRICT=true
 #
@@ -288,7 +289,13 @@ _outbox_drain_one_board() {
     [ -z "$event" ] && continue
 
     if bash "$driver_script" apply "$tid" "$event" "$seq" "$data"; then
-      board_cursor_advance "$tid" "$board_id" "$seq"
+      # A cursor that did not move stops the drain here: going on would
+      # report success while every later drain applies these entries again.
+      if ! board_cursor_advance "$tid" "$board_id" "$seq"; then
+        echo "outbox-drain.sh: cursor write failed for ${tid}/${board_id} after seq ${seq} was applied — drain stopped; the entry is applied again at the next drain" >&2
+        rc=1
+        break
+      fi
     else
       board_cursor_note_failure "$tid" "$board_id"
       local attempts

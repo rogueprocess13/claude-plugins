@@ -9,6 +9,11 @@
 #   human_terminal_agent_context     0 when CLAUDE_CODE_SESSION_ID,
 #                                    FLEET_WORKER_PID or FLEET_GENERATION is
 #                                    set (an agent session or a fleetd worker)
+#   human_terminal_worker_context    0 when FLEET_WORKER_PID or
+#                                    FLEET_GENERATION is set (a fleetd worker;
+#                                    a person's own Claude Code session is
+#                                    not one). flow.sh refuses --override
+#                                    there
 #   human_terminal_present           0 when /dev/tty opens for reading and
 #                                    writing and is a terminal
 #   human_terminal_require <who> <what>
@@ -19,7 +24,8 @@
 #                                    "Type <expected> to <last word> ..." to
 #                                    the controlling terminal, reads one line
 #                                    from it (never stdin), and returns 0 only
-#                                    when the answer equals <expected>; 4 with
+#                                    when the answer equals <expected>
+#                                    (blanks at its two ends aside); 4 with
 #                                    no terminal, 6 on any other answer
 #   managed_refuse <id> [more]       call it first. In a managed deployment a
 #                                    person decides in the dashboard and the
@@ -72,6 +78,10 @@ human_terminal_agent_context() {
   [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] || [ -n "${FLEET_WORKER_PID:-}" ] || [ -n "${FLEET_GENERATION:-}" ]
 }
 
+human_terminal_worker_context() {
+  [ -n "${FLEET_WORKER_PID:-}" ] || [ -n "${FLEET_GENERATION:-}" ]
+}
+
 human_terminal_present() {
   # A subshell, so no file descriptor of the caller is touched (flow.sh
   # holds its lock on FD 9).
@@ -103,7 +113,9 @@ human_terminal_confirm() {
     printf 'Type %s to confirm (anything else aborts): ' "$expected" >&7
     IFS= read -r answer <&7 || answer=""
   } 7<>/dev/tty || return 4
-  answer=$(printf '%s' "$answer" | tr -d '[:space:]') || answer=""
+  # Blanks at the two ends are dropped; a blank inside is another answer.
+  answer="${answer#"${answer%%[![:space:]]*}"}"
+  answer="${answer%"${answer##*[![:space:]]}"}"
   [ -n "$expected" ] && [ "$answer" = "$expected" ] || return 6
   return 0
 }

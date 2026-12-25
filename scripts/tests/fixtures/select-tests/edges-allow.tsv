@@ -1,0 +1,8 @@
+# Cross-plugin path references that need no DEPENDENTS edge in scripts/select-tests.sh.
+# file<TAB>plugin it names<TAB>reason. Read by scripts/tests/test-select-tests.sh, which
+# also fails on a row whose file no longer names that plugin.
+scripts/planner-halt-recall.sh	ticket-planner	a maintainer tool run by hand; no test runs it
+scripts/tests/test-select-tests.sh	grill-me	plugin paths are input text for select-tests.sh, no file is read
+scripts/tests/test-select-tests.sh	ticket-planner	plugin paths are input text for select-tests.sh, no file is read
+ticket-auto-pipeline/lib/tests/test-env-check.sh	ticket-planner	the path is a made-up plugin cache folder in a scratch home
+ticket-auto-pipeline/lib/tests/test-ticket-create-guard.sh	ticket-planner	the path is text in a hook payload and is never opened

@@ -162,8 +162,11 @@ else fail "verify-attempts-reset strict" "rc=$rc"; fi
 # manifest-backfill.sh: with no LOG-DIR argument it scans the anchored dir.
 _anchored
 rc=0
-err=$(cd "$AWAY" && REPOS_ROOT="$ROOT" bash "$LIB_DIR/manifest-backfill.sh" --dry-run 2>&1 >/dev/null) || rc=$?
-if [ "$rc" -eq 0 ] && [[ "$err" != *"no such log directory"* ]]; then
+# The run has no tracker here, so its epic query fails and it ends with 1
+# (a failed query is a failure, not "no epics"); a bad log dir is exit 2.
+out=$(cd "$AWAY" && REPOS_ROOT="$ROOT" bash "$LIB_DIR/manifest-backfill.sh" --dry-run 2>/dev/null) || rc=$?
+err=$(cd "$AWAY" && REPOS_ROOT="$ROOT" bash "$LIB_DIR/manifest-backfill.sh" --dry-run 2>&1 >/dev/null) || true
+if [ "$rc" -le 1 ] && [[ "$err" != *"no such log directory"* ]] && [[ "$out" == *"manifest-backfill"* ]]; then
   pass "manifest-backfill: defaults to the anchored dir"
 else fail "manifest-backfill anchored" "rc=$rc err=$err"; fi
 

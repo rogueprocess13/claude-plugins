@@ -103,6 +103,15 @@ grep -qxF "TMPDIR $CACHE" "$LOG" && ok "TMPDIR for the run is EVAL_TMPDIR" || ba
 out=$(run EVAL_KEEP=1 --)
 [ -n "$(find "$CACHE" -maxdepth 1 -name 'claude-eval-*')" ] && ok "EVAL_KEEP=1 keeps them" || bad "EVAL_KEEP=1 removed the workspaces"
 rm -rf "$CACHE"/claude-eval-*
+# A tracePath that leaves EVAL_TMPDIR through `..`: that folder is not this
+# run's, and stays.
+CLIMB="$CACHE.other"
+mkdir -p "$CLIMB"
+echo keep >"$CLIMB/sentinel"
+out=$(run STUB_CLIMB="$CLIMB" STUB_COST=0 --)
+[ -f "$CLIMB/sentinel" ] && [ -f "$CLIMB/out/trace.jsonl" ] && ok "a folder outside EVAL_TMPDIR that a tracePath reaches through .. is not removed" ||
+  bad "the folder outside EVAL_TMPDIR was removed: $(ls -A "$CLIMB" 2>&1)"
+rm -rf "$CLIMB" "$CACHE"/claude-eval-*
 out=$(run EVAL_MODEL=claude-opus-5-5 EVAL_JUDGE=claude-sonnet-5-5 EVAL_JOBS=2 --)
 flag --model claude-opus-5-5 && flag --judge-model claude-sonnet-5-5 && flag -j 2 && [ "$(vfield '.model')" = claude-opus-5-5 ] &&
   ok "EVAL_MODEL, EVAL_JUDGE and EVAL_JOBS are passed on and recorded" || bad "model overrides: $(cat "$LOG")"

@@ -142,7 +142,11 @@ _linear_driver_team_json() {
   cache_file=$(_linear_driver_team_cache_file "$team_id")
   local ttl="${LINEAR_DRIVER_TEAM_CACHE_TTL_SECS:-900}"
 
-  if [ -f "$cache_file" ]; then
+  # Two users: the cache is in a folder the worker owns, and its ids go into
+  # a write made with control's tracker key. Nothing about a file there says
+  # who chose its text (a file control wrote can be moved to this name), so
+  # control never reads the cache: it asks the tracker for every event.
+  if ! wz_on && [ -f "$cache_file" ]; then
     local mtime now
     mtime=$(stat -c %Y "$cache_file" 2>/dev/null || stat -f %m "$cache_file" 2>/dev/null || echo 0)
     now=$(date +%s)

@@ -71,6 +71,11 @@ EOF
   printf 'session:\n'
   printf '\tbash %s/t/test-nosession.sh\n' "$TMP"
   printf '\tCLAUDE_CODE_SESSION_ID=own bash %s/t/test-ownsession.sh\n' "$TMP"
+  # Commands whose test file --only cannot read: an option before the path,
+  # and a path that is relative to another folder.
+  printf 'odd:\n'
+  printf '\tbash -e %s/t/test-pass.sh\n' "$TMP"
+  printf '\tcd %s/t && bash test-stdin.sh\n' "$TMP"
   printf 'empty:\n'
   printf '\t@echo nothing here\n'
   # 13 distinct commands for the shard invariants: c01..c12 have a time in
@@ -271,6 +276,15 @@ TEST_JOBS=2 run only-shard --only "$TMP/t/test-slow.sh" --shard 3/4 good
 rc=$?
 [ "$rc" -eq 0 ] && grep -q "0/0 ran" "$TMP/out-only-shard.txt" && ok "an empty shard of a subset exits 0" ||
   bad "empty subset shard exit $rc: $(tail -2 "$TMP/out-only-shard.txt")"
+odd=$(list only-odd --only "$TMP/t/test-env.sh" good odd)
+[ "$(wc -l <<<"$odd")" -eq 3 ] && grep -qxF "bash -e $TMP/t/test-pass.sh" <<<"$odd" &&
+  grep -qxF "cd $TMP/t && bash test-stdin.sh" <<<"$odd" && grep -qF "test-env.sh" <<<"$odd" &&
+  ok "--only keeps a command whose test file it cannot read" || bad "unreadable commands dropped: [$odd]"
+grep -q "cannot read the test file of 2 command(s)" "$TMP/err-only-odd.txt" &&
+  grep -qF "bash -e $TMP/t/test-pass.sh" "$TMP/err-only-odd.txt" &&
+  ok "--only names the commands it could not read" || bad "no notice: $(cat "$TMP/err-only-odd.txt")"
+[ "$(list only-odd-none --only none good odd | wc -l)" -eq 2 ] &&
+  ok "--only none still runs a command whose test file it cannot read" || bad "--only none dropped them"
 TEST_MAKEFILE="$TMP/Makefile" bash "$RUNNER" good --only >/dev/null 2>&1
 rc=$?
 [ "$rc" -eq 2 ] && ok "--only with no value exits 2" || bad "--only with no value exit $rc"

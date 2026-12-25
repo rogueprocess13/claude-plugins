@@ -433,6 +433,10 @@ test_wrong_answer_records_nothing() {
   _expect_rc 6 _ack "$t" "yes" || return 1
   _expect_rc 6 _ack "$t" "" || return 1
   _expect_rc 6 _ack "$t" "000000000000" || return 1
+  # The id with a blank inside it is another answer.
+  local id
+  id=$(_id "$t")
+  _expect_rc 6 _ack "$t" "${id:0:6} ${id:6}" || return 1
   [ -z "$(_ack_field "$t" risk)" ] || return 1
   [ "$(_events "$t" gate-released)" = "0" ] || return 1
   _expect_rc 1 _check "$t"

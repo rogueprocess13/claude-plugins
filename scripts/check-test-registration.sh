@@ -12,10 +12,16 @@
 #   - any  */tests/phase*.sh    (ticket-flow phase runners)
 # Skipped: anything under a fixtures/ directory, .git, .claude, node_modules.
 #
-# What counts as "registered": the file's repo-relative path appears as a
-# whitespace-separated word on a non-comment Makefile line (a leading "./" or
-# "$(CURDIR)/" is ignored). A path that appears only in a "# ..." comment does
-# not count.
+# What counts as "registered": `make test` runs the file. The gate asks make
+# (`make -n`) for the recipes of the `test` target, of its prerequisites (the
+# gates) and of the targets `print-test-targets` names (the list that
+# scripts/run-tests.sh and CI's shards run), keeps the lines run-tests.sh
+# keeps, and reads each one's test file as run-tests.sh does: the path after
+# `bash` or `python3 -m pytest` (a leading "./" or the repo root is ignored).
+# A path in a comment, an echo line, a lint or format list, or a target that
+# `make test` does not reach does not count.
+#
+# The "must exist" side still reads every word on a non-comment Makefile line.
 #
 # Usage:
 #   check-test-registration.sh [--root DIR] [--makefile FILE]
@@ -81,7 +87,25 @@ on_disk="$(
     sed 's|^\./||' | LC_ALL=C sort -u
 )"
 
-# Makefile side: every word on a non-comment line, normalised.
+# Makefile side, what runs: the test file of every command `make test` runs.
+MAKEFILE="$(cd "$(dirname "$MAKEFILE")" && pwd)/$(basename "$MAKEFILE")"
+_make() { make -s --no-print-directory -C "$ROOT" -f "$MAKEFILE" "$@"; }
+targets="$(_make print-test-targets 2>/dev/null || true)"
+# shellcheck disable=SC2086 # a list of target names
+recipes="$(_make -n test $targets 2>&1)" || {
+  echo "check-test-registration: make cannot list the recipes of: test $targets" >&2
+  echo "$recipes" >&2
+  exit 2
+}
+run="$(
+  awk '{ if (sub(/\\$/, "")) { buf = buf $0; next } print buf $0; buf = "" }' <<<"$recipes" |
+    grep -vE '^[[:space:]]*(echo|#)' | sed -E 's/[[:space:]]#.*$//' |
+    grep -oE '(^|[[:space:]])(bash|python3 -m pytest)[[:space:]]+[^[:space:]]+' |
+    sed -E -e 's/^[[:space:]]*(bash|python3 -m pytest)[[:space:]]+//' \
+      -e "s|^$(cd "$ROOT" && pwd -P)/||" -e "s|^$ROOT/||" -e 's|^(\./)+||' | LC_ALL=C sort -u || true
+)"
+
+# Makefile side, what is named: every word on a non-comment line, normalised.
 registered="$(
   awk '!/^[[:space:]]*#/ { for (i = 1; i <= NF; i++) print $i }' "$MAKEFILE" |
     sed -e 's|^\$(CURDIR)/||' -e 's|^\./||' | LC_ALL=C sort -u
@@ -91,8 +115,8 @@ drift=0
 
 while IFS= read -r f; do
   [ -n "$f" ] || continue
-  if ! grep -qxF -- "$f" <<<"$registered"; then
-    echo "UNREGISTERED: $f — add it to a test target in $(basename "$MAKEFILE")" >&2
+  if ! grep -qxF -- "$f" <<<"$run"; then
+    echo "UNREGISTERED: $f — add it to a test target in $(basename "$MAKEFILE") (make test does not run it)" >&2
     drift=1
   fi
 done <<<"$on_disk"

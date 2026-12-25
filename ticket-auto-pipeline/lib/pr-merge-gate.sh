@@ -14,17 +14,23 @@
 #      refused the transition → `gate-blocked`). No gh call is made.
 #   1. merge_blocked_reason (lib/branch-resolve.sh) non-empty → the PR is left
 #      for a human (pipeline autonomy, or any epic Merge Policy). The same
-#      function Step 6a and auto-merge.sh use, so the three cannot disagree.
+#      function Step 6a and auto-merge.sh use, so the three cannot disagree
+#      on it. The outcome rule auto-merge.sh and fleetd have for a simple ticket
+#      (`Smooth` only) is not asked here: this step merges a simple ticket whatever its
+#      outcome label.
 #      AUTONOMY / MERGE_POLICY come from the caller's environment (source the
-#      ticket env file first); an empty AUTONOMY does not block (unchanged).
+#      ticket env file first); an empty AUTONOMY does not block by itself,
+#      but the mode a readable log records then does (`manual`).
 #      The ticket must also be `simple` (#903): a complex ticket, or one whose
 #      complexity notes.md / $COMPLEXITY cannot tell, is left for a human —
-#      the rule auto-merge.sh applies, so the two merge paths agree. The one
+#      the rule auto-merge.sh applies, so the two merge paths agree on the
+#      class. The one
 #      exception is merge_blocked_reason's own (auto-mode-no-complexity-hold):
 #      a complex ticket in effective mode `auto` whose outcome label is
 #      `Smooth`. This script adds no rule for it; it only passes its log
 #      (--log-file, else LOG_FILE / TAP_LOG) so the function can read the
-#      mode and the outcome. With no log the complexity rule stands.
+#      mode and the outcome. With no log nothing is merged: step 1c finds
+#      no reviewed-commit record (REVIEWED_COMMIT_UNRECORDED).
 #      Control facts on: a reason that is only PR_UNVERIFIED (also a --pr
 #      pair that differs from the log's) skips with its log line and no PR
 #      comment; fleetd's merge decides once it has verified the pull request.

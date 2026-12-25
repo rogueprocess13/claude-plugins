@@ -1997,6 +1997,11 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ] && [ "${1:-}" = "--waive" ]; then
     exit 1
   fi
 
+  if [ "$_WAIVE_CODE" = "*" ]; then
+    echo "dor-check: '*' cannot be waived — name one code. Only the legacy backfill writes the wildcard, for a ticket with no readiness record yet." >&2
+    exit 1
+  fi
+
   if ! waive_ticket_readiness_code "$_WAIVE_TID" "$_WAIVE_CODE" "$_WAIVE_BY" "$_WAIVE_REASON"; then
     echo "dor-check: failed to record waiver for $_WAIVE_TID $_WAIVE_CODE" >&2
     exit 1

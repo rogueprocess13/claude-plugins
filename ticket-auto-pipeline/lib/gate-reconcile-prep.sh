@@ -26,8 +26,12 @@
 #    Normalized, then run through reconcile-comments.sh. With
 #    LINEAR_API_KEY the tracker description is written to
 #    <ticket-dir>/artifacts/tracker-description.md for Step 8.
-# 6. The unstruck `- [needs-human]` and `- [agent-assumed]` bullets of notes.md
-#    `## Open Questions`. In effective mode `auto` (the log's, lib/autonomy.sh)
+#    Every such fetch is recorded: GATE|reconcile|info|fetched newest=<the
+#    tracker's createdAt of the newest comment read, or empty>. That record,
+#    not an amendment comment, is where the next reconcile starts.
+# 6. The unstruck `[needs-human]` and `[agent-assumed]` bullets of notes.md
+#    `## Open Questions` (reconcile-decide.sh --list: the same lines that
+#    script counts). In effective mode `auto` (the log's, lib/autonomy.sh)
 #    an `[agent-assumed]` bullet lib/assumed-question.sh finds valid is no
 #    question and is left out; each other one is followed by an indented
 #    line `  (demoted: <reason>)` (agent-assumed-questions D4). The check
@@ -38,7 +42,7 @@
 # (reconcile-comments.sh's output) and `=== OPEN_QUESTIONS ===`.
 #
 # Exit codes: 0 ok, 1 no plan artifact for an openspec ticket, 4 no way to
-# fetch comments, 2 usage.
+# fetch comments or the fetch failed, 2 usage.
 
 _gr_file="" RECONCILE_OUTPUT=""
 _GR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -156,7 +160,14 @@ if declare -f wz_managed >/dev/null 2>&1 && wz_managed; then
 elif [ -n "$_comments_file" ]; then
   COMMENTS_JSON=$(cat "$_comments_file" 2>/dev/null) || COMMENTS_JSON=""
 elif [ -n "${LINEAR_API_KEY:-}" ]; then
-  COMMENTS_JSON=$(bash -c 'source "$1/linear-api.sh"; get_comments "$2"' _ "$_GR_DIR" "$TID")
+  # A fetch that failed is not "no comments": get_comments exits non-zero
+  # with nothing on stdout when the tracker did not answer.
+  _gr_fetch_rc=0
+  COMMENTS_JSON=$(bash -c 'source "$1/linear-api.sh"; get_comments "$2"' _ "$_GR_DIR" "$TID") || _gr_fetch_rc=$?
+  if [ "$_gr_fetch_rc" -ne 0 ] || [ -z "$COMMENTS_JSON" ]; then
+    echo "gate-reconcile-prep: the comment fetch for $TID failed (rc=$_gr_fetch_rc) — the ticket's comments are not known (exit 4). Stop and report it; run the reconcile again when the tracker answers" >&2
+    exit 4
+  fi
 else
   echo "gate-reconcile-prep: LINEAR_API_KEY unset and no --comments-file — cannot fetch the ticket comments (exit 4). An agent stops here and reports it. An operator sets LINEAR_API_KEY, or saves the comments JSON to a file and re-runs with --comments-file <file>" >&2
   exit 4
@@ -172,21 +183,25 @@ fi
 
 if [ -z "$_gr_file" ]; then
   RECONCILE_OUTPUT=$(bash "$_GR_DIR/reconcile-comments.sh" "$TID" "$TAP_LOG" <<<"$COMMENTS_JSON")
+  # What this fetch read: the tracker's time of its newest comment. The
+  # next reconcile starts after it once this cycle has logged its held or clean line
+  # (reconcile-comments.sh); written after the boundary above was read.
+  _gr_newest=$(jq -r '[.[] | .createdAt | select(type == "string")] | max // ""' <<<"$COMMENTS_JSON" 2>/dev/null) || _gr_newest=""
+  [[ "$_gr_newest" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$ ]] || _gr_newest=""
+  bash "$_GR_DIR/plog.sh" GATE reconcile info "fetched newest=${_gr_newest}"
 fi
 
-RAW_SECTION=$(sed -n '/^## Open Questions/,/^## /p' "$NOTES_PATH" 2>/dev/null)
-if grep -q '^## ' <<<"$RAW_SECTION"; then
-  RAW_SECTION=$(sed '/^## Open Questions$/!{/^## /q}' <<<"$RAW_SECTION")
-fi
 # Only unstruck [needs-human] and [agent-assumed] bullets reach the gate;
 # [agent-resolvable] ones are closed by ticket-appraise Step 3.5 with a
 # verified path:line citation. Outside `auto` mode an [agent-assumed] bullet
-# holds like a [needs-human] one, so a person answers it.
-OPEN_QUESTIONS_LIST=$(grep -E '^- \[(needs-human|agent-assumed)\]' <<<"$RAW_SECTION" || true)
+# holds like a [needs-human] one, so a person answers it. The lines are the
+# ones reconcile-decide.sh counts (its --list), in every bullet shape the
+# reapprove gate's counter reads.
+OPEN_QUESTIONS_LIST=$(bash "$_GR_DIR/reconcile-decide.sh" --list "$NOTES_PATH" 2>/dev/null || true)
 # Auto mode (agent-assumed-questions D4, slice B): a valid [agent-assumed]
 # bullet is no question; a demoted one is listed with its reason.
 _gr_eff=""
-if grep -q '^- \[agent-assumed\]' <<<"$OPEN_QUESTIONS_LIST" && [ -f "$_GR_DIR/autonomy.sh" ]; then
+if grep -qi '\[agent-assumed\]' <<<"$OPEN_QUESTIONS_LIST" && [ -f "$_GR_DIR/autonomy.sh" ]; then
   _gr_eff=$(bash -c 'source "$1" >/dev/null 2>&1 && autonomy_effective "$2"' _ "$_GR_DIR/autonomy.sh" "$TAP_LOG" 2>/dev/null) || _gr_eff=""
 fi
 if [ "$_gr_eff" = auto ] &&
@@ -195,8 +210,8 @@ if [ "$_gr_eff" = auto ] &&
   while IFS= read -r _gr_line; do
     [ -n "$_gr_line" ] || continue
     _gr_list="${_gr_list}${_gr_line}"$'\n'
-    case "$_gr_line" in
-    "- [agent-assumed]"*)
+    case "${_gr_line,,}" in
+    *"[agent-assumed]"*)
       _gr_key=$(printf '%s' "$_gr_line" | sha256sum | cut -c1-12)
       _gr_state=$(grep -m1 "^ASSUMED|${_gr_key}|" <<<"$_gr_check" | cut -d'|' -f3-) || _gr_state=""
       case "$_gr_state" in

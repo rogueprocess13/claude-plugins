@@ -334,7 +334,8 @@ TICKET_ID=TD-1 LOG_FILE="$W/TD-1-pipeline.log" HB_LOG_FILE="$W/hb.log"
 _desc=$(cat "$DESC")
 get_issue() { jq -n --arg d "$_desc" '{id:"TD-1",identifier:"TD-1",title:"Seed",description:$d,labels:{nodes:[]}}'; }
 get_complexity() { echo simple; }
-printf '#!/bin/sh\nexit 0\n' >"$W/flow.sh"
+# The gate reads its policy approval back, so the stub records one.
+printf '#!/usr/bin/env bash\nsource "%s/manifest-write.sh"\nset_ticket_approval "$1" true policy >/dev/null 2>&1\nset_ticket_stage "$1" Ready >/dev/null 2>&1\nexit 0\n' "$TAP_LIB" >"$W/flow.sh"
 chmod +x "$W/flow.sh"
 _resolve_flow_sh() { echo "$W/flow.sh"; }
 FLOW_SH="$W/flow.sh"
@@ -346,8 +347,8 @@ emit_event() { :; }
 } >"$W/TD-1--seed/context.md"
 printf '## Complexity\n**Score:** simple\n' >"$W/TD-1--seed/notes.md"
 cp "$BODY" "$W/simple-fix.md"
-# semi-auto, not auto: this run checks readiness (Check 2.6/2.7), and in auto
-# the gate needs a flow.sh that records the policy approval; the stub does not.
+# semi-auto, not auto: this run checks readiness (Check 2.6/2.7), not the
+# approval rule of auto mode.
 for l in "META|schema|info|1" "META|title|info|ID:TD-1 -- Seed" "META|autonomy|info|semi-auto" \
   "APPRAISE|appraise|done|complexity=simple" "META|artifact|info|plan:$W/simple-fix.md" \
   "EXEC|create-artifact|done|simple-fix"; do
