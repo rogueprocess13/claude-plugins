@@ -36,8 +36,9 @@
 #       value is taken under REPOS_ROOT). Exit 1 with no output when unset.
 #   design-ref.sh init <ticket-dir> [--body F]
 #       Creates <ticket-dir>/artifacts/design-compare/, copies each design
-#       file into it (design-<name>) and writes checklist.tsv with one row per
-#       region and an empty result. An existing checklist is kept (resume).
+#       file into it (design-<name>; design-2-<name> for a second file of that
+#       name) and writes checklist.tsv with one row per region and an empty
+#       result. An existing checklist is kept (resume).
 #       Prints DESIGN_COMPARE_DIR=, DESIGN_COPY=<file> per copied file,
 #       DESIGN_FILE_MISSING=<path> per file not found under DESIGN_ROOT and
 #       DESIGN_FILE_REFUSED=<path> (<reason>) per path that is not allowed
@@ -239,7 +240,8 @@ _dref_refuse() {
 }
 
 design_ref_init() {
-  local dir="$1" body="$2" root out f src base
+  local dir="$1" body="$2" root out f src base k why
+  local -A used=()
   design_ref_parse "$body"
   [ "$DESIGN_REF" = "present" ] || return 1
   out="$dir/artifacts/design-compare"
@@ -266,7 +268,14 @@ design_ref_init() {
       continue
       ;;
     esac
-    base="design-$(basename "$f")"
+    # Two files with one base name get two copies: the second is
+    # design-2-<name>. The same file listed twice is one copy.
+    base="design-$(basename "$f")" k=1
+    while [ -n "${used[$base]:-}" ] && [ "${used[$base]}" != "$src" ]; do
+      k=$((k + 1))
+      base="design-$k-$(basename "$f")"
+    done
+    used[$base]="$src"
     if [ -f "$src" ] && cp -- "$src" "$out/$base" 2>/dev/null; then
       echo "DESIGN_COPY=$out/$base"
     else

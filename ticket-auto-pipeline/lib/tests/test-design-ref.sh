@@ -235,6 +235,29 @@ out=$(bash "$DREF" review "$(_body absent3 "")") || rc=$?
 assert_eq "no section: no rows" "$out" ""
 assert_eq "no section: exit 0" "$rc" 0
 
+echo "=== init: two design files with one base name ==="
+mkdir -p "$WORK/repos/design/wireframes/a" "$WORK/repos/design/wireframes/b"
+printf 'IMG-A' >"$WORK/repos/design/wireframes/a/x.png"
+printf 'IMG-B' >"$WORK/repos/design/wireframes/b/x.png"
+SAME='## Design reference
+
+**Design:** `a/x.png`, `b/x.png`, `a/x.png`
+
+| Region | Decision |
+|---|---|
+| Header | match |'
+sd=$(_body same "$SAME")
+out=$(REPOS_ROOT="$WORK/repos" bash "$DREF" init "$sd")
+mapfile -t copies < <(grep '^DESIGN_COPY=' <<<"$out" | cut -d= -f2-)
+assert_eq "one copy line per listed file" "${#copies[@]}" 3
+if [ "${copies[0]:-}" != "${copies[1]:-}" ]; then _pass "two paths for two files"; else _fail "both files copied to ${copies[0]:-}"; fi
+assert_eq "first file keeps its content" "$(cat "${copies[0]:-/nonexistent}" 2>/dev/null)" "IMG-A"
+assert_eq "second file keeps its content" "$(cat "${copies[1]:-/nonexistent}" 2>/dev/null)" "IMG-B"
+assert_eq "the first keeps the plain name" "${copies[0]:-}" "$sd/artifacts/design-compare/design-x.png"
+assert_eq "a file listed twice is one copy" "${copies[2]:-}" "${copies[0]:-}"
+out2=$(REPOS_ROOT="$WORK/repos" bash "$DREF" init "$sd")
+assert_eq "a second init gives the same names" "$(grep '^DESIGN_COPY=' <<<"$out2")" "$(grep '^DESIGN_COPY=' <<<"$out")"
+
 echo "=== readiness: DESIGN_REF_MISSING ==="
 # Runs check_ticket_ready in a subshell per case: <body-dir> <type> [env...]
 _dor() {
