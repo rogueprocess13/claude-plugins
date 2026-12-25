@@ -2229,6 +2229,29 @@ test_zombie_suppressed_by_registry_pid_with_matching_start_ticks() {
   return $rc
 }
 
+test_zombie_not_suppressed_by_registry_pid_in_own_chain() {
+  # This test's shell is an ancestor of the detect-resume process and is
+  # alive for certain. It is the resuming chain, not the worker that opened
+  # the bracket, with and without its true start time in the row.
+  local out ticks
+  out=$(_zombie_log_with_registry "ZBL-8" "{\"tid\":\"ZBL-8\",\"pid\":$$,\"generation\":1}")
+  grep -q 'zombie-detected' <<<"$out" || return 1
+  ticks=$(awk '{print $22}' "/proc/$$/stat")
+  out=$(_zombie_log_with_registry "ZBL-8" \
+    "{\"tid\":\"ZBL-8\",\"pid\":$$,\"start_ticks\":${ticks},\"generation\":1}")
+  grep -q 'zombie-detected' <<<"$out"
+}
+
+test_zombie_not_suppressed_by_registry_pid_zero_or_one() {
+  # pid 0 is "my own process group" to kill -0 and pid 1 always runs:
+  # neither is a worker.
+  local out pid
+  for pid in 0 1; do
+    out=$(_zombie_log_with_registry "ZBL-9" "{\"tid\":\"ZBL-9\",\"pid\":${pid},\"generation\":1}")
+    grep -q 'zombie-detected' <<<"$out" || return 1
+  done
+}
+
 for fn in \
   test_gate_held_human_approval_resumes_at_reconcile \
   test_gate_held_plan_binding \
@@ -2346,7 +2369,9 @@ for fn in \
   test_verify_from_load_context_restarts_verify \
   test_verify_from_known_steps_unchanged \
   test_zombie_not_suppressed_by_recycled_registry_pid \
-  test_zombie_suppressed_by_registry_pid_with_matching_start_ticks; do
+  test_zombie_suppressed_by_registry_pid_with_matching_start_ticks \
+  test_zombie_not_suppressed_by_registry_pid_in_own_chain \
+  test_zombie_not_suppressed_by_registry_pid_zero_or_one; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
 done
