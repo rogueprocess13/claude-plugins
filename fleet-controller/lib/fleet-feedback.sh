@@ -389,6 +389,8 @@ fleet_aggregate_feedback() {
 
     local exploration_insufficient_ratio=0
     [ "$ticket_count" -gt 0 ] 2>/dev/null && exploration_insufficient_ratio=$(echo "scale=2; $exploration_insufficient_count / $ticket_count" | bc 2>/dev/null || echo "0")
+    # bc prints a value below 1 as ".50", which is not a JSON number.
+    case "$exploration_insufficient_ratio" in .*) exploration_insufficient_ratio="0${exploration_insufficient_ratio}" ;; esac
 
     # readiness-feedback-loop: present on every written file, empty object
     # (not an absent key) when this initiative has no readiness-gap signal.

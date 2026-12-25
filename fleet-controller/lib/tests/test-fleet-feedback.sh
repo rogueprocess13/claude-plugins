@@ -241,6 +241,54 @@ test_feedback_writer_groups_by_initiative_end_to_end() {
   return 0
 }
 
+# A ratio between 0 and 1 is written as a JSON number: the file parses and
+# carries the ratio. bc prints such a value with no leading zero (".50"),
+# which is not JSON: jq before 1.7 refuses it as an --argjson value and jq 1.7
+# takes it. The stand-in jq refuses it as the older jq does, so the test does
+# not depend on the jq version of the host.
+test_feedback_insufficient_ratio_below_one_is_written() {
+  local ws repos_root bin real_jq
+  ws=$(_setup_workspace)
+  repos_root=$(_setup_workspace)
+  bin=$(_setup_workspace)
+  real_jq=$(command -v jq)
+  cat >"$bin/jq" <<STUB
+#!/usr/bin/env bash
+prev2="" prev1=""
+for a in "\$@"; do
+  if [ "\$prev2" = "--argjson" ] && [[ "\$a" == .[0-9]* ]]; then
+    echo "jq: Invalid JSON text passed to --argjson" >&2
+    exit 2
+  fi
+  prev2="\$prev1"
+  prev1="\$a"
+done
+exec "$real_jq" "\$@"
+STUB
+  chmod +x "$bin/jq"
+
+  _test_plog "$ws" "CRE-211" "META" "planner-feedback" "info" '{"confidence_actual":0.8,"exploration_depth_actual":"insufficient"}'
+  _test_plog "$ws" "CRE-212" "META" "planner-feedback" "info" '{"confidence_actual":0.6,"exploration_depth_actual":"sufficient"}'
+
+  (
+    source "$TAP_LIB_DIR/manifest-write.sh"
+    REPOS_ROOT="$repos_root" write_ticket_manifest "CRE-211" "INIT-42" "feature" '[]' >/dev/null
+    REPOS_ROOT="$repos_root" write_ticket_manifest "CRE-212" "INIT-42" "feature" '[]' >/dev/null
+  )
+
+  PATH="$bin:$PATH" REPOS_ROOT="$repos_root" fleet_aggregate_feedback "$ws" >/dev/null 2>&1
+
+  local f42
+  f42="${repos_root}/.ticket-auto/initiatives/INIT-42/feedback/$(date +%Y-%m-%d).json"
+  jq -e '.summary.exploration_accuracy.insufficient_ratio == 0.5 and .summary.exploration_accuracy.insufficient_count == 1 and (.tickets | length == 2)' "$f42" >/dev/null 2>&1 || {
+    echo "INIT-42 file: $(wc -c <"$f42" 2>/dev/null) bytes: $(cat "$f42" 2>/dev/null)"
+    rm -rf "$ws" "$repos_root" "$bin"
+    return 1
+  }
+  rm -rf "$ws" "$repos_root" "$bin"
+  return 0
+}
+
 # ── Readiness-gap aggregation (readiness-feedback-loop) ─────────────────────
 #
 # gate-check.sh:838 writes META|gate-stop|fail|TICKET_NOT_READY — <codes>;
@@ -443,6 +491,7 @@ _run "parse_feedback_payload_invalid" test_parse_feedback_payload_invalid
 _run "get_ticket_initiative_reads_manifest" test_get_ticket_initiative_reads_manifest
 _run "get_ticket_initiative_no_manifest_yields_nothing" test_get_ticket_initiative_no_manifest_yields_nothing
 _run "feedback_writer_groups_by_initiative_end_to_end" test_feedback_writer_groups_by_initiative_end_to_end
+_run "feedback_insufficient_ratio_below_one_is_written" test_feedback_insufficient_ratio_below_one_is_written
 _run "readiness_gap_ticket_with_no_planner_feedback_is_scanned" test_readiness_gap_ticket_with_no_planner_feedback_is_scanned
 _run "readiness_gap_only_initiative_has_zeroed_feedback_fields" test_readiness_gap_only_initiative_has_zeroed_feedback_fields
 _run "readiness_gap_multiple_codes_multiple_tickets_break_down_per_code" test_readiness_gap_multiple_codes_multiple_tickets_break_down_per_code
