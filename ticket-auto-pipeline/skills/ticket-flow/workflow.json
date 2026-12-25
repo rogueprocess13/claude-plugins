@@ -114,7 +114,7 @@
       "removes": [
         "rejected"
       ],
-      "description": "PR approved on an epic-policy child whose PR waits for a human merge, or (control facts on) on any ticket whose PR waits for fleetd to verify and merge it — mark reviewed and stay in Review until merge-observed (GitHub #765)",
+      "description": "PR approved on a ticket that has no UAT step of its own and whose PR is still open: a person merges it, or the pipeline or fleetd merges it after this step — mark reviewed and stay in Review until merge-observed (GitHub #765)",
       "precondition": "must_not_be_epic",
       "verdict_gate": true,
       "emits": { "event": "pr-review-passed-merge-pending", "data": {} }
@@ -335,7 +335,7 @@
       "trigger": "pr-review-pass-merge-pending",
       "data_from": [],
       "payload": {},
-      "description": "A PR review passed on a ticket that closes without its own UAT step, but its PR is left for a human to merge. The ticket stays in review until merge-observed."
+      "description": "A PR review passed on a ticket that closes without its own UAT step while its PR is not merged yet (a person, the pipeline or fleetd merges it). The ticket stays in review until merge-observed."
     },
     "merge-observed": {
       "trigger": "merge-observed",

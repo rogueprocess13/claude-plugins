@@ -89,6 +89,14 @@ _prt() {
 # META lines only — flow-run.sh's own failure records are not part of the fixture.
 _meta_is() { diff <(grep '|META|uat-' "$_ws/log" | sed -E 's/^[^|]+\|/TS|/') "$FX/$1" >/dev/null; }
 _flow_once() { [ "$(wc -l <"$_ws/flow.calls")" = 1 ] && grep -q "^TEST-7 $1\( \|$\)" "$_ws/flow.calls"; }
+# A pull request the pipeline merges itself, after this step: the ticket
+# stays in Review, marked reviewed, and is never Done before the merge
+# (merge-poll.sh fires merge-observed once it sees the merge).
+_PRT_SELF='; merge deferred: the pipeline merges after this step'
+_self_merge() {
+  _flow_once pr-review-pass-merge-pending && ! grep -q 'pr-review-pass-done' "$_ws/flow.calls" &&
+    grep -q "|META|uat-decision|info|trigger=pr-review-pass-merge-pending${_PRT_SELF}\$" "$_ws/log"
+}
 
 test_merge_pending_routes_to_uat_without_uat_url() {
   _setup
@@ -100,11 +108,11 @@ test_merge_pending_routes_to_uat_without_uat_url() {
   [ "$ok" = 1 ]
 }
 
-test_epic_policy_closes_child_to_done() {
+test_epic_policy_self_merge_stays_in_review() {
   _setup
   _prt UAT_POLICY=epic AUTONOMY=auto COMPLEXITY=simple UAT_URL=https://uat.example.com -- --verdict pass
   local ok=1
-  [ "$_rc" = 0 ] && _meta_is transition-pass-epic.log && _flow_once pr-review-pass-done &&
+  [ "$_rc" = 0 ] && _meta_is transition-pass-epic.log && _self_merge &&
     ! grep -q 'pr-review-pass-uat' "$_ws/flow.calls" || ok=0
   _teardown
   [ "$ok" = 1 ]
@@ -145,11 +153,21 @@ test_epic_policy_merge_pending_verdict_gate_exits_11() {
   [ "$ok" = 1 ]
 }
 
-test_per_ticket_self_merge_goes_done() {
+test_per_ticket_self_merge_stays_in_review_until_merged() {
   _setup
   _prt UAT_POLICY=per-ticket AUTONOMY=auto COMPLEXITY=simple -- --verdict pass
   local ok=1
-  [ "$_rc" = 0 ] && _flow_once pr-review-pass-done && ! grep -q 'uat-decision' "$_ws/log" || ok=0
+  [ "$_rc" = 0 ] && _self_merge || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# A UAT target still decides first: the ticket goes to UAT, as before.
+test_per_ticket_self_merge_with_uat_target_goes_to_uat() {
+  _setup
+  _prt UAT_POLICY=per-ticket AUTONOMY=auto COMPLEXITY=simple UAT_URL=https://uat.example.com -- --verdict pass
+  local ok=1
+  [ "$_rc" = 0 ] && _flow_once pr-review-pass-uat || ok=0
   _teardown
   [ "$ok" = 1 ]
 }
@@ -201,17 +219,17 @@ test_complex_auto_not_smooth_is_merge_pending() {
   [ "$ok" = 1 ]
 }
 
-test_complex_auto_smooth_goes_done() {
+test_complex_auto_smooth_self_merge_stays_in_review() {
   _setup
   _mlog auto Smooth
   _prt UAT_POLICY=per-ticket AUTONOMY=auto COMPLEXITY=complex -- --verdict pass
   local ok=1
-  [ "$_rc" = 0 ] && _flow_once pr-review-pass-done && ! grep -q 'uat-decision' "$_ws/log" || ok=0
+  [ "$_rc" = 0 ] && _self_merge || ok=0
   _teardown
   _setup
   _mlog auto Smooth
   _prt UAT_POLICY=epic AUTONOMY=auto COMPLEXITY=complex -- --verdict pass
-  _flow_once pr-review-pass-done || ok=0
+  _self_merge || ok=0
   _teardown
   [ "$ok" = 1 ]
 }
@@ -223,7 +241,7 @@ test_complex_auto_smooth_log_from_environment() {
   local ok=1 rc=0
   (cd "$_ws" && env PATH="$_ws/bin:$PATH" FLOW_RUN_FLOW_SH="$_ws/flow.sh" UAT_POLICY=per-ticket AUTONOMY=auto \
     COMPLEXITY=complex TAP_LOG="$_ws/log" bash "$PRT" --verdict pass TEST-7 >/dev/null 2>&1) || rc=$?
-  [ "$rc" = 0 ] && _flow_once pr-review-pass-done || ok=0
+  [ "$rc" = 0 ] && _self_merge || ok=0
   _teardown
   [ "$ok" = 1 ]
 }
@@ -270,7 +288,7 @@ test_simple_ticket_unchanged_by_recorded_mode() {
       _setup
       _mlog "$m" "$o"
       _prt UAT_POLICY=per-ticket AUTONOMY="$m" COMPLEXITY=simple -- --verdict pass
-      [ "$_rc" = 0 ] && _flow_once pr-review-pass-done && ! grep -q 'uat-decision' "$_ws/log" || ok=0
+      [ "$_rc" = 0 ] && _self_merge || ok=0
       _teardown
     done
   done
@@ -327,22 +345,22 @@ test_control_unverified_pr_is_deferred_not_pending() {
   _cf_case 12 acme/app:99 UAT_POLICY=per-ticket UAT_URL=https://uat.example.com -- --verdict pass
   [ "$_rc" = 0 ] && _flow_once pr-review-pass-uat && _deferred_is pr-review-pass-uat || ok=0
   _teardown
-  # The same pull request verified: Done and no decision line.
+  # The same pull request verified: the pipeline merges it, so Review until merged.
   _cf_case 12 acme/app:12 UAT_POLICY=per-ticket -- --verdict pass
-  [ "$_rc" = 0 ] && _flow_once pr-review-pass-done && ! grep -q 'uat-decision' "$_ws/log" || ok=0
+  [ "$_rc" = 0 ] && _self_merge || ok=0
   _teardown
   # A real block next to an unverified pull request is still merge pending.
   _cf_case 12 acme/app:99 UAT_POLICY=per-ticket AUTONOMY=manual -- --verdict pass
   [ "$_rc" = 0 ] && _flow_once pr-review-pass-uat && grep -q 'merge pending: pipeline autonomy=manual' "$_ws/log" ||
     ok=0
   _teardown
-  # Flag off, the same inputs: Done (per-ticket) and Done (epic), no line.
+  # Flag off, the same inputs: the pipeline merges it, so Review until merged.
   local pol
   for pol in per-ticket epic; do
     _setup
     printf '%s\n' "$_PRT_PR12" '2026-10-01T00:00:02Z|PR-REVIEW|checkout-pr|done|12' >>"$_ws/log"
     _prt UAT_POLICY=$pol AUTONOMY=auto COMPLEXITY=simple -- --verdict pass
-    [ "$_rc" = 0 ] && _flow_once pr-review-pass-done && ! grep -q 'uat-decision' "$_ws/log" || ok=0
+    [ "$_rc" = 0 ] && _self_merge || ok=0
     _teardown
   done
   [ "$ok" = 1 ]
@@ -350,29 +368,29 @@ test_control_unverified_pr_is_deferred_not_pending() {
 
 # S6: --pr is the pair Step 6b merges. A pair other than the log's checkout
 # is PR_UNVERIFIED (6b will not merge it), so 6a defers rather than stops;
-# the log's own pair, verified, is Done with no decision line.
+# the log's own pair, verified, is the pipeline's own merge (Review until merged).
 test_control_pr_other_than_log_checkout_is_deferred() {
   local ok=1
   _cf_case 13 acme/app:12,acme/app:13 UAT_POLICY=per-ticket -- --pr acme/app:12 --verdict pass
   [ "$_rc" = 0 ] && _flow_once pr-review-pass-merge-pending && _deferred_is pr-review-pass-merge-pending || ok=0
   _teardown
   _cf_case 12 acme/app:12 UAT_POLICY=per-ticket -- --pr acme/app:12 --verdict pass
-  [ "$_rc" = 0 ] && _flow_once pr-review-pass-done && ! grep -q 'uat-decision' "$_ws/log" || ok=0
+  [ "$_rc" = 0 ] && _self_merge || ok=0
   _teardown
-  # Flag off: --pr changes nothing, no decision line.
+  # Flag off: --pr changes nothing.
   _setup
   printf '%s\n' '2026-10-01T00:00:02Z|PR-REVIEW|checkout-pr|done|13' >>"$_ws/log"
   _prt UAT_POLICY=per-ticket AUTONOMY=auto COMPLEXITY=simple -- --pr acme/app:12 --verdict pass
-  [ "$_rc" = 0 ] && _flow_once pr-review-pass-done && ! grep -q 'uat-decision' "$_ws/log" || ok=0
+  [ "$_rc" = 0 ] && _self_merge || ok=0
   _teardown
   # A placeholder --pr is ignored, so the log's pair is judged (flag on): a
-  # verified log pair is Done, where a placeholder taken as a pair would
+  # verified log pair is the pipeline's own merge, where a placeholder taken as a pair would
   # differ from the log's and defer.
   _cf_case 12 acme/app:12 UAT_POLICY=per-ticket -- --pr '{REPO}:{PR}' --verdict pass
-  [ "$_rc" = 0 ] && _flow_once pr-review-pass-done && ! grep -q 'uat-decision' "$_ws/log" || ok=0
+  [ "$_rc" = 0 ] && _self_merge || ok=0
   _teardown
   _cf_case 12 acme/app:12 UAT_POLICY=per-ticket -- --pr '{owner}/{repo}:{number}' --verdict pass
-  [ "$_rc" = 0 ] && _flow_once pr-review-pass-done && ! grep -q 'uat-decision' "$_ws/log" || ok=0
+  [ "$_rc" = 0 ] && _self_merge || ok=0
   _teardown
   [ "$ok" = 1 ]
 }
@@ -537,13 +555,13 @@ _rv_prt() {
     --pr acme/app:12 --verdict pass
 }
 
-# The reviewed head is the live head: Done, as before.
-test_reviewed_head_closes_to_done() {
+# The reviewed head is the live head: the pipeline merges it, so Review until merged.
+test_reviewed_head_self_merge_stays_in_review() {
   local ok=1
   _setup
   _rv_child "$_RV_LIVE" main
   _rv_prt
-  [ "$_rc" = 0 ] && _flow_once pr-review-pass-done && ! grep -q 'merge deferred' "$_ws/log" || ok=0
+  [ "$_rc" = 0 ] && _self_merge || ok=0
   _teardown
   [ "$ok" = 1 ]
 }

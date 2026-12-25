@@ -2531,7 +2531,8 @@ def resolve_loop_counters(log_lines, ctl_lines=None, noted_lines=None,
     return counters
 
 
-# The loop counters whose lines fleetd writes itself (STEP_4_6, STEP_5_5).
+# The loop counters whose lines fleetd writes itself (STEP_4_6). No step
+# counts PR_FEEDBACK_CYCLE any more; its lines are in older logs only.
 NOTED_LOOP_COUNTERS = ('ITERATION', 'PR_FEEDBACK_CYCLE', 'REREVIEW_CYCLE')
 
 
@@ -2607,14 +2608,17 @@ def run_gate_check(tid, log_file, hb_log_file='', mode='entry', lib_dir=None,
 # other step.
 PR_ITERATE = 'PR_ITERATE'
 
-# What `router-step.sh pr-feedback-check` can answer (design D10).
-PR_FEEDBACK_STEPS = ('STEP_5', 'STEP_5_5', 'STEP_6')
+# What `router-step.sh pr-feedback-check` can answer (design D10). A person's
+# comment on the pull request is a notice, never an answer: there is no
+# reconcile step any more, and a stored `STEP_5_5` of an older fleetd's
+# record is read as no answer.
+PR_FEEDBACK_STEPS = ('STEP_5', 'STEP_6')
 
-# The two steps whose terminal line fleetd writes at reap
+# The step whose terminal line fleetd writes at reap
 # (phase-dispatch-complete): the auto-merge reads `PR-REVIEW|pr-review|done|OK`
-# and the two caps count `…|pr-review|done|WARN` and
-# `…|pr-reconcile|done|cycle#`. No other step's bracket is closed by fleetd.
-REVIEW_TERMINAL_STEPS = ('STEP_4_6', 'STEP_5_5')
+# and the cap counts `…|pr-review|done|WARN`. No other step's bracket is
+# closed by fleetd.
+REVIEW_TERMINAL_STEPS = ('STEP_4_6',)
 
 # The step whose bracket fleetd opens at the spawn (#1012): `phase-route.sh
 # PR-REVIEW` reads only the lines after the last `PR-REVIEW|pr-review|
@@ -2659,26 +2663,12 @@ def review_record_after_anchor(phase, log_lines):
 
 
 def review_terminal_outcome(step_id, result, exit_code, counters):
-    """`(result, outcome)` for a finished STEP_4_6 or STEP_5_5: the
-    classification the transition uses and the outcome its terminal line is
-    written from. Pure.
-
-    STEP_4_6 writes what was classified. STEP_5_5 follows the manual router,
-    which writes `done|cycle#N reconciled` whenever the reconcile agent
-    returned: a clean exit with no verdict is `done` here, because the
-    feedback check that runs next decides the route and the cycle cap ends
-    the loop. A gate-stop, a non-zero exit or a claimed BLOCK stays a fail.
+    """`(result, outcome)` for a finished STEP_4_6: the classification the
+    transition uses and the outcome its terminal line is written from, which
+    is what was classified. Pure. `exit_code` and `counters` are not read
+    (they were for the PR comment reconcile step, which is gone).
     """
-    if step_id != 'STEP_5_5':
-        return result, result
-    if (result.result == 'fail' and result.source == 'exit-code'
-            and not exit_code):
-        result = result._replace(result='done')
-    if result.result != 'done':
-        return result, result
-    cycle = int((counters or {}).get('PR_FEEDBACK_CYCLE') or 0) + 1
-    return result, result._replace(
-        verdict='', detail=f'cycle#{cycle} reconciled')
+    return result, result
 
 # Every `action` the supervisor's `_dispatch_step_locked` has a branch for
 # (phase-dispatch-complete, design D15). `alias` rows are folded by
@@ -2693,7 +2683,7 @@ HANDLED_ACTIONS = frozenset({
 ROUTED_STEPS = frozenset({
     'STEP_1', 'STEP_1_5', 'STEP_2', 'STEP_2_2', 'STEP_2_5', 'STEP_3',
     'STEP_3_5',
-    'STEP_4', 'STEP_4_5', 'STEP_4_6', 'STEP_5', 'STEP_5_5', 'STEP_6',
+    'STEP_4', 'STEP_4_5', 'STEP_4_6', 'STEP_5', 'STEP_6',
     PR_ITERATE,
 })
 
@@ -2802,21 +2792,15 @@ def route_pr_feedback(table, feedback, counters, detail='pr-review passed'):
     `feedback` is `router-step.sh pr-feedback-check`'s `NEXT` (design D10),
     computed by the supervisor outside its lock; this only routes on it.
     `STEP_6`: the pull request is closed without a merge (a merged one is
-    `STEP_5`, it still has to be documented). `STEP_5_5`: a person
-    commented, and the reconcile agent runs unless `PR_FEEDBACK_CYCLE` has
-    reached its cap (the table's pre-dispatch cap, as the manual router
-    checks it). Anything else, the empty string of a check that did not run
-    included, is `STEP_5`.
+    `STEP_5`, it still has to be documented). Anything else is `STEP_5`: the
+    empty string of a check that did not run, and `STEP_5_5`, which a
+    pipeline from before a person's comment became a notice only could
+    answer. A person's comment never starts an agent, so no answer routes to
+    a reconcile step. `table` and `counters` are not read; the callers pass
+    them as before.
     """
     if feedback == 'STEP_6':
         return _advance('STEP_6', 'pull request closed without a merge')
-    if feedback == 'STEP_5_5':
-        loop_decision = evaluate_loop(
-            table, 'STEP_5_5', counters or {}, when='pre_dispatch')
-        if loop_decision.action == LOOP_GATE_STOP:
-            return _terminal(
-                1, loop_decision.gate_stop_code, loop_decision.detail)
-        return _advance('STEP_5_5', 'a person commented on the pull request')
     return _advance('STEP_5', detail)
 
 
@@ -3037,8 +3021,8 @@ def next_step(table, step_id, result, counters, log_lines=(), is_bug=False,
     (`route_plan_review`): `plan-review.sh`'s own answer, which the
     supervisor reads through `router_step`.
 
-    `pr_feedback` is the feedback check's answer for a passed PR review and
-    for a finished STEP_5_5 (`route_pr_feedback`); `reapprove_exit` is
+    `pr_feedback` is the feedback check's answer for a passed PR review
+    (`route_pr_feedback`); `reapprove_exit` is
     `gate-check.sh --mode reapprove`'s exit code after `PR_ITERATE` (0 passed,
     1 held, 2 stopped; None when the gate was not run). Both are computed by
     the supervisor: this function runs nothing and reads no file.
@@ -3143,12 +3127,6 @@ def next_step(table, step_id, result, counters, log_lines=(), is_bug=False,
             return _terminal(
                 1, '', f'reapprove gate stopped (exit {reapprove_exit})')
         return _advance('STEP_4', 'pr-iterate done, re-implement')
-
-    if step_id == 'STEP_5_5':
-        if result is not None and getattr(result, 'result', 'done') != 'done':
-            return _terminal(1, '', 'pr comment reconcile failed')
-        return route_pr_feedback(
-            table, pr_feedback, counters, 'pr comments reconciled')
 
     if step_id == 'STEP_5':
         return _advance('STEP_6', 'document/wiki-maintenance done')

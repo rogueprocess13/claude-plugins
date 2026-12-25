@@ -218,7 +218,9 @@ class OpenGapTest(_Base):
         return not runner.called
 
     def _g4_open(self):
-        # STEP_5_5 is chosen by the feedback check and spawned.
+        # A person's comment after a passed review (the feedback check's
+        # notice) starts no agent of its own: the route is STEP_5, as with
+        # no comment, and the notice waits for the main loop.
         self.ran_file.write_text('')
         with mock.patch.dict(os.environ, {'FLEET_ROUTER_STEP_TIMEOUT': '20'}), \
                 mock.patch.object(orchestration, 'run_auto_merge',
@@ -228,11 +230,12 @@ class OpenGapTest(_Base):
                 mock.patch.object(
                     orchestration, 'run_pr_feedback_check',
                     return_value=orchestration.StepResult(
-                        'pr_feedback_check', orchestration.OK, 'STEP_5_5',
-                        False, 0)):
-            spawn_phase, _iter, _fin = self._reap(
-                self._sup(), 'STEP_4_6', 'PR-REVIEW')
-        return [c[0][1] for c in spawn_phase.call_args_list] != ['STEP_5_5']
+                        'pr_feedback_check', orchestration.OK, 'STEP_5',
+                        False, 0, 'acme/app#12')):
+            sup = self._sup()
+            spawn_phase, _iter, _fin = self._reap(sup, 'STEP_4_6', 'PR-REVIEW')
+        return ([c[0][1] for c in spawn_phase.call_args_list] != ['STEP_5']
+                or sup._pr_comment_notices != [(TID, 'acme/app#12')])
 
     def _g1c_open(self):
         self.ran_file.write_text('')
@@ -553,11 +556,23 @@ class TransitionHookTest(_Base):
     def test_a_passed_review_is_asked_after_the_work_off_the_lock(self):
         # The merge and the feedback check run with the lock released; the
         # hook is asked when their result is applied, before the spawn.
+        merge, check = self._feedback('STEP_5')
+        with merge, check:
+            self._advance('STEP_4_6', 'PR-REVIEW')
+        self._assert_every_action_was_asked([('spawn', 'STEP_5')])
+        self.assertEqual(self.events[0][2], 'STEP_4_6')
+
+    def test_a_person_s_comment_spawns_nothing_of_its_own(self):
+        # The answer of a pipeline from before the notice-only rule, and
+        # old reconcile lines at their cap, change nothing: document.
+        with open(self.log_file, 'a') as fh:
+            for n in (1, 2, 3):
+                fh.write(f'2026-11-11T09:0{n}:00Z|PR-REVIEW|pr-reconcile|'
+                         f'done|cycle#{n} reconciled\n')
         merge, check = self._feedback('STEP_5_5')
         with merge, check:
             self._advance('STEP_4_6', 'PR-REVIEW')
-        self._assert_every_action_was_asked([('spawn', 'STEP_5_5')])
-        self.assertEqual(self.events[0][2], 'STEP_4_6')
+        self._assert_every_action_was_asked([('spawn', 'STEP_5')])
 
     def test_a_closed_pull_request_goes_to_the_report_step(self):
         merge, check = self._feedback('STEP_6')
@@ -566,23 +581,6 @@ class TransitionHookTest(_Base):
                 router_step, 'retro_check', return_value=not_needed):
             self._advance('STEP_4_6', 'PR-REVIEW')
         self._assert_every_action_was_asked([('terminal',)])
-
-    def test_the_feedback_cap_is_a_terminal(self):
-        with open(self.log_file, 'a') as fh:
-            for n in (1, 2, 3):
-                fh.write(f'2026-11-11T09:0{n}:00Z|PR-REVIEW|pr-reconcile|'
-                         f'done|cycle#{n} reconciled\n')
-        merge, check = self._feedback('STEP_5_5')
-        with merge, check:
-            self._advance('STEP_4_6', 'PR-REVIEW')
-        self._assert_every_action_was_asked([('terminal',)])
-
-    def test_after_the_reconcile_agent_the_check_runs_again(self):
-        _merge, check = self._feedback('STEP_5_5')
-        with check as runner:
-            self._advance('STEP_5_5', 'PR-REVIEW', verdict='')
-        runner.assert_called_once()
-        self._assert_every_action_was_asked([('spawn', 'STEP_5_5')])
 
     def test_the_reapprove_gate_passes_to_the_re_implement(self):
         with mock.patch.object(phase_mod, 'run_gate_check',

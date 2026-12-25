@@ -142,7 +142,67 @@ _route_is() { # <case> <NEXT> <warn lines>
 # Not to the report step: a ticket the pipeline just merged is not documented yet.
 test_merged_goes_to_document() { _route_is merged STEP_5 0; }
 test_closed_goes_to_the_report_step() { _route_is closed STEP_6 0; }
-test_a_new_human_comment_goes_to_reconcile() { _route_is human STEP_5_5 0; }
+# A person's comment after a passed review is a notice and nothing else: the
+# route is the one of a pull request with no comment.
+_NOTICE_TEXT='a person commented on the pull request after the review passed. Nothing was changed and no work was started: the pipeline does not act on a pull request comment. To have a change made, log a follow-up ticket with /ticket-create.'
+_notices() { grep -c '|META|pr-comment-notice|info|' "$LOG" || true; }
+_notice_is() { # <case> <where> <comment time>
+  _ws "$1"
+  _cli
+  local ok=0
+  [ "$RC" -eq 0 ] && [ "$OUT" = "NOTICE=$2"$'\n'"NEXT=STEP_5" ] && [ "$(_warns)" -eq 0 ] || ok=1
+  [ "$(_notices)" -eq 1 ] &&
+    grep -qF "|META|pr-comment-notice|info|$2 (comment of $3): $_NOTICE_TEXT" "$LOG" || ok=1
+  _ws_rm
+  return $ok
+}
+test_a_new_human_comment_is_a_notice_and_no_route() { _notice_is human '#12' 2026-11-10T11:00:00Z; }
+# No answer of the check names the reconcile step any more.
+test_no_case_routes_to_the_reconcile_step() {
+  local c ok=0
+  for c in merged closed human bot-last none stranger mixed no-assoc no-bot hostile-bot; do
+    _ws "$c"
+    _cli
+    ! grep -q 'STEP_5_5' <<<"$OUT" || ok=1
+    _ws_rm
+  done
+  return $ok
+}
+# One notice per comment: a second run says nothing new; a later comment of a
+# person gets its own notice.
+test_the_notice_is_written_once_per_comment() {
+  _ws human
+  _cli
+  _cli
+  local ok=0
+  [ "$OUT" = "NEXT=STEP_5" ] && [ "$(_notices)" -eq 1 ] || ok=1
+  sed -i 's/"body":"please rename"}\]/"body":"please rename"},{"createdAt":"2026-11-10T12:00:00Z","author":{"login":"a-person"},"authorAssociation":"OWNER","body":"and this"}]/' "$WS/pr.json"
+  _cli
+  [ "$OUT" = "NOTICE=#12"$'\n'"NEXT=STEP_5" ] && [ "$(_notices)" -eq 2 ] &&
+    grep -qF '|META|pr-comment-notice|info|#12 (comment of 2026-11-10T12:00:00Z): ' "$LOG" || ok=1
+  _ws_rm
+  return $ok
+}
+# Nothing but the notice: GitHub is only read, no trigger is fired, no
+# manifest is written, and the comment's text is in no line.
+test_a_notice_changes_nothing() {
+  _ws human
+  printf '#!/usr/bin/env bash\necho "$*" >>"%s/flow.calls"\n' "$WS" >"$WS/flow.sh"
+  chmod +x "$WS/flow.sh"
+  local before dr ok=0
+  before=$(wc -l <"$LOG")
+  dr=$(cd "$WS" && HOME="$WS/home" TICKET_TMP_DIR="$WS/scratch" CLAUDE_SKILLS_LIB="$PFC_LIB_DIR" \
+    REPOS_ROOT="$WS" FLOW_RUN_FLOW_SH="$WS/flow.sh" \
+    PATH="$(_path)" bash "$DETECT_SH" "$TID" 2>/dev/null | sed -n 's/^ *RESUME_STEP: *//p' | tail -1)
+  [ "$dr" = STEP_5 ] || ok=1
+  [ "$(wc -l <"$LOG")" -eq $((before + 1)) ] && [ "$(_notices)" -eq 1 ] || ok=1
+  [ ! -e "$WS/flow.calls" ] && [ ! -e "$WS/.ticket-auto" ] || ok=1
+  ! grep -qvE '^(auth status|api user|pr view )' "$WS/gh.calls" || ok=1
+  ! grep -q 'please rename' "$LOG" || ok=1
+  ! grep -q '|PR-REVIEW|pr-reconcile|\|human-approved\|gate-stop' "$LOG" || ok=1
+  _ws_rm
+  return $ok
+}
 test_a_human_comment_the_bot_answered_is_not_new() { _route_is bot-last STEP_5 0; }
 test_no_comment_goes_to_document() { _route_is none STEP_5 0; }
 test_a_failed_pr_view_falls_back_with_a_warning() { _route_is view-fails STEP_5 1; }
@@ -158,7 +218,7 @@ test_no_gh_falls_back_with_a_warning() { _route_is no-gh STEP_5 1; }
 test_with_no_bot_comment_nothing_is_feedback() { _route_is no-bot STEP_5 0; }
 test_a_stranger_s_comment_is_not_feedback() { _route_is stranger STEP_5 0; }
 test_a_comment_with_no_association_is_not_feedback() { _route_is no-assoc STEP_5 0; }
-test_an_owner_s_comment_among_strangers_is_feedback() { _route_is mixed STEP_5_5 0; }
+test_an_owner_s_comment_among_strangers_is_a_notice() { _notice_is mixed '#12' 2026-11-10T11:01:00Z; }
 
 test_ignored_comments_are_counted_in_one_line_without_their_text() {
   _ws stranger
@@ -178,7 +238,7 @@ test_ignored_comments_are_counted_in_one_line_without_their_text() {
 
 # The bot login comes from the network. It is data, never part of a filter:
 # with it spliced in, this login makes every comment the bot's own.
-test_a_bot_login_with_jq_syntax_is_only_a_name() { _route_is hostile-bot STEP_5_5 0; }
+test_a_bot_login_with_jq_syntax_is_only_a_name() { _notice_is hostile-bot '#12' 2026-11-10T11:00:00Z; }
 
 test_no_filter_is_built_from_the_login() {
   _ws human
@@ -208,7 +268,7 @@ test_a_pr_number_that_is_not_a_number_is_never_given_to_gh() {
   _ws human
   _pr_line_is ' #12 '
   _cli
-  [ "$OUT" = "NEXT=STEP_5_5" ] && grep -q '^pr view 12 --json state' "$WS/gh.calls" || ok=1
+  [ "${OUT##*$'\n'}" = "NEXT=STEP_5" ] && [ "$(_notices)" -eq 1 ] && grep -q '^pr view 12 --json state' "$WS/gh.calls" || ok=1
   _ws_rm
   return $ok
 }
@@ -241,7 +301,8 @@ test_the_older_record_s_repository_is_used() {
   } >>"$LOG"
   _cli
   local ok=0
-  [ "$OUT" = "NEXT=STEP_5_5" ] || ok=1
+  # Both recorded pull requests are asked (the stub answers alike for both).
+  [ "$OUT" = "NOTICE=acme/api#7,acme/web#12"$'\n'"NEXT=STEP_5" ] || ok=1
   grep -q '^pr view 12 --repo acme/web --json state' "$WS/gh.calls" || ok=1
   grep -q '^pr view 12 --repo acme/web --json comments' "$WS/gh.calls" || ok=1
   _ws_rm
@@ -267,14 +328,20 @@ _set_ws() {
 test_multi_repo_is_finished_only_when_all_are_closed() {
   local ok=0 row
   for row in "merged none STEP_5" "none merged STEP_5" "merged merged STEP_5" "merged closed STEP_5" "closed closed STEP_6" \
-    "merged human STEP_5_5" "human none STEP_5_5" "none none STEP_5"; do
+    "merged human STEP_5" "human none STEP_5" "none none STEP_5"; do
     # shellcheck disable=SC2086 # three words
     set -- $row
     _set_ws "$1" "$2"
     _cli
-    [ "$OUT" = "NEXT=$3" ] || { echo "  $row: $OUT" && ok=1; }
+    [ "${OUT##*$'\n'}" = "NEXT=$3" ] || { echo "  $row: $OUT" && ok=1; }
     grep -q '^pr view 7 --repo acme/api' "$WS/gh.calls" && grep -q '^pr view 12 --repo acme/web' "$WS/gh.calls" || ok=1
-    [ "$row" != "merged human STEP_5_5" ] || grep -q '|META|pr-feedback-check|info|new comment on acme/api#7$' "$LOG" || ok=1
+    # The pull request a person commented on is named, in the notice only.
+    case "$row" in
+    "merged human STEP_5") [ "$OUT" = "NOTICE=acme/api#7"$'\n'"NEXT=STEP_5" ] && [ "$(_notices)" -eq 1 ] &&
+      grep -qF '|META|pr-comment-notice|info|acme/api#7 (comment of 2026-11-10T11:00:00Z): ' "$LOG" || ok=1 ;;
+    "human none STEP_5") [ "$OUT" = "NOTICE=acme/web#12"$'\n'"NEXT=STEP_5" ] && [ "$(_notices)" -eq 1 ] || ok=1 ;;
+    *) [ "$(_notices)" -eq 0 ] || ok=1 ;;
+    esac
     _ws_rm
   done
   return $ok
@@ -358,13 +425,12 @@ test_the_cli_needs_a_log_file() {
 }
 
 test_the_check_writes_one_line_and_nothing_else() {
-  _ws human
+  _ws none
   local before
   before=$(wc -l <"$LOG")
   _cli
   local ok=0
   [ "$(printf '%s\n' "$OUT" | wc -l)" -eq 1 ] && [ "$(wc -l <"$LOG")" -eq "$before" ] || ok=1
-  ! grep -q 'please rename' "$LOG" || ok=1
   _ws_rm
   return $ok
 }
@@ -375,7 +441,8 @@ test_the_check_writes_one_line_and_nothing_else() {
 # It had no author filter: any account's comment was feedback. The cases
 # compared below are those where every commenter is an OWNER, MEMBER or COLLABORATOR; the
 # stranger cases above are the deliberate tightening, for both paths. A merged
-# pull request is the other deliberate difference (it was STEP_6).
+# pull request is the other deliberate difference (it was STEP_6). A person's
+# comment is the third: it was the reconcile step, it is a notice now.
 _old_route() {
   local LOG_FILE="$1" RESUME_STEP
   local _pr_number _gh_available _pr_state _bot_user _pr_comments _last_bot_ts _has_new_human
@@ -409,7 +476,7 @@ _old_route() {
 
 test_detect_resume_routes_as_the_inline_check_did() {
   local c old new ok=0
-  for c in closed human bot-last none no-bot view-fails comments-fail no-auth no-gh; do
+  for c in closed bot-last none no-bot view-fails comments-fail no-auth no-gh; do
     _ws "$c"
     old=$(cd "$WS" && PATH="$(_path)" _old_route "$LOG" 2>/dev/null)
     new=$(cd "$WS" && HOME="$WS/home" TICKET_TMP_DIR="$WS/scratch" CLAUDE_SKILLS_LIB="$PFC_LIB_DIR" \
@@ -430,7 +497,7 @@ test_detect_resume_and_the_cli_agree() {
     _cli
     dr=$(cd "$WS" && HOME="$WS/home" TICKET_TMP_DIR="$WS/scratch" CLAUDE_SKILLS_LIB="$PFC_LIB_DIR" \
       PATH="$(_path)" bash "$DETECT_SH" "$TID" 2>/dev/null | sed -n 's/^ *RESUME_STEP: *//p' | tail -1)
-    [ "NEXT=$dr" = "$OUT" ] || ok=1
+    [ "NEXT=$dr" = "${OUT##*$'\n'}" ] || ok=1
     _ws_rm
   done
   return $ok
@@ -502,12 +569,68 @@ test_control_lib_absent_is_unavailable() {
   return $ok
 }
 
+# Multi-repo, one repository whose `gh pr view` fails: "STEP_6 only when every
+# one is closed without a merge", so a pull request that could not be read is
+# never counted as closed.
+# _set_ws_view_fails <case of 12> <case of 7> <number whose view fails>
+_set_ws_view_fails() {
+  _set_ws "$1" "$2"
+  sed -i "s#^\"pr view\")#\"pr view\")\n  [ \"\$3\" != $3 ] || exit 1#" "$WS/bin/gh"
+}
+test_multi_repo_a_failed_view_is_never_closed() {
+  local ok=0 row
+  for row in "closed none 7 STEP_5 1" "closed closed 7 STEP_5 1" "closed closed 12 STEP_5 1" \
+    "merged none 7 STEP_5 1" "human none 7 STEP_5 1" "none human 12 STEP_5 1"; do
+    # shellcheck disable=SC2086 # five words
+    set -- $row
+    _set_ws_view_fails "$1" "$2" "$3"
+    _cli
+    [ "$RC" -eq 0 ] && [ "${OUT##*$'\n'}" = "NEXT=$4" ] || { echo "  $row: rc=$RC $OUT" && ok=1; }
+    [ "$(_warns)" -eq "$5" ] || { echo "  $row: $(_warns) warn line(s)" && ok=1; }
+    grep -q '|META|pr-feedback-check|warn|gh pr view failed — falling back to STEP_5$' "$LOG" || ok=1
+    # The other pull request was still asked.
+    grep -q '^pr view 7 --repo acme/api' "$WS/gh.calls" && grep -q '^pr view 12 --repo acme/web' "$WS/gh.calls" || ok=1
+    _ws_rm
+  done
+  return $ok
+}
+
+# Multi-repo, a recorded repository that is not a plain owner/repo (the record
+# is agent-written): STEP_5 with one warn line, and the value never reaches
+# `gh --repo`. Both pull requests are closed, so without the refusal the
+# answer would be STEP_6.
+test_multi_repo_a_repository_that_is_no_owner_repo_is_never_asked() {
+  local ok=0 bad
+  for bad in "acme/api bad" "x --flag/y" "-x/y" "acme" "acme/web/extra" "zeta/api;id" "acme/"; do
+    _set_ws closed closed
+    sed -i "s#\"repo\":\"acme/api\"#\"repo\":\"$bad\"#" "$LOG"
+    grep -qF "\"repo\":\"$bad\"" "$LOG" || { echo "  fixture: '$bad' not in the log" && ok=1; }
+    _cli
+    [ "$RC" -eq 0 ] && [ "$OUT" = "NEXT=STEP_5" ] || { echo "  '$bad': rc=$RC $OUT" && ok=1; }
+    [ "$(_warns)" -eq 1 ] &&
+      grep -q '|META|pr-feedback-check|warn|a recorded repository is not a plain owner/repo — falling back to STEP_5$' "$LOG" ||
+      { echo "  '$bad': warn line" && ok=1; }
+    ! grep -qF -- "$bad" "$WS/gh.calls" || { echo "  '$bad' reached gh: $(cat "$WS/gh.calls")" && ok=1; }
+    ! grep -q '^pr view 7 ' "$WS/gh.calls" || { echo "  '$bad': PR 7 was asked" && ok=1; }
+    _ws_rm
+  done
+  # Control: the same two closed pull requests with plain names are STEP_6.
+  _set_ws closed closed
+  _cli
+  [ "$OUT" = "NEXT=STEP_6" ] && [ "$(_warns)" -eq 0 ] || { echo "  control: $OUT" && ok=1; }
+  _ws_rm
+  return $ok
+}
+
 TESTS=(
   test_multi_repo_is_finished_only_when_all_are_closed
   test_multi_repo_one_unverified_is_unavailable
   test_merged_goes_to_document
   test_closed_goes_to_the_report_step
-  test_a_new_human_comment_goes_to_reconcile
+  test_a_new_human_comment_is_a_notice_and_no_route
+  test_no_case_routes_to_the_reconcile_step
+  test_the_notice_is_written_once_per_comment
+  test_a_notice_changes_nothing
   test_a_human_comment_the_bot_answered_is_not_new
   test_no_comment_goes_to_document
   test_a_failed_pr_view_falls_back_with_a_warning
@@ -517,7 +640,7 @@ TESTS=(
   test_with_no_bot_comment_nothing_is_feedback
   test_a_stranger_s_comment_is_not_feedback
   test_a_comment_with_no_association_is_not_feedback
-  test_an_owner_s_comment_among_strangers_is_feedback
+  test_an_owner_s_comment_among_strangers_is_a_notice
   test_ignored_comments_are_counted_in_one_line_without_their_text
   test_a_bot_login_with_jq_syntax_is_only_a_name
   test_no_filter_is_built_from_the_login
@@ -537,6 +660,8 @@ TESTS=(
   test_control_verified_pr_is_read_as_before
   test_control_pr_of_unknown_repository_is_unavailable
   test_control_lib_absent_is_unavailable
+  test_multi_repo_a_failed_view_is_never_closed
+  test_multi_repo_a_repository_that_is_no_owner_repo_is_never_asked
 )
 
 for t in "${TESTS[@]}"; do

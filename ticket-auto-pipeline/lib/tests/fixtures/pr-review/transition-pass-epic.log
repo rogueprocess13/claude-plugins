@@ -1,1 +1,2 @@
 TS|META|uat-policy|info|epic
+TS|META|uat-decision|info|trigger=pr-review-pass-merge-pending; merge deferred: the pipeline merges after this step

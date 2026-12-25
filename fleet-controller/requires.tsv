@@ -101,4 +101,10 @@
 # no pull request set of a ticket whose record has an environment is merged
 # and, after 24 hours, a person is told. Rebuild FLEET_SCRIPT_ROOT after
 # upgrading.
-ticket-auto-pipeline	0.228.0
+# ticket-auto-pipeline 0.230.5: fleetd (0.146.5) no longer starts a comment
+# reconcile step after a passed review. `router-step.sh pr-feedback-check`
+# of that pipeline answers with a `NOTICE=` line that names the pull request,
+# and fleetd sends one notice for it. An older script still answers
+# `NEXT=STEP_5_5`: fleetd then sends a notice without the pull request's
+# name, which can repeat after a restart, and starts no step.
+ticket-auto-pipeline	0.230.5

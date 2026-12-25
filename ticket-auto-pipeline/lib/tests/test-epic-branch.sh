@@ -263,6 +263,88 @@ test_push_failure_cleans_local_ref() {
 }
 _run "push failure cleans local ref, retry succeeds" test_push_failure_cleans_local_ref
 
+# A helper stopped between the local `git branch` and the end of the push
+# (fleetd stops the dispatch helper at its time limit) runs no clean-up: the
+# local ref stays and origin has no branch. The next run must push it.
+test_stopped_push_is_pushed_by_the_next_run() {
+  _setup_fixture
+
+  # The stop: the process is killed inside the push, so nothing after it
+  # runs (the push is read in a command substitution, hence the kill of the
+  # subshell that runs ensure_epic_branch, not an exit).
+  (
+    _victim=$BASHPID
+    control_git_legacy() {
+      case " $* " in *" push "*)
+        kill -KILL "$_victim"
+        sleep 5
+        ;;
+      esac
+      command git "$@"
+    }
+    ensure_epic_branch "CRE-100" "$FIXTURE_REPO" >/dev/null 2>&1
+  ) || true
+  git -C "$FIXTURE_REPO" rev-parse --verify "epic/test-branch" >/dev/null 2>&1 || {
+    echo "  fixture: the stopped run left no local ref" >&2
+    return 1
+  }
+  git -C "$ORIGIN_REPO" rev-parse --verify "epic/test-branch" >/dev/null 2>&1 && {
+    echo "  fixture: the stopped run reached origin" >&2
+    return 1
+  }
+
+  ensure_epic_branch "CRE-100" "$FIXTURE_REPO" >/dev/null 2>&1 || {
+    echo "  second run failed" >&2
+    return 1
+  }
+  git -C "$ORIGIN_REPO" rev-parse --verify "epic/test-branch" >/dev/null 2>&1 || {
+    echo "  the epic branch is still not on origin after the second run" >&2
+    return 1
+  }
+  return 0
+}
+_run "a run stopped inside the push is pushed by the next run" test_stopped_push_is_pushed_by_the_next_run
+
+# What stays as it was: a local-only branch that holds commits of its own is
+# somebody's work and is not pushed, and with a failed fetch nothing is known
+# about origin, so the local ref is taken as "exists".
+test_local_only_branch_left_alone() {
+  _setup_fixture
+
+  git -C "$FIXTURE_REPO" branch "epic/test-branch" main
+  _commit_on_epic_branch "$FIXTURE_REPO" || return 1
+  ensure_epic_branch "CRE-100" "$FIXTURE_REPO" >/dev/null 2>&1 || {
+    echo "  a local branch with commits made ensure fail" >&2
+    return 1
+  }
+  git -C "$ORIGIN_REPO" rev-parse --verify "epic/test-branch" >/dev/null 2>&1 && {
+    echo "  a local branch with commits of its own was pushed" >&2
+    return 1
+  }
+
+  _setup_fixture
+  git -C "$FIXTURE_REPO" branch "epic/test-branch" main
+  git -C "$FIXTURE_REPO" remote set-url origin "$FIXTURE_DIR/nonexistent-remote.git"
+  ensure_epic_branch "CRE-100" "$FIXTURE_REPO" >/dev/null 2>&1 || {
+    echo "  a failed fetch with a local ref made ensure fail" >&2
+    return 1
+  }
+  git -C "$FIXTURE_REPO" rev-parse --verify "epic/test-branch" >/dev/null 2>&1 || {
+    echo "  the local ref was removed after a failed fetch" >&2
+    return 1
+  }
+
+  _setup_fixture
+  git -C "$FIXTURE_REPO" branch "epic/test-branch" main
+  FLEET_DRY_RUN=true ensure_epic_branch "CRE-100" "$FIXTURE_REPO" >/dev/null 2>&1 || return 1
+  git -C "$ORIGIN_REPO" rev-parse --verify "epic/test-branch" >/dev/null 2>&1 && {
+    echo "  a dry run pushed" >&2
+    return 1
+  }
+  return 0
+}
+_run "a local-only branch with commits, a failed fetch, a dry run: no push" test_local_only_branch_left_alone
+
 # ── 2.3c: Pre-push hook handling for zero-commit ref creation (GH #381) ──────
 # The epic branch is created as a plain ref at origin/<base> — zero new
 # commits — so a repo-local pre-push hook has no code to check; it runs its
@@ -604,6 +686,130 @@ test_sync_conflict() {
 }
 _run "conflict leaves branch untouched and exits non-zero" test_sync_conflict
 
+# _push_from_second_clone <branch> <file>
+# Puts one commit on origin's <branch> from a second clone, the way a pull
+# request merged on GitHub does: origin moves, the fixture's local ref does not.
+_push_from_second_clone() {
+  local branch="$1" file="$2"
+  local clone="$FIXTURE_DIR/second-$RANDOM"
+  git clone -q "$ORIGIN_REPO" "$clone" >/dev/null 2>&1 || return 1
+  git -C "$clone" config user.email "test@test.com"
+  git -C "$clone" config user.name "Test"
+  git -C "$clone" checkout -q "$branch" 2>/dev/null || return 1
+  echo "$file" >"$clone/$file"
+  git -C "$clone" add -A
+  git -C "$clone" commit -q -m "add $file" --no-gpg-sign || return 1
+  git -C "$clone" push -q origin "$branch" >/dev/null 2>&1 || return 1
+}
+
+# Origin's epic branch moved (a child pull request merged there) and the base
+# moved too: the sync takes in origin's epic branch first, so its push is a
+# fast-forward and origin's epic branch ends with both commits.
+test_sync_takes_in_origin_epic_branch() {
+  _setup_fixture
+  ensure_epic_branch "CRE-100" "$FIXTURE_REPO" 2>&1 || return 1
+  _push_from_second_clone "epic/test-branch" "child.txt" || return 1
+  _push_from_second_clone "main" "base.txt" || return 1
+
+  epic_branch_sync "CRE-100" "$FIXTURE_REPO" 2>&1 || {
+    echo "  sync failed although both changes merge cleanly" >&2
+    return 1
+  }
+  local f
+  for f in child.txt base.txt; do
+    git -C "$ORIGIN_REPO" cat-file -e "epic/test-branch:$f" 2>/dev/null || {
+      echo "  origin's epic branch lacks $f" >&2
+      return 1
+    }
+  done
+  return 0
+}
+_run "sync takes in origin's epic branch before it merges the base" test_sync_takes_in_origin_epic_branch
+
+# A push that failed once leaves the merge on the local epic branch only. The
+# next run must still see that origin's epic branch lacks the base, and push.
+test_sync_pushes_again_after_failed_push() {
+  _setup_fixture
+  ensure_epic_branch "CRE-100" "$FIXTURE_REPO" 2>&1 || return 1
+  _push_from_second_clone "main" "base.txt" || return 1
+
+  mkdir -p "$ORIGIN_REPO/hooks"
+  printf '#!/bin/sh\nexit 1\n' >"$ORIGIN_REPO/hooks/pre-receive"
+  chmod +x "$ORIGIN_REPO/hooks/pre-receive"
+  if epic_branch_sync "CRE-100" "$FIXTURE_REPO" >/dev/null 2>&1; then
+    echo "  first sync should fail: origin rejects the push" >&2
+    return 1
+  fi
+  rm -f "$ORIGIN_REPO/hooks/pre-receive"
+
+  epic_branch_sync "CRE-100" "$FIXTURE_REPO" 2>&1 || {
+    echo "  second sync failed" >&2
+    return 1
+  }
+  git -C "$ORIGIN_REPO" cat-file -e "epic/test-branch:base.txt" 2>/dev/null || {
+    echo "  origin's epic branch still lacks the base commit after the second sync" >&2
+    return 1
+  }
+  return 0
+}
+_run "sync pushes again after a failed push" test_sync_pushes_again_after_failed_push
+
+# Origin's epic branch was deleted (its integration pull request merged) and
+# the tracking ref is still here: no fetch prunes it. The local branch holds
+# the base already, so there is nothing to do, and the sync must not push
+# (a push would make the deleted branch again, on every run).
+test_sync_does_not_push_a_deleted_epic_branch() {
+  _setup_fixture
+  ensure_epic_branch "CRE-100" "$FIXTURE_REPO" 2>&1 || return 1
+  git -C "$ORIGIN_REPO" branch -D "epic/test-branch" >/dev/null 2>&1 || return 1
+  _push_from_second_clone "main" "base.txt" || return 1
+  git -C "$FIXTURE_REPO" fetch -q origin >/dev/null 2>&1
+  git -C "$FIXTURE_REPO" checkout -q "epic/test-branch" 2>/dev/null || return 1
+  git -C "$FIXTURE_REPO" merge -q origin/main >/dev/null 2>&1 || return 1
+  git -C "$FIXTURE_REPO" checkout -q main 2>/dev/null
+  git -C "$FIXTURE_REPO" rev-parse --verify --quiet "refs/remotes/origin/epic/test-branch" >/dev/null || {
+    echo "  fixture: the stale tracking ref is gone" >&2
+    return 1
+  }
+
+  epic_branch_sync "CRE-100" "$FIXTURE_REPO" 2>&1 || return 1
+  if git -C "$ORIGIN_REPO" rev-parse --verify --quiet "refs/heads/epic/test-branch" >/dev/null; then
+    echo "  sync pushed the epic branch that origin had deleted" >&2
+    return 1
+  fi
+  return 0
+}
+_run "sync does not push an epic branch that origin deleted" test_sync_does_not_push_a_deleted_epic_branch
+
+# The epic branch is on origin only (no local ref yet) and the checked-out
+# base tracks a path of the same name: the sync must take the name as a
+# branch, never as a path.
+test_sync_reads_the_branch_name_as_a_branch() {
+  _setup_fixture
+  ensure_epic_branch "CRE-100" "$FIXTURE_REPO" 2>&1 || return 1
+  git -C "$FIXTURE_REPO" branch -D "epic/test-branch" >/dev/null 2>&1 || return 1
+  mkdir -p "$FIXTURE_REPO/epic"
+  echo "a file" >"$FIXTURE_REPO/epic/test-branch"
+  git -C "$FIXTURE_REPO" add -A
+  git -C "$FIXTURE_REPO" commit -q -m "a path named as the branch" --no-gpg-sign || return 1
+  git -C "$FIXTURE_REPO" push -q origin main >/dev/null 2>&1 || return 1
+
+  epic_branch_sync "CRE-100" "$FIXTURE_REPO" 2>&1 || {
+    echo "  sync failed: the branch name was not read as a branch" >&2
+    return 1
+  }
+  git -C "$ORIGIN_REPO" merge-base --is-ancestor main "epic/test-branch" 2>/dev/null || {
+    echo "  origin's epic branch lacks the base commit" >&2
+    return 1
+  }
+  [ "$(git -C "$FIXTURE_REPO" rev-parse --abbrev-ref HEAD)" = main ] || {
+    echo "  the repository was not left on its own branch" >&2
+    return 1
+  }
+  return 0
+}
+_run "sync reads the epic branch name as a branch, not as a path" test_sync_reads_the_branch_name_as_a_branch
+
 echo ""
 echo "=== Readiness tests ==="
 echo ""
@@ -921,6 +1127,88 @@ test_pr_proceeds_when_epic_branch_has_commits() {
   return 0
 }
 _run "PR proceeds when epic branch has commits beyond base" test_pr_proceeds_when_epic_branch_has_commits
+
+# Child pull requests merge into the epic branch on GitHub: origin's epic
+# branch moves and the local ref, created at the base, does not. The
+# integration PR must still open (FLEET_EPIC_AUTO_PR on).
+test_pr_opens_when_only_origin_epic_branch_has_commits() {
+  _setup_fixture
+
+  ensure_epic_branch "CRE-100" "$FIXTURE_REPO" 2>&1 || return 1
+  _seed_ready_epic_manifest
+  _push_from_second_clone "epic/test-branch" "child.txt" || return 1
+  git -C "$FIXTURE_REPO" fetch -q origin >/dev/null 2>&1
+  git -C "$FIXTURE_REPO" remote set-url origin "git@github.com:test-org/test-repo.git"
+
+  GH_PR_CREATE_MARKER=$(mktemp)
+  rm -f "$GH_PR_CREATE_MARKER"
+  export GH_PR_CREATE_MARKER
+  gh() {
+    case "$1" in
+    api) echo "epic/test-branch" ;; # the branch lookup: on origin now
+    pr)
+      case "$2" in
+      list) echo "" ;;
+      create)
+        touch "$GH_PR_CREATE_MARKER"
+        echo "https://github.com/test/repo/pull/99"
+        ;;
+      esac
+      ;;
+    esac
+  }
+  export -f gh
+
+  FLEET_EPIC_AUTO_PR=true epic_branch_open_pr "CRE-100" "$FIXTURE_REPO" 2>&1 || {
+    _cleanup_ready_epic_manifest
+    return 1
+  }
+
+  [ -f "$GH_PR_CREATE_MARKER" ] || {
+    echo "  PR not opened although origin's epic branch has commits beyond base" >&2
+    _cleanup_ready_epic_manifest
+    return 1
+  }
+  rm -f "$GH_PR_CREATE_MARKER"
+
+  # Once the base holds those commits (the integration PR was merged) there
+  # is nothing to integrate, also while the local base ref is still behind.
+  git -C "$FIXTURE_REPO" update-ref refs/remotes/origin/main refs/remotes/origin/epic/test-branch
+  FLEET_EPIC_AUTO_PR=true epic_branch_open_pr "CRE-100" "$FIXTURE_REPO" 2>&1 || {
+    _cleanup_ready_epic_manifest
+    return 1
+  }
+  if [ -f "$GH_PR_CREATE_MARKER" ]; then
+    echo "  PR opened although origin's base already holds the epic's commits" >&2
+    rm -f "$GH_PR_CREATE_MARKER"
+    _cleanup_ready_epic_manifest
+    return 1
+  fi
+  _cleanup_ready_epic_manifest
+  return 0
+}
+_run "PR opens when only origin's epic branch has commits beyond base" test_pr_opens_when_only_origin_epic_branch_has_commits
+
+# The integration pull request was squash-merged and origin's epic branch
+# deleted: the tracking ref still holds commits the base does not have by
+# ancestry. A branch that is not on origin now is never "has commits".
+test_has_commits_ignores_a_stale_tracking_ref() {
+  _setup_fixture
+  ensure_epic_branch "CRE-100" "$FIXTURE_REPO" 2>&1 || return 1
+  _push_from_second_clone "epic/test-branch" "child.txt" || return 1
+  _push_from_second_clone "main" "squash.txt" || return 1
+  git -C "$FIXTURE_REPO" fetch -q origin >/dev/null 2>&1
+  git -C "$ORIGIN_REPO" branch -D "epic/test-branch" >/dev/null 2>&1 || return 1
+  git -C "$FIXTURE_REPO" remote set-url origin "git@github.com:test-org/test-repo.git"
+  gh() { return 1; } # the branch lookup answers 404
+  export -f gh
+  if _epic_branch_has_commits "$FIXTURE_REPO" "epic/test-branch" "main"; then
+    echo "  a tracking ref of a branch origin deleted counted as commits to integrate" >&2
+    return 1
+  fi
+  return 0
+}
+_run "has-commits ignores the tracking ref of a branch origin deleted" test_has_commits_ignores_a_stale_tracking_ref
 
 # auto-mode-epic-child-merge (D7): the integration PR body lists the children
 # the pipeline merged into the epic branch, in fixed words and digits only.
@@ -1275,6 +1563,39 @@ test_ensure_epic_branch_refreshes_on_drift() {
 }
 _run "ensure_epic_branch refreshes the manifest on directive drift" test_ensure_epic_branch_refreshes_on_drift
 
+# An edit of the directive's Branch after work started splits the epic over
+# two branches (children already merged stay on the old one). The refresh
+# still happens; the run says so once, on stderr, with both names.
+test_ensure_epic_branch_warns_when_the_branch_name_changed() {
+  _setup_fixture
+  local repos_root err_first err_same err_changed branch
+  repos_root=$(mktemp -d)
+
+  err_first=$(REPOS_ROOT="$repos_root" MOCK_DESCRIPTION="$MOCK_EPIC_DESC" \
+    ensure_epic_branch "CRE-100" "$FIXTURE_REPO" 2>&1 >/dev/null)
+  err_same=$(REPOS_ROOT="$repos_root" MOCK_DESCRIPTION="$MOCK_EPIC_DESC" \
+    ensure_epic_branch "CRE-100" "$FIXTURE_REPO" 2>&1 >/dev/null)
+  err_changed=$(REPOS_ROOT="$repos_root" MOCK_DESCRIPTION="${MOCK_EPIC_DESC//epic\/test-branch/epic\/test-branch-v2}" \
+    ensure_epic_branch "CRE-100" "$FIXTURE_REPO" 2>&1 >/dev/null)
+  branch=$(REPOS_ROOT="$repos_root" get_epic_manifest_field "CRE-100" branch 2>/dev/null)
+  rm -rf "$repos_root"
+
+  # The first write (nothing cached yet) and a run with no change say nothing.
+  if grep -q "Branch changed" <<<"$err_first$err_same"; then
+    echo "  a first run or an unchanged run warned: $err_first$err_same" >&2
+    return 1
+  fi
+  [ "$(grep -c "epic-branch: epic CRE-100 Branch changed from 'epic/test-branch' to 'epic/test-branch-v2'" <<<"$err_changed")" -eq 1 ] || {
+    echo "  expected one warning that names both branches, got: $err_changed" >&2
+    return 1
+  }
+  [ "$branch" = "epic/test-branch-v2" ] || {
+    echo "  the manifest must still be refreshed, got branch '$branch'" >&2
+    return 1
+  }
+}
+_run "ensure_epic_branch warns once when the directive's branch name changed" test_ensure_epic_branch_warns_when_the_branch_name_changed
+
 test_ensure_epic_branch_no_rewrite_when_no_drift() {
   _setup_fixture
   local repos_root
@@ -1576,6 +1897,79 @@ _run "epic_branch_children_done: a cancelled cleanup ticket still blocks its dep
 # dedicated kill-switch tests that lived here (this file and
 # test-manifest-read.sh/test-fleet-detect-new.sh) asserted retired behavior
 # and are removed rather than adapted.
+
+# A missing epic manifest is "not ready", by the guard on the first line of
+# epic_branch_children_done and not only because an absent manifest happens
+# to read as zero children.
+test_children_done_no_manifest_is_not_ready() {
+  local repos_root log_dir rc=0 rc_reader=0
+  repos_root=$(mktemp -d)
+  log_dir=$(mktemp -d)
+  echo "2026-01-01T00:00:00Z|META|outcome|info|completed: STEP_6" >"$log_dir/CRE-1-pipeline.log"
+
+  # (a) Nothing on disk for the epic.
+  REPOS_ROOT="$repos_root" FLEET_PIPELINE_LOG_DIR="$log_dir" \
+    epic_branch_children_done "CRE-100" 2>/dev/null || rc=$?
+
+  # (b) The same, with a field reader that answers for an epic that has no
+  # manifest (the reader is the stand-in; the existence check is the real
+  # one). The guard alone must say "not ready".
+  rc_reader=$(
+    get_epic_manifest_field() {
+      case "$2" in
+      children) echo '["CRE-1"]' ;;
+      *) return 0 ;;
+      esac
+    }
+    r=0
+    REPOS_ROOT="$repos_root" FLEET_PIPELINE_LOG_DIR="$log_dir" \
+      epic_branch_children_done "CRE-100" 2>/dev/null || r=$?
+    echo "$r"
+  )
+  rm -rf "$repos_root" "$log_dir"
+
+  [ "$rc" -eq 1 ] || {
+    echo "  expected exit 1 for an epic with no manifest, got $rc" >&2
+    return 1
+  }
+  [ "$rc_reader" -eq 1 ] || {
+    echo "  expected exit 1 from the manifest guard itself, got $rc_reader" >&2
+    return 1
+  }
+}
+_run "epic_branch_children_done: an epic with no manifest is not ready" test_children_done_no_manifest_is_not_ready
+
+# With no way to ask whether the manifest exists (manifest-read.sh not
+# loaded, or an older one), the answer is "not ready", even for an epic whose
+# manifest lists only finished children.
+test_children_done_without_the_existence_check_is_not_ready() {
+  local repos_root log_dir rc_with=0 rc_without=0
+  repos_root=$(mktemp -d)
+  log_dir=$(mktemp -d)
+  REPOS_ROOT="$repos_root" write_epic_manifest "CRE-100" "epic/x" "epic" "manual" '["CRE-1"]' >/dev/null
+  echo "2026-01-01T00:00:00Z|META|outcome|info|completed: STEP_6" >"$log_dir/CRE-1-pipeline.log"
+
+  REPOS_ROOT="$repos_root" FLEET_PIPELINE_LOG_DIR="$log_dir" \
+    epic_branch_children_done "CRE-100" 2>/dev/null || rc_with=$?
+  rc_without=$(
+    unset -f epic_manifest_exists
+    r=0
+    REPOS_ROOT="$repos_root" FLEET_PIPELINE_LOG_DIR="$log_dir" \
+      epic_branch_children_done "CRE-100" 2>/dev/null || r=$?
+    echo "$r"
+  )
+  rm -rf "$repos_root" "$log_dir"
+
+  [ "$rc_with" -eq 0 ] || {
+    echo "  fixture: expected the epic ready with the check loaded, got $rc_with" >&2
+    return 1
+  }
+  [ "$rc_without" -eq 1 ] || {
+    echo "  expected exit 1 with epic_manifest_exists undefined, got $rc_without" >&2
+    return 1
+  }
+}
+_run "epic_branch_children_done: no existence check loaded is not ready" test_children_done_without_the_existence_check_is_not_ready
 
 # ── environment-branches (D4): an environment repo gets no epic branch ──────
 echo ""
