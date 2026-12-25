@@ -242,7 +242,7 @@ _spawn_queue_consume() {
         : # a worker can write the log: fleetd alone removes an entry
       elif declare -f fleet_ticket_terminal_state >/dev/null 2>&1; then
         local term_state
-        term_state=$(fleet_ticket_terminal_state "$tid" "${state_dir}/${tid}-pipeline.log")
+        term_state=$(fleet_ticket_terminal_state "$tid" "${workspace}/${tid}-pipeline.log")
         if [ "$term_state" = "done" ]; then
           fl_write "INFO" "queue" "Dropping stale queue entry: ${tid} (log terminal) (fleet-stale-queue-drop|tid=${tid}|reason=pipeline-log-terminal)"
           consumed=$((consumed + 1))

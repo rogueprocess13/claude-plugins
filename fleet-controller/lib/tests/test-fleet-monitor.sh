@@ -243,6 +243,39 @@ test_spawn_queue_write_takes_the_queue_lock() {
   return "$ok"
 }
 
+# The stale-entry drop judges the ticket's log in the log dir (the workspace
+# the cycle was given), as fleetd does, never a file of the same name in the
+# state dir.
+test_queue_consume_reads_the_log_dir_not_the_state_dir() {
+  local state logs ok=0
+  state=$(mktemp -d)
+  logs=$(mktemp -d)
+  local queue_file="${state}/fleet-test-logdir-spawn-queue.jsonl"
+  echo '{"tid":"TEST-7","reason":"orphan-reconciliation","timestamp":"2026-07-07T10:00:00Z","restarts":0,"dispatch_type":"initial"}' >"$queue_file"
+  echo '{"tid":"TEST-8","reason":"orphan-reconciliation","timestamp":"2026-07-07T10:00:00Z","restarts":0,"dispatch_type":"initial"}' >>"$queue_file"
+  # TEST-7: an old finished log left in the state dir, the real one not finished.
+  echo "2026-07-07T10:00:00Z|META|outcome|info|completed: STEP_6" >"${state}/TEST-7-pipeline.log"
+  printf '%s\n' "2026-07-07T10:00:00Z|META|run-id|info|r1" "2026-07-07T10:00:01Z|IMPLEMENT|implement|start|" >"${logs}/TEST-7-pipeline.log"
+  # TEST-8: finished in the log dir, nothing in the state dir.
+  echo "2026-07-07T10:00:00Z|META|outcome|info|completed: STEP_6" >"${logs}/TEST-8-pipeline.log"
+  (
+    export FLEET_INSTANCE_ID="test-logdir" FLEET_STATE_DIR="$state" FLEET_LOG_FILE=/dev/null
+    unset FLEET_CONTROL_STATE_DIR
+    source "$LIB_DIR/fleet-monitor.sh"
+    _spawn_queue_consume "$logs" 0 >/dev/null 2>&1
+  ) || true
+  grep -q '"tid":"TEST-7"' "$queue_file" 2>/dev/null || {
+    echo "TEST-7 dropped on the word of a stray log in the state dir" >&2
+    ok=1
+  }
+  if grep -q '"tid":"TEST-8"' "$queue_file" 2>/dev/null; then
+    echo "TEST-8 kept although its log in the log dir is finished" >&2
+    ok=1
+  fi
+  rm -rf "$state" "$logs"
+  return "$ok"
+}
+
 # ── Interactive mode tests ─────────────────────────────────────────────────────
 
 # PO-2: an interactive session used to get only an ACTION:spawn-restart line
@@ -504,6 +537,7 @@ for fn in \
   test_spawn_queue_has_required_fields \
   test_spawn_queue_multiple_entries \
   test_spawn_queue_write_takes_the_queue_lock \
+  test_queue_consume_reads_the_log_dir_not_the_state_dir \
   test_interactive_mode_restart_is_queued \
   test_namespaced_stop_file_uses_instance_id \
   test_monitor_loop_exits_on_namespaced_stop_file \
