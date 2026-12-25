@@ -32,7 +32,7 @@ _hasnt() { ! grep -qF -- "$2" "$1"; }
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-unset CI DEEP_REVIEW_KIT ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
+unset CI DEEP_REVIEW_KIT ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX
 
 # ── Case 1: the real units.tsv covers every code file of this repository ────
 python3 "$DRLIB" --root "$REPO_ROOT" units --check >/dev/null 2>"$WORK/err"
@@ -325,6 +325,17 @@ _assert "total cap reached: no agent started" [ ! -s "$STUB_LOG" ]
 DEEP_REVIEW_CLAUDE_BIN="" ANTHROPIC_API_KEY=x bash "$SUT" --root "$R" --state "$WORK/state6" --out "$WORK/out6" --no-mutate --only ua >/dev/null 2>"$WORK/stderr"
 _assert "an API key in the environment: refused, exit 2" [ $? -eq 2 ]
 _assert "…with the reason" _has "$WORK/stderr" "billed per token"
+# The refusal holds whichever binary is named: DEEP_REVIEW_CLAUDE_BIN (the stub
+# here) chooses the binary and nothing else.
+for name in ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX; do
+  : >"$STUB_LOG"
+  rm -rf "$WORK/out6"
+  env -u DEEP_REVIEW_ALLOW_API_BILLING "$name=1" bash "$SUT" --root "$R" --state "$WORK/state6" --out "$WORK/out6" --no-mutate --only ua >/dev/null 2>"$WORK/stderr"
+  _assert "$name set and a binary named: refused, exit 2" [ $? -eq 2 ]
+  _assert "…with the reason" _has "$WORK/stderr" "billed per token"
+  _assert "…no agent started" [ ! -s "$STUB_LOG" ]
+  _assert "…no output folder made" [ ! -e "$WORK/out6" ]
+done
 
 # ── Case 8: the mutation sample tells a real test from a hollow one ─────────
 BOX="$WORK/box"
