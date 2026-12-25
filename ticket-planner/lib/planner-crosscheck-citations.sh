@@ -43,6 +43,11 @@ if ! declare -f planner_crosscheck_units_add >/dev/null 2>&1; then
   source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/planner-crosscheck-units.sh"
 fi
 
+if ! declare -f planner_signals_block >/dev/null 2>&1; then
+  # shellcheck source=planner-signals-block.sh
+  source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/planner-signals-block.sh"
+fi
+
 # ── Config ──────────────────────────────────────────────────────────────────
 
 # Extensions treated as citable source — a `path:line` token only counts as a
@@ -554,14 +559,16 @@ _planner_crosscheck_scan_target_symbols() {
   # (`seed-<slug>:Makefile`) — nothing to resolve until the TD ticket lands.
   grep -qF -- "${PLANNER_TESTDATA_SYNTH_MARKER:-<!-- planner:testdata-synth v1 -->}" "$spec_file" 2>/dev/null && return 0
 
-  signals_json=$(sed -n '/```json/,/```/p' "$spec_file" | sed '1d;$d' 2>/dev/null)
+  # The Signals block only (planner-signals-block.sh): a json example
+  # elsewhere in the spec is not read as part of it.
+  signals_json=$(planner_signals_block "$spec_file")
   [ -z "$signals_json" ] && return 0
 
   target_symbols=$(echo "$signals_json" | jq -r '.TargetSymbols // empty' 2>/dev/null)
   [ -z "$target_symbols" ] && return 0
 
   # Line the Signals block starts at, for reporting.
-  symbol_line=$(grep -n '```json' "$spec_file" 2>/dev/null | head -1 | cut -d: -f1)
+  symbol_line=$(planner_signals_block "$spec_file" line)
   [ -z "$symbol_line" ] && symbol_line=1
 
   IFS=';' read -ra entries <<<"$target_symbols"

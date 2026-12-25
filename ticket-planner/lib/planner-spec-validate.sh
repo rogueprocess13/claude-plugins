@@ -16,6 +16,11 @@
 #
 # Sourceable library — no set -euo pipefail.
 
+if ! declare -f planner_signals_block >/dev/null 2>&1; then
+  # shellcheck source=planner-signals-block.sh
+  source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/planner-signals-block.sh"
+fi
+
 # ── Required sections per spec ─────────────────────────────────────────────────
 
 PLANNER_SPEC_REQUIRED_SECTIONS=(
@@ -52,7 +57,7 @@ planner_spec_validate_one() {
 
   # 2. Extract and validate Signals JSON block
   local signals_json
-  signals_json=$(echo "$content" | sed -n '/```json/,/```/p' | sed '1d;$d' 2>/dev/null)
+  signals_json=$(planner_signals_block "$spec_file" 2>/dev/null)
 
   if [ -z "$signals_json" ]; then
     echo "planner-spec-validate: $spec_file — missing or empty Signals JSON block" >&2

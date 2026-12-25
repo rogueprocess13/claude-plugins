@@ -15,6 +15,11 @@
 #
 # Sourceable library — no set -euo pipefail.
 
+if ! declare -f planner_signals_block >/dev/null 2>&1; then
+  # shellcheck source=planner-signals-block.sh
+  source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/planner-signals-block.sh"
+fi
+
 # ── External (cross-initiative) blocked-by references ─────────────────────────
 
 # A `blocked-by` target may name a ticket *outside* the current initiative by its
@@ -212,8 +217,8 @@ planner_branch_directive_recommend() {
     slug=$(basename "$spec_file" .md)
     count=$((count + 1))
 
-    # Extract Signals JSON block (```json ... ```)
-    signals=$(sed -n '/```json/,/```/p' "$spec_file" 2>/dev/null | sed '1d;$d' | jq -e . 2>/dev/null || echo "{}")
+    # The Signals block: the first fence under `## Signals`, read as an object.
+    signals=$(planner_signals_block "$spec_file" 2>/dev/null | jq -ce 'select(type == "object")' 2>/dev/null || echo "{}")
 
     # Extract blocked_by, defaulting to empty array. No Specify-phase output
     # observed in practice ever populates Signals.blocked_by — the canonical,
