@@ -80,8 +80,7 @@ test_check_codes() {
 # Task 6.8 (0.230.0): no record is a re-review for every log, and the
 # warn merge of the one-release transition is gone.
 test_no_record_never_merges() {
-  [ "$_MERGE_REVIEWED_UNRECORDED" = rereview ] &&
-    ! declare -f merge_reviewed_warn _merge_reviewed_none _merge_reviewed_old_run >/dev/null 2>&1 &&
+  ! declare -f merge_reviewed_warn _merge_reviewed_none _merge_reviewed_old_run >/dev/null 2>&1 &&
     ! grep -q 'warn-merge\|reviewed-commit-unrecorded' "$LIB_DIR/branch-resolve.sh" "$LIB_DIR/auto-merge.sh" \
       "$LIB_DIR/pr-merge-gate.sh" "$LIB_DIR/pr-set-merge.sh" "$LIB_DIR/pr-review-transition.sh"
 }

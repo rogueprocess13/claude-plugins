@@ -103,7 +103,9 @@ blocking — whether a `failed` status should stop the pipeline. Read from the
            than decided here, so the escalation policy lives beside the step
            it governs.
 code     — an `auto_merge` skip's decision code (`NOT_ELIGIBLE`,
-           `PR_UNVERIFIED`, ...), '' otherwise. The detail of a
+           `PR_UNVERIFIED`, ...); for `pr_feedback_check`, the pull requests
+           a person commented on (`router_step.PrFeedback.notice`); ''
+           otherwise. The detail of a
            NOT_ELIGIBLE or MERGE_AUTHORIZATION skip has no code prefix, so a
            reader that needs the code reads it here (control-recorded-facts
            slice 5 review round 6, R6-2).
@@ -2007,11 +2009,6 @@ REVIEWED_HEAD_UNREADABLE = 'REVIEWED_HEAD_UNREADABLE'
 #: never to a person.
 REVIEWED_REREVIEW_CODES = (REVIEWED_HEAD_MOVED, REVIEWED_BASE_MOVED,
                            REVIEWED_COMMIT_UNRECORDED)
-#: What no record means (design D1). `rereview` since fleet 0.146.0
-#: (task 6.8): no record that counts is REVIEWED_COMMIT_UNRECORDED, back to
-#: review, for every log; the one-release warn merge of 0.142.0 is gone. The
-#: bash twin is `_MERGE_REVIEWED_UNRECORDED`.
-REVIEWED_UNRECORDED_ACTION = 'rereview'
 _REVIEWED_REPO_RE = re.compile(
     r'[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*\Z')
 # A pull request named in a record: `<owner/repo>` and the number, split at
@@ -2771,8 +2768,11 @@ def _recorded_ticket_branch(log_file):
 def run_pr_feedback_check(item, ctx, lib_dir=None, timeout=None):
     """`router-step.sh pr-feedback-check` as an item (design D10).
 
-    The route is the result's `detail`: `STEP_6`, `STEP_5_5` or `STEP_5`
-    (`router_step.pr_feedback_check`). A timeout keeps today's route
+    The route is the result's `detail`: `STEP_6` or `STEP_5`
+    (`router_step.pr_feedback_check`). A person's comment on the pull
+    request is never a route: the script wrote its notice line, and the
+    names it gave are the result's `code`, which the supervisor tells a
+    person once. A timeout keeps today's route
     (`STEP_5`) with a warn line. A script that is not there or has no such
     subcommand is `UNAVAILABLE`, never a route (design D14).
     """
@@ -2793,7 +2793,8 @@ def run_pr_feedback_check(item, ctx, lib_dir=None, timeout=None):
         ctx['tid'], ctx.get('LOG_FILE') or '', _item_env(ctx, {'kind': kind}),
         cwd=ctx.get('cwd') or None, lib_dir=lib_dir, timeout=timeout)
     if answer.ok:
-        return StepResult(kind, OK, answer.next, False, 0)
+        return StepResult(kind, OK, answer.next, False, 0,
+                          getattr(answer, 'notice', '') or '')
     if 'timed out' in answer.detail or answer.detail.startswith(
             PR_UNVERIFIED):
         _append(ctx.get('LOG_FILE'),

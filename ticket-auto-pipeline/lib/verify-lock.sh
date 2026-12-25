@@ -61,8 +61,9 @@
 #   source lib/verify-lock.sh
 #   verify_lock_acquire "CRE-123" || exit 1   # blocks (polling) up to the timeout
 #   ...                                        # start stack, run checks
-#   verify_lock_release                        # idempotent — call on every exit path
+#   verify_lock_release "CRE-123"              # idempotent — call on every exit path
 #   verify_lock_held_by "CRE-123"              # exit 0 iff a live holder holds it for CRE-123
+#   verify_lock_cancel_wait                    # from a signal trap: stop this shell's queued acquire
 #
 # Same-ticket takeover (#626): the lock is owned per acquire call (the
 # token file names that call's holder pid), but a resumed run for the same
@@ -327,6 +328,7 @@ verify_lock_acquire() {
   ) >/dev/null 2>&1 &
   local holder_bg_pid=$!
   disown 2>/dev/null || true
+  _VERIFY_LOCK_WAITER_PID=$holder_bg_pid
 
   local waited=0
   local grace=5
@@ -337,6 +339,7 @@ verify_lock_acquire() {
     # a live holder's bookkeeping above) — only a token file naming *this*
     # attempt's own holder pid means this specific call won the lock.
     if [ -f "$token_file" ] && [ "$(cat "$token_file" 2>/dev/null)" = "$holder_bg_pid" ]; then
+      _VERIFY_LOCK_WAITER_PID=""
       return 0
     fi
     if ! kill -0 "$holder_bg_pid" 2>/dev/null; then
@@ -352,6 +355,22 @@ verify_lock_acquire() {
   [ -f "$info_file" ] && holder_info=" — currently held by: $(tr '\n' ' ' <"$info_file" 2>/dev/null)"
   echo "verify-lock: timed out after ${timeout}s waiting for the ticket-verify lock ($lockfile) for ticket ${ticket_id}${holder_info}. Another verify run is using the local app stack — retry later, or investigate a stuck holder (only remove ${lockfile}.holder/.info/.stop after confirming that pid is actually gone)." >&2
   return 1
+}
+
+# verify_lock_cancel_wait
+# For a caller that is interrupted inside verify_lock_acquire: stops the
+# detached process that call started, so it cannot take the lock later with
+# nobody left to use or release it. Only that one process (and its flock
+# child) is signalled; a no-op once the acquire returned 0, and when no
+# acquire ran in this shell. Always returns 0.
+_VERIFY_LOCK_WAITER_PID=""
+verify_lock_cancel_wait() {
+  local pid="$_VERIFY_LOCK_WAITER_PID"
+  _VERIFY_LOCK_WAITER_PID=""
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 0
+  pkill -TERM -P "$pid" 2>/dev/null || true
+  kill -TERM "$pid" 2>/dev/null || true
+  return 0
 }
 
 # _verify_lock_holder_ticket
@@ -417,12 +436,14 @@ _verify_lock_stop_same_ticket() {
   return 0
 }
 
-# verify_lock_release
+# verify_lock_release [TICKET_ID]
 # Signals the detached holder to stop (cooperative — touches the stop
 # file) and waits briefly for it to exit, so the lock is free for the next
 # waiter promptly rather than only after its next poll tick. Idempotent —
 # safe to call when no lock is held, and never fails the caller: release
 # is cleanup, not a correctness gate, so it always returns 0.
+# verify_lock_release <TICKET_ID> is a no-op while a live holder holds the
+# lock for another ticket, see the check below.
 #
 # Identity-safe by construction: this function can only ever have one
 # holder in mind — whichever pid token_file names the instant this call
@@ -455,6 +476,21 @@ verify_lock_release() {
     # file with no token is definitionally stale.
     rm -f "$info_file" "$stop_file" 2>/dev/null || true
     return 0
+  fi
+
+  # A run that never took the lock releases nothing (ticket-verify Step 5
+  # calls this in every run): with a ticket id given, a live holder that
+  # records another ticket is another run's and is left alone. Only that
+  # is a no-op. With no id, or when the holder's ticket cannot be read, the
+  # holder is released as before: who started a holder is not known from
+  # the caller's process, and a lock nobody can release is held for
+  # VERIFY_LOCK_MAX_HOLD_SECS.
+  if [ -n "${1:-}" ]; then
+    local _held_for
+    _held_for=$(_verify_lock_holder_ticket)
+    if [ -n "$_held_for" ] && [ "$_held_for" != "$1" ]; then
+      return 0
+    fi
   fi
 
   (umask 077 && touch "$stop_file") 2>/dev/null || true

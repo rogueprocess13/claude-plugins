@@ -24,3 +24,7 @@
 ticket-auto-pipeline/lib/plan-review.sh	notes	1	display	-	the findings added to notes.md, one Linux user only: with two the function has returned before this line
 ticket-auto-pipeline/lib/design-ref.sh	context	1	display	-	the design-ref.sh command line only, which agents run (ticket-verify, ticket-pr-review)
 ticket-auto-pipeline/lib/ticket-type.sh	context	1	display	-	the labels line, asked for by scripts agents run (critique-fetch, persona-select, qa-persona-wanted, pre-fix-fails) and by the command line
+# allow-growth: the uat-pass merge check names the pull request number in its refusal message
+ticket-auto-pipeline/skills/ticket-flow/flow.sh	log	1	display	-	the pull request number in the uat-pass refusal message; the decision itself is ticket_pipeline_pr_merge_state's
+# allow-growth: the notice for a person's late comment is written once; the check reads back its own notice line
+ticket-auto-pipeline/lib/pr-feedback-check.sh	log	1	display	-	whether this notice line is already in the log, and that the write arrived; it decides only whether one message is sent again

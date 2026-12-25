@@ -8,6 +8,8 @@ loads none.
 
     enabled(environ)        the setting is exactly `true`
     refusals(environ)       why fleetd must not start with the flag on
+    own_command()           this process's command line, as those checks
+                            read one
     home_lib_state()        is the home copy of `lib/control-facts.sh`
                             the pipeline's (a health and env-check row,
                             never a refusal)
@@ -38,6 +40,16 @@ Start refusals, flag on only (each one stderr line in `__main__`, exit 1):
                                         or `lib/directive-fetch.sh`, or
                                         its `pipeline-version` is missing or
                                         below the flag's own minimum
+    CONTROL_FACTS_START_NOT_SEEN        fleetd's own command line does not
+                                        hold `fleetd/__main__.py`
+                                        (`python -m`, a relative path): the
+                                        live-fleetd checks of approve.sh,
+                                        reject.sh and
+                                        fleet-directive-confirm.sh look for
+                                        that text and would not see this
+                                        fleetd. Checked by fleetd's own
+                                        start only, never by the env check
+                                        (another process)
 
 The pipeline ships `lib/control-facts.sh` from 0.206.0 (slice 3). A script
 root built from an older pipeline lacks it, so the flag cannot be turned on
@@ -92,6 +104,11 @@ ROOT_FILES = (FACTS_LIB, DIRECTIVE_FETCH)
 NEEDS_PHASE_DISPATCH = 'CONTROL_FACTS_NEEDS_PHASE_DISPATCH'
 PIPELINE_TOO_OLD = 'CONTROL_FACTS_PIPELINE_TOO_OLD'
 ROOT_STALE = 'CONTROL_FACTS_ROOT_STALE'
+START_NOT_SEEN = 'CONTROL_FACTS_START_NOT_SEEN'
+# The text `control_facts_switch_live` (the pipeline's lib/control-facts.sh)
+# and `terminal_decision.switch_live` look for in a live fleetd's command
+# line; `bin/fleetd-start.sh` starts fleetd with it.
+START_MARK = 'fleetd/__main__.py'
 HOME_LIB_CODE = 'CONTROL_FACTS_HOME_LIB'
 
 # home_lib_state answers.
@@ -207,16 +224,42 @@ def _root_problem(root, minimum):
     return None
 
 
-def refusals(environ=None, requires_path=None, installed=None):
+def own_command(pid='self'):
+    """The command line of this process as the live-fleetd checks read a
+    fleetd's (`/proc/<pid>/cmdline`, each NUL a space), '' when it cannot
+    be read (they could not read it either)."""
+    try:
+        with open(f'/proc/{pid}/cmdline', 'rb') as handle:
+            raw = handle.read(_READ_LIMIT)
+    except OSError:
+        return ''
+    return raw.replace(b'\0', b' ').decode('utf-8', 'replace')
+
+
+def refusals(environ=None, requires_path=None, installed=None,
+             command=None):
     """[(code, setting, message)] for a start with the flag on; [] with the
     flag off or nothing wrong. A message names settings and files, never a
     setting's value. `installed` replaces `installed_version` (tests).
-    Never raises: a check that cannot run is a refusal."""
+    `command`: fleetd's own command line, or a function that gives it
+    (asked with the flag on only); None (the env check, which is another
+    process) checks none. Never raises: a check that cannot run is a
+    refusal."""
     env = _env(environ)
     if not enabled(env):
         return []
     found = []
     try:
+        if command is not None:
+            line = command() if callable(command) else command
+            if not isinstance(line, str) or START_MARK not in line:
+                found.append((START_NOT_SEEN, FLAG,
+                              f'{FLAG}=true and fleetd\'s command line does '
+                              f'not hold {START_MARK}: approve.sh, reject.sh '
+                              f'and fleet-directive-confirm.sh would not see '
+                              f'this fleetd. Start it with fleet-controller/'
+                              f'bin/fleetd-start.sh, or as python3 '
+                              f'<folder>/{START_MARK}'))
         if env.get(PHASE_DISPATCH, 'false') != 'true':
             found.append((NEEDS_PHASE_DISPATCH, FLAG,
                           f'{FLAG}=true needs {PHASE_DISPATCH}=true: a '

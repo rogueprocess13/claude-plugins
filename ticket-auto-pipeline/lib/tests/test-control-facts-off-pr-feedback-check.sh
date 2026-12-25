@@ -4,7 +4,7 @@
 #
 # pr_feedback_check (lib/pr-feedback-check.sh) per case: which pull request it
 # takes from the log, which repository, the gh calls it makes, its choice
-# (NEXT=STEP_5 | STEP_5_5 | STEP_6) and the log lines it adds. gh is a stub.
+# (NEXT=STEP_5 | STEP_6, and the NOTICE= line of a person's comment) and the log lines it adds. gh is a stub.
 # Recorded on main before any caller reads control facts; later slices must
 # reproduce it with FLEET_CONTROL_FACTS and FLEET_CONTROL_FACTS_DIR unset.
 #

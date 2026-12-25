@@ -97,6 +97,11 @@ A person who runs `approve.sh`, `reject.sh` or
 root ("approve.sh and the switch file"). To turn the setting off again,
 read "Rollback".
 
+Start fleetd through `bin/fleetd-start.sh`, or as
+`python3 <folder>/fleetd/__main__.py`. Those scripts do not see a fleetd
+started as `python -m fleet-controller.fleetd` (same section), so with the
+setting on fleetd refuses that start (`CONTROL_FACTS_START_NOT_SEEN`).
+
 With the setting on, fleetd loads `fleetd/facts.py` and starts one
 background thread. The main loop hands that thread what each boundary saw
 and goes on at once. The thread opens the ledger
@@ -287,6 +292,10 @@ itself failed.
 | `JUDGE` | the judge waits for a ticket it knows nothing of, and each way to a phase's worker asks it |
 | `ROUTES` | the running server is on a Unix socket, belongs to this fleetd, and each route of the decision interface is there and refuses a call without the token |
 | `SPAWNER` | workers start through the spawner, and it answers |
+
+Limit of `GUARD` and `JUDGE`: "call them" and "asks it" are a read of the
+function's code for the name. A function that names the guard or the judge
+and does not call it before the start passes.
 
 It is a check against a build or a start with a part missing, not against
 somebody who changes fleetd's code.
@@ -588,7 +597,11 @@ after fleetd's hold pass (exit 1, nothing cleared, when that mark cannot be
 written). Exit 3: a fleetd runs, or that
 is not known. Exit 4: there is no store in that directory. Run it as the owner
 of the state directory, and do not start fleetd meanwhile: it would find its
-lock taken and stop.
+lock taken and stop. The command looks at the pidfile's places, at fleetd's
+switch file and at the lock of the store (`fleet-state.db.lock` beside the
+store), which a running fleetd holds whatever its pidfile is, and it holds
+that lock itself while it writes. A fleetd from before that lock, started
+with a pidfile at another place and with no switch file, is not found.
 
 **The ledger is kept and the state directory is lost.** A worker's generation
 goes on from the highest one in the ledger. Each ticket waits for a person's
@@ -722,7 +735,7 @@ What is recorded (`ext.kind`):
 
 | Kind | Lines | Written by |
 |---|---|---|
-| `step-result` | `PR-REVIEW\|pr-review\|done\|fail…` (STEP_4_6), `PR-REVIEW\|pr-reconcile\|done…` (STEP_5_5), `EXEC\|exec\|done…` (plan review) | `phase_terminal_write`, called by fleetd |
+| `step-result` | `PR-REVIEW\|pr-review\|done\|fail…` (STEP_4_6), `EXEC\|exec\|done…` (plan review) | `phase_terminal_write`, called by fleetd |
 | `gate-stop` | `META\|gate-stop\|fail\|<code>` that fleetd writes: the hold reconcile stop (with `hold_id`), `HUMAN_HOLD_EXHAUSTED`, `LINEAR_FETCH_FAILED`, the stop `finalize_terminal` writes | supervisor, `gate_hold.py`, `orchestration.py` |
 | `merge-attempt` | `META\|pr-auto-merge\|…`, `META\|auto-merge\|info\|observed…` | `run_auto_merge` |
 
@@ -841,7 +854,20 @@ fleetd's own side, with the setting on:
   another process, such as a long `python3 -m fleetd.ledger verify`) for
   `OPEN_BUSY_FAULT_SECS` (60 s) before the first read counts as faulted
   (`LEDGER_BUSY`: one log line, one notice), so the window always ends; a
-  later drain still reads the ledger once the lock is free. Before a
+  later drain still reads the ledger once the lock is free. What fleetd
+  noted in memory in that window was counted from run 0, because it did
+  not know the ledger's runs. At the first read it is counted again
+  (`_rejudge_locked`): each waiting note gets the ledger's run number of
+  its ticket added, and a dispatch in the window with a generation above
+  the `done` that ended the ledger's latest run begins a new run, as it
+  does with a ledger that was read (not managed; managed, only a start
+  record begins a run, and none is written before the read). So a new run
+  is not laid over a finished one, and the notes are appended with the
+  run they belong to. One thing is not judged again: the `branch` record
+  of a run that began in the window is the log's first
+  `META|branch-context` line (the first run's rule), not the preamble's
+  output; a later line that differs is a `branch-changed` note as always,
+  and a pull request of another branch is then not verified. Before a
   waiting reap or gate retry goes on it is checked as the queue pass and a
   parked record check: a live worker, a queue entry, a stop pin, a
   `Canceled` manifest or a terminal log drops it. While a reap waits a
@@ -1117,8 +1143,8 @@ found flag-on defects only. With the setting off nothing below changes.
   `blocked-by` dependents are not released) before its pull request is
   merged; merge-poll fires `merge-observed` once fleetd has merged it, with
   no person involved. A per-ticket ticket with a UAT URL goes to UAT as with
-  the setting off (it reaches UAT before fleetd's merge, and nothing stops
-  a `uat-pass` before the merge). The line is
+  the setting off (it reaches UAT before fleetd's merge; `flow.sh` refuses
+  a `uat-pass` with exit 11 until that merge is on record). The line is
   `META|uat-decision|info|trigger=<t>; merge deferred to fleetd: <reason>`. Step 6b skips the merge with its log line
   and posts no PR comment (M2). fleetd's STEP_4_6 merge then retries: a
   skip with `PR_UNVERIFIED` (not in the set, facts not read yet, or a read
@@ -1587,7 +1613,13 @@ never recorded releases nothing):
    counted approval releases the keys it names: a
    `question-release` note (`keys`, `via: ledger`, `decision_seq`). One that
    does not count is an `approval-during-run` note and one notice ("run
-   approve.sh again after the worker finishes"). A decision is applied
+   approve.sh again after the worker finishes"). When the head cannot be
+   read at a reap, fleetd reads it again (`REAP_HEAD_TRIES`, 3 reads in
+   all, 0.05 s apart); when every read fails, `reap_seq` is the first head
+   read afterwards, and a decision at or below it is not counted either:
+   fleetd cannot tell whether it was made while the worker ran. Its notice
+   says so ("fleetd could not read the ledger when the last worker ended;
+   run approve.sh again"), for a rejection too. A decision is applied
    once: its seq is in the note, and a restart never applies it again. A
    prefix that two open keys share (a 12-hex collision) releases neither
    (`release_prefix_shared`). On the already-approved path a counted
@@ -1618,7 +1650,9 @@ read and the new records are not all its own appends.
 and `CONTROL_OPEN_KEYS` (the open keys' prefixes, comma-separated). The
 entry gate, the reapprove gate and `gate-check.sh --mode implement` hold on
 a value above 0 in every mode, and a manifest approval does not pass it;
-fleetd's own gate answer is `mismatch` (counted as `gate_unreleased_hold`).
+fleetd's own gate answer is `mismatch` (counted as `gate_unreleased_hold`),
+and for such a gate fleetd records no approval: no policy record, and no
+`human-observed` for a person's approval in the manifest.
 Otherwise today's rule over the open bullets applies. A question a worker
 adds after a person's approval therefore gates; an edit of `notes.md` after
 an approval does not (release is by key, not by plan content).
@@ -1816,8 +1850,9 @@ normalised class value.
 **The pause.** A pause ends at the first pass at least
 `FLEET_CONTROL_HOLD_PAUSE_SECS` (default 300, 1 to 86400) after it was
 set. A new key during a pause starts the timer again, but never past twice
-the setting from when the pause was set. No person is needed: the ticket
-goes on by itself with fleetd's facts.
+the setting from when the pause was set. A new key at or after the pause's
+end, before a pass released the ticket, starts a new pause. No person is
+needed: the ticket goes on by itself with fleetd's facts.
 
 | Pause | Bound | Person needed |
 |---|---|---|
@@ -2588,7 +2623,22 @@ from `REPOS_ROOT`: `FLEET_CONTROL_STATE_DIR` (absolute), else
 equal by `fleetd/tests/test_facts_consumers.py`). It stats the switch file
 once. It acts only when the file names a live process whose command line
 holds `fleetd/__main__.py` and whose start time matches; a file left by a
-stopped fleetd changes nothing. Then:
+stopped fleetd changes nothing.
+
+The command line of a fleetd started as `python -m fleet-controller.fleetd`
+(or by a relative path) does not hold that text. Its switch file would read
+as left by a stopped fleetd: `approve.sh` and `reject.sh` would make no
+running-worker check and record no decision in the ledger, and
+`fleet-directive-confirm.sh` would say fleetd is not running. So with the
+setting on fleetd reads its own command line at start, as those scripts
+read it (`/proc/self/cmdline`), and refuses to start when the text is not
+in it or the line cannot be read: one stderr line,
+`CONTROL_FACTS_START_NOT_SEEN`, exit 1
+(`control_facts_flag.refusals`; `fleet-env-check.sh` is another process
+and does not check this). Start fleetd through `bin/fleetd-start.sh`
+(`docs/process-supervision.md`).
+
+With a live switch:
 
 - **A worker is running** (`CONTROL_WORKER_RUNNING=1`), checked before the
   question and again after the answer: exit 21, one stderr line, nothing
@@ -3191,7 +3241,9 @@ in `docs/control-trust-debt.md`.
 - A process that left the worker's group (its own session) is not seen;
   that is the one-Linux-user limit above.
 - An approval made while a worker ran releases nothing: the person runs
-  `approve.sh` again after the worker finishes (one notice says so).
+  `approve.sh` again after the worker finishes (one notice says so). The
+  same holds for an approval fleetd first reads after a reap at which it
+  could not read the ledger's head (a notice of its own).
 - After a restart with a worker that ran unseen, a decision since its
   spawn is not counted (one note, one notice).
 - A prefix shown for a key the worker planted in `CONTROL_OPEN_KEYS`

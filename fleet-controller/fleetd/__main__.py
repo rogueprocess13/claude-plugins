@@ -8,6 +8,10 @@ Usage:
     python -m fleet-controller.fleetd --pidfile /tmp/f.pid   # custom pidfile
     python -m fleet-controller.fleetd --help                 # usage
 
+With `FLEET_CONTROL_FACTS=true` start it through `bin/fleetd-start.sh` (or as
+`python3 <folder>/fleetd/__main__.py`): the `-m` form is refused then
+(`control_facts_gate`).
+
 Environment variables (all optional):
     FLEET_STATE_DIR    — durable state directory (fallback: FLEETD_WORKSPACE or .)
     FLEET_INSTANCE_ID  — instance namespace (default: "default")
@@ -238,17 +242,22 @@ def two_user_pipeline_gate(environ=None, requires_path=None, installed=None):
     sys.exit(1)
 
 
-def control_facts_gate(environ=None, requires_path=None, installed=None):
+def control_facts_gate(environ=None, requires_path=None, installed=None,
+                       command=None):
     """Stop the start when `FLEET_CONTROL_FACTS=true` cannot record.
 
     Flag off (the default): nothing is checked, read or printed. Flag on:
-    every reason in `control_facts_flag.refusals` (phase dispatch off, a
-    pipeline below the flag's own minimum in `requires-flags.tsv` or no
-    such minimum, a stale script root) is one stderr line that names the
-    setting and never its value, then exit 1. Not covered by
-    `FLEET_STARTUP_ENV_CHECK=false`, as the phase-dispatch gate is not.
+    every reason in `control_facts_flag.refusals` (a command line the
+    live-fleetd checks do not see, phase dispatch off, a pipeline below the
+    flag's own minimum in `requires-flags.tsv` or no such minimum, a stale
+    script root) is one stderr line that names the setting and never its
+    value, then exit 1. Not covered by `FLEET_STARTUP_ENV_CHECK=false`, as
+    the phase-dispatch gate is not. `command`: this process's command line
+    or a function that gives it (`main` passes `own_command`); None checks
+    none.
     """
-    found = _control_facts_flag.refusals(environ, requires_path, installed)
+    found = _control_facts_flag.refusals(environ, requires_path, installed,
+                                         command=command)
     if not found:
         return
     for code, _setting, message in found:
@@ -401,7 +410,7 @@ def main(deployment_file=None):
     _worker_dirs.use_deployment(deployment)
     script_root_gate()
     two_user_pipeline_gate()
-    control_facts_gate()
+    control_facts_gate(command=_control_facts_flag.own_command)
     state_dir = control_state_gate(state_dir)
     _run_startup_env_check(state_dir)
     _run_phase_dispatch_gate(state_dir)

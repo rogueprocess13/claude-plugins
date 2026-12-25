@@ -905,8 +905,18 @@ class InstanceLock:
         finally:
             os.close(fd)
 
-    def acquire(self):
-        """Acquire the exclusive lock. Raises SystemExit if another instance holds it."""
+    #: What the file is called in a refusal, and the mode it is made with.
+    _what = 'pidfile'
+    _mode = 0o644
+
+    def _held_text(self, holder_pid):
+        return (f"fleetd: another instance is already running (pid {holder_pid}). "
+                f"Refusing to start.")
+
+    def take(self):
+        """Open the file and take the exclusive lock, without a wait. ''
+        when this object holds it now; else the line that says why not,
+        and nothing is held. Nothing is written into the file."""
         # An explicit pidfile may still sit in a shared directory, where
         # another local user could pre-plant it (GitHub #624). O_NOFOLLOW
         # refuses a symlink; the fstat check refuses a file that is not ours,
@@ -914,37 +924,37 @@ class InstanceLock:
         # /tmp to one of our files): ftruncate below must only ever touch a
         # file this lock created or owns outright.
         try:
-            self._fd = os.open(self._path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o644)
+            self._fd = os.open(self._path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW,
+                               self._mode)
         except OSError as e:
-            print(f"fleetd: refusing pidfile {self._path} ({e.strerror}; a symlink?)", file=sys.stderr)
-            sys.exit(1)
+            return f"fleetd: refusing {self._what} {self._path} ({e.strerror}; a symlink?)"
         st = os.fstat(self._fd)
         if (not S_ISREG(st.st_mode) or st.st_uid != os.geteuid()
                 or st.st_mode & 0o022 or st.st_nlink != 1):
-            print(
-                f"fleetd: refusing pidfile {self._path} (not a regular file owned by "
-                f"uid {os.geteuid()}, group/other writable, or hard-linked)",
-                file=sys.stderr,
-            )
             os.close(self._fd)
             self._fd = None
-            sys.exit(1)
+            return (
+                f"fleetd: refusing {self._what} {self._path} (not a regular file owned by "
+                f"uid {os.geteuid()}, group/other writable, or hard-linked)")
         try:
             fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            # Another instance holds the lock — report who and exit.
+            # Another instance holds the lock — report who.
             try:
                 holder_pid = (os.pread(self._fd, 32, 0).decode().split('\n')[0].strip()
                               or 'unknown')
             except Exception:
                 holder_pid = 'unknown'
-            print(
-                f"fleetd: another instance is already running (pid {holder_pid}). "
-                f"Refusing to start.",
-                file=sys.stderr,
-            )
             os.close(self._fd)
             self._fd = None
+            return self._held_text(holder_pid)
+        return ''
+
+    def acquire(self):
+        """Acquire the exclusive lock. Raises SystemExit if another instance holds it."""
+        refused = self.take()
+        if refused:
+            print(refused, file=sys.stderr)
             sys.exit(1)
 
         held = self._legacy_holder_alive()
@@ -979,6 +989,27 @@ class InstanceLock:
     @property
     def hold_fd(self):
         return self._fd
+
+
+class StoreLock(InstanceLock):
+    """The lock of the store of a state directory (`store.lock_path`).
+
+    The pidfile's place can be set per start (`--pidfile`, `FLEETD_PIDFILE`,
+    the layout), so a tool that looks for a running fleetd cannot know
+    every place. This lock is at one name beside the store. fleetd takes it
+    after its pidfile and holds it until it stops; `fleetd.clear_holds`
+    holds it while it writes the store. So two fleetds never share one
+    store, and neither of the two writes while the other does. The file is
+    for this user only (0600): a lock can be held by whoever can open it.
+    """
+
+    _what = 'store lock'
+    _mode = 0o600
+
+    def _held_text(self, holder_pid):
+        return (f"fleetd: the store of this state directory is in use "
+                f"(pid {holder_pid}; {self._path}): another fleetd runs on "
+                f"it, or `fleetd.clear_holds` does. Refusing to start.")
 
 
 # ── Child-process table ────────────────────────────────────────────────────
@@ -5453,6 +5484,11 @@ class Supervisor:
             legacy_path=_old_pidfiles() if self._pidfile_is_default else None,
             version=_fleet_plugin_version(),
         )
+        # The store's own lock, whatever the pidfile is (`StoreLock`).
+        self._store_lock = (
+            StoreLock(_store_mod.lock_path(self._state_dir),
+                      version=_fleet_plugin_version())
+            if FLEET_STORE_ENABLE and _store_mod is not None else None)
         # Version check (installed-root-resolution, PR B). `exit_code` is
         # what `__main__.main` exits with after `run_observe` returns; 0 means
         # an ordinary stop. `_version_drain` stops new queue spawns while
@@ -5560,6 +5596,11 @@ class Supervisor:
         # {'generation', 'code', 'kind'}. In memory only: a restart before
         # the next pass loses the notice, never the line or the mark.
         self._merge_given_up_notices = {}
+        # Notices of a person's comment on a pull request after its review
+        # passed, still to send from the main loop: [(tid, names)]. A notice
+        # only: nothing else follows from it. In memory: a restart before
+        # the next pass loses the message, never the worker-side log line.
+        self._pr_comment_notices = []
         # Directive hold notices not sent yet (review M1 of #1015):
         # [(thread, text, tell, tries)], tried again at the next passes.
         # In memory only: a restart tells the hold again (no told note).
@@ -5712,8 +5753,23 @@ class Supervisor:
 
     def acquire_lock(self):
         self._lock.acquire()
+        store_lock = getattr(self, '_store_lock', None)
+        if store_lock is None:
+            return
+        try:
+            _store_mod.make_dir(self._state_dir)
+        except OSError:
+            pass    # the refusal below says that the file cannot be made
+        try:
+            store_lock.acquire()
+        except SystemExit:
+            self._lock.release()
+            raise
 
     def release_lock(self):
+        store_lock = getattr(self, '_store_lock', None)
+        if store_lock is not None:
+            store_lock.release()
         self._lock.release()
 
     # ── observe-only scan ───────────────────────────────────────────────────
@@ -13163,7 +13219,7 @@ class Supervisor:
     def _write_review_terminal_locked(self, tid, step_id, table, result,
                                       exit_code, counters, log_file,
                                       hb_log_file, env_file):
-        """Write the terminal line of a finished STEP_4_6 or STEP_5_5 and
+        """Write the terminal line of a finished STEP_4_6 and
         return the classification the transition uses. A failed write is a
         warning: the merge then skips with `PR_REVIEW_NOT_OK`, and the cap
         does not advance for this round."""
@@ -14558,6 +14614,12 @@ class Supervisor:
                                        decision.step_id, source='dispatch')
             _post_dispatch_mod.finish(str(self._state_dir), record)
             return decision
+        notice = getattr(_post_dispatch_mod, 'comment_notice',
+                         lambda _record: '')(record)
+        if notice:
+            # A person commented on the pull request: told once, from the
+            # main loop (no Slack call under the lock). It changes no route.
+            self._pr_comment_notices.append((tid, notice))
         feedback = _post_dispatch_mod.feedback(record)
         if (feedback and decision.kind == _phase_mod.NEXT_ADVANCE
                 and record.get('step') in _post_dispatch_mod.FEEDBACK_STEPS):
@@ -14573,6 +14635,30 @@ class Supervisor:
                                        decision.step_id, source='dispatch')
         _post_dispatch_mod.finish(str(self._state_dir), record)
         return decision
+
+    PR_COMMENT_NOTICE_PER_PASS = 4
+
+    @staticmethod
+    def pr_comment_notice_text(tid, names):
+        """The message for a person's comment on a pull request after its
+        review passed. Fixed text plus the pull request names fleetd
+        checked; nothing of the comment."""
+        where = '' if names in ('', 'unnamed') else f' ({names})'
+        return (f'{tid}: a person commented on the pull request{where} '
+                f'after the review passed. Nothing was changed and no work '
+                f'was started: the pipeline does not act on a pull request '
+                f'comment. To have a change made, log a follow-up ticket '
+                f'with /ticket-create.')
+
+    def _pr_comment_notice_pass(self):
+        """Send the waiting notices of a person's comment, a few per
+        cycle, each once. Returns how many were sent or tried."""
+        with self._state_lock:
+            batch = self._pr_comment_notices[:self.PR_COMMENT_NOTICE_PER_PASS]
+            del self._pr_comment_notices[:len(batch)]
+        for tid, names in batch:
+            self._notify_control(tid, self.pr_comment_notice_text(tid, names))
+        return len(batch)
 
     def _rereview_route_locked(self, tid, table, record, rereview, counters):
         """merge-at-reviewed-commit (D6): the merge found the pull request
@@ -16821,6 +16907,9 @@ class Supervisor:
                 # 4-1b. Merges deferred because fleetd had not verified the
                 # pull request yet (flag on only; off: returns at once).
                 self._merge_deferred_pass()
+                # 4-1c. A person's comment on a pull request after its
+                # review passed: one message each, nothing else.
+                self._pr_comment_notice_pass()
 
                 # 4a. Hold-reconciliation pass, on its own cadence — a Linear
                 # round trip per held ticket, not the 30s detection interval

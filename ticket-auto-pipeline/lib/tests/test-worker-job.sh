@@ -220,6 +220,19 @@ ok "a read keeps control_git's refusal of a filter" 125 "$(
   rc wj read status --porcelain
 )"
 
+# A checkout names a branch, never a file: a name that is a tracked path and
+# no branch is not restored from the index.
+fresh
+(cd "$TOP/repo" && mkdir epic && echo kept >epic/x && git add epic/x && git commit -qm path &&
+  git branch -q side && git push -q origin side:far) >/dev/null 2>&1
+echo edited >"$TOP/repo/epic/x"
+ok "checkout of a path that is no branch: git's refusal" 128 "$(rc wj git checkout epic/x)"
+ok "and the file's change is kept" edited "$(cat "$TOP/repo/epic/x")"
+ok "checkout of a branch" "0 side" "$(rc wj git checkout side) $(g rev-parse --abbrev-ref HEAD)"
+g fetch -q origin
+ok "checkout of a branch only the remote has" "0 far" "$(rc wj git checkout far) $(g rev-parse --abbrev-ref HEAD)"
+ok "the change is still kept" edited "$(cat "$TOP/repo/epic/x")"
+
 # ── control_git_legacy and control_git ──────────────────────────────────────
 fresh
 R="$TOP/repo"

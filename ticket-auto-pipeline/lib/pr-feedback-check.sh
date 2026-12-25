@@ -9,14 +9,19 @@
 # PR-REVIEW terminal is done (phase-dispatch-complete, design D10). fleetd
 # calls it through `router-step.sh` after its merge step.
 #
-# Output (stdout, always one line, eval-safe):
+# A person's comment is a notice and nothing else. It starts no work, fires no
+# trigger, records no approval and merges nothing, and it never changes the
+# route: the answer is the one of the same pull request with no comment.
+#
+# Output (stdout; the last line is always the one NEXT= line):
+#   NOTICE=<where>[,<where>...]
+#                   only on the call that wrote a notice line (below), before
+#                   the NEXT= line: the pull requests a person commented on,
+#                   each `<owner/repo>#<n>`, or `#<n>` when the log records no
+#                   repository. A reader that knows only NEXT= may drop it
 #   NEXT=STEP_6     the pull request is CLOSED without a merge: nothing to
 #                   document
-#   NEXT=STEP_5_5   it is open and an account whose GitHub authorAssociation
-#                   on the repository is OWNER, MEMBER or COLLABORATOR
-#                   commented after the last comment of the bot account (or
-#                   of github-actions[bot])
-#   NEXT=STEP_5     anything else: MERGED (the ticket is not documented yet:
+#   NEXT=STEP_5     anything else: a person's comment or none, MERGED (the ticket is not documented yet:
 #                   the check only runs before STEP_5, and a merge by the
 #                   pipeline comes first), no new comment, no recorded PR number, or
 #                   `gh` is not there, not signed in, or its call failed
@@ -34,10 +39,21 @@
 #                   cannot read
 #
 # A ticket with pull requests in several repositories (ticket_pipeline_pr_refs,
-# GitHub #1075): each is judged as above. STEP_5_5 when one has feedback,
-# STEP_6 only when every one is closed without a merge, UNAVAILABLE when one is
-# UNAVAILABLE, else STEP_5. The one with feedback is named in
-#   META|pr-feedback-check|info|new comment on <owner/repo>#<n>
+# GitHub #1075): each is judged as above. STEP_6 only when every one is closed
+# without a merge, UNAVAILABLE when one is UNAVAILABLE, else STEP_5.
+#
+# The notice: an open pull request on which an account whose GitHub
+# authorAssociation on the repository is OWNER, MEMBER or COLLABORATOR
+# commented after the last comment of the bot account (or of
+# github-actions[bot]) gets one log line per comment time, never a second
+# one for the same comment:
+#   META|pr-comment-notice|info|<where> (comment of <time>): a person
+#     commented on the pull request after the review passed. Nothing was
+#     changed and no work was started: the pipeline does not act on a pull
+#     request comment. To have a change made, log a follow-up ticket with
+#     /ticket-create.
+# The same sentence goes to stderr, for the person who runs the router; fleetd
+# sends its own notice from the NOTICE= line. The comment's text is in neither.
 #
 # The PR number is the last `PR-REVIEW|checkout-pr|done|<n>` message. The
 # repository is the `META|pr-created` record's, when that record names the
@@ -47,9 +63,9 @@
 #   META|pr-feedback-check|warn|<what failed> — falling back to STEP_5
 # With no comment of the bot account on the pull request nothing is "newer
 # than the review", so nothing is feedback (as before this file existed).
-# A newer comment from any other account is not feedback: on a public
-# repository anyone can comment, and the comment text is what the reconcile
-# agent reads. Such comments are counted in one line, without their text:
+# A newer comment from any other account gets no notice: on a public
+# repository anyone can comment. Such comments are counted in one line,
+# without their text:
 #   META|pr-feedback-check|info|ignored <n> comment(s) whose author is not OWNER, MEMBER or COLLABORATOR
 # Nothing else is written. Always returns 0.
 #
@@ -104,6 +120,40 @@ _pfc_info_once() {
   else
     bash "$_PFC_DIR/plog.sh" --log-file "$log" META pr-feedback-check info "$msg" || true
   fi
+}
+
+_PFC_NOTICE_TEXT='a person commented on the pull request after the review passed. Nothing was changed and no work was started: the pipeline does not act on a pull request comment. To have a change made, log a follow-up ticket with /ticket-create.'
+
+# _pfc_where <REPO or empty> <PR> — how a notice names a pull request. The
+# repository is the log's record (agent-written): only a plain owner/repo is
+# named.
+_pfc_where() {
+  if [[ "${1:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    echo "$1#$2"
+  else
+    echo "#$2"
+  fi
+}
+
+# _pfc_notice <LOG> <where> <comment time> — the one notice line of a person's
+# comment. rc 0 only when this call wrote it (a line for the same pull
+# request and comment time is already there: rc 1, nothing written).
+_pfc_notice() {
+  local log="$1" where="$2" ts="$3" key
+  [[ "$ts" =~ ^[0-9][0-9TZ:.+-]*$ ]] || ts=unknown
+  key="$where (comment of $ts): "
+  wz_view "$log" || return 1
+  if grep -qF "|META|pr-comment-notice|info|$key" "$_WZ_PATH" 2>/dev/null; then
+    return 1
+  fi
+  if declare -f _plog >/dev/null 2>&1; then
+    _plog "$log" "META" "pr-comment-notice" "info" "$key$_PFC_NOTICE_TEXT" || return 1
+  else
+    bash "$_PFC_DIR/plog.sh" --log-file "$log" META pr-comment-notice info "$key$_PFC_NOTICE_TEXT" || return 1
+  fi
+  wz_view "$log" && grep -qF "|META|pr-comment-notice|info|$key" "$_WZ_PATH" 2>/dev/null || return 1
+  echo "pr-feedback-check: $key$_PFC_NOTICE_TEXT" >&2
+  return 0
 }
 
 # _pfc_control_listed <LOG> <REPO> <PR> — rc 0 when the pair is in fleetd's
@@ -179,12 +229,22 @@ pr_feedback_check() {
       ;;
     esac
   fi
-  _pfc_one "$log" "$pr" "$repo"
+  local next
+  next=$(_pfc_one "$log" "$pr" "$repo")
+  case "$next" in
+  NEXT=NOTICE:*)
+    ref=$(_pfc_where "$repo" "$pr")
+    ! _pfc_notice "$log" "$ref" "${next#NEXT=NOTICE:}" || echo "NOTICE=$ref"
+    echo "NEXT=STEP_5"
+    ;;
+  *) echo "$next" ;;
+  esac
+  return 0
 }
 
 # _pfc_set <LOG> <refs> — the one NEXT= line of a multi-repo ticket.
 _pfc_set() {
-  local log="$1" n r next all_closed=true result=STEP_5
+  local log="$1" n r next all_closed=true result=STEP_5 told=""
   while IFS=$'\t' read -r _ n r; do
     if ! [[ "$r" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
       _pfc_warn "$log" "a recorded repository is not a plain owner/repo — falling back to STEP_5"
@@ -197,26 +257,31 @@ _pfc_set() {
       echo "$next"
       return 0
       ;;
-    NEXT=STEP_5_5)
-      _pfc_info_once "$log" "new comment on $r#$n"
-      result=STEP_5_5 all_closed=false
+    NEXT=NOTICE:*)
+      # </dev/null: the loop reads the list of pull requests on stdin.
+      ! _pfc_notice "$log" "$r#$n" "${next#NEXT=NOTICE:}" </dev/null || told="${told:+$told,}$r#$n"
+      all_closed=false
       ;;
     NEXT=STEP_6) ;;
     *) all_closed=false ;;
     esac
   done <<<"$2"
   [ "$all_closed" = false ] || result=STEP_6
+  [ -z "$told" ] || echo "NOTICE=$told"
   echo "NEXT=$result"
 }
 
 # _pfc_one <LOG> <PR> <REPO or empty> — the NEXT= line for one pull request.
+# NEXT=NOTICE:<comment time> is for the two callers above only: an open pull
+# request with a person's new comment, which they turn into the notice and
+# NEXT=STEP_5.
 _pfc_one() {
-  local log="$1" pr="$2" state="" bot="" comments="" counts="" trusted="" ignored="" has_new="" repo_args=()
+  local log="$1" pr="$2" state="" bot="" comments="" counts="" trusted="" ignored="" newest="" repo_args=()
   [ -z "${3:-}" ] || repo_args=(--repo "$3")
 
   # FLEET_CONTROL_FACTS on (control-recorded-facts slice 5, D9): a pull
   # request that is not in fleetd's verified set is not read at all, and
-  # never routes to STEP_6 (closed) or STEP_5_5 (feedback).
+  # never routes to STEP_6 (closed) and gets no notice.
   if [ -n "${FLEET_CONTROL_FACTS_DIR:-}" ] && ! _pfc_control_listed "$log" "${repo_args[1]:-}" "$pr"; then
     _pfc_warn "$log" "PR_UNVERIFIED: PR $pr is not in fleetd's verified set — not read"
     echo "NEXT=UNAVAILABLE"
@@ -255,20 +320,21 @@ _pfc_one() {
          end) as $new
       | ($new | map(select(.authorAssociation == "OWNER"
                            or .authorAssociation == "MEMBER"
-                           or .authorAssociation == "COLLABORATOR")) | length) as $trusted
-      | "\($trusted) \(($new | length) - $trusted)"' 2>/dev/null); then
+                           or .authorAssociation == "COLLABORATOR"))) as $trusted
+      | "\($trusted | length) \(($new | length) - ($trusted | length)) \($trusted | map(.createdAt // "") | max // "")"' 2>/dev/null); then
     _pfc_warn "$log" "gh pr view comments unreadable — falling back to STEP_5"
     echo "NEXT=STEP_5"
     return 0
   fi
   trusted="${counts%% *}"
-  ignored="${counts##* }"
+  ignored="${counts#* }"
+  newest="${ignored#* }"
+  ignored="${ignored%% *}"
   if [[ "$ignored" =~ ^[0-9]+$ ]] && [ "$ignored" -gt 0 ]; then
     _pfc_info_once "$log" "ignored $ignored comment(s) whose author is not OWNER, MEMBER or COLLABORATOR"
   fi
-  [[ "$trusted" =~ ^[0-9]+$ ]] && [ "$trusted" -gt 0 ] && has_new=true || has_new=false
-  if [ "$has_new" = "true" ]; then
-    echo "NEXT=STEP_5_5"
+  if [[ "$trusted" =~ ^[0-9]+$ ]] && [ "$trusted" -gt 0 ]; then
+    echo "NEXT=NOTICE:$newest"
   else
     echo "NEXT=STEP_5"
   fi
