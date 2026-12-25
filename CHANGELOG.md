@@ -20,7 +20,8 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 ## 0.229.4 (2026-12-25) — prescan, wiki, retro and overseer: fixes from the December deep review
 
 Fixes and tests for the prescan, wiki maintenance, retro, guidance and
-overseer scripts.
+overseer scripts. With fleet-controller 0.145.3 (the list of
+names a worker script reads, regenerated).
 
 - Prescan: the gate no longer spawns the prescan agent for a repo whose
   docs are fresh for the local checkout and stale only against
