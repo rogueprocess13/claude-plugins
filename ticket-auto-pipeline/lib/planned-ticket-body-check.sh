@@ -261,9 +261,27 @@ _body_without_section() {
   ' <<<"$body"
 }
 
-# _has_section_ac <body> — true if body has atomic acceptance criteria
+# _has_section_ac <body> — true if body has atomic acceptance criteria.
+# A body with a `## Acceptance Criteria` heading (any case, text may follow
+# on the line) must hold, under one such heading and before the next `# ` or
+# `## ` heading, at least one line that is not a placeholder. Placeholder
+# lines: blank, a heading, a lone dash/bullet/rule or empty checkbox, and
+# bare TBD/TODO/N/A/none or a lone `{...}` token (any case, optional final
+# dot), also after a bullet or a checkbox. Text elsewhere in the body never
+# fills an empty section. A body without the heading keeps the loose rules
+# below.
 _has_section_ac() {
-  local body="$1"
+  local body="$1" content
+  if grep -qiP '^##[ \t]*acceptance criteria' <<<"$body" 2>/dev/null; then
+    content=$(awk '
+      { line = tolower($0) }
+      line ~ /^##[ \t]*acceptance criteria/ { f = 1; next }
+      f && /^##?([ \t]|$)/ { f = 0 }
+      f && !/^#/ { print }
+    ' <<<"$body" | grep -viP '^\s*((-|\*|_|–|—)+\s*)?(\[[ x]?\]\s*)?(\{[^}]*\}|TBD|TODO|N/?A|none)?\.?\s*$' 2>/dev/null || true)
+    [ -n "$content" ]
+    return
+  fi
   # Acceptance Criteria heading OR at least one checkbox line (- [ ] or - [x])
   if grep -qiP '(acceptance criteria|##\s*Acceptance)' <<<"$body" 2>/dev/null; then
     return 0
@@ -333,6 +351,10 @@ _has_section_scope() {
 #   3. a cell of one word, or two joined by `-` or a space, is kept as written;
 #   4. any other cell is ignored, as before.
 # Rule 2 only ever adds FE, which can only make a body stricter.
+# The column read is the one whose header cell is `Layer` (any case). The
+# header is forgotten at the first line that is not a table row, and a table
+# with no such header cell is read at its first column, as the planner
+# writes it.
 _scope_layers() {
   local body="$1"
   local section_content
@@ -341,17 +363,26 @@ _scope_layers() {
   else
     section_content="$body"
   fi
-  grep -oP '^\s*\|\s*\K[^|]*?(?=\s*\|)' <<<"$section_content" 2>/dev/null |
-    LC_ALL=C awk '{
-      u = toupper($0)
+  LC_ALL=C awk '
+    # One table row: at least two pipes, the first after optional blanks.
+    !/^[ \t]*\|[^|]*\|/ { col = 0; next }
+    {
+      n = split($0, cell, "|")
+      # A header row names the column: the first cell that reads Layer.
+      for (i = 2; i < n; i++) {
+        h = toupper(cell[i])
+        gsub(/^[ \t]+|[ \t]+$/, "", h)
+        if (h == "LAYER") { col = i; next }
+      }
+      u = (col ? col : 2) < n ? toupper(cell[col ? col : 2]) : ""
       sub(/^[ \t]+/, "", u); sub(/[ \t]+$/, "", u)
-      if (u == "" || u == "LAYER") next
+      if (u == "") next
       if (u ~ /^(FRONTEND|FRONT-END|FRONT END|UI|WEB|CLIENT)$/) { print "FE"; next }
       if (u ~ /^(BACKEND|BACK-END|BACK END|API|SERVER)$/) { print "BE"; next }
       p = " " u " "
       if (p ~ /[^A-Z0-9](FE|FRONTEND|FRONT-END|FRONT END|UI)[^A-Z0-9]/) { print "FE"; next }
       if (u ~ /^[A-Z]+$/ || u ~ /^[A-Z]+[- ][A-Z]+$/) print u
-    }' |
+    }' <<<"$section_content" |
     sort -u | tr '\n' ' '
 }
 

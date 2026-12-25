@@ -51,11 +51,10 @@ _run_exit_code() {
   local expected="$2"
   shift 2
   local actual=0
+  # The command's own exit code, never the FAST_PATH_EXIT_CODE global: a
+  # caller branches on the code, and a code that disagrees with the global
+  # must show here.
   "$@" 2>/dev/null || actual=$?
-  # If the test function swallows the exit (|| true), check FAST_PATH_EXIT_CODE
-  if [ "$actual" -eq 0 ] 2>/dev/null && [ -n "${FAST_PATH_EXIT_CODE:-}" ]; then
-    actual=${FAST_PATH_EXIT_CODE}
-  fi
   if [ "$actual" -eq "$expected" ]; then
     echo "PASS: $name (exit $actual)"
     ((PASS++)) || true
@@ -223,10 +222,15 @@ test_high_confidence_not_pre_approved() {
 test_low_confidence_not_pre_approved() {
   local desc
   desc=$(_build_ticket_description "0.35" "false")
-  check_fast_path_eligible "TEST-1" "$desc" "true" 2>/dev/null || true
+  local rc=0
+  check_fast_path_eligible "TEST-1" "$desc" "true" 2>/dev/null || rc=$?
   # Gets caught by validator (PLANNED_TICKET_MIN_CONFIDENCE=0.5), not the
   # fast-path confidence check (FAST_PATH_CONFIDENCE_THRESHOLD=0.85).
-  [ "$FAST_PATH_ELIGIBLE" = "false" ] && [ "$FAST_PATH_REASON" = "low_confidence_not_preapproved" ]
+  if [ "$FAST_PATH_ELIGIBLE" != "false" ] || [ "$FAST_PATH_REASON" != "low_confidence_not_preapproved" ]; then
+    return 99
+  fi
+  # The function's own exit code is the result (_run_exit_code expects 2).
+  return "$rc"
 }
 
 test_low_confidence_but_pre_approved() {
@@ -639,6 +643,50 @@ _run "confidence exactly at threshold" test_confidence_exactly_at_threshold
 _run "confidence just below threshold" test_confidence_just_below_threshold
 _run "pre-approved trumps low confidence" test_pre_approved_trumps_low_confidence
 _run "empty target symbols rejected" test_empty_target_symbols_rejected
+
+# ── Exit code tests ────────────────────────────────────────────────────────
+# The header's contract: 0 eligible, 1 not eligible, 2 confidence gated. Each
+# case runs the real function in a subshell and prints its exit code, the
+# FAST_PATH_EXIT_CODE global and the reason, so a code that disagrees with the
+# global or the reason fails. The log and scratch dir are private to the case.
+RC_TMP=$(mktemp -d)
+trap 'rm -rf "$RC_TMP"' EXIT
+
+# _rc_case <name> <expected "rc global reason"> <get_issue: ok|fail|none> <args...>
+_rc_case() {
+  local name="$1" expected="$2" issue="$3" got
+  shift 3
+  got=$(
+    export LOG_FILE="$RC_TMP/pipeline.log" TICKET_TMP_DIR="$RC_TMP/tmp" REPOS_ROOT="$RC_TMP/repos"
+    case "$issue" in
+    fail) get_issue() { return 1; } ;;
+    ok) get_issue() { echo '{"description":"Just a normal ticket","labels":{"nodes":[]}}'; } ;;
+    esac
+    rc=0
+    check_fast_path_eligible "$@" >/dev/null 2>&1 || rc=$?
+    echo "$rc ${FAST_PATH_EXIT_CODE:-unset} ${FAST_PATH_REASON:-unset}"
+  )
+  if [ "$got" = "$expected" ]; then
+    echo "PASS: $name ($got)"
+    ((PASS++)) || true
+  else
+    echo "FAIL: $name (expected '$expected', got '$got')"
+    ((FAIL++)) || true
+  fi
+}
+
+echo ""
+echo "=== Exit code tests ==="
+mkdir -p "$RC_TMP/repos"
+_rc_case "rc 1: get_issue fails" "1 1 api_error" fail "TEST-1" "" ""
+_rc_case "rc 1: fetched, no manifest" "1 1 not_planned" ok "TEST-1"
+_rc_case "rc 1: no planned label" "1 1 not_planned" none "TEST-1" "Just a normal ticket" "false"
+_rc_case "rc 1: no Planner Context block" "1 1 malformed_block" none "TEST-1" "Just a normal ticket" "true"
+_rc_case "rc 0: pre-approved" "0 0 pre_approved" none "TEST-1" "$(_build_ticket_description "0.92" "true")" "true"
+_rc_case "rc 0: pre-approved at low confidence" "0 0 pre_approved" none "TEST-1" "$(_build_ticket_description "0.35" "true")" "true"
+_rc_case "rc 0: confidence at the threshold" "0 0 confidence_met" none "TEST-1" "$(_build_ticket_description "0.85" "false")" "true"
+_rc_case "rc 2: below the validation floor" "2 2 low_confidence_not_preapproved" none "TEST-1" "$(_build_ticket_description "0.35" "false")" "true"
+_rc_case "rc 2: below the fast-path threshold" "2 2 confidence_below_threshold" none "TEST-1" "$(_build_ticket_description "0.84" "false")" "true"
 
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
