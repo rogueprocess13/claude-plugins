@@ -208,6 +208,46 @@ class Recorder(unittest.TestCase):
                       and r['topic'] == 'fleetd-lines-start']
             self.assertEqual(len(starts), 2)
 
+    def test_a_line_at_the_limit_is_kept_and_read_back(self):
+        # The writer cuts at LINE_LIMIT and the reader refuses a longer
+        # line: the two must meet at the same length.
+        from fleetd import facts
+        from fleetd import ledger as lg
+        whole = 'M' * cl.LINE_LIMIT
+        self.assertEqual(cl.clean(whole), whole)
+        cut = cl.clean('PR-REVIEW|pr-review|done|' + 'x' * cl.LINE_LIMIT)
+        self.assertEqual(len(cut), cl.LINE_LIMIT)
+        self.assertEqual(len(cl.clean('a' * (cl.LINE_LIMIT + 1))),
+                         cl.LINE_LIMIT)
+        self.assertEqual(cl.clean('x\r\ny'), 'x  y')
+        self.assertEqual(cl.clean(None), '')
+        with tempfile.TemporaryDirectory() as root:
+            rec = self._rec(root)
+            rec.start()
+            rec.drain_once()
+            cl.install(lambda tid, kind, line, extra:
+                       rec.line_written(tid, kind, line, extra),
+                       rec.line_notes)
+            try:
+                # Through the seam, as fleetd's writers call it.
+                cl.note(TID, cl.STEP_RESULT,
+                        'PR-REVIEW|pr-review|done|' + 'x' * cl.LINE_LIMIT)
+                cl.note(TID, cl.STEP_RESULT, 'PR-REVIEW|pr-review|done|a\r\nb')
+            finally:
+                cl.uninstall()
+            self.assertEqual(rec.counts['line_refused'], 0)
+            # One character more than the limit is what the reader refuses.
+            self.assertFalse(rec.line_written(TID, cl.STEP_RESULT,
+                                              cut + 'x'))
+            rec.drain_once()
+            rec.stop()
+            index = facts.FactsIndex()
+            for record in lg.scan(os.path.join(root, 'ledger')).records:
+                index.add(record)
+            self.assertEqual(index.skipped, 0)
+            self.assertEqual([e['line'] for e in index.lines[TID]],
+                             [cut, 'PR-REVIEW|pr-review|done|a  b'])
+
     def test_malformed_line_is_refused_and_skipped_on_read(self):
         from fleetd import facts
         from fleetd import ledger as lg
