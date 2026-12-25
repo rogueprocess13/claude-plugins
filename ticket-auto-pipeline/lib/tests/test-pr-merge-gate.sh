@@ -586,6 +586,7 @@ _both_paths() {
   local _bp_label _bp_labels=()
   IFS='>' read -ra _bp_labels <<<"$outcome"
   for _bp_label in "${_bp_labels[@]}"; do
+    _bp_label="${_bp_label//\\r/$'\r'}" # `\r` in the table: a carriage return
     [ -z "$_bp_label" ] || echo "2026-10-01T00:00:00Z|META|outcome-label|info|$_bp_label" >>"$log"
   done
   [ -z "$extra" ] || echo "$extra" >>"$log"

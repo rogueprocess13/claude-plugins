@@ -152,6 +152,35 @@ test_state_table() {
   return $ok
 }
 
+# A skip that had nothing to judge (complexity not known, no plan) stands
+# only until EXEC produces the plan again; a simple ticket's skip stands.
+test_state_skip_reopened_by_a_later_exec() {
+  local ok=0 msg
+  for msg in 'complexity=unknown — plan review runs for complex tickets only' \
+    'no plan artifact resolved — the entry gate reports it'; do
+    _ws_new
+    _exec_done
+    _log "EXEC|plan-review|skip|$msg"
+    [ "$(_state)" = resolved ] || ok=1
+    _log 'EXEC|exec|done|agent done'
+    [ "$(_state)" = review ] || ok=1
+    # The next STEP_2_2 judges again; its answer stands for that plan.
+    _log "EXEC|plan-review|skip|$msg"
+    [ "$(_state)" = resolved ] || ok=1
+    _log 'EXEC|exec|done|agent done' \
+      'EXEC|adversarial-review|done|PASS — independent review round 1: findings=0 blockers=0'
+    [ "$(_state)" = resolved ] || ok=1
+    _ws_rm
+  done
+  _ws_new
+  _exec_done
+  _log 'EXEC|plan-review|skip|complexity=simple — plan review runs for complex tickets only' \
+    'EXEC|exec|done|agent done'
+  [ "$(_state)" = resolved ] || ok=1
+  _ws_rm
+  return $ok
+}
+
 test_mode_reads_the_log_not_the_env() {
   _ws_new
   local ok=0
@@ -545,6 +574,7 @@ test_skill_text_turns_the_inline_review_off() {
 }
 
 _run "state: off, review, revise, stopped, resolved" test_state_table
+_run "state: a skip with nothing to judge is reopened by a later EXEC" test_state_skip_reopened_by_a_later_exec
 _run "mode reads the log, not the env" test_mode_reads_the_log_not_the_env
 _run "router mode: an EXEC self-review never resolves STEP_2_2" test_self_review_is_ignored_in_router_mode
 _run "flag off: prepare skips and writes nothing" test_flag_off_prepare_skips_and_writes_nothing

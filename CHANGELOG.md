@@ -17,6 +17,19 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.230.7 (2026-12-25)
+
+fleet-controller 0.146.7. The gates, the approval prompt and gate reconcile do what their docs say.
+
+- **A simple ticket whose policy approval cannot be read back is held.** In `semi-auto` mode such a ticket is held with `POLICY_APPROVAL_NOT_RECORDED` and no longer passes the gate.
+- **Gate reconcile holds on every open question shape.** It holds on every shape the reapprove gate counts (numbered, starred, bold label, loose heading), and shows them to the agent.
+- **Gate reconcile starts after the newest comment it fetched.** New log line `GATE|reconcile|info|fetched newest=<time>`. A comment that carries the amendment marker no longer hides earlier comments, and a comment written between the fetch and the amendment post is shown to the next reconcile. A ticket reconciled before this release is shown its comments since the appraisal once more.
+- **A PR review started with no mode does not merge a manual ticket.** A ticket whose log records `manual` waits for a person's merge. `auto-merge.sh` run with an empty `AUTONOMY` on such a ticket now writes `META|pr-auto-merge|skip|MERGE_AUTHORIZATION: …` where it skipped silently; it merged in neither case. With no log nothing is merged (`REVIEWED_COMMIT_UNRECORDED`).
+- **A typed confirmation with a blank inside the id is refused.** Blanks before and after it are still ignored.
+- **The gate's fetch-failure cap counts failures in a row.** A gate result in between starts the count of 3 again.
+- **A skipped plan review runs again after EXEC is re-run.** This holds for a review skipped because there was nothing to judge.
+- **A regression guard re-run keeps a recorded risk.** A re-run that finds no gated row no longer removes a recorded Regression Risk, which stopped the ticket with `section-removed`.
+
 ## 0.230.6 (2026-12-25)
 
 fleet-controller 0.146.6. The router, its stops and the run record do what their docs say.

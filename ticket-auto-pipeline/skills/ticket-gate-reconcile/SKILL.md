@@ -20,8 +20,8 @@ ticket's plan artifact (`ARTIFACT_PATH`: its openspec change under the tickets r
 `openspec/changes/`, never `$TICKET_DIR`), writes the start heartbeat, computes `RECONCILE_N`
 (this cycle), fetches and normalizes the Linear comments, saves the tracker description for Step 8
 and prints the `reconcile-comments.sh` output (`LAST_RECONCILE_AT`, `APPRAISAL_COMMENT_AT` and
-`UNPROCESSED_COMMENTS`: the user comments, `timestamp|user|body`, after the latest marked
-appraisal/amendment comment) and the unstruck `- [needs-human]` and `- [agent-assumed]` bullets of `## Open Questions`
+`UNPROCESSED_COMMENTS`: the user comments, `timestamp|user|body`, after the appraisal or
+the last reconcile's fetch) and the unstruck `- [needs-human]` and `- [agent-assumed]` bullets of `## Open Questions`
 (`[agent-resolvable]` ones are closed by ticket-appraise Step 3.5). In `auto` mode a valid `[agent-assumed]` bullet is not listed, and a demoted one is followed by `  (demoted: <reason>)`. Exit 1: no unique openspec
 change, already logged; stop and report it, and never amend another change's `tasks.md`. Exit 4:
 no `LINEAR_API_KEY`, and no agent holds a Linear tool (#667): stop, report it. Interactive:
@@ -64,7 +64,7 @@ Bash decides (#599): `decide` runs `reconcile-decide.sh`, which holds on any uns
 bash ~/.claude/skills/lib/gate-reconcile-finish.sh {TICKET-ID} decide --comments {COMMENTS_N} --new-input {NEW_INPUT_N}
 ```
 
-`clean` → Step 8. `clean-recorded` → post the amendment comment below (moving the next boundary past the answers) without `re-claim` or the held entry, then Step 8. `hold` → all of this step.
+`clean` → Step 8. `clean-recorded` → post the amendment comment below (the record of the answers) without `re-claim` or the held entry, then Step 8. `hold` → all of this step.
 
 Post an amendment comment to Linear summarizing what changed and what's still open:
 

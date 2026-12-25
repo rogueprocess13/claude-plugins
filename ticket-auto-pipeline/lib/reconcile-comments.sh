@@ -2,7 +2,15 @@
 # reconcile-comments.sh — boundary detection for pipeline comment reconciliation.
 # Reads normalized comments JSON array from stdin.
 # Args: <ticket_id> <log_file>
-# Outputs structured key:value data for the orchestrator to parse.
+# Outputs structured key:value data for the orchestrator to parse:
+#   LAST_RECONCILE_AT     the later of the appraisal comment's time and the
+#                         newest comment the last finished reconcile fetched
+#                         (the log's `GATE|reconcile|info|fetched newest=`
+#                         record; see below). Never an amendment comment's time.
+#   APPRAISAL_COMMENT_AT  the newest appraisal comment, else the log's first
+#                         APPRAISE done line
+#   UNPROCESSED_COMMENTS  the comments after LAST_RECONCILE_AT that are not
+#                         the pipeline's own (`createdAt|user|body`), or (none)
 # -u (nounset) intentionally omitted: Claude Code shell snapshots inject
 # ZSH_VERSION references that trigger false-positive "unbound variable"
 # errors in this bash version when nounset is active.
@@ -25,7 +33,8 @@ source "$SCRIPT_DIR/linear-api.sh"
 # Read stdin and normalize
 COMMENTS_JSON=$(cat | normalize_comments)
 
-# Pipeline-authored comments are recognised by a hidden marker the posting
+# Pipeline-authored comments are recognised (to leave them out of the list,
+# and the appraisal one as a boundary) by a hidden marker the posting
 # skill appends verbatim (GitHub #568/#582): agents paraphrase the bold
 # heading ("**Ticket appraised.**"), so an exact prefix match let the
 # pipeline's own comment count as unprocessed user feedback. Comments
@@ -58,14 +67,37 @@ if [ -z "$APPRAISAL_COMMENT_AT" ]; then
     head -1 | cut -d'|' -f1 || true)
 fi
 
-# Find last amendment comment from a prior reconciliation cycle
-LAST_AMENDMENT_AT=$(echo "$COMMENTS_JSON" | _jq \
-  "$JQ_DEFS"' .[] | select(is_amendment) | .createdAt' |
-  sort | tail -1)
+# What the last finished reconcile fetched. gate-reconcile-prep.sh logs
+# `GATE|reconcile|info|fetched newest=<createdAt>` for every fetch: the
+# tracker's own time of the newest comment it read, never this host's clock.
+# A cycle has finished with its fetch once its own closing line follows it:
+# `GATE|reconcile|done|cycle#N held:` or `GATE|reconcile|done|clean`. The
+# fetch line before the log's last such line is the boundary. A fetch with
+# no such line after it is none, so its comments are shown again: also when
+# the cycle died after its `amended #N` line (the amend step answers
+# AMEND=already on the next run, so nothing is appended twice).
+#
+# An amendment comment is never a boundary. Anyone who can comment can post
+# its marker, the pipeline and a person post with one tracker key, and the
+# pipeline posts it some time after its fetch: a comment written in between
+# was shown to no reconcile. A value that is not a time, and a log with no
+# such record (a ticket reconciled before this record existed), leave the
+# appraisal as the boundary: more comments are shown, never fewer.
+LAST_FETCH_AT=""
+if [ -f "$LOG_FILE" ] && [ -r "$LOG_FILE" ]; then
+  _rc_end=$(grep -n '^[^|]*|GATE|reconcile|done|\(cycle#[0-9][0-9]* held:\|clean\)' "$LOG_FILE" 2>/dev/null |
+    tail -n 1 | cut -d: -f1 || true)
+  if [ -n "$_rc_end" ]; then
+    LAST_FETCH_AT=$(head -n "$_rc_end" "$LOG_FILE" 2>/dev/null |
+      grep '^[^|]*|GATE|reconcile|info|fetched newest=' | tail -n 1 | cut -d'|' -f5 || true)
+    LAST_FETCH_AT="${LAST_FETCH_AT#fetched newest=}"
+    [[ "$LAST_FETCH_AT" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$ ]] || LAST_FETCH_AT=""
+  fi
+fi
 
-# LAST_RECONCILE_AT is the later of appraisal vs amendment boundary
-if [ -n "$LAST_AMENDMENT_AT" ] && [[ "$LAST_AMENDMENT_AT" > "$APPRAISAL_COMMENT_AT" ]]; then
-  LAST_RECONCILE_AT="$LAST_AMENDMENT_AT"
+# LAST_RECONCILE_AT is the later of the appraisal and that fetch
+if [ -n "$LAST_FETCH_AT" ] && [[ "$LAST_FETCH_AT" > "$APPRAISAL_COMMENT_AT" ]]; then
+  LAST_RECONCILE_AT="$LAST_FETCH_AT"
 else
   LAST_RECONCILE_AT="$APPRAISAL_COMMENT_AT"
 fi

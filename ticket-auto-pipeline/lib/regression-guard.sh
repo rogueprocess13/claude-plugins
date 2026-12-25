@@ -36,9 +36,13 @@
 #       plan_file  prior_tid  source_tag  verdict  detail
 #     Replaces any `## ⚠️ Regression Risk` / `## Regression Notes` section in
 #     notes.md with the gated and the noted rows, then records the gated
-#     section with regression-risk.sh record. Prints
+#     section with regression-risk.sh record. One exception: a run with no
+#     gated row leaves a `## ⚠️ Regression Risk` section as it is when the
+#     manifest records a risk (that list is never shortened, and the
+#     implement gate stops on a recorded risk whose section is gone). Prints
 #       REGRESSION_GUARD_GATED=<n>  REGRESSION_GUARD_NOTED=<n>
 #       REGRESSION_GUARD_WORST=CONFLICT|SUPERSEDES|ADJACENT|clear
+#       REGRESSION_GUARD_KEPT=<12 hex>   only when a section was left
 #       REGRESSION_RISK_RECORDED=<12 hex>|none
 #     Exit 0; 1 the record failed (stop); 2 bad arguments or unreadable input.
 #
@@ -171,17 +175,30 @@ regression_guard_write() {
     esac
   done <"$rows"
 
+  # No gated row on this run, a risk section in notes.md and a recorded risk
+  # in the manifest: the section stays as it is. The manifest's list is
+  # never shortened, so a removal here would stop the implement gate
+  # (section-removed) for a change this script made itself.
+  local kept=""
+  if [ "$n_gated" -eq 0 ]; then
+    kept=$(bash -c 'source "$1" || exit 1
+      RR_STATE_READ_ONLY=1 regression_risk_state "$2" || exit 1
+      rec=$(regression_risk_recorded "$2") && [ -n "$rec" ] || exit 1
+      fp=$(regression_risk_fingerprint "$3") && [ -n "$fp" ] || exit 1
+      printf "%s" "${fp:0:12}"' _ "$_RG_LIB_DIR/regression-risk.sh" "$tid" "$notes" 2>/dev/null) || kept=""
+  fi
+
   local tmp
   tmp=$(mktemp "${notes}.XXXXXX") || return 2
   # Drop the sections this script owns, wherever they stand, then append the
   # new ones at the end.
-  awk '
+  awk -v keep="$kept" '
     function hlevel(s,   n) { sub(/^ +/, "", s); n = 0; while (substr(s, n + 1, 1) == "#") n++; return n }
     {
       line = $0; sub(/\r$/, "", line)
       if (line ~ /^ ? ? ?##+[ \t]/) {
         lv = hlevel(line)
-        if (tolower(line) ~ /regression (risk|notes)/) { skip = 1; skiplv = lv; next }
+        if (tolower(line) ~ /regression notes/ || (keep == "" && tolower(line) ~ /regression risk/)) { skip = 1; skiplv = lv; next }
         if (skip && lv <= skiplv) skip = 0
       }
       if (!skip) print $0
@@ -218,6 +235,7 @@ regression_guard_write() {
   echo "REGRESSION_GUARD_NOTED=$n_noted"
   echo "REGRESSION_GUARD_WORST=$worst"
   if [ "$n_gated" -eq 0 ]; then
+    [ -z "$kept" ] || echo "REGRESSION_GUARD_KEPT=$kept"
     echo "REGRESSION_RISK_RECORDED=none"
     return 0
   fi
