@@ -442,6 +442,15 @@ test_verify_mode_reference_condition() {
       return 1
     }
   done
+  # A headless run with no test user names one result: BLOCK (a person must
+  # add the user; no re-implement round can). PHASE_RESULT has no SKIP.
+  local nouser
+  nouser=$(_section "$md" '^### 1[.]7a ' '^### 1[.]7b ')
+  grep -qF '`VERDICT: BLOCK`' <<<"$nouser" && grep -qF 'PHASE_RESULT' <<<"$nouser" &&
+    ! grep -qE 'SKIP|abort with FAIL' <<<"$nouser" || {
+    echo "  Step 1.7a (no test user, --from-auto) does not end in one VERDICT: BLOCK"
+    return 1
+  }
   # The mode references hold no browser-mode material.
   for rel in build-only live-backend; do
     rel="$(dirname "$md")/references/$rel.md"

@@ -197,8 +197,10 @@ OBSERVE (0) → WARN (1) → KILL (2) → KILL+RESTART (3)
 `fleetd` is a stdlib-only Python 3 daemon that owns worker process lifecycle. It's the recommended way to run the fleet continuously, replacing cron-based invocation.
 
 ```bash
-FLEETD_SPAWN_ENABLED=1 python -m fleet-controller.fleetd --state-dir /path/to/workspace
+FLEETD_SPAWN_ENABLED=1 bash fleet-controller/bin/fleetd-start.sh --state-dir /path/to/workspace
 ```
+
+The start script runs `python3 <installed folder>/fleetd/__main__.py`. `python -m fleet-controller.fleetd` still works from a source checkout, but with `FLEET_CONTROL_FACTS=true` fleetd refuses that start (`CONTROL_FACTS_START_NOT_SEEN`): see `docs/process-supervision.md`.
 
 Health API: `bash ~/.claude/skills/lib/fleetd-http.sh GET /health` (TCP `127.0.0.1:21001` by default, or fleetd's Unix socket with `FLEETD_LISTEN`; see "HTTP API") → live workers, queue depth, cycle status.
 

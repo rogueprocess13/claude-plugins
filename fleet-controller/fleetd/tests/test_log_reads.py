@@ -917,6 +917,27 @@ class LogHoldsUnit(_Tmp):
         self.assertEqual(holds.check(TID), worker_file.NOT_REGULAR)
         self.assertEqual(holds.snapshot()[0]['file'], activity.name)
 
+    def test_a_full_table_still_notes_a_new_refusal(self):
+        # Entries of tickets nobody reads any more must not keep the
+        # newest refusal out: the oldest entry makes room.
+        holds = self._holds([0.0])
+        for n in range(worker_file._UNREADABLE_MAX):
+            worker_file._note(str(self.dir / f'OLD-{n}-activity.log'),
+                              worker_file.LINK)
+        # One that is read again is not the oldest any more.
+        worker_file._note(str(self.dir / 'OLD-0-activity.log'),
+                          worker_file.LINK)
+        activity = self.dir / f'{TID}-activity.log'
+        _plant(activity, 'fifo')
+        _quiet(lambda: worker_file.log_lines(activity))
+        table = worker_file.unreadable()
+        self.assertEqual(len(table), worker_file._UNREADABLE_MAX)
+        self.assertIn(str(activity), table)
+        self.assertIn(str(self.dir / 'OLD-0-activity.log'), table)
+        self.assertNotIn(str(self.dir / 'OLD-1-activity.log'), table)
+        self.assertIn(TID, holds.noted_tids())
+        self.assertEqual(holds.check(TID), worker_file.NOT_REGULAR)
+
     def test_the_ticket_of_a_file_name(self):
         d = self.dir
         cases = {d / 'A-1-pipeline.log': 'A-1',

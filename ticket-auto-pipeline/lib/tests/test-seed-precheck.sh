@@ -137,6 +137,15 @@ _expect "fail names the run" "once run 2: exited 4" "$(_field "$out" SEED_PRECHE
 _expect "lock released on helper failure" 1 "$?"
 _expect "fail logged" 1 "$(grep -c '|VERIFY|seed-precheck|fail|once run 2' "$TMP/pipeline.log")"
 
+# The release names the ticket: another ticket's live holder survives a
+# failing precheck (run 1 fails now, the state file is there).
+(source "$LIB_DIR/verify-lock.sh" && verify_lock_acquire T-900 5) >/dev/null 2>&1
+out=$(_run T-174 "$WT" --release-on-fail)
+_expect "the precheck fails again" fail "$(_field "$out" SEED_PRECHECK_STATUS)"
+(source "$LIB_DIR/verify-lock.sh" && verify_lock_held_by T-900) >/dev/null 2>&1
+_expect "another ticket's lock survives the helper's release" 0 "$?"
+(source "$LIB_DIR/verify-lock.sh" && verify_lock_release T-900) >/dev/null 2>&1
+
 # A hung seeder is killed by the timeout and reported as FAIL — and so is
 # every grandchild it started: a background job and a foreground child, each
 # a loop that would otherwise outlive the seeder.

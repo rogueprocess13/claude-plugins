@@ -113,6 +113,18 @@ expect "2: rc 11 writes no flow-error line" 0 "$(grep -c 'flow-error' "$LOG" || 
 grep -qx 'FLOW_GATE_BLOCKED=true' <<<"$OUT" && pass "2: rc 11 FLOW_GATE_BLOCKED=true" || fail "2: rc 11 FLOW_GATE_BLOCKED=true" "$OUT"
 grep -qx 'FLOW_RC=11' <<<"$OUT" && pass "2: rc 11 FLOW_RC=11" || fail "2: rc 11 FLOW_RC=11" "$OUT"
 
+# A merge-gate refusal is exit 11 too; the gate-stop line says which gate.
+LOG="${TMP}/rc11-merge.log"
+: >"$LOG"
+HBL="${TMP}/hb-merge.log"
+RC=0
+STUB_ERR="flow.sh: refusing 'uat-pass' for TEST-1 — pull request 7 is open, not merged. Merge it, then run the UAT step again" \
+  STUB_RC=11 HB_LOG_FILE="$HBL" FLOW_RUN_FLOW_SH="$STUB" bash "$FLOW_RUN" --log-file "$LOG" TEST-1 uat-pass >/dev/null 2>&1 || RC=$?
+expect "2: merge-gate rc 11 propagated" 11 "$RC"
+expect "2: merge-gate gate-stop names the pull request" 1 \
+  "$(grep -c '|META|gate-stop|fail|VERDICT_GATE_BLOCKED — uat-pass refused: its pull request is not merged, see flow.sh stderr$' "$LOG" || true)"
+grep -q '|gate|merge-gate|fail|' "$HBL" && pass "2: merge-gate heartbeat gate merge-gate fail" || fail "2: merge-gate heartbeat" "$(cat "$HBL")"
+
 # Heartbeats: hb-wrap.sh is a no-op without HB_LOG_FILE; with it, 11 → gate and
 # a generic failure → retry with an error_type.
 HBL="${TMP}/hb.log"

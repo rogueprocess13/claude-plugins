@@ -336,7 +336,7 @@
         { "flag": "FLEET_PHASE_DISPATCH_ENABLE", "note": "fleetd refuses to start with this flag on and phase dispatch off (CONTROL_FACTS_NEEDS_PHASE_DISPATCH)" }
       ],
       "recommend": "off",
-      "why": "Groundwork of programme Phase 9 (trusted control plane). Read once at start. With it on, fleetd refuses to start with a pipeline below the flag's own minimum in fleet-controller/requires-flags.tsv, or with that file or line missing (CONTROL_FACTS_PIPELINE_TOO_OLD), and with a FLEET_SCRIPT_ROOT that lacks lib/control-facts.sh or is older than that minimum (CONTROL_FACTS_ROOT_STALE); a home copy of lib/control-facts.sh that differs from the pipeline's is a health and env-check row (CONTROL_FACTS_HOME_LIB). Not a security boundary: fleetd and its workers are one Linux user. Leave off until the owner's live check.",
+      "why": "Groundwork of programme Phase 9 (trusted control plane). Read once at start. With it on, fleetd refuses to start with a pipeline below the flag's own minimum in fleet-controller/requires-flags.tsv, or with that file or line missing (CONTROL_FACTS_PIPELINE_TOO_OLD), and with a FLEET_SCRIPT_ROOT that lacks lib/control-facts.sh or is older than that minimum (CONTROL_FACTS_ROOT_STALE), and when its own command line lacks fleetd/__main__.py, as with python -m (CONTROL_FACTS_START_NOT_SEEN: start it with bin/fleetd-start.sh); a home copy of lib/control-facts.sh that differs from the pipeline's is a health and env-check row (CONTROL_FACTS_HOME_LIB). Not a security boundary: fleetd and its workers are one Linux user. Leave off until the owner's live check.",
       "docs": "fleet-controller/docs/decision-ledger.md"
     },
     {

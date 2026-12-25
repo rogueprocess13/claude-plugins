@@ -554,6 +554,68 @@ test_latest_verdict_reports_trailing_block() {
   }
 }
 
+# A record that is no JSON object (a line cut short by a crash, a list, a
+# field of the wrong type) is left out; the other records are judged as if it
+# were not there.
+test_latest_verdict_torn_record_keeps_a_fail() {
+  _setup
+  write_verifier_result verifier=live_backend verdict=FAIL criteria_met=3 criteria_total=6 phase=VERIFY
+  echo '2026-01-01T00:00:00Z|META|verifier-result|info|{"verifier":"pr_review","phase":"PR-REVIEW","verd' >>"$_log"
+  local out
+  out=$(verifier_latest_verdict "$_log")
+  _teardown
+  [ "$out" = "live_backend|VERIFY|FAIL" ] || {
+    echo "expected 'live_backend|VERIFY|FAIL', got '$out'" >&2
+    return 1
+  }
+}
+
+test_latest_verdict_torn_pass_clears_nothing() {
+  _setup
+  write_verifier_result verifier=gate_check verdict=BLOCK phase=GATE
+  echo '2026-01-01T00:00:00Z|META|verifier-result|info|{"verifier":"gate_check","phase":"GATE","verdict":"PASS"' >>"$_log"
+  local out
+  out=$(verifier_latest_verdict "$_log")
+  _teardown
+  [ "$out" = "gate_check|GATE|BLOCK" ] || {
+    echo "expected 'gate_check|GATE|BLOCK', got '$out'" >&2
+    return 1
+  }
+}
+
+test_latest_verdict_non_object_records_are_left_out() {
+  _setup
+  write_verifier_result verifier=live_backend verdict=FAIL criteria_met=3 criteria_total=6 phase=VERIFY
+  {
+    echo '2026-01-01T00:00:00Z|META|verifier-result|info|[1]'
+    echo '2026-01-01T00:00:00Z|META|verifier-result|info|7'
+    echo '2026-01-01T00:00:00Z|META|verifier-result|info|{"verifier":{"a":1},"phase":"VERIFY","verdict":"PASS"}'
+    echo '2026-01-01T00:00:00Z|META|verifier-result|info|{"verifier":"live_backend","phase":"VERIFY","verdict":["PASS"]}'
+    echo '2026-01-01T00:00:00Z|META|verifier-result|info|'
+  } >>"$_log"
+  local out
+  out=$(verifier_latest_verdict "$_log")
+  _teardown
+  [ "$out" = "live_backend|VERIFY|FAIL" ] || {
+    echo "expected 'live_backend|VERIFY|FAIL', got '$out'" >&2
+    return 1
+  }
+}
+
+test_latest_verdict_torn_record_then_pass_clears() {
+  _setup
+  write_verifier_result verifier=live_backend verdict=FAIL criteria_met=3 criteria_total=6 phase=VERIFY
+  echo '2026-01-01T00:00:00Z|META|verifier-result|info|{bad' >>"$_log"
+  write_verifier_result verifier=live_backend verdict=PASS criteria_met=6 criteria_total=6 phase=VERIFY
+  local out
+  out=$(verifier_latest_verdict "$_log")
+  _teardown
+  [ -z "$out" ] || {
+    echo "expected nothing, got '$out'" >&2
+    return 1
+  }
+}
+
 test_latest_verdict_pass_clears_no_findings() {
   _setup
   write_verifier_result verifier=live_backend verdict=PASS criteria_met=6 criteria_total=6 phase=VERIFY
@@ -798,6 +860,10 @@ _run "verifier_latest_verdict: missing file returns nothing" test_latest_verdict
 _run "verifier_latest_verdict: reports trailing FAIL" test_latest_verdict_reports_trailing_fail
 _run "verifier_latest_verdict: reports trailing BLOCK" test_latest_verdict_reports_trailing_block
 _run "verifier_latest_verdict: PASS clears no findings" test_latest_verdict_pass_clears_no_findings
+_run "verifier_latest_verdict: a torn record does not hide a FAIL" test_latest_verdict_torn_record_keeps_a_fail
+_run "verifier_latest_verdict: a torn PASS clears nothing" test_latest_verdict_torn_pass_clears_nothing
+_run "verifier_latest_verdict: records that are no object are left out" test_latest_verdict_non_object_records_are_left_out
+_run "verifier_latest_verdict: a whole PASS after a torn record still clears" test_latest_verdict_torn_record_then_pass_clears
 _run "verifier_latest_verdict: later PASS supersedes earlier FAIL" test_latest_verdict_later_pass_supersedes_earlier_fail
 _run "verifier_latest_verdict: return_completeness FAIL cleared by VERIFY PASS + later PR-REVIEW PASS" test_latest_verdict_return_completeness_fail_cleared_by_verify_and_review
 _run "verifier_latest_verdict: return_completeness FAIL cleared by a live_backend VERIFY PASS (SUN-57)" test_latest_verdict_return_completeness_fail_cleared_by_live_backend_verify

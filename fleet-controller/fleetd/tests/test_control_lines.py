@@ -111,13 +111,23 @@ class TerminalLineParity(unittest.TestCase):
         ('PR-REVIEW', 'pr-review', Outcome('fail', 'BLOCK', 'a|b')),
         ('EXEC', 'exec', Outcome('done', '', 'no authoritative result')),
         ('exec', 'EXEC', Outcome('fail', '', '')),
+        # The fail action: `warn-continue` adds the helper's suffix to a
+        # fail line, with and without a verdict, and nothing to a done one.
+        ('MAINTENANCE', 'maintenance', Outcome('fail', '', 'wiki step'),
+         'warn-continue'),
+        ('PR-REVIEW', 'pr-review', Outcome('fail', 'BLOCK', ''),
+         'warn-continue'),
+        ('MAINTENANCE', 'maintenance', Outcome('done', '', 'clean'),
+         'warn-continue'),
     ]
 
     def test_same_line_as_bash(self):
         if not (CHECKOUT_LIB / 'spawn-helper.sh').is_file():
             self.skipTest('no checkout lib')
-        for phase, step, outcome in self.CASES:
-            with self.subTest(phase=phase, step=step, outcome=outcome), \
+        for phase, step, outcome, *rest in self.CASES:
+            action = rest[0] if rest else 'stop'
+            with self.subTest(phase=phase, step=step, outcome=outcome,
+                              action=action), \
                     tempfile.TemporaryDirectory() as tmp:
                 log = Path(tmp) / f'{TID}-pipeline.log'
                 log.write_text('2026-12-11T00:00:00Z|META|schema|info|1\n')
@@ -125,12 +135,23 @@ class TerminalLineParity(unittest.TestCase):
                        'TICKET_LIB_SYNC_CHECK': 'off'}
                 phase_dispatch.phase_terminal_write(
                     phase, step, outcome, str(log), lib_dir=str(CHECKOUT_LIB),
-                    env=env)
+                    env=env, fail_action=action)
                 written = log.read_text().splitlines()[-1]
                 self.assertEqual(
                     written.split('|', 1)[1],
                     cl.terminal_line(phase, step, outcome.result,
-                                     outcome.verdict, outcome.detail))
+                                     outcome.verdict, outcome.detail,
+                                     fail_action=action))
+
+    def test_the_fail_action_is_in_the_line(self):
+        # Not vacuous: the two actions give two lines for a fail, one line
+        # for a done.
+        self.assertNotEqual(
+            cl.terminal_line('A', 'b', 'fail', fail_action='warn-continue'),
+            cl.terminal_line('A', 'b', 'fail'))
+        self.assertEqual(
+            cl.terminal_line('A', 'b', 'done', fail_action='warn-continue'),
+            cl.terminal_line('A', 'b', 'done'))
 
 
 class Recorder(unittest.TestCase):
@@ -186,6 +207,46 @@ class Recorder(unittest.TestCase):
                       if r['kind'] == 'note'
                       and r['topic'] == 'fleetd-lines-start']
             self.assertEqual(len(starts), 2)
+
+    def test_a_line_at_the_limit_is_kept_and_read_back(self):
+        # The writer cuts at LINE_LIMIT and the reader refuses a longer
+        # line: the two must meet at the same length.
+        from fleetd import facts
+        from fleetd import ledger as lg
+        whole = 'M' * cl.LINE_LIMIT
+        self.assertEqual(cl.clean(whole), whole)
+        cut = cl.clean('PR-REVIEW|pr-review|done|' + 'x' * cl.LINE_LIMIT)
+        self.assertEqual(len(cut), cl.LINE_LIMIT)
+        self.assertEqual(len(cl.clean('a' * (cl.LINE_LIMIT + 1))),
+                         cl.LINE_LIMIT)
+        self.assertEqual(cl.clean('x\r\ny'), 'x  y')
+        self.assertEqual(cl.clean(None), '')
+        with tempfile.TemporaryDirectory() as root:
+            rec = self._rec(root)
+            rec.start()
+            rec.drain_once()
+            cl.install(lambda tid, kind, line, extra:
+                       rec.line_written(tid, kind, line, extra),
+                       rec.line_notes)
+            try:
+                # Through the seam, as fleetd's writers call it.
+                cl.note(TID, cl.STEP_RESULT,
+                        'PR-REVIEW|pr-review|done|' + 'x' * cl.LINE_LIMIT)
+                cl.note(TID, cl.STEP_RESULT, 'PR-REVIEW|pr-review|done|a\r\nb')
+            finally:
+                cl.uninstall()
+            self.assertEqual(rec.counts['line_refused'], 0)
+            # One character more than the limit is what the reader refuses.
+            self.assertFalse(rec.line_written(TID, cl.STEP_RESULT,
+                                              cut + 'x'))
+            rec.drain_once()
+            rec.stop()
+            index = facts.FactsIndex()
+            for record in lg.scan(os.path.join(root, 'ledger')).records:
+                index.add(record)
+            self.assertEqual(index.skipped, 0)
+            self.assertEqual([e['line'] for e in index.lines[TID]],
+                             [cut, 'PR-REVIEW|pr-review|done|a  b'])
 
     def test_malformed_line_is_refused_and_skipped_on_read(self):
         from fleetd import facts
