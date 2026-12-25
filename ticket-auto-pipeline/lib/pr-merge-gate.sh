@@ -29,7 +29,8 @@
 #      a complex ticket in effective mode `auto` whose outcome label is
 #      `Smooth`. This script adds no rule for it; it only passes its log
 #      (--log-file, else LOG_FILE / TAP_LOG) so the function can read the
-#      mode and the outcome. With no log the complexity rule stands.
+#      mode and the outcome. With no log nothing is merged: step 1c finds
+#      no reviewed-commit record (REVIEWED_COMMIT_UNRECORDED).
 #      Control facts on: a reason that is only PR_UNVERIFIED (also a --pr
 #      pair that differs from the log's) skips with its log line and no PR
 #      comment; fleetd's merge decides once it has verified the pull request.
