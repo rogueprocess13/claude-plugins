@@ -176,18 +176,6 @@ _last_entry_age_secs() {
   echo $((now_epoch - last_epoch))
 }
 
-# Count occurrences of a pattern in a file. Returns 0 if file missing.
-# Arg: file, grep_pattern
-_count_in_file() {
-  local file="$1"
-  local pattern="$2"
-  if ! wz_view "$file" || [ ! -f "$file" ]; then
-    echo "0"
-    return
-  fi
-  command grep -c "$pattern" "$_WZ_PATH" 2>/dev/null || true
-}
-
 # Extract a field from the last line of a file using awk -F'|'.
 # Use awk (not cut -f5) to avoid truncation of pipe-containing message fields.
 # Arg: file, field_index (must be 1-4; fields 5+ contain embedded pipes)
