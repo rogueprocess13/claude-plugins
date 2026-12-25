@@ -202,6 +202,26 @@ test_done_judged_by_content() {
   return $rc
 }
 
+# The marker is the whole slug: "web-api: scanned" is not a result for the
+# repo "api". A list mark in front of the slug is still read.
+test_done_marker_is_whole_slug() {
+  local rc=0
+  _ws_new
+  printf '=== PRESCAN_RESULT ===\nResults:\n  web-api: scanned — 5 docs\n  api: failed — x\n=== END PRESCAN_RESULT ===\n' >"$WS/logs/$TID-agent-return.txt"
+  (cd "$WS" && bash "$PRS" done $TID --slug api --status stale --log-file "$LOG" >/dev/null 2>&1) || rc=1
+  grep -q '|MAINTENANCE|prescan|fail|api prescan failed$' "$LOG" || rc=1
+  ! grep -q '|MAINTENANCE|prescan|done|api prescan complete$' "$LOG" || rc=1
+  printf '=== PRESCAN_RESULT ===\nResults:\n  web-api: scanned — 5 docs\n  api: failed — x\n=== END PRESCAN_RESULT ===\n' >"$WS/logs/$TID-agent-return.txt"
+  (cd "$WS" && bash "$PRS" done $TID --slug web-api --status stale --log-file "$LOG" >/dev/null 2>&1) || rc=1
+  grep -q '|MAINTENANCE|prescan|done|web-api prescan complete$' "$LOG" || rc=1
+  printf -- '- api: scanned\n' >"$WS/logs/$TID-agent-return.txt"
+  : >"$LOG"
+  (cd "$WS" && bash "$PRS" done $TID --slug api --status stale --log-file "$LOG" >/dev/null 2>&1) || rc=1
+  grep -q '|MAINTENANCE|prescan|done|api prescan complete$' "$LOG" || rc=1
+  _ws_rm
+  return $rc
+}
+
 # The lock is released on every exit path, including a kill mid-run: the
 # waiting line is written while the lock is held, so a FIFO as the log file
 # parks the script there.
@@ -284,6 +304,7 @@ _run "late resume skips the gate" test_late_resume_skip
 _run "no repos under REPOS_ROOT" test_no_repos
 _run "#411: only stale repos are offered for a spawn" test_spawns_only_for_stale
 _run "done judges success by returned content" test_done_judged_by_content
+_run "done marker is the whole slug" test_done_marker_is_whole_slug
 _run "lock released when killed mid-run" test_lock_released_when_killed
 _run "lock released on normal exit" test_lock_released_on_normal_exit
 _run "a failing prescan-check reads as unknown, never stale" test_check_error_is_unknown_not_stale

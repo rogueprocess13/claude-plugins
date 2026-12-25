@@ -268,7 +268,15 @@ _pr_done() {
     echo "prescan-run: spawn_capture failed (continuing)" >&2
   # Judge success by the PRESCAN_RESULT block's per-repo marker, not by
   # spawn_capture's exit code (a log write that succeeds regardless).
-  if grep -q "$_pr_slug: scanned" "$_pr_result_file" 2>/dev/null; then
+  # The slug is whole: at the line start or after a character no repo name
+  # holds, so "web-api: scanned" is no marker for the repo "api".
+  local _pr_line _pr_scanned=false
+  while IFS= read -r _pr_line || [ -n "$_pr_line" ]; do
+    case "$_pr_line" in
+    "$_pr_slug: scanned"* | *[!A-Za-z0-9._-]"$_pr_slug: scanned"*) _pr_scanned=true ;;
+    esac
+  done 2>/dev/null <"$_pr_result_file" || true
+  if [ "$_pr_scanned" = true ]; then
     spawn_agent_post TICKET_ID="$_pr_tid" RESULT=done \
       MSG="$_pr_slug prescan complete: $_pr_status → fresh" NEXT_PHASE=APPRAISE || true
     _pr_plog MAINTENANCE prescan done "$_pr_slug prescan complete"
