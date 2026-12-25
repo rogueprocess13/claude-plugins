@@ -215,6 +215,39 @@ class GateAnswer(unittest.TestCase):
         self.assertEqual(env.facts_file()['CONTROL_APPROVAL'],
                          f.HUMAN_OBSERVED)
 
+    def test_a_note_whose_outcome_is_not_known_is_written_once(self):
+        """The note of a `human` or `plan` job is in the ledger and the
+        append answered "not known": the next drain finds it by the job's
+        intent and writes no second one."""
+        for topic in (f.TOPIC_APPROVAL_OBSERVED, f.TOPIC_PLAN_UNREADABLE):
+            with self.subTest(topic=topic):
+                human = topic == f.TOPIC_APPROVAL_OBSERVED
+                env = tf._Env(self, complexity='complex' if human
+                              else 'simple')
+                rec = _loaded(env, 'semi-auto' if human else 'auto')
+                if human:
+                    env.manifest = {'stage': 'Ready', 'approved': True,
+                                    'approval_provenance': 'human'}
+                else:
+                    (env.tdir / 'simple-fix.md').unlink()
+                rec.gate(TID, 'entry-gate', 0, 2, 'STEP_2_5', env.obs())
+                real = rec.ledger.append
+                lost = []
+
+                def unknown(kind, fields, ext=None):
+                    result = real(kind, fields, ext)
+                    if fields.get('topic') != topic or lost:
+                        return result
+                    self.assertTrue(result.ok, result)
+                    lost.append(result)
+                    return lg.Result(lg.LEDGER_OUTCOME_UNKNOWN)
+                with mock.patch.object(rec.ledger, 'append', unknown):
+                    rec.drain_once()
+                    self.assertEqual(len(lost), 1)
+                    rec.drain_once()
+                    rec.drain_once()
+                self.assertEqual(len(env.notes_of(topic)), 1)
+
     def test_a_terminal_decision_for_the_plan_makes_it_human(self):
         env = tf._Env(self, complexity='complex')
         rec = _loaded(env, 'semi-auto')

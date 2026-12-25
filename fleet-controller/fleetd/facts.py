@@ -9844,6 +9844,14 @@ class Recorder:
                 self.index.intents.add(job.intent)
         return code
 
+    @staticmethod
+    def _note_of(job, data):
+        """The note a job is recorded as, under the job's own intent:
+        `_seen` looks for that one after `LEDGER_OUTCOME_UNKNOWN`."""
+        note = Job('note', job.tid, data)
+        note.intent = job.intent
+        return note
+
     def _append_human(self, job):
         """A person's manifest approval the gate accepted: look for the
         person's terminal decision for this plan (`find_decision` never
@@ -9866,7 +9874,7 @@ class Recorder:
                     facts.approval = (HUMAN, plan_id)
             self._write_file(tid)
             return 'skip'
-        return self._append_note(Job('note', tid, {
+        return self._append_note(self._note_of(job, {
             'topic': TOPIC_APPROVAL_OBSERVED,
             'ext': {'ticket': tid, 'rule': job.data.get('rule'),
                     'plan_id': plan_id,
@@ -9904,7 +9912,7 @@ class Recorder:
         if plan_id is None:
             if job.data.get('check_only'):
                 return 'skip'
-            return self._append_note(Job('note', tid, {
+            return self._append_note(self._note_of(job, {
                 'topic': TOPIC_PLAN_UNREADABLE,
                 'ext': {'ticket': tid, 'rule': rule,
                         'generation': job.data.get('gen')}}))
