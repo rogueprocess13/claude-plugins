@@ -64,7 +64,7 @@ flowchart TD
 
 | Step | Script | Role |
 |------|--------|------|
-| 2b | `lib/pr-review-comment.sh parse` | Reads the latest review comment: verdict, rows with a `GAP` / `NOTE` / `OK` tag and severity, next steps, `GAPS`, `NOTES`, `THRESHOLD` |
+| 2b | `lib/pr-review-comment.sh fetch`, then `parse` | `fetch` keeps only a review comment whose author is the pipeline's own GitHub account, `github-actions[bot]`, or an OWNER, MEMBER or COLLABORATOR of the repository; a comment with the review heading from any other account is left out. `parse` reads the latest one kept: verdict, rows with a `GAP` / `NOTE` / `OK` tag and severity, next steps, `GAPS`, `NOTES`, `THRESHOLD` |
 | 3 | `lib/plan-append-review.sh next` | Resolves the plan artifact and the next iteration N; exit 4 past 3 iterations |
 | 4 | `lib/plan-append-review.sh append` | Appends the PR Review #N section atomically and logs `iterate-plan` |
 

@@ -105,6 +105,24 @@ test_classify_done_despite_trailing_fleet_restart_line() {
   }
 }
 
+# A run that ended on a non-zero exit code and wrote no gate-stop of its own
+# gets the outcome `stopped: exit <n>` (pipeline-finalize.sh). It did not
+# finish: gate-stopped, so only an explicitly scoped resume retries it.
+test_classify_exit_outcome_is_gate_stopped() {
+  local ws
+  ws=$(_setup_workspace)
+  local log_file="${ws}/CRE-19-pipeline.log"
+  _plog_line "$log_file" "IMPLEMENT" "implement" "start" "working"
+  _plog_line "$log_file" "META" "outcome" "info" "stopped: exit 1"
+
+  local state
+  state=$(fleet_ticket_terminal_state "CRE-19" "$log_file")
+  [ "$state" = "gate-stopped" ] || {
+    echo "expected gate-stopped, got $state" >&2
+    return 1
+  }
+}
+
 # A bare gate-stop marker with no outcome line: the process died before
 # pipeline-finalize.sh could finalize (the CRE-9 incident shape). The gate is
 # structural, but its condition may since have been fixed by a human — so it
@@ -1336,6 +1354,7 @@ test_empty_tids_global_behavior_unchanged() {
 
 _run "classify done" test_classify_done
 _run "classify done despite trailing fleet-restart line" test_classify_done_despite_trailing_fleet_restart_line
+_run "classify a stopped: exit outcome as gate-stopped" test_classify_exit_outcome_is_gate_stopped
 _run "classify bare gate-stop marker as gate-stopped" test_classify_gate_stop
 _run "classify clean-exit gate-stop outcome as gate-stopped" test_classify_gate_stop_clean_exit_outcome_message
 _run "classify VERIFY_EXHAUSTED as gate-stopped" test_classify_verify_exhausted_is_gate_stopped

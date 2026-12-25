@@ -735,7 +735,7 @@ What is recorded (`ext.kind`):
 
 | Kind | Lines | Written by |
 |---|---|---|
-| `step-result` | `PR-REVIEW\|pr-review\|done\|fail…` (STEP_4_6), `PR-REVIEW\|pr-reconcile\|done…` (STEP_5_5), `EXEC\|exec\|done…` (plan review) | `phase_terminal_write`, called by fleetd |
+| `step-result` | `PR-REVIEW\|pr-review\|done\|fail…` (STEP_4_6), `EXEC\|exec\|done…` (plan review) | `phase_terminal_write`, called by fleetd |
 | `gate-stop` | `META\|gate-stop\|fail\|<code>` that fleetd writes: the hold reconcile stop (with `hold_id`), `HUMAN_HOLD_EXHAUSTED`, `LINEAR_FETCH_FAILED`, the stop `finalize_terminal` writes | supervisor, `gate_hold.py`, `orchestration.py` |
 | `merge-attempt` | `META\|pr-auto-merge\|…`, `META\|auto-merge\|info\|observed…` | `run_auto_merge` |
 

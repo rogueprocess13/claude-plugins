@@ -402,6 +402,44 @@ test_post_verify_pass_with_pass_record_stays_pass() {
   _teardown
   return $rc
 }
+test_post_verify_done_with_a_non_pass_verdict_is_routed_fail() {
+  # A claim of `done` with a FAIL or WARN verdict is less conservative than
+  # a routed fail/FAIL: the terminal must be the fail line, which is the one
+  # the retry counter counts.
+  local v t n rc=0
+  for v in FAIL WARN; do
+    _setup
+    _open VERIFY verify
+    _pr VERIFY FAIL
+    _post done "$v" VERIFY verify || true
+    t=$(_last_terminal VERIFY verify)
+    n=$(
+      source "$LIB_DIR/verify-checkpoint.sh" >/dev/null 2>&1
+      verify_attempt_count "$LOG"
+    )
+    [[ "$t" == "fail|FAIL — "* ]] && [ "$n" = 1 ] && grep -q '|META|route-override|warn|' "$LOG" || {
+      echo "  claim done/$v: terminal '$t', attempt count '$n' (want fail|FAIL and 1)" >&2
+      rc=1
+    }
+    _teardown
+  done
+  return $rc
+}
+test_post_verify_done_with_a_non_pass_verdict_is_not_upgraded() {
+  # The other direction stays as it was: a claim that withholds PASS is kept.
+  _setup
+  _open VERIFY verify
+  _pr VERIFY PASS
+  _post done WARN VERIFY verify || true
+  local t rc=0
+  t=$(_last_terminal VERIFY verify)
+  [[ "$t" == "done|WARN — "* ]] && ! grep -q 'route-override' "$LOG" || {
+    echo "  terminal: $t" >&2
+    rc=1
+  }
+  _teardown
+  return $rc
+}
 test_post_router_fail_never_upgraded() {
   # The router may withhold a pass; bash never turns a router FAIL into PASS.
   _setup
@@ -628,6 +666,8 @@ for t in \
   test_pr_no_diff_never_overrides_parsed_block test_pr_no_diff_never_overrides_invalid_block \
   test_pr_no_diff_stale_commit_skip_is_block test_pr_no_diff_with_pr_recorded_is_block \
   test_pr_no_diff_with_pr_created_is_block test_post_enforced_without_loop_bearing \
+  test_post_verify_done_with_a_non_pass_verdict_is_routed_fail \
+  test_post_verify_done_with_a_non_pass_verdict_is_not_upgraded \
   test_post_spawn_writes_anchor_before_record \
   test_verify_block_is_fail_block test_post_spawn_block_writes_hold \
   test_post_spawn_block_hold_text_has_no_markup test_post_spawn_block_hold_write_failed_counts; do

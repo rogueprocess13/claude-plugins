@@ -324,6 +324,36 @@ EOF
   return $ok
 }
 
+_class_of_two_run_log() {
+  # $1: the line of run 1 that must not decide the class of run 2.
+  local log got
+  log=$(_tmp_log)
+  cat >"$log" <<EOF
+2026-01-01T00:00:00Z|META|run-id|info|{"run_id":"T-1-2026-01-01T00:00:00Z-1"}
+$1
+2026-01-01T00:00:02Z|META|outcome|info|held: gate
+2026-01-02T00:00:00Z|META|run-id|info|{"run_id":"T-1-2026-01-02T00:00:00Z-2"}
+2026-01-02T00:10:00Z|META|gate-stop|fail|VERIFY_EXHAUSTED
+2026-01-02T00:10:01Z|META|outcome|info|stopped: gate-stop VERIFY_EXHAUSTED
+EOF
+  got=$(bash -c "source '$LIB_DIR/exit-path.sh'; EXIT_CODE=1 derive_failure_class '$log'")
+  rm -f "$log"
+  rmdir "${log%/*}" 2>/dev/null || true
+  [ "$got" = "verification_failure" ] && return 0
+  echo "  got class: $got (want verification_failure)" >&2
+  return 1
+}
+
+test_class_ignores_a_plan_missing_hold_of_an_earlier_run() {
+  # Run 1 was held for a missing plan and the plan was added. Run 2 ends with
+  # VERIFY_EXHAUSTED: the class is that of run 2, not of the resolved hold.
+  _class_of_two_run_log '2026-01-01T00:00:01Z|GATE|gate|fail|held: plan missing 2/5 verification prerequisites (mode=browser test_user=0 nav=1 expected=1 env=1)'
+}
+
+test_class_ignores_a_revoked_approval_of_an_earlier_run() {
+  _class_of_two_run_log '2026-01-01T00:00:01Z|META|gate-stop|fail|APPROVAL_REVOKED'
+}
+
 test_class_approval_gate_still_wins_when_no_plan_missing_line() {
   # A held: gate outcome with no plan-missing log line (e.g. a complex-
   # ticket approval gate) must still classify approval_gate, not readiness —
@@ -732,6 +762,8 @@ _run "class: readiness via PLANNED_BODY_INCOMPLETE gate-stop" test_class_readine
 _run "class: readiness via CRITIQUE_BLOCKED gate-stop" test_class_readiness_via_critique_blocked_gate_stop
 _run "class: readiness via plan-missing gate-hold log line, not outcome" test_class_readiness_via_plan_missing_gate_hold_line_not_outcome
 _run "class: approval_gate still wins with no plan-missing log line" test_class_approval_gate_still_wins_when_no_plan_missing_line
+_run "class: a plan-missing hold of an earlier run is ignored" test_class_ignores_a_plan_missing_hold_of_an_earlier_run
+_run "class: a revoked approval of an earlier run is ignored" test_class_ignores_a_revoked_approval_of_an_earlier_run
 _run "class: readiness completed run still classifies none" test_class_readiness_completed_run_still_classifies_none
 _run "readiness reclassification is retroactive on an archived log" test_readiness_reclassification_is_retroactive_on_an_archived_log
 _run "exit path ignores a gate-stop from an earlier run (#821)" test_exit_path_ignores_gate_stop_from_an_earlier_run

@@ -548,6 +548,98 @@ test_human_event_with_tracker_key_keeps_manifest_approval() {
   }
 }
 
+# The outcome of a run that ended with a non-zero exit code names a gate-stop
+# or an exhaustion only when the current run wrote it: the lines from the last
+# META|run-id line on (exit-path.sh's window). A code of an earlier, resolved
+# run is not this run's outcome.
+_pf_outcome_of() { grep '|META|outcome|info|' "$1" | tail -1 | cut -d'|' -f5-; }
+
+test_outcome_ignores_the_gate_stop_of_an_earlier_run() {
+  _setup
+  local log="$_ws/logs/CRE-30-pipeline.log"
+  cat >"$log" <<'EOF'
+2026-09-01T00:00:00Z|META|schema|info|1
+2026-09-01T00:00:01Z|META|run-id|info|{"run_id":"CRE-30-a","gen":null,"trigger":"manual","pid":1}
+2026-09-01T00:00:02Z|META|gate-stop|fail|EXEC_NO_ARTIFACT
+2026-09-01T00:00:03Z|META|outcome|info|stopped: gate-stop EXEC_NO_ARTIFACT
+2026-09-02T00:00:01Z|META|run-id|info|{"run_id":"CRE-30-b","gen":null,"trigger":"manual","pid":2}
+2026-09-02T00:00:02Z|IMPLEMENT|implement|waiting|working
+EOF
+  unset LINEAR_API_KEY
+  _finalize "CRE-30" 1 "$log" >/dev/null 2>&1 || true
+  local got
+  got=$(_pf_outcome_of "$log")
+  _teardown
+  [ "$got" = "stopped: exit 1" ] || {
+    echo "outcome: $got" >&2
+    return 1
+  }
+}
+
+test_outcome_names_the_gate_stop_of_the_current_run() {
+  _setup
+  local log="$_ws/logs/CRE-31-pipeline.log"
+  cat >"$log" <<'EOF'
+2026-09-01T00:00:00Z|META|schema|info|1
+2026-09-01T00:00:01Z|META|run-id|info|{"run_id":"CRE-31-a","gen":null,"trigger":"manual","pid":1}
+2026-09-01T00:00:02Z|META|gate-stop|fail|EXEC_NO_ARTIFACT
+2026-09-01T00:00:03Z|META|outcome|info|stopped: gate-stop EXEC_NO_ARTIFACT
+2026-09-02T00:00:01Z|META|run-id|info|{"run_id":"CRE-31-b","gen":null,"trigger":"manual","pid":2}
+2026-09-02T00:00:02Z|META|gate-stop|fail|APPROVAL_REVOKED
+EOF
+  unset LINEAR_API_KEY
+  _finalize "CRE-31" 1 "$log" >/dev/null 2>&1 || true
+  local got
+  got=$(_pf_outcome_of "$log")
+  _teardown
+  [ "$got" = "stopped: gate-stop APPROVAL_REVOKED" ] || {
+    echo "outcome: $got" >&2
+    return 1
+  }
+}
+
+test_outcome_ignores_the_exhaustion_of_an_earlier_run() {
+  _setup
+  local log="$_ws/logs/CRE-32-pipeline.log" got="" word
+  unset LINEAR_API_KEY
+  for word in VERIFY_EXHAUSTED PR_FEEDBACK_EXHAUSTED; do
+    cat >"$log" <<EOF
+2026-09-01T00:00:00Z|META|schema|info|1
+2026-09-01T00:00:01Z|META|run-id|info|{"run_id":"CRE-32-a","gen":null,"trigger":"manual","pid":1}
+2026-09-01T00:00:02Z|VERIFY|verify|fail|${word} after 3 attempts
+2026-09-01T00:00:03Z|META|outcome|info|stopped: ${word}
+2026-09-02T00:00:01Z|META|run-id|info|{"run_id":"CRE-32-b","gen":null,"trigger":"manual","pid":2}
+2026-09-02T00:00:02Z|IMPLEMENT|implement|waiting|working
+EOF
+    _finalize "CRE-32" 3 "$log" >/dev/null 2>&1 || true
+    got="$got$(_pf_outcome_of "$log");"
+  done
+  _teardown
+  [ "$got" = "stopped: exit 3;stopped: exit 3;" ] || {
+    echo "outcomes: $got" >&2
+    return 1
+  }
+}
+
+test_outcome_reads_a_log_without_a_run_id_whole() {
+  _setup
+  local log="$_ws/logs/CRE-33-pipeline.log"
+  cat >"$log" <<'EOF'
+2026-09-01T00:00:00Z|META|schema|info|1
+2026-09-01T00:00:02Z|META|gate-stop|fail|EXEC_NO_ARTIFACT
+2026-09-01T00:00:03Z|IMPLEMENT|implement|waiting|working
+EOF
+  unset LINEAR_API_KEY
+  _finalize "CRE-33" 1 "$log" >/dev/null 2>&1 || true
+  local got
+  got=$(_pf_outcome_of "$log")
+  _teardown
+  [ "$got" = "stopped: gate-stop EXEC_NO_ARTIFACT" ] || {
+    echo "outcome: $got" >&2
+    return 1
+  }
+}
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # Dispatcher
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -570,6 +662,10 @@ for fn in \
   test_no_linear_key_skips_human_event_only \
   test_no_gh_skips_merge_sweep_only \
   test_exit_code_preserved_nonzero \
+  test_outcome_ignores_the_gate_stop_of_an_earlier_run \
+  test_outcome_names_the_gate_stop_of_the_current_run \
+  test_outcome_ignores_the_exhaustion_of_an_earlier_run \
+  test_outcome_reads_a_log_without_a_run_id_whole \
   test_full_sequence_with_pr_and_linear_key \
   test_manifest_approval_provenance_read_over_live_fallback \
   test_human_event_from_manifest_without_tracker_key \
