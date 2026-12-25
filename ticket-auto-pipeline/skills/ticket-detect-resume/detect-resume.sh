@@ -319,6 +319,19 @@ _reapprove_since_review() {
   return 0
 }
 
+# _reimplemented_since_reapprove <LOG> — rc 0 when, after the last reapprove
+# pass, an implement finished and the verify after it passed: the loop body
+# ran, so its next step is the re-review. Never fails (set -e/pipefail).
+_reimplemented_since_reapprove() {
+  local log_view="$1" ln_done ln_impl ver
+  ln_done=$(grep -n '^[^|]*|GATE|reapprove|done|' "$log_view" 2>/dev/null | tail -1 | cut -d: -f1 || true)
+  ln_impl=$(grep -n '^[^|]*|IMPLEMENT|implement|done|' "$log_view" 2>/dev/null | tail -1 | cut -d: -f1 || true)
+  ver=$(grep -nE '^[^|]*\|VERIFY\|verify\|(done|fail)\|' "$log_view" 2>/dev/null | tail -1 || true)
+  [ -n "$ln_done" ] && [ -n "$ln_impl" ] && [ -n "$ver" ] || return 1
+  [ "$ln_impl" -gt "$ln_done" ] && [ "${ver%%:*}" -gt "$ln_impl" ] || return 1
+  [[ "$ver" == *'|VERIFY|verify|done|PASS'* ]]
+}
+
 # The ticket's effective mode (lib/autonomy.sh): the strictest META|autonomy
 # line, `manual` for no log, no line, an unknown value or a missing reader.
 # It is the AUTONOMY this script reports, and what decides the auto-mode
@@ -470,7 +483,7 @@ else
     # gate-reconcile.
     RESUME_STEP="GATE_HELD"
     _REAPPROVE_HELD=1
-  elif [ "$_ra_since_review" = "passed" ]; then
+  elif [ "$_ra_since_review" = "passed" ] && ! _reimplemented_since_reapprove "$LOG_VIEW"; then
     # The reapprove gate passed after the last PR review and nothing was
     # implemented since: the loop body's next step is the re-implement.
     RESUME_STEP="STEP_4"

@@ -969,6 +969,53 @@ test_reapprove_passed_resumes_at_reimplement() {
   [ "$(_field "$out" RESUME_STEP)" = "STEP_4" ]
 }
 
+test_reapprove_passed_then_reimplemented_resumes_at_rereview() {
+  # The re-implement and its verify ran after the reapprove pass: the next
+  # step is the re-review, not one more implement.
+  local out rc=0
+  out=$(_detect_resume_with_log "RA-2" \
+    "2026-07-05T10:00:00Z|META|schema|info|1" \
+    "2026-07-05T10:00:01Z|GATE|gate|done|approved" \
+    "2026-07-05T10:00:02Z|IMPLEMENT|implement|done|Smooth" \
+    "2026-07-05T10:00:03Z|VERIFY|verify|done|PASS" \
+    "2026-07-05T10:00:04Z|PR-REVIEW|pr-review|done|WARN" \
+    "2026-07-05T10:00:05Z|GATE|reapprove|done|" \
+    "2026-07-05T10:00:06Z|IMPLEMENT|implement|done|Smooth" \
+    "2026-07-05T10:00:07Z|VERIFY|verify|done|PASS")
+  [ "$(_field "$out" RESUME_STEP)" = "STEP_4_6" ] || {
+    echo "  implemented and verified after the pass: $(_field "$out" RESUME_STEP) (want STEP_4_6)" >&2
+    rc=1
+  }
+  # Implemented, not verified yet: the verify (unchanged).
+  out=$(_detect_resume_with_log "RA-3" \
+    "2026-07-05T10:00:00Z|META|schema|info|1" \
+    "2026-07-05T10:00:01Z|GATE|gate|done|approved" \
+    "2026-07-05T10:00:02Z|IMPLEMENT|implement|done|Smooth" \
+    "2026-07-05T10:00:03Z|VERIFY|verify|done|PASS" \
+    "2026-07-05T10:00:04Z|PR-REVIEW|pr-review|done|WARN" \
+    "2026-07-05T10:00:05Z|GATE|reapprove|done|" \
+    "2026-07-05T10:00:06Z|IMPLEMENT|implement|done|Smooth")
+  [ "$(_field "$out" RESUME_STEP)" = "STEP_4_5" ] || {
+    echo "  implemented after the pass, no verify: $(_field "$out" RESUME_STEP) (want STEP_4_5)" >&2
+    rc=1
+  }
+  # Implemented, and the verify after it failed: the re-implement (unchanged).
+  out=$(_detect_resume_with_log "RA-4" \
+    "2026-07-05T10:00:00Z|META|schema|info|1" \
+    "2026-07-05T10:00:01Z|GATE|gate|done|approved" \
+    "2026-07-05T10:00:02Z|IMPLEMENT|implement|done|Smooth" \
+    "2026-07-05T10:00:03Z|VERIFY|verify|done|PASS" \
+    "2026-07-05T10:00:04Z|PR-REVIEW|pr-review|done|WARN" \
+    "2026-07-05T10:00:05Z|GATE|reapprove|done|" \
+    "2026-07-05T10:00:06Z|IMPLEMENT|implement|done|Smooth" \
+    "2026-07-05T10:00:07Z|VERIFY|verify|fail|FAIL")
+  [ "$(_field "$out" RESUME_STEP)" = "STEP_4" ] || {
+    echo "  implemented, verify failed after the pass: $(_field "$out" RESUME_STEP) (want STEP_4)" >&2
+    rc=1
+  }
+  return $rc
+}
+
 test_gate_gate_done_still_advances_past_gate_held() {
   # The original marker must still work — this fix is additive, not a
   # replacement.
@@ -2221,6 +2268,7 @@ for fn in \
   test_reapprove_held_human_approval_resumes_at_reimplement \
   test_reapprove_held_policy_or_edited_plan_stays_held \
   test_reapprove_passed_resumes_at_reimplement \
+  test_reapprove_passed_then_reimplemented_resumes_at_rereview \
   test_resume_reimplement_after_verify_routes_to_step_4_5 \
   test_resume_pr_ok_not_rerouted_by_warn_branch \
   test_resume_step_done_on_completed_outcome \
