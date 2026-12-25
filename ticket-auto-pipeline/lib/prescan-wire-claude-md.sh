@@ -167,12 +167,21 @@ main() {
       echo "$block_text"
       return 0
     fi
-    # Use awk for multi-line replacement between markers
+    # Use awk for multi-line replacement between markers. Lines after START
+    # are held until the END line is seen: with no END line (a person's edit)
+    # they are content outside the markers and are written back unchanged.
     awk -v start="$START_MARKER" -v end="$END_MARKER" -v block="$block_text" '
-      BEGIN { in_block = 0 }
+      BEGIN { in_block = 0; n = 0 }
       $0 == start { print block; in_block = 1; next }
-      $0 == end   { in_block = 0; next }
-      !in_block   { print }
+      $0 == end   { in_block = 0; n = 0; next }
+      in_block    { held[++n] = $0; next }
+      { print }
+      END {
+        if (in_block) {
+          for (i = 1; i <= n; i++) print held[i]
+          print "WARNING: no END marker line after the START marker: the lines below it were kept" > "/dev/stderr"
+        }
+      }
     ' "$claude_md" >"$tmp" && mv "$tmp" "$claude_md"
   else
     # No markers — append block at end
