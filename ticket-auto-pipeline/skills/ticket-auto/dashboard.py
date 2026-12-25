@@ -387,7 +387,8 @@ class Renderer:
         # Outcome banner
         if state.outcome:
             t.append("\n  ● Pipeline: ", style="dim")
-            if state.outcome == "complete":
+            # pipeline-finalize.sh writes `completed: <step>` for a finished run.
+            if state.outcome == "complete" or state.outcome.startswith("completed"):
                 t.append("COMPLETE ✓\n", style="bold green")
             else:
                 t.append(f"{state.outcome}\n", style="bold red")

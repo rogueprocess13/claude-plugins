@@ -408,3 +408,35 @@ def test_default_fleet_log_dir_unanchored_keeps_old_default(tmp_path, monkeypatc
     assert dashboard.default_fleet_log_dir() == "rel-logs"
     monkeypatch.delenv("FLEET_PIPELINE_LOG_DIR")
     assert dashboard.default_fleet_log_dir() == "./logs"
+
+
+# ── The single-ticket view's outcome banner ──────────────────────────────────
+# pipeline-finalize.sh writes `completed: <step>` for a finished run; the
+# banner shows that as the success line, and a hold or a stop as it is.
+
+
+def _banner(outcome):
+    pytest.importorskip("rich")
+    import io
+
+    from rich.console import Console
+
+    builder = dashboard.StateBuilder()
+    builder.apply(f"{iso(5)}|META|outcome|info|{outcome}")
+    out = io.StringIO()
+    Console(file=out, width=100, color_system=None).print(
+        dashboard.Renderer().render(builder.state)
+    )
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("outcome", ["completed: STEP_6", "complete"])
+def test_banner_shows_a_completed_run_as_success(outcome):
+    assert "Pipeline: COMPLETE" in _banner(outcome)
+
+
+@pytest.mark.parametrize("outcome", ["held: gate", "stopped: gate-stop VERIFY_EXHAUSTED"])
+def test_banner_shows_a_hold_or_a_stop_as_it_is(outcome):
+    text = _banner(outcome)
+    assert f"Pipeline: {outcome}" in text
+    assert "COMPLETE" not in text
