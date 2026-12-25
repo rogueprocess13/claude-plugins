@@ -350,8 +350,12 @@ context (`_gate_reapprove`) is unaffected and still gate-stops on the first fail
 there would be indistinguishable from an entry-gate hold to `detect-resume.sh`'s `GATE_HELD`
 resume logic and would misroute.
 
-`fleetd/gate_hold.py`'s reconcile probe uses a fresh scratch log every pass, so it cannot
-see `gate-fetch-fail` over passes. Its own cap (`FLEET_GATE_FETCH_MAX_ATTEMPTS`,
+`fleetd/gate_hold.py`'s reconcile probe runs the gate against a scratch copy of the real
+log every pass. The `gate-fetch-fail` line the gate adds to that copy is not carried over,
+so the gate's own count does not grow from pass to pass. The copy does hold the
+`gate-fetch-fail` lines that earlier runs wrote to the real log: with two or more of them
+(at the default cap of 3) a failed read in a probe is the gate's own gate-stop
+`LINEAR_FETCH_FAILED` at once, and a person resumes the ticket. The probe's own cap (`FLEET_GATE_FETCH_MAX_ATTEMPTS`,
 default 3) counts a reconciler-only line in the real log since the store hold row's
 `held_at`, which fleetd writes (a row without one: since the last `META|gate-held`):
 

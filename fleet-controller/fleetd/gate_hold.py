@@ -490,10 +490,13 @@ def _reconcile_gate_hold(table, tid, cycle, position, hold_id,
         # on a human who has not looked yet, and could take days — the
         # "deliberately silent" design below is correct for those. This one
         # is waiting on the tracker itself, and gate-check.sh's own bash-side
-        # retry cap (GATE_FETCH_MAX_ATTEMPTS) cannot see across separate
-        # reconcile probes, since each runs against a fresh scratch log by
-        # design (see the module docstring's "poll that changes nothing
-        # writes nothing"). Without a cap here, a persistent tracker outage
+        # retry cap (GATE_FETCH_MAX_ATTEMPTS) does not count separate
+        # reconcile probes: each runs against a scratch copy of the real
+        # log, and the line the gate adds there is not carried over (see
+        # the module docstring's "poll that changes nothing writes
+        # nothing"). The copy does hold the `gate-fetch-fail` lines of
+        # earlier runs, so with enough of those the gate stops by itself
+        # (exit 2, below). Without a cap here, a persistent tracker outage
         # would hold and silently re-probe forever instead of eventually
         # gate-stopping — the same silent-hold failure shape as the CRE-9
         # 160-hour incident, just with a different root cause.
@@ -774,9 +777,14 @@ def gate_fetch_hold_max_attempts():
     in between that read the tracker (`note_fetch_probe`). Mirrors
     `GATE_FETCH_MAX_ATTEMPTS` (gate-check.sh's own default of 3 for the
     router's direct/resumed dispatch), but is a separate counter enforced
-    over a separate mechanism — this one covers the reconcile-probe path,
-    which gate-check.sh's bash-side counter cannot see across (each probe
-    runs against a fresh scratch log).
+    over a separate mechanism — this one covers the reconcile-probe path.
+    gate-check.sh's bash-side counter does not count the probes: a probe
+    runs against a scratch copy of the real log, and the `gate-fetch-fail`
+    line the gate adds there is not carried over. It does count the
+    `gate-fetch-fail` lines earlier runs left in the real log, since the
+    copy holds them: with two or more of those (at the default cap of 3)
+    the gate itself answers a failed read in a probe with gate-stop
+    `LINEAR_FETCH_FAILED` at once, and a person resumes the ticket.
     """
     raw = os.environ.get('FLEET_GATE_FETCH_MAX_ATTEMPTS', '3')
     try:
