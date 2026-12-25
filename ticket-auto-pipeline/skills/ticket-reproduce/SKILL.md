@@ -190,7 +190,6 @@ Write the plan to `{ticket-dir}/reproduce.md`:
 
 **Environment:** UAT — {UAT_URL}
 **User:** {email}
-**Password:** {password from credentials.md for this env}
 **Generated:** {today's date}
 
 ---

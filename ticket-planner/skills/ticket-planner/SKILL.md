@@ -352,6 +352,8 @@ MODE="${1:-}"
 shift || true
 ```
 
+If `MODE` is `replan`: before step 6, run `bash "${PLUGIN_ROOT}/lib/planner-skill-ref.sh" ticket-planner references/replan.md`, then Read the printed path in full and follow it. If `planner-skill-ref.sh` exits non-zero, report its message and stop: never run replan from memory.
+
 ### 2z. Doctor mode (short-circuits before flag parsing)
 
 `doctor` takes none of the plan/resume flags in step 2a — it has its own
@@ -438,11 +440,11 @@ that does not use Linear projects is asked once and never again.
 When mode is `plan`:
 
 1. Extract the idea from the second argument.
-2. **PLANNER_REQUIRE_INTENT check.** If `PLANNER_REQUIRE_INTENT=true` and the argument is a raw string (not an existing file), hard stop and direct the user to `/grill-me`.
+2. **Raw idea check.** Source `planner-intent-gate.sh` and run `planner_intent_gate_check_require` on the argument (`PLANNER_REQUIRE_INTENT`; a mistyped file path). Non-zero: report its message and stop.
 3. **Intent file gate (step 0).** If the argument resolves to an existing file:
-   - Source `planner-intent-gate.sh` and run `planner_intent_gate "$path"` **directly** —
+   - Run `planner_intent_gate "$path"` **directly** —
      not inside `$(...)`, which runs in a subshell and loses the values.
-   - On hard stop (exit 1/2/3): report the reason and stop — no state created.
+   - On any non-zero exit: report the reason and stop — no state created.
    - On pass (exit 0): the gate has set and exported `PLANNER_INTENT_READINESS`,
      `PLANNER_INTENT_RECOMMENDATION`, `PLANNER_INTENT_HASH`, `PLANNER_INTENT_PROFILE`
      in the current shell. They must still be set at step 7 (same shell, or
@@ -454,7 +456,7 @@ When mode is `plan`:
 4. Generate an initiative ID: `INIT-$(date +%s)-$(shuf -i 1000-9999 -n 1)` to avoid collision.
 5. Initialize state: `planner_state_init "$INITIATIVE_ID" "$IDEA"`
 6. **Persist the invocation config** — run step 2b now that `$INITIATIVE_ID` exists.
-7. **If an intent file was accepted:** Copy the verified file byte-identically to `${state_dir}/artifacts/intent.md`, then run `planner_intent_capture_brief "$path" "$state_dir"`: a grill-me 0.4.0+ intent's `## Original Brief` replaces `artifacts/idea.txt` verbatim (Discovery reads it); an older intent prints `absent` and changes nothing. Write provenance with `planner_intent_record "$INITIATIVE_ID"` (`META|intent|done|<readiness>,<recommendation>,<hash>`), never by hand: it fails loudly, writing nothing, if a value is empty — then stop and re-run the gate.
+7. **If an intent file was accepted:** Copy the verified file unchanged to `${state_dir}/artifacts/intent.md`, then run `planner_intent_capture_brief "$path" "$state_dir"`: a grill-me 0.4.0+ intent's `## Original Brief` replaces `artifacts/idea.txt` verbatim (Discovery reads it); an older intent prints `absent` and changes nothing. Write provenance with `planner_intent_record "$INITIATIVE_ID"` (`META|intent|done|<readiness>,<recommendation>,<hash>`), never by hand: it fails, writing nothing, on an empty value or a changed copy — then stop and re-run the gate.
 8. Run the dispatch loop (see below). It ends after Crosscheck — `plan` creates nothing in Linear.
 
 ### 4. Resume mode
@@ -527,22 +529,7 @@ When mode is `status`:
 
 ### 6. Replan mode
 
-When mode is `replan`:
-
-1. Extract the initiative ID from the second argument.
-2. Verify the `Regenerate` flag is present in the state log or initiative artifacts.
-3. If no Regenerate flag, report that re-planning requires the flag and stop.
-4. Ingest feedback from `${state_dir}/feedback/` — read all JSON files, compute drift.
-5. Compute readiness gaps: aggregate `summary.readiness_gaps` across the ingested feedback
-   files via `planner_readiness_gaps_compute` — informational only, never a regeneration
-   input (see "Re-planning details" below).
-6. Identify undispatched Backlog tickets (read intent files, cross-reference with spawn queue).
-7. For each eligible ticket, regenerate the Planner Context block with adjusted confidence.
-8. Validate the regenerated dependency set is still acyclic.
-9. Write `META|replan|done` to the state log with counts: tickets regenerated, unchanged, skipped
-   (via `planner_replan_record`, which also writes the `META|replan-readiness-gaps` line from
-   step 5).
-10. Do NOT modify dispatched, in-progress, or completed tickets.
+Moved to `references/replan.md`, read per the step 2 condition.
 
 ### 7. Dispatch loop
 
@@ -679,8 +666,8 @@ For each phase to run:
 4. **Wait for the agent** to complete. The agent writes state log entries itself.
 
 4a. **Post-agent gate.** Before step 5's retry check: after Specify bash records its
-    spec list; a blocking ADR verdict needs a human to accept the ADR out of band,
-    so it halts instead of consuming the retry budget (a no-op for other phases):
+    spec list; a blocking ADR verdict or Epic Gen's project gate needs a person,
+    so it halts instead of consuming the retry budget:
 
     ```bash
     planner_dispatch_gate post "$INITIATIVE_ID" "$PHASE" "$STATE_DIR" || exit $(($? == 3 ? 0 : 1))
@@ -772,20 +759,4 @@ When the dispatch loop finishes (`planner_position_derive` returns empty):
 
 ## Re-planning details
 
-Background: `docs/ticket-planner.md` § Re-Planning. The rules step 6 applies:
-
-1. **Drift:** per ticket, `confidence_predicted` (Planner Context block) minus
-   `confidence_actual` (feedback).
-2. **Readiness gaps are report-only:** `planner_readiness_gaps_compute` sums gate-stop
-   counts and per-code breakdowns and unions `affected_tickets`; never an input to the
-   steps below.
-3. **Adjust confidence:** apply drift to the original signal. Average drift > 0.15
-   (systematic overconfidence) applies a uniform penalty to every regenerated ticket.
-4. **Scope:** regenerate only tickets in `Backlog`, absent from the spawn queue, and not
-   completed or merged.
-5. **Re-validate:** the regenerated dependency set must be acyclic. If regeneration removes
-   a ticket others depend on, update the dependents or abort.
-6. **Record:** `META|replan` with the triggering flag, the feedback files considered, drift
-   per ticket and regenerated/unchanged/skipped counts, plus `META|replan-readiness-gaps`
-   (via `planner_replan_record`'s 8th parameter) with the aggregate, or the literal `none` —
-   written unconditionally.
+Moved to `references/replan.md`.

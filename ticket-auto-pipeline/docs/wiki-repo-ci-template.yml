@@ -19,6 +19,11 @@
 # violation caught here has an obvious safe response: don't merge the wiki
 # change. This job is deliberately allowed to fail the wiki repo's CI.
 #
+# Limit: the checks that need history (status transition, new ADRs are
+# Proposed, Accepted ADRs unmodified) compare the working tree with the last
+# commit, so on a pushed commit they report nothing. This job does not find
+# a committed edit to an Accepted ADR.
+#
 # Until a wiki repo actually adopts this, hand edits made directly there
 # outside `wiki-maintenance`'s own commit-time adr-check.sh gate are
 # unguarded — see docs/adr-schema.md's "Enforcement" section and design.md's

@@ -6,7 +6,11 @@
 #   ai-context-find.sh [--root DIR] [--days N]
 #
 # Prints one absolute `*/tickets/*/ai-context.md` path per line under DIR
-# (default ., the tickets root or its parent), newer than N days (default 90). The cutoff is an absolute ISO-8601 date,
+# (default ., the tickets root or its parent), newer than N days (default 90).
+# Only when --root is given, and DIR is not a `tickets` folder, is not under
+# one and holds none, DIR is taken as a tickets root with another name:
+# `DIR/<folder>/ai-context.md` is listed, one level deep. With no --root
+# nothing outside a `tickets` folder is listed. The cutoff is an absolute ISO-8601 date,
 # never GNU find's relative "90 days ago" form: `find` is `bfs` on some hosts
 # and bfs rejects relative timestamps outright, which once made this step
 # silently return nothing on every run (2026-09-10 retro).
@@ -15,14 +19,14 @@
 # or find itself failed (stderr says which — never read that as "none"),
 # 2 usage.
 
-_root="." _days=90
+_root="." _days=90 _root_given=0
 while [ $# -gt 0 ]; do
   [ $# -ge 2 ] || {
     sed -n '5,6p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
     exit 2
   }
   case "$1" in
-  --root) _root="$2" ;;
+  --root) _root="$2" _root_given=1 ;;
   --days) _days="$2" ;;
   *)
     sed -n '5,6p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
@@ -51,6 +55,18 @@ fi
 _root=$_abs
 _rc=0
 find "$_root" -path "*/tickets/*/ai-context.md" -newermt "$_cutoff" || _rc=$?
+# A tickets root with another name has no `tickets` segment to match. It is
+# searched only when the caller named it with --root, never by a guess from
+# the working directory.
+if [ "$_root_given" = 1 ]; then
+  case "$_root" in
+  */tickets | */tickets/*) ;;
+  *)
+    [ -d "$_root/tickets" ] ||
+      find "$_root" -mindepth 2 -maxdepth 2 -name ai-context.md -newermt "$_cutoff" || _rc=$?
+    ;;
+  esac
+fi
 if [ "$_rc" -ne 0 ]; then
   echo "ai-context-find: find failed (rc $_rc) — the list above is not complete" >&2
   exit 1

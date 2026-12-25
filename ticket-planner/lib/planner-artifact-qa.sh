@@ -613,16 +613,11 @@ planner_artifact_qa() (
   esac
 
   # ── Pending-question context (D8) ──
-  local pending reason phase_running=false about_open=false round
+  # phase_running is a key of the output object that is always false: no
+  # phase takes a lock, so the describer cannot say that one is running.
+  local pending phase_running=false about_open=false round
   pending="${snap}/_qa/pending.json"
-  reason=$(jq -r '.reason // "UNKNOWN"' "$pending" 2>/dev/null)
-  if [ "$reason" = "RUNNING" ] && jq -e '.terminal == true' "$pending" >/dev/null 2>&1 &&
-    jq -e '.detail // "" | test("phase lock")' "$pending" >/dev/null 2>&1; then
-    phase_running=true
-  fi
-  if [ "$phase_running" = true ]; then
-    about_open=null
-  elif [ -n "$about" ] && jq -e --arg a "$about" '[.questions[]?.id] | index($a) != null' "$pending" >/dev/null 2>&1; then
+  if [ -n "$about" ] && jq -e --arg a "$about" '[.questions[]?.id] | index($a) != null' "$pending" >/dev/null 2>&1; then
     about_open=true
   fi
   round=$(planner_stop_round "$init" 2>/dev/null)
@@ -645,9 +640,6 @@ planner_artifact_qa() (
     printf '%s\n' "_qa/pending.json describes the planner's current stop and any questions it is waiting on."
     if [ -n "$about" ]; then
       printf 'The client is asking about pending question id %s (open in the current round: %s).\n' "$about" "$about_open"
-    fi
-    if [ "$phase_running" = true ]; then
-      printf '%s\n' "Note: a planning phase is running; files may be mid-edit; the plan may change."
     fi
     if [ "$QA_SNAPSHOT_UNSTABLE" = true ]; then
       printf '%s\n' "Note: some files changed while they were copied."

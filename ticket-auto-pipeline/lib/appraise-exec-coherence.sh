@@ -9,6 +9,7 @@
 # artifact on disk:
 #   - several openspec change dirs match the ticket  → mismatch
 #   - no **Score:** under ## Complexity              → mismatch
+#   - a Score that is not simple or complex          → mismatch
 #   - simple and no simple-fix.md                    → mismatch
 #   - complex and no openspec change dir / tasks.md  → mismatch
 # A mismatch writes
@@ -58,6 +59,9 @@ aec_main() {
     reason="several openspec change dirs match $tid"
   elif [ -z "$complexity" ]; then
     reason="notes.md missing **Score:** under ## Complexity"
+  elif [ "$complexity" != simple ] && [ "$complexity" != complex ]; then
+    complexity="${complexity//$'\n'/ }"
+    reason="**Score:** under ## Complexity is neither simple nor complex"
   elif [ "$complexity" = simple ] && [ -z "$simple_fix" ] && [ -n "$change_dir" ]; then
     reason="declared simple but found openspec artifact (not simple-fix.md)"
   elif [ "$complexity" = simple ] && [ -z "$simple_fix" ]; then

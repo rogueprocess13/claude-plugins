@@ -41,7 +41,8 @@
 # DOR_SEMANTIC_BLOCKER_CONTEXT=true `blockers.txt` (the scan's --blockers
 # input), `blockers.sig` (the blockers the verdict was judged with) and
 # `blockers.full` (a pending full rescan), and `verdict` written last; at the root `.pending` (the last spawn list) and
-# `blocked-specs` (spec file hashes of the last blocked run, D5 re-Crosscheck).
+# `blocked-specs` or `passed-specs` (spec file hashes of the last run, blocked
+# or passed; begin re-runs Crosscheck when they differ from the specs, D5).
 #
 # The gate never calls Linear and never creates or writes a ticket or epic
 # manifest. The semantic verdict is judged by ticket-auto-pipeline's own pure
@@ -211,7 +212,7 @@ _planner_draft_attempts() {
 # Opens a gate run. Order (D1, D5):
 #   1. an explicit `--until Crosscheck` skips the gate (`skip` line, rc 2);
 #   2. `start` line;
-#   3. specs changed since the last blocked run → planner_crosscheck_run
+#   3. specs changed since the last run, blocked or passed → planner_crosscheck_run
 #      first; a blocking Crosscheck finding halts (rc 3);
 #   4. recompose every draft (cache, D4) and run the deterministic pass;
 #   5. an accept bound to the current combined hash passes (rc 2).
@@ -236,14 +237,18 @@ planner_draft_readiness_begin() {
   # No round open: a pre-round copy left by an interrupted run is stale.
   _pdl_eval_drop "$init"
 
-  if [ -f "${root}/blocked-specs" ]; then
+  # The last run's spec hashes: `blocked-specs` after a blocked run,
+  # `passed-specs` after a passed one (only one of the two exists).
+  local last_specs="${root}/blocked-specs"
+  [ -f "$last_specs" ] || last_specs="${root}/passed-specs"
+  if [ -f "$last_specs" ]; then
     specs_now=$(_planner_draft_spec_hashes "$init") || return 1
-    prev=$(cat "${root}/blocked-specs")
+    prev=$(cat "$last_specs")
     if [ "$specs_now" != "$prev" ]; then
       declare -f planner_crosscheck_run >/dev/null 2>&1 ||
         source "${_PLANNER_DRAFT_GATE_LIB_DIR}/planner-crosscheck.sh"
       if ! planner_crosscheck_run "$init" >/dev/null 2>&1; then
-        planner_state_write "$init" "META" "draft-readiness" "fail" "CROSSCHECK_BLOCKED specs changed since the last blocked run and Crosscheck now blocks"
+        planner_state_write "$init" "META" "draft-readiness" "fail" "CROSSCHECK_BLOCKED specs changed since the last draft readiness run and Crosscheck now blocks"
         planner_state_write "$init" "META" "draft-readiness" "done" "blocked crosscheck"
         return 3
       fi
@@ -675,9 +680,13 @@ planner_draft_readiness_gate() {
   if [ "$blocked" -gt 0 ] || [ -n "$halt" ] || [ -n "$harness" ]; then
     _planner_draft_spec_hashes "$init" >"${root}/blocked-specs.tmp" &&
       mv -f "${root}/blocked-specs.tmp" "${root}/blocked-specs"
+    rm -f "${root}/passed-specs"
     planner_state_write "$init" "META" "draft-readiness" "done" "blocked ${blocked}/${total}${halt:+ ${halt%% *}}${harness:+ ${harness}}"
     return 3
   fi
+  # A spec edited after this point gets Crosscheck again at the next begin.
+  _planner_draft_spec_hashes "$init" >"${root}/passed-specs.tmp" &&
+    mv -f "${root}/passed-specs.tmp" "${root}/passed-specs"
   rm -f "${root}/blocked-specs"
   planner_state_write "$init" "META" "draft-readiness" "done" "ready ${total}/${total}"
   planner_draft_readiness_history_report "$init"
@@ -716,7 +725,7 @@ planner_draft_readiness_report() {
   if [ "$done_msg" = "blocked crosscheck" ]; then
     declare -f planner_crosscheck_findings_report >/dev/null 2>&1 ||
       source "${_PLANNER_DRAFT_GATE_LIB_DIR}/planner-crosscheck.sh"
-    echo "Draft readiness halted — specs changed since the last blocked run, and Crosscheck now blocks."
+    echo "Draft readiness halted — specs changed since the last draft readiness run, and Crosscheck now blocks."
     echo ""
     planner_crosscheck_findings_report "$init"
     echo ""
@@ -845,7 +854,11 @@ planner_draft_readiness_state() {
     _planner_refinement_source_deps >/dev/null || return 1
     while IFS= read -r slug; do
       [ -n "$slug" ] || continue
-      body=$(planner_draft_readiness_compose "$init" "$slug" 2>/dev/null) || continue
+      # A spec that no longer composes changed since the run: stale.
+      body=$(planner_draft_readiness_compose "$init" "$slug" 2>/dev/null) || {
+        echo stale
+        return 0
+      }
       hash=$(_dor_body_hash "$body")
       v_hash="" v_eval="" v_status=""
       [ -f "${root}/${slug}/verdict" ] && read -r v_hash v_eval v_status <"${root}/${slug}/verdict"

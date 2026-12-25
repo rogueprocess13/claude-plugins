@@ -451,6 +451,51 @@ _big_full_check() {
 }
 _run "big feature body passes check_planned_body under pipefail" _big_full_check
 
+# ── An Acceptance Criteria heading needs a line that is not a placeholder ──
+_ac_body() { printf '## Summary\nText.\n\n## Acceptance Criteria\n%b\n## Scope\n| Layer | Service | Area |\n| -- | -- | -- |\n| BE | svc | api |\n' "$1"; }
+_ac_empty() { ! _has_section_ac "$(_ac_body "$1")"; }
+_ac_present() { _has_section_ac "$(_ac_body "$1")"; }
+_run "AC: a heading with nothing under it is not a section" _ac_empty ''
+_run "AC: a heading with only TBD is not a section" _ac_empty 'TBD\n'
+_run "AC: a heading with only tbd. is not a section" _ac_empty 'tbd.\n'
+_run "AC: a heading with only a bullet and TODO is not a section" _ac_empty '- TODO\n'
+_run "AC: a heading with only an empty checkbox is not a section" _ac_empty '- [ ]\n- [ ] TBD\n'
+_run "AC: a heading with only N/A, none, a rule and a {token} is not a section" _ac_empty 'N/A\nnone\n---\n{criteria}\n'
+_run "AC: a heading with only a sub-heading is not a section" _ac_empty '### Functional\n\n'
+_run "AC: a checkbox item counts" _ac_present '- [ ] Save works\n'
+_run "AC: a plain sentence counts" _ac_present 'The export has five columns.\n'
+_run "AC: an item under a sub-heading counts" _ac_present '### Functional\n- [ ] Save works\n'
+_run "AC: a placeholder line beside a real one counts" _ac_present 'TBD\n1. Save works\n'
+_ac_last() { _has_section_ac $'## Summary\nx\n\n## Acceptance Criteria\n- [ ] Save works'; }
+_run "AC: the section at the end of the body counts" _ac_last
+_ac_last_empty() { ! _has_section_ac $'## Summary\n- [ ] a checkbox in another section\n\n## Acceptance Criteria\nTBD'; }
+_run "AC: an empty section is not filled by a checkbox elsewhere" _ac_last_empty
+_ac_no_heading() { _has_section_ac $'Some text.\n- [ ] Save works'; }
+_run "AC: no heading, a checkbox anywhere still counts" _ac_no_heading
+_ac_label() { _has_section_ac $'**Acceptance Criteria:** save works'; }
+_run "AC: no heading, the bold label still counts" _ac_label
+_run_check "empty Acceptance Criteria section is reported missing" 1 "Acceptance Criteria" \
+  "TEST-AC" "chore" "$(_ac_body 'TBD\n')" "true"
+
+# ── The Layer column is the one its header names ───────────────────────────
+_layer2_body() { printf '## Acceptance Criteria\n- [ ] The page shows the total\n## Scope\n\n| Service | Layer | Area |\n| ------- | ----- | ---- |\n| gateway | %s | page |\n' "$1"; }
+_layers2_eq() { [ "$(_scope_layers "$(_layer2_body "$1")")" = "$2 " ]; }
+_run "Layer second: FE is read from the Layer column" _layers2_eq FE FE
+_run "Layer second: Frontend folds to FE" _layers2_eq Frontend FE
+_run "Layer second: BE is read from the Layer column" _layers2_eq BE BE
+_layer2_not_backend_only() { ! _scope_is_backend_only "$(_layer2_body FE)"; }
+_run "Layer second: an FE row is not backend-only" _layer2_not_backend_only
+_run_check "Layer second: a feature with an FE row needs a Test User" 1 "Test User" \
+  "TEST-L2" "feature" "$(_layer2_body FE)" "true"
+_layers_last() { [ "$(_scope_layers $'## Scope\n| Service | Area | layer |\n| -- | -- | -- |\n| gateway | page | UI |\n| core | api | BE |')" = "BE FE " ]; }
+_run "Layer last, lower case header: both rows are read" _layers_last
+_layers_no_header() { [ "$(_scope_layers $'## Scope\n| FE | gateway | page |\n| BE | core | api |')" = "BE FE " ]; }
+_run "no Layer header: the first column is read, as before" _layers_no_header
+_layers_two_tables() { [ "$(_scope_layers $'| Service | Layer |\n| -- | -- |\n| gateway | FE |\n\ntext\n\n| BE | core |')" = "BE FE " ]; }
+_run "a later table without a Layer header starts at the first column again" _layers_two_tables
+_layers_short_row() { [ -z "$(_scope_layers $'## Scope\n| Service | Area | Layer |\n| -- | -- | -- |\n| gateway | page |')" ]; }
+_run "a row with no cell in the Layer column gives no layer" _layers_short_row
+
 # Cleanup
 rm -rf "$REPOS_ROOT/.ticket-auto"
 

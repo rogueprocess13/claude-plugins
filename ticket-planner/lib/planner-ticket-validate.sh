@@ -251,8 +251,30 @@ planner_entity_get_id() {
   fi
 }
 
+# _planner_intent_rewrite <intent_file> <jq args…>
+# Replaces the intent file with the result of a jq filter over it, through a
+# temp file and a rename, so a write that stops half way leaves the old file.
+# A file that is missing or is not a JSON object counts as `{}`: what a
+# caller records (a created id above all) must not be lost to a torn file.
+# rc 1, and the file as it was, when the result cannot be written.
+_planner_intent_rewrite() {
+  local intent_file="$1" base tmp
+  shift
+  base=$(jq -c 'if type == "object" then . else {} end' "$intent_file" 2>/dev/null) || base=""
+  [ -n "$base" ] || base="{}"
+  mkdir -p "$(dirname "$intent_file")" 2>/dev/null || return 1
+  tmp="${intent_file}.tmp.$$"
+  if jq -c "$@" <<<"$base" >"$tmp" 2>/dev/null && [ -s "$tmp" ] && mv -f "$tmp" "$intent_file" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$tmp" 2>/dev/null
+  return 1
+}
+
 # Mark an entity as created after a successful Linear API call.
-# Call AFTER the Linear API call succeeds.
+# Call AFTER the Linear API call succeeds, and check the result: rc 1 means
+# the id is not on disk (the file is as it was). The next run then finds the
+# issue by its marker line (planner_entity_prepare_create).
 #
 # Usage: planner_entity_mark_created <initiative_id> <entity_key> <linear_id>
 planner_entity_mark_created() {
@@ -261,19 +283,118 @@ planner_entity_mark_created() {
   intent_file=$(_planner_intent_file "$initiative_id" "$entity_key") || return 1
   iso=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 
-  # Read existing intent, update with creation info
-  local existing
-  if [ -f "$intent_file" ]; then
-    existing=$(cat "$intent_file")
-  else
-    existing="{}"
+  if ! _planner_intent_rewrite "$intent_file" --arg linear_id "$linear_id" --arg iso "$iso" \
+    '. + {linear_id: $linear_id, created_at: $iso, status: "created"}'; then
+    echo "planner-intent: cannot record ${linear_id} in ${intent_file}" >&2
+    return 1
+  fi
+}
+
+# ── Re-entry of the create path ───────────────────────────────────────────────
+#
+# An intent at status `intent` does not say whether an earlier create call
+# reached the tracker: the answer can be lost (a timeout, a crash before
+# planner_entity_mark_created). A second create would then make a second
+# issue. So every create carries one marker line,
+#   <!-- ticket-planner create nonce=<32 hex> -->
+# as the last line of the description, and the nonce and the time it was
+# stored are in the intent file (`create_nonce`, `create_nonce_at`) before the
+# call is sent. A later run that finds a nonce in an open intent asks the
+# tracker for the team's issues created at or after that time and reads their
+# descriptions:
+#   one issue holds the exact line   it is adopted (the intent becomes
+#                                    `created` with its id);
+#   none does                        nothing was made: a new nonce, and the
+#                                    caller creates;
+#   two or more do, or the tracker   rc 1, nothing adopted, nothing created.
+#   gave no complete answer
+# A title never adopts an issue, and neither does a marker in an issue older
+# than the nonce (the rule of the epic cleanup sweep, root CLAUDE.md). A
+# nonce that a lookup followed is never sent in a second create call.
+#
+# An intent with no nonce (a first run, or a file written before markers
+# existed) is not looked up: nothing in the tracker could be matched to it.
+
+_PLANNER_CREATE_NONCE_RE='^[0-9a-f]{32}$'
+_PLANNER_CREATE_TIME_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+
+_planner_create_marker() {
+  printf '<!-- ticket-planner create nonce=%s -->\n' "$1"
+}
+
+# planner_entity_prepare_create <initiative_id> <entity_key> <team_id>
+# Call after planner_record_intent and before planner_entity_exists. Prints
+# the marker line the description of this entity carries (nothing for an
+# entity created before markers existed); the caller appends it, after a
+# blank line, to the description it sends or stores. An adoption makes
+# planner_entity_exists true and writes `META|entity-adopt|info|<key> <id>`.
+# rc 1 (reason on stderr, nothing printed, the intent file unchanged) when
+# the caller must not create: no intent file, no nonce can be made or
+# stored, or the lookup gave no single answer.
+planner_entity_prepare_create() {
+  local initiative_id="$1" entity_key="$2" team_id="${3:-}"
+  local intent_file fields status nonce nonce_at found n
+  intent_file=$(_planner_intent_file "$initiative_id" "$entity_key") || return 1
+  if [ ! -f "$intent_file" ]; then
+    echo "planner-intent: no intent file for ${entity_key} — call planner_record_intent first" >&2
+    return 1
+  fi
+  fields=$(jq -r 'if type == "object" then . else {} end
+    | [(.status // "" | tostring), (.create_nonce // "" | tostring), (.create_nonce_at // "" | tostring)]
+    | join("\u001f")' "$intent_file" 2>/dev/null) || fields=""
+  IFS=$'\x1f' read -r status nonce nonce_at <<<"$fields"
+  # A nonce of another shape, or one with no usable time, is no nonce.
+  if ! [[ "$nonce" =~ $_PLANNER_CREATE_NONCE_RE ]] || ! [[ "$nonce_at" =~ $_PLANNER_CREATE_TIME_RE ]]; then
+    nonce="" nonce_at=""
   fi
 
-  echo "$existing" | jq -c \
-    --arg linear_id "$linear_id" \
-    --arg iso "$iso" \
-    '. + {linear_id: $linear_id, created_at: $iso, status: "created"}' \
-    >"$intent_file"
+  if [ "$status" = "created" ]; then
+    if [ -n "$nonce" ]; then
+      _planner_create_marker "$nonce"
+    fi
+    return 0
+  fi
+
+  if [ -n "$nonce" ]; then
+    if [ -z "$team_id" ]; then
+      echo "planner-intent: ${entity_key} has a create with no recorded outcome and no team id to look it up with" >&2
+      return 1
+    fi
+    if ! declare -f planner_linear_find_marked_issues >/dev/null 2>&1; then
+      source "$(dirname "${BASH_SOURCE[0]}")/planner-linear-api.sh" || return 1
+    fi
+    if ! found=$(planner_linear_find_marked_issues "$team_id" "$nonce_at" "$(_planner_create_marker "$nonce")"); then
+      echo "planner-intent: ${entity_key} has a create with no recorded outcome, and the tracker lookup for it failed — nothing created; run again when the tracker answers" >&2
+      return 1
+    fi
+    n=$(grep -c . <<<"$found" || true)
+    if [ "$n" -gt 1 ]; then
+      echo "planner-intent: ${n} tracker issues carry the create marker of ${entity_key}: $(paste -sd, - <<<"$found") — none is adopted and nothing is created; keep one of them, then run again" >&2
+      return 1
+    fi
+    if [ "$n" -eq 1 ]; then
+      planner_entity_mark_created "$initiative_id" "$entity_key" "$found" || return 1
+      if declare -f planner_state_write >/dev/null 2>&1; then
+        planner_state_write "$initiative_id" "META" "entity-adopt" "info" "${entity_key} ${found}" >/dev/null 2>&1 || true
+      fi
+      echo "planner-intent: adopted ${found} for ${entity_key} by its create marker" >&2
+      _planner_create_marker "$nonce"
+      return 0
+    fi
+  fi
+
+  nonce=$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | LC_ALL=C tr -d ' \n') || nonce=""
+  nonce_at=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+  if ! [[ "$nonce" =~ $_PLANNER_CREATE_NONCE_RE ]]; then
+    echo "planner-intent: cannot make a create nonce for ${entity_key}" >&2
+    return 1
+  fi
+  if ! _planner_intent_rewrite "$intent_file" --arg n "$nonce" --arg at "$nonce_at" \
+    '. + {create_nonce: $n, create_nonce_at: $at}'; then
+    echo "planner-intent: cannot store the create nonce in ${intent_file}" >&2
+    return 1
+  fi
+  _planner_create_marker "$nonce"
 }
 
 # ── Post-creation verification ────────────────────────────────────────────────

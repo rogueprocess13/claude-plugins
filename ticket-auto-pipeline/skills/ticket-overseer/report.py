@@ -58,7 +58,7 @@ class TicketSummary:
     ticket_id: str
     title: str = ""
     complexity: str = ""               # simple | complex
-    outcome: str = ""                  # complete | stopped: {reason}
+    outcome: str = ""                  # completed: … | held: … | stopped: {reason}
     implement_outcome: str = ""        # Smooth | Rough | Hard
     phases: dict = field(default_factory=dict)  # phase → status
     active_phase: str = ""
@@ -254,15 +254,34 @@ def build_summaries(workspace: str) -> dict[str, TicketSummary]:
             ts = TicketSummary(ticket_id=tid)
             ts.started_at = events[0].ts
 
+            label_recorded = False
             for ev in events:
                 if ev.phase == "META":
                     if ev.step == "title":
                         ts.title = ev.msg
                     elif ev.step == "gate-result":
                         ts.gate_result = ev.msg
+                    elif ev.step == "outcome-label":
+                        # The recorded outcome (outcome-label-check.sh), which
+                        # the merge rule reads; it wins over the agent's text.
+                        if ev.msg.strip() in ("Smooth", "Rough", "Hard"):
+                            ts.implement_outcome = ev.msg.strip()
+                            label_recorded = True
                     elif ev.step == "outcome":
                         ts.outcome = ev.msg
+                        # A log time with no zone is read as UTC, so it can
+                        # be compared with now.
+                        ts.ended_at = (ev.ts if ev.ts.tzinfo
+                                       else ev.ts.replace(tzinfo=timezone.utc))
+                    elif ev.step == "run-id":
+                        # A new run: the outcome of the run before it is history.
+                        ts.outcome = ""
+                        ts.ended_at = None
                     continue
+
+                # A phase line after an outcome belongs to a later run.
+                ts.outcome = ""
+                ts.ended_at = None
 
                 # Track phase status
                 if ev.status == "start" and ev.phase not in ts.phases:
@@ -281,7 +300,8 @@ def build_summaries(workspace: str) -> dict[str, TicketSummary]:
                         ts.phases[ev.phase] = "waiting"
 
                 # Extract outcome details
-                if ev.phase == "IMPLEMENT" and ev.step == "implement" and ev.status == "done":
+                if (ev.phase == "IMPLEMENT" and ev.step == "implement" and ev.status == "done"
+                        and not label_recorded):
                     for word in ["Smooth", "Rough", "Hard"]:
                         if word in ev.msg:
                             ts.implement_outcome = word
@@ -341,11 +361,14 @@ def is_active(ts: TicketSummary) -> bool:
 
 
 def is_completed(ts: TicketSummary) -> bool:
-    return ts.outcome == "complete"
+    """pipeline-finalize.sh writes `completed: STEP_6`; a session trace
+    writes `complete`."""
+    return ts.outcome == "complete" or ts.outcome.startswith("completed")
 
 
 def is_stopped(ts: TicketSummary) -> bool:
-    return ts.outcome.startswith("stopped") if ts.outcome else False
+    """Stopped or held: `stopped: <reason>`, `held: gate`, `held: human`."""
+    return ts.outcome.startswith(("stopped", "held:")) if ts.outcome else False
 
 
 def was_yesterday(ts: TicketSummary, ref_date: datetime) -> bool:
@@ -480,9 +503,12 @@ def generate_status(workspace: str, stale_minutes: int = 30,
     now = datetime.now(timezone.utc)
 
     active = [ts for ts in summaries.values() if is_active(ts)]
+    # Ended (the time of the log's outcome line) in the last 24 hours.
     recent = [ts for ts in summaries.values()
-              if ts.ended_at and (now - ts.ended_at) < timedelta(hours=24)]
-    # Also include completed/stopped from today
+              if ts.ended_at and (now - ts.ended_at) < timedelta(hours=24)
+              and (is_completed(ts) or is_stopped(ts))]
+    # Also include completed/stopped from today whose end time is not known
+    # (the outcome comes from the session trace, which has no time).
     recent_ids = {ts.ticket_id for ts in recent}
     for ts in summaries.values():
         if ts.ticket_id not in recent_ids:
@@ -533,7 +559,10 @@ def generate_status(workspace: str, stale_minutes: int = 30,
     # ── Recent Completions ───────────────────────────────────────────────
     lines.append("## Recent (last 24h)")
     if recent:
-        for ts in sorted(recent, key=lambda t: t.ended_at or datetime.min, reverse=True):
+        # An aware minimum: log times are aware, and a naive one cannot be
+        # compared with them.
+        no_end = datetime.min.replace(tzinfo=timezone.utc)
+        for ts in sorted(recent, key=lambda t: t.ended_at or no_end, reverse=True):
             icon = "✓" if is_completed(ts) else "⏸"
             lines.append(f"- {icon} **{ts.ticket_id}** — {ts.title or '(no title)'}")
             if ts.implement_outcome:

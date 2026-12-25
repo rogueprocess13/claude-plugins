@@ -120,6 +120,29 @@ EOF
     [ "$(grep -c '^### ' "$output")" = "1" ]
 }
 
+# A failure below a pipe-format phase line is filed under that phase; one
+# above every phase line stays Unknown.
+test_correlate_files_failure_under_its_phase() {
+  local tmpdir claude_log failures output
+  tmpdir=$(_mktemp_test_dir)
+  claude_log="$tmpdir/claude.log"
+  failures="$tmpdir/failures.txt"
+  output="$tmpdir/correlated.txt"
+  cat >"$claude_log" <<'EOF'
+error: early
+2026-12-01T10:00:00Z|IMPLEMENT|implement|start|x
+fatal: could not read from remote
+2026-12-01T10:05:00Z|VERIFY|verify|start|x
+fatal: second
+EOF
+  printf '1:error: early\n3:fatal: could not read from remote\n5:fatal: second\n' >"$failures"
+  correlate_failures_with_phase "$claude_log" "$failures" "$output"
+  grep -q "^### IMPLEMENT phase — 1 failure(s)" "$output" &&
+    grep -q "^### VERIFY phase — 1 failure(s)" "$output" &&
+    grep -q "^### Unknown phase — 1 failure(s)" "$output" &&
+    ! grep -q "Phase correlation unavailable" "$output"
+}
+
 # Sourcing retro.sh (ticket-retro SKILL.md Step 1.5) must define the helpers
 # only — not run the whole aggregation inline in the caller's shell, and not
 # leak errexit into it.
@@ -159,6 +182,7 @@ for fn in \
   test_meta_error_fail_marker_with_unmatched_wording \
   test_non_matching_lines_still_excluded \
   test_correlate_zero_count_phase_no_integer_error \
+  test_correlate_files_failure_under_its_phase \
   test_sourcing_defines_helpers_without_running_retro \
   test_direct_execution_still_runs; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
