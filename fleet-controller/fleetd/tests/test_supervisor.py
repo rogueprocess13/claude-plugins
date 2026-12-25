@@ -7412,6 +7412,65 @@ class DispatchRequestBodyTest(unittest.TestCase):
                 self.assertEqual(calls, [mock.call(
                     'INIT-4', dry_run=False, resume=want)])
 
+    def _post(self, route, raw=b'', length=None):
+        """(status, body, dispatch_epic calls, stop_epic calls) for the
+        real `_handle_dispatch` or `_handle_stop` on a raw request body.
+        `length`: the Content-Length header; None sends the body's own."""
+        import io
+        from fleetd import supervisor as sup_mod
+
+        handler = sup_mod.HealthHandler.__new__(sup_mod.HealthHandler)
+        sent = []
+        handler._send_json = lambda code, body: sent.append((code, body))
+        handler.headers = {'Content-Length':
+                           str(len(raw)) if length is None else length}
+        if length == 'absent':
+            handler.headers = {}
+        handler.rfile = io.BytesIO(raw)
+        handler.supervisor = self.sup
+        with mock.patch.object(self.sup, 'dispatch_epic',
+                               return_value={'queued': []}) as dispatch, \
+             mock.patch.object(self.sup, 'stop_epic',
+                               return_value={'killed': []}) as stop:
+            getattr(handler, f'_handle_{route}')()
+        self.assertEqual(len(sent), 1)
+        return (sent[0][0], sent[0][1], dispatch.call_args_list,
+                stop.call_args_list)
+
+    GOOD = json.dumps({'epic_id': 'INIT-42'}).encode()
+
+    def test_a_body_that_is_no_object_with_an_epic_id_is_400(self):
+        """Absent, not JSON, JSON that is no object, a Content-Length that
+        is no positive number, an empty or null epic_id: 400 "epic_id is
+        required", and neither a dispatch nor a stop."""
+        cases = {
+            'no body': (b'', None),
+            'no header': (self.GOOD, 'absent'),
+            'empty header': (self.GOOD, ''),
+            'length 0': (self.GOOD, '0'),
+            'length -5': (self.GOOD, '-5'),
+            'length abc': (self.GOOD, 'abc'),
+            'not json': (b'not json', None),
+            'a list': (b'[1,2]', None),
+            'a list of an id': (b'["INIT-42"]', None),
+            'a text': (b'"INIT-42"', None),
+            'null': (b'null', None),
+            'a number': (b'7', None),
+            'no epic_id': (b'{}', None),
+            'empty epic_id': (b'{"epic_id": ""}', None),
+            'null epic_id': (b'{"epic_id": null}', None),
+            'not utf-8': (b'{"epic_id": "\xff"}', None),
+        }
+        for route in ('dispatch', 'stop'):
+            for name, (raw, length) in cases.items():
+                with self.subTest(route=route, case=name):
+                    status, body, dispatched, stopped = self._post(
+                        route, raw, length)
+                    self.assertEqual(status, 400)
+                    self.assertEqual(body, {'error': 'epic_id is required'})
+                    self.assertEqual(dispatched, [])
+                    self.assertEqual(stopped, [])
+
 
 class DispatchEpicOutputTest(unittest.TestCase):
     """`dispatch_epic` reads the ticket ids of the dispatch script's lines.
