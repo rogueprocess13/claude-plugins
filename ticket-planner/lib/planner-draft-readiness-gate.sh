@@ -845,7 +845,11 @@ planner_draft_readiness_state() {
     _planner_refinement_source_deps >/dev/null || return 1
     while IFS= read -r slug; do
       [ -n "$slug" ] || continue
-      body=$(planner_draft_readiness_compose "$init" "$slug" 2>/dev/null) || continue
+      # A spec that no longer composes changed since the run: stale.
+      body=$(planner_draft_readiness_compose "$init" "$slug" 2>/dev/null) || {
+        echo stale
+        return 0
+      }
       hash=$(_dor_body_hash "$body")
       v_hash="" v_eval="" v_status=""
       [ -f "${root}/${slug}/verdict" ] && read -r v_hash v_eval v_status <"${root}/${slug}/verdict"
