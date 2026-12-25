@@ -63,6 +63,7 @@
 #   ...                                        # start stack, run checks
 #   verify_lock_release "CRE-123"              # idempotent — call on every exit path
 #   verify_lock_held_by "CRE-123"              # exit 0 iff a live holder holds it for CRE-123
+#   verify_lock_cancel_wait                    # from a signal trap: stop this shell's queued acquire
 #
 # Same-ticket takeover (#626): the lock is owned per acquire call (the
 # token file names that call's holder pid), but a resumed run for the same
@@ -327,6 +328,7 @@ verify_lock_acquire() {
   ) >/dev/null 2>&1 &
   local holder_bg_pid=$!
   disown 2>/dev/null || true
+  _VERIFY_LOCK_WAITER_PID=$holder_bg_pid
 
   local waited=0
   local grace=5
@@ -337,6 +339,7 @@ verify_lock_acquire() {
     # a live holder's bookkeeping above) — only a token file naming *this*
     # attempt's own holder pid means this specific call won the lock.
     if [ -f "$token_file" ] && [ "$(cat "$token_file" 2>/dev/null)" = "$holder_bg_pid" ]; then
+      _VERIFY_LOCK_WAITER_PID=""
       return 0
     fi
     if ! kill -0 "$holder_bg_pid" 2>/dev/null; then
@@ -352,6 +355,22 @@ verify_lock_acquire() {
   [ -f "$info_file" ] && holder_info=" — currently held by: $(tr '\n' ' ' <"$info_file" 2>/dev/null)"
   echo "verify-lock: timed out after ${timeout}s waiting for the ticket-verify lock ($lockfile) for ticket ${ticket_id}${holder_info}. Another verify run is using the local app stack — retry later, or investigate a stuck holder (only remove ${lockfile}.holder/.info/.stop after confirming that pid is actually gone)." >&2
   return 1
+}
+
+# verify_lock_cancel_wait
+# For a caller that is interrupted inside verify_lock_acquire: stops the
+# detached process that call started, so it cannot take the lock later with
+# nobody left to use or release it. Only that one process (and its flock
+# child) is signalled; a no-op once the acquire returned 0, and when no
+# acquire ran in this shell. Always returns 0.
+_VERIFY_LOCK_WAITER_PID=""
+verify_lock_cancel_wait() {
+  local pid="$_VERIFY_LOCK_WAITER_PID"
+  _VERIFY_LOCK_WAITER_PID=""
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 0
+  pkill -TERM -P "$pid" 2>/dev/null || true
+  kill -TERM "$pid" 2>/dev/null || true
+  return 0
 }
 
 # _verify_lock_holder_ticket

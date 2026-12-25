@@ -133,6 +133,9 @@ _veu_release() {
       [ -n "$_owner" ] && grep -qx "owner_pid=$_owner" "$_info" 2>/dev/null; then
       verify_lock_release "$_VEU_TID"
     fi
+    # Still queued: stop this run's own waiter, or it takes the lock later
+    # and holds it with nobody using it.
+    verify_lock_cancel_wait
     _VEU_LOCK=released
     ;;
   esac
@@ -622,6 +625,11 @@ _veu_main() {
     ;;
   lock)
     _veu_source_libs
+    # A signal while queued stops this call's waiter (a no-op once acquired).
+    trap verify_lock_cancel_wait EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     veu_lock "$tid"
     ;;
   up)

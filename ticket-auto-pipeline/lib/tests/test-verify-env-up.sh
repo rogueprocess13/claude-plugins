@@ -625,6 +625,28 @@ wait "$pid" || true
 _same "SIGTERM while queued: the other ticket keeps its lock" T-9 "$(_lock_ticket)"
 [ ! -s "$STUB_CALLS" ] && [ ! -d "$WS/repos/.verify-worktrees" ] &&
   _ok "SIGTERM while queued: no worktree resync, no env-start before the lock" || _ko "work done before the lock"
+# The interrupted run's own waiter must not take the lock later, with nobody
+# left to use or release it.
+(source "$WS/lib/verify-lock.sh" && verify_lock_release T-9) >/dev/null 2>&1
+sleep 2
+_same "SIGTERM while queued (up): the lock is free once the other ticket releases" "" "$(_lock_ticket)"
+_ws_rm
+
+# The same for `lock` alone (a resume past Step 1.6).
+_ws_new
+(VERIFY_LOCK_OWNER_PID=$$ source "$WS/lib/verify-lock.sh" && verify_lock_acquire T-9 5) >/dev/null 2>&1
+export VERIFY_LOCK_TIMEOUT_SECS=30
+(cd "$WS" && exec bash "$VEU" lock "$TID") 2>/dev/null &
+pid=$!
+sleep 2
+kill -TERM "$pid"
+rc=0
+wait "$pid" || rc=$?
+_same "SIGTERM while queued (lock): exit 143" 143 "$rc"
+_same "SIGTERM while queued (lock): the other ticket keeps its lock" T-9 "$(_lock_ticket)"
+(source "$WS/lib/verify-lock.sh" && verify_lock_release T-9) >/dev/null 2>&1
+sleep 2
+_same "SIGTERM while queued (lock): the lock is free once the other ticket releases" "" "$(_lock_ticket)"
 _ws_rm
 
 # lock alone (resume past Step 1.6).
