@@ -390,6 +390,46 @@ test_reset_cap_one_and_three() {
   [ "$ok" = 1 ]
 }
 
+test_two_resets_at_once_keep_the_cap() {
+  # One reset on record, cap 2, two runs at the same time: one records, one is
+  # refused (exit 5), and the control file holds exactly 2 records. `date` is
+  # the script's one outside call between its cap check and its append; the
+  # stub holds each run there until both have arrived (or 3 s have passed, for
+  # a script that takes a lock before the check).
+  _setup
+  _two_fails
+  printf 'reset|1|t|first\n' >"$_ws/log.verify-ctl"
+  mkdir -p "$_ws/bin" "$_ws/gate"
+  cat >"$_ws/bin/date" <<STUB
+#!/usr/bin/env bash
+: >"$_ws/gate/in.\$\$"
+i=0
+while [ ! -e "$_ws/gate/go" ] && [ \$i -lt 100 ]; do sleep 0.1; i=\$((i + 1)); done
+exec /bin/date "\$@"
+STUB
+  chmod +x "$_ws/bin/date"
+  local p1 p2 rc1=0 rc2=0 i=0 n ok=1
+  PATH="$_ws/bin:$PATH" VERIFY_RESET_MAX=2 _reset_cli --log-file "$_ws/log" TEST-1 one >/dev/null 2>&1 </dev/null &
+  p1=$!
+  PATH="$_ws/bin:$PATH" VERIFY_RESET_MAX=2 _reset_cli --log-file "$_ws/log" TEST-1 two >/dev/null 2>&1 </dev/null &
+  p2=$!
+  while [ "$(find "$_ws/gate" -name 'in.*' | wc -l)" -lt 2 ] && [ "$i" -lt 30 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  : >"$_ws/gate/go"
+  wait "$p1" || rc1=$?
+  wait "$p2" || rc2=$?
+  n=$(grep -c '^reset|' "$_ws/log.verify-ctl" || true)
+  [ "$n" = 2 ] || {
+    echo "  records: got $n, want 2 (exit codes $rc1 $rc2)"
+    ok=0
+  }
+  case "$rc1 $rc2" in "0 5" | "5 0") ;; *) ok=0 ;; esac
+  _teardown
+  [ "$ok" = 1 ]
+}
+
 test_first_pass_advances() {
   _setup
   _line VERIFY 'verify|done|PASS'
@@ -606,6 +646,7 @@ _run "reset cap: unset is 2" test_reset_cap_default_is_two
 _run "reset cap: 0 refuses every reset" test_reset_cap_zero_refuses_every_reset
 _run "reset cap: not a number counts as 2" test_reset_cap_not_a_number_is_two
 _run "reset cap: 1 and 3" test_reset_cap_one_and_three
+_run "reset cap: two resets at once" test_two_resets_at_once_keep_the_cap
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"

@@ -19,7 +19,11 @@
 # agent that writes the control file itself is deliberately forging operator
 # state.
 #
-# Exit: 0 reset recorded, 2 usage, 3 log not found, 4 agent context, 5 cap.
+# The cap check and the write are one step under a lock on the log file, so
+# two runs at the same moment record at most what the cap allows.
+#
+# Exit: 0 reset recorded, 1 the log could not be locked, 2 usage, 3 log not
+# found, 4 agent context, 5 cap.
 set -eo pipefail
 
 usage() {
@@ -69,6 +73,17 @@ if [ ! -f "$log_file" ]; then
 fi
 
 ctl="$log_file.verify-ctl"
+# One reset at a time per ticket: the cap check and the append below run under
+# a lock on the log file itself (no new state file, and a refusal creates no
+# control file). A second run started at the same moment waits, then counts
+# the first one's record.
+if command -v flock >/dev/null 2>&1; then
+  exec 9<"$log_file"
+  if ! flock -w 30 9; then
+    echo "verify-attempts-reset: could not lock $log_file (another reset is running); nothing recorded" >&2
+    exit 1
+  fi
+fi
 max="${VERIFY_RESET_MAX:-2}"
 case "$max" in '' | *[!0-9]*) max=2 ;; esac
 have=0
