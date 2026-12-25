@@ -274,7 +274,7 @@ verdict — the router token (PASS/FAIL/OK/WARN/BLOCK) for a loop-bearing
           phase, or '' when the phase has no verdict vocabulary.
 source  — which precedence rung decided it, so a surprising classification
           can be traced to the evidence that produced it rather than guessed
-          at: 'gate-stop', 'phase-result', 'terminal-state' or 'exit-code'.
+          at: 'gate-stop', 'phase-result' or 'exit-code'.
 detail  — human-readable evidence for the log message.
 """
 
@@ -284,19 +284,17 @@ def router_token(phase, verdict):
     return _ROUTER_TOKEN.get((phase, verdict), verdict)
 
 
-def classify_phase(phase, log_lines, exit_code=0, terminal_state=None,
-                   overrides=None):
+def classify_phase(phase, log_lines, exit_code=0, overrides=None):
     """Decide `done`/`fail` (and a verdict) for a phase that has finished.
 
-    The five-rung precedence of design.md D12, evaluated in order. `log_lines`
+    A fixed precedence, evaluated in order: a gate-stop, a parseable
+    phase-result, the exit code, then the independent verifiers. `log_lines`
     must be only the lines written *after this phase's bracket opened* — a
     gate-stop or phase-result from an earlier bracket is not evidence about
     this one, and passing the whole log would let a stale block decide a fresh
     phase.
 
-    `terminal_state` is the value `fleet_ticket_terminal_state` returns
-    (`done` / `gate-held` / `gate-stopped` / `incomplete`); pass None when it
-    has not been consulted. `overrides` carries the independent verifiers of
+    `overrides` carries the independent verifiers of
     rung 5 — see `apply_verifier_overrides` and `verifier_overrides`, which
     reads them from the same bracket. They apply to every rung but the
     gate-stop.
@@ -309,15 +307,16 @@ def classify_phase(phase, log_lines, exit_code=0, terminal_state=None,
     without `FLEET_ROUTER_STEP_SHELL=true` (`__main__.phase_dispatch_refusal`).
     """
     phase = (phase or '').upper()
-    outcome = _classify_phase_rungs(phase, log_lines, exit_code,
-                                    terminal_state)
+    outcome = _classify_phase_rungs(phase, log_lines, exit_code)
     if outcome.source == 'gate-stop':
         return outcome
     return apply_verifier_overrides(outcome, overrides)
 
 
-def _classify_phase_rungs(phase, log_lines, exit_code, terminal_state):
-    """Rungs 1-4 of `classify_phase`; `phase` is already upper-cased."""
+def _classify_phase_rungs(phase, log_lines, exit_code):
+    """Rungs 1, 2 and 4 of `classify_phase`; `phase` is already upper-cased.
+
+    There is no rung 3: the whole-run classification is never consulted."""
 
     # 1. A gate-stop wins outright. No judgment involved.
     for line in reversed(log_lines):
@@ -342,14 +341,6 @@ def _classify_phase_rungs(phase, log_lines, exit_code, terminal_state):
                 token = ''
             return PhaseOutcome(result, token, 'phase-result',
                                 f'agent claimed {verdict}')
-
-    # 3. Missing or UNKNOWN → the whole-run fallback. Never synthesize a
-    #    verdict, never infer one from adjacent lines, never read a missing
-    #    claim as either success or failure.
-    if terminal_state in ('done', 'gate-held', 'gate-stopped'):
-        result = 'fail' if terminal_state == 'gate-stopped' else 'done'
-        return PhaseOutcome(result, '', 'terminal-state',
-                            f'no phase-result; terminal state {terminal_state}')
 
     # 4. Exit code is a negative signal only. Exit 0 is never positive
     #    evidence — a SIGINT'd headless `-p` worker exits 0

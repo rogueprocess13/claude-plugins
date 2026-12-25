@@ -848,26 +848,21 @@ attempt, each carrying its own `attempt`.
 
 **MSG parsing rule**: join fields 5+ with awk (`awk -F'|' '{s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print s}'`), NEVER `cut -f5` — JSON payloads contain `|`.
 
-**Observe-only**: nothing routes on this channel today. The router continues to route on
-its `RESULT=done|fail` and `VERDICT=` tokens. Emission rate must be measured in real runs
-before any consumer reads it.
+**Routing**: `lib/phase-route.sh` (the manual router) and fleetd's `classify_phase`
+(`fleet-controller/fleetd/phase_dispatch.py`) route VERIFY and PR-REVIEW on this record.
 
-#### UNKNOWN fallback rule
+#### No usable claim fails closed
 
 Emission depends on an agent following a prompt instruction, and **no deterministic check
 can observe whether an LLM followed an instruction**. An absent block, a malformed block,
-or a `claimed_verdict` of `UNKNOWN` therefore means *absence of information* — never
-failure, and never success.
+or a `claimed_verdict` of `UNKNOWN` therefore means *absence of information*, and absence
+of information is never a pass.
 
-A consumer that routes on phase results SHALL, on an absent or `UNKNOWN` claim, fall back
-to the whole-run classification produced by `fleet_ticket_terminal_state`
-(`fleet-controller/lib/fleet-reconcile.sh`) and proceed exactly as it does today. It
-SHALL NOT synthesize a verdict, infer one from adjacent log lines, or read a missing
-claim as either outcome.
-
-Per-phase data is an enhancement over whole-run data, never a replacement that fails
-closed. This rule is written down before any consumer exists so it is not decided under
-pressure when the first one is.
+A consumer that routes on phase results SHALL NOT synthesize a verdict, infer one from
+adjacent log lines, or read a missing claim as success. `phase-route.sh` answers `fail`
+for a VERIFY with no usable record and `BLOCK` for a PR review with none. fleetd answers
+`fail` for a loop-bearing phase with no usable verdict, whatever its exit code; it does
+not fall back to the whole-run classification of `fleet_ticket_terminal_state`.
 
 ### phase-result coexistence
 

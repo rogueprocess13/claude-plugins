@@ -271,28 +271,26 @@ class TestClassificationPrecedence(unittest.TestCase):
         self.assertEqual(router_token('PR-REVIEW', 'WARN'), 'WARN')
         self.assertEqual(router_token('PR-REVIEW', 'PASS'), 'OK')
 
-    def test_unparseable_claim_falls_through_rather_than_guessing(self):
+    def test_unparseable_claim_fails_closed_rather_than_guessing(self):
         lines = ['2026-09-03T10:00:00Z|META|phase-result|info|{not json']
-        outcome = classify_phase('VERIFY', lines, exit_code=0,
-                                 terminal_state='done')
-        self.assertEqual(outcome.source, 'terminal-state')
+        outcome = classify_phase('VERIFY', lines, exit_code=0)
+        self.assertEqual((outcome.result, outcome.source),
+                         ('fail', 'exit-code'))
 
     def test_invalid_parse_status_is_not_read_as_a_verdict(self):
         # phase-result-parse.sh degrades a rejected block to UNKNOWN rather
         # than dropping it. That record must not be mistaken for a claim.
         lines = [_phase_result_line('VERIFY', 'UNKNOWN', parse_status='invalid')]
-        outcome = classify_phase('VERIFY', lines, terminal_state='done')
-        self.assertEqual(outcome.source, 'terminal-state')
+        outcome = classify_phase('VERIFY', lines)
+        self.assertEqual((outcome.result, outcome.source),
+                         ('fail', 'exit-code'))
 
-    def test_terminal_state_fallback_maps_gate_stopped_to_fail(self):
-        outcome = classify_phase('VERIFY', [], terminal_state='gate-stopped')
-        self.assertEqual(outcome.result, 'fail')
-        self.assertEqual(outcome.source, 'terminal-state')
-
-    def test_terminal_state_gate_held_is_not_a_failure(self):
-        # A ticket parked for human approval has not failed; it is waiting.
-        outcome = classify_phase('VERIFY', [], terminal_state='gate-held')
-        self.assertEqual(outcome.result, 'done')
+    def test_the_whole_run_state_is_no_input(self):
+        """No usable verdict fails closed; there is no whole-run fallback
+        a caller could pass to turn it into a pass."""
+        import inspect
+        self.assertNotIn('terminal_state',
+                         inspect.signature(classify_phase).parameters)
 
     def test_nonzero_exit_fails_only_when_nothing_authoritative_exists(self):
         outcome = classify_phase('VERIFY', [], exit_code=1)
