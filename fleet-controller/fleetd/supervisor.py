@@ -15455,7 +15455,10 @@ class Supervisor:
             started_at = child.get('started_at', '')
             backend = _spawn_backend.get()
             if ((backend.remote_workers and backend.holds(pid))
-                    or _verify_pid_ownership(pid, started_at, tid)):
+                    or _verify_pid_ownership(
+                        pid, started_at, tid,
+                        record_ticks=_record_start_ticks(
+                            tid, str(self._state_dir), pid))):
                 # Ownership confirmed — full escalation is safe.
                 pass  # fall through to the normal kill_worker() path
             else:
