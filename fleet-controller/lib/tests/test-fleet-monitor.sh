@@ -135,6 +135,66 @@ test_severity_3_restart_path_is_unaffected_by_the_kill_reason_change() {
 # fleet_restart_pipeline writes nothing, so a restart-intent marker in the log
 # is one an earlier real restart left: it is no reason to queue a worker.
 # The real fleet_restart_pipeline runs here; only the detector is a stand-in.
+# One severity-3 cycle with stand-ins for the restart, its eligibility text
+# and the kill: prints the kill stand-in's calls. Nothing is signalled.
+# Args: restart exit code, text of fleet_can_restart
+_refused_restart_kill_calls() {
+  local tmpdir
+  tmpdir=$(mktemp -d)
+  (cd "$LIB_DIR/.." && FLEET_LOG_FILE=/dev/null FLEET_HB_LOG_FILE=/dev/null \
+    FLEET_AUTO_RESTART=true KILL_CAPTURE="$tmpdir/kills" RESTART_RC="$1" \
+    CAN_TEXT="$2" bash -c '
+      source "'"$LIB_DIR"'/fleet-monitor.sh"
+      fleet_detect_all() {
+        echo "{\"pipelines\":[{\"tid\":\"T-5\",\"severity\":3,\"anomalies\":\"stall(S3)\"}]}"
+      }
+      fleet_restart_pipeline() { return "$RESTART_RC"; }
+      fleet_can_restart() {
+        echo "$CAN_TEXT"
+        return 1
+      }
+      fleet_kill_pipeline() { printf "%s|%s\n" "$1" "$2" >>"$KILL_CAPTURE"; }
+      fleet_monitor_cycle "'"$tmpdir"'"
+    ') >/dev/null 2>&1
+  cat "$tmpdir/kills" 2>/dev/null
+  rm -rf "$tmpdir"
+}
+
+test_severity_3_at_the_restart_cap_is_killed() {
+  local calls
+  calls=$(_refused_restart_kill_calls 1 "fleet_can_restart: restart cap reached (2/2)")
+  [ "$calls" = "T-5|auto-kill: stall(S3) (restart cap reached)" ] || {
+    echo "kill calls: ${calls:-none}" >&2
+    return 1
+  }
+}
+
+test_severity_3_refused_for_another_reason_is_not_killed() {
+  local calls ok=0
+  calls=$(_refused_restart_kill_calls 1 "fleet_can_restart: deferred — flow.sh mutex held for T-5")
+  [ -z "$calls" ] || {
+    echo "killed behind the flow lock: $calls" >&2
+    ok=1
+  }
+  calls=$(_refused_restart_kill_calls 1 "fleet_can_restart: log unreadable for T-5, so its restarts cannot be counted")
+  [ -z "$calls" ] || {
+    echo "killed with an unreadable log: $calls" >&2
+    ok=1
+  }
+  # The restart's own kill was put off (2) or not confirmed (3): no second one.
+  calls=$(_refused_restart_kill_calls 2 "fleet_can_restart: restart cap reached (2/2)")
+  [ -z "$calls" ] || {
+    echo "killed after exit 2: $calls" >&2
+    ok=1
+  }
+  calls=$(_refused_restart_kill_calls 3 "fleet_can_restart: restart cap reached (2/2)")
+  [ -z "$calls" ] || {
+    echo "killed after exit 3: $calls" >&2
+    ok=1
+  }
+  return "$ok"
+}
+
 test_dry_run_severity_3_queues_no_restart() {
   local tmpdir ok=0
   tmpdir=$(mktemp -d)
@@ -601,7 +661,9 @@ for fn in \
   test_severity_2_kill_carries_the_stall_anomaly \
   test_non_stall_kill_reason_is_unchanged_in_shape \
   test_severity_3_restart_path_is_unaffected_by_the_kill_reason_change \
-  test_dry_run_severity_3_queues_no_restart; do
+  test_dry_run_severity_3_queues_no_restart \
+  test_severity_3_at_the_restart_cap_is_killed \
+  test_severity_3_refused_for_another_reason_is_not_killed; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
 done

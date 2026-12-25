@@ -360,7 +360,9 @@ fleet_monitor_cycle() {
             continue
           fi
         fi
-        if fleet_restart_pipeline "$tid" "auto-restart" "$workspace" 2>/dev/null; then
+        local restart_rc=0 refusal=""
+        fleet_restart_pipeline "$tid" "auto-restart" "$workspace" 2>/dev/null || restart_rc=$?
+        if [ "$restart_rc" -eq 0 ]; then
           # Scan for fresh restart-intent markers. A dry run wrote none, so
           # a marker found then is an old one: nothing is queued.
           if [ "${FLEET_DRY_RUN:-false}" != "true" ] &&
@@ -368,6 +370,16 @@ fleet_monitor_cycle() {
             command grep -q "META|fleet-restart-marker|info|restart-intent" "$_WZ_PATH" 2>/dev/null; then
             fl_write "INFO" "monitor" "Spawning restart for ${tid}"
             _spawn_restart "$tid" "auto-restart" 0 "$workspace" >&2 || true
+          fi
+        elif [ "$restart_rc" -eq 1 ]; then
+          # Refused. At the restart cap the worker is still killed, as it is
+          # with auto-restart off. Not for any other refusal (the flow.sh
+          # lock, a log that cannot be read), and not for exit 2 or 3, where
+          # the restart's own kill was put off or is not confirmed.
+          refusal=$(fleet_can_restart "$tid" "$workspace" 2>&1) || true
+          if [[ "$refusal" == *"restart cap reached"* ]]; then
+            fl_write "WARN" "monitor" "restart cap reached, killing without a restart: ${tid}"
+            fleet_kill_pipeline "$tid" "auto-kill: ${anomalies} (restart cap reached)" "$workspace" 2>/dev/null || true
           fi
         fi
       else

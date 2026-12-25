@@ -166,7 +166,7 @@ OBSERVE (sev=0) → WARN (sev=1) → KILL (sev=2) → KILL+RESTART (sev=3)
 | 0 | OBSERVE | Log detection, no action |
 | 1 | WARN | Write alert to dashboard and heartbeat, no destructive action |
 | 2 | KILL | Verified escalation — see below |
-| 3 | KILL+RESTART | Kill + spawn new pipeline (if auto-restart enabled and under cap) |
+| 3 | KILL+RESTART | Kill + spawn new pipeline (if auto-restart enabled and under cap; at the cap: kill, no new pipeline) |
 
 ### Owned Worker Lifecycle
 
