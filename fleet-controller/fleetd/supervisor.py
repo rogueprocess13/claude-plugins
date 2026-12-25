@@ -11526,7 +11526,8 @@ class Supervisor:
         Anything else (success, a slow failure, a signal) resets the streak
         to empty — the breaker cares about a STREAK of fleet-wide faults,
         not an isolated bad ticket, which the per-tid restart cap already
-        bounds.
+        bounds. So the streak trips at `FLEET_DETERMINISTIC_FAILURE_COUNT`
+        different tickets: one ticket's own retries extend it and count once.
         """
         if self._circuit_breaker_tripped:
             return
@@ -11548,11 +11549,13 @@ class Supervisor:
             return
 
         self._fast_failure_streak.append(tid)
-        if len(self._fast_failure_streak) >= threshold_count:
+        tickets = list(dict.fromkeys(self._fast_failure_streak))
+        if len(tickets) >= threshold_count:
             self._circuit_breaker_tripped = True
             self._circuit_breaker_reason = (
                 f'{len(self._fast_failure_streak)} consecutive fast failures '
-                f'({", ".join(self._fast_failure_streak)}) — dispatch halted'
+                f'of {len(tickets)} tickets ({", ".join(tickets)}) — '
+                f'dispatch halted'
             )
             self._spawn_enabled = False
             print(

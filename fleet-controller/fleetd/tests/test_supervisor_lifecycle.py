@@ -142,5 +142,42 @@ class DispatchBodyDryRunTest(_StateDirTest):
                     'INIT-4', dry_run=want, resume=False)])
 
 
+class CircuitBreakerDistinctTicketsTest(_StateDirTest):
+    """The breaker is for a fault of the whole fleet: "not an isolated bad
+    ticket, which the per-tid restart cap already bounds" (its docstring)."""
+
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.dict(os.environ, {
+            'FLEET_DETERMINISTIC_FAILURE_SECS': '30',
+            'FLEET_DETERMINISTIC_FAILURE_COUNT': '3'})
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.sup = Supervisor(state_dir=str(self.state),
+                              pidfile=str(self.state / 'test.pid'),
+                              spawn_enabled=True)
+
+    def _fast_failure(self, tid):
+        self.sup._update_circuit_breaker(
+            tid, {'started_at': datetime.now(timezone.utc).isoformat()},
+            1, 'exit')
+
+    def test_one_ticket_that_fails_fast_three_times_does_not_trip(self):
+        for _ in range(3):
+            self._fast_failure('TST-CB1')
+        self.assertFalse(self.sup._circuit_breaker_tripped)
+        self.assertTrue(self.sup._spawn_enabled)
+
+    def test_three_tickets_trip_with_a_repeat_between_them(self):
+        for tid in ('TST-CB1', 'TST-CB1', 'TST-CB2', 'TST-CB1'):
+            self._fast_failure(tid)
+        self.assertFalse(self.sup._circuit_breaker_tripped)
+        self._fast_failure('TST-CB3')
+        self.assertTrue(self.sup._circuit_breaker_tripped)
+        self.assertFalse(self.sup._spawn_enabled)
+        for tid in ('TST-CB1', 'TST-CB2', 'TST-CB3'):
+            self.assertIn(tid, self.sup._circuit_breaker_reason)
+
+
 if __name__ == '__main__':
     unittest.main()
