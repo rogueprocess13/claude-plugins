@@ -6551,6 +6551,19 @@ null,
 [
 [
 "note",
+"fleetd-line",
+null,
+null,
+null,
+{
+"intent": "@HEX@",
+"kind": "step-result",
+"line": "VERIFY|verify|done|PASS \u2014 agent claimed PASS",
+"ticket": "TST-1"
+}
+],
+[
+"note",
 "approval-cleared",
 null,
 null,
@@ -6614,7 +6627,7 @@ null,
 null,
 null,
 {
-"decision_seq": 13,
+"decision_seq": 14,
 "epoch": 0,
 "generation": 3,
 "intent": "@HEX@",
@@ -6649,7 +6662,7 @@ null,
 null,
 null,
 {
-"decision_seq": 13,
+"decision_seq": 14,
 "epoch": 0,
 "generation": 3,
 "intent": "@HEX@",
@@ -6682,7 +6695,7 @@ null,
 null,
 null,
 {
-"decision_seq": 16,
+"decision_seq": 17,
 "epoch": 0,
 "generation": 3,
 "intent": "@HEX@",

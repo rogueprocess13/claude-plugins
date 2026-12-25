@@ -2607,7 +2607,8 @@ PR_FEEDBACK_STEPS = ('STEP_5', 'STEP_5_5', 'STEP_6')
 # The two steps whose terminal line fleetd writes at reap
 # (phase-dispatch-complete): the auto-merge reads `PR-REVIEW|pr-review|done|OK`
 # and the two caps count `…|pr-review|done|WARN` and
-# `…|pr-reconcile|done|cycle#`. No other step's bracket is closed by fleetd.
+# `…|pr-reconcile|done|cycle#`. VERIFY's is closed by fleetd too
+# (`VERIFY_BRACKET_STEPS` below).
 REVIEW_TERMINAL_STEPS = ('STEP_4_6', 'STEP_5_5')
 
 # The step whose bracket fleetd opens at the spawn (#1012): `phase-route.sh
@@ -2616,6 +2617,35 @@ REVIEW_TERMINAL_STEPS = ('STEP_4_6', 'STEP_5_5')
 # anchor inside it stays `router-step.sh post-spawn`'s, written after the
 # worker returned. Plan review (STEP_2_2) opens its own bracket elsewhere.
 REVIEW_BRACKET_STEPS = ('STEP_4_6',)
+
+# VERIFY's bracket is fleetd's too, both ends: the `VERIFY|verify|waiting|`
+# line at the spawn and the `done`/`fail` line at the reap, as the manual
+# router's `spawn_agent_pre` and `spawn_agent_post` write them.
+# `VERIFY_ATTEMPTS` (`_verify_attempt_count`, `verify-checkpoint.sh`) counts
+# `fail` lines between attempt boundaries, so both lines have to come from
+# the process that outlives the worker: a worker that writes neither a
+# boundary nor a terminal line would otherwise never reach the cap.
+VERIFY_BRACKET_STEPS = ('STEP_4_5',)
+
+# Every step whose `|waiting|` line fleetd writes before the fork.
+CONTROL_BRACKET_STEPS = REVIEW_BRACKET_STEPS + VERIFY_BRACKET_STEPS
+
+
+def verify_terminal_outcome(result):
+    """The outcome a finished VERIFY's terminal line is written from, or
+    None when fleetd writes none (a gate-stop: the run ends on the gate's
+    own line). Pure.
+
+    The line carries the router's token, as `phase-route.sh` answers it: a
+    pass is `done|PASS`, a BLOCK is `fail|BLOCK` (with its hold record the
+    attempt is not counted), and every other failure, a WARN and a missing
+    verdict included, is `fail|FAIL`."""
+    if not isinstance(result, PhaseOutcome) or result.source == 'gate-stop':
+        return None
+    if result.result == 'done':
+        return result._replace(verdict='PASS')
+    verdict = 'BLOCK' if result.verdict == 'BLOCK' else 'FAIL'
+    return result._replace(result='fail', verdict=verdict)
 
 # A STEP_4_6 reap whose `router-step.sh post-spawn` failed, did not run, or
 # left no `META|phase-result` after its own route anchor (#1012 review M1/S1).

@@ -988,7 +988,7 @@ class ReviewBracketTest(_Base):
 
     def test_no_other_step_opens_a_review_bracket(self):
         spawn = mock.Mock(phase='PR-REVIEW')
-        for step in ('PR_ITERATE', 'STEP_5_5', 'STEP_4_5'):
+        for step in ('PR_ITERATE', 'STEP_5_5'):
             with self.subTest(step=step), mock.patch.object(
                     sup_mod, 'spawn_phase_worker',
                     return_value=(2 ** 22 + 7, 'sess', spawn)):
@@ -996,6 +996,23 @@ class ReviewBracketTest(_Base):
                                      table=self.table)
                 self.sup._children.remove(TID)
         self.assertNotIn('|waiting|', self._log())
+
+    def test_a_verify_spawn_opens_its_own_bracket(self):
+        # The boundary between two attempts that the verify cap counts by.
+        self.log_file.write_text('')
+        with mock.patch.object(
+                sup_mod, 'spawn_phase_worker',
+                return_value=(2 ** 22 + 7, 'sess', mock.Mock(phase='VERIFY'))):
+            self.sup.spawn_phase(TID, 'STEP_4_5', str(self.log_file),
+                                 table=self.table)
+            entry = self.sup._children.remove(TID)
+        lines = self._log().splitlines()
+        waiting = [i for i, line in enumerate(lines)
+                   if '|VERIFY|verify|waiting|' in line]
+        self.assertEqual(len(waiting), 1, lines)
+        self.assertNotIn('|PR-REVIEW|', self._log())
+        if isinstance(entry, dict):
+            self.assertLess(waiting[0], entry['log_line_offset'])
 
 
 class DecideMergeTest(unittest.TestCase):

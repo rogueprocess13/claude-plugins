@@ -178,10 +178,19 @@ turning phase dispatch off as well. With it on, under phase-level dispatch:
   with source `post-spawn` and writes `META|verify-post-spawn|warn|STEP_4_5
   post-spawn <failed: …|left no record after its anchor>`
   (`_verify_post_spawn_gate`); a result that already fails is left as it is.
-  fleetd then writes the attempt as `VERIFY|verify|fail|FAIL — post-spawn …`
-  (the line the manual router writes when post-spawn gives it no route), so
-  `VERIFY_ATTEMPTS` counts it and a post-spawn that keeps failing ends in
-  `VERIFY_EXHAUSTED`; when that line cannot be written the run ends at once.
+  **The VERIFY bracket is fleetd's, both ends.** The STEP_4_5 spawn first
+  writes `VERIFY|verify|waiting|` (`phase_dispatch.VERIFY_BRACKET_STEPS`, the
+  same call as the review bracket), and every STEP_4_5 reap that is not a
+  gate-stop writes the terminal line from fleetd's own classification
+  (`_write_verify_terminal_locked`, `verify_terminal_outcome`): `done|PASS`,
+  `fail|BLOCK`, and `fail|FAIL` for every other failure, a WARN and a missing
+  verdict included, as the manual router's `spawn_agent_pre` and
+  `spawn_agent_post` write them. `VERIFY_ATTEMPTS` counts `fail` lines per
+  attempt, and no worker step writes one, so these two lines are what makes
+  a verify that keeps failing end in `VERIFY_EXHAUSTED`; the loop counters
+  are read again after the write. A `fail` that cannot be written ends the
+  run at once (`VERIFY terminal line not written`); a `done` that cannot is
+  a `META|verify-terminal|warn|` line.
   IMPLEMENT's result does not
   change its transition (`next_step` advances it to VERIFY either way), and a
   PR-REVIEW with no verdict was already a terminal "pr-review blocked".
