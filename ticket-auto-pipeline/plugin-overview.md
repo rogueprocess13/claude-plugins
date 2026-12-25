@@ -309,7 +309,7 @@ The state machine JSON structure:
 Active and recently archived changes that affect this plugin:
 
 - `ticket-auto-thin-router` — Thin stateless dispatch router with bash gates (active, tasks 0–12 complete)
-- `pr-comment-reconciliation` — PR comment cross-referencing (active)
+- `pr-comment-reconciliation` — PR comment cross-referencing (retired in 0.230.4: a person's comment after a passed review is one notice, and no reconcile step runs)
 - `reproduce-pipeline-integration` — Bug reproduction phase (active)
 - `ticket-pipeline-cleanup` — Code quality and safety (active)
 - `token-optimization` — Prompt and template externalization (active)
