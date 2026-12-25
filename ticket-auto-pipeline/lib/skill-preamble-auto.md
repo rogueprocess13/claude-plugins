@@ -128,7 +128,7 @@ _raw=$(bash -c "
   json=\$(get_issue '{TICKET-ID}') || exit 1
   require_issue_payload \"\$json\" || exit 1
   echo \"\$json\"
-" 2>&1) || _rc=$?
+") || _rc=$?
 if [ "$_rc" -ne 0 ]; then
   ~/.claude/skills/lib/hb-wrap.sh retry "get-issue" "fail" "get_issue failed or returned an unreadable payload (exit ${_rc})" \
     "{\"command\":\"get_issue\",\"ticket\":\"{TICKET-ID}\",\"exit_code\":\"${_rc}\"}"
@@ -153,7 +153,7 @@ _rc=$?
 **API telemetry pattern:** For read operations where elapsed time matters, wrap with `~/.claude/skills/lib/hb-wrap.sh api`:
 ```bash
 _t0=$(date +%s)
-_raw=$(bash -c "source ~/.claude/skills/lib/linear-api.sh; get_issue '{TICKET-ID}'" 2>&1)
+_raw=$(bash -c "source ~/.claude/skills/lib/linear-api.sh; get_issue '{TICKET-ID}'")
 _rc=$?
 _elapsed=$(( $(date +%s) - _t0 ))
 ~/.claude/skills/lib/hb-wrap.sh api "get-issue" "$( [ $_rc -eq 0 ] && echo ok || echo fail )" \

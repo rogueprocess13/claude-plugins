@@ -614,6 +614,52 @@ test_first_run_writes_no_version_change() {
   return $ok
 }
 
+# The copy a session runs is the flat synced lib (~/.claude/skills/lib): its
+# parent folder holds no plugin.json and CLAUDE_PLUGIN_ROOT is unset in a Bash
+# call. The pipeline version then comes from the install record.
+test_version_from_install_record_when_lib_is_flat() {
+  _sandbox_new
+  _sandbox_requires 0.2.0
+  local log="$_SANDBOX/logs/TEST-PRE-VC6-pipeline.log" ok=0
+  (
+    export HOME="$_SANDBOX/home"
+    unset CLAUDE_PLUGIN_ROOT PLUGIN_ROOT_SELF
+    _preamble TEST-PRE-VC6 >/dev/null
+  ) || ok=1
+  [ ! -e "$_SANDBOX/.claude-plugin/plugin.json" ] || ok=1
+  grep -q '|META|version|info|.*"ticket_auto":"0.2.0"' "$log" || ok=1
+  _sandbox_rm
+  return $ok
+}
+
+# ticket-auto SKILL.md STEP_6 releases the worktree in a Bash call of its own,
+# where only the env file the preamble wrote says where the repositories are.
+test_step6_block_releases_the_worktree_from_the_env_file() {
+  _sandbox_new
+  local skill="$LIB_DIR/../skills/ticket-auto/SKILL.md" block home ok=0
+  REPOS_ROOT="$_SANDBOX" _preamble TEST-PRE-WT1 >/dev/null || ok=1
+  block=$(awk '/^### STEP_6 /{s=1} s && /^```bash/{f=1; buf=""; next}
+    s && f && /^```/{f=0; if (buf ~ /release_worktree/) {printf "%s", buf; exit}; next}
+    s && f {buf = buf $0 "\n"}' "$skill")
+  [ -n "$block" ] || ok=1
+  block="${block//\{TICKET_ID\}/TEST-PRE-WT1}"
+  block="${block//\{LOG_FILE\}/$_SANDBOX/logs/TEST-PRE-WT1-pipeline.log}"
+  home="$_SANDBOX/home"
+  mkdir -p "$home/.claude/skills/lib"
+  cp "$LIB_DIR"/*.sh "$home/.claude/skills/lib/"
+  cat >"$home/.claude/skills/lib/worktree.sh" <<'STUB'
+release_worktree() { echo "$1 ${REPOS_ROOT:-}" >>"$WT_CALLS"; }
+STUB
+  (cd "$_SANDBOX" && env -u REPOS_ROOT -u WORKTREE_ROOT HOME="$home" \
+    WT_CALLS="$_SANDBOX/wt-calls.txt" bash -c "$block") >/dev/null 2>&1 || ok=1
+  [ "$(cat "$_SANDBOX/wt-calls.txt" 2>/dev/null)" = "TEST-PRE-WT1 $_SANDBOX" ] || {
+    echo "  release_worktree calls: $(cat "$_SANDBOX/wt-calls.txt" 2>/dev/null)"
+    ok=1
+  }
+  _sandbox_rm
+  return $ok
+}
+
 # ── Manual-router mode (skill-glue-collapse) ──────────────────────────────────
 #
 # ticket-auto SKILL.md Step 0.1 calls the preamble with TICKET_ARG,
@@ -1048,6 +1094,190 @@ test_hand_run_without_a_manifest_is_silent() {
   return $ok
 }
 
+# ── one ticket per session: the claim's age and the other run's log ────────
+# session-single-flight.sh's header: a claim held by another ticket blocks
+# only while it "was written within TICKET_TMP_TTL_MIN minutes (default
+# 1440)" and that ticket's log "exists and its last `META|run-id` line has no
+# `META|outcome` line after it". Each case below is one side of one of those.
+
+# _ssf_try <session> <ticket> [VAR=value] — prints the preamble's exit code.
+_ssf_try() {
+  local sid="$1" tid="$2" rc=0
+  shift 2
+  env "$@" CLAUDE_CODE_SESSION_ID="$sid" bash -c 'cd "$1" && bash "$1/lib/ticket-preamble.sh" TICKET_ID="$2" PROJECT_DIR="$1" SKIP_PREFLIGHT=true NEW_RUN=true' _ "$_SANDBOX" "$tid" >/dev/null 2>&1 </dev/null || rc=$?
+  echo "$rc"
+}
+
+test_session_single_flight_claim_ages_out_at_the_default_ttl() {
+  _sandbox_new
+  local claim="$TICKET_TMP_DIR/ticket-auto-session-sess-906-ctx.txt" ok=0 rc
+  [ "$(_ssf_try sess-906 TEST-PRE-50)" = 0 ] || ok=1
+  # One hour short of the default 1440 minutes: the open run still blocks.
+  touch -d '23 hours ago' "$claim"
+  rc=$(_ssf_try sess-906 TEST-PRE-51)
+  { [ "$rc" = 7 ] && grep -qx 'TICKET_ID=TEST-PRE-50' "$claim" &&
+    [ ! -e "$_SANDBOX/logs/TEST-PRE-51-pipeline.log" ]; } || {
+    ok=1
+    echo "23h: rc=$rc" >&2
+  }
+  # One hour past it: the claim passes to the new ticket, run still open.
+  touch -d '25 hours ago' "$claim"
+  rc=$(_ssf_try sess-906 TEST-PRE-51)
+  { [ "$rc" = 0 ] && grep -qx 'TICKET_ID=TEST-PRE-51' "$claim" &&
+    grep -qx "LOG_FILE=.*TEST-PRE-51-pipeline.log" "$claim"; } || {
+    ok=1
+    echo "25h: rc=$rc claim=$(cat "$claim" 2>&1)" >&2
+  }
+  _sandbox_rm
+  rm -f "$TICKET_TMP_DIR"/ticket-auto-session-*
+  return $ok
+}
+
+test_session_single_flight_honours_a_set_ttl() {
+  _sandbox_new
+  local claim="$TICKET_TMP_DIR/ticket-auto-session-sess-907-ctx.txt" ok=0 rc
+  [ "$(_ssf_try sess-907 TEST-PRE-52)" = 0 ] || ok=1
+  touch -d '5 minutes ago' "$claim"
+  rc=$(_ssf_try sess-907 TEST-PRE-53 TICKET_TMP_TTL_MIN=10)
+  [ "$rc" = 7 ] || {
+    ok=1
+    echo "5 min of 10: rc=$rc" >&2
+  }
+  touch -d '20 minutes ago' "$claim"
+  rc=$(_ssf_try sess-907 TEST-PRE-53 TICKET_TMP_TTL_MIN=10)
+  { [ "$rc" = 0 ] && grep -qx 'TICKET_ID=TEST-PRE-53' "$claim"; } || {
+    ok=1
+    echo "20 min of 10: rc=$rc" >&2
+  }
+  _sandbox_rm
+  rm -f "$TICKET_TMP_DIR"/ticket-auto-session-*
+  return $ok
+}
+
+test_session_single_flight_non_numeric_ttl_is_the_default() {
+  _sandbox_new
+  local claim="$TICKET_TMP_DIR/ticket-auto-session-sess-908-ctx.txt" ok=0 rc
+  [ "$(_ssf_try sess-908 TEST-PRE-54)" = 0 ] || ok=1
+  # Not "no limit" and not "zero": two hours old blocks, two days old passes.
+  touch -d '2 hours ago' "$claim"
+  rc=$(_ssf_try sess-908 TEST-PRE-55 TICKET_TMP_TTL_MIN=abc)
+  [ "$rc" = 7 ] || {
+    ok=1
+    echo "2h, ttl=abc: rc=$rc" >&2
+  }
+  touch -d '2 days ago' "$claim"
+  rc=$(_ssf_try sess-908 TEST-PRE-55 TICKET_TMP_TTL_MIN=abc)
+  { [ "$rc" = 0 ] && grep -qx 'TICKET_ID=TEST-PRE-55' "$claim"; } || {
+    ok=1
+    echo "2d, ttl=abc: rc=$rc" >&2
+  }
+  _sandbox_rm
+  rm -f "$TICKET_TMP_DIR"/ticket-auto-session-*
+  return $ok
+}
+
+test_session_single_flight_run_reopened_after_an_outcome_blocks() {
+  _sandbox_new
+  local log="$_SANDBOX/logs/TEST-PRE-56-pipeline.log" ok=0 rc
+  [ "$(_ssf_try sess-909 TEST-PRE-56)" = 0 ] || ok=1
+  echo '2026-01-01T00:00:00Z|META|outcome|info|held: gate' >>"$log"
+  # The same ticket resumes in the session: run-id, outcome, run-id.
+  [ "$(_ssf_try sess-909 TEST-PRE-56)" = 0 ] || ok=1
+  [ "$(grep -c '|META|run-id|' "$log")" -eq 2 ] && [ "$(grep -c '|META|outcome|' "$log")" -eq 1 ] &&
+    [ "$(grep -n '|META|run-id|' "$log" | tail -1 | cut -d: -f1)" -gt "$(grep -n '|META|outcome|' "$log" | cut -d: -f1)" ] || {
+    ok=1
+    echo "fixture is not run-id, outcome, run-id" >&2
+  }
+  rc=$(_ssf_try sess-909 TEST-PRE-57)
+  { [ "$rc" = 7 ] && [ ! -e "$_SANDBOX/logs/TEST-PRE-57-pipeline.log" ]; } || {
+    ok=1
+    echo "reopened run: rc=$rc" >&2
+  }
+  _sandbox_rm
+  rm -f "$TICKET_TMP_DIR"/ticket-auto-session-*
+  return $ok
+}
+
+test_session_single_flight_missing_log_hands_the_session_on() {
+  _sandbox_new
+  local claim="$TICKET_TMP_DIR/ticket-auto-session-sess-910-ctx.txt" ok=0 rc
+  [ "$(_ssf_try sess-910 TEST-PRE-58)" = 0 ] || ok=1
+  rm -f "$_SANDBOX/logs/TEST-PRE-58-pipeline.log"
+  rc=$(_ssf_try sess-910 TEST-PRE-59)
+  { [ "$rc" = 0 ] && grep -qx 'TICKET_ID=TEST-PRE-59' "$claim"; } || {
+    ok=1
+    echo "missing log: rc=$rc" >&2
+  }
+  _sandbox_rm
+  rm -f "$TICKET_TMP_DIR"/ticket-auto-session-*
+  return $ok
+}
+
+# _ssf_run_open itself, sourced from the real file. Only wz_view (the
+# worker-zone view of a two-user deployment, which this host is not) is
+# replaced, and only for the refused case.
+test_ssf_run_open_log_states() {
+  local d ok=0
+  d=$(mktemp -d)
+  printf '%s\n' '2026-01-01T00:00:00Z|META|schema|info|1' \
+    '2026-01-01T00:00:01Z|META|run-id|info|r1' >"$d/open.log"
+  printf '%s\n' '2026-01-01T00:00:01Z|META|run-id|info|r1' \
+    '2026-01-01T00:00:02Z|META|outcome|info|done' >"$d/finished.log"
+  printf '%s\n' '2026-01-01T00:00:01Z|META|run-id|info|r1' \
+    '2026-01-01T00:00:02Z|META|outcome|info|held: gate' \
+    '2026-01-01T00:00:03Z|META|run-id|info|r2' >"$d/reopened.log"
+  printf '%s\n' '2026-01-01T00:00:00Z|META|schema|info|1' \
+    '2026-01-01T00:00:02Z|APPRAISE|appraise|waiting|x' >"$d/norun.log"
+  (
+    # shellcheck source=/dev/null
+    source "$LIB_DIR/session-single-flight.sh"
+    _ssf_run_open "$d/open.log" || exit 11
+    ! _ssf_run_open "$d/finished.log" || exit 12
+    _ssf_run_open "$d/reopened.log" || exit 13
+    ! _ssf_run_open "$d/norun.log" || exit 14
+    ! _ssf_run_open "$d/absent.log" || exit 15
+    # A view that is refused says nothing about the run: it counts as open,
+    # for a finished log too, so the second ticket is refused, never let in.
+    wz_view() {
+      _WZ_PATH=/dev/null/refused
+      return 1
+    }
+    _ssf_run_open "$d/finished.log" || exit 16
+    _ssf_run_open "$d/absent.log" || exit 17
+  ) </dev/null || {
+    ok=1
+    echo "_ssf_run_open case $?" >&2
+  }
+  rm -rf "$d"
+  return $ok
+}
+
+test_session_single_flight_refused_view_blocks() {
+  # The whole claim with a refused view of the other ticket's finished log.
+  local d rc=0 ok=0
+  d=$(mktemp -d)
+  mkdir -m 700 "$d/tmp"
+  printf '%s\n' '2026-01-01T00:00:01Z|META|run-id|info|r1' \
+    '2026-01-01T00:00:02Z|META|outcome|info|done' >"$d/A.log"
+  (
+    export TICKET_TMP_DIR="$d/tmp" CLAUDE_CODE_SESSION_ID=sess-911
+    # shellcheck source=/dev/null
+    source "$LIB_DIR/session-single-flight.sh"
+    session_single_flight_claim TEST-PRE-60 "$d/A.log" || exit 21
+    wz_view() {
+      _WZ_PATH=/dev/null/refused
+      return 1
+    }
+    session_single_flight_claim TEST-PRE-61 "$d/B.log" 2>/dev/null
+  ) </dev/null || rc=$?
+  { [ "$rc" -eq 7 ] && grep -qx 'TICKET_ID=TEST-PRE-60' "$d/tmp/ticket-auto-session-sess-911-ctx.txt"; } || {
+    ok=1
+    echo "refused view: rc=$rc" >&2
+  }
+  rm -rf "$d"
+  return $ok
+}
+
 _run "writes env file, log and branch context" test_writes_env_file_log_and_branch_context
 _run "env BASE_BRANCH is the default base (#817)" test_env_base_branch_is_the_default
 _run "no env BASE_BRANCH falls back to develop" test_no_env_base_branch_falls_back_to_develop
@@ -1075,6 +1305,8 @@ _run "unchanged version writes no version-change line" test_version_unchanged_wr
 _run "a minimum version that is not met is one warning line and blocks nothing" test_requirement_not_met_is_one_warning_and_blocks_nothing
 _run "a minimum version that is met writes no warning" test_requirement_met_writes_no_warning
 _run "first run of a ticket writes no version-change line" test_first_run_writes_no_version_change
+_run "pipeline version comes from the install record when the lib is the flat synced copy" test_version_from_install_record_when_lib_is_flat
+_run "the STEP_6 block releases the worktree with the env file's REPOS_ROOT" test_step6_block_releases_the_worktree_from_the_env_file
 _run "NEW_RUN opens a run where the default rehydrates" test_new_run_opens_a_run_where_the_default_rehydrates
 _run "NEW_RUN after an outcome opens a new run" test_new_run_after_an_outcome_opens_a_new_run
 _run "TICKET_ARG strips every flag" test_ticket_arg_strips_every_flag
@@ -1096,6 +1328,13 @@ _run "hand run with an open blocker warns and goes on" test_hand_run_with_an_ope
 _run "hand run with every blocker done writes nothing" test_hand_run_with_every_blocker_done_is_silent
 _run "no blocker warning inside fleetd or without NEW_RUN" test_blocker_warning_never_inside_fleetd
 _run "hand run without a manifest writes nothing" test_hand_run_without_a_manifest_is_silent
+_run "one ticket per session: a claim older than the default TTL passes on, a younger one blocks" test_session_single_flight_claim_ages_out_at_the_default_ttl
+_run "one ticket per session: a set TICKET_TMP_TTL_MIN is the limit" test_session_single_flight_honours_a_set_ttl
+_run "one ticket per session: a non-numeric TICKET_TMP_TTL_MIN is the default" test_session_single_flight_non_numeric_ttl_is_the_default
+_run "one ticket per session: a run reopened after an outcome blocks" test_session_single_flight_run_reopened_after_an_outcome_blocks
+_run "one ticket per session: a claim whose log is gone passes on" test_session_single_flight_missing_log_hands_the_session_on
+_run "_ssf_run_open: open, finished, reopened, no run, no log, refused view" test_ssf_run_open_log_states
+_run "one ticket per session: a refused view of the other log blocks" test_session_single_flight_refused_view_blocks
 
 echo ""
 echo "ticket-preamble: $PASS passed, $FAIL failed"

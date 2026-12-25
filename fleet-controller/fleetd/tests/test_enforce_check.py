@@ -75,6 +75,13 @@ class Check(ea._Case):
             with mock.patch.object(Sup, name, lambda self, *a: 1):
                 self.names('GUARD')
 
+    def test_the_code_is_read_for_the_name_only(self):
+        # The limit the module's docstring states: a function that names
+        # the guard and does not call it before the start passes.
+        with mock.patch.object(
+                Sup, 'spawn_phase', lambda self, *a: self._enforce_guard):
+            self.assertEqual(self.code(), '')
+
     def test_the_judge(self):
         with mock.patch.object(Sup, '_judge_locked', lambda *a: (
                 enforce.SPAWN, '', '')):

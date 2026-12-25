@@ -1151,12 +1151,71 @@ class FeedbackRouteTest(_Base):
         self.assertEqual(spawned, [])
         finalize.assert_called_once()
 
-    def test_a_human_comment_spawns_the_reconcile_agent(self):
+    def test_a_human_comment_is_one_notice_and_nothing_else(self):
+        # A person's comment after a passed review: one notice line, one
+        # message, and the route of a pull request with no comment. No
+        # reconcile agent, no pr-iterate, no trigger, no approval record,
+        # no merge.
         self._ticket(requested='manual', logmode='manual')
         self._pr(comments=HUMAN)
-        spawned, finalize = self._reap()
-        self.assertEqual(spawned, ['STEP_5_5'])
-        finalize.assert_not_called()
+        before = self._log()
+        with mock.patch.object(self.sup, '_notify_control') as tell, \
+                mock.patch.object(orchestration, 'run_flow_trigger',
+                                  side_effect=AssertionError) as trigger:
+            spawned, finalize = self._reap()
+            self.assertEqual(spawned, ['STEP_5'])
+            finalize.assert_not_called()
+            tell.assert_not_called()   # never under the lock: from the loop
+            self.assertEqual(self.sup._pr_comment_notice_pass(), 1)
+            self.assertEqual(self.sup._pr_comment_notice_pass(), 0)
+        trigger.assert_not_called()
+        tell.assert_called_once()
+        thread, text = tell.call_args[0]
+        self.assertEqual(thread, TID)
+        self.assertIn('a person commented on the pull request', text)
+        self.assertIn('Nothing was changed and no work was started', text)
+        self.assertIn('/ticket-create', text)
+        added = self._log()[len(before):]
+        self.assertEqual(added.count('|META|pr-comment-notice|info|'), 1,
+                         added)
+        for marker in ('pr-reconcile', 'pr-iterate', 'human-approved',
+                       'gate-stop', 'PR_FEEDBACK_EXHAUSTED'):
+            self.assertNotIn(marker, added)
+        self.assertEqual(self._gh_calls('pr merge'), [])
+        self.assertNotIn('STEP_5_5', spawned)
+
+    def test_a_notice_is_not_sent_twice_for_one_comment(self):
+        self._ticket(requested='manual', logmode='manual')
+        self._pr(comments=HUMAN)
+        with mock.patch.object(self.sup, '_notify_control') as tell:
+            self._reap()
+            self.sup._pr_comment_notice_pass()
+            # The same comment, read again by a later check: the script
+            # writes no second line and names nothing, so nothing is sent.
+            spawned, _finalize = self._reap()
+            self.assertEqual(spawned, ['STEP_5'])
+            self.assertEqual(self.sup._pr_comment_notice_pass(), 0)
+        tell.assert_called_once()
+        self.assertEqual(
+            self._log().count('|META|pr-comment-notice|info|'), 1)
+
+    def test_an_older_pipeline_s_reconcile_answer_is_a_notice(self):
+        # A pipeline from before this rule answers NEXT=STEP_5_5: read as
+        # STEP_5 with a notice that names no pull request, never a spawn.
+        self.assertEqual(
+            router_step.pr_comment_notice({'NEXT': 'STEP_5_5'}), 'unnamed')
+        self.assertEqual(router_step.pr_comment_notice(
+            {'NEXT': 'STEP_5', 'NOTICE': 'acme/app#12,#7,bad name;x'}),
+            'acme/app#12,#7')
+        self.assertEqual(
+            router_step.pr_comment_notice({'NEXT': 'STEP_5'}), '')
+        self.assertNotIn('STEP_5_5', router_step.PR_FEEDBACK_ROUTES)
+        self.assertNotIn('STEP_5_5', phase_mod.PR_FEEDBACK_STEPS)
+        self.assertNotIn('STEP_5_5', self.table.step_ids())
+        self.assertIn('(acme/app#12)', self.sup.pr_comment_notice_text(
+            TID, 'acme/app#12'))
+        self.assertNotIn('unnamed', self.sup.pr_comment_notice_text(
+            TID, 'unnamed'))
 
     def test_the_check_runs_after_the_merge(self):
         self._ticket()
@@ -1199,37 +1258,9 @@ class FeedbackRouteTest(_Base):
         self.assertEqual(decision.gate_stop_code,
                          orchestration.GATE_STOP_ROUTER_STEP_UNAVAILABLE)
 
-    def test_the_reconcile_loop_stops_at_its_cap(self):
-        self._ticket(requested='manual', logmode='manual')
-        self._pr(comments=HUMAN)
-        spawned, _fin = self._reap()
-        self.assertEqual(spawned, ['STEP_5_5'])
-        cap = self.table.loop('STEP_5_5')['max_iterations']
-        for cycle in range(1, cap + 1):
-            spawned, finalize = self._reap(step_id='STEP_5_5')
-            self.assertIn(f'|PR-REVIEW|pr-reconcile|done|cycle#{cycle} '
-                          f'reconciled', self._log())
-            if cycle < cap:
-                self.assertEqual(spawned, ['STEP_5_5'], cycle)
-            else:
-                # The person is still commenting: the cap ends it.
-                self.assertEqual(spawned, [])
-                finalize.assert_called_once()
-                self.assertIn('PR_FEEDBACK_EXHAUSTED',
-                              repr(finalize.call_args))
-
-    def test_a_reconcile_agent_that_crashed_ends_the_ticket(self):
-        self._ticket(requested='manual', logmode='manual')
-        self._pr(comments=HUMAN)
-        spawned, finalize = self._reap(step_id='STEP_5_5', verdict='',
-                                       exit_code=1)
-        self.assertEqual(spawned, [])
-        finalize.assert_called_once()
-        self.assertNotIn('reconciled', self._log())
-
     def test_next_step_only_routes_on_the_answer_it_is_given(self):
         done = phase_mod.PhaseOutcome('done', 'OK', 'phase-result', '')
-        for answer, step in (('STEP_6', 'STEP_6'), ('STEP_5_5', 'STEP_5_5'),
+        for answer, step in (('STEP_6', 'STEP_6'), ('STEP_5_5', 'STEP_5'),
                              ('STEP_5', 'STEP_5'), ('', 'STEP_5'),
                              ('STEP_9', 'STEP_5')):
             with mock.patch('subprocess.run', side_effect=AssertionError):
@@ -1360,11 +1391,11 @@ class ReviewTerminalTest(_Base):
         fn = phase_mod.review_terminal_outcome
         self.assertEqual(fn('STEP_4_6', ok, 0, {}), (ok, ok))
         self.assertEqual(fn('STEP_4_6', none, 0, {}), (none, none))
-        result, outcome = fn('STEP_5_5', none, 0, {'PR_FEEDBACK_CYCLE': 1})
-        self.assertEqual((result.result, outcome.detail, outcome.verdict),
-                         ('done', 'cycle#2 reconciled', ''))
-        self.assertEqual(fn('STEP_5_5', none, 1, {})[0].result, 'fail')
-        self.assertEqual(fn('STEP_5_5', stop, 0, {})[0].result, 'fail')
+        self.assertEqual(fn('STEP_4_6', stop, 0, {}), (stop, stop))
+        # No step writes a `cycle#N reconciled` line any more.
+        self.assertEqual(fn('STEP_5_5', none, 0, {'PR_FEEDBACK_CYCLE': 1}),
+                         (none, none))
+        self.assertEqual(phase_mod.REVIEW_TERMINAL_STEPS, ('STEP_4_6',))
 
 
 # ── design D12: nothing that talks to the network runs under the lock ───────

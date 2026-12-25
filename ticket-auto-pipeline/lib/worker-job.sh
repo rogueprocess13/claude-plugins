@@ -22,7 +22,8 @@
 #       branch BRANCH origin/BASE
 #       branch -D BRANCH
 #       push [--no-verify] origin BRANCH
-#       checkout BRANCH
+#       checkout BRANCH                  run as `checkout BRANCH --`: the
+#                                        name is never read as a file
 #       merge origin/BASE
 #       merge --abort
 #       worktree remove PATH --force     PATH in a .ticket-auto/worktrees
@@ -97,6 +98,9 @@ read:*)
 git:*)
   _wj_git_form "$@" || _wj_refuse "git $1 in this form"
   export GIT_TERMINAL_PROMPT=0
+  # With `--` after it git reads the name as a branch only. Without, a name
+  # that is a tracked file and no branch is restored from the index.
+  [ "$1" != checkout ] || set -- "$@" --
   exec git "$@"
   ;;
 rm-worktrees:1)

@@ -285,6 +285,49 @@ test_preexisting_branch() {
 }
 _run "pre-existing branch worktree succeeds" test_preexisting_branch
 
+# A failed `git worktree add` is a failure: no path, no folder, git's reason.
+test_failed_add_is_a_failure() {
+  _setup_fixture
+  # The ticket branch is checked out in the shared clone: git refuses to
+  # check it out a second time.
+  git -C "$FIXTURE_REPO" checkout -q -b "feat/in-use"
+  : >"$FIXTURE_REPO/.env"
+  echo ".env" >"$FIXTURE_REPO/.gitignore"
+
+  local out rc=0 err_file="$FIXTURE_DIR/err"
+  out=$(ensure_worktree "CRE-700" "$FIXTURE_REPO" "feat/in-use" "main" 2>"$err_file") || rc=$?
+  [ "$rc" -ne 0 ] || {
+    echo "  exit 0 although no worktree was made (stdout: $out)" >&2
+    return 1
+  }
+  [ -z "$out" ] || {
+    echo "  a path was printed: $out" >&2
+    return 1
+  }
+  [ ! -e "$REPOS_ROOT/.ticket-auto/worktrees/CRE-700/my-service" ] || {
+    echo "  a folder was left behind" >&2
+    return 1
+  }
+  command grep -q "feat/in-use" "$err_file" || {
+    echo "  no reason on stderr: $(cat "$err_file")" >&2
+    return 1
+  }
+
+  # A base that does not exist, for a branch that does not exist yet.
+  rc=0
+  out=$(ensure_worktree "CRE-701" "$FIXTURE_REPO" "feat/new" "no-such-base" 2>/dev/null) || rc=$?
+  [ "$rc" -ne 0 ] && [ -z "$out" ] || {
+    echo "  missing base: rc=$rc stdout=$out" >&2
+    return 1
+  }
+  [ ! -e "$REPOS_ROOT/.ticket-auto/worktrees/CRE-701/my-service" ] || {
+    echo "  missing base: a folder was left behind" >&2
+    return 1
+  }
+  return 0
+}
+_run "a failed worktree add exits non-zero with no path and no folder" test_failed_add_is_a_failure
+
 # Release non-existent ticket
 test_release_nonexistent() {
   _setup_fixture

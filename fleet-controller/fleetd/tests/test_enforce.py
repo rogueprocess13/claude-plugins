@@ -130,9 +130,16 @@ class Table(unittest.TestCase):
                 self.assertNotEqual(answer.kind, e.HOLD, key)
 
 
+#: The retired comment reconcile step. No table row names it any more, but
+#: an older fleetd's stored position may, so the rule keeps an answer for it.
+RETIRED_STEPS = ['STEP_5_5']
+
+
 def dispatch_steps():
-    return [row['step_id']
-            for row in json.loads(DISPATCH.read_text())['steps']]
+    steps = [row['step_id']
+             for row in json.loads(DISPATCH.read_text())['steps']]
+    assert not set(RETIRED_STEPS) & set(steps), steps
+    return steps + RETIRED_STEPS
 
 
 GOOD = e.Inputs('STEP_4', 'auto', 'simple', 'none', 'none', '', '', 'same',

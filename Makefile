@@ -347,6 +347,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-playwright-scrub.sh
 	bash ticket-auto-pipeline/lib/tests/test-reproduce-plan-secrets.sh
 	bash ticket-auto-pipeline/lib/tests/test-secret-file.sh
+	bash ticket-auto-pipeline/lib/tests/test-secret-patterns.sh
 	bash ticket-auto-pipeline/lib/tests/test-critique-status.sh
 	bash ticket-auto-pipeline/lib/tests/test-critique-no-post.sh
 	bash scripts/tests/test-e2e-preflight.sh
@@ -491,6 +492,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-tmp-trust.sh
 	bash ticket-auto-pipeline/lib/tests/test-skill-ref.sh
 	bash ticket-auto-pipeline/lib/tests/test-skill-references.sh
+	bash ticket-auto-pipeline/lib/tests/test-skill-preamble-fetch.sh
 	bash fleet-controller/lib/tests/test-fleet-plugin-cache.sh
 	bash fleet-controller/lib/tests/test-fleet-skill-locator.sh
 
