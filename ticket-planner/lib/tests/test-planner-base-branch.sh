@@ -149,7 +149,23 @@ for bad in "" -main 'a b' 'a$b' "a'b" 'a`b' a..b a/ a.lock; do
   planner_base_branch_name_valid "$bad" && fail "invalid: '$bad'" "accepted" || pass "invalid: '$bad'"
 done
 
+# The directive checker's rule (ticket-auto-pipeline/docs/branch-directive-schema.md,
+# "Branch Name Rules"): lowercase, at most 99 characters. A name it refuses
+# is refused here, before any ticket exists.
+long99=$(printf 'a%.0s' $(seq 1 99))
+planner_base_branch_name_valid "$long99" && pass "valid: 99 characters" || fail "valid: 99 characters" "rejected"
+for bad in Develop release/V2 "${long99}a"; do
+  planner_base_branch_name_valid "$bad" && fail "invalid: '${bad:0:20}'" "accepted" || pass "invalid: '${bad:0:20}'"
+done
+
+_init INIT-EXPUP main-only
+planner_config_set INIT-EXPUP base-branch Develop >/dev/null
+out=$(planner_base_branch_resolve INIT-EXPUP 2>&1)
+assert_eq "explicit base with an uppercase letter → rc 1" "$?" "1"
+assert_contains "explicit base with an uppercase letter: code" "$out" "BASE_BRANCH_INVALID"
+
 echo "--- argument parsing check/persist ---"
+planner_directive_config_check "Develop" 2>/dev/null && fail "check rejects an uppercase base" "rc 0" || pass "check rejects an uppercase base"
 planner_directive_config_check "main" && pass "check accepts a plain base" || fail "check accepts a plain base" "rc $?"
 planner_directive_config_check "a b" 2>/dev/null && fail "check rejects a bad base" "rc 0" || pass "check rejects a bad base"
 PLANNER_MERGE_POLICY=sometimes planner_directive_config_check "" 2>/dev/null &&
@@ -190,6 +206,24 @@ assert_contains "still ambiguous, never a guess" "$out" "BASE_BRANCH_AMBIGUOUS"
 _init INIT-PBBAD dev-and-main
 assert_eq "an invalid BASE_BRANCH is ignored" \
   "$(BASE_BRANCH='-x;rm' planner_base_branch_resolve INIT-PBBAD)" "develop"
+
+# A project base that is a real git name the directive cannot carry is a
+# stop, not a silent fall back to another branch.
+_repo upper-and-main main Develop
+_init INIT-PBUP upper-and-main
+out=$(BASE_BRANCH=Develop planner_base_branch_resolve INIT-PBUP 2>&1)
+assert_eq "BASE_BRANCH with an uppercase letter → rc 1" "$?" "1"
+assert_contains "BASE_BRANCH with an uppercase letter: code" "$out" "BASE_BRANCH_INVALID"
+assert_contains "BASE_BRANCH with an uppercase letter: fail line" "$(_log INIT-PBUP)" "|META|base-branch-source|fail|BASE_BRANCH_INVALID"
+planner_config_set INIT-PBUP base-branch main >/dev/null
+assert_eq "an explicit base gets past it" "$(BASE_BRANCH=Develop planner_base_branch_resolve INIT-PBUP)" "main"
+
+_repo upper-head main Trunk
+_origin_head upper-head Trunk
+_init INIT-HEADUP upper-head
+out=$(planner_base_branch_resolve INIT-HEADUP 2>&1)
+assert_eq "origin/HEAD with an uppercase letter → rc 1, no guess" "$?" "1"
+assert_contains "origin/HEAD with an uppercase letter: code" "$out" "BASE_BRANCH_UNRESOLVED: no base branch for upper-head=none"
 
 _init INIT-PBEXP main-only dev-and-main
 planner_config_set INIT-PBEXP base-branch main >/dev/null

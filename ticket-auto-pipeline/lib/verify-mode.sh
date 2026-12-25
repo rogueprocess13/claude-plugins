@@ -226,6 +226,7 @@ _verify_mode_signals() {
 # live-backend. See the header for the order.
 verify_mode_shape() {
   case $'\n'"${1:-}" in *$'\n## Decisions'*) set -- "$(_vm_text_without_decisions "${1:-}")" ;; esac
+  case $'\n'"${1:-}" in *$'\n## Verification #'*) set -- "$(_vm_text_without_briefs "${1:-}")" ;; esac
   local _explicit _browser_signals _build_signals _live_backend_signals _test_user_na _env_full_stack _api _api_decl _diff
   _explicit=$(_verify_mode_explicit "$(_verify_mode_norm "${1:-}")")
   if [ -n "$_explicit" ]; then
@@ -328,10 +329,50 @@ _vm_text_without_decisions() {
   printf '%s' "${1:-}"
 }
 
+# _vm_text_without_briefs <text> — the text without the failure briefs that
+# ticket-verify Step 7c5 appends to the plan (remediation-append.sh). The
+# brief is verify's own text ("Snapshot excerpt", "Test user"), never the
+# ticket's, so it must not move the shape of the next attempt. A block
+# starts at a `## Verification #<N>` heading and reaches to the next such
+# heading or the end of the text.
+#   With a `<!-- /REMEDIATION_BRIEF -->` line in it: everything from the
+#     heading through that line is dropped, whatever headings are inside.
+#   With none: it is dropped up to its first other `## ` heading; that
+#     heading and what follows are read.
+#   With neither, at the end of the text: kept as it is. Nothing says where
+#     it ends, and the text after the plan (context.md, the description)
+#     must be read.
+_vm_text_without_briefs() {
+  case $'\n'"${1:-}" in
+  *$'\n## Verification #'*) ;;
+  *)
+    printf '%s' "${1:-}"
+    return 0
+    ;;
+  esac
+  # held: the open block; rest: its part from the first other heading on.
+  local line held="" rest="" in=0 out=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [[ "$line" == '## Verification #'[0-9]* ]]; then
+      out+="$rest"
+      in=1 held="$line"$'\n' rest=""
+    elif [ "$in" = 0 ]; then
+      out+="$line"$'\n'
+    elif [ "$line" = '<!-- /REMEDIATION_BRIEF -->' ]; then
+      in=0 held="" rest=""
+    else
+      held+="$line"$'\n'
+      if [ -n "$rest" ] || [[ "$line" == '## '* ]]; then rest+="$line"$'\n'; fi
+    fi
+  done <<<"${1:-}"
+  printf '%s%s' "$out" "${rest:-$held}"
+}
+
 _vm_found() { case "${1:-0}" in "" | 0) return 1 ;; *) return 0 ;; esac }
 
 verify_mode_gate_profile() {
   case $'\n'"${1:-}" in *$'\n## Decisions'*) set -- "$(_vm_text_without_decisions "${1:-}")" "${@:2}" ;; esac
+  case $'\n'"${1:-}" in *$'\n## Verification #'*) set -- "$(_vm_text_without_briefs "${1:-}")" "${@:2}" ;; esac
   local text="${1:-}" has_nav="${2:-0}" has_user="${3:-0}" shape browser
   shape=$(verify_mode_shape "$text")
   case "$shape" in

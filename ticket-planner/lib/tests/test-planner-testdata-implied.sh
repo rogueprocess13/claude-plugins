@@ -350,6 +350,47 @@ out=$(planner_crosscheck_testdata_tripwires INIT-trip-1)
 assert_contains "rewritten criterion re-raises" "$out" "TEST_DATA_IMPLIED dash.md"
 assert_eq "stale answer is not resolved" "$(planner_testdata_confirm_resolved INIT-trip-1)" ""
 
+# planner_testdata_spec_effective_needs: where an applying exists:/external:
+# answer lands (docs/test-data-source.md: "applies it as the effective Source
+# of the trigger criterion's row"; the function header: "with no such row a
+# `confirm` record is appended"), and that every path returns 0.
+echo "--- effective needs: matched row, no matching row, no applying answer ---"
+N=$(new_init INIT-eff-1)
+cp "${A}/discovery.md" "${N}/discovery.md"
+printf '# Consensus\n' >"${N}/consensus.md"
+EFF_CRIT='The dashboard shows 5 overdue invoices'
+EFF_H=$(planner_testdata_confirm_hash dash "$EFF_CRIT")
+# matched: the one table row repeats the trigger criterion
+spec_none dash "$EFF_CRIT" >"${N}/specs/dash.md"
+planner_testdata_answer_set "${N}/consensus.md" dash "$EFF_H" "exists: staging seed"
+eff=$(planner_testdata_spec_effective_needs INIT-eff-1 "${N}/specs/dash.md")
+assert_eq "matched row: rc 0" "$?" "0"
+assert_eq "matched row: the row takes the answer, nothing is appended" "$(tr '\037' '|' <<<"$eff")" "1|5 overdue invoices|exists|staging seed"
+assert_eq "matched row: no confirm record" "$(grep -c '^confirm' <<<"$eff")" "0"
+# no matching row: the table's only row is about another criterion
+{
+  printf '# dash\n\n## Acceptance Criteria\n\n- [ ] %s\n\n## Verification Notes\n\n' "$EFF_CRIT"
+  printf '| Criterion | Role | Test data | Source | Expected | Verifiable |\n'
+  printf '|-----------|------|-----------|--------|----------|------------|\n'
+  printf '| The page title is shown | any | none | — | ok | yes |\n'
+} >"${N}/specs/dash.md"
+eff=$(planner_testdata_spec_effective_needs INIT-eff-1 "${N}/specs/dash.md")
+assert_eq "no matching row: rc 0" "$?" "0"
+assert_eq "no matching row: the row is kept and one confirm record is appended" \
+  "$(tr '\037' '|' <<<"$eff" | paste -sd';' -)" "1|none||;confirm|5 overdue invoices|exists|staging seed"
+assert_eq "no matching row: exactly one confirm record" "$(grep -c '^confirm' <<<"$eff")" "1"
+# the entities argument form takes the same path
+eff=$(planner_testdata_spec_effective_needs INIT-eff-1 "${N}/specs/dash.md" "$(_planner_testdata_entity_names INIT-eff-1)")
+assert_eq "no matching row, entities passed: same records, rc 0" \
+  "$?:$(tr '\037' '|' <<<"$eff" | paste -sd';' -)" "0:1|none||;confirm|5 overdue invoices|exists|staging seed"
+# no applying answer: a none answer, and no answer line at all
+planner_testdata_answer_set "${N}/consensus.md" dash "$EFF_H" none
+eff=$(planner_testdata_spec_effective_needs INIT-eff-1 "${N}/specs/dash.md")
+assert_eq "none answer: rc 0, rows as the spec has them" "$?:$(tr '\037' '|' <<<"$eff")" "0:1|none||"
+printf '# Consensus\n' >"${N}/consensus.md"
+eff=$(planner_testdata_spec_effective_needs INIT-eff-1 "${N}/specs/dash.md")
+assert_eq "no answer: rc 0, rows as the spec has them" "$?:$(tr '\037' '|' <<<"$eff")" "0:1|none||"
+
 echo "--- synth marker and enabler exemptions ---"
 E=$(new_init INIT-trip-2)
 printf '# td\n\n%s\n\n## Acceptance Criteria\n\n- [ ] Shows 5 invoices.\n' "$PLANNER_TESTDATA_SYNTH_MARKER" >"${E}/specs/td.md"

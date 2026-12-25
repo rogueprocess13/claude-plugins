@@ -96,8 +96,8 @@ esac
 case "\$*" in
 *"/merge -X PUT"*) [ "\$(cat "$ws/merge")" = ok ]; exit \$? ;;
 # merge-at-reviewed-commit (0.226.0): the head commit and base read before
-# the merge. No case has a META|pr-reviewed record, so each merges at this
-# live head with the one-release warn line.
+# the merge. Every case's review run recorded this head (since 0.230.0 a log
+# with no record never merges).
 *"--json headRefOid,baseRefName"*) printf '{"headRefOid":"%s","baseRefName":"main"}\n' "\$(cat "$ws/oid")"; exit 0 ;;
 esac
 exit 0
@@ -123,11 +123,10 @@ EOF
       if [ "$labels" != - ]; then
         for l in ${labels//,/ }; do echo "2026-07-01T09:10:00Z|META|outcome-label|info|$l"; done
       fi
-      # A review run that pipeline 0.225.0 made, with no reviewed-commit
-      # record (merge-at-reviewed-commit D1 option A: such a log merges at
-      # the live head with the warn line, as these cases were recorded).
-      echo '2026-07-01T09:00:00Z|META|version|info|{"ticket_auto":"0.225.0"}'
+      # A review run that recorded the live head (merge-at-reviewed-commit;
+      # recorded again for 0.230.0, when the old warn merge was removed).
       echo '2026-07-01T09:20:00Z|PR-REVIEW|find-pr|start|Finding PR'
+      echo "2026-07-01T09:20:01Z|META|pr-reviewed|info|acme/app#12 $(cat "$ws/oid") main"
     } >"$log"
     local n
     n=$(wc -l <"$log")

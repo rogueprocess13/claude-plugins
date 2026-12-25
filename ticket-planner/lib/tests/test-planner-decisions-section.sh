@@ -351,6 +351,57 @@ if need "$name" planner_ticket_body_compose_with; then
   done
 fi
 
+# ── 8. An initiative that cannot be resolved ──────────────────────────────────
+
+echo "=== unresolvable initiative ==="
+
+# A well-formed id with no folder, and an id the validator refuses.
+name="unresolvable: the ticket section is rc 1, no section, one stderr line"
+if need "$name" planner_decisions_section; then
+  for bad in INIT-1700000000-0499 INIT-does-not-exist; do
+    rc=0
+    out=$(planner_decisions_section "$bad" one 2>"${WORK}/unres.err") || rc=$?
+    check "$name (${bad})" "${rc}|${out}|$(cat "${WORK}/unres.err")" \
+      "1||planner-decisions-report: cannot resolve initiative ${bad}"
+  done
+fi
+
+name="unresolvable: the epic section is rc 1, no section, one stderr line"
+if need "$name" planner_decisions_epic_section; then
+  for bad in INIT-1700000000-0499 INIT-does-not-exist; do
+    rc=0
+    out=$(planner_decisions_epic_section "$bad" 2>"${WORK}/unres.err") || rc=$?
+    check "$name (${bad})" "${rc}|${out}|$(cat "${WORK}/unres.err")" \
+      "1||planner-decisions-report: cannot resolve initiative ${bad}"
+  done
+fi
+
+# The block reads the marker from the same folder the section resolves, so no
+# input makes the section fail for a marked initiative. The section is
+# replaced by one that fails (in a subshell); the block and the composer are
+# the real ones.
+name="a marked initiative whose section cannot render"
+if need "$name" planner_ticketgen_decisions_block planner_epicgen_decisions_block planner_ticketgen_body; then
+  got=$(
+    planner_decisions_section() { return 1; }
+    planner_decisions_epic_section() { return 1; }
+    rc=0
+    out=$(planner_ticketgen_decisions_block "$MARKED" one 2>/dev/null) || rc=$?
+    printf 'block=%s:%s ' "$rc" "$out"
+    rc=0
+    out=$(planner_epicgen_decisions_block "$MARKED" 2>/dev/null) || rc=$?
+    printf 'epic=%s:%s ' "$rc" "$out"
+    rc=0
+    out=$(planner_ticketgen_body "$MARKED" CRE-10 one 2>/dev/null) || rc=$?
+    printf 'body=%s:%s' "$rc" "$out"
+  )
+  check "$name: both blocks are rc 1 and TicketGen composes no body" "$got" "block=1: epic=1: body=1:"
+  rc=0
+  out=$(planner_ticketgen_body "$MARKED" CRE-10 one 2>/dev/null) || rc=$?
+  check "$name: control, the same call composes with the real section" \
+    "${rc}:$(grep -c '^## Decisions$' <<<"$out")" "0:1"
+fi
+
 [ -n "$CAPTURE" ] && echo "captured goldens into ${GOLD}"
 echo ""
 echo "Results: ${PASS} passed, ${FAIL} failed"

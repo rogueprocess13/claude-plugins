@@ -935,6 +935,26 @@ if need "$name" planner_acpre_facts; then
   check "$name" "${cached}|${fresh_out}" "2147483647|9223372036854775807"
 fi
 
+name="cache: a scan's file gets its name only when the scan is complete"
+if need "$name" _planner_acpre_entity_scan; then
+  export PLANNER_ACPRE_CACHE_DIR="${WORK}/acp-cache-atomic"
+  mkdir -p "$PLANNER_ACPRE_CACHE_DIR"
+  # A stub extractor: it records whether a reader could already see a
+  # scan-<key> file while the scan is still writing.
+  _acp_probe() {
+    find "$PLANNER_ACPRE_CACHE_DIR" -name 'scan-*' ! -name '*.tmp' | grep -q . && : >"${WORK}/acp-early"
+    printf 'probe\tfact\t-\n'
+  }
+  rm -f "${WORK}/acp-early"
+  probe_out=$(PLANNER_ACPRE_EXTRACTORS=_acp_probe _planner_acpre_entity_scan "$FX" "$CL" invoice fx)
+  early=no
+  [ ! -e "${WORK}/acp-early" ] || early=yes
+  left=$(find "$PLANNER_ACPRE_CACHE_DIR" -type f | sed 's|.*/||; s/-.*//' | LC_ALL=C sort | tr '\n' ' ')
+  again=$(PLANNER_ACPRE_EXTRACTORS=false _planner_acpre_entity_scan "$FX" "$CL" invoice fx)
+  unset PLANNER_ACPRE_CACHE_DIR
+  check "$name" "${early}|${left}|${probe_out}|${again}" "no|scan |${probe_out}|${probe_out}"
+fi
+
 echo "=== facts awk portability ==="
 
 facts_all() {
@@ -962,6 +982,41 @@ if need "$name" planner_acpre_facts; then
   else
     echo "  SKIP $name (mawk not installed)"
   fi
+fi
+
+echo "=== fallback caps at the limit ==="
+
+# A tree whose anchor folder names nothing, so both extractors fall back to
+# the whole repository: exactly 2 `@Entity` files and exactly 2 changelogs.
+name="facts: the entity and changelog fallback caps scan at the limit and stop one above it"
+if need "$name" planner_acpre_facts; then
+  LT="${REPOS_ROOT}/atlimit"
+  mkdir -p "${LT}/anchor" "${LT}/ent" "${LT}/db"
+  printf 'n\n' >"${LT}/anchor/readme.txt"
+  printf '@Entity\npublic class Invoice {\n  @Id\n  private Long id;\n}\n' >"${LT}/ent/Invoice.java"
+  printf '@Entity\npublic class Customer {\n  @Id\n  private Long id;\n}\n' >"${LT}/ent/Customer.java"
+  cat >"${LT}/db/001.xml" <<'EOF'
+<databaseChangeLog>
+    <changeSet id="1" author="t">
+        <createTable tableName="invoice">
+            <column name="id" type="bigint">
+                <constraints primaryKey="true"/>
+            </column>
+        </createTable>
+    </changeSet>
+</databaseChangeLog>
+EOF
+  printf '<databaseChangeLog>\n</databaseChangeLog>\n' >"${LT}/db/002.xml"
+  lim() { PLANNER_ACPRE_ENTITY_MAX_FILES="$1" planner_acpre_facts "$LT" anchor invoice.id atlimit 2>/dev/null || true; }
+  at=$(lim 2)
+  check "$name: at the limit nothing is unchecked" "$(grep -c "^unchecked" <<<"$at" || true)" "0"
+  check "$name: at the limit both sources give the fact" \
+    "$(grep "^nullable${TAB}no${TAB}" <<<"$at" | cut -f3 | cut -d: -f1 | LC_ALL=C sort | tr '\n' ' ')" \
+    "atlimit/db/001.xml atlimit/ent/Invoice.java "
+  check "$name: one above the limit" "$(lim 1 | grep "^unchecked" || true)" \
+    "unchecked${TAB}more than 1 changelog files in the repository${TAB}-
+unchecked${TAB}more than 1 entity files in the repository${TAB}-"
+  check "$name: one above the limit gives no fact" "$(lim 1 | grep -c "^nullable" || true)" "0"
 fi
 
 echo ""

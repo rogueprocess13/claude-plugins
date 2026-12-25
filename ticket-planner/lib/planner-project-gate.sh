@@ -109,7 +109,10 @@ planner_project_gate_check() {
   if [ "$match_count" = "1" ]; then
     local safe_name
     safe_name=$(printf '%s' "$candidates" | tr '|' ' ')
-    planner_state_write "$initiative_id" "EpicGen" "project" "fail" \
+    # A META line, not an `EpicGen|…|fail`: the gate gives the same answer on
+    # every try, so the stop is not a failed attempt and takes nothing from
+    # the retry budget. planner_project_gate_held reads it back.
+    planner_state_write "$initiative_id" "META" "project-gate" "warn" \
       "no project configured but team project '${safe_name}' matches this initiative — confirm with --project '${safe_name}' or opt out with --no-project"
     echo "ERROR: EpicGen stopped — no --project was set, but the team project '${safe_name}' matches this initiative." >&2
     echo "Confirm it:  /ticket-planner resume ${initiative_id} --create --project '${safe_name}'" >&2
@@ -122,4 +125,43 @@ planner_project_gate_check() {
   planner_state_write "$initiative_id" "EpicGen" "project" "skip" \
     "no project configured — ${count} project(s) on team, ${match_count} matched; pass --project or --no-project to silence this"
   return 0
+}
+
+# Is Epic Gen stopped on the project gate right now?
+#
+# True while the gate's stop line is the latest project line of the log (no
+# later `EpicGen|project|…` pass or skip) and neither --project nor
+# --no-project has been recorded since. Read by `planner_dispatch_gate post`
+# (the dispatch loop halts instead of retrying Epic Gen) and by the stop
+# describer.
+#
+# Usage: planner_project_gate_held <initiative_id>
+# Output: the candidate project name. Returns: 0 held, 1 not held.
+planner_project_gate_held() {
+  local initiative_id="$1" log last candidate
+  [ -n "$(planner_config_get "$initiative_id" "linear-project")" ] && return 1
+  [ "$(planner_config_get "$initiative_id" "no-project")" = "true" ] && return 1
+  log=$(planner_state_log "$initiative_id") || return 1
+  [ -f "$log" ] || return 1
+  last=$(grep -E '^[^|]*\|(META\|project-gate|EpicGen\|project)\|' "$log" 2>/dev/null | tail -1)
+  case "$last" in
+  *"|META|project-gate|warn|"*"matches this initiative"*) ;;
+  *) return 1 ;;
+  esac
+  candidate=$(printf '%s' "$last" | sed -n "s/.*team project '\(.*\)' matches this initiative.*/\1/p")
+  [ -n "$candidate" ] || return 1
+  printf '%s\n' "$candidate"
+}
+
+# The halt report of the stop above (stdout), for the dispatch loop.
+# Usage: planner_project_gate_halt_report <initiative_id> <candidate>
+planner_project_gate_halt_report() {
+  local initiative_id="$1" candidate="$2"
+  echo "Epic Gen stopped at the project gate: no --project was set, but the team project '${candidate}' matches this initiative."
+  echo ""
+  echo "The planner never picks a project by itself. Nothing was retried."
+  echo ""
+  echo "Confirm it:  /ticket-planner resume ${initiative_id} --create --project '${candidate}'"
+  echo "Or opt out:  /ticket-planner resume ${initiative_id} --create --no-project"
+  echo "Raw log:     grep 'META|project-gate|warn' $(planner_state_log "$initiative_id")"
 }
