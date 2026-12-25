@@ -70,6 +70,11 @@ questions over Slack, say:
    assessment as quoted data, re-assesses and re-scores, then seals or writes
    `round-2.hold`.
 
+One `--id` is one run. `--emit-questions` in a work directory whose round 1 was
+already answered is refused (`ROUND_1_ALREADY_ANSWERED`, no hold is written; the
+assessment and score in that directory are already the new brief's): start the new
+run with a new `--id`.
+
 When the round cap is reached and a critical dimension is still unresolved, the next
 hold is one operator question — `seal-with-gaps` or `abort` — instead of a silent
 seal. A seal with gaps lists them under Open Gaps and is never `ready`.

@@ -336,6 +336,42 @@ else
   fail "abort: recorded, state is aborted" "$out"
 fi
 
+echo "=== a round-1 emit in a used work dir ==="
+
+# The work dir of a run whose round 1 was answered. A new run's round-1 emit
+# there would keep the old run's answered record, so its own answers could
+# never fold. The emit refuses and names the way out; nothing is written.
+new_work used
+grill_hold_emit "$W" 1 3 "$SCRATCH/used-export" >/dev/null
+answers "$SCRATCH/used-r1.json" 1 client "r1-q1=finance analysts" "r1-q2=under a minute"
+grill_answers_fold "$W" "$SCRATCH/used-r1.json" >/dev/null 2>&1
+before=$(snapshot "$W")
+before_export=$(snapshot "$SCRATCH/used-export")
+out=$(grill_hold_emit "$W" 1 3 "$SCRATCH/used-export" 2>"$SCRATCH/err")
+rc=$?
+if [ "$rc" -eq 1 ] && [ -z "$out" ] && grep -q 'ROUND_1_ALREADY_ANSWERED' "$SCRATCH/err" &&
+  grep -q -- 'a new --id' "$SCRATCH/err" && [ "$(wc -l <"$SCRATCH/err")" -eq 1 ] &&
+  [ "$(snapshot "$W")" = "$before" ] && [ "$(snapshot "$SCRATCH/used-export")" = "$before_export" ]; then
+  pass "round 1 already answered: the round-1 emit refuses, names a new --id, writes nothing"
+else
+  fail "round 1 already answered: the round-1 emit refuses, names a new --id, writes nothing" "rc=$rc out=$out err=$(cat "$SCRATCH/err")"
+fi
+out=$(grill_hold_cap_emit "$W" 1 1 2>"$SCRATCH/err")
+rc=$?
+if [ "$rc" -eq 1 ] && [ -z "$out" ] && grep -q 'ROUND_1_ALREADY_ANSWERED' "$SCRATCH/err" && [ "$(snapshot "$W")" = "$before" ]; then
+  pass "round 1 already answered: the round-1 cap question refuses the same way"
+else
+  fail "round 1 already answered: the round-1 cap question refuses the same way" "rc=$rc out=$out err=$(cat "$SCRATCH/err")"
+fi
+# The run itself goes on: round 2 is emitted in the same work dir.
+jq '.round = 2' "$W/assessment.json" >"$W/a.tmp" && mv "$W/a.tmp" "$W/assessment.json"
+score "$W"
+if grill_hold_emit "$W" 2 3 >/dev/null 2>&1 && [ -f "$W/round-2.hold" ]; then
+  pass "round 1 already answered: round 2 is emitted as before"
+else
+  fail "round 1 already answered: round 2 is emitted as before" "$(ls "$W")"
+fi
+
 echo "=== a fold cut short ==="
 
 # The fold stops after assessment.json is written and before state.json

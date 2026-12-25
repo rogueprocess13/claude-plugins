@@ -20,6 +20,10 @@
 #   grill_work_dir [--id <id>] <brief>     resolve (never create) the work dir
 #   grill_hold_emit <work_dir> <round> <max_rounds> [export_dir]
 #                                          round-N.hold + state.json from result.json
+#                                          (round 1 is refused, rc 1
+#                                          ROUND_1_ALREADY_ANSWERED, in a work
+#                                          dir whose round 1 was answered: an
+#                                          earlier run's; pass a new --id)
 #   grill_hold_cap_emit <work_dir> <round> <max_rounds> [export_dir]
 #                                          the round-cap operator question
 #   grill_answers_fold <work_dir> <answers.json>
@@ -230,6 +234,23 @@ grill_hold_sealed() {
 
 # ── emit ──────────────────────────────────────────────────────────────────────
 
+# _grill_round1_unused <work_dir> <round> — rc 1, one stderr line and nothing
+# written when <round> is 1 and state.json already holds answers for round 1:
+# the work directory belongs to an earlier run. A new round 1 there would keep
+# that run's answered record, so its own answers could never fold; and with
+# the record cleared, the earlier run's answers file would fold into the new
+# run (question ids are fixed by position). The way out is a work directory
+# of its own. An emit of round 1 again BEFORE it is answered is not refused.
+_grill_round1_unused() {
+  local work_dir="$1" round="$2"
+  [ "$round" = "1" ] && [ -f "${work_dir}/state.json" ] || return 0
+  if jq -e '(.answered // {}) | has("1")' "${work_dir}/state.json" >/dev/null 2>&1; then
+    echo "grill-me: ROUND_1_ALREADY_ANSWERED: ${work_dir} holds the answers of an earlier run's round 1 — nothing emitted; start this run in a work directory of its own (pass a new --id)" >&2
+    return 1
+  fi
+  return 0
+}
+
 # grill_hold_emit <work_dir> <round> <max_rounds> [export_dir]
 # One client question per ranked question in result.json, bound to
 # grill:<dimension>. Question ids are r<round>-q<rank>, so the same result
@@ -241,6 +262,7 @@ grill_hold_emit() {
     echo "grill-me: no result.json in ${work_dir}" >&2
     return 1
   }
+  _grill_round1_unused "$work_dir" "$round" || return 1
 
   local questions dims state
   questions=$(jq -c --arg round "$round" '
@@ -281,6 +303,7 @@ grill_hold_emit() {
 grill_hold_cap_emit() {
   local work_dir="$1" round="$2" max_rounds="$3" export_dir="${4:-}"
   local result="${work_dir}/result.json" unresolved state q
+  _grill_round1_unused "$work_dir" "$round" || return 1
   unresolved=$(_grill_unresolved_critical "$work_dir") || return 1
   q=$(jq -nc --arg round "$round" --arg unresolved "$unresolved" --arg max "$max_rounds" '{
     id: "r\($round)-cap",
