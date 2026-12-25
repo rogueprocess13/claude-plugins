@@ -1818,6 +1818,50 @@ test_flow_verdict_gate_unarmed_is_loud() {
   }
 }
 
+# A LOG_FILE that names no file (a relative path used from another folder, a
+# mistyped --log-file) is "no pipeline log" too: flow.sh itself creates the
+# file before the gate, so the gate read a log with no verdict and said
+# nothing while the real log held a FAIL.
+test_flow_verdict_gate_missing_log_is_unarmed_and_loud() {
+  local tmpdir
+  tmpdir=$(mktemp -d)
+  mkdir -p "$tmpdir/logs" "$tmpdir/elsewhere/logs"
+  _flow_verdict_manifest "$tmpdir/repos" WIL-99
+  _write_fail_verdict_line "$tmpdir/logs/WIL-99-pipeline.log"
+
+  local rc=0 err wrong="$tmpdir/elsewhere/logs/WIL-99-pipeline.log"
+  err=$(cd "$tmpdir/elsewhere" && env -u TAP_LOG FLEET_FENCE_ENFORCE=false FLEET_BOARD_DRIVERS=none \
+    CLAUDE_SKILLS_LIB="$PLUGIN_DIR/lib" LOG_FILE="./logs/WIL-99-pipeline.log" \
+    TICKET_FLOW_LOCK_DIR="$tmpdir/logs" REPOS_ROOT="$tmpdir/repos" \
+    FLEET_PIPELINE_LOG_DIR="$tmpdir/logs" \
+    "$FLOW_SH" WIL-99 pr-review-pass-uat 2>&1 >/dev/null) || rc=$?
+  local logged=1
+  grep -q '|META|verdict-gate|warn|UNARMED trigger=pr-review-pass-uat — the pipeline log did not exist' "$wrong" && logged=0
+  rm -rf "$tmpdir"
+  [ "$rc" -eq 0 ] && [ "$logged" -eq 0 ] && grep -q 'verdict gate UNARMED' <<<"$err" || {
+    echo "rc=$rc logged=$logged stderr=$err"
+    return 1
+  }
+}
+
+# An existing log with no verdict in it is armed and passes without a warning.
+test_flow_verdict_gate_existing_log_is_not_unarmed() {
+  local tmpdir
+  tmpdir=$(mktemp -d)
+  mkdir -p "$tmpdir/logs"
+  _flow_verdict_manifest "$tmpdir/repos" WIL-99
+  : >"$tmpdir/logs/WIL-99-pipeline.log"
+  local rc=0 err
+  err=$(_flow_run "$tmpdir" WIL-99 pr-review-pass-uat 2>&1 >/dev/null) || rc=$?
+  local logged=0
+  grep -q 'UNARMED' "$tmpdir/logs/WIL-99-pipeline.log" || logged=1
+  rm -rf "$tmpdir"
+  [ "$rc" -eq 0 ] && [ "$logged" -eq 1 ] && ! grep -q 'UNARMED' <<<"$err" || {
+    echo "rc=$rc logged=$logged stderr=$err"
+    return 1
+  }
+}
+
 # ── generation fence, end to end (review ARCH-1 / QA-1 / QA-12) ─────────────
 # _flow_run hard-codes FLEET_FENCE_ENFORCE=false, so nothing exercised the
 # fence through flow.sh. These run with enforcement ON and a real fence
@@ -2185,6 +2229,8 @@ for fn in \
   test_flow_verdict_gate_override_then_no_block_allowed \
   test_flow_verdict_gate_override_then_fresh_block_refused \
   test_flow_verdict_gate_unarmed_is_loud \
+  test_flow_verdict_gate_missing_log_is_unarmed_and_loud \
+  test_flow_verdict_gate_existing_log_is_not_unarmed \
   test_flow_fence_env_generation_above_fence_allowed \
   test_flow_fence_env_generation_superseded_refused \
   test_flow_fence_worker_without_generation_refused \

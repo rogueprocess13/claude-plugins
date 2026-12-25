@@ -199,6 +199,11 @@ if [ -n "$LOG_FILE" ] && ! $DRY_RUN; then
     source "$LIB_DIR/log-route.sh" 2>/dev/null || true
   ! declare -f log_route_for_ticket >/dev/null 2>&1 || LOG_FILE=$(log_route_for_ticket "$TICKET_ID" "$LOG_FILE")
 fi
+# Whether the log was there before this run wrote to it: the schema header
+# below creates a missing one, and the verdict gate must not take that new
+# file for a log with no verdict in it.
+_LOG_WAS_THERE=false
+[ -z "$LOG_FILE" ] || [ ! -f "$LOG_FILE" ] || _LOG_WAS_THERE=true
 
 # --dry-run is side-effect free (review QA-4): no log lines, no heartbeat,
 # no manifest bootstrap, no pending-event replay. Every writer below checks
@@ -672,9 +677,12 @@ _verdict_gate=$(echo "$def" | jq -r '.verdict_gate // false')
 # verifier-result.sh predating the reader, the gate cannot see any verdict.
 # The transition still goes through (absence of evidence is not failure),
 # but stderr and the heartbeat say the gate did not run.
-if [ "$_verdict_gate" = "true" ] && { [ -z "${LOG_FILE:-}" ] || ! declare -f verifier_latest_verdict >/dev/null 2>&1; }; then
+if [ "$_verdict_gate" = "true" ] && { ! $_LOG_WAS_THERE || ! declare -f verifier_latest_verdict >/dev/null 2>&1; }; then
   _unarmed_why="no pipeline log (LOG_FILE/TAP_LOG unset)"
-  [ -n "${LOG_FILE:-}" ] && _unarmed_why="verifier_latest_verdict not loaded"
+  if [ -n "${LOG_FILE:-}" ]; then
+    _unarmed_why="verifier_latest_verdict not loaded"
+    $_LOG_WAS_THERE || _unarmed_why="the pipeline log did not exist before this run (${LOG_FILE//|/ })"
+  fi
   echo "flow.sh: WARNING — verdict gate UNARMED for '${TRIGGER}' on ${TICKET_ID}: ${_unarmed_why}; no verifier-result was checked" >&2
   _log "META|verdict-gate|warn|UNARMED trigger=${TRIGGER} — ${_unarmed_why}"
   _hb_gate "verdict-gate" "warn" "verdict gate unarmed: ${_unarmed_why}" "$(_hb_detail ticket "$TICKET_ID" trigger "$TRIGGER")"
