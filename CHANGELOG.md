@@ -17,6 +17,16 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.230.5 (2026-12-25)
+
+fleet-controller 0.146.5. The pull request review, its comments and epic branches do what their docs say.
+
+- **A person's comment after a passed review no longer starts work.** A comment by an owner, member or collaborator on a pull request after the review passed no longer starts an agent or a rework cycle. The pipeline writes one notice (`META|pr-comment-notice`, and one fleetd message) and goes on. To have the change made, log a follow-up ticket with `/ticket-create`. The PR comment reconcile step (`STEP_5_5`) and its gate-stop `PR_FEEDBACK_EXHAUSTED` are removed; both stay readable in older logs. fleetd's message needs this pipeline release (`fleet-controller/requires.tsv`); with an older pipeline it still sends one notice, without the pull request's name.
+- **A self-merged ticket shows Done one poll later.** A ticket whose pull request the pipeline merges itself is now closed by the merge-poll pass that sees the merge, not at the end of the review. Expect a wait of one poll. `pr-review-pass-done` is no longer fired by any pipeline step.
+- **A review with gaps stops when its findings comment could not be posted.** After 3 tries the step fails with `PR-REVIEW|post-findings|fail|comment not posted (3 tries)`. Before, the run went on and `ticket-pr-iterate` found no gaps to fix. A passing review with no comment gets one `META|pr-review-comment|warn` line and stands.
+- **`ticket-pr-iterate` reads findings from trusted accounts only.** The findings come from the pipeline's own account, `github-actions[bot]`, or an owner, member or collaborator of the repository. Comments by other accounts are left out and counted on stderr.
+- **A changed epic branch name is said.** `ticket-auto` prints one warning when an epic's branch name in its description differs from the one first resolved. Nothing else changes.
+
 ## 0.230.4 (2026-12-25)
 
 fleet-controller 0.146.4. fleetd's store, plan reads and hook records do what their docs say. No pipeline script changes.
