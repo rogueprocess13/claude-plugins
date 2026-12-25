@@ -335,7 +335,25 @@ test_empty_cursor_file_drains_nothing() {
   [ "$rc" -eq 1 ] && [ "$calls" -eq 0 ]
 }
 
+# A cursor write that fails after the driver applied an entry stops the
+# drain at that entry and is reported: the drain does not go on and say 0.
+test_cursor_write_failure_stops_the_drain() {
+  _setup
+  local i dir rc=0 calls err
+  for i in 1 2 3; do emit_event T-W gate-held '{"reason":"a"}' >/dev/null; done
+  dir=$(_counting_driver)
+  err=$(
+    board_cursor_advance() { return 1; }
+    OUTBOX_DRAIN_DRIVER_DIR_OVERRIDE="$dir" outbox_drain_ticket T-W 2>&1 >/dev/null
+  ) || rc=$?
+  calls=0
+  if [ -f "$_ws/driver-calls" ]; then calls=$(wc -l <"$_ws/driver-calls"); fi
+  rm -rf "$dir"
+  _teardown
+  [ "$rc" -eq 1 ] && [ "$calls" -eq 1 ] && grep -q 'cursor write failed for T-W/linear' <<<"$err"
+}
 _run "an empty cursor file drains nothing" test_empty_cursor_file_drains_nothing
+_run "a failed cursor write stops the drain at that entry, exit 1" test_cursor_write_failure_stops_the_drain
 
 echo ""
 echo "=== $PASS passed, $FAIL failed ==="
