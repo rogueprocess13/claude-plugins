@@ -171,7 +171,25 @@ _fr_trigger_safe="${_fr_trigger_safe//\\/}"
 
 _fr_ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
+# GitHub #904: a log named for another ticket is swapped for this ticket's own
+# log (lib/log-route.sh), as flow.sh does for its own lines. Done once: before
+# flow.sh runs, so both write to one log with one misroute line, or, in a dry
+# run (flow.sh writes nothing then), only when a failure line is written.
+_fr_routed=false
+_fr_route() {
+  ! $_fr_routed || return 0
+  _fr_routed=true
+  [ -n "$_fr_log_file" ] || return 0
+  if ! declare -f log_route_for_ticket >/dev/null 2>&1 && [ -f "${FLOW_RUN_DIR}/log-route.sh" ]; then
+    # shellcheck source=log-route.sh
+    source "${FLOW_RUN_DIR}/log-route.sh" 2>/dev/null || true
+  fi
+  ! declare -f log_route_for_ticket >/dev/null 2>&1 ||
+    _fr_log_file=$(log_route_for_ticket "$_fr_tid" "$_fr_log_file")
+}
+
 _fr_log() {
+  _fr_route
   [ -n "$_fr_log_file" ] || return 0
   wz_append "$_fr_log_file" "$(_fr_ts)|$1" 2>/dev/null || true
 }
@@ -186,6 +204,11 @@ _fr_report() {
   echo "FLOW_RC=$1"
   echo "FLOW_GATE_BLOCKED=$2"
 }
+
+case " ${_fr_pass[*]} " in
+*" --dry-run "*) ;;
+*) _fr_route ;;
+esac
 
 # ── Resolve flow.sh ──────────────────────────────────────────────────────────
 # "In the script root": this file's own folder is <FLEET_SCRIPT_ROOT>/lib, by
