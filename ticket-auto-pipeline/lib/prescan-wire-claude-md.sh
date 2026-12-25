@@ -86,7 +86,7 @@ _wire_index_cross_repo_row() {
     {
       print
       if ($0 == marker) { in_topic = 1 }
-      else if (in_topic && $0 ~ /^\|-+\|-+\|$/ && !inserted) {
+      else if (in_topic && $0 ~ /^\|[- ]+\|[- ]+\|$/ && !inserted) {
         print row
         inserted = 1
         in_topic = 0
