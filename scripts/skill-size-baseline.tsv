@@ -60,7 +60,7 @@ ticket-auto-pipeline/personas/specializers/testdata/sql.md	1965	22
 ticket-auto-pipeline/personas/specializers/testdata/ui-forms.md	1819	22
 ticket-auto-pipeline/skills/adr-gate/SKILL.md	1510	16
 ticket-auto-pipeline/skills/app-knowledge/SKILL.md	1220	13
-ticket-auto-pipeline/skills/guidance-extractor/SKILL.md	7073	97
+ticket-auto-pipeline/skills/guidance-extractor/SKILL.md	7044	97
 ticket-auto-pipeline/skills/nav-hints/SKILL.md	2944	58
 ticket-auto-pipeline/skills/skill-docs/SKILL.md	5168	177
 # exception: pending reduction, skill-size programme changes 3-5
@@ -108,7 +108,7 @@ ticket-auto-pipeline/skills/ticket-pr-iterate/SKILL.md	10027	224
 # allow-growth: #858 — Step 5 adds one row per match region from design-ref.sh review (+441 bytes, 0.179.0)
 # allow-growth: merge-at-reviewed-commit slice A — Step 4 records the reviewed commit for one pull request (pr-set.sh diff --record) and Steps 4.5 and 6b use it (+371 bytes, 0.226.0; then the begin marker and the old-run version rule)
 # allow-growth: agent-assumed-questions slice B (0.227.0) — the checklist uses a changed criterion's new wording and checks the code follows every recorded assumption
-ticket-auto-pipeline/skills/ticket-pr-review/SKILL.md	21051	366
+ticket-auto-pipeline/skills/ticket-pr-review/SKILL.md	20989	365
 ticket-auto-pipeline/skills/ticket-prescan/SKILL.md	17107	265
 ticket-auto-pipeline/skills/ticket-qa/SKILL.md	3728	80
 # allow-growth: epic-walkthrough — one usage line for `--epic <EPIC-ID>` (+133 bytes)

@@ -422,13 +422,12 @@ class MergeRuleTableTest(_Base):
                 log = self._log()
                 self.assertEqual(bool(merges), _merge_rule.merges(want), log)
                 # merge-at-reviewed-commit (D5): never --auto, every merge
-                # bound to its commit; the warn line only on `yes-warn`.
+                # bound to its commit; never the old warn line (task 6.8).
                 self.assertFalse([m for m in merges if '--auto' in m], log)
                 for m in merges:
                     self.assertTrue('--match-head-commit ' in m
                                     or ' -f sha=' in m, m)
-                self.assertEqual(orchestration.REVIEWED_WARN_LINE in log,
-                                 want == 'yes-warn', log)
+                self.assertNotIn('reviewed-commit-unrecorded', log)
                 if want == 'rereview':
                     self.assertRegex(log, r'\|META\|pr-auto-merge\|skip\|'
                                      r'REVIEWED_[A-Z_]+: ')
@@ -1334,22 +1333,11 @@ class RereviewRouteTest(_Base):
         self.assertEqual(counters['ITERATION'], 0)
         self.assertEqual(counters['REREVIEW_CYCLE'], 1)
 
-    def test_a_log_with_no_record_merges_with_the_warn_line(self):
-        # D1 option A, this release (task 4.6): no META|pr-reviewed line at
-        # all, in a review run pipeline 0.225.4 made, merges at the live head
-        # and says so; no re-review.
-        self._ticket(reviewed='none-old')
-        decision = self._act()
-        self.assertEqual(decision.step_id, 'STEP_5')
-        self.assertEqual(len(self._gh_calls('pr merge')), 1)
-        self.assertIn('|META|merge-rule|warn|reviewed-commit-unrecorded: '
-                      'merged at the live head', self._log())
-        self.assertNotIn('|META|rereview|', self._log())
-
-    def test_a_new_run_with_no_record_goes_back_to_review(self):
-        # A review run of 0.226.0 (or one whose version cannot be read)
-        # whose record step failed: no merge, back to the PR review.
-        for reviewed in ('none-new', 'none'):
+    def test_a_log_with_no_record_goes_back_to_review(self):
+        # Task 6.8: no record is a re-review for every log, an old one
+        # (a review run pipeline 0.225.4 made) too: no merge, no person,
+        # back to the PR review.
+        for reviewed in ('none-old', 'none-new', 'none'):
             with self.subTest(reviewed=reviewed):
                 self._ticket(reviewed=reviewed)
                 decision = self._act()
