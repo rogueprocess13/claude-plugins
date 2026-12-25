@@ -311,7 +311,7 @@ Use this priority chain (stop at first match):
 
 **If no test user is found:**
 
-- **If `--from-auto`**: abort with FAIL. Do not launch the browser. Post a Linear comment:
+- **If `--from-auto`**: stop with `VERDICT: BLOCK`. Do not launch the browser. Post a Linear comment:
   ```
   ⚠️ Cannot verify: no test user found. Resolution chain exhausted — no user in --user flag, notes.md, context.md, ticket description, or test-users.json catalog. Add a test user to the ticket (e.g. "**User:** user@example.com") or provide --user.
   ```
@@ -319,12 +319,12 @@ Use this priority chain (stop at first match):
   ```bash
   bash ~/.claude/skills/lib/plog.sh VERIFY pre-flight fail "No test user found"
   ```
-  This is a SKIP exit that does not route through Step 5/6/7 — if Step 1.6a3 acquired the verify lock (browser/live-backend modes), release it first:
+  This exit does not route through Step 5/6/7 — if Step 1.6a3 acquired the verify lock, release it first:
   ```bash
   source "$HOME/.claude/skills/lib/verify-lock.sh" 2>/dev/null || true
   verify_lock_release "{TICKET-ID}"
   ```
-  Exit with SKIP (no failure — the ticket needs human input).
+  End with the PHASE_RESULT block (§ 6): `VERDICT: BLOCK`, `UNADDRESSED: no test user found`.
 
 - **If interactive** (no `--from-auto`): prompt the user: "No test user found. Which user should I log in as? (provide --user <email>)"
 
