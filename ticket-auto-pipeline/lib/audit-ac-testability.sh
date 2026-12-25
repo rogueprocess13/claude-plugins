@@ -30,7 +30,10 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
 fi
 
 audit_ac_testability() {
-  local text="${1:-$(cat)}"
+  # An argument, also an empty one, is the text; standard input is read only
+  # when no argument is given.
+  local text
+  if [ $# -gt 0 ]; then text="$1"; else text=$(cat); fi
 
   VAGUE_AC_COUNT=0
   VAGUE_ACS=""

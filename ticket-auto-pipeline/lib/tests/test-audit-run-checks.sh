@@ -168,6 +168,21 @@ _same "testability: vague numbered line beside a bullet" $'VAGUE_AC_COUNT=1\nVAG
 out=$(_lib audit-ac-testability audit_ac_testability $'Notes: it should work\n- a note\n1) The export returns a CSV\nd. looks good')
 _same "testability: only bullet, numbered and AC: lines are criteria" $'VAGUE_AC_COUNT=0\nVAGUE_ACS=""\nALL_CLEAR=true\nRC=0' "$out"
 
+# An empty first argument is empty text, never a wait on standard input.
+jq -n '{title: "Export", description: "The export page is slow for large accounts.", labels: [], updatedAt: "2026-01-01T00:00:00Z", state: {name: "Todo"}, identifier: "AR-9"}' >"$WS/noac.json"
+rc=0
+out=$(timeout 3 bash "$ARC" --ticket-json "$WS/noac.json" < <(sleep 6)) || rc=$?
+_same "no acceptance criteria: open stdin is not read" 0 "$rc"
+grep -qx 'VAGUE_AC_COUNT=0' <<<"$out" && grep -q '^=== RESULT ===$' <<<"$out" &&
+  _ok "no acceptance criteria: every check ran" || _ko "no acceptance criteria: output cut: $out"
+for _l in audit-ac-testability:VAGUE_AC_COUNT=0 audit-test-data-check:ASSUMPTION_COUNT=0 audit-size-check:SIGNAL_COUNT=0; do
+  rc=0
+  out=$(timeout 3 bash "$AR_LIB_DIR/${_l%%:*}.sh" "" < <(sleep 6)) || rc=$?
+  [ "$rc" != 124 ] && grep -qx "${_l#*:}" <<<"$out" && _ok "${_l%%:*}: empty argument is empty text" || _ko "${_l%%:*}: empty argument rc=$rc: $out"
+done
+out=$(printf '1. It should work properly\n' | bash "$AR_LIB_DIR/audit-ac-testability.sh" || true)
+grep -qx 'VAGUE_AC_COUNT=1' <<<"$out" && _ok "testability: text on stdin is read when no argument is given" || _ko "testability: stdin: $out"
+
 rc=0
 echo '[]' >"$WS/bad.json"
 bash "$ARC" --ticket-json "$WS/bad.json" >/dev/null 2>&1 || rc=$?

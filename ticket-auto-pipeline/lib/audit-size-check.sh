@@ -20,7 +20,10 @@
 set -eo pipefail
 
 audit_size_check() {
-  local text="${1:-$(cat)}"
+  # An argument, also an empty one, is the text; standard input is read only
+  # when no argument is given.
+  local text
+  if [ $# -gt 0 ]; then text="$1"; else text=$(cat); fi
   local wiki_services_csv="${2:-}"
 
   local signal_count=0
