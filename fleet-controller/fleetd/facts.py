@@ -10022,9 +10022,17 @@ class Recorder:
     def _remove_file(self, tid):
         with self._file_lock:
             self._file_unwritten.discard(tid)
+            path = self._facts_path(tid)
+            # The remover answers with a result too.
             try:
-                if (os.path.lexists(self._facts_path(tid))
-                        and not wf.remove_path(self._facts_path(tid)).ok):
-                    self.counts['file_remove_failed'] += 1
-            except Exception:  # noqa: BLE001
+                problem = None
+                if os.path.lexists(path):
+                    result = wf.remove_path(path)
+                    if not result.ok:
+                        problem = str(result.reason)
+            except Exception as exc:  # noqa: BLE001
+                problem = type(exc).__name__
+            if problem is not None:
                 self.counts['file_remove_failed'] += 1
+                self._log(f'facts file {path} not removed ({problem}); '
+                          'the file stays')
