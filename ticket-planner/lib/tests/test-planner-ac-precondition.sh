@@ -935,6 +935,26 @@ if need "$name" planner_acpre_facts; then
   check "$name" "${cached}|${fresh_out}" "2147483647|9223372036854775807"
 fi
 
+name="cache: a scan's file gets its name only when the scan is complete"
+if need "$name" _planner_acpre_entity_scan; then
+  export PLANNER_ACPRE_CACHE_DIR="${WORK}/acp-cache-atomic"
+  mkdir -p "$PLANNER_ACPRE_CACHE_DIR"
+  # A stub extractor: it records whether a reader could already see a
+  # scan-<key> file while the scan is still writing.
+  _acp_probe() {
+    find "$PLANNER_ACPRE_CACHE_DIR" -name 'scan-*' ! -name '*.tmp' | grep -q . && : >"${WORK}/acp-early"
+    printf 'probe\tfact\t-\n'
+  }
+  rm -f "${WORK}/acp-early"
+  probe_out=$(PLANNER_ACPRE_EXTRACTORS=_acp_probe _planner_acpre_entity_scan "$FX" "$CL" invoice fx)
+  early=no
+  [ ! -e "${WORK}/acp-early" ] || early=yes
+  left=$(find "$PLANNER_ACPRE_CACHE_DIR" -type f | sed 's|.*/||; s/-.*//' | LC_ALL=C sort | tr '\n' ' ')
+  again=$(PLANNER_ACPRE_EXTRACTORS=false _planner_acpre_entity_scan "$FX" "$CL" invoice fx)
+  unset PLANNER_ACPRE_CACHE_DIR
+  check "$name" "${early}|${left}|${probe_out}|${again}" "no|scan |${probe_out}|${probe_out}"
+fi
+
 echo "=== facts awk portability ==="
 
 facts_all() {
