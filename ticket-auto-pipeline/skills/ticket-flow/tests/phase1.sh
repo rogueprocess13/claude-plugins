@@ -1685,6 +1685,129 @@ _flow_stage() {
   jq -r '.stage // empty' "$(_flow_manifest_path "$1/repos" "$2")" 2>/dev/null
 }
 
+# ── uat-pass and the ticket's pull request ───────────────────────────────────
+# Done means delivered: uat-pass is refused (exit 11, nothing written to the
+# manifest or the outbox) while the log records a pull request that is not
+# known to be merged. No pull request on record, or a merged one, passes.
+
+_uat_ws() {
+  # _uat_ws <tmpdir>: a ticket at stage UAT whose log records pull request 7.
+  mkdir -p "$1/logs"
+  _flow_seed_manifest "$1/repos" WIL-99
+  _flow_set_manifest_field "$(_flow_manifest_path "$1/repos" WIL-99)" '.stage = "UAT"'
+  {
+    echo '2026-10-01T10:00:00Z|META|pr-created|info|{"pr":7,"url":"https://example.invalid/o/r/pull/7","repo":"o/r"}'
+    echo '2026-10-01T10:05:00Z|META|outcome|info|completed: STEP_6'
+  } >"$1/logs/WIL-99-pipeline.log"
+}
+_uat_seen() { # <tmpdir> <state>: what merge-poll.sh recorded for the pull request
+  printf '{"kind":"merge","tid":"WIL-99","pr":7,"state":"%s"}\n' "$2" >>"$1/logs/runs.jsonl"
+}
+
+test_flow_uat_pass_refused_while_pr_open() {
+  local tmpdir rc=0 err stage
+  tmpdir=$(mktemp -d)
+  _uat_ws "$tmpdir"
+  _uat_seen "$tmpdir" open
+  err=$(_flow_run "$tmpdir" WIL-99 uat-pass 2>&1 >/dev/null) || rc=$?
+  stage=$(_flow_stage "$tmpdir" WIL-99)
+  local logged=1 emitted=0
+  grep -q '|META|merge-gate|fail|trigger=uat-pass .*pull request 7 is open' "$tmpdir/logs/WIL-99-pipeline.log" && logged=0
+  grep -q '"event":"uat-passed"' "$tmpdir/logs/WIL-99-outbox.jsonl" 2>/dev/null && emitted=1
+  rm -rf "$tmpdir"
+  [ "$rc" -eq 11 ] && [ "$stage" = "UAT" ] && [ "$logged" -eq 0 ] && [ "$emitted" -eq 0 ] &&
+    grep -q 'Merge it' <<<"$err" && grep -q 'run the UAT step again' <<<"$err" || {
+    echo "rc=$rc stage=$stage logged=$logged emitted=$emitted err=$err"
+    return 1
+  }
+}
+
+test_flow_uat_pass_refused_states() {
+  # closed, and a pull request with no merge on record at all (after an
+  # outcome or not): refused. --override is for the verdict gate only.
+  local tmpdir rc stage out=""
+  for case in closed unknown no-outcome override dry-run; do
+    tmpdir=$(mktemp -d)
+    _uat_ws "$tmpdir"
+    rc=0
+    case "$case" in
+    closed)
+      _uat_seen "$tmpdir" closed
+      _flow_run "$tmpdir" WIL-99 uat-pass >/dev/null 2>&1 || rc=$?
+      ;;
+    unknown) _flow_run "$tmpdir" WIL-99 uat-pass >/dev/null 2>&1 || rc=$? ;;
+    no-outcome)
+      sed -i '/|META|outcome|/d' "$tmpdir/logs/WIL-99-pipeline.log"
+      _uat_seen "$tmpdir" open
+      _flow_run "$tmpdir" WIL-99 uat-pass >/dev/null 2>&1 || rc=$?
+      ;;
+    override)
+      _uat_seen "$tmpdir" open
+      _flow_run "$tmpdir" WIL-99 uat-pass --override "ship it" >/dev/null 2>&1 || rc=$?
+      ;;
+    dry-run)
+      _uat_seen "$tmpdir" open
+      _flow_run "$tmpdir" WIL-99 uat-pass --dry-run >/dev/null 2>&1 || rc=$?
+      ;;
+    esac
+    stage=$(_flow_stage "$tmpdir" WIL-99)
+    rm -rf "$tmpdir"
+    [ "$rc" -eq 11 ] && [ "$stage" = "UAT" ] || out="$out $case(rc=$rc stage=$stage)"
+  done
+  [ -z "$out" ] || {
+    echo "not refused:$out"
+    return 1
+  }
+}
+
+test_flow_uat_pass_allowed_when_merged_or_no_pr() {
+  local tmpdir rc stage out=""
+  for case in merged merged-after-open merged-in-log merged-no-outcome no-pr no-log; do
+    tmpdir=$(mktemp -d)
+    _uat_ws "$tmpdir"
+    rc=0
+    case "$case" in
+    merged) _uat_seen "$tmpdir" merged ;;
+    merged-after-open)
+      _uat_seen "$tmpdir" open
+      _uat_seen "$tmpdir" merged
+      ;;
+    merged-in-log) echo '2026-10-01T10:06:00Z|PR-REVIEW|merge-decision|done|merged' >>"$tmpdir/logs/WIL-99-pipeline.log" ;;
+    merged-no-outcome)
+      sed -i '/|META|outcome|/d' "$tmpdir/logs/WIL-99-pipeline.log"
+      _uat_seen "$tmpdir" merged
+      ;;
+    no-pr) echo '2026-10-01T10:05:00Z|META|outcome|info|completed: STEP_6' >"$tmpdir/logs/WIL-99-pipeline.log" ;;
+    no-log) rm -f "$tmpdir/logs/WIL-99-pipeline.log" ;;
+    esac
+    _flow_run "$tmpdir" WIL-99 uat-pass >/dev/null 2>&1 || rc=$?
+    stage=$(_flow_stage "$tmpdir" WIL-99)
+    rm -rf "$tmpdir"
+    [ "$rc" -eq 0 ] && [ "$stage" = "Done" ] || out="$out $case(rc=$rc stage=$stage)"
+  done
+  [ -z "$out" ] || {
+    echo "not allowed:$out"
+    return 1
+  }
+}
+
+test_flow_merge_gate_only_on_uat_pass() {
+  # An open pull request is the normal state at review time: the review
+  # triggers are not held by it.
+  local tmpdir rc=0 stage
+  tmpdir=$(mktemp -d)
+  _uat_ws "$tmpdir"
+  _flow_set_manifest_field "$(_flow_manifest_path "$tmpdir/repos" WIL-99)" '.stage = "Review"'
+  _uat_seen "$tmpdir" open
+  _flow_run "$tmpdir" WIL-99 pr-review-pass-uat >/dev/null 2>&1 || rc=$?
+  stage=$(_flow_stage "$tmpdir" WIL-99)
+  rm -rf "$tmpdir"
+  [ "$rc" -eq 0 ] && [ "$stage" = "UAT" ] || {
+    echo "rc=$rc stage=$stage"
+    return 1
+  }
+}
+
 # #598 A: implement records FAIL (2 boxes left for verify), verify ticks them,
 # the post-verify refresh records PASS → pr-review-pass-uat goes through.
 test_flow_verdict_gate_stale_fail_then_refresh_pass_allowed() {
@@ -2207,6 +2330,10 @@ for fn in \
   test_flow_verdict_gate_stale_fail_then_refresh_pass_allowed \
   test_flow_verdict_gate_bare_done_line_still_refused \
   test_flow_verdict_gate_torn_record_still_refused \
+  test_flow_uat_pass_refused_while_pr_open \
+  test_flow_uat_pass_refused_states \
+  test_flow_uat_pass_allowed_when_merged_or_no_pr \
+  test_flow_merge_gate_only_on_uat_pass \
   test_flow_verdict_gate_override_then_no_block_allowed \
   test_flow_verdict_gate_override_then_fresh_block_refused \
   test_flow_verdict_gate_unarmed_is_loud \

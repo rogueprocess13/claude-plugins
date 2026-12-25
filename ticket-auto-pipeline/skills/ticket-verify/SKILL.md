@@ -708,9 +708,9 @@ bash ~/.claude/skills/lib/flow-run.sh --log-file "{LOG_FILE}" {TICKET-ID} uat-pa
 _rc=$?
 if [ "$_rc" -eq 11 ]; then
   # Gate-blocked: this run passed, but another verifier's FAIL/BLOCK is still the latest
-  # on record. Not a verification failure: post no PASS comment, emit no PASS result (it
-  # would read as a real Done). A person fixes the other verifier's failure or re-runs
-  # `/ticket-flow {TICKET-ID} uat-pass --override <reason>`. flow-run.sh already wrote
+  # on record, or the ticket's pull request is not merged (flow.sh's stderr says which and
+  # what a person does). Not a verification failure: post no PASS comment, emit no PASS
+  # result (it would read as a real Done). flow-run.sh already wrote
   # META|gate-stop|fail|VERDICT_GATE_BLOCKED + heartbeat.
   echo "uat-pass gate-blocked for {TICKET-ID}"
 fi

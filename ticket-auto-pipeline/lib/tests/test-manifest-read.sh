@@ -437,8 +437,9 @@ _ms_log M-8 "$_MS_CTX" "$(_mp_pr 1 a 11)" "$(_mp_pr 2 a 12)" "$_MS_DONE"
 # the two answer the same; a link to a completed log is "not-complete" now.
 _ms_ws="$TMP_ROOT/ms"
 mkdir -p "$_ms_ws" "$TMP_ROOT/ms-else"
-eval "$(declare -f ticket_pipeline_merge_state | sed -e '1s/ticket_pipeline_merge_state/_old_merge_state/' -e 's/\[ -L "\$log_file" \] || //')"
-if declare -f _old_merge_state | grep -q -- '-L "\$log_file"'; then
+eval "$(declare -f _mr_merge_state | sed -e '1s/_mr_merge_state/_old_merge_state_impl/' -e 's/\[ -L "\$log_file" \] || //')"
+_old_merge_state() { _old_merge_state_impl 0 "$@"; }
+if declare -f _old_merge_state_impl | grep -q -- '-L "\$log_file"'; then
   _fail "merge_state: the old copy has no link check"
 else
   _pass "merge_state: the old copy has no link check"
@@ -481,6 +482,32 @@ _ms_rc=0
 ticket_pipeline_terminal_done MS-L "$_ms_ws" >/dev/null 2>&1 || _ms_rc=$?
 [ "$_ms_rc" != "0" ] && _pass "terminal_done: a linked log releases nothing" ||
   _fail "terminal_done: a linked log read as Done"
+
+# ── ticket_pipeline_pr_merge_state: the pull request, whatever the outcome ──
+# The same words by the same evidence; only the last outcome is not asked for.
+_pm_ws="$TMP_ROOT/pm-ws"
+mkdir -p "$_pm_ws"
+_pm_case() { # label tid want-pr-state want-merge-state
+  local got rc=0 got2 rc2=0
+  got=$(ticket_pipeline_pr_merge_state "$2" "$_pm_ws") || rc=$?
+  got2=$(ticket_pipeline_merge_state "$2" "$_pm_ws") || rc2=$?
+  [ "$got" = "$3" ] && [ "$got2" = "$4" ] && _pass "pr_merge_state: $1 ($got; merge_state $got2)" ||
+    _fail "pr_merge_state: $1 (got '$got' rc $rc, merge_state '$got2' rc $rc2; want '$3' and '$4')"
+}
+_pm_pr='2026-10-01T10:00:00Z|META|pr-created|info|{"pr":7,"url":"https://example.invalid/o/r/pull/7","repo":"o/r"}'
+printf '%s\n' "$_pm_pr" '2026-10-01T10:05:00Z|META|outcome|info|held: human' >"$_pm_ws/PM-1-pipeline.log"
+printf '%s\n' "$_pm_pr" >"$_pm_ws/PM-2-pipeline.log"
+printf '%s\n' "$_pm_pr" '2026-10-01T10:05:00Z|META|outcome|info|completed: STEP_6' >"$_pm_ws/PM-3-pipeline.log"
+printf '%s\n' '2026-10-01T10:05:00Z|VERIFY|verify|done|ok' >"$_pm_ws/PM-4-pipeline.log"
+ln -s "$_pm_ws/PM-3-pipeline.log" "$_pm_ws/PM-L-pipeline.log"
+printf '%s\n' '{"kind":"merge","tid":"PM-1","pr":7,"state":"merged"}' '{"kind":"merge","tid":"PM-2","pr":7,"state":"open"}' \
+  '{"kind":"merge","tid":"PM-3","pr":7,"state":"merged"}' >"$_pm_ws/runs.jsonl"
+_pm_case "merged, the run is held" PM-1 merged not-complete
+_pm_case "open, no outcome yet" PM-2 open not-complete
+_pm_case "merged and completed: both agree" PM-3 merged merged
+_pm_case "no pull request, no outcome" PM-4 no-pr not-complete
+_pm_case "no log" PM-ABSENT not-complete not-complete
+_pm_case "a linked log is not read" PM-L not-complete not-complete
 
 echo "---"
 echo "$PASS passed, $FAIL failed"

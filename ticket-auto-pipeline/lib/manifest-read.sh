@@ -697,7 +697,19 @@ ticket_pipeline_pr_repo() {
 # `base=`; either side absent (evidence predating the field) skips the check.
 # The default workspace is the anchored per-ticket state dir (lib/log-dir.sh,
 # state-root-anchor), else today's ${FLEET_PIPELINE_LOG_DIR:-./logs}.
-ticket_pipeline_merge_state() {
+ticket_pipeline_merge_state() { _mr_merge_state 0 "$@"; }
+
+# ticket_pipeline_pr_merge_state <TID> [workspace]
+# The same words by the same evidence, for a caller that asks about the pull
+# request while the ticket is still in flight (flow.sh's uat-pass): the last
+# outcome is not looked at, so a log with a pull request and no `completed:*`
+# outcome answers open, merged, unknown and so on, never not-complete.
+# not-complete is then only "no readable log".
+ticket_pipeline_pr_merge_state() { _mr_merge_state 1 "$@"; }
+
+_mr_merge_state() { # any_outcome(0|1) tid [workspace]
+  local _any_outcome="$1"
+  shift
   local tid="$1"
   local workspace="${2:-}"
   if [ -z "$workspace" ]; then
@@ -735,8 +747,10 @@ ticket_pipeline_merge_state() {
   case "$last_outcome" in
   "completed:"*) ;;
   *)
-    echo "not-complete"
-    return 1
+    if [ "$_any_outcome" != 1 ]; then
+      echo "not-complete"
+      return 1
+    fi
     ;;
   esac
 

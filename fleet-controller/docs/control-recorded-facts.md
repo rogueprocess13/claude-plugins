@@ -1117,8 +1117,8 @@ found flag-on defects only. With the setting off nothing below changes.
   `blocked-by` dependents are not released) before its pull request is
   merged; merge-poll fires `merge-observed` once fleetd has merged it, with
   no person involved. A per-ticket ticket with a UAT URL goes to UAT as with
-  the setting off (it reaches UAT before fleetd's merge, and nothing stops
-  a `uat-pass` before the merge). The line is
+  the setting off (it reaches UAT before fleetd's merge; `flow.sh` refuses
+  a `uat-pass` with exit 11 until that merge is on record). The line is
   `META|uat-decision|info|trigger=<t>; merge deferred to fleetd: <reason>`. Step 6b skips the merge with its log line
   and posts no PR comment (M2). fleetd's STEP_4_6 merge then retries: a
   skip with `PR_UNVERIFIED` (not in the set, facts not read yet, or a read
