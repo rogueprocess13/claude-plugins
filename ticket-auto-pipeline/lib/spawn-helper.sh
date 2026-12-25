@@ -1314,11 +1314,18 @@ phase_terminal_write() {
 }
 
 # _spawn_route_rank <PHASE> <RESULT> <VERDICT> — how far from "advance" a
-# claim is: VERIFY done/PASS 0, anything else 1; PR-REVIEW OK 0, WARN 1,
-# BLOCK (or anything unknown) 2.
+# claim is: VERIFY done/PASS 0, done with any other verdict 1 (it is still
+# written as a `done` line, which no retry counter counts), a result other
+# than done 2; PR-REVIEW OK 0, WARN 1, BLOCK (or anything unknown) 2.
 _spawn_route_rank() {
   if [ "$1" = "VERIFY" ]; then
-    if [ "$2" = "done" ] && [ "$3" = "PASS" ]; then echo 0; else echo 1; fi
+    if [ "$2" != "done" ]; then
+      echo 2
+    elif [ "$3" = "PASS" ]; then
+      echo 0
+    else
+      echo 1
+    fi
     return 0
   fi
   case "$3" in
