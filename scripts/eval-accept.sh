@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # eval-accept.sh — accept a small edit to a group's owned prompt files without
 # a real-model run (reviewer-eval-harness; `make eval-accept GROUP= REASON=`).
-# For a typo or a reworded sentence. A person's decision: it is refused in an
-# agent session, whatever EVAL_AGENT_BUDGET_USD is.
+# For a typo or a reworded sentence. A person's decision: it is refused in a
+# session that carries an agent variable (CLAUDE_CODE_SESSION_ID,
+# FLEET_WORKER_PID or FLEET_GENERATION), whatever EVAL_AGENT_BUDGET_USD is.
+# It does not ask for a terminal, so a process that unsets those variables is
+# not stopped: this is a drift guard, not a security control.
 #
 # Usage: eval-accept.sh --group <plugin>/<group> --reason "<why no run is needed>" [--root DIR]
 #
