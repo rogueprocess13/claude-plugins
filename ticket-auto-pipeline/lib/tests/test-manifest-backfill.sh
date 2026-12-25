@@ -489,7 +489,35 @@ test_backfill_unreadable_manifest_is_a_failure() {
   fi
 }
 
+# A failed epic query is a failure, never "no epics": the stamp is mandatory,
+# and an epic without it is never dispatched.
+test_backfill_epic_query_failure_is_a_failure() {
+  local kind ws out rc ok=true
+  for kind in rc1 not-json; do
+    rc=0
+    ws=$(_new_workspace)
+    if [ "$kind" = rc1 ]; then
+      echo 'get_epics_by_label() { return 1; }' >>"$ws/lib/linear-api.sh"
+    else
+      echo 'get_epics_by_label() { echo "<html>rate limited</html>"; }' >>"$ws/lib/linear-api.sh"
+    fi
+    out=$(CLAUDE_SKILLS_LIB="$ws/lib" REPOS_ROOT="$ws/repos" bash "$BACKFILL_SH" "$ws/logs" 2>&1) || rc=$?
+    rm -rf "$ws"
+    if [ "$rc" -eq 0 ] || ! grep -q '^epics: FAIL (the state:execution query failed' <<<"$out" ||
+      ! grep -q 'manifest-backfill epics: 0 seeded, 0 already complete, 1 failed' <<<"$out"; then
+      ok=false
+      echo "  $kind: rc=$rc out=$out"
+    fi
+  done
+  if $ok; then
+    _pass "manifest-backfill.sh: a failed epic query prints FAIL, counts as failed and exits non-zero"
+  else
+    _fail "manifest-backfill.sh: a failed epic query must not read as nothing to seed"
+  fi
+}
+
 test_backfill_seeds_from_mocked_get_issue
+test_backfill_epic_query_failure_is_a_failure
 test_backfill_label_approval_is_policy_never_human
 test_backfill_partial_lib_copy_leaves_human_approval_alone
 test_backfill_unreadable_manifest_is_a_failure

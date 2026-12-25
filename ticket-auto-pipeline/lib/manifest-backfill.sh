@@ -228,8 +228,14 @@ epic_seeded=0
 epic_skipped=0
 epic_failed=0
 
-epics_json=$(get_epics_by_label "state:execution" "full" 2>/dev/null) || epics_json=""
-if [ -n "$epics_json" ] && echo "$epics_json" | jq -e . >/dev/null 2>&1 &&
+# A query that failed, or an answer that is no list, is a failure and not "no
+# epics": the run then ends non-zero, as for a ticket whose fetch failed.
+epics_rc=0
+epics_json=$(get_epics_by_label "state:execution" "full" 2>/dev/null) || epics_rc=$?
+if [ "$epics_rc" -ne 0 ] || ! echo "$epics_json" | jq -es '.[0] | type == "array"' >/dev/null 2>&1; then
+  echo "epics: FAIL (the state:execution query failed; no epic was stamped — run again)"
+  epic_failed=$((epic_failed + 1))
+elif [ -n "$epics_json" ] && echo "$epics_json" | jq -e . >/dev/null 2>&1 &&
   [ "$(echo "$epics_json" | jq -r 'length // 0' 2>/dev/null)" -gt 0 ]; then
   epic_count=$(echo "$epics_json" | jq -r 'length // 0' 2>/dev/null)
   for i in $(seq 0 $((epic_count - 1))); do
@@ -277,7 +283,7 @@ if [ -n "$epics_json" ] && echo "$epics_json" | jq -e . >/dev/null 2>&1 &&
     epic_seeded=$((epic_seeded + 1))
   done
 else
-  echo "(no state:execution epics found, or the query failed — nothing to seed)"
+  echo "(no state:execution epics found — nothing to seed)"
 fi
 
 echo "---"
