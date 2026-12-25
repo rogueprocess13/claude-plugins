@@ -983,6 +983,11 @@ def probe_human_answer(tid, hold_id, held_at, lib_dir=None, timeout=30,
     exhaust attempts and gate-stop a ticket over an outage rather than a
     silence (design.md D4).
 
+    A comment with no author id (no `user`, or a `user` whose `id` is not
+    a non-empty string) has no tracker user behind it and never counts,
+    with the setting below off or on; the `NOT_ANSWERED` detail says so. A
+    `user` that is no object is an unparseable response.
+
     `accept_key_owner` (default: `hold_accept_key_owner()`, off): a comment
     by the bot identity also counts, unless it opens with
     `HOLD_REQUEST_PREFIX` (fleetd's own request quotes the hold id). The
@@ -1040,6 +1045,12 @@ def probe_human_answer(tid, hold_id, held_at, lib_dir=None, timeout=30,
         return UNAVAILABLE, 'get_comments did not return an array'
 
     for c in comments:
+        if isinstance(c, dict) and c.get('user') is not None \
+                and not isinstance(c.get('user'), dict):
+            return UNAVAILABLE, ('get_comments returned a comment whose '
+                                 'user is no object')
+    no_author = 0
+    for c in comments:
         if not isinstance(c, dict):
             continue
         created_at = c.get('createdAt') or ''
@@ -1049,6 +1060,12 @@ def probe_human_answer(tid, hold_id, held_at, lib_dir=None, timeout=30,
         # (fleetd-stamped, no millis) and createdAt (Linear, with millis)
         # share the same zero-padded, 'Z'-suffixed shape.
         if held_at and created_at <= held_at:
+            continue
+        if not isinstance(author_id, str) or not author_id:
+            # No tracker user behind the comment: not a user that is not
+            # the bot identity, so it never counts, whatever the setting.
+            if isinstance(body, str) and hold_id and hold_id in body:
+                no_author += 1
             continue
         by_key_owner = author_id == bot_id
         if by_key_owner and not accept_key_owner:
@@ -1062,6 +1079,10 @@ def probe_human_answer(tid, hold_id, held_at, lib_dir=None, timeout=30,
             return ANSWERED, (f'answered by key owner {author_id!r} at '
                               f'{created_at} (FLEET_HOLD_ACCEPT_KEY_OWNER)')
         return ANSWERED, f'answered by {author_id!r} at {created_at}'
+    if no_author:
+        return NOT_ANSWERED, (f'no qualifying comment found ({no_author} '
+                              f'comment(s) that quote the hold have no '
+                              f'author id and never count)')
     return NOT_ANSWERED, 'no qualifying comment found'
 
 
