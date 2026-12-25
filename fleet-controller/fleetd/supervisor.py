@@ -2471,10 +2471,18 @@ def _write_fence_files(tid, generation, state_dir):
         'fenced_generation': generation,
         'fenced_at': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
     }
+    # Replaced whole (a temporary file, then a rename), so `flow.sh` never
+    # reads a marker that is being written; a marker that is not written
+    # is said, because the store and the file then disagree.
     try:
-        fence_file.write_text(json.dumps(entry))
-    except OSError:
-        pass
+        written = _worker_file.write_atomic_path(
+            str(fence_file), json.dumps(entry), mode=0o666)
+        problem = '' if written.ok else str(written.reason)
+    except (OSError, ValueError) as exc:
+        problem = type(exc).__name__
+    if problem:
+        print(f"fleetd[{os.getpid()}]: {tid}: fence marker not written "
+              f"(generation {generation}): {problem}", file=sys.stderr)
 
 
 def _log_lines(log_file):

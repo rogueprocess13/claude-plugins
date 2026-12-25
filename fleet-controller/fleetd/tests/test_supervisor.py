@@ -7475,5 +7475,50 @@ class DispatchEpicOutputTest(unittest.TestCase):
         self.assertEqual(result['blocked'], [])
 
 
+class FenceFileWriteTest(unittest.TestCase):
+    """`_write_fence_files`: the marker `flow.sh` reads is replaced whole,
+    and a write that fails is said."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.workspace = Path(self._tmp.name)
+
+    def tearDown(self):
+        _safe_tmp_cleanup(self._tmp)
+
+    def test_a_reader_never_sees_a_half_written_marker(self):
+        from fleetd import supervisor as sup_mod
+
+        fence_file = self.workspace / 'TST-F1-fence'
+        sup_mod._write_fence_files('TST-F1', 3, str(self.workspace))
+        first = fence_file.read_text()
+        self.assertEqual(json.loads(first)['fenced_generation'], 3)
+        # A reader that opened the marker before the next write still reads
+        # the whole old marker: the new one is another file under the name.
+        with open(fence_file) as reader:
+            sup_mod._write_fence_files('TST-F1', 4, str(self.workspace))
+            self.assertEqual(reader.read(), first)
+        self.assertEqual(
+            json.loads(fence_file.read_text())['fenced_generation'], 4)
+        self.assertEqual(sorted(p.name for p in self.workspace.iterdir()
+                                if 'fence' in p.name), ['TST-F1-fence'])
+
+    def test_a_marker_that_cannot_be_written_is_reported(self):
+        import contextlib
+        import io
+        from fleetd import supervisor as sup_mod
+
+        # A folder with a file in it holds the name: the write fails.
+        blocked = self.workspace / 'TST-F2-fence'
+        blocked.mkdir()
+        (blocked / 'x').write_text('')
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            sup_mod._write_fence_files('TST-F2', 5, str(self.workspace))
+        self.assertIn('TST-F2', err.getvalue())
+        self.assertIn('fence', err.getvalue())
+        self.assertTrue(blocked.is_dir())
+
+
 if __name__ == '__main__':
     unittest.main()
