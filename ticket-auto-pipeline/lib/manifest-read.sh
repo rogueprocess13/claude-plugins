@@ -780,6 +780,9 @@ _mr_merge_state() { # any_outcome(0|1) tid [workspace]
     # A run that started after that outcome (`META|run-id`, written at every
     # run start) has not finished: the ticket is in work again, so nothing
     # that waits on it goes on until the new run writes its own outcome.
+    # Limit: only a `completed:` outcome of that run ends this. A run that
+    # ends held or stopped, or is interrupted, leaves the ticket not done
+    # for its dependents until a later run completes.
     # Only a new run does this. Fleet's terminal classifier also drops the
     # outcome for a phase line or a gate-stop with no new run; a person's
     # UAT check writes those on a merged ticket, and nothing would end "not
