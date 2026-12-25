@@ -984,6 +984,41 @@ if need "$name" planner_acpre_facts; then
   fi
 fi
 
+echo "=== fallback caps at the limit ==="
+
+# A tree whose anchor folder names nothing, so both extractors fall back to
+# the whole repository: exactly 2 `@Entity` files and exactly 2 changelogs.
+name="facts: the entity and changelog fallback caps scan at the limit and stop one above it"
+if need "$name" planner_acpre_facts; then
+  LT="${REPOS_ROOT}/atlimit"
+  mkdir -p "${LT}/anchor" "${LT}/ent" "${LT}/db"
+  printf 'n\n' >"${LT}/anchor/readme.txt"
+  printf '@Entity\npublic class Invoice {\n  @Id\n  private Long id;\n}\n' >"${LT}/ent/Invoice.java"
+  printf '@Entity\npublic class Customer {\n  @Id\n  private Long id;\n}\n' >"${LT}/ent/Customer.java"
+  cat >"${LT}/db/001.xml" <<'EOF'
+<databaseChangeLog>
+    <changeSet id="1" author="t">
+        <createTable tableName="invoice">
+            <column name="id" type="bigint">
+                <constraints primaryKey="true"/>
+            </column>
+        </createTable>
+    </changeSet>
+</databaseChangeLog>
+EOF
+  printf '<databaseChangeLog>\n</databaseChangeLog>\n' >"${LT}/db/002.xml"
+  lim() { PLANNER_ACPRE_ENTITY_MAX_FILES="$1" planner_acpre_facts "$LT" anchor invoice.id atlimit 2>/dev/null || true; }
+  at=$(lim 2)
+  check "$name: at the limit nothing is unchecked" "$(grep -c "^unchecked" <<<"$at" || true)" "0"
+  check "$name: at the limit both sources give the fact" \
+    "$(grep "^nullable${TAB}no${TAB}" <<<"$at" | cut -f3 | cut -d: -f1 | LC_ALL=C sort | tr '\n' ' ')" \
+    "atlimit/db/001.xml atlimit/ent/Invoice.java "
+  check "$name: one above the limit" "$(lim 1 | grep "^unchecked" || true)" \
+    "unchecked${TAB}more than 1 changelog files in the repository${TAB}-
+unchecked${TAB}more than 1 entity files in the repository${TAB}-"
+  check "$name: one above the limit gives no fact" "$(lim 1 | grep -c "^nullable" || true)" "0"
+fi
+
 echo ""
 echo "=== planner ac precondition: ${PASS} passed, ${FAIL} failed ==="
 [ "$FAIL" -eq 0 ]
