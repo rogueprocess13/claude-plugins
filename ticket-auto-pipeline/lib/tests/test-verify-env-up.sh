@@ -382,6 +382,72 @@ grep -q '|META|gate-warn|warn|VERIFY_WORKTREE_NONE' "$TAP_LOG" && ! grep -q 'gat
   _ok "epic base: the resolved base is used, only the warning" || _ko "epic base: $(cat "$TAP_LOG")"
 _ws_rm
 
+echo "=== stage 2: gateway-fe is always restarted, so its commits get a worktree too ==="
+# Step 1.6a never lists gateway-fe and `up` always restarts it with a service
+# list. _fe_up <services>: one `up` run; the env-start.sh stub records its
+# arguments and the VERIFY_REPO_PATH_* it was given.
+_fe_up() {
+  rc=0
+  export STUB_SERVED_RC=0 STUB_SERVED_MSG='port 3000: ok' STUB_PORTS=3000
+  (cd "$WS" && bash "$VEU" up "$TID" --branch "$VE_BRANCH" --services "$1" --tickets-root "$WS/tickets" --local-url "http://localhost:3000") 2>"$WS/err" || rc=$?
+  _up_unenv
+}
+_fe_wt() { echo "$WS/repos/.verify-worktrees/gateway-fe/$TID"; }
+_ws_new
+_mk_repo svc-a
+_mk_repo gateway-fe
+_fe_up "svc-a"
+_same "gateway-fe with commits: exit" 0 "$rc"
+grep -qx 'args: --restart svc-a gateway-fe' "$STUB_CALLS" && grep -qx "VERIFY_REPO_PATH_GATEWAY_FE=$(_fe_wt)" "$STUB_CALLS" &&
+  _ok "gateway-fe with commits: env-start.sh gets its verify worktree" || _ko "gateway-fe with commits: $(cat "$STUB_CALLS" 2>/dev/null)"
+[ "$(git -C "$(_fe_wt)" rev-parse HEAD 2>/dev/null)" = "$(git -C "$WS/repos/gateway-fe" rev-parse "origin/$VE_BRANCH")" ] &&
+  _ok "gateway-fe with commits: the worktree is at the branch tip" || _ko "gateway-fe with commits: worktree head"
+grep -q '|VERIFY|worktree-setup|done|2 worktree(s) ready for feat/T-4-fix (gateway-fe added' "$TAP_LOG" &&
+  _ok "gateway-fe with commits: the log line says it was added" || _ko "gateway-fe with commits: $(cat "$TAP_LOG")"
+_ws_rm
+
+# A branch with nothing beyond its base is not a change: no worktree, as before.
+_ws_new
+_mk_repo svc-a
+_mk_repo gateway-fe
+git -C "$WS/repos/gateway-fe" push -q -f origin "main:$VE_BRANCH" 2>/dev/null
+git -C "$WS/repos/gateway-fe" branch -qf "$VE_BRANCH" main
+_fe_up "svc-a"
+_same "gateway-fe branch with no commits: exit" 0 "$rc"
+[ ! -e "$(_fe_wt)" ] && ! grep -q 'VERIFY_REPO_PATH_GATEWAY_FE' "$STUB_CALLS" &&
+  grep -q '|VERIFY|worktree-setup|done|1 worktree(s) ready for feat/T-4-fix$' "$TAP_LOG" &&
+  _ok "gateway-fe branch with no commits: no worktree, the log line as before" || _ko "gateway-fe branch with no commits: $(cat "$TAP_LOG")"
+_ws_rm
+
+# No gateway-fe branch at all, and a list that names it: both as before.
+_ws_new
+_mk_repo svc-a
+_mk_repo gateway-fe
+git -C "$WS/repos/gateway-fe" push -q origin ":$VE_BRANCH" 2>/dev/null
+git -C "$WS/repos/gateway-fe" branch -qD "$VE_BRANCH"
+git -C "$WS/repos/gateway-fe" fetch -q --prune origin 2>/dev/null
+_fe_up "svc-a"
+[ "$rc" = 0 ] && [ ! -e "$(_fe_wt)" ] && grep -q '|VERIFY|worktree-setup|done|1 worktree(s) ready for feat/T-4-fix$' "$TAP_LOG" &&
+  _ok "gateway-fe without the branch: untouched" || _ko "gateway-fe without the branch: rc=$rc $(cat "$TAP_LOG")"
+_ws_rm
+_ws_new
+_mk_repo svc-a
+_mk_repo gateway-fe
+_fe_up "svc-a gateway-fe"
+[ "$rc" = 0 ] && grep -q '|VERIFY|worktree-setup|done|2 worktree(s) ready for feat/T-4-fix$' "$TAP_LOG" &&
+  _ok "gateway-fe named in the list: counted once, as before" || _ko "gateway-fe named in the list: rc=$rc $(cat "$TAP_LOG")"
+_ws_rm
+
+# The stop for a list that made no worktree is about the services the caller
+# named: a gateway-fe with commits does not stand in for them.
+_ws_new
+_lock_take
+_mk_repo svc-a
+_mk_repo gateway-fe
+_wt_stop "wrong service named, gateway-fe with commits" "nope"
+[ ! -e "$(_fe_wt)" ] && _ok "wrong service named, gateway-fe with commits: no gateway-fe worktree" || _ko "wrong service named: gateway-fe worktree made"
+_ws_rm
+
 echo "=== stage 3: up parity with Steps 1.6a3 to 1.6c ==="
 for c in $VE_UP_CASES; do
   _ws_new
