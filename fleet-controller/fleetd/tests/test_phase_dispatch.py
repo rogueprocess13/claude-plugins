@@ -215,6 +215,37 @@ class TestClassificationPrecedence(unittest.TestCase):
         self.assertEqual(outcome.result, 'fail')
         self.assertEqual(outcome.verdict, 'BLOCK')
 
+    def test_a_verify_warn_is_a_failed_attempt(self):
+        outcome = classify_phase('VERIFY', [_phase_result_line('VERIFY', 'WARN')])
+        self.assertEqual(outcome.result, 'fail')
+        self.assertEqual(outcome.verdict, 'FAIL')
+
+    def test_verify_verdicts_route_as_phase_route_sh_routes_them(self):
+        """Every verdict of the enum, through the manual router's script and
+        through `classify_phase`: the same result and the same token."""
+        script = TICKET_AUTO_LIB / 'phase-route.sh'
+        tmp = Path(tempfile.mkdtemp(prefix='fleetd-route-parity-'))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        for verdict in sorted(phase_dispatch._VERDICT_TOKENS):
+            with self.subTest(verdict=verdict):
+                record = _phase_result_line('VERIFY', verdict)
+                log = tmp / f'{verdict}-pipeline.log'
+                log.write_text('\n'.join([
+                    '2026-09-03T09:59:00Z|VERIFY|verify|waiting|spawned',
+                    '2026-09-03T09:59:30Z|META|phase-route-anchor|info|'
+                    'VERIFY attempt=1',
+                    record]) + '\n')
+                proc = subprocess.run(
+                    ['bash', str(script), 'VERIFY', str(log)],
+                    capture_output=True, text=True, timeout=60)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                bash = dict(line.split('=', 1)
+                            for line in proc.stdout.splitlines() if '=' in line)
+                outcome = classify_phase('VERIFY', [record])
+                self.assertEqual(
+                    (outcome.result, outcome.verdict),
+                    (bash.get('ROUTE_RESULT'), bash.get('ROUTE_VERDICT')))
+
     def test_pr_review_pass_becomes_the_router_token_ok(self):
         # The one place the agent's and the router's vocabularies diverge.
         # detect-resume.sh counts OK; emitting PASS here would freeze the
@@ -1834,12 +1865,13 @@ class TestPhaseContract(unittest.TestCase):
         # against the full enum, not a phase-specific subset), so this
         # matches classify_phase's actual behavior rather than VERIFY's
         # own "normally only PASS/FAIL" convention.
-        # #1006: a VERIFY BLOCK is no pass (phase-route.sh agrees).
+        # #1006: a VERIFY BLOCK is no pass, and neither is a WARN
+        # (phase-route.sh agrees).
         c = self._contract('STEP_4_5')  # VERIFY
         self.assertEqual(c['success_criteria']['claimed_verdict_in'],
-                         ['PASS', 'WARN'])
+                         ['PASS'])
         self.assertEqual(c['failure_conditions']['claimed_verdict_in'],
-                         ['BLOCK', 'FAIL'])
+                         ['BLOCK', 'FAIL', 'WARN'])
         self.assertEqual(c['failure_conditions']['gate_stop_code'], 'VERIFY_EXHAUSTED')
 
     def test_non_loop_bearing_phase_has_no_verdict_vocabulary(self):

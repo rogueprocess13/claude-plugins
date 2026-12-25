@@ -134,18 +134,21 @@ LOOP_BEARING_PHASES = frozenset({'IMPLEMENT', 'VERIFY', 'PR-REVIEW'})
 
 # The one place the agent's vocabulary and the router's diverge
 # (pipeline-log-format.md, "Relation to the phase-result VERDICT field"):
-# a PR review ✅ is agent `PASS` but router `OK`. Every other token is shared.
+# a PR review ✅ is agent `PASS` but router `OK`. A VERIFY `WARN` is written as
+# `FAIL`, as `phase-route.sh` writes it. Every other token is shared.
 _ROUTER_TOKEN = {
     ('PR-REVIEW', 'PASS'): 'OK',
+    ('VERIFY', 'WARN'): 'FAIL',
 }
 
 # Verdicts that mean the phase failed. Note this is phase-specific: a VERIFY
-# `FAIL` or `BLOCK` and a PR-REVIEW `BLOCK` are failures, but a PR-REVIEW
+# `FAIL`, `WARN` or `BLOCK` and a PR-REVIEW `BLOCK` are failures (only a
+# VERIFY `PASS` passes, as in `phase-route.sh`), but a PR-REVIEW
 # `WARN` is a successful review that happens to want another iteration. A
 # VERIFY `BLOCK` is no pass (#1006, as `phase-route.sh`): with its hold record
 # `next_step` holds it for a person, without one it fails like a FAIL.
 _FAILING_VERDICTS = {
-    'VERIFY': frozenset({'FAIL', 'BLOCK'}),
+    'VERIFY': frozenset({'FAIL', 'WARN', 'BLOCK'}),
     'PR-REVIEW': frozenset({'BLOCK'}),
     'IMPLEMENT': frozenset({'FAIL'}),
 }
