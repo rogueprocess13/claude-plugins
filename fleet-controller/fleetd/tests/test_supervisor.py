@@ -819,6 +819,41 @@ class PhaseDispatchHoldTest(unittest.TestCase):
             str(self.state_dir), 'CRE-9', generation=2, reconcile_cycle=1)
         self.assertEqual(first, second)
 
+    def test_retry_after_a_lost_position_write_stores_the_position(self):
+        # fleetd stopped between set_hold and the position write: the row
+        # of this very hold is there, the place is still the old one.
+        from fleetd import supervisor as sup_mod
+
+        state = str(self.state_dir)
+        sup_mod._store_record_position(state, 'CRE-9', 'PR_ITERATE',
+                                       source='dispatch')
+        hold_id = sup_mod._store_mint_hold_id(state, 'CRE-9', 2, 101)
+        self.assertEqual(sup_mod._store_set_hold(
+            state, 'CRE-9', 'gate', hold_id, generation=2), 1)
+
+        again = sup_mod._create_phase_dispatch_hold(
+            state, 'CRE-9', generation=2, reconcile_cycle=101,
+            resume_step='STEP_4')
+        self.assertEqual(again, hold_id)
+        self.assertEqual(
+            sup_mod._store_get_position(state, 'CRE-9')['position'], 'STEP_4')
+
+    def test_another_hold_keeps_its_position(self):
+        # A row of another hold is not this call's: its place stays.
+        from fleetd import supervisor as sup_mod
+
+        state = str(self.state_dir)
+        sup_mod._store_record_position(state, 'CRE-9', 'STEP_5',
+                                       source='dispatch')
+        other = sup_mod._store_mint_hold_id(state, 'CRE-9', 2, 0)
+        sup_mod._store_set_hold(state, 'CRE-9', 'human', other, generation=2)
+
+        sup_mod._create_phase_dispatch_hold(
+            state, 'CRE-9', generation=2, reconcile_cycle=101,
+            resume_step='STEP_4')
+        self.assertEqual(
+            sup_mod._store_get_position(state, 'CRE-9')['position'], 'STEP_5')
+
     def test_disabled_store_returns_none_not_raise(self):
         from unittest import mock
         from fleetd import supervisor as sup_mod
