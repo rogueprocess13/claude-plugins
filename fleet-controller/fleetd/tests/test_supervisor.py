@@ -7647,5 +7647,57 @@ class ControlHoldForgetSpawnTest(unittest.TestCase):
         self.assertEqual(sup._facts_bracket_lock.__exit__.call_count, 1)
 
 
+class ReconcileStrictWiringTest(unittest.TestCase):
+    """The reap of a STEP_3_5 worker: with control facts on, only a clean
+    reconcile line inside the bracket this fleetd spawned advances
+    (`reconcile_strict`); with the flag off a bracket with no reconcile
+    line advances as before. `_gate_reconcile_held(strict=...)` itself is
+    tested in test_facts_consumers.py; this is the supervisor's wiring."""
+
+    CLEAN = 'GATE|reconcile|done|clean — answers recorded'
+
+    def _reap(self, flag, lines, adopted=False):
+        """The step of the live worker after a STEP_3_5 worker that wrote
+        `lines` was reaped ('' when none was started), and the steps
+        fleetd spawned from that reap."""
+        from fleetd.tests import _cycle_trace as ct
+        from fleetd.tests.test_facts_supervisor import FactsHarness, _run
+
+        complexity, script = ct.scenarios()['semi-auto-hold-release']
+        with FactsHarness(complexity, flag=flag) as h, \
+                mock.patch('sys.stdout'), mock.patch('sys.stderr'):
+            self.assertEqual(h.rec is not None, flag)
+            _run(h, script[:5])  # through the exec reap; the gate holds
+            self.assertIsNone(h.sup._children.get(ct.TID))
+            with h.sup._state_lock:
+                h.sup.spawn_phase(ct.TID, 'STEP_3_5', str(h.log),
+                                  table=h.table, env_file=str(h.env_file))
+            child = h.sup._children.get(ct.TID)
+            self.assertEqual(child['step_id'], 'STEP_3_5')
+            if adopted:
+                child['adopted'] = True
+            h.events = []
+            h.worker(lines, 'PASS')
+            spawned = [e['spawn'] for e in h.events if 'spawn' in e]
+            live = (h.sup._children.get(ct.TID) or {}).get('step_id', '')
+            return live, spawned
+
+    def test_flag_on_no_reconcile_line_in_the_bracket_does_not_advance(self):
+        self.assertEqual(self._reap(True, ()), ('', []))
+
+    def test_flag_on_a_clean_line_in_the_bracket_advances(self):
+        self.assertEqual(self._reap(True, (self.CLEAN,)),
+                         ('STEP_4', ['STEP_4']))
+
+    def test_flag_on_an_adopted_workers_clean_line_does_not_count(self):
+        self.assertEqual(self._reap(True, (self.CLEAN,), adopted=True),
+                         ('', []))
+
+    def test_flag_off_no_reconcile_line_advances_as_before(self):
+        self.assertEqual(self._reap(False, ()), ('STEP_4', ['STEP_4']))
+        self.assertEqual(self._reap(False, (self.CLEAN,), adopted=True),
+                         ('STEP_4', ['STEP_4']))
+
+
 if __name__ == '__main__':
     unittest.main()
