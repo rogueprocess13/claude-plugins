@@ -476,6 +476,41 @@ test_uat_policy_takes_effect_under_older_schema_version() {
 }
 _run "UAT Policy takes effect under an older declared schema version" test_uat_policy_takes_effect_under_older_schema_version
 
+# The fetch form: an epic that cannot be read is not an epic without a
+# directive. Exit 1 means "no heading found, use the default branch", so a
+# failed or unreadable fetch must never return it.
+test_fetch_failure_is_not_absent() {
+  local rc=0
+  (
+    get_issue() { return 1; }
+    check_branch_directive "EPIC-1" >/dev/null 2>&1
+  ) || rc=$?
+  [ "$rc" -eq 2 ] || {
+    echo "  expected exit 2 when the epic fetch fails, got $rc" >&2
+    return 1
+  }
+  rc=0
+  (
+    get_issue() { echo "not json"; }
+    check_branch_directive "EPIC-1" >/dev/null 2>&1
+  ) || rc=$?
+  [ "$rc" -eq 2 ] || {
+    echo "  expected exit 2 when the fetched epic is not JSON, got $rc" >&2
+    return 1
+  }
+  rc=0
+  (
+    get_issue() { echo '{"description":"no directive here"}'; }
+    check_branch_directive "EPIC-1" >/dev/null 2>&1
+  ) || rc=$?
+  [ "$rc" -eq 1 ] || {
+    echo "  expected exit 1 for a fetched epic with no directive, got $rc" >&2
+    return 1
+  }
+  return 0
+}
+_run "fetch form: a failed fetch is exit 2, never absent" test_fetch_failure_is_not_absent
+
 # ── Results ──────────────────────────────────────────────────────────────────
 
 echo ""

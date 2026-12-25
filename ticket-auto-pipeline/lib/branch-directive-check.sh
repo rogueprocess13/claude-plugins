@@ -8,6 +8,8 @@
 #   0 — valid (block present, all required fields valid)
 #   1 — section absent (no block found — caller falls back to default)
 #   2 — present but malformed (missing fields, invalid values, bad branch name)
+#       also: the fetch form could not read the epic (CHECK_RESULT=api_error);
+#       "cannot be read" is never "absent"
 #
 # Dependencies: linear-api.sh (for get_issue), planned-ticket-check.sh (for shared
 #               _extract_md_section and _extract_field), jq
@@ -87,11 +89,16 @@ check_branch_directive() {
     local issue_json
     issue_json=$(get_issue "$epic_id" 2>/dev/null) || {
       echo "branch-directive-check: failed to fetch epic $epic_id" >&2
-      CHECK_EXIT_CODE=1
+      CHECK_EXIT_CODE=2
       CHECK_RESULT="api_error"
-      return 1
+      return 2
     }
-    description=$(echo "$issue_json" | jq -r '.description // ""')
+    description=$(echo "$issue_json" | jq -r '.description // ""' 2>/dev/null) || {
+      echo "branch-directive-check: epic $epic_id was not readable" >&2
+      CHECK_EXIT_CODE=2
+      CHECK_RESULT="api_error"
+      return 2
+    }
   fi
 
   # Delegate to description-level check

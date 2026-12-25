@@ -121,7 +121,7 @@ Violations gate-stop the pipeline with `BRANCH_DIRECTIVE_INVALID`.
 |---|---|
 | 0 | Valid — block present, all required fields valid. Parsed values emitted to stdout. |
 | 1 | Section absent — no `## Branch Directive` heading found. Caller should use default branch resolution. |
-| 2 | Present but malformed — missing required fields, invalid enum values, non-integer Schema-Version, invalid branch name. Gate-stop. |
+| 2 | Present but malformed — missing required fields, invalid enum values, non-integer Schema-Version, invalid branch name. Also the fetch form `check_branch_directive <epic>` when the epic cannot be fetched or read (`CHECK_RESULT=api_error`). Gate-stop. |
 
 ## Determinism
 
