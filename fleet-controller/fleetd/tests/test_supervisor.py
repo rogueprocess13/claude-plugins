@@ -7471,6 +7471,41 @@ class DispatchRequestBodyTest(unittest.TestCase):
                     self.assertEqual(dispatched, [])
                     self.assertEqual(stopped, [])
 
+    def test_an_epic_id_that_is_no_text_is_400(self):
+        """A number, a list or an object as epic_id is no ticket id."""
+        for route in ('dispatch', 'stop'):
+            for value in (42, {'a': 1}, ['INIT-42'], True, 4.5):
+                with self.subTest(route=route, epic_id=value):
+                    status, body, dispatched, stopped = self._post(
+                        route, json.dumps({'epic_id': value}).encode())
+                    self.assertEqual(status, 400)
+                    self.assertTrue(
+                        body['error'].startswith('invalid epic_id: '))
+                    self.assertEqual(dispatched, [])
+                    self.assertEqual(stopped, [])
+
+    def test_the_id_that_is_used_is_the_id_that_was_checked(self):
+        for epic in ('INIT-42', 'A1-7', 'WIL-INIT-3'):
+            with self.subTest(epic=epic):
+                raw = json.dumps({'epic_id': epic, 'reason': 'r'}).encode()
+                status, _body, dispatched, stopped = self._post(
+                    'dispatch', raw)
+                self.assertEqual(status, 200)
+                self.assertEqual(dispatched, [mock.call(
+                    epic, dry_run=False, resume=False)])
+                self.assertEqual(stopped, [])
+                status, _body, dispatched, stopped = self._post('stop', raw)
+                self.assertEqual(status, 200)
+                self.assertEqual(stopped, [mock.call(epic, reason='r')])
+                self.assertEqual(dispatched, [])
+        # An id with anything around it is refused, never trimmed.
+        for epic in (' INIT-42', 'INIT-42 ', 'INIT-42\n', 'init-42'):
+            with self.subTest(epic=epic):
+                status, _body, dispatched, _stopped = self._post(
+                    'dispatch', json.dumps({'epic_id': epic}).encode())
+                self.assertEqual(status, 400)
+                self.assertEqual(dispatched, [])
+
 
 class DispatchEpicOutputTest(unittest.TestCase):
     """`dispatch_epic` reads the ticket ids of the dispatch script's lines.
