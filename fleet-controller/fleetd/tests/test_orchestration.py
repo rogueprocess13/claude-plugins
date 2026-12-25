@@ -207,21 +207,20 @@ class TestAutoMerge(unittest.TestCase):
     # What a test's log ends with: the recorded PR inside a passed review.
     PR = REVIEW_OPEN + '\n' + PR_LINE + '\n' + REVIEW_OK
 
-    # The head commit and base the fake GitHub answers. The log has no
-    # META|pr-reviewed line and its review run pipeline 0.225.0 made (an
-    # old log, D1 option A): it merges at that head with the warn line
-    # (merge-at-reviewed-commit).
+    # The head commit and base the fake GitHub answers, and the review's
+    # record of them (merge-at-reviewed-commit): the merge is at that
+    # commit. Since task 6.8 a log with no record never merges.
     OID = 'c' * 40
-    VERSION = ('2026-09-03T09:00:00Z|META|version|info|'
-               '{"ticket_auto":"0.225.0"}')
     FIND_PR = '2026-09-03T10:04:30Z|PR-REVIEW|find-pr|start|Finding PR'
-    PR = REVIEW_OPEN + '\n' + FIND_PR + '\n' + PR_LINE + '\n' + REVIEW_OK
+    RECORD = f'2026-09-03T10:04:40Z|META|pr-reviewed|info|acme/app#412 {OID} develop'
+    PR = (REVIEW_OPEN + '\n' + FIND_PR + '\n' + RECORD + '\n' + PR_LINE
+          + '\n' + REVIEW_OK)
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.log = Path(self._tmp.name) / 'CRE-2-pipeline.log'
         self.log.write_text('\n'.join([
-            self.VERSION, self.BRANCH, self.OUTCOME, self.PR]) + '\n')
+            self.BRANCH, self.OUTCOME, self.PR]) + '\n')
         # CI of the commit (every pull request since merge-at-reviewed-
         # commit): green, never a real gh.
         checks = mock.patch.object(orchestration, 'epic_checks',
@@ -312,8 +311,7 @@ class TestAutoMerge(unittest.TestCase):
 
     def _mode_log(self, *modes, outcome='Smooth', tail=()):
         """Rewrite the log with these recorded modes, in order."""
-        lines = [self.VERSION]
-        lines += [f'2026-09-03T08:59:00Z|META|autonomy|info|{m}' for m in modes]
+        lines = [f'2026-09-03T08:59:00Z|META|autonomy|info|{m}' for m in modes]
         lines.append(self.BRANCH)
         if outcome is not None:
             lines.append(
@@ -519,8 +517,7 @@ class TestAutoMerge(unittest.TestCase):
 
     def test_the_latest_branch_context_is_the_record(self):
         self.log.write_text(
-            self.VERSION + '\n'
-            + self.BRANCH.replace('feat/cre-2', 'feat/old') + '\n'
+            self.BRANCH.replace('feat/cre-2', 'feat/old') + '\n'
             + self.BRANCH + '\n' + self.OUTCOME + '\n' + self.PR + '\n')
         result = orchestration.run_auto_merge({'kind': 'auto_merge'},
                                               self._ctx())
@@ -543,6 +540,77 @@ class TestAutoMerge(unittest.TestCase):
                                               self._ctx())
         self.assertEqual(result.status, orchestration.FAILED)
         self.assertFalse(result.blocking)
+
+
+class TestRecordedEnv(unittest.TestCase):
+    """`_recorded_env`, the copy of `merge_env_ticket_reason` (owner
+    decision Q2): every source, and "not there" against "cannot be read"."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(__import__('shutil').rmtree, self.tmp, True)
+        self.root = Path(self.tmp)
+        self.log = self.root / 'T-1-pipeline.log'
+        self.base = self.root / '.ticket-auto' / 'initiatives'
+        self.manifest = (self.base / '_adhoc' / 'tickets' / 'T-1' / 'planner'
+                         / 'manifest.json')
+
+    def _env(self, tid='T-1', log=None, ticket_env=''):
+        return orchestration._recorded_env(
+            str(self.log if log is None else log), self.tmp, tid, ticket_env)
+
+    def _manifest(self, text):
+        (self.base / '_index').mkdir(parents=True, exist_ok=True)
+        (self.base / '_index' / 'T-1.initiative').write_text('_adhoc\n')
+        self.manifest.parent.mkdir(parents=True, exist_ok=True)
+        self.manifest.write_text(text)
+
+    def test_no_environment_passes(self):
+        # No manifest, no log; then a log with no branch-context line (most
+        # logs today), one with no env field and one with an empty field.
+        self.assertEqual(self._env(), '')
+        self.log.write_text('2026|META|run-id|info|x\n')
+        self.assertEqual(self._env(), '')
+        self._manifest('{"id": "T-1"}')
+        with open(self.log, 'a') as fh:
+            fh.write('2026|META|branch-context|info|base=main;ticket=feat\n')
+        self.assertEqual(self._env(), '')
+        with open(self.log, 'a') as fh:
+            fh.write('2026|META|branch-context|info|base=main;env=\n')
+        self.assertEqual(self._env(), '')
+        self.assertEqual(orchestration._recorded_env('', '', '', ''), '')
+
+    def test_each_source_blocks(self):
+        self.assertEqual(self._env(ticket_env='demo'), 'demo')
+        self.log.write_text('2026|META|branch-context|info|base=d;env=demo\n')
+        self.assertEqual(self._env(), 'demo')
+        self.log.unlink()
+        self._manifest('{"id": "T-1", "env": "demo"}')
+        self.assertEqual(self._env(), 'demo')
+        self._manifest('{"id": "T-1", "env_carry": {"repo": "r"}}')
+        self.assertEqual(self._env(), 'carry')
+
+    def test_unreadable_is_none(self):
+        self._manifest('{"id": ')
+        self.assertIsNone(self._env())
+        real = self.root / 'real.json'
+        real.write_text('{"id": "T-1"}')
+        self.manifest.unlink()
+        self.manifest.symlink_to(real)
+        self.assertIsNone(self._env())
+        self.manifest.unlink()
+        self._manifest('{"id": "T-1"}')
+        (self.base / '_index' / 'T-1.initiative').write_text('not an/init\n')
+        self.assertIsNone(self._env())
+        (self.base / '_index' / 'T-1.initiative').write_text('_adhoc\n')
+        self.assertEqual(self._env(), '')
+        logdir = self.root / 'dir-pipeline.log'
+        logdir.mkdir()
+        self.assertIsNone(self._env(log=logdir))
+
+    def test_decide_merge_skips_on_none(self):
+        self.assertIn('env=unreadable', orchestration.ENV_TICKET_REASON.format(
+            env='unreadable'))
 
 
 class TestMergeRuleParity(unittest.TestCase):
@@ -633,6 +701,7 @@ class TestMergeRuleParity(unittest.TestCase):
                         ctx['merge_policy'] = 'manual'
                     _merge_rule.write_assumed(
                         case, tmp, Path(tmp) / 'TEST-7--fix-thing')
+                    _merge_rule.write_env(case, tmp)
                     if case == 'ledger-absent':
                         # FLEET_CONTROL_FACTS on, the ledger not read yet.
                         ctx['control_facts'] = _ControlStub(None)
@@ -648,16 +717,15 @@ class TestMergeRuleParity(unittest.TestCase):
                     self.assertEqual(bool(merges), _merge_rule.merges(want),
                                      text)
                     self.assertEqual(result.status == orchestration.OK,
-                                     want in ('yes', 'yes-warn', 'observed'))
+                                     want in ('yes', 'observed'))
                     # Every merge is bound to the commit, never --auto.
                     for m in merges:
                         self.assertNotIn('--auto', m)
                         self.assertTrue(
                             '--match-head-commit' in m
                             or any(a.startswith('sha=') for a in m), m)
-                    self.assertEqual(
-                        orchestration.REVIEWED_WARN_LINE in text,
-                        want == 'yes-warn', text)
+                    # Task 6.8: no row merges with the old warn line.
+                    self.assertNotIn('reviewed-commit-unrecorded', text)
                     if want == 'rereview':
                         self.assertIn(result.code,
                                       orchestration.REVIEWED_REREVIEW_CODES)
@@ -677,6 +745,10 @@ class TestMergeRuleParity(unittest.TestCase):
                                       'MERGE_AUTHORIZATION: '
                                       + _merge_rule.assumed_reason(case),
                                       text)
+                    if case in _merge_rule.ENV_REASONS:
+                        self.assertIn('|META|pr-auto-merge|skip|'
+                                      'MERGE_AUTHORIZATION: '
+                                      + _merge_rule.ENV_REASONS[case], text)
                     if case == 'checks-pending':
                         self.assertIn('|META|pr-auto-merge|skip|'
                                       'MERGE_SET_OPEN: ', text)
@@ -1127,8 +1199,8 @@ class TestMergeRuleControlParity(unittest.TestCase):
                     if want == 'rereview':
                         self.assertIn(result.code,
                                       orchestration.REVIEWED_REREVIEW_CODES)
-                    # With control facts on nothing merges with the warn line.
-                    self.assertNotIn(orchestration.REVIEWED_WARN_LINE,
+                    # Nothing merges with the old warn line (task 6.8).
+                    self.assertNotIn('reviewed-commit-unrecorded',
                                      log.read_text())
                     if cprs == 'out' and want == 'no':
                         self.assertIn('|META|pr-auto-merge|skip|'

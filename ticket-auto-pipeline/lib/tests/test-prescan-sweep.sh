@@ -189,6 +189,18 @@ test_json_format_valid() {
   return $rc
 }
 
+test_json_all_fresh_needs_refresh_empty() {
+  _setup
+  local repo out
+  repo=$(_make_repo "repo-fresh")
+  _write_fresh_marker "$repo" "repo-fresh"
+  out=$("$PRESCAN_SWEEP" --repos-root "$_root" --format json 2>/dev/null) || true
+  echo "$out" | jq -e '.total == 1 and .fresh == 1 and (.needs_refresh | length) == 0' >/dev/null
+  local rc=$?
+  _teardown
+  return $rc
+}
+
 test_missing_repos_root_errors() {
   _setup
   set +e
@@ -221,6 +233,7 @@ _run "mixed fresh/missing → correct counts" test_mixed_status_counts
 _run "NEEDS_REFRESH lists non-fresh repo" test_needs_refresh_lists_non_fresh_repo
 _run "NEEDS_REFRESH excludes fresh repo" test_fresh_repo_not_in_needs_refresh
 _run "--format json emits valid JSON summary" test_json_format_valid
+_run "--format json, all fresh → needs_refresh is []" test_json_all_fresh_needs_refresh_empty
 _run "nonexistent REPOS_ROOT → exit 2" test_missing_repos_root_errors
 _run "no --repos-root and no env var → exit 2" test_no_repos_root_flag_errors
 

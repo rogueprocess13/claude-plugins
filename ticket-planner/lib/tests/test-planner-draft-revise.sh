@@ -1181,6 +1181,67 @@ sed "s/usernames keep/each user's username keeps/" "${F58}/revise.r2.md" >"${F58
 out=$(planner_draft_revise_check_text "${F58W}/curly-before.md" "${F58W}/curly-after.md" "${F58W}/curly-revise.md" "${F58}/findings.r2.json")
 grep -q '’' "${F58W}/curly-before.md" && [ -z "$out" ] && pass "F58: a curly-quoted row matches its straight-quoted ASSUMED line" || fail "F58 curly" "$out"
 
+# ── assumption limits at their boundaries ─────────────────────────────────
+echo "--- assumption limits: 40 words, 3 per round, one to one, one criterion each ---"
+LIM="${TMP_ROOT}/limits"
+mkdir -p "$LIM"
+echo '[{"id":"F1","code":"MISSING_CORE_AC","kind":"semantic","quote":"q","detail":"d"},{"id":"F2","code":"EDGE_CASE_GAP","kind":"semantic","quote":"q","detail":"d"},{"id":"F3","code":"SCOPE_AMBIGUOUS","kind":"semantic","quote":"q","detail":"d"}]' >"${LIM}/findings.json"
+# _words <n> — n distinct words.
+_words() {
+  local i out=""
+  for ((i = 1; i <= $1; i++)); do out+="w${i} "; done
+  printf '%s' "${out% }"
+}
+# _lim_check <criteria> <rows...> — the base spec plus <criteria> new
+# criteria and one Scope assumption row per <row>; ASSUMED F<i> quotes the
+# text in LIM_CLAIMS[i] when set, else its row. Prints check_text's lines.
+_lim_check() {
+  local ncrit="$1" i row claim
+  shift
+  cp "${TMP_ROOT}/a.base" "${LIM}/after.md"
+  : >"${LIM}/revise.md"
+  for ((i = 1; i <= ncrit; i++)); do
+    sed -i "s/^- \[ \] The Export button appears on the invoice list\$/&\n- [ ] Limit case ${i} holds for a finance user/" "${LIM}/after.md"
+    printf '| Limit case %s holds for a finance user | finance user | none | none | holds | yes |\n' "$i" >>"${LIM}/after.md"
+  done
+  i=0
+  for row in "$@"; do
+    i=$((i + 1))
+    sed -i "s/^| Backend | api | export route |\$/&\n\n- Assumption: ${row}/" "${LIM}/after.md"
+    claim="${LIM_CLAIMS[$i]:-$row}"
+    printf 'ASSUMED F%s — decided — assumption: "%s"\n' "$i" "$claim" >>"${LIM}/revise.md"
+  done
+  planner_draft_revise_check_text "${TMP_ROOT}/a.base" "${LIM}/after.md" "${LIM}/revise.md" "${LIM}/findings.json"
+}
+LIM_CLAIMS=()
+
+W40=$(_words 40)
+out=$(_lim_check 1 "$W40")
+[ -z "$out" ] && [ "$(wc -w <<<"$W40" | tr -d ' ')" = 40 ] && [ "$(planner_draft_revise_assumptions "${LIM}/after.md")" = "$W40" ] &&
+  pass "an assumption of exactly 40 words passes" || fail "40 words" "$out"
+W41=$(_words 41)
+out=$(_lim_check 1 "$W41")
+[ "$out" = "ASSUMPTION_INVALID assumption has 41 words (max 40): ${W41:0:60}" ] &&
+  pass "an assumption of 41 words: has 41 words (max 40)" || fail "41 words" "$out"
+
+out=$(_lim_check 3 "first default" "second default" "third default")
+[ -z "$out" ] && [ "$(planner_draft_revise_assumptions "${LIM}/after.md" | grep -c .)" = 3 ] &&
+  pass "exactly ${PLANNER_DRAFT_ASSUMPTION_MAX} assumptions in one round pass" || fail "3 assumptions" "$out"
+
+# As many ASSUMED lines as new rows, but one names a text no row holds.
+LIM_CLAIMS=([2]="another default")
+out=$(_lim_check 2 "first default" "second default")
+LIM_CLAIMS=()
+[ "$out" = "ASSUMPTION_INVALID Scope assumption rows and ASSUMED dispositions do not match one to one" ] &&
+  pass "rows and ASSUMED texts of equal count that differ: do not match one to one" || fail "one to one" "$out"
+
+# One criterion short of the assumptions; the same edit with both passes.
+out=$(_lim_check 1 "first default" "second default")
+[ "$out" = "ASSUMPTION_INVALID 2 ASSUMED finding(s) but 1 new or extended criteria (one testable criterion per assumption)" ] &&
+  pass "2 assumptions with 1 new criterion: one testable criterion per assumption" || fail "criterion per assumption" "$out"
+out=$(_lim_check 2 "first default" "second default")
+[ -z "$out" ] && pass "2 assumptions with 2 new criteria pass" || fail "2 with 2" "$out"
+
 echo
 echo "=== Results: ${PASS} passed, ${FAIL} failed ==="
 [ "$FAIL" -eq 0 ]

@@ -60,7 +60,7 @@ ticket-auto-pipeline/personas/specializers/testdata/sql.md	1965	22
 ticket-auto-pipeline/personas/specializers/testdata/ui-forms.md	1819	22
 ticket-auto-pipeline/skills/adr-gate/SKILL.md	1510	16
 ticket-auto-pipeline/skills/app-knowledge/SKILL.md	1220	13
-ticket-auto-pipeline/skills/guidance-extractor/SKILL.md	7073	97
+ticket-auto-pipeline/skills/guidance-extractor/SKILL.md	7044	97
 ticket-auto-pipeline/skills/nav-hints/SKILL.md	2944	58
 ticket-auto-pipeline/skills/skill-docs/SKILL.md	5168	177
 # exception: pending reduction, skill-size programme changes 3-5
@@ -70,14 +70,14 @@ ticket-auto-pipeline/skills/ticket-appraise-exec/SKILL.md	26140	436
 # exception: pending reduction, skill-size programme changes 3-5
 # allow-growth: agent-assumed-questions slice A — the [agent-assumed] tagging rule, the three-tag checks of Steps 3.5a, 3.5d and 3.5e, and the assumed-question.sh check fence (+1,486 bytes, 0.225.0)
 # allow-growth: agent-assumed-questions slice B (0.227.0) — the tag rule says what holds in which mode, and two bullets may not change one criterion
-ticket-auto-pipeline/skills/ticket-appraise/SKILL.md	36368	516
+ticket-auto-pipeline/skills/ticket-appraise/SKILL.md	36365	507
 ticket-auto-pipeline/skills/ticket-approve/SKILL.md	1309	25
-ticket-auto-pipeline/skills/ticket-audit-exec/SKILL.md	8285	185
-ticket-auto-pipeline/skills/ticket-audit/SKILL.md	14729	301
+ticket-auto-pipeline/skills/ticket-audit-exec/SKILL.md	8238	185
+ticket-auto-pipeline/skills/ticket-audit/SKILL.md	14719	301
 # exception: router floor ~22-26 KB (spawn bracketing, Agent-tool instruction, dispatch table, verdict rules)
 # allow-growth: #865 — STEP_4_5 env-blocked branch: an env stop halts for a person, never re-implements (+350 bytes, 0.178.0)
 # allow-growth: merge-at-reviewed-commit — the Auto-merge logic exit-5 route to a new PR review (rereview.sh) and the STEP_6 rerun for CHECKS_PENDING (+1,097 bytes, 0.226.0)
-ticket-auto-pipeline/skills/ticket-auto/SKILL.md	43261	771
+ticket-auto-pipeline/skills/ticket-auto/SKILL.md	43099	769
 ticket-auto-pipeline/skills/ticket-batch-appraise/SKILL.md	4821	134
 ticket-auto-pipeline/skills/ticket-batch-verify/SKILL.md	9396	207
 ticket-auto-pipeline/skills/ticket-cancel/SKILL.md	2076	30
@@ -98,7 +98,8 @@ ticket-auto-pipeline/skills/ticket-flow/SKILL.md	7356	125
 # allow-growth: agent-assumed-questions slice B (0.227.0) — valid assumptions are not listed in auto mode and a demoted one carries its reason
 ticket-auto-pipeline/skills/ticket-gate-reconcile/SKILL.md	6631	120
 # exception: pending reduction, skill-size programme changes 3-5
-ticket-auto-pipeline/skills/ticket-implement/SKILL.md	32941	459
+# allow-growth: environment-branches PR 2 — ticket-implement reads references/env-carry.md for an environment ticket (0.229.0)
+ticket-auto-pipeline/skills/ticket-implement/SKILL.md	33158	461
 ticket-auto-pipeline/skills/ticket-overseer/SKILL.md	3707	81
 ticket-auto-pipeline/skills/ticket-persona-refresh/SKILL.md	8129	200
 ticket-auto-pipeline/skills/ticket-plan-review/SKILL.md	4037	65
@@ -107,7 +108,7 @@ ticket-auto-pipeline/skills/ticket-pr-iterate/SKILL.md	10027	224
 # allow-growth: #858 — Step 5 adds one row per match region from design-ref.sh review (+441 bytes, 0.179.0)
 # allow-growth: merge-at-reviewed-commit slice A — Step 4 records the reviewed commit for one pull request (pr-set.sh diff --record) and Steps 4.5 and 6b use it (+371 bytes, 0.226.0; then the begin marker and the old-run version rule)
 # allow-growth: agent-assumed-questions slice B (0.227.0) — the checklist uses a changed criterion's new wording and checks the code follows every recorded assumption
-ticket-auto-pipeline/skills/ticket-pr-review/SKILL.md	21051	366
+ticket-auto-pipeline/skills/ticket-pr-review/SKILL.md	20989	365
 ticket-auto-pipeline/skills/ticket-prescan/SKILL.md	17107	265
 ticket-auto-pipeline/skills/ticket-qa/SKILL.md	3728	80
 # allow-growth: epic-walkthrough — one usage line for `--epic <EPIC-ID>` (+133 bytes)
@@ -128,4 +129,4 @@ ticket-planner/agents/initiative-review-a-agent.md	5812	96
 ticket-planner/agents/initiative-review-b-agent.md	4627	73
 ticket-planner/agents/panel-review-agent.md	2055	10
 # exception: pending reduction, skill-size programme changes 3-5
-ticket-planner/skills/ticket-planner/SKILL.md	44471	786
+ticket-planner/skills/ticket-planner/SKILL.md	42611	757

@@ -17,6 +17,212 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.230.0 (2026-12-25) — a pull request with no reviewed commit is never merged
+
+With fleet-controller 0.146.0. Task 6.8 of merge-at-reviewed-commit: the
+follow-up release that 0.226.0 promised (owner's decision D1, option A).
+
+- A pipeline merge needs the commit the PR review recorded
+  (`META|pr-reviewed`) in every log. A log with no record that counts is
+  `REVIEWED_COMMIT_UNRECORDED` and goes back to the PR review (STEP_4_6,
+  the `rereview` route a moved head already takes), never a merge and
+  never a person. The one-release path is gone: a log with no
+  `META|pr-reviewed` line whose review run a pipeline before 0.226.0 made
+  no longer merges at the live head, and
+  `META|merge-rule|warn|reviewed-commit-unrecorded` is no longer written.
+  An in-flight ticket of that kind costs one more PR review.
+- Step 6a (`pr-review-transition.sh`) asks the reviewed-commit check for
+  every log, so a passing review with no record stays in Review
+  (`merge deferred: REVIEWED_COMMIT_UNRECORDED`).
+- Removed: `_merge_reviewed_none`, `_merge_reviewed_old_run`,
+  `merge_reviewed_warn` and `MERGE_REVIEWED_WARN_LINE` in
+  `lib/branch-resolve.sh`; fleetd's `REVIEWED_WARN_MERGE`,
+  `REVIEWED_WARN_LINE`, `REVIEWED_FIRST_VERSION` and the version reading
+  of `reviewed_records`. The PR review's Step 3 no longer writes the
+  `META|pr-reviewed|info|begin` marker, which only that path read.
+  `_MERGE_REVIEWED_UNRECORDED` and `REVIEWED_UNRECORDED_ACTION` read
+  `rereview`.
+- The merge-rule table's `none-old` row is `rereview`; the pr-merge-gate
+  frozen fixture was recorded again with a review record (its five merging
+  cases lose only the warn line).
+
+## 0.229.5 (2026-12-25) — ticket-planner 0.97.0: fixes from the December deep review
+
+ticket-planner 0.97.0. No pipeline code change.
+
+Stricter checks (a run that passed before may now stop):
+
+- Crosscheck: a family that is not defined, or that fails without a
+  finding, is a blocking finding. Crosscheck runs again when a spec
+  changes after a passed draft readiness run.
+- Spec validation: a required section is a level-2 heading outside a
+  code fence; the Signals block is read from under its `## Signals`
+  heading in every reader and must be a JSON object; a specs directory
+  with no spec file does not pass; a spec that blocks itself is a
+  dependency cycle.
+- The intent gate records the seal's own hash line, records an intent
+  only when the copy the phases read is the gated file, and refuses text
+  after the seal. Plan mode stops on every non-zero exit of the gate and
+  refuses a mistyped intent file path.
+- The planner stops before Review when Specify marked a business outcome
+  as needing a person's decision in a form that cannot be asked. Edit the
+  outcome line and resume.
+- A project gate stop halts the run instead of counting as a failed
+  Epic Gen attempt. The Refinement gate fails when the epic does not
+  list a created ticket. A base branch name the Branch Directive checker
+  refuses is refused at the start.
+
+Other fixes:
+
+- A ticket create whose answer was lost is found again by a marker line
+  in the description (with a stored nonce, never by title) and not sent
+  a second time. Ticket Gen writes a missing ticket manifest when it
+  meets an existing ticket.
+- Citations: checked against every file the path matches, in kt, cs,
+  php, xml, properties and vue files too, and the last line of a file
+  with no final newline is in range.
+- Replan mode runs the replan functions (steps moved to
+  `references/replan.md`), reads the ticket manifest's dispatch stamp
+  and stage, and reads the tickets of a fleet feedback file.
+- A phase that succeeded on its latest attempt is not out of retries; a
+  failed Branch Directive step leaves Epic Gen unfinished on resume; the
+  Regenerate flag is a field line, not any prose; a Readiness value is
+  read on the heading line.
+- The phase lock that nothing took is removed.
+
+## 0.229.4 (2026-12-25) — prescan, wiki, retro and overseer: fixes from the December deep review
+
+Fixes and tests for the prescan, wiki maintenance, retro, guidance and
+overseer scripts. With fleet-controller 0.145.3 (the list of
+names a worker script reads, regenerated).
+
+- Prescan: the gate no longer spawns the prescan agent for a repo whose
+  docs are fresh for the local checkout and stale only against
+  `origin/<branch>`; it logs one `MAINTENANCE|prescan|skip` line. Pull
+  the repo to refresh its docs.
+- Prescan: a commit-range diff that cannot be read is stale once per
+  commit (recorded in `meta.json` as `diff_unread_sha`), then fresh. It
+  used to read as "no source changes".
+- Prescan: a refresh keeps the rows of an existing `INDEX.md`, drops rows
+  of docs that are gone and adds rows for new docs. The Cross-repo row
+  goes under a separator row with spaces too; lines after a managed block
+  with no END line are kept; the done marker names the whole slug; the
+  sweep's JSON lists no repo when every repo is fresh.
+- Wiki maintenance: `--root` may name a tickets root that is not called
+  `tickets`. A lost lock that still commits logs `warn`, not `skip`, and
+  a skip is logged when finalize takes the wiki lock new.
+- Overseer: "Recent (last 24h)" lists what ended in the last 24 hours,
+  shows the recorded implement outcome, and reads the outcome line the
+  pipeline writes.
+- Retro files a failure under its phase by the date of the phase line.
+  The guidance extractor's guardrail allows the commands its skill tells
+  the agent to run.
+- New tests for the wiki lock, the wiki check, ticket-create templates,
+  the env check and the audit comment guard.
+
+## 0.229.3 (2026-12-25) — appraise, audit and readiness checks: fixes from the December deep review
+
+With fleet-controller 0.145.2 (one doc row). Fixes and tests for the
+appraise, exec, audit, critique and readiness scripts.
+
+- The appraise claim no longer moves a ticket that is past Todo back to
+  Todo. A claim that is not fired keeps `flow.sh`'s refusals: the router
+  stops with exit 14 on a cancelled ticket, and a superseded worker is
+  refused.
+- Resume mode gives a phase agent a branch that asks nothing.
+- `ticket-audit`: numbered repro steps, numbered acceptance criteria and
+  action bullets are counted; an empty text argument is empty text, not
+  standard input; two texts with no word are not a match, and the title
+  similarity script prints a score for a title with no word.
+- `ticket-audit-exec`: an item is marked done or failed in its own
+  section only; two structural findings of one ticket each get their
+  comment.
+- The planned body check reads the Layer of a Scope row from the column
+  named Layer, and an Acceptance Criteria heading with only a placeholder
+  under it counts as missing.
+- A complexity score that is neither simple nor complex is a coherence
+  mismatch. A DoR semantic findings list that cannot be built fails the
+  evaluation instead of reading as no findings.
+- `ticket-setup` finds the workspace again for any title and stops on two
+  folders. The critique score label is read in both bold forms.
+- `persona-refresh.sh`: `apply` refuses content that does not open with a
+  frontmatter line; `bump` changes the frontmatter only.
+- New tests for the claim step, the fast-path check, critique status,
+  persona refresh and the audit similarity scripts.
+
+## 0.229.2 (2026-12-24) — fleetd keeps a worker's spawn phase, an adopted worker's start time, and starts nothing during an epic stop
+
+With fleet-controller 0.145.1. No pipeline behaviour changes. First fixes
+from the December deep review (next.md Step 40, lane fa, round 1).
+
+- A detection cycle wrote the pipeline log's phase over a worker's spawn
+  phase. The reap then looked for the wrong capture file, so a
+  whole-ticket worker's cost was lost, and the worker could be handled as
+  a phase worker. The log's phase is now kept beside the spawn phase
+  (`log_phase`, shown through `ChildTable.display_phase`); what the
+  health payload and the worker status show does not change.
+- A worker adopted at start-up got the adoption time as its start time,
+  so the ownership check before a kill could refuse a worker that was
+  older than its window. It now keeps the start time of its run record.
+  Visible: `started_at` on `GET /health` for an adopted worker.
+- An epic stop writes its stop file only after its kills. A worker it
+  killed could be reaped, reconciled and started again before the file
+  existed. While a stop runs, the queue now starts no worker and a reaped
+  worker's reconcile waits until the stop has ended. Visible: a stop that
+  hangs pauses every queue start for up to its 300 second limit.
+- Known limit, as before: with phase dispatch on, the next phase's direct
+  start at the reap is not held back during a stop.
+
+## 0.229.1 (2026-12-24) — an opt-in for a hold answered by the key's own tracker user
+
+With fleet-controller 0.145.0. No pipeline behaviour changes.
+
+- fleetd releases a ticket that waits on a person's answer when a tracker
+  comment quotes the hold id, and it ignores every comment by the owner of
+  `LINEAR_API_KEY`. Where one person uses a personal key, that person's
+  own answer was therefore never heard. New setting
+  `FLEET_HOLD_ACCEPT_KEY_OWNER` (default off; only `true` turns it on):
+  such a comment then releases the hold.
+- fleetd's own hold request quotes the hold id and is posted with the same
+  key. It never counts as an answer (`gate_hold.HOLD_REQUEST_PREFIX`).
+- Limit, stated in `fleet-controller/docs/control-trust-debt.md` section
+  13e: workers run with the same key, so with the setting on a release is
+  not proof that a person wrote the comment. The default is unchanged. A
+  separate tracker user for the pipeline needs no setting.
+
+## 0.229.0 (2026-12-25) — environment tickets: a merge into a work branch is carried to each environment
+
+With fleet-controller 0.144.1 (openspec change `environment-branches`, PR 2;
+it builds on PR 1, the per-repo branch lookup, 0.228.0 and fleet 0.144.0).
+
+- New `lib/env-tickets.sh`. After a source ticket's pull request merges into
+  an environment repo's work branch, it creates one held environment ticket
+  per other branch of the repo's `REPO_ENV_BRANCHES` list, through
+  `create.sh --type chore --kind enabler --parent <source>` (parent link
+  only). Title `<repo>: carry <TID> to <branch>`; body the merged commits read
+  from GitHub, then the branch's note or the fixed line "No note: check the
+  values for this environment.". A note `Applies: no` makes no ticket.
+  Per-ticket lock and state file, a nonce marker for adoption as in the epic
+  cleanup sweep, three tries, one notice on the final failure; never blocks
+  the source. Called by `pr-merge-gate.sh`, `auto-merge.sh`, `merge-poll.sh`
+  after `merge-observed`, and `merge_poll_sweep`. `META|env-tickets` lines go
+  to `runs.jsonl` once the source's run is closed.
+- New `lib/env-carry.sh` and ticket-implement `references/env-carry.md`: an
+  environment ticket refuses any repo but its environment repo, cherry-picks
+  its commits with `-x` onto `origin/<branch>`, skips one already carried,
+  and stops on any conflict (gate-stops `ENV_REPO_REFUSED`,
+  `ENV_CHERRY_PICK_CONFLICT`, `ENV_CARRY_UNREADABLE`).
+- `verify-mode.sh`: an environment ticket is `build-only`
+  (`VERIFY_MODE_OVERRIDE=environment-ticket`); no `env-start.sh`.
+- Merge rule (owner decision Q2): an environment ticket's pull request
+  always waits for a person, in every mode, and no epic Merge Policy loosens
+  it. `merge_env_ticket_reason` in `branch-resolve.sh`, fleetd's
+  `decide_merge` (`MergeInputs.env`); table rows `env-ticket`, `env-empty`, `env-manifest`, `env-unreadable`.
+- `set_ticket_env_carry` in `lib/manifest-write.sh` writes the manifest's
+  `env` and `env_carry`.
+- Two-user deployment (Q1): control creates no environment ticket; one log
+  line and one notice per pull request. Known limit.
+
 ## 0.228.0 (2026-12-24) — environment repos: each repo of a ticket gets its own base
 
 With fleet-controller 0.144.0 and ticket-planner 0.96.0 (openspec change

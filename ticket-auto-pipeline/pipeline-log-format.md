@@ -279,14 +279,8 @@ echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|rereview|info|acme/app#12 reason=REVIE
 ticket stops with `META|gate-stop|fail|REVIEW_HEAD_UNSTABLE: <pr> moved off its reviewed commit
 after <n> re-reviews (<code>)`. `ITERATION` does not count a re-review.
 
-Step 3 also writes `META|pr-reviewed|info|begin` (not a record). For this one release (owner's
-decision D1, option A) a log with no `META|pr-reviewed` line at all, whose review run a pipeline
-before 0.226.0 made (the last `META|version` or `version-change` line at or before the run's end;
-none or unreadable counts as new), merges at the live head and says so:
-
-```bash
-echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|merge-rule|warn|reviewed-commit-unrecorded: merged at the live head" >> "$LOG_FILE"
-```
+A log with no record that counts is `REVIEWED_COMMIT_UNRECORDED`: the ticket goes back to review
+(the 0.226.0 one-release warn merge was removed in 0.230.0).
 
 ### Blockers and starts (dispatch-faults-everywhere)
 
@@ -644,6 +638,10 @@ severity (`none`, `invalid` or one of the four words) and `effective` is the one
 text. `META|review-notes|warn|notes.md not updated` means `review-notes.sh write` failed; the
 review went on.
 
+### Environment tickets (environment-branches)
+
+`lib/env-tickets.sh` writes `META|env-tickets|done|<owner/repo>#<n> <repo>:<branch>=<TID>|skipped,...` once per merged pull request into a work branch, `skip|...` (note `Applies: no`, another base, two-user control) and `fail|<repo>:<branch> attempt=<k>/3|final: <why>`; after `META|outcome` they go to `runs.jsonl` (`kind:"env-tickets"`). An environment ticket logs `env=<branch>` in `META|branch-context` and `IMPLEMENT|env-carry|done|<repo> picked=<n> skipped=<m>` (`env-carry.sh`).
+
 ### runs.jsonl — post-outcome evidence channel (Branch B, Commercial Evidence MVP)
 
 `META|outcome` stays the pipeline log's contractual last line (both terminal
@@ -655,7 +653,7 @@ truth, human approval, cost (Branch C) — is recorded instead in
 pipeline logs. Nothing in this capability ever appends to the pipeline log
 past `META|outcome`.
 
-Four event kinds, one writer each, folded by consumers on `tid`/`run_id`:
+Five event kinds, one writer each, folded by consumers on `tid`/`run_id`:
 
 ```bash
 # run — lib/run-summary.sh's run_summary_json, appended once per run by
@@ -671,6 +669,8 @@ Four event kinds, one writer each, folded by consumers on `tid`/`run_id`:
 # approval (approved_plan, else last_approval) or LINEAR_API_KEY is set.
 # human_actions/comment_words: null without a key or on a failed fetch.
 {"kind":"human","tid":"CRE-40","run_id":"CRE-40-2026-09-05T18:00:00Z-4821","approved_by":"Jane","approved_at":"2026-09-05T17:55:00Z","approval_provenance":"human","approval_state":"cleared","human_actions":2,"comment_words":37,"observed_at":"2026-09-05T18:10:01Z"}
+
+# env-tickets — lib/env-tickets.sh: {kind, tid, line: "META|env-tickets|…", at}.
 
 # cost — Branch C (fleet-controller), not written by this branch.
 ```
@@ -1116,6 +1116,9 @@ echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|gate-stop|fail|<CODE>" >> "$LOG_FILE"
 | Code | Meaning |
 |------|---------|
 | `EXEC_NO_ARTIFACT` | Exec phase produced no artifact file (Phase 2) |
+| `ENV_REPO_REFUSED` | An environment ticket would change a repo other than its environment repo (`env-carry.sh repo-check`) |
+| `ENV_CHERRY_PICK_CONFLICT` | `env-carry.sh apply`: a carried commit conflicts; aborted, a person resolves it |
+| `ENV_CARRY_UNREADABLE` | `env-carry.sh apply`: no readable `env_carry` or no environment |
 | `COMPLEXITY_ARTIFACT_MISMATCH` | Complexity label and artifact type disagree (Phase 2) |
 | `CRITIQUE_NOT_RUN` | Check 2.5: `APPRAISE\|critique\|start` logged but notes.md has no `## Readiness Critique` (the critique died) |
 | `LINEAR_FETCH_FAILED` | Entry-gate `get_issue` failed or returned an unparseable payload. Reached only after `GATE_FETCH_MAX_ATTEMPTS` (default 3) consecutive holds (see "Gate fetch-attempt entries"); earlier attempts hold. `_gate_reapprove` still gate-stops on the first failure, never conflated with `APPROVAL_REVOKED` |

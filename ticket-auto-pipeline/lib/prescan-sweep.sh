@@ -89,7 +89,10 @@ _sweep() {
 
   if [ "$format" = "json" ]; then
     local needs_json
-    needs_json=$(printf '%s\n' "${needs_refresh[@]}" | jq -R . | jq -s .)
+    needs_json="[]"
+    if [ ${#needs_refresh[@]} -gt 0 ]; then
+      needs_json=$(printf '%s\n' "${needs_refresh[@]}" | jq -R . | jq -s .)
+    fi
     jq -n \
       --argjson total "$total" \
       --argjson fresh "$fresh" \

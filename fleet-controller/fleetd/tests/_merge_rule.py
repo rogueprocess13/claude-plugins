@@ -26,7 +26,7 @@ def rows():
     The eighth column, `reviewed` (merge-at-reviewed-commit, D8), is what
     the review recorded against what GitHub answers (`match` when left
     out); `want` may then read `rereview` (no merge, the code sends the
-    ticket back to review) or `yes-warn` (a merge plus `REVIEWED_WARN_LINE`).
+    ticket back to review).
 
     The seventh column, `target` (auto-mode-epic-child-merge), is `base` or
     `epic` (`base` when left out). `want` may read `deferred` on an `epic`
@@ -55,8 +55,8 @@ def fleetd_want(want):
 
 
 def merges(want):
-    """True when the row's merge call is made (`yes`, `yes-warn`)."""
-    return fleetd_want(want) in ('yes', 'yes-warn')
+    """True when the row's merge call is made (`yes`)."""
+    return fleetd_want(want) == 'yes'
 
 
 def oid(number):
@@ -167,6 +167,43 @@ REVIEWED_SET = MERGE_SET + ('epic-multi-repo-one-base',)
 REPO_UNKNOWN = ('multi-repo-none', 'multi-repo-same-number')
 
 
+# environment-branches (owner decision Q2): the `env-*` case rows end the
+# branch-context line with an `env=` field, as `_bp_env_ctx` and the epic
+# rows of the bash test write it.
+ENV_FIELD = {'env-ticket': ';env=demo', 'env-empty': ';env='}
+ENV_REASON = 'environment ticket (env=demo) requires human merge'
+# `env-manifest`: the ticket manifest's `env` is demo, the log has no `env`
+# field. `env-unreadable`: the manifest is there and is not JSON. Both are
+# written under the initiative `_envtest`, which no other row uses.
+ENV_REASONS = {
+    'env-ticket': ENV_REASON,
+    'env-manifest': ENV_REASON,
+    'env-unreadable': 'environment ticket (env=unreadable) requires human '
+                      'merge',
+}
+ENV_INIT = '_envtest'
+
+
+def write_env(case, repos_root, tid='TEST-7'):
+    """The ticket manifest of an `env-manifest` or `env-unreadable` row, as
+    `_bp_env_files` writes it in the bash test; any other row: none (one an
+    earlier row wrote is removed)."""
+    import shutil
+    base = Path(repos_root) / '.ticket-auto' / 'initiatives'
+    idx = base / '_index' / f'{tid}.initiative'
+    if idx.is_file() and idx.read_text().strip() == ENV_INIT:
+        idx.unlink()
+    shutil.rmtree(base / ENV_INIT, ignore_errors=True)
+    if case not in ('env-manifest', 'env-unreadable'):
+        return
+    idx.parent.mkdir(parents=True, exist_ok=True)
+    idx.write_text(ENV_INIT + '\n')
+    manifest = base / ENV_INIT / 'tickets' / tid / 'planner' / 'manifest.json'
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text('{"id": "%s", "env": "demo"}\n' % tid
+                        if case == 'env-manifest' else '{"id": \n')
+
+
 def head_lines(logmode, outcome, case='', target='base'):
     """The lines of one row written before the review is spawned."""
     lines = []
@@ -175,16 +212,18 @@ def head_lines(logmode, outcome, case='', target='base'):
     # `A>B` in the table: label A, then label B.
     for label in filter(None, outcome.split('>')):
         lines.append(f'{TS}0Z|META|outcome-label|info|{label}')
+    env = ENV_FIELD.get(case, '')
     if target == 'epic':
         v = epic_values(case)
         lines.append(
             f'{TS}0Z|META|branch-context|info|base={v["branch"]};'
             f'integration={v["integ"]};source=epic-directive;ticket=feat;'
-            f'uat-policy=epic;merge-policy=manual')
+            f'uat-policy=epic;merge-policy=manual' + env)
     elif case != 'no-branch':
         lines.append(
             f'{TS}0Z|META|branch-context|info|base=main;integration=;'
-            f'source=default;ticket=feat;uat-policy=per-ticket;merge-policy=')
+            f'source=default;ticket=feat;uat-policy=per-ticket;merge-policy='
+            + env)
     for number, repo in PR_CREATED.get(case, ()):
         lines.append(f'{TS}0Z|META|pr-created|info|' + json.dumps(
             {'pr': number,
@@ -222,8 +261,8 @@ def agent_lines(case='', reviewed='match', target='base'):
            'other-pr': f'{repo}#13 {SHA} {base}',
            'head-unreadable': f'{repo}#12 {SHA} {base}'}.get(reviewed)
     lines = []
-    # The version of the pipeline that ran the review (D1 option A: only a
-    # run made before 0.226.0 with no record merges with the warn line).
+    # The version of the pipeline that ran the review: since task 6.8 an
+    # old run (0.225.4) with no record goes back to review as a new one does.
     version = {'none-old': '0.225.4', 'none-new': '0.226.0'}.get(reviewed)
     if version:
         lines.append(f'{TS}0Z|META|version|info|{{"ticket_auto":"{version}"}}')

@@ -43,15 +43,16 @@ _setup() {
   : >"$_ws/gh.calls"
   # Default gh: `pr view` prints a ticket head ref, `pr merge` succeeds.
   _stub_gh 'feat/cre-2' 0 0
-  # A review run made by pipeline 0.225.0 (no record: D1 option A's warn
-  # merge, unless a test adds a record or a newer version). Its find-pr
-  # line comes first so that a test's own run, added after the waiting
-  # line, is the latest.
+  # A review run that recorded the head the stub answers, on develop. Its
+  # find-pr line comes first so that a test's own run, added after the
+  # waiting line, is the latest. Since task 6.8 a log with no record never
+  # merges (test_no_record_is_exit_5).
   cat >"$_ws/log" <<'EOF'
 2026-10-01T00:00:00Z|META|version|info|{"ticket_auto":"0.225.0"}
 2026-10-01T00:00:00Z|META|branch-context|info|base=develop;integration=;source=default;ticket=feat/cre-2;uat-policy=per-ticket;merge-policy=
 2026-10-01T00:00:00Z|META|outcome-label|info|Smooth
 2026-10-01T00:00:01Z|PR-REVIEW|find-pr|start|Finding PR
+2026-10-01T00:00:01Z|META|pr-reviewed|info|acme/app#12 1111111111111111111111111111111111111111 develop
 2026-10-01T00:00:01Z|PR-REVIEW|pr-review|waiting|Agent launched — Review the PR
 2026-10-01T00:00:01Z|PR-REVIEW|checkout-pr|done|12
 2026-10-01T00:00:02Z|META|phase-route-anchor|info|PR-REVIEW attempt=1
@@ -102,6 +103,21 @@ test_happy_path_merges() {
   local ok=1
   [ "$_rc" = 0 ] && _merged && grep -q '^AUTO_MERGE=merged' <<<"$_out" &&
     grep -q '|META|pr-auto-merge|done|12' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# environment-branches Q2 (review finding): an environment ticket whose
+# only mark is TICKET_ENV in the env file (no manifest, no env= in the log)
+# waits for a person.
+test_env_file_ticket_env_skips() {
+  _setup
+  echo 'export TICKET_ENV="demo"' >"$_ws/env.sh"
+  _am
+  local ok=1
+  [ "$_rc" = 3 ] && ! _merged && grep -qx 'AUTO_MERGE=skipped' <<<"$_out" &&
+    grep -q '|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: environment ticket (env=demo) requires human merge$' "$_ws/log" || ok=0
+  ! grep -q '|META|branch-context|.*env=' "$_ws/log" || ok=0
   _teardown
   [ "$ok" = 1 ]
 }
@@ -520,7 +536,8 @@ _epic_setup() {
   printf '{"branch":"epic/x","merge_policy":"manual","uat_policy":"epic","children":["CRE-2"]}\n' \
     >"$_ws/root/.ticket-auto/initiatives/EPIC-1/epic/manifest.json"
   sed -i -e 's/base=develop;integration=;source=default;ticket=feat\/cre-2;uat-policy=per-ticket;merge-policy=/base=epic\/x;integration=epic\/x;source=epic-directive;ticket=feat\/cre-2;uat-policy=epic;merge-policy=manual/' \
-    -e 's/|META|outcome-label|info|Smooth/|META|outcome-label|info|Hard/' "$_ws/log"
+    -e 's/|META|outcome-label|info|Smooth/|META|outcome-label|info|Hard/' \
+    -e "s/|META|pr-reviewed|info|acme\/app#12 $_OID develop\$/|META|pr-reviewed|info|acme\/app#12 $_EPIC_OID epic\/x/" "$_ws/log"
   sed -i '1i 2026-10-01T00:00:00Z|META|autonomy|info|auto' "$_ws/log"
   printf '%s\n' "$view" >"$_ws/view.json"
   # CI: green by default; _epic_checks sets another answer.
@@ -744,31 +761,19 @@ test_moved_head_is_exit_5_and_no_merge() {
   _teardown
   [ "$ok" = 1 ]
 }
-# D1 option A: a log with no record at all, whose review run pipeline
-# 0.225.0 made, merges at the live head, bound, with the warn line after the
-# merge.
-test_old_log_merges_with_the_warn_line() {
-  _setup
-  _am
-  local ok=1
-  [ "$_rc" = 0 ] && grep -qx "pr merge 12 --squash --match-head-commit $_OID" "$_ws/gh.calls" &&
-    grep -q '|META|merge-rule|warn|reviewed-commit-unrecorded: merged at the live head$' "$_ws/log" || ok=0
-  _teardown
-  [ "$ok" = 1 ]
-}
-# A review run made by 0.226.0 or later (its META|version line, a
-# version-change to it, or the `begin` marker Step 3 writes), or one whose
-# version cannot be read, with no record: exit 5, back to review, no merge.
-test_new_run_with_no_record_is_exit_5() {
+# A log with no record that counts (task 6.8, 0.230.0): exit 5, back to
+# review, no merge, whatever pipeline version made the review run (one
+# before 0.226.0 too, or one that cannot be read).
+test_no_record_is_exit_5() {
   local ok=1 edit
   for edit in \
+    's/"ticket_auto":"0.225.0"/"ticket_auto":"0.225.0"/' \
     's/"ticket_auto":"0.225.0"/"ticket_auto":"0.226.0"/' \
     's/"ticket_auto":"0.225.0"/"ticket_auto":null/' \
     '/|META|version|info|/d' \
-    '/|PR-REVIEW|find-pr|start|/a 2026-10-01T00:00:01Z|META|pr-reviewed|info|begin' \
     '/|PR-REVIEW|find-pr|start|/i 2026-10-01T00:00:01Z|META|version-change|warn|0.225.0 -> 0.226.0'; do
     _setup
-    sed -i "$edit" "$_ws/log"
+    sed -i -e '/|META|pr-reviewed|info|/d' -e "$edit" "$_ws/log"
     _am
     if ! { [ "$_rc" = 5 ] && ! _merged && grep -q '|skip|REVIEWED_COMMIT_UNRECORDED: ' "$_ws/log" &&
       ! grep -q 'reviewed-commit-unrecorded' "$_ws/log"; }; then
@@ -869,6 +874,7 @@ EOF
 }
 
 _run "happy path merges" test_happy_path_merges
+_run "TICKET_ENV in the env file alone skips the merge (environment ticket)" test_env_file_ticket_env_skips
 _run "semi-auto merges" test_semi_auto_merges
 _run "MERGE_POLICY=manual skips" test_merge_policy_manual_skips
 _run "MERGE_POLICY=on-all-children-done skips" test_merge_policy_on_all_children_done_skips
@@ -913,8 +919,7 @@ _run "epic child: a moved head is not merged" test_epic_child_moved_head_not_mer
 _run "epic child: a blocked merge decision is not merged over" test_epic_child_blocked_merge_decision_not_merged
 _run "reviewed commit: merge bound, never --auto" test_reviewed_commit_merges_bound_and_never_auto
 _run "reviewed commit: moved head, base, earlier record are exit 5" test_moved_head_is_exit_5_and_no_merge
-_run "reviewed commit: an old log merges with the warn line" test_old_log_merges_with_the_warn_line
-_run "reviewed commit: a new run with no record is exit 5" test_new_run_with_no_record_is_exit_5
+_run "reviewed commit: no record is exit 5, any version" test_no_record_is_exit_5
 _run "checks: pending waits, failing skips, moved head exit 5" test_checks_wait_and_head_moves
 _run "reviewed commit: a base moved before the merge is exit 5" test_base_moved_before_merge_is_exit_5
 _run "a GitHub ref cannot forge a log line" test_github_ref_cannot_forge_a_log_line

@@ -48,10 +48,9 @@
 #      recorded (merge_reviewed_check, lib/branch-resolve.sh).
 #      REVIEWED_HEAD_MOVED, REVIEWED_BASE_MOVED, REVIEWED_COMMIT_UNRECORDED:
 #      exit 5, the router sends the ticket back to review (no person).
-#      REVIEWED_HEAD_UNREADABLE: skip. `warn-merge` (D1 option A, this
-#      release only: the log has no META|pr-reviewed line at all) merges at
-#      the live head and writes, after the merge,
-#        META|merge-rule|warn|reviewed-commit-unrecorded: merged at the live head
+#      REVIEWED_HEAD_UNREADABLE: skip. A log with no record that counts is
+#      always REVIEWED_COMMIT_UNRECORDED (design D1; the 0.226.0 warn merge
+#      was removed in 0.230.0).
 #   5c. CI for that commit (D5, _am_checks): Step 6b's rule. Checks that
 #      still run are read again every 30 s up to AUTO_MERGE_CHECKS_WAIT_SEC
 #      (default 900), with the head: one that moved is exit 5. Still running
@@ -149,7 +148,7 @@ _AM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # to read a name that is not in this list.
 # BRANCH_SOURCE and TICKET_ENV (0.228.0): env-branches.sh, through
 # branch-resolve.sh, picks each repo's base from them (environment-branches).
-_AM_ENV_NAMES="REPOS_ROOT UAT_URL BASE_BRANCH INTEGRATION_BRANCH TICKET_BRANCH UAT_POLICY AUTONOMY MERGE_POLICY TAP_LOG TICKET_ID BRANCH_SOURCE TICKET_ENV"
+_AM_ENV_NAMES="REPOS_ROOT UAT_URL BASE_BRANCH INTEGRATION_BRANCH TICKET_BRANCH UAT_POLICY AUTONOMY MERGE_POLICY TAP_LOG TICKET_ID BRANCH_SOURCE TICKET_ENV CLAUDE_PLUGIN_ROOT"
 
 _am_usage() {
   echo "Usage: auto-merge.sh [--complexity C] [--autonomy A] [--merge-policy P] [--integration-branch B] [--env-file F] [--dry-run] [--set-only] <TICKET-ID> <LOG-FILE>" >&2
@@ -306,6 +305,17 @@ _am_epic_line() {
 _am_out() {
   echo "AUTO_MERGE=$1"
   echo "AUTO_MERGE_REASON=$2"
+}
+
+# _am_env_tickets <tid> [<owner/repo>#<n>] — after a merge (never a dry
+# run): the held environment tickets of a merge into an environment repo's
+# work branch (environment-branches D5, lib/env-tickets.sh). Bounded; its
+# result changes nothing here.
+_am_env_tickets() {
+  local args=()
+  [ -n "$_AM_LOG" ] && [ -f "$_AM_DIR/env-tickets.sh" ] || return 0
+  [ -z "${2:-}" ] || args=(--pr "$2")
+  timeout 120 bash "$_AM_DIR/env-tickets.sh" run "$1" --log-file "$_AM_LOG" "${args[@]}" >&2 </dev/null || true
 }
 
 # _am_last_msg <log> <prefix> — field 5.. of the last line containing prefix.
@@ -591,6 +601,7 @@ main() {
           _am_epic_line "$epic"
           _am_log "done" "$pr_num"
         fi
+        _am_env_tickets "$tid"
       fi
       _am_out merged "$set_reason"
       return 0
@@ -668,7 +679,7 @@ main() {
     rec=$(reviewed_commit "$_AM_LOG" "$repo_name" "$pr_num" 2>/dev/null) || rec=""
   fi
   case "$rv" in
-  ok | warn-merge) ;;
+  ok) ;;
   REVIEWED_HEAD_UNREADABLE)
     _am_log skip "REVIEWED_HEAD_UNREADABLE: PR ${pr_num} head commit could not be read, not auto-merging"
     _am_out skipped "PR ${pr_num} head commit unreadable"
@@ -724,10 +735,9 @@ main() {
   # moved after the check, and the lines after it mean merged.
   if GH_PROMPT_DISABLED=1 GH_PAGER=cat gh pr merge "$pr_num" "${repo_args[@]}" --squash \
     --match-head-commit "$live_oid" >/dev/null 2>&1; then
-    # D1 option A (this release only): a log with no record.
-    [ "$rv" != warn-merge ] || merge_reviewed_warn "$_AM_LOG"
     _am_epic_line "$epic"
     _am_log "done" "$pr_num"
+    _am_env_tickets "$tid" "${repo_name:+${repo_name}#${pr_num}}"
     _am_out merged "merged ${pr_num}"
     return 0
   fi

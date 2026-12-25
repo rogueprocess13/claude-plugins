@@ -85,20 +85,17 @@
 #                    PR-REVIEW|find-pr|start (an earlier review cycle)
 #   none-old         the log has no META|pr-reviewed line at all and its
 #                    review run was made by pipeline 0.225.4 (its
-#                    META|version line): an old log, D1 option A
+#                    META|version line): an old log
 #   none-new         the same with a review run made by 0.226.0, the
 #                    first version that records (its record step failed)
-#   none             no META|pr-reviewed line and no META|version line:
-#                    the version cannot be read, so it counts as new
+#   none             no META|pr-reviewed line and no META|version line
+#                    All three go back to review: since 0.230.0 (task 6.8)
+#                    no record is REVIEWED_COMMIT_UNRECORDED for every log.
 #   other-pr         the only record is of another pull request (#13)
 #   head-unreadable  GitHub's answer has no head commit
-# Two more merge values: `rereview` (no merge; auto-merge.sh exits 5,
+# One more merge value: `rereview` (no merge; auto-merge.sh exits 5,
 # pr-merge-gate.sh exits 3 with `merge-decision|done|blocked: <code>` and no
-# comment, fleetd returns its route to the PR review) and `yes-warn` (D1
-# option A, this release only, and only for `none-old`: a merge at the live
-# head plus the line
-# `META|merge-rule|warn|reviewed-commit-unrecorded: merged at the live head`;
-# the follow-up release changes it to `rereview`). Every row that merges
+# comment, fleetd returns its route to the PR review). Every row that merges
 # also asserts that the merge call carried the commit (`-f sha=` or
 # `--match-head-commit`) and no `--auto`.
 # Case rows of this column (column 6):
@@ -125,6 +122,19 @@
 #   assumed-two-folders two folders named TEST-7--<slug>: the ticket
 #                       folder is ambiguous, never "no folder": no merge,
 #                       `… the assumptions could not be read …`
+#
+# Case rows of environment-branches (owner decision Q2), asked of all three
+# copies (both bash paths and fleetd). The block comes right after the
+# assumed-questions block, before the epic-child rule:
+#   env-ticket   the log's META|branch-context ends `;env=demo`: an
+#                environment ticket. No merge in any mode, also as an epic
+#                child: `environment ticket (env=demo) requires human merge`
+#   env-empty    the same line ends `;env=` (the field is there and empty):
+#                the rule as without it
+#   env-manifest the ticket manifest's `env` is demo and the log has no
+#                `env` field: the same block
+#   env-unreadable the ticket manifest is there and is not JSON: no merge,
+#                `environment ticket (env=unreadable) requires human merge`
 #
 # The rows with control facts are in table-control.tsv.
 simple	auto	auto	Smooth	yes	-	base	match
@@ -195,7 +205,7 @@ complex	auto	auto	Hard	deferred	epic-cf-verified	epic	match
 simple	auto	auto	Smooth	rereview	-	base	moved
 simple	auto	auto	Smooth	rereview	-	base	base-moved
 simple	auto	auto	Smooth	rereview	-	base	earlier-review
-simple	auto	auto	Smooth	yes-warn	-	base	none-old
+simple	auto	auto	Smooth	rereview	-	base	none-old
 simple	auto	auto	Smooth	rereview	-	base	none-new
 simple	auto	auto	Smooth	rereview	-	base	none
 simple	auto	auto	Smooth	rereview	-	base	other-pr
@@ -215,3 +225,11 @@ complex	auto	auto	Hard	yes	assumed-none	epic	match
 complex	auto	auto	Hard	no	assumed-unreadable	epic	match
 simple	auto	auto	Smooth	no	assumed-two-folders	base	match
 complex	auto	auto	Hard	no	assumed-two-folders	epic	match
+simple	auto	auto	Smooth	no	env-ticket	base	match
+complex	auto	auto	Smooth	no	env-ticket	base	match
+simple	semi-auto	semi-auto	Smooth	no	env-ticket	base	match
+simple	auto	auto	Smooth	yes	env-empty	base	match
+complex	auto	auto	Hard	no	env-ticket	epic	match
+simple	auto	auto	Smooth	no	env-manifest	base	match
+complex	auto	auto	Smooth	no	env-manifest	base	match
+simple	auto	auto	Smooth	no	env-unreadable	base	match
