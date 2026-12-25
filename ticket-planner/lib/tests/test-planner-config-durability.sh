@@ -225,6 +225,18 @@ else
   fail "TicketGen reuses the resolved team id" "$(grep -m1 'TEAM_ID=' <<<"$tg" || echo 'absent')"
 fi
 
+# Epic Gen has the same order: the id it resolved on an earlier attempt wins
+# over the name the operator typed, so a re-entered Epic Gen files against the
+# team the first attempt used. Test 4 above pins the other half (only
+# linear-team stored: TEAM_REF is that name).
+eg=$(in_new_process 'planner_prompt_epicgen INIT-PROJ "an idea" /tmp/state')
+if grep -qxF 'TEAM_REF="99999999-8888-7777-6666-555555555555"' <<<"$eg" &&
+  ! grep -qF 'TEAM_REF="LED"' <<<"$eg"; then
+  pass "EpicGen prefers the resolved team id over the team name"
+else
+  fail "EpicGen prefers the resolved team id over the team name" "$(grep -m1 '^TEAM_REF=' <<<"$eg" || echo 'absent')"
+fi
+
 # ── Test 6: no library reads the flag variables at use time ────────────────────
 #
 # A structural guard. If someone reintroduces `${LINEAR_PROJECT:-}` into a phase
