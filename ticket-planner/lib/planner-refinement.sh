@@ -965,6 +965,13 @@ planner_refinement_apply() {
   return "$apply_rc"
 }
 
+# The codes of a `ready` object that still count after its waivers: the
+# rule of ticket-auto-pipeline's manifest-write.sh (_MANIFEST_JQ_UNWAIVED),
+# as the same jq line. The key `*` (a legacy waiver) waives every code but
+# BODY_DRIFT and BODY_UNVERIFIED. lib/tests/test-planner-readiness-waiver.sh
+# runs the pipeline's table through this copy.
+_PLANNER_JQ_UNWAIVED='def unwaived: ((.waived // {}) | keys) as $w | (.missing // []) as $m | if ($w | index("*")) != null then [$m[] | select(. == "BODY_DRIFT" or . == "BODY_UNVERIFIED")] else $m - $w end;'
+
 # _planner_refinement_note_unverified <INIT> <TID>
 # A fresh verdict whose unwaived missing holds SEMANTIC_UNVERIFIED (a gap
 # with no backing finding, or a blocking-code finding whose quote did not
@@ -977,7 +984,7 @@ planner_refinement_apply() {
 _planner_refinement_note_unverified() {
   local initiative_id="$1" tid="$2" ready h
   ready=$(get_ticket_manifest_field "$tid" ready 2>/dev/null) || return 1
-  h=$(jq -c '((.missing // []) - ((.waived // {}) | keys)) as $m
+  h=$(jq -c "$_PLANNER_JQ_UNWAIVED"'unwaived as $m
     | if ($m | index("SEMANTIC_UNVERIFIED")) == null then null
       else {code: "SEMANTIC_UNVERIFIED",
             reason: "the evaluator'"'"'s quoted evidence did not verify against the body",
@@ -1324,10 +1331,10 @@ planner_refinement_unavailable() {
 # planner_refinement_unevaluated), nothing otherwise. A malformed object
 # prints nothing: it is judged as an ordinary not-ready ticket.
 _planner_refinement_unevaluated_from() {
-  jq -r 'select(type == "object")
+  jq -r "$_PLANNER_JQ_UNWAIVED"'select(type == "object")
     | select((.status // "") != "ready")
     | select((.harness_error | type) == "object")
-    | ((.missing // []) - ((.waived // {}) | keys)) as $m
+    | unwaived as $m
     | select(($m | length) > 0
         and ($m | all(. == "SEMANTIC_UNAVAILABLE" or . == "SEMANTIC_UNVERIFIED")))
     | "\(.harness_error.code // ($m | join(",")))\t\((.harness_error.reason // "") | tostring | gsub("[\t\r\n]"; " "))"' \
@@ -1709,15 +1716,15 @@ planner_refinement_report() {
       echo "$paraphrase_line"
     fi
 
-    local waived_keys missing
-    waived_keys=$(echo "$ready_json" | jq -r '.waived // {} | keys | join(" ")' 2>/dev/null)
+    local unwaived_codes missing
+    unwaived_codes=$(echo "$ready_json" | jq -r "$_PLANNER_JQ_UNWAIVED"'unwaived | join(" ")' 2>/dev/null)
     missing=$(echo "$ready_json" | jq -r '.missing // [] | .[]' 2>/dev/null)
 
     local -a hard_codes=()
     local code
     while IFS= read -r code; do
       [ -z "$code" ] && continue
-      case " $waived_keys " in *" $code "*) continue ;; esac
+      case " $unwaived_codes " in *" $code "*) ;; *) continue ;; esac
       case "$code" in
       SEMANTIC_UNAVAILABLE | SEMANTIC_UNVERIFIED | SEMANTIC_STALE) ;;
       SEMANTIC_*) ;;

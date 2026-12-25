@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# test-readiness-waiver.sh — which readiness codes still count after the
+# waivers, one table for every copy of the rule in this plugin
+# (fixtures/readiness-waiver/table.tsv). The planner's readers run the same
+# table in ticket-planner/lib/tests/test-planner-readiness-waiver.sh.
+#
+# Covers:
+#   1. The `def unwaived:` jq line of manifest-write.sh gives the table's
+#      answer for every row, and dor-semantic.sh uses that line, not a rule
+#      of its own.
+#   2. The four status rules of manifest-write.sh (set_ticket_readiness,
+#      waive_ticket_readiness_code, set_ticket_semantic,
+#      set_ticket_demotions) store the table's status.
+#   3. No status rule or reader in the two files still subtracts the waiver
+#      keys by hand.
+#   4. The legacy waiver of manifest-backfill.sh keeps a ticket ready across
+#      a later readiness scan, and still not across BODY_DRIFT.
+#   5. waive_ticket_readiness_code still refuses BODY_DRIFT and
+#      BODY_UNVERIFIED.
+#
+# Run: bash ticket-auto-pipeline/lib/tests/test-readiness-waiver.sh
+
+set -o pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LIB_DIR="$SCRIPT_DIR/.."
+TABLE="$SCRIPT_DIR/fixtures/readiness-waiver/table.tsv"
+
+PASS=0
+FAIL=0
+_ok() {
+  PASS=$((PASS + 1))
+  echo "PASS: $1"
+}
+_no() {
+  FAIL=$((FAIL + 1))
+  echo "FAIL: $1"
+}
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+export REPOS_ROOT="$WORK/repos"
+unset CLAUDE_CODE_SESSION_ID FLEET_WORKER_PID FLEET_GENERATION
+
+# shellcheck source=/dev/null
+source "$LIB_DIR/manifest-write.sh"
+
+_def_of() { grep -m1 -o 'def unwaived:.*;' "$1"; }
+_manifest() { echo "$REPOS_ROOT/.ticket-auto/initiatives/INIT-1/tickets/$1/planner/manifest.json"; }
+# _seed <tid> <missing json> <waived keys json> [body_hash]
+_seed() {
+  mkdir -p "$REPOS_ROOT/.ticket-auto/initiatives/_index" "$(dirname "$(_manifest "$1")")"
+  echo "INIT-1" >"$REPOS_ROOT/.ticket-auto/initiatives/_index/$1.initiative"
+  jq -nc --argjson m "$2" --argjson w "$3" --arg h "${4:-}" \
+    '{type: "bug", initiative: "INIT-1", blocked_by: [], dispatch: false,
+      ready: ({status: "not-ready", missing: $m, advisory: [],
+               waived: ($w | map({(.): {by: "t", reason: "r"}}) | add // {})}
+              + (if $h != "" then {body_hash: $h} else {} end))}' >"$(_manifest "$1")"
+}
+_status() { jq -r '.ready.status' "$(_manifest "$1")"; }
+
+# ── 1. one text, the table's answers ─────────────────────────────────────────
+DEF=$(_def_of "$LIB_DIR/manifest-write.sh")
+if [ -n "$DEF" ] && [ "$_MANIFEST_JQ_UNWAIVED" = "$DEF" ] &&
+  grep -q '"$_MANIFEST_JQ_UNWAIVED"'"'"'(unwaived | index($c)) != null' "$LIB_DIR/dor-semantic.sh"; then
+  _ok "dor-semantic.sh uses manifest-write.sh's unwaived rule"
+else
+  _no "dor-semantic.sh uses manifest-write.sh's unwaived rule"
+fi
+
+n=0
+while IFS=$'\t' read -r name missing waived want status; do
+  case "$name" in '' | '#'*) continue ;; esac
+  n=$((n + 1))
+  tid="RW-$n"
+
+  got=$(jq -nc --argjson m "$missing" --argjson w "$waived" \
+    "${DEF:-def unwaived: error;}"' {missing: $m, waived: ($w | map({(.): {}}) | add // {})} | unwaived | sort' 2>/dev/null) || got="(jq failed)"
+  if [ "$got" = "$want" ]; then _ok "rule: $name"; else _no "rule: $name (got $got, want $want)"; fi
+
+  # ── 2. the four status rules ───────────────────────────────────────────────
+  _seed "$tid" '[]' "$waived"
+  set_ticket_readiness "$tid" not-ready "$missing" '[]' >/dev/null 2>&1
+  got=$(_status "$tid")
+  if [ "$got" = "$status" ]; then _ok "set_ticket_readiness: $name"; else _no "set_ticket_readiness: $name (got $got, want $status)"; fi
+
+  _seed "$tid" "$missing" "$waived"
+  waive_ticket_readiness_code "$tid" ZZ_NOT_MISSING t r >/dev/null 2>&1
+  got=$(_status "$tid")
+  if [ "$got" = "$status" ]; then _ok "waive_ticket_readiness_code: $name"; else _no "waive_ticket_readiness_code: $name (got $got, want $status)"; fi
+
+  # set_ticket_semantic replaces the SEMANTIC_ codes of missing with the
+  # verdict's own, so the row's are left out and the expected status is the
+  # row's when it has none.
+  if ! grep -q SEMANTIC_ <<<"$missing"; then
+    _seed "$tid" "$missing" "$waived"
+    set_ticket_semantic "$tid" '{"verdict":"ready","findings":[]}' >/dev/null 2>&1
+    got=$(_status "$tid")
+    if [ "$got" = "$status" ]; then _ok "set_ticket_semantic: $name"; else _no "set_ticket_semantic: $name (got $got, want $status)"; fi
+  fi
+
+  _seed "$tid" "$missing" "$waived" h1
+  set_ticket_demotions "$tid" '{"ZZ_NOT_MISSING":{"by":"t","reason":"r","quote":"q","body_hash":"h1","evaluator":"e"}}' >/dev/null 2>&1
+  got=$(_status "$tid")
+  if [ "$got" = "$status" ]; then _ok "set_ticket_demotions: $name"; else _no "set_ticket_demotions: $name (got $got, want $status)"; fi
+done <"$TABLE"
+[ "$n" -ge 8 ] || _no "the table has rows (read $n)"
+
+# ── 3. no hand-made subtraction is left ──────────────────────────────────────
+for f in manifest-write.sh dor-semantic.sh; do
+  left=$(grep -nE 'waived[^;]*\| *keys|waived[^;]*has\(' "$LIB_DIR/$f" | grep -v 'def unwaived:' | grep -vE '^[0-9]+:[[:space:]]*#' || true)
+  if [ -z "$left" ]; then _ok "$f: every rule goes through unwaived"; else _no "$f: a waiver rule of its own is left: $left"; fi
+done
+
+# ── 4. the legacy waiver holds across a later scan ───────────────────────────
+_seed RW-90 '[]' '[]'
+set_ticket_readiness RW-90 ready '[]' '[]' >/dev/null 2>&1
+waive_ticket_readiness_code RW-90 "*" legacy-backfill "migration-granted" >/dev/null 2>&1
+set_ticket_readiness RW-90 not-ready '["AC_VAGUE"]' '[]' >/dev/null 2>&1
+if [ "$(_status RW-90)" = "ready" ] && [ "$(jq -c '.ready.missing' "$(_manifest RW-90)")" = '["AC_VAGUE"]' ]; then
+  _ok "a legacy waiver keeps the ticket ready at the next scan; missing still lists the code"
+else
+  _no "a legacy waiver keeps the ticket ready at the next scan (status $(_status RW-90))"
+fi
+set_ticket_readiness RW-90 not-ready '["AC_VAGUE","BODY_DRIFT"]' '[]' >/dev/null 2>&1
+if [ "$(_status RW-90)" = "not-ready" ]; then
+  _ok "a legacy waiver does not cover BODY_DRIFT"
+else
+  _no "a legacy waiver does not cover BODY_DRIFT"
+fi
+
+# ── 5. the two body codes are still not waivable by name ─────────────────────
+_seed RW-91 '["BODY_DRIFT"]' '[]'
+rc=0
+waive_ticket_readiness_code RW-91 BODY_DRIFT t r >/dev/null 2>&1 || rc=$?
+rc2=0
+waive_ticket_readiness_code RW-91 BODY_UNVERIFIED t r >/dev/null 2>&1 || rc2=$?
+if [ "$rc" -eq 3 ] && [ "$rc2" -eq 3 ] && [ "$(jq -c '.ready.waived' "$(_manifest RW-91)")" = '{}' ]; then
+  _ok "BODY_DRIFT and BODY_UNVERIFIED are refused as waiver codes"
+else
+  _no "BODY_DRIFT and BODY_UNVERIFIED are refused as waiver codes (rc $rc, $rc2)"
+fi
+
+echo "---"
+echo "$PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]

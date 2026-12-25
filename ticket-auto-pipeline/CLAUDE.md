@@ -430,7 +430,7 @@ A ticket manifest gains a `ready` object once `dor-check.sh`'s `ensure_ticket_re
 }
 ```
 
-`status` is always recomputed from `missing - keys(waived)`, never trusted from a caller —
+`status` is always recomputed from `missing - keys(waived)`, never trusted from a caller. One waiver key is a wildcard: `*`, the legacy waiver `manifest-backfill.sh` writes for a ticket that predates the readiness gate, waives every code but `BODY_DRIFT` and `BODY_UNVERIFIED`. The rule is one jq line (`def unwaived:`), defined in `manifest-write.sh` for its four status rules and for `dor-semantic.sh`, and the same text in the planner's readers (`planner-refinement.sh`, `planner-stop-describe.sh`); `lib/tests/test-readiness-waiver.sh` and the planner's `test-planner-readiness-waiver.sh` run one table (`lib/tests/fixtures/readiness-waiver/table.tsv`) through every copy. In short —
 `set_ticket_readiness` re-derives it on every re-scan, and `waive_ticket_readiness_code` (the only
 writer of `waived`) re-derives it again from the manifest's own current `missing` so a waiver can
 never be silently clobbered by a concurrent re-scan or vice versa. All three writers share the same

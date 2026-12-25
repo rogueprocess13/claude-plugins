@@ -292,6 +292,7 @@ test-lib:
 	# tracker-local-facts-read-migration
 	bash ticket-auto-pipeline/lib/tests/test-manifest-read.sh
 	bash ticket-auto-pipeline/lib/tests/test-manifest-write.sh
+	bash ticket-auto-pipeline/lib/tests/test-readiness-waiver.sh
 	bash ticket-auto-pipeline/lib/tests/test-manifest-write-lock.sh
 	# dor-readiness-gate-foundation
 	bash ticket-auto-pipeline/lib/tests/test-vplan-parse.sh
@@ -705,6 +706,7 @@ test-planner:
 	bash ticket-planner/lib/tests/test-planner-refinement-convergence.sh
 	bash ticket-planner/lib/tests/test-planner-body-drift.sh
 	bash ticket-planner/lib/tests/test-planner-stop-describe.sh
+	bash ticket-planner/lib/tests/test-planner-readiness-waiver.sh
 	bash ticket-planner/lib/tests/test-planner-specify-decisions.sh
 	bash ticket-planner/lib/tests/test-planner-specify-params.sh
 	bash ticket-planner/lib/tests/test-planner-decisions-report.sh

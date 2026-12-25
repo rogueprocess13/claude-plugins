@@ -1026,6 +1026,17 @@ _manifest_update() {
   return "$rc"
 }
 
+# Which codes of a `ready` object still count after its waivers: every code
+# of `missing` that is no key of `waived`. The key `*` is the legacy waiver
+# manifest-backfill.sh writes for a ticket that predates the readiness gate;
+# it waives every code but BODY_DRIFT and BODY_UNVERIFIED, which are never
+# waivable (waive_ticket_readiness_code). A jq definition, put in front of
+# each status rule below and used as is by dor-semantic.sh, which sources
+# this file. ticket-planner's readers hold the same line
+# (planner-refinement.sh, planner-stop-describe.sh);
+# lib/tests/fixtures/readiness-waiver/table.tsv is run through every copy.
+_MANIFEST_JQ_UNWAIVED='def unwaived: ((.waived // {}) | keys) as $w | (.missing // []) as $m | if ($w | index("*")) != null then [$m[] | select(. == "BODY_DRIFT" or . == "BODY_UNVERIFIED")] else $m - $w end;'
+
 # set_ticket_readiness <TID> <status|ready|not-ready> <missing_json> <advisory_json> [<extras_json>]
 # Writes a freshly computed readiness verdict (ticket-local-manifest spec).
 # Deliberately takes no `waived` argument: it always reads the manifest's
@@ -1149,7 +1160,7 @@ set_ticket_readiness() {
     --argjson extras "$extras" \
     --arg inert "${DOR_SEMANTIC_INERT_SECTIONS-Related Tickets}" \
     --arg checked_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    '(.ready) as $old_ready
+    "$_MANIFEST_JQ_UNWAIVED"'(.ready) as $old_ready
      | ($old_ready.semantic // null) as $old_semantic
      | ($old_ready.lineage // null) as $old_lineage
      | ($old_ready.missing // []) as $old_missing
@@ -1217,7 +1228,7 @@ set_ticket_readiness() {
      | ($all_missing - $dem_codes) as $full_missing
      | ($advisory + [$all_missing[] | select(. as $c | ($dem_codes | index($c)) != null and ($advisory | index($c)) == null)]) as $full_advisory
      | .ready = ({
-         status: (if ($full_missing - ($waived | keys)) == [] then "ready" else "not-ready" end),
+         status: (if ({missing: $full_missing, waived: $waived} | unwaived) == [] then "ready" else "not-ready" end),
          checked_at: $checked_at, missing: $full_missing, advisory: $full_advisory, waived: $waived
        } + $extras
        + (if $sem.semantic != null then {semantic: $sem.semantic} else {} end)
@@ -1273,8 +1284,8 @@ waive_ticket_readiness_code() {
   local content write_rc
   content=$(_manifest_jq -c \
     --arg code "$code" --arg by "$by" --arg reason "$reason" \
-    '.ready.waived = ((.ready.waived // {}) + {($code): {by: $by, reason: $reason}})
-     | .ready.status = (if (((.ready.missing // []) - (.ready.waived | keys)) == []) then "ready" else "not-ready" end)' \
+    "$_MANIFEST_JQ_UNWAIVED"'.ready.waived = ((.ready.waived // {}) + {($code): {by: $by, reason: $reason}})
+     | .ready.status = (if (.ready | unwaived) == [] then "ready" else "not-ready" end)' \
     "$manifest_path") || {
     _manifest_unlock
     return 1
@@ -1364,11 +1375,11 @@ set_ticket_semantic() {
   content=$(_manifest_jq -c \
     --argjson semantic "$semantic_json" \
     --argjson new_semantic_codes "$new_semantic_codes" \
-    '.ready.missing = (((.ready.missing // []) | map(select(startswith("SEMANTIC_") | not)))
+    "$_MANIFEST_JQ_UNWAIVED"'.ready.missing = (((.ready.missing // []) | map(select(startswith("SEMANTIC_") | not)))
                           + $new_semantic_codes | unique)
      | .ready.semantic = $semantic
      | del(.ready.harness_error)
-     | .ready.status = (if ((.ready.missing - (.ready.waived // {} | keys)) == []) then "ready" else "not-ready" end)' \
+     | .ready.status = (if (.ready | unwaived) == [] then "ready" else "not-ready" end)' \
     "$manifest_path") || {
     _manifest_unlock
     return 1
@@ -1514,14 +1525,14 @@ set_ticket_demotions() {
 
   local content write_rc
   content=$(_manifest_jq -c --argjson d "$demotions_json" \
-    '($d | keys) as $codes
+    "$_MANIFEST_JQ_UNWAIVED"'($d | keys) as $codes
      | (.ready.missing // []) as $m
      | .ready.demoted = ((.ready.demoted // {}) + $d)
      | .ready.advisory = ((.ready.advisory // [])
          + [$codes[] | select(. as $c | ($m | index($c)) != null)]
          | reduce .[] as $c ([]; if index($c) == null then . + [$c] else . end))
      | .ready.missing = ($m - $codes)
-     | .ready.status = (if ((.ready.missing - (.ready.waived // {} | keys)) == []) then "ready" else "not-ready" end)' \
+     | .ready.status = (if (.ready | unwaived) == [] then "ready" else "not-ready" end)' \
     "$manifest_path") || {
     _manifest_unlock
     return 1

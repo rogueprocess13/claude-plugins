@@ -503,6 +503,13 @@ _planner_stop_crosscheck_codes() {
     LC_ALL=C sort
 }
 
+# The codes of a `ready` object that still count after its waivers: the
+# rule of ticket-auto-pipeline's manifest-write.sh (_MANIFEST_JQ_UNWAIVED),
+# as the same jq line (the key `*`, a legacy waiver, waives every code but
+# BODY_DRIFT and BODY_UNVERIFIED). Held equal by
+# lib/tests/test-planner-readiness-waiver.sh.
+_PLANNER_STOP_JQ_UNWAIVED='def unwaived: ((.waived // {}) | keys) as $w | (.missing // []) as $m | if ($w | index("*")) != null then [$m[] | select(. == "BODY_DRIFT" or . == "BODY_UNVERIFIED")] else $m - $w end;'
+
 # Waivable not-ready codes per Refinement child, "<TID>\t<CODE>" each, in
 # epic-children order then code order. SEMANTIC_UNAVAILABLE/UNVERIFIED/STALE
 # are excluded: resume retries those by itself, a waiver is not the answer.
@@ -523,12 +530,10 @@ _planner_stop_refinement_codes() {
   for tid in $(echo "$children" | jq -r '.[]' 2>/dev/null); do
     ready_json=$(get_ticket_manifest_field "$tid" ready 2>/dev/null)
     [ -n "$ready_json" ] && [ "$ready_json" != "null" ] || continue
-    echo "$ready_json" | jq -r --arg tid "$tid" '
+    echo "$ready_json" | jq -r --arg tid "$tid" "$_PLANNER_STOP_JQ_UNWAIVED"'
       select(.status != "ready")
-      | (.waived // {} | keys) as $w
       | (.demoted // {} | keys) as $d
-      | (.missing // [])[]
-      | select(. as $c | ($w | index($c)) | not)
+      | unwaived[]
       | select(. as $c | ($d | index($c)) | not)
       | select(. != "SEMANTIC_UNAVAILABLE" and . != "SEMANTIC_UNVERIFIED" and . != "SEMANTIC_STALE")
       | select(. != "BODY_DRIFT" and . != "BODY_UNVERIFIED")
