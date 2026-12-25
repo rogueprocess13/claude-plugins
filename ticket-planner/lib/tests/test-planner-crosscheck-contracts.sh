@@ -612,10 +612,44 @@ case "$out" in
 esac
 
 echo "--- public entry point fails when artifacts directory is missing ---"
-if REPOS_ROOT="${TMPDIR}/e2/repos" planner_crosscheck_contracts "INIT-MISSING" >/tmp/ce-out.txt 2>&1; then
+if REPOS_ROOT="${TMPDIR}/e2/repos" planner_crosscheck_contracts "INIT-MISSING" >"${TMPDIR}/ce-out.txt" 2>&1; then
   fail "entry point: missing artifacts dir returns 1" "returned 0"
 else
   pass "entry point: missing artifacts dir returns 1"
+fi
+# The refusal is a message on stderr and nothing on stdout: a caller that reads
+# stdout as the finding list must not see "no findings" as the whole answer.
+ce_out=$(REPOS_ROOT="${TMPDIR}/e2/repos" planner_crosscheck_contracts "INIT-MISSING" 2>"${TMPDIR}/ce-err.txt")
+ce_rc=$?
+if [ "$ce_rc" -eq 1 ] && [ -z "$ce_out" ] &&
+  grep -qF "artifacts directory not found: ${TMPDIR}/e2/repos/.ticket-auto/initiatives/INIT-MISSING/artifacts" "${TMPDIR}/ce-err.txt"; then
+  pass "entry point: missing artifacts dir names the directory on stderr"
+else
+  fail "entry point: missing artifacts dir names the directory on stderr" "rc=$ce_rc out=$ce_out err=$(cat "${TMPDIR}/ce-err.txt")"
+fi
+
+# #459: with REPOS_ROOT unset the entry point refuses; it never reads a guessed
+# root. HOME holds a complete initiative with a finding in it, so a check that
+# fell back to ~/repos would report that finding, and one that returned 0
+# would report the family clean.
+echo "--- public entry point refuses when REPOS_ROOT is unset ---"
+CE_HOME="${TMPDIR}/e3/home"
+mkdir -p "${CE_HOME}/repos/.ticket-auto/initiatives/INIT-EBC/artifacts/specs"
+cp "${SELF_E1}/ebc-a.md" "${CE_HOME}/repos/.ticket-auto/initiatives/INIT-EBC/artifacts/specs/"
+ce_out=$(
+  unset REPOS_ROOT
+  HOME="$CE_HOME" planner_crosscheck_contracts "INIT-EBC" 2>"${TMPDIR}/ce-err.txt"
+)
+ce_rc=$?
+if [ "$ce_rc" -eq 1 ]; then
+  pass "entry point: unset REPOS_ROOT returns 1"
+else
+  fail "entry point: unset REPOS_ROOT returns 1" "returned $ce_rc"
+fi
+if [ -z "$ce_out" ] && grep -qF "REPOS_ROOT is not set" "${TMPDIR}/ce-err.txt"; then
+  pass "entry point: unset REPOS_ROOT says so on stderr and reads nothing"
+else
+  fail "entry point: unset REPOS_ROOT says so on stderr and reads nothing" "out=$ce_out err=$(cat "${TMPDIR}/ce-err.txt")"
 fi
 
 # GitHub #640: `printf '%s' "$block" | grep -qiE` under pipefail returned 141

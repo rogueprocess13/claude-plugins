@@ -411,14 +411,33 @@ _planner_crosscheck_emit_finding() {
 }
 
 # Run one check family, emitting a state-log event for every finding line it
-# printed to stdout.
+# printed to stdout. The family's output is read in full before the first
+# event is written, so a line the family writes to the state log itself
+# lands ahead of its findings.
+#
+# A family whose function is not defined did not run: that is one blocking
+# CROSSCHECK_FAMILY_MISSING finding, never zero findings. Every family ships
+# in this plugin, so a missing one is an install that is not whole.
+#
+# A family returns non-zero when it reports a finding, and every family
+# prints a finding line for each one. So a non-zero return with no finding
+# line (a summary line is not one) is a check that did not finish: one
+# blocking CROSSCHECK_FAMILY_ERROR with the exit code and the first line the
+# family wrote to stderr.
 # Usage: _planner_crosscheck_run_family <initiative_id> <check_fn> [<check_fn_args...>]
 # Output (stdout): "<blocking_count> <warn_count> <accepted_count>"
 _planner_crosscheck_run_family() {
   local initiative_id="$1"
   shift
   local blocking=0 warn=0 accepted=0
-  local line rc
+  local line rc out fam_rc=0 errf first
+
+  if declare -F "$1" >/dev/null 2>&1; then
+    errf=$(mktemp 2>/dev/null) || errf=/dev/null
+    out=$("$@" 2>"$errf") || fam_rc=$?
+  else
+    out="planner-crosscheck: CROSSCHECK_FAMILY_MISSING ${1} is not defined, so this check did not run — the ticket-planner install is not whole: update or reinstall the plugin, then resume"
+  fi
 
   while IFS= read -r line; do
     [ -z "$line" ] && continue
@@ -429,7 +448,18 @@ _planner_crosscheck_run_family() {
     1) warn=$((warn + 1)) ;;
     3) accepted=$((accepted + 1)) ;;
     esac
-  done < <("$@" 2>/dev/null)
+  done <<<"$out"
+
+  if [ "$fam_rc" -ne 0 ] && [ $((blocking + warn + accepted)) -eq 0 ]; then
+    first=$(grep -m1 '[^[:space:]]' "$errf" 2>/dev/null | tr -d '\r' | cut -c1-200)
+    _planner_crosscheck_emit_finding "$initiative_id" \
+      "planner-crosscheck: CROSSCHECK_FAMILY_ERROR ${1} exited ${fam_rc} with no finding, so this check did not finish${first:+ — ${first}}"
+    case $? in
+    0) blocking=1 ;;
+    3) accepted=1 ;;
+    esac
+  fi
+  [ -z "${errf:-}" ] || [ "$errf" = /dev/null ] || rm -f "$errf"
 
   echo "$blocking $warn $accepted"
 }
@@ -618,12 +648,10 @@ planner_crosscheck_run() {
   total_accepted=$((total_accepted + a))
 
   # AC precondition family (planner-ac-code-precondition): silent without the
-  # ac-precondition-v1 marker. Its output is captured before it is emitted,
-  # so its one META|ac-precondition info line always lands ahead of its
-  # findings.
-  local acpre_out
-  acpre_out=$(planner_crosscheck_ac_precondition "$initiative_id" 2>/dev/null) || true
-  read -r b w a < <(_planner_crosscheck_run_family "$initiative_id" printf '%s\n' "$acpre_out")
+  # ac-precondition-v1 marker. Its one META|ac-precondition info line lands
+  # ahead of its findings (_planner_crosscheck_run_family reads the output
+  # before it emits).
+  read -r b w a < <(_planner_crosscheck_run_family "$initiative_id" planner_crosscheck_ac_precondition "$initiative_id")
   total_blocking=$((total_blocking + b))
   total_warn=$((total_warn + w))
   total_accepted=$((total_accepted + a))
@@ -637,21 +665,17 @@ planner_crosscheck_run() {
 
   # Panel family (planner-persona-panel): silent when no panel seat ran.
   # PANEL_UNADDRESSED warns; PANEL_STOP_SKIPPED blocks.
-  if declare -f planner_crosscheck_panel >/dev/null 2>&1; then
-    read -r b w a < <(_planner_crosscheck_run_family "$initiative_id" planner_crosscheck_panel "$initiative_id")
-    total_blocking=$((total_blocking + b))
-    total_warn=$((total_warn + w))
-    total_accepted=$((total_accepted + a))
-  fi
+  read -r b w a < <(_planner_crosscheck_run_family "$initiative_id" planner_crosscheck_panel "$initiative_id")
+  total_blocking=$((total_blocking + b))
+  total_warn=$((total_warn + w))
+  total_accepted=$((total_accepted + a))
 
   # UI foundation family (planner-ui-foundation-and-design-map): silent with
   # fewer than two UI specs or once a ticket is created; warn only.
-  if declare -f planner_crosscheck_ui_foundation >/dev/null 2>&1; then
-    read -r b w a < <(_planner_crosscheck_run_family "$initiative_id" planner_crosscheck_ui_foundation "$initiative_id")
-    total_blocking=$((total_blocking + b))
-    total_warn=$((total_warn + w))
-    total_accepted=$((total_accepted + a))
-  fi
+  read -r b w a < <(_planner_crosscheck_run_family "$initiative_id" planner_crosscheck_ui_foundation "$initiative_id")
+  total_blocking=$((total_blocking + b))
+  total_warn=$((total_warn + w))
+  total_accepted=$((total_accepted + a))
 
   units_field=$(planner_crosscheck_units_field "$PLANNER_CROSSCHECK_UNITS_FILE")
   [ -z "$PLANNER_CROSSCHECK_UNITS_FILE" ] || rm -f "$PLANNER_CROSSCHECK_UNITS_FILE"
@@ -762,7 +786,7 @@ planner_crosscheck_findings_summary() {
 # Codes whose findings are inherently about a set of artifacts rather than one
 # — grouping them under whichever filename happens to appear first in the
 # message would point the operator at an arbitrary member of the set.
-PLANNER_CROSSCHECK_CROSS_FILE_CODES="RESOLUTION_NOT_PROPAGATED CARVE_SCOPE_LOST CHECK_ERRORED SIGNALS_UNIFORM TEST_DATA_UNOWNED TEST_DATA_UNSOURCED_LEGACY OWN_MULTI_WRITER OWN_MULTI_FIRE"
+PLANNER_CROSSCHECK_CROSS_FILE_CODES="RESOLUTION_NOT_PROPAGATED CARVE_SCOPE_LOST CHECK_ERRORED CROSSCHECK_FAMILY_MISSING CROSSCHECK_FAMILY_ERROR SIGNALS_UNIFORM TEST_DATA_UNOWNED TEST_DATA_UNSOURCED_LEGACY OWN_MULTI_WRITER OWN_MULTI_FIRE"
 
 # One-line remediation hint per finding code. Deliberately canned and code-
 # scoped: it says what shape the fix takes, not what the specific fix is —
@@ -847,6 +871,12 @@ planner_crosscheck_fix_hint() {
     ;;
   CARVE_SCOPE_LOST)
     echo "the specs on disk differ from the ones Specify wrote (artifacts/phase-results/specify.json) — record the rescope in consensus.md and accept it, or restore the missing spec"
+    ;;
+  CROSSCHECK_FAMILY_MISSING)
+    echo "a check family is not defined, so it did not run — the ticket-planner install is not whole (a lib file is missing or did not load): update or reinstall the plugin, then resume"
+    ;;
+  CROSSCHECK_FAMILY_ERROR)
+    echo "a check family stopped with an error and reported nothing, so it did not finish — read the message for what it could not read (REPOS_ROOT, the artifacts directory, proposal.md), fix that, then resume"
     ;;
   CHECK_ERRORED)
     echo "a check could not read its input and did not run — fix or regenerate the input it names (for carve scope, re-run Specify so bash records specify.json), or audit by hand and accept"

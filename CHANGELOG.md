@@ -17,6 +17,80 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.229.5 (2026-12-25) — ticket-planner 0.97.0: fixes from the December deep review
+
+ticket-planner 0.97.0. No pipeline code change.
+
+Stricter checks (a run that passed before may now stop):
+
+- Crosscheck: a family that is not defined, or that fails without a
+  finding, is a blocking finding. Crosscheck runs again when a spec
+  changes after a passed draft readiness run.
+- Spec validation: a required section is a level-2 heading outside a
+  code fence; the Signals block is read from under its `## Signals`
+  heading in every reader and must be a JSON object; a specs directory
+  with no spec file does not pass; a spec that blocks itself is a
+  dependency cycle.
+- The intent gate records the seal's own hash line, records an intent
+  only when the copy the phases read is the gated file, and refuses text
+  after the seal. Plan mode stops on every non-zero exit of the gate and
+  refuses a mistyped intent file path.
+- The planner stops before Review when Specify marked a business outcome
+  as needing a person's decision in a form that cannot be asked. Edit the
+  outcome line and resume.
+- A project gate stop halts the run instead of counting as a failed
+  Epic Gen attempt. The Refinement gate fails when the epic does not
+  list a created ticket. A base branch name the Branch Directive checker
+  refuses is refused at the start.
+
+Other fixes:
+
+- A ticket create whose answer was lost is found again by a marker line
+  in the description (with a stored nonce, never by title) and not sent
+  a second time. Ticket Gen writes a missing ticket manifest when it
+  meets an existing ticket.
+- Citations: checked against every file the path matches, in kt, cs,
+  php, xml, properties and vue files too, and the last line of a file
+  with no final newline is in range.
+- Replan mode runs the replan functions (steps moved to
+  `references/replan.md`), reads the ticket manifest's dispatch stamp
+  and stage, and reads the tickets of a fleet feedback file.
+- A phase that succeeded on its latest attempt is not out of retries; a
+  failed Branch Directive step leaves Epic Gen unfinished on resume; the
+  Regenerate flag is a field line, not any prose; a Readiness value is
+  read on the heading line.
+- The phase lock that nothing took is removed.
+
+## 0.229.4 (2026-12-25) — prescan, wiki, retro and overseer: fixes from the December deep review
+
+Fixes and tests for the prescan, wiki maintenance, retro, guidance and
+overseer scripts. With fleet-controller 0.145.3 (the list of
+names a worker script reads, regenerated).
+
+- Prescan: the gate no longer spawns the prescan agent for a repo whose
+  docs are fresh for the local checkout and stale only against
+  `origin/<branch>`; it logs one `MAINTENANCE|prescan|skip` line. Pull
+  the repo to refresh its docs.
+- Prescan: a commit-range diff that cannot be read is stale once per
+  commit (recorded in `meta.json` as `diff_unread_sha`), then fresh. It
+  used to read as "no source changes".
+- Prescan: a refresh keeps the rows of an existing `INDEX.md`, drops rows
+  of docs that are gone and adds rows for new docs. The Cross-repo row
+  goes under a separator row with spaces too; lines after a managed block
+  with no END line are kept; the done marker names the whole slug; the
+  sweep's JSON lists no repo when every repo is fresh.
+- Wiki maintenance: `--root` may name a tickets root that is not called
+  `tickets`. A lost lock that still commits logs `warn`, not `skip`, and
+  a skip is logged when finalize takes the wiki lock new.
+- Overseer: "Recent (last 24h)" lists what ended in the last 24 hours,
+  shows the recorded implement outcome, and reads the outcome line the
+  pipeline writes.
+- Retro files a failure under its phase by the date of the phase line.
+  The guidance extractor's guardrail allows the commands its skill tells
+  the agent to run.
+- New tests for the wiki lock, the wiki check, ticket-create templates,
+  the env check and the audit comment guard.
+
 ## 0.229.3 (2026-12-25) — appraise, audit and readiness checks: fixes from the December deep review
 
 With fleet-controller 0.145.2 (one doc row). Fixes and tests for the

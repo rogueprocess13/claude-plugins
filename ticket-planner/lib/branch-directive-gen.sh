@@ -48,6 +48,19 @@ VALID_SYNC_POLICIES_GEN=("rebase-on-base-change" "none")
 # before this field existed are byte-identical.
 VALID_UAT_POLICIES_GEN=("per-ticket" "epic")
 
+# ── Branch name rule ─────────────────────────────────────────────────────────
+
+# The validator's rule for a branch name (_validate_branch_name in
+# branch-directive-check.sh; its forbidden characters are all outside the
+# character class). test-branch-directive-gen.sh holds the two equal.
+# Usage: branch_directive_name_valid <name>
+branch_directive_name_valid() {
+  local name="$1"
+  [[ "$name" =~ ^[a-z0-9][a-z0-9._/-]{0,98}$ ]] || return 1
+  case "$name" in *..* | */) return 1 ;; esac
+  return 0
+}
+
 # ── Branch name derivation ───────────────────────────────────────────────────
 
 # Derive a deterministic epic integration branch name from initiative identity.
@@ -331,6 +344,13 @@ branch_directive_generate() {
     fi
   fi
 
+  # A Base the validator refuses is refused here: the block would gate-stop
+  # every child ticket.
+  if ! branch_directive_name_valid "$base_branch"; then
+    echo "branch-directive-gen: invalid Base '${base_branch:0:120}' (lowercase letters, digits and . _ / -, at most 99 characters)" >&2
+    return 1
+  fi
+
   # Derive branch name deterministically
   local branch_name
   branch_name=$(branch_directive_name_derive "$initiative_id" "$title_slug") || {
@@ -430,6 +450,55 @@ planner_manifest_source_helpers() {
   fi
 
   return 0
+}
+
+# Make sure a ticket that exists in the tracker has its local manifest and is
+# a child of its epic's manifest. The manifest is what dispatch and
+# planner_verify_tickets read, so every Ticket Gen branch that ends with a
+# known ticket id calls this: the branch that just created the ticket, and the
+# branch that skips a ticket an earlier run created (that run may have stopped
+# before this step).
+#
+# Idempotent. The ticket manifest is written only when none exists: an
+# existing one also holds what the pipeline wrote since (stage, flags,
+# approval, readiness) and is left as it is. The child is added once
+# (add_epic_manifest_child keeps the list unique).
+#
+# Usage: planner_ticketgen_manifest_ensure <initiative_id> <epic_id> <ticket_id> <type> [<blocked-by id> ...]
+# Returns: 0 the manifest exists and the epic lists the child; 1 otherwise,
+#          with one WARNING line per step on stderr. Never fatal for the
+#          caller: Ticket Gen's verify step judges the result.
+planner_ticketgen_manifest_ensure() {
+  local initiative_id="${1:-}" epic_id="${2:-}" ticket_id="${3:-}" type="${4:-}"
+  if [ "$#" -lt 4 ]; then
+    echo "WARNING: planner_ticketgen_manifest_ensure: usage: <initiative_id> <epic_id> <ticket_id> <type> [<blocked-by id> ...]" >&2
+    return 1
+  fi
+  shift 4
+  planner_manifest_source_helpers || return 1
+
+  local rc=0 exists_rc=0 blocked_by
+  ticket_manifest_exists "$ticket_id" 2>/dev/null || exists_rc=$?
+  case "$exists_rc" in
+  0) ;;
+  1)
+    blocked_by=$(printf '%s\n' "$@" | jq -R -s 'split("\n") | map(select(length > 0))') || blocked_by='[]'
+    write_ticket_manifest "$ticket_id" "$initiative_id" "$type" "$blocked_by" || {
+      echo "WARNING: failed to write ticket manifest for ${ticket_id}" >&2
+      rc=1
+    }
+    ;;
+  *)
+    echo "WARNING: the ticket manifest of ${ticket_id} could not be read (rc ${exists_rc}) — not written" >&2
+    rc=1
+    ;;
+  esac
+
+  add_epic_manifest_child "$epic_id" "$ticket_id" || {
+    echo "WARNING: could not add ${ticket_id} to the children of epic ${epic_id} (is the epic manifest written?)" >&2
+    rc=1
+  }
+  return "$rc"
 }
 
 # ── Self-test mode ────────────────────────────────────────────────────────────

@@ -73,6 +73,15 @@ Evaluates prescan doc freshness for a repo. Emits KEY=value lines:
   CHANGED_FILES     space-separated list (stale only)
   STALENESS_SCORE   integer 0-100 (stale/decayed only)
   DIRTY             true | false
+  DIFF_UNREAD_SHA   only with PRESCAN_REASON=diff_not_read: the commit judged
+
+A commit-range diff that could not be read (git failed, or control_git's exit
+125) is not "no source changes": the answer is stale, reason diff_not_read,
+once per commit. The caller that starts the refresh records DIFF_UNREAD_SHA
+as meta.json's diff_unread_sha (prescan-run-repo.sh gate does); this script
+writes nothing. While meta.json names the commit judged, the same failure
+answers fresh, reason diff_not_read_refresh_tried, so a diff that never reads
+costs one refresh per commit and not one per run.
 
 --branch <name>: evaluate freshness against the ticket's actual target branch
 instead of whatever happens to be checked out. Repos in this project's
@@ -395,7 +404,29 @@ _evaluate() {
     glob_args+=("--" "$glob")
   done
 
-  changed_files_list=$(control_git "$repo" diff --name-only "$last_sha" "$diff_ref" -- "${glob_args[@]}" 2>/dev/null || true)
+  local diff_rc=0 fresh_reason="no_source_changes"
+  changed_files_list=$(control_git "$repo" diff --name-only "$last_sha" "$diff_ref" -- "${glob_args[@]}" 2>/dev/null) || diff_rc=$?
+  # The diff was not read (control_git exit 125: its time limit or a refusal;
+  # any other failure). Not known unchanged, so stale: once per commit. A
+  # refresh that was already started for this commit (meta.json's
+  # diff_unread_sha, written by the caller that starts it) is not offered
+  # again, or a diff that never reads would cost a refresh on every run.
+  # With no commit id to key on, the answer stays what it was.
+  if [ "$diff_rc" -ne 0 ] && [[ "$head_sha" =~ ^[0-9a-f]{7,64}$ ]]; then
+    local unread_sha
+    unread_sha=$(jq -r '.diff_unread_sha // empty' "$meta_path" 2>/dev/null || true)
+    if [ "$unread_sha" != "$head_sha" ]; then
+      PRESCAN_STATUS="stale"
+      PRESCAN_REASON="diff_not_read"
+      CHANGED_FILES=""
+      STALENESS_SCORE="0"
+      DIFF_UNREAD_SHA="$head_sha"
+      _check_dirty "$repo"
+      return 1
+    fi
+    changed_files_list=""
+    fresh_reason="diff_not_read_refresh_tried"
+  fi
 
   if [ -z "$changed_files_list" ]; then
     # HEAD moved but no source changes — only non-source files changed.
@@ -403,7 +434,7 @@ _evaluate() {
     _check_dirty "$repo"
     if _check_decay "$repo" "$meta_path" "$diff_ref"; then
       PRESCAN_STATUS="fresh"
-      PRESCAN_REASON="no_source_changes"
+      PRESCAN_REASON="$fresh_reason"
       CHANGED_FILES=""
       STALENESS_SCORE="0"
       return 0
@@ -460,6 +491,7 @@ _emit() {
   printf 'CHANGED_FILES=%q\n' "${CHANGED_FILES:-}"
   printf 'STALENESS_SCORE=%s\n' "${STALENESS_SCORE:-}"
   printf 'DIRTY=%s\n' "${DIRTY:-false}"
+  if [ -n "${DIFF_UNREAD_SHA:-}" ]; then printf 'DIFF_UNREAD_SHA=%s\n' "$DIFF_UNREAD_SHA"; fi
 }
 
 # ── Main dispatch ─────────────────────────────────────────────────────────────
@@ -467,6 +499,7 @@ _emit() {
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   REPO=""
   FORCE="false"
+  DIFF_UNREAD_SHA=""
   REPOS_ROOT="${REPOS_ROOT:-}"
   BRANCH=""
 

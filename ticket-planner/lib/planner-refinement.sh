@@ -1238,6 +1238,24 @@ _planner_refinement_children() {
   return 0
 }
 
+# _planner_refinement_unlisted <INIT> <children json> — the tracker ids of
+# this initiative's created tickets (`.intents/ticket-*.json`, status
+# `created`) that the epic's children[] does not hold, one per line, sorted.
+# Refinement judges children[] only, so such a ticket is never judged.
+_planner_refinement_unlisted() {
+  local initiative_id="$1" children="$2" dir f id
+  dir=$(planner_initiative_dir "$initiative_id" 2>/dev/null) || return 0
+  for f in "$dir"/.intents/ticket-*.json; do
+    [ -f "$f" ] || continue
+    id=$(jq -r 'select(type == "object" and .status == "created") | .linear_id // "" | strings' "$f" 2>/dev/null) || id=""
+    [[ "$id" =~ ^[A-Za-z][A-Za-z0-9]*-[0-9]+$ ]] || continue
+    if ! jq -e --arg id "$id" 'type == "array" and index($id) != null' <<<"$children" >/dev/null 2>&1; then
+      echo "$id"
+    fi
+  done | LC_ALL=C sort -u
+  return 0
+}
+
 # _planner_refinement_testdata_summary <INIT> — the TEST_DATA_GAP lines of
 # planner_refinement_advisory_summary (byte-identical to before
 # planner-refinement-convergence).
@@ -1575,6 +1593,11 @@ planner_refinement_after_completed_finish() {
     [ "$status" = "ready" ] || not_ready=$((not_ready + 1))
   done
   local msg="${not_ready} of ${total} not ready after re-running Refinement on a Completed initiative"
+  local unlisted
+  unlisted=$(_planner_refinement_unlisted "$initiative_id" "$children" | paste -sd, -)
+  if [ -n "$unlisted" ]; then
+    msg+="; created tickets that epic ${epic_id} does not list (not judged): ${unlisted}"
+  fi
   planner_state_write "$initiative_id" "META" "refinement-after-completed" "done" "$msg" 2>/dev/null || true
   echo "$msg"
   return 0
@@ -1585,6 +1608,8 @@ planner_refinement_after_completed_finish() {
 # planner_refinement_gate <INIT>
 # Stamps the epic once every child has a verdict; writes the phase terminal
 # line. Exit 0 (Refinement|gate|done) only when every child is also ready.
+# A created ticket that children[] does not hold fails the gate (it is added
+# when the epic manifest takes it). No children at all: exit 0, no stamp.
 planner_refinement_gate() {
   local initiative_id="$1"
   _planner_refinement_source_deps || return 1
@@ -1599,8 +1624,27 @@ planner_refinement_gate() {
   children=$(get_epic_manifest_field "$epic_id" children 2>/dev/null)
   [ -n "$children" ] || children='[]'
 
+  # A ticket this initiative created and the epic does not list was never
+  # judged. It is added here when the epic manifest takes it, and the gate
+  # fails either way: the next run judges it.
+  local unlisted unlisted_n=0 unlisted_left="" tid
+  unlisted=$(_planner_refinement_unlisted "$initiative_id" "$children")
+  if [ -n "$unlisted" ]; then
+    for tid in $unlisted; do
+      unlisted_n=$((unlisted_n + 1))
+      add_epic_manifest_child "$epic_id" "$tid" >/dev/null 2>&1 || unlisted_left="x"
+    done
+    unlisted=$(paste -sd, - <<<"$unlisted")
+    if [ -n "$unlisted_left" ]; then
+      planner_state_write "$initiative_id" "META" "refinement-gate" "fail" "${unlisted_n} created tickets are not children of epic ${epic_id} and could not be added (is its manifest missing?): ${unlisted}"
+    else
+      planner_state_write "$initiative_id" "META" "refinement-gate" "fail" "${unlisted_n} created tickets were not children of epic ${epic_id}, now added: ${unlisted}"
+    fi
+    return 1
+  fi
+
   local semantic_enabled="${PLANNER_REFINEMENT_SEMANTIC:-true}"
-  local total=0 not_ready=0 no_verdict=0 tid ready_json status has_semantic
+  local total=0 not_ready=0 no_verdict=0 ready_json status has_semantic
   local unevaluated=0 unevaluated_tids=""
 
   for tid in $(echo "$children" | jq -r '.[]' 2>/dev/null); do
@@ -1648,6 +1692,10 @@ planner_refinement_gate() {
       planner_state_write "$initiative_id" "Refinement" "gate" "done" "$((total - unevaluated)) of ${total} tickets ready, ${unevaluated} not evaluated (harness error), epic ${epic_id} stamped dispatch=true"
       return 0
     fi
+    if [ "$total" -eq 0 ]; then
+      planner_state_write "$initiative_id" "Refinement" "gate" "done" "0 tickets, epic ${epic_id} not stamped (no children)"
+      return 0
+    fi
     planner_state_write "$initiative_id" "Refinement" "gate" "done" "${total} tickets ready, epic ${epic_id} stamped dispatch=true"
     return 0
   fi
@@ -1674,6 +1722,15 @@ planner_refinement_report() {
   [ -n "$children" ] || children='[]'
 
   local tid any_not_ready=0
+
+  local unlisted
+  unlisted=$(_planner_refinement_unlisted "$initiative_id" "$children")
+  if [ -n "$unlisted" ]; then
+    echo ""
+    echo "## Created tickets that epic ${epic_id} does not list"
+    echo "$unlisted"
+    echo "Refinement judges the epic's children only, so none of these was judged. The gate adds them to the epic manifest when it can; resume then judges them."
+  fi
 
   for tid in $(echo "$children" | jq -r '.[]' 2>/dev/null); do
     local ready_json status

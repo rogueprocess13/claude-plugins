@@ -18,7 +18,7 @@ Maintainer-facing overview of the ticket-planner plugin. Read this before adding
 
 | Component | File | Role |
 |-----------|------|------|
-| State log helpers | `lib/planner-state.sh` | Log format, read/write/init, position derivation, phase sequence, transition validation, phase locking, state log repair |
+| State log helpers | `lib/planner-state.sh` | Log format, read/write/init, position derivation, phase sequence, transition validation, state log repair |
 | Phase router | `lib/planner-router.sh` | Reads state log, derives position, dispatches phase agents |
 | Phase prompts | `lib/planner-phase-prompts.sh` | Per-phase agent prompt templates with input sanitization |
 
@@ -157,7 +157,6 @@ See [CLAUDE.md § Known sharp edges](CLAUDE.md#known-sharp-edges) for the curren
 - Cross-plugin validator dependency (three-level fallback, hard stop on unavailable)
 - `planner-artifacts.sh` lives in ticket-auto-pipeline, not planner
 - Pipe character in state log message field can truncate naive `cut -f5` consumers
-- Stale phase lock blocks resume until PID dies or lock is manually removed
 - Prompt phase indices are hardcoded — changing phase sequence requires updating 9 prompt functions
 - Phase prompts embed bash inside unquoted heredocs, so every `$`, backtick and trailing `\` intended for the agent's shell must be escaped. An unescaped one executes at prompt-generation time and lands in the prompt blank — this is not covered by type checking or linting, only by `test-planner-lib-root.sh`
 
