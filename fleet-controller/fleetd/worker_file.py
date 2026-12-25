@@ -1235,9 +1235,12 @@ class _CappedRaw(io.RawIOBase):
 
 # The newest reason each log path was refused for, kept so that the
 # supervisor can hold the ticket the file belongs to (see `unreadable()`).
-# A path leaves the table at its next good read, or when it is gone.
+# A path leaves the table at its next good read, or when it is gone. A full
+# table drops the entry that was refused longest ago (a file nobody reads
+# any more), never the new refusal.
 _unreadable = {}
 _UNREADABLE_MAX = 512
+_unreadable_lock = threading.Lock()
 
 
 def _note(path, reason):
@@ -1247,21 +1250,20 @@ def _note(path, reason):
         return
     if not isinstance(key, str):
         return
-    if reason in ('', ABSENT):
-        _unreadable.pop(key, None)
-        return
-    if key in _unreadable or len(_unreadable) < _UNREADABLE_MAX:
+    with _unreadable_lock:
+        _unreadable.pop(key, None)  # noted again: the newest entry
+        if reason in ('', ABSENT):
+            return
+        while len(_unreadable) >= _UNREADABLE_MAX:
+            del _unreadable[next(iter(_unreadable))]
         _unreadable[key] = reason
 
 
 def unreadable():
     """{path: reason} for every log a reader of this module refused and has
     not read since. A missing file is never in it."""
-    return dict(_unreadable)
-
-
-def forget_unreadable(path):
-    _unreadable.pop(str(path), None)
+    with _unreadable_lock:
+        return dict(_unreadable)
 
 
 # Logs `append_line` did not add to because of a second hard link. Kept
