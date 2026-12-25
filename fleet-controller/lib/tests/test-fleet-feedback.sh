@@ -547,6 +547,8 @@ test_readiness_gap_line_without_separator_counts_as_unknown() {
   _test_plog "$ws" "CRE-505" "META" "gate-stop" "fail" "TICKET_NOT_READY"
   _test_plog "$ws" "CRE-506" "META" "gate-stop" "fail" "TICKET_NOT_READY: SCOPE_MISSING"
   _test_plog "$ws" "CRE-506" "META" "gate-stop" "fail" "TICKET_NOT_READY — SCOPE_MISSING"
+  # A cut UTF-8 character on such a line does not end up in the key.
+  _test_plog "$ws" "CRE-506" "META" "gate-stop" "fail" "TICKET_NOT_READY caf$(printf '\303') z"
   (
     source "$TAP_LIB_DIR/manifest-write.sh"
     REPOS_ROOT="$repos_root" write_ticket_manifest "CRE-505" "INIT-83" "feature" '[]' >/dev/null
@@ -557,7 +559,7 @@ test_readiness_gap_line_without_separator_counts_as_unknown() {
   content=$(cat "${repos_root}/.ticket-auto/initiatives/INIT-83/feedback/$(date +%Y-%m-%d).json" 2>/dev/null)
   rm -rf "$ws" "$repos_root"
   echo "$content" | jq -e '.summary.readiness_gaps
-    | .gate_stop_count == 3 and .gate_stop_codes == {"unknown": 2, "SCOPE_MISSING": 1}' >/dev/null 2>&1 || {
+    | .gate_stop_count == 4 and .gate_stop_codes == {"unknown": 3, "SCOPE_MISSING": 1}' >/dev/null 2>&1 || {
     echo "readiness_gaps: $(echo "$content" | jq -c '.summary.readiness_gaps' 2>/dev/null)" >&2
     return 1
   }
