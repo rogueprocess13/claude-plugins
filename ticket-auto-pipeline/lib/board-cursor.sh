@@ -264,7 +264,8 @@ _board_cursor_start() {
 # board_cursor_advance or board_cursor_note_failure persists it. In the
 # split layout a legacy cursor beside the outbox comes before that start
 # point (_board_cursor_legacy); a legacy cursor that is refused is rc 1 with
-# nothing on stdout, never a start from the origin or the tail. Does
+# nothing on stdout, never a start from the origin or the tail. A cursor file
+# that is there and holds no whole-number seq is rc 1 too. Does
 # NOT lock — a caller needing a consistent read-modify-write sequence must
 # hold board_cursor_lock across this call and the matching
 # board_cursor_advance (and, per design.md, across the driver invocation in
@@ -291,9 +292,16 @@ board_cursor_get() {
     _board_cursor_start "$tid"
     return 0
   }
+  # A cursor file that holds no cursor (empty or cut short by a crash or a
+  # full disk) is a failed read, never seq 0: 0 means "apply the whole
+  # outbox again".
   local seq
-  seq=$(jq -r '.seq // 0' "$file" 2>/dev/null) || seq=0
-  [[ "$seq" =~ ^[0-9]+$ ]] || seq=0
+  seq=$(jq -r 'if type == "object" and (.seq | type) == "number" then .seq else empty end' \
+    "$file" 2>/dev/null) || seq=""
+  [[ "$seq" =~ ^[0-9]+$ ]] || {
+    echo "board_cursor_get: ${file} holds no cursor; nothing is read from it (repair or remove the file)" >&2
+    return 1
+  }
   echo "$seq"
 }
 

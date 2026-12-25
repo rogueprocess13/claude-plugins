@@ -1451,7 +1451,7 @@ _dor_audit_quote_in_sections() {
 #   1. its verdict is `disputed`;
 #   2. its code is not never-demote (DOR_AUDIT_NEVER_DEMOTE or SEMANTIC_*,
 #      checked first) and is in the effective DOR_AUDIT_DEMOTABLE_CODES;
-#   3. the code is in ready.missing and not a key of ready.waived;
+#   3. the code is in ready.missing and not waived (manifest-write.sh);
 #   4. its `quote` (AUDIT_n_QUOTE) occurs in one of the code's own sections
 #      (DOR_AUDIT_CODE_SECTIONS, _dor_audit_quote_in_sections).
 # A code disputed twice counts once. With 1..DOR_AUDIT_DEMOTE_MAX (default 2;
@@ -1500,7 +1500,7 @@ dor_audit_demote() {
     _dor_semantic_in_list "$code" "$demotable" || continue
     _dor_semantic_in_list "$code" "${codes[*]:-}" && continue
     echo "$ready" | jq -e --arg c "$code" \
-      '((.missing // []) | index($c) != null) and (((.waived // {}) | has($c)) | not)' >/dev/null 2>&1 || continue
+      "$_MANIFEST_JQ_UNWAIVED"'(unwaived | index($c)) != null' >/dev/null 2>&1 || continue
     _dor_audit_quote_in_sections "$body" "$code" "$quote" || continue
     codes+=("$code")
     quotes+=("$quote")

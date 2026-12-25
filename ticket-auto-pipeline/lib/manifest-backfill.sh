@@ -182,8 +182,12 @@ for log_file in "$LOG_DIR"/*-pipeline.log; do
     continue
   fi
 
-  if [ -n "$live_state" ]; then
-    set_ticket_stage "$tid" "$live_state" 2>/dev/null || true
+  # The fields come first and `stage` last: `stage` is what a later run
+  # skips on, so a ticket whose fields were not written is seeded again.
+  if ! backfill_ticket_fields "$tid" "$live_type" "$live_init" "$live_blocked_by" "$live_flags" 2>/dev/null; then
+    echo "$tid: FAIL (type, initiative, blocked_by and flags were not written; nothing else was — run again)"
+    failed=$((failed + 1))
+    continue
   fi
   seeded_provenance="<none>"
   if [ "$live_approved" = "true" ]; then
@@ -195,7 +199,9 @@ for log_file in "$LOG_DIR"/*-pipeline.log; do
       live_approved="true-not-seeded"
     fi
   fi
-  backfill_ticket_fields "$tid" "$live_type" "$live_init" "$live_blocked_by" "$live_flags" 2>/dev/null || true
+  if [ -n "$live_state" ]; then
+    set_ticket_stage "$tid" "$live_state" 2>/dev/null || true
+  fi
 
   echo "$tid: SEEDED stage=${live_state:-<none>} approved=${live_approved} provenance=${seeded_provenance} type=${live_type:-<none>} initiative=${live_init:-<none>} blocked_by=$live_blocked_by flags=$live_flags"
   seeded=$((seeded + 1))
@@ -228,8 +234,14 @@ epic_seeded=0
 epic_skipped=0
 epic_failed=0
 
-epics_json=$(get_epics_by_label "state:execution" "full" 2>/dev/null) || epics_json=""
-if [ -n "$epics_json" ] && echo "$epics_json" | jq -e . >/dev/null 2>&1 &&
+# A query that failed, or an answer that is no list, is a failure and not "no
+# epics": the run then ends non-zero, as for a ticket whose fetch failed.
+epics_rc=0
+epics_json=$(get_epics_by_label "state:execution" "full" 2>/dev/null) || epics_rc=$?
+if [ "$epics_rc" -ne 0 ] || ! echo "$epics_json" | jq -es '.[0] | type == "array"' >/dev/null 2>&1; then
+  echo "epics: FAIL (the state:execution query failed; no epic was stamped — run again)"
+  epic_failed=$((epic_failed + 1))
+elif [ -n "$epics_json" ] && echo "$epics_json" | jq -e . >/dev/null 2>&1 &&
   [ "$(echo "$epics_json" | jq -r 'length // 0' 2>/dev/null)" -gt 0 ]; then
   epic_count=$(echo "$epics_json" | jq -r 'length // 0' 2>/dev/null)
   for i in $(seq 0 $((epic_count - 1))); do
@@ -277,7 +289,7 @@ if [ -n "$epics_json" ] && echo "$epics_json" | jq -e . >/dev/null 2>&1 &&
     epic_seeded=$((epic_seeded + 1))
   done
 else
-  echo "(no state:execution epics found, or the query failed — nothing to seed)"
+  echo "(no state:execution epics found — nothing to seed)"
 fi
 
 echo "---"
@@ -375,13 +387,9 @@ for tid in "${_backfill_readiness_tids[@]}"; do
     continue
   fi
 
-  if ! set_ticket_readiness "$tid" ready '[]' '[]' 2>/dev/null; then
-    echo "$tid: FAIL (could not write readiness)"
-    ready_failed=$((ready_failed + 1))
-    continue
-  fi
-  if ! waive_ticket_readiness_code "$tid" "*" "legacy-backfill" \
-    "migration-granted: ticket predates the DoR readiness gate" 2>/dev/null; then
+  # One write, by the only writer of the wildcard waiver: it refuses a
+  # ticket that got a `ready` object since the check above.
+  if ! seed_ticket_legacy_readiness "$tid" 2>/dev/null; then
     echo "$tid: FAIL (could not write legacy waiver)"
     ready_failed=$((ready_failed + 1))
     continue

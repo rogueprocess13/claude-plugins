@@ -28,10 +28,15 @@
 # event, and the log record is written only if the first run did not get
 # that far.
 #
+# Who may run it: a person, in a terminal or through /ticket-cancel in their
+# own session. A fleetd worker (FLEET_WORKER_PID set) is refused with exit 15
+# before anything is read or written, and flow.sh refuses the trigger the
+# same way. An accident guard, not a protection, with one Linux user.
+#
 # Exit codes: 0 cancelled or already cancelled, 1 usage, 2 flow.sh not found,
 #   3 manifest not addressable, 5 refused (Done, or an epic), 6 a worker is
-#   alive, any other code is flow.sh's own (9/10 fence, 13 no REPOS_ROOT,
-#   42 lock busy).
+#   alive, 15 run by a fleetd worker, any other code is flow.sh's own (9/10
+#   fence, 13 no REPOS_ROOT, 42 lock busy).
 #
 # -u (nounset) intentionally omitted: Claude Code shell snapshots inject
 # ZSH_VERSION references that trigger false-positive "unbound variable"
@@ -108,6 +113,11 @@ if [ -z "$REASON" ]; then
   usage
 fi
 
+if [ -n "${FLEET_WORKER_PID:-}" ]; then
+  echo "ticket-cancel: refusing to cancel $TICKET_ID in a fleetd-worker context (FLEET_WORKER_PID set). Retiring a ticket is a person's decision; nothing was changed." >&2
+  exit 15
+fi
+
 # ── Resolve flow.sh (same pattern as ticket-approve / ticket-reject) ────────
 if [ -z "${FLOW_SH:-}" ]; then
   FLOW_SH="$HOME/.claude/skills/ticket-flow/flow.sh"
@@ -157,7 +167,8 @@ LOG_PATH=""
 [ -z "$LOG_DIR" ] || LOG_PATH="$LOG_DIR/${TICKET_ID}-pipeline.log"
 
 # ── Live worker check ───────────────────────────────────────────────────────
-# fleetd's run registry (<state dir>/<TID>-run.json) names the worker pid; a
+# fleetd's run registry (<state dir>/<TID>-run.json, and with phase dispatch
+# <TID>-<phase>-run.json) names the worker pid; a
 # headless router shows up in the process list as "ticket-auto <TID>". With
 # two Linux users and for a process that is not the worker's, the spawner is
 # asked first: it knows the phase workers too, and `kill -0` fails for
@@ -176,13 +187,15 @@ _tc_worker_alive() {
   fi
   for dir in "${FLEET_STATE_DIR:-}" "$LOG_DIR"; do
     [ -n "$dir" ] || continue
-    run_file="$dir/${TICKET_ID}-run.json"
-    [ -f "$run_file" ] || continue
-    pid=$(jq -r '.pid // empty' "$run_file" 2>/dev/null) || pid=""
-    if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$pid" 2>/dev/null; then
-      echo "pid $pid ($run_file)"
-      return 0
-    fi
+    # The second name is a phase worker's record (<TID>-<phase>-run.json).
+    for run_file in "$dir/${TICKET_ID}-run.json" "$dir/${TICKET_ID}"-*-run.json; do
+      [ -f "$run_file" ] || continue
+      pid=$(jq -r '.pid // empty' "$run_file" 2>/dev/null) || pid=""
+      if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$pid" 2>/dev/null; then
+        echo "pid $pid ($run_file)"
+        return 0
+      fi
+    done
   done
   if [ "${TICKET_CANCEL_PGREP-}" != "false" ] && command -v pgrep >/dev/null 2>&1; then
     pid=$(pgrep -f "ticket-auto ${TICKET_ID}([^0-9]|\$)" 2>/dev/null | head -1) || pid=""
