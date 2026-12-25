@@ -119,6 +119,9 @@
 #   PR_REVIEW_EXHAUSTED    stopped: gate-stop PR_REVIEW_EXHAUSTED (the PR
 #                          reviews in a row that ended BLOCK reached the
 #                          review limit; no review is started)
+# For the three gate-stop values it first writes META|gate-stop|fail|<value>,
+# so the run record has the stop's failure class (review_failure for
+# PR_REVIEW_EXHAUSTED) and fleet sends its gate-stop notice.
 # Prints RESUME_STOP_OUTCOME=<outcome> and exits 1. Any other value is a usage
 # error (exit 2) and nothing is written.
 #
@@ -629,6 +632,12 @@ _rs_pr_feedback_check() {
 _rs_resume_stop() {
   [ -n "$_rs_log_file" ] || _rs_usage
   echo "RESUME_STOP_OUTCOME=$_rs_stop_outcome"
+  # A gate-stop has its line in the log before the run is closed: the run
+  # record's failure class and fleet's gate-stop notice read that line, not
+  # the outcome.
+  case "$_rs_stop_outcome" in
+  "stopped: gate-stop "*) _rs_plog META gate-stop fail "${_rs_stop_outcome#stopped: gate-stop }" ;;
+  esac
   bash "$_RS_DIR/pipeline-finalize.sh" "$_rs_tid" 1 "$_rs_log_file" "$_rs_stop_outcome" || true
   exit 1
 }
