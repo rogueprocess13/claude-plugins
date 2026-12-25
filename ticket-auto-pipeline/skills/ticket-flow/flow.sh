@@ -263,22 +263,52 @@ _ensure_manifest() {
   ensure_ticket_manifest "$TICKET_ID" 2>/dev/null || true
 }
 
-# ── Approval-provenance manifest write ──────────────────────────────────────
-# Fail-soft — never alters flow.sh's own exit code or the caller-visible
-# result.
+# ── Approval manifest writes ────────────────────────────────────────────────
+# Two rules, one per direction. A ticket never carries an approval nobody
+# gave for the work ahead of it, and a write that failed is never hidden.
+#
+# _clear_approval_first — re-claim, implement-complete and cancel remove the
+# approval BEFORE the transition is written, and a clear that fails refuses
+# the trigger: exit 1, `META|flow-refused|fail|APPROVAL_CLEAR_FAILED`, the
+# stage, flags, rev and outbox untouched. A caller reads exit 1 as "nothing
+# applied" and may retry. Cleared first, a crash between the two writes
+# leaves a ticket with no approval, which the gates hold; cleared second, it
+# left a moved ticket that still read approved.
+#   cancel (GitHub #770): a retired ticket carries no approval.
+#   implement-complete (Ready -> Review): what makes uat-fail's Review ->
+#   Ready path safe. Nothing re-approves a ticket that loops back to Ready
+#   before it is dispatched again.
+# An epic has no approval and is skipped.
+_clear_approval_first() {
+  case "$TRIGGER" in
+  re-claim | implement-complete | cancel) ;;
+  *) return 0 ;;
+  esac
+  ! $IS_EPIC || return 0
+  declare -f set_ticket_approval >/dev/null 2>&1 || return 0
+  local _rc=0
+  set_ticket_approval "$TICKET_ID" false 2>/dev/null || _rc=$?
+  [ "$_rc" -ne 0 ] || return 0
+  echo "flow.sh: the approval of ${TICKET_ID} could not be cleared (rc ${_rc}); '${TRIGGER}' not applied" >&2
+  _log "META|flow-refused|fail|APPROVAL_CLEAR_FAILED trigger=${TRIGGER} rc=${_rc} — the approval is cleared before the transition, nothing applied"
+  exit 1
+}
+
+# _write_approval_manifest — human-approve and pr-iterate record the approval
+# after the transition. A failed write leaves the ticket unapproved, which
+# the gates hold, so the transition stands and the exit code is unchanged;
+# the failure is logged (`META|flow-warn|warn|APPROVAL_WRITE_FAILED`) and
+# printed on stderr.
 _write_approval_manifest() {
   declare -f set_ticket_approval >/dev/null 2>&1 || return 0
   case "$TRIGGER" in
   human-approve | pr-iterate)
-    set_ticket_approval "$TICKET_ID" true "$PROVENANCE" 2>/dev/null || true
-    ;;
-  re-claim | implement-complete | cancel)
-    # cancel (GitHub #770): a retired ticket carries no approval.
-    # implement-complete clearing the fact (Ready -> Review) is what makes
-    # uat-fail's Review->Ready-without-reapproval path safe — a ticket that
-    # loops UAT-fail back to Ready must never carry a stale approved:true,
-    # since nothing re-approves it before it's dispatched again.
-    set_ticket_approval "$TICKET_ID" false 2>/dev/null || true
+    local _rc=0
+    set_ticket_approval "$TICKET_ID" true "$PROVENANCE" 2>/dev/null || _rc=$?
+    if [ "$_rc" -ne 0 ]; then
+      echo "flow.sh: the approval of ${TICKET_ID} was not recorded (rc ${_rc}); '${TRIGGER}' applied, the ticket reads unapproved" >&2
+      _log "META|flow-warn|warn|APPROVAL_WRITE_FAILED trigger=${TRIGGER} rc=${_rc} — the ticket reads unapproved"
+    fi
     ;;
   esac
 }
@@ -933,6 +963,8 @@ _PENDING_EVENT_JSON=""
 if [ -n "$_EVENT_NAME" ]; then
   _PENDING_EVENT_JSON=$(jq -nc --arg e "$_EVENT_NAME" --argjson d "$_EVENT_DATA" '{event: $e, data: $d}')
 fi
+
+_clear_approval_first
 
 # A failed write used to abort here under set -e with no message (GitHub
 # #608). Same exit code (1), but now it says why.

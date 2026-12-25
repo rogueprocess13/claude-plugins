@@ -1117,6 +1117,77 @@ test_flow_re_claim_clears_manifest_approval() {
   [ "$rc" -eq 0 ] && [ -z "$approved" ] && [ -z "$provenance" ]
 }
 
+# A lib folder whose set_ticket_approval always fails, every other script the
+# real one (links). Printed: the folder.
+_flow_lib_approval_write_fails() {
+  local tmpdir="$1" f
+  mkdir -p "$tmpdir/lib"
+  ln -s "$PLUGIN_DIR/skills" "$tmpdir/skills"
+  for f in "$PLUGIN_DIR"/lib/*; do
+    ln -s "$f" "$tmpdir/lib/$(basename "$f")"
+  done
+  rm -f "$tmpdir/lib/manifest-write.sh"
+  printf 'source "%s/lib/manifest-write.sh"\nset_ticket_approval() { return 1; }\n' "$PLUGIN_DIR" \
+    >"$tmpdir/lib/manifest-write.sh"
+  echo "$tmpdir/lib"
+}
+
+# A ticket must never keep an approval across re-claim, implement-complete or
+# cancel. The clear comes first: when it fails, nothing is applied (exit 1,
+# the manifest and the outbox untouched) and the log says why.
+test_flow_approval_clear_failure_applies_nothing() {
+  local trigger tmpdir lib manifest log rc before after ev bad=0
+  for trigger in re-claim implement-complete cancel; do
+    tmpdir=$(mktemp -d)
+    mkdir -p "$tmpdir/logs"
+    _flow_seed_manifest "$tmpdir/repos" WIL-99
+    manifest=$(_flow_manifest_path "$tmpdir/repos" WIL-99)
+    _flow_set_manifest_field "$manifest" '.stage = "Ready" | .approved = true | .approval_provenance = "human"'
+    lib=$(_flow_lib_approval_write_fails "$tmpdir")
+    log="$tmpdir/logs/WIL-99-pipeline.log"
+    before=$(cksum <"$manifest")
+    rc=0
+    env -u FLEET_WORKER_PID -u FLEET_GENERATION FLEET_FENCE_ENFORCE=false FLEET_BOARD_DRIVERS=none \
+      CLAUDE_SKILLS_LIB="$lib" LOG_FILE="$log" TICKET_FLOW_LOCK_DIR="$tmpdir/logs" \
+      REPOS_ROOT="$tmpdir/repos" FLEET_PIPELINE_LOG_DIR="$tmpdir/logs" \
+      "$FLOW_SH" WIL-99 "$trigger" --reason "why" >/dev/null 2>&1 || rc=$?
+    after=$(cksum <"$manifest")
+    ev=0
+    [ ! -s "$tmpdir/logs/WIL-99-outbox.jsonl" ] || ev=$(wc -l <"$tmpdir/logs/WIL-99-outbox.jsonl" | tr -d ' ')
+    if [ "$rc" -ne 1 ] || [ "$before" != "$after" ] || [ "$ev" != "0" ] ||
+      ! grep -q "|META|flow-refused|fail|APPROVAL_CLEAR_FAILED trigger=${trigger} " "$log" 2>/dev/null; then
+      echo "$trigger: rc=$rc events=$ev manifest $([ "$before" = "$after" ] && echo kept || echo changed); log: $(grep -c APPROVAL_CLEAR_FAILED "$log" 2>/dev/null)"
+      bad=1
+    fi
+    rm -rf "$tmpdir"
+  done
+  [ "$bad" -eq 0 ]
+}
+
+# An approval that could not be written is no approval: the transition
+# stands (the gates hold an unapproved ticket) and the log says so.
+test_flow_approval_write_failure_is_logged() {
+  local tmpdir lib manifest log rc=0 approved warned=1
+  tmpdir=$(mktemp -d)
+  mkdir -p "$tmpdir/logs"
+  _flow_seed_manifest "$tmpdir/repos" WIL-99
+  manifest=$(_flow_manifest_path "$tmpdir/repos" WIL-99)
+  _flow_set_manifest_field "$manifest" '.stage = "Approve"'
+  lib=$(_flow_lib_approval_write_fails "$tmpdir")
+  log="$tmpdir/logs/WIL-99-pipeline.log"
+  env -u FLEET_WORKER_PID -u FLEET_GENERATION FLEET_FENCE_ENFORCE=false FLEET_BOARD_DRIVERS=none \
+    CLAUDE_SKILLS_LIB="$lib" LOG_FILE="$log" TICKET_FLOW_LOCK_DIR="$tmpdir/logs" \
+    REPOS_ROOT="$tmpdir/repos" FLEET_PIPELINE_LOG_DIR="$tmpdir/logs" \
+    "$FLOW_SH" WIL-99 human-approve --provenance policy >/dev/null 2>&1 || rc=$?
+  approved=$(jq -r '.approved // empty' "$manifest" 2>/dev/null)
+  grep -q '|META|flow-warn|warn|APPROVAL_WRITE_FAILED trigger=human-approve ' "$log" 2>/dev/null && warned=0
+  rm -rf "$tmpdir"
+  [ "$rc" -eq 0 ] && [ -z "$approved" ] && [ "$warned" -eq 0 ] || {
+    echo "rc=$rc approved=$approved warned=$warned"
+    return 1
+  }
+}
+
 test_flow_re_claim_preserves_stage() {
   # re-claim declares to:null — the manifest's stage is still written as
   # part of the one atomic transition (set_ticket_transition always runs,
@@ -2498,6 +2569,8 @@ for fn in \
   test_needs_adr_does_not_change_stage \
   test_state_machine_single_source \
   test_flow_verdict_gate_blocks_trailing_fail \
+  test_flow_approval_clear_failure_applies_nothing \
+  test_flow_approval_write_failure_is_logged \
   test_flow_verdict_gate_override_bypasses \
   test_flow_override_refused_in_a_fleet_worker \
   test_flow_verdict_gate_pass_supersedes_fail \
