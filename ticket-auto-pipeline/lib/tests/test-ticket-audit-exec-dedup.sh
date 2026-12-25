@@ -451,6 +451,67 @@ test_start_marks_only_its_own_section() {
   return "$ok"
 }
 
+# ── Two structural items of one ticket in one section ─────────────────────────
+
+test_two_structural_items_of_one_ticket_each_get_a_marker() {
+  setup_mock_env
+  local recfile="$_TEST_TMPDIR/recommendations/two-items.md" lib="$_TEST_TMPDIR/libcopy" out k1 k2 ok=0 rc=0
+  printf '%s\n' '# Audit Recommendations: two-items' 'Source: two-src' 'Phase: needs-info-done' '' \
+    '## Structural' \
+    '- [ ] WIL-78 — split candidate: too large' \
+    '- [ ] WIL-78 — merge candidate: duplicate of WIL-79' \
+    '- [ ] WIL-80 — split candidate: too large' >"$recfile"
+  mkdir -p "$lib"
+  cp "$PLUGIN_LIB/ticket-audit-exec.sh" "$PLUGIN_LIB/config.sh" "$lib/"
+  # Guard stub: logs each marker, "found" for a marker listed in posted.txt.
+  printf '#!/usr/bin/env bash\necho "$2" >>"%s/markers.log"\ngrep -qxF -- "$2" "%s/posted.txt" 2>/dev/null\n' \
+    "$_TEST_TMPDIR" "$_TEST_TMPDIR" >"$lib/audit-comment-guard.sh"
+  _t() { bash "$lib/ticket-audit-exec.sh" "$@" </dev/null; }
+
+  out=$(_t run --file "$recfile")
+  k1=$(sed -n 's/^ITEM=structural|pending|WIL-78|split candidate.*|//p' <<<"$out")
+  k2=$(sed -n 's/^ITEM=structural|pending|WIL-78|merge candidate.*|//p' <<<"$out")
+  [[ "$k1" =~ ^[0-9a-f]{8}$ ]] && [[ "$k2" =~ ^[0-9a-f]{8}$ ]] && [ "$k1" != "$k2" ] || {
+    echo "run must print one key per item: '$k1' '$k2'"
+    cleanup
+    return 1
+  }
+  # First item: its own line only, its own marker.
+  [ "$(_t start "$recfile" WIL-78 two-src structural "$k1" | tail -1)" = PROCEED ] || ok=1
+  grep -qx -- '- \[>\] WIL-78 — split candidate: too large' "$recfile" &&
+    grep -qx -- '- \[ \] WIL-78 — merge candidate: duplicate of WIL-79' "$recfile" || ok=1
+  [ "$(tail -1 "$_TEST_TMPDIR/markers.log")" = "two-src:WIL-78:structural:$k1" ] || ok=1
+  echo "two-src:WIL-78:structural:$k1" >>"$_TEST_TMPDIR/posted.txt"
+  _t done "$recfile" WIL-78 "$k1" >/dev/null
+  grep -qx -- '- \[x\] WIL-78 — split candidate: too large' "$recfile" &&
+    grep -qx -- '- \[ \] WIL-78 — merge candidate: duplicate of WIL-79' "$recfile" || ok=1
+  # Second item: the first item's comment is not its comment.
+  [ "$(_t start "$recfile" WIL-78 two-src structural "$k2" | tail -1)" = PROCEED ] || ok=1
+  _t failed "$recfile" WIL-78 "$k2" >/dev/null
+  grep -qx -- '- \[x\] WIL-78 — split candidate: too large' "$recfile" &&
+    grep -qx -- '- \[!\] WIL-78 — merge candidate: duplicate of WIL-79' "$recfile" || ok=1
+  # A resumed first item still finds its own comment.
+  sed -i 's/^- \[x\] WIL-78 — split/- [>] WIL-78 — split/' "$recfile"
+  [ "$(_t start "$recfile" WIL-78 two-src structural "$k1" | tail -1)" = DEDUP ] || ok=1
+  grep -qx -- '- \[x\] WIL-78 — split candidate: too large' "$recfile" &&
+    grep -qx -- '- \[!\] WIL-78 — merge candidate: duplicate of WIL-79' "$recfile" || ok=1
+  # A key that names no item of the ticket, or is not a key, is refused.
+  _t start "$recfile" WIL-80 two-src structural "$k2" >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 2 ] && grep -qx -- '- \[ \] WIL-80 — split candidate: too large' "$recfile" || ok=1
+  rc=0
+  _t done "$recfile" WIL-80 'zz' >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 2 ] && grep -qx -- '- \[ \] WIL-80 — split candidate: too large' "$recfile" || ok=1
+  # No key: as before, every item of the ticket in the section.
+  _t done "$recfile" WIL-80 >/dev/null
+  grep -qx -- '- \[x\] WIL-80 — split candidate: too large' "$recfile" || ok=1
+  [ "$ok" = 0 ] || {
+    cat "$recfile"
+    cat "$_TEST_TMPDIR/markers.log"
+  }
+  cleanup
+  return "$ok"
+}
+
 # ── dispatch ──────────────────────────────────────────────────────────────────
 
 FILTER="${1:-}"
@@ -467,7 +528,8 @@ for fn in \
   test_single_ticket_has_only_itself_in_all_tids \
   test_done_in_needs_info_phase_keeps_structural_item \
   test_done_in_structural_phase_keeps_needs_info_item \
-  test_start_marks_only_its_own_section; do
+  test_start_marks_only_its_own_section \
+  test_two_structural_items_of_one_ticket_each_get_a_marker; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
 done

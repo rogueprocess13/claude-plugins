@@ -87,7 +87,9 @@ echo "=== run: parity with Steps 0-2 ==="
 _rec
 old=$(_old_run)
 new=$(bash "$TAE" run)
-_same "run: values and items" "$old" "$(grep -v '^DRY_RUN=\|^AUDIT_DIR=' <<<"$new" | sed 's/^ITEM=//')"
+# Each ITEM line now ends with the item's key (8 hex), which the old fences did not print.
+_same "run: values and items" "$old" "$(grep -v '^DRY_RUN=\|^AUDIT_DIR=' <<<"$new" | sed 's/^ITEM=\(.*\)|[0-9a-f]\{8\}$/\1/')"
+[ "$(grep -c '^ITEM=.*|[0-9a-f]\{8\}$' <<<"$new")" = "$(grep -c '^ITEM=' <<<"$new")" ] && _ok "run: every item line ends with its key" || _ko "run: an item line has no key"
 grep -qx 'DRY_RUN=false' <<<"$new" && grep -qx "AUDIT_DIR=$AUDIT_DIR" <<<"$new" && _ok "run: flags echoed" || _ko "run: $new"
 new=$(bash "$TAE" run --file "$REC" --dry-run)
 grep -qx 'DRY_RUN=true' <<<"$new" && grep -qx "TARGET_FILE=$REC" <<<"$new" && _ok "run: --file --dry-run" || _ko "run: $new"
