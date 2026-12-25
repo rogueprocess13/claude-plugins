@@ -197,6 +197,37 @@ if [ -n "$GRILL_SEAL" ]; then
   fi
 fi
 
+# A lone word that looks like a file path, with no such file, is a mistyped
+# intent path and not an idea: it is refused whatever PLANNER_REQUIRE_INTENT is.
+for arg in "./intents/missing.md" "/abs/missing-intent" '~/intents/x' "../x/missing" "notes.md"; do
+  msg=$(cd "$SCRATCH" && planner_intent_gate_check_require "$arg" 2>&1) && rc=0 || rc=$?
+  if [ "$rc" -eq 1 ] && grep -qF "intent file not found: ${arg}" <<<"$msg" &&
+    grep -qi "more than one word" <<<"$msg"; then
+    pass "a lone path-like word with no such file is refused: ${arg}"
+  else
+    fail "a lone path-like word with no such file is refused: ${arg}" "rc=${rc} msg=${msg}"
+  fi
+done
+for arg in "add CI/CD to the build" "rewrite README.md for new users" "dark-mode" "x.mdx" "./tidy the docs"; do
+  if (cd "$SCRATCH" && planner_intent_gate_check_require "$arg" 2>/dev/null); then
+    pass "an idea is still accepted: ${arg}"
+  else
+    fail "an idea is still accepted: ${arg}" "refused"
+  fi
+done
+printf 'x\n' >"$SCRATCH/exists.md"
+if (cd "$SCRATCH" && planner_intent_gate_check_require "./exists.md" 2>/dev/null); then
+  pass "a path-like word that is a file passes on to the gate"
+else
+  fail "a path-like word that is a file passes on to the gate" "refused"
+fi
+SKILL_MD="$LIB_DIR/../skills/ticket-planner/SKILL.md"
+if grep -q 'planner_intent_gate_check_require' "$SKILL_MD"; then
+  pass "plan mode runs planner_intent_gate_check_require"
+else
+  fail "plan mode runs planner_intent_gate_check_require" "SKILL.md never names the function"
+fi
+
 # ── Gate: valid seal → proceed ───────────────────────────────────────────────
 echo "=== Gate integration tests ==="
 

@@ -438,9 +438,9 @@ that does not use Linear projects is asked once and never again.
 When mode is `plan`:
 
 1. Extract the idea from the second argument.
-2. **PLANNER_REQUIRE_INTENT check.** If `PLANNER_REQUIRE_INTENT=true` and the argument is a raw string (not an existing file), hard stop and direct the user to `/grill-me`.
+2. **Raw idea check.** Source `planner-intent-gate.sh` and run `planner_intent_gate_check_require` on the argument (`PLANNER_REQUIRE_INTENT`; a mistyped file path). Non-zero: report its message and stop.
 3. **Intent file gate (step 0).** If the argument resolves to an existing file:
-   - Source `planner-intent-gate.sh` and run `planner_intent_gate "$path"` **directly** —
+   - Run `planner_intent_gate "$path"` **directly** —
      not inside `$(...)`, which runs in a subshell and loses the values.
    - On any non-zero exit: report the reason and stop — no state created.
    - On pass (exit 0): the gate has set and exported `PLANNER_INTENT_READINESS`,

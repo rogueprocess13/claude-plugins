@@ -317,11 +317,19 @@ planner_intent_capture_brief() {
 }
 
 # ── planner_intent_gate_check_require ─────────────────────────────────────────
-# Checks PLANNER_REQUIRE_INTENT setting. When true and input is a raw string
-# (not a file), exits non-zero.
+# The check plan mode runs on its argument before anything else (SKILL.md,
+# plan mode step 2). An existing file passes: the gate runs on it next.
+#
+# An argument that is not a file is a raw idea. Two refusals:
+#   - One word (no blank in it) that ends in `.md` or starts with `./`, `../`,
+#     `/` or `~/`: a mistyped intent path, not an idea. Without this the path
+#     itself would become the idea and a whole plan would be built on it.
+#     An idea is more than one word, so the message says to write it so.
+#   - PLANNER_REQUIRE_INTENT=true: no raw idea is accepted.
 #
 # Usage: planner_intent_gate_check_require <argument>
-# Returns 0 if OK to proceed with raw idea, 1 if raw ideas are blocked.
+# Returns 0 if OK to proceed (a file, or an accepted raw idea), 1 if refused
+# (the reason is on stderr).
 # ──────────────────────────────────────────────────────────────────────────────
 planner_intent_gate_check_require() {
   local arg="$1"
@@ -330,6 +338,17 @@ planner_intent_gate_check_require() {
   if [ -f "$arg" ]; then
     return 0 # It's a file — gate runs separately
   fi
+
+  # A lone path-like word with no such file.
+  case "$arg" in
+  *[[:space:]]*) ;;
+  *.md | ./* | ../* | /* | "~/"*)
+    echo "planner-intent-gate: intent file not found: ${arg}" >&2
+    echo "The argument looks like a file path and no such file exists. Check the path." >&2
+    echo "If it is the idea itself, write the idea in more than one word." >&2
+    return 1
+    ;;
+  esac
 
   # It's a raw string. Check PLANNER_REQUIRE_INTENT.
   if [ "${PLANNER_REQUIRE_INTENT:-false}" = "true" ]; then
