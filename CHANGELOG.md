@@ -26,6 +26,7 @@ fleet-controller 0.146.4. fleetd's store, plan reads and hook records do what th
 - **More hidden marks in a plan file name are refused.** A name that holds a variation selector, a tag character or U+034F is refused (`bad-name`), like the other marks with no width.
 - **Two-user deployment: an old hook record that cannot be removed holds the start.** When fleetd cannot remove its own copy of an earlier hook record for the same generation number, no worker starts and the ticket is held with `EXCHANGE_NAME_TAKEN` (the notice names the control directory) until the copy is gone. Before, the worker started and the older record was read as its own. With one user the start goes on and one stderr line names the copy.
 - **A facts file that is not removed gets a log line.** The line names the file and the reason; the count is as before.
+- **An environment ticket's repo is no longer refused at random.** The repo check of `env-carry.sh` could answer `ENV_REPO_REFUSED` for a listed repo whose environment was not the last branch in its list. The same fault made `test-env-carry.sh` fail now and then in CI.
 ## 0.230.3 (2026-12-25) — two unread constants removed
 
 With fleet-controller 0.146.3. No behaviour change. After 0.230.0 nothing
