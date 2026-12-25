@@ -199,6 +199,43 @@ rc=0
 bash "$ARC" >/dev/null 2>&1 || rc=$?
 _same "usage exits 2" 2 "$rc"
 
+# ── audit-overlap-check.sh: score, threshold, shared terms, exit code ────────
+# The header's contract: OVERLAP_SCORE 0–100, OVERLAP_THRESHOLD above at 50
+# and over, OVERLAP_SHARED_TERMS, exit 0 above and 1 below.
+OVL="$AR_LIB_DIR/audit-overlap-check.sh"
+# _ovl <name> <score> <above|below> <shared terms> <rc> <AC text A> <AC text B>
+_ovl() {
+  local name="$1" out rc=0
+  out=$(bash "$OVL" "$6" "$7" 2>&1 </dev/null) || rc=$?
+  _same "overlap: $name" \
+    "$(printf 'OVERLAP_SCORE=%s\nOVERLAP_THRESHOLD="%s"\nOVERLAP_SHARED_TERMS="%s"\nrc=%s' "$2" "$3" "$4" "$5")" \
+    "$(printf '%s\nrc=%s' "$out" "$rc")"
+}
+_ovl "the same text" 100 above "alpha beta gamma" 0 "alpha beta gamma" "Alpha, BETA; gamma."
+_ovl "no shared term" 0 below "" 1 "alpha beta gamma" "delta epsilon zeta"
+_ovl "1 of 2 terms: 50 is above" 50 above "alpha" 0 "alpha beta" "alpha"
+_ovl "1 of 3 terms: 33 is below" 33 below "alpha" 1 "alpha beta" "alpha gamma"
+# 17 shared terms of 35 is 48.57, printed as 49: the highest score below.
+_ovl_a=$(printf 'term%02d ' $(seq 1 26))
+_ovl_b=$(printf 'term%02d ' $(seq 1 17) $(seq 27 35))
+_ovl "17 of 35 terms: 49 is below" 49 below "term01 term02 term03 term04 term05 term06 term07 term08 term09 term10" 1 "$_ovl_a" "$_ovl_b"
+# 18 of 36 is exactly 50.
+_ovl_b=$(printf 'term%02d ' $(seq 1 18) $(seq 27 36))
+_ovl "18 of 36 terms: 50 is above" 50 above "term01 term02 term03 term04 term05 term06 term07 term08 term09 term10" 0 "$_ovl_a" "$_ovl_b"
+# Stop words, numbers and words under 3 characters are not terms; punctuation
+# separates words.
+_ovl "stop words, numbers and short words are dropped" 100 above "password reset user" 0 \
+  "The user can reset a password in 300 ms" "user reset password"
+_ovl "punctuation separates words" 100 above "login page" 0 "login-page" "login page"
+# An empty text on either side is never an overlap.
+_ovl "empty A" 0 below "" 1 "" "alpha beta gamma"
+_ovl "empty B" 0 below "" 1 "alpha beta gamma" ""
+# One side with no term left (only stop words and numbers) against real terms.
+_ovl "no term on one side" 0 below "" 1 "the 12 of it" "alpha beta gamma"
+# Sourced: the function sets the three variables the audit skill reads.
+out=$(bash -c 'source "$1"; audit_overlap_check "alpha beta" "alpha" >/dev/null; echo "$? $OVERLAP_SCORE $OVERLAP_THRESHOLD [$OVERLAP_SHARED_TERMS]"; audit_overlap_check "" "alpha" >/dev/null; echo "$? $OVERLAP_SCORE $OVERLAP_THRESHOLD [$OVERLAP_SHARED_TERMS]"' _ "$OVL" 2>&1 </dev/null || true)
+_same "overlap: sourced, the variables are set and reset per call" $'0 50 above [alpha]\n1 0 below []' "$out"
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

@@ -172,6 +172,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-gate-reconcile.sh
 	bash ticket-auto-pipeline/lib/tests/test-critique-fetch.sh
 	bash ticket-auto-pipeline/lib/tests/test-audit-run-checks.sh
+	bash ticket-auto-pipeline/lib/tests/test-audit-title-similarity.sh
 	bash ticket-auto-pipeline/lib/tests/test-ticket-audit-exec-cli.sh
 	bash ticket-auto-pipeline/lib/tests/test-prescan-run-repo.sh
 	bash ticket-auto-pipeline/lib/tests/test-prescan-headless.sh
