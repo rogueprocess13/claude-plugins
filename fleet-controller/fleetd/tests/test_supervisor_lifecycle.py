@@ -6,10 +6,12 @@ starts fleetd, and no test signals a process it did not start itself.
 """
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -18,6 +20,7 @@ from unittest import mock
 os.environ.setdefault('FLEET_STARTUP_ENV_CHECK', 'false')
 
 from fleetd import gate_hold  # noqa: E402
+from fleetd import spawn_backend  # noqa: E402
 from fleetd import supervisor as sup_mod  # noqa: E402
 from fleetd.supervisor import Supervisor  # noqa: E402
 
@@ -314,3 +317,100 @@ class SupersedeCheckManifestTest(_StateDirTest):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+_LEADER_WITH_A_DEAF_MEMBER = """
+import os, signal, sys, time
+pid = os.fork()
+if pid == 0:
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    time.sleep(120)
+    os._exit(0)
+sys.stdout.write(str(pid) + chr(10))
+sys.stdout.flush()
+time.sleep(120)
+"""
+
+
+class KillStopsTheWholeGroupTest(_StateDirTest):
+    """A kill ends every process of the worker's group, also one that
+    outlives the group's leader."""
+
+    def _group(self):
+        proc = subprocess.Popen(
+            [sys.executable, '-c', _LEADER_WITH_A_DEAF_MEMBER],
+            start_new_session=True, stdout=subprocess.PIPE, text=True)
+        threading.Thread(target=proc.wait, daemon=True).start()
+
+        def _cleanup():
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            proc.stdout.close()
+        self.addCleanup(_cleanup)
+        member = int(proc.stdout.readline())
+        return proc, member
+
+    @staticmethod
+    def _gone(pid):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return True
+            if spawn_backend._is_zombie(pid):
+                return True
+            time.sleep(0.05)
+        return False
+
+    def test_a_member_that_outlives_the_leader_is_stopped(self):
+        proc, member = self._group()
+        result = sup_mod.kill_worker('TST-G1', proc.pid, 1, str(self.state),
+                                     grace_secs=0.3)
+        self.assertTrue(result.success, result.error)
+        self.assertEqual(result.method, 'SIGINT')
+        self.assertTrue(self._gone(member),
+                        'a process of the group lives after the kill')
+
+    def test_a_group_whose_state_is_not_known_is_still_a_done_kill(self):
+        sleeper = _own_sleeper('TST-G2')
+        self.addCleanup(_end, sleeper)
+        backend = spawn_backend.get()
+        with mock.patch.object(backend, 'group_alive', return_value=True), \
+                mock.patch.object(backend, 'signal_leaderless_group',
+                                  create=True, return_value=True) as sent:
+            result = sup_mod.kill_worker('TST-G2', sleeper.pid, 1,
+                                         str(self.state), grace_secs=0.2)
+        self.assertTrue(result.success, result.error)
+        self.assertEqual(result.method, 'SIGINT')
+        self.assertEqual([c.args[1] for c in sent.call_args_list],
+                         [signal.SIGTERM, signal.SIGKILL])
+
+
+class LeaderlessGroupSignalTest(unittest.TestCase):
+    """The backend signals a group only when its leader is gone."""
+
+    def test_a_group_with_a_live_leader_is_not_signalled(self):
+        sleeper = _own_sleeper('TST-G3')
+        self.addCleanup(_end, sleeper)
+        backend = spawn_backend.LocalBackend()
+        self.assertFalse(
+            backend.signal_leaderless_group(sleeper.pid, signal.SIGKILL))
+        self.assertIsNone(sleeper.poll())
+
+    def test_own_group_and_low_ids_are_never_signalled(self):
+        backend = spawn_backend.LocalBackend()
+        with mock.patch.object(spawn_backend.os, 'killpg') as killpg:
+            for pgid in (0, 1, os.getpgrp(), 'x', None):
+                self.assertFalse(
+                    backend.signal_leaderless_group(pgid, signal.SIGKILL))
+        killpg.assert_not_called()
+
+    def test_the_interface_default_sends_nothing(self):
+        with mock.patch.object(spawn_backend.os, 'killpg') as killpg:
+            self.assertFalse(spawn_backend.SpawnBackend()
+                             .signal_leaderless_group(4242, signal.SIGKILL))
+        killpg.assert_not_called()

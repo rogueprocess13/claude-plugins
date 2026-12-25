@@ -3246,6 +3246,13 @@ def kill_worker(tid, pid, generation, state_dir, reason='fleet-kill',
     spawns subprocesses (git, CLI tools, test runners) and those must
     terminate with the worker.
 
+    The escalation is over when the worker itself is gone. What is then
+    left of its group (a process that ignored the signal the worker died
+    of) gets the rungs that were not used yet, SIGTERM then SIGKILL, through
+    the backend's `signal_leaderless_group` (`_stop_leaderless_group`). That
+    part never changes the result: a group whose state is not known after
+    its last signal counts as stopped, and it adds at most one grace period.
+
     What the SIGINT rung actually buys, per observation (worker-reap-recovery
     validation, not assumption): it ends the in-progress turn and produces a
     `result` line with a `session_id` over a finalized transcript, which
@@ -3289,6 +3296,7 @@ def kill_worker(tid, pid, generation, state_dir, reason='fleet-kill',
 
     if _is_dead():
         _write_fence_files(tid, generation, state_dir)
+        _stop_leaderless_group(pid, grace, 'cooperative')
         return KillResult(True, 'cooperative', None)
 
     # ── Step 2: SIGINT to process group ─────────────────────────────────────
@@ -3297,6 +3305,7 @@ def kill_worker(tid, pid, generation, state_dir, reason='fleet-kill',
 
     if _is_dead():
         _write_fence_files(tid, generation, state_dir)
+        _stop_leaderless_group(pid, grace, 'SIGINT')
         return KillResult(True, 'SIGINT', None)
 
     # ── Step 3: SIGTERM to process group ──────────────────────────────────
@@ -3305,6 +3314,7 @@ def kill_worker(tid, pid, generation, state_dir, reason='fleet-kill',
 
     if _is_dead():
         _write_fence_files(tid, generation, state_dir)
+        _stop_leaderless_group(pid, grace, 'SIGTERM')
         return KillResult(True, 'SIGTERM', None)
 
     # ── Step 4: SIGKILL to process group ──────────────────────────────────
@@ -3318,6 +3328,39 @@ def kill_worker(tid, pid, generation, state_dir, reason='fleet-kill',
     # ── Unkillable ────────────────────────────────────────────────────────
     return KillResult(False, 'SIGKILL',
                       f'PID {pid} survived full escalation for {tid}')
+
+
+# The signals a group still gets after its leader died at the named rung.
+_LEADERLESS_RUNGS = {
+    'cooperative': (signal.SIGTERM, signal.SIGKILL),
+    'SIGINT': (signal.SIGTERM, signal.SIGKILL),
+    'SIGTERM': (signal.SIGKILL,),
+}
+_LEADERLESS_POLL_SECS = 0.1
+
+
+def _stop_leaderless_group(pid, grace, method):
+    """Stop what is left of the group `pid` led, after the kill of its
+    leader ended at the rung `method`. See `kill_worker`.
+
+    Returns nothing and never raises: the kill's result is the leader's.
+    With nothing left the first call sends nothing and this costs no wait.
+    """
+    try:
+        backend = _spawn_backend.get()
+        for sig in _LEADERLESS_RUNGS.get(method, ()):
+            if not backend.signal_leaderless_group(pid, sig):
+                return
+            if sig == signal.SIGKILL:
+                return
+            deadline = time.monotonic() + max(0.0, float(grace))
+            while time.monotonic() < deadline:
+                if not backend.group_alive(pid):
+                    return
+                time.sleep(_LEADERLESS_POLL_SECS)
+    except Exception as exc:  # noqa: BLE001 - never fails the kill
+        print(f'fleetd: rest of group {pid} not stopped: '
+              f'{type(exc).__name__}', file=sys.stderr)
 
 
 class KillResult:
