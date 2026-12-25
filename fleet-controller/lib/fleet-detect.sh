@@ -1268,6 +1268,23 @@ detect_outbox_staleness() {
       [[ "$cursor" =~ ^[0-9]+$ ]] || cursor=0
     fi
 
+    # A cursor above an outbox tail of at least 1: the outbox was started
+    # again at seq 1. board-cursor.sh then starts the board at the origin
+    # sidecar, else at the tail, and never above the tail; so does this.
+    local _tail _origin _origin_file="${workspace}/.${tid}-outbox-origin.json"
+    _tail=$(jq -Rn '[inputs | fromjson? | objects | .seq | numbers] | max // 0' \
+      "$outbox_view" 2>/dev/null) || _tail=0
+    [[ "$_tail" =~ ^[0-9]+$ ]] || _tail=0
+    if [ "$_tail" -ge 1 ] && [ "$cursor" -gt "$_tail" ]; then
+      cursor="$_tail"
+      if wz_view "$_origin_file" && [ -f "$_origin_file" ]; then
+        _origin=$(jq -r '.origin_seq' "$_WZ_PATH" 2>/dev/null) || _origin=""
+        if [[ "$_origin" =~ ^[0-9]+$ ]] && [ "$_origin" -lt "$_tail" ]; then
+          cursor="$_origin"
+        fi
+      fi
+    fi
+
     local log_file="${workspace}/${tid}-pipeline.log"
     if wz_view "$log_file" && [ -f "$log_file" ] &&
       grep -q '|META|board-dead-letter|warn|' "$_WZ_PATH" 2>/dev/null; then

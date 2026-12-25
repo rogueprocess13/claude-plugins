@@ -171,6 +171,31 @@ test_bad_max_attempts_reads_as_five() {
   return "$rc"
 }
 
+# ── An outbox that was removed and started again at seq 1 under a cursor
+#    that still stands at the old tail: the new record is applied, once ────
+test_new_outbox_under_an_old_cursor_projects() {
+  _setup
+  local i driver_dir calls
+  for i in 1 2 3 4 5; do
+    emit_event T-6 gate-held '{"reason":"a"}' >/dev/null
+  done
+  driver_dir=$(mktemp -d)
+  printf '#!/usr/bin/env bash\necho "$4 $3" >>"%s/applied.txt"\n' "$_ws" >"$driver_dir/linear.sh"
+  chmod +x "$driver_dir/linear.sh"
+  OUTBOX_DRAIN_DRIVER_DIR_OVERRIDE="$driver_dir" outbox_drain_ticket T-6 >/dev/null 2>&1
+  rm -f "$_ws/T-6-outbox.jsonl"
+  emit_event T-6 gate-released '{"provenance":"human"}' >/dev/null
+  OUTBOX_DRAIN_DRIVER_DIR_OVERRIDE="$driver_dir" outbox_drain_ticket T-6 >/dev/null 2>&1
+  OUTBOX_DRAIN_DRIVER_DIR_OVERRIDE="$driver_dir" outbox_drain_ticket T-6 >/dev/null 2>&1
+  calls=$(grep -c '^1 gate-released$' "$_ws/applied.txt" 2>/dev/null) || calls=0
+  local total cursor
+  total=$(wc -l <"$_ws/applied.txt")
+  cursor=$(jq -r '.seq' "$_ws/.T-6-cursor-linear.json")
+  rm -rf "$driver_dir"
+  _teardown
+  [ "$calls" -eq 1 ] && [ "$total" -eq 6 ] && [ "$cursor" -eq 1 ]
+}
+
 # ── drain-after-flow: flow.sh's own exit-time drain actually advances the
 # cursor, proving the wiring (not just outbox_drain_ticket called directly) ──
 test_drain_after_flow() {
@@ -341,6 +366,7 @@ _run "4.4 second run with no new entries is a no-op" test_second_run_with_no_new
 _run "4.5 driver failure leaves cursor at N-1, no skip-ahead" test_driver_failure_leaves_cursor_at_n_minus_1
 _run "dead-letter after FLEET_BOARD_MAX_ATTEMPTS" test_dead_letter_after_max_attempts
 _run "a FLEET_BOARD_MAX_ATTEMPTS that is no count reads as 5" test_bad_max_attempts_reads_as_five
+_run "a new outbox under an old cursor projects its record once" test_new_outbox_under_an_old_cursor_projects
 _run "drain-after-flow: flow.sh's exit-time drain advances the cursor" test_drain_after_flow
 _run "concurrent drain and pusher advance past each entry exactly once" test_concurrent_drain_and_pusher_exactly_once
 

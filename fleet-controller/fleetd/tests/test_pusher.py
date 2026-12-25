@@ -130,6 +130,62 @@ class FirstDrainTest(unittest.TestCase):
         self.assertTrue(self._drain('T-N'))
         self.assertEqual(self._audit_seqs('T-N'), [1, 2])
 
+    def test_a_new_outbox_under_an_old_cursor_projects_again(self):
+        """The outbox was removed and started again at seq 1 while the
+        cursor still stands at the old tail: the board starts again at the
+        origin `emit_event` reset, as the bash drain does."""
+        # The fixture driver leaves out a seq it has seen, so this case
+        # has its own driver, which lists every call.
+        driver_dir = self.ws / 'drivers'
+        driver_dir.mkdir()
+        applied = self.ws / 'applied.txt'
+        script = driver_dir / 'jsonl-audit.sh'
+        script.write_text('#!/usr/bin/env bash\n'
+                          f'echo "$4 $3" >>"{applied}"\n')
+        script.chmod(script.stat().st_mode | stat.S_IEXEC)
+
+        def drain():
+            return pusher.drain_ticket(
+                'T-RS', log_dir=self.ws, lib_dir=TICKET_AUTO_LIB,
+                driver_dir_override=driver_dir, drivers=['jsonl-audit'])
+
+        for n in range(3):
+            self._emit('T-RS', 'gate-held', '{"reason":"a"}')
+        self.assertTrue(drain())
+        (self.ws / 'T-RS-outbox.jsonl').unlink()
+        self._emit('T-RS', 'gate-released', '{"provenance":"human"}')
+        self.assertTrue(drain())
+        want = ['1 gate-held', '2 gate-held', '3 gate-held',
+                '1 gate-released']
+        self.assertEqual(applied.read_text().splitlines(), want)
+        cursor = json.loads((self.ws / '.T-RS-cursor-jsonl-audit.json')
+                            .read_text())
+        self.assertEqual(cursor['seq'], 1)
+        # Nothing is applied twice by a further pass.
+        self.assertTrue(drain())
+        self.assertEqual(applied.read_text().splitlines(), want)
+
+    def test_a_shorter_outbox_with_no_origin_applies_nothing_again(self):
+        _write_outbox(self.ws, 'T-RT', [('gate-held', {})] * 2, legacy=True)
+        (self.ws / '.T-RT-cursor-jsonl-audit.json').write_text(json.dumps(
+            {'tid': 'T-RT', 'board_id': 'jsonl-audit', 'seq': 12,
+             'attempts': 0, 'updated_at': 'x'}))
+        self.assertTrue(self._drain('T-RT'))
+        self.assertEqual(self._audit_seqs('T-RT'), [])
+        cursor = json.loads((self.ws / '.T-RT-cursor-jsonl-audit.json')
+                            .read_text())
+        self.assertEqual(cursor['seq'], 2)
+
+    def test_an_outbox_that_cannot_be_read_keeps_the_cursor(self):
+        (self.ws / '.T-RU-cursor-jsonl-audit.json').write_text(json.dumps(
+            {'tid': 'T-RU', 'board_id': 'jsonl-audit', 'seq': 12,
+             'attempts': 0, 'updated_at': 'x'}))
+        (self.ws / 'T-RU-outbox.jsonl').write_text('not json\n')
+        self.assertTrue(self._drain('T-RU'))
+        cursor = json.loads((self.ws / '.T-RU-cursor-jsonl-audit.json')
+                            .read_text())
+        self.assertEqual(cursor['seq'], 12)
+
     def test_idle_legacy_ticket_dispatches_nothing(self):
         _write_outbox(self.ws, 'T-L', [('gate-held', {})] * 6, legacy=True)
         self.assertTrue(self._drain('T-L'))

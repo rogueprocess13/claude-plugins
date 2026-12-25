@@ -264,7 +264,9 @@ _board_cursor_start() {
 # board_cursor_advance or board_cursor_note_failure persists it. In the
 # split layout a legacy cursor beside the outbox comes before that start
 # point (_board_cursor_legacy); a legacy cursor that is refused is rc 1 with
-# nothing on stdout, never a start from the origin or the tail. Does
+# nothing on stdout, never a start from the origin or the tail. A cursor
+# above an outbox tail of at least 1 (the outbox was started again) reads as
+# that same start point, cut to the tail. Does
 # NOT lock — a caller needing a consistent read-modify-write sequence must
 # hold board_cursor_lock across this call and the matching
 # board_cursor_advance (and, per design.md, across the driver invocation in
@@ -291,9 +293,21 @@ board_cursor_get() {
     _board_cursor_start "$tid"
     return 0
   }
-  local seq
+  local seq tail start
   seq=$(jq -r '.seq // 0' "$file" 2>/dev/null) || seq=0
   [[ "$seq" =~ ^[0-9]+$ ]] || seq=0
+  # A cursor above the outbox tail: the outbox was removed and started again
+  # at seq 1, so nothing in it would ever be above the old cursor. The board
+  # then starts as one with no cursor does, never above the tail. Only a
+  # tail that was read and is at least 1 counts: no outbox, an empty one and
+  # one that cannot be read keep the cursor.
+  tail=$(_board_cursor_outbox_tail "$tid")
+  if [ "$tail" -ge 1 ] && [ "$seq" -gt "$tail" ]; then
+    start=$(_board_cursor_start "$tid")
+    [[ "$start" =~ ^[0-9]+$ ]] || start="$tail"
+    [ "$start" -gt "$tail" ] && start="$tail"
+    seq="$start"
+  fi
   echo "$seq"
 }
 

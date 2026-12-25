@@ -460,7 +460,13 @@ def drain_ticket(tid, log_dir=None, lib_dir=None, driver_dir_override=None,
         # cursor already caught up to the outbox tail — the common case on
         # a busy fleet. Not authoritative: the locked path below still
         # re-reads the real cursor before deciding anything.
-        if _cursor_seq_fast(log_dir, tid, board_id) >= _outbox_tail_seq(log_dir, tid):
+        # A cursor above a tail of at least 1 is not caught up: the outbox
+        # was started again, and `board-cursor.sh get` then answers with the
+        # start point, so that case takes the locked path.
+        fast_cursor = _cursor_seq_fast(log_dir, tid, board_id)
+        fast_tail = _outbox_tail_seq(log_dir, tid)
+        restarted = fast_tail >= 1 and fast_cursor > fast_tail
+        if fast_cursor >= fast_tail and not restarted:
             continue
 
         try:
@@ -483,6 +489,10 @@ def drain_ticket(tid, log_dir=None, lib_dir=None, driver_dir_override=None,
                     # nothing pending: the start point (the origin or the
                     # tail) is written once, so the cheap skip above
                     # answers from the next pass on.
+                    _cursor_advance(env, lib_dir, tid, board_id, cursor)
+                elif not entries and restarted and cursor < fast_cursor:
+                    # The start point of an outbox that was started again
+                    # is written once too, for the same reason.
                     _cursor_advance(env, lib_dir, tid, board_id, cursor)
                 for rec in entries:
                     seq = rec['seq']
