@@ -699,3 +699,80 @@ class QueueSlotsCountWorkersTest(_StateDirTest):
         sup._children.add('TST-Q0', 999998, 1)
         self._queue('TST-Q1')
         self.assertEqual(self._consume(sup), set())
+
+
+class _Seen(Exception):
+    """Carries the lines a classifier was given out of the reap."""
+
+    def __init__(self, lines):
+        super().__init__('seen')
+        self.lines = list(lines)
+
+
+class BracketSliceTest(_StateDirTest):
+    """A reaped phase is judged on the lines written after its spawn, also
+    when an earlier line holds a character `str.splitlines()` splits on
+    and the line count taken at the spawn does not."""
+
+    EARLIER = ('2026-01-01T00:00:00Z|META|schema|info|1\n'
+               '2026-01-01T00:00:01Z|IMPLEMENT|implement|info|a\x0cb\x0cc\n'
+               '2026-01-01T00:00:02Z|META|note|info|x\u2028y\n'
+               '2026-01-01T00:00:03Z|META|gate-stop|fail|EARLIER_ATTEMPT\n')
+    OWN = '2026-01-01T00:01:00Z|IMPLEMENT|implement|done|ok'
+
+    def _log(self):
+        log = self.state / 'TST-B1-pipeline.log'
+        log.write_text(self.EARLIER)
+        offset = sup_mod._count_log_lines(str(log))
+        with open(log, 'a') as f:
+            f.write(self.OWN + '\n')
+        return str(log), offset
+
+    def test_the_helper_cuts_at_the_counted_line(self):
+        log, offset = self._log()
+        self.assertEqual(offset, 4)
+        all_lines = sup_mod._log_lines(log)
+        self.assertNotEqual(all_lines[offset:], [self.OWN])
+        self.assertEqual(sup_mod._bracket_lines(log, offset, all_lines),
+                         [self.OWN])
+
+    def test_the_helper_is_the_plain_slice_for_plain_lines(self):
+        log = self.state / 'TST-B2-pipeline.log'
+        log.write_text('a|1\r\nb|2\nc|3\nd|4')
+        lines = sup_mod._log_lines(str(log))
+        for offset in (0, 1, 3, 4, 9):
+            self.assertEqual(
+                sup_mod._bracket_lines(str(log), offset, lines),
+                lines[offset:])
+
+    def test_a_log_that_cannot_be_read_gives_the_plain_slice(self):
+        lines = ['a', 'b', 'c']
+        self.assertEqual(sup_mod._bracket_lines(
+            str(self.state / 'none-pipeline.log'), 1, lines), ['b', 'c'])
+        self.assertEqual(sup_mod._bracket_lines('', 1, lines), ['b', 'c'])
+        self.assertEqual(sup_mod._bracket_lines('x', None, lines), lines)
+
+    def test_the_reap_judges_the_step_on_its_own_lines(self):
+        log, offset = self._log()
+        sup = self._supervisor()
+        entry = {'tid': 'TST-B1', 'pid': 1, 'generation': 1,
+                 'step_id': 'STEP_4', 'phase': 'IMPLEMENT', 'log_file': log,
+                 'hb_log_file': '', 'env_file': '', 'reason': 'test',
+                 'log_line_offset': offset}
+
+        def _classify(phase, lines, **kw):
+            raise _Seen(lines)
+        with mock.patch.object(sup_mod._phase_mod, 'classify_phase',
+                               side_effect=_classify), \
+                mock.patch.object(sup, '_spawn_record_missing',
+                                  return_value=False), \
+                mock.patch.object(sup, '_loop_counters', return_value={}), \
+                mock.patch.object(sup, '_playwright_scrub_locked',
+                                  return_value=False), \
+                mock.patch.object(sup_mod, '_router_step_on',
+                                  return_value=False):
+            with self.assertRaises(_Seen) as seen:
+                with sup._state_lock:
+                    sup._advance_phase_dispatch_locked(
+                        'TST-B1', entry, 0, 'exit')
+        self.assertEqual(seen.exception.lines, [self.OWN])

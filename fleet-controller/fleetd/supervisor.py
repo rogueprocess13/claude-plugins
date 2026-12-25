@@ -2550,6 +2550,35 @@ def _count_log_lines(log_file):
     return 0 if log.reason else count
 
 
+def _bracket_lines(log_file, offset, all_lines):
+    """The lines of `log_file` after its first `offset` lines, where
+    `offset` is a count `_count_log_lines` took (a phase's bracket).
+
+    `all_lines` is `_log_lines(log_file)`, which also splits on a form
+    feed, U+2028 and a few more characters that `_count_log_lines` does not
+    count as a line end. So `all_lines[offset:]` starts too early, inside
+    an earlier attempt, once such a character is in a line before the
+    offset. Here the cut is made with the count's own splitter and the
+    lines after it are then split as `_log_lines` splits them. For a log
+    with no such character before the offset the answer is
+    `all_lines[offset:]`, and that is also the answer when there is no
+    usable offset or the log cannot be read."""
+    if (not log_file or isinstance(offset, bool)
+            or not isinstance(offset, int) or offset < 0):
+        return all_lines[offset:] if isinstance(offset, int) else all_lines
+    out = []
+    try:
+        log = _worker_file.LogLines(log_file)
+        for index, line in enumerate(log):
+            if index >= offset:
+                out.extend(line.splitlines())
+        if log.reason:
+            return all_lines[offset:]
+    except Exception:  # noqa: BLE001 - a read never stops a reap
+        return all_lines[offset:]
+    return out
+
+
 def _count_whole_lines(log_file):
     """The lines `_log_lines` gives for `log_file`, less a half-written last
     one: it goes on with what is written next. 0 when it cannot be read."""
@@ -12915,7 +12944,8 @@ class Supervisor:
                 else '') or f'sub-step {index}'
         lines = _log_lines(log_file)
         result = _phase_mod.classify_phase(
-            entry.get('phase', ''), lines[entry.get('log_line_offset', 0):],
+            entry.get('phase', ''), _bracket_lines(
+                log_file, entry.get('log_line_offset', 0), lines),
             exit_code=exit_code)
         if result.result != 'done':
             fail_action = table.get(step_id).get('fail_action') or 'stop'
@@ -13265,7 +13295,7 @@ class Supervisor:
         # Scoped to this phase's own bracket (classify_phase's contract) —
         # an earlier attempt's gate-stop/phase-result must never decide a
         # fresh one's outcome.
-        bracket_lines = all_lines[offset:]
+        bracket_lines = _bracket_lines(log_file, offset, all_lines)
 
         # Rung 5 (Track 0.5): the bash-written independent checks in this
         # bracket (claim-delta, RETURN_INCOMPLETE) override the agent's claim.
