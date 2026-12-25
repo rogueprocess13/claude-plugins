@@ -374,6 +374,29 @@ out=$(bash "$VM" "$TID" --ticket-dir "$TD" --root "$TICKETS_ROOT" --no-log)
 [ "$out" = "VERIFY_MODE=build-only" ] && _ok "a closed brief with a heading in its body is dropped whole" || _ko "closed brief with an inner heading: $out"
 _ws_rm
 
+echo "=== an environment ticket is build-only (environment-branches D7) ==="
+_ws_new
+_case_browser
+out=$(TICKET_ENV=demo bash "$VM" "$TID" --ticket-dir "$TD" --root "$TICKETS_ROOT")
+[ "$out" = "$(printf 'VERIFY_MODE=build-only\nVERIFY_MODE_OVERRIDE=environment-ticket')" ] &&
+  _ok "TICKET_ENV set: build-only whatever the text says" || _ko "env ticket stdout: $out"
+grep -q '|META|verify-mode-override|info|environment ticket (env=demo): mode=build-only, reason=environment-ticket$' "$TAP_LOG" &&
+  [[ "$(tail -1 "$TAP_LOG")" == *"|VERIFY|load-context|done|Context loaded, mode=build-only" ]] &&
+  _ok "the override and load-context lines name the reason and the mode" || _ko "env ticket log: $(cat "$TAP_LOG")"
+# The manifest's env field, with no TICKET_ENV.
+(
+  export REPOS_ROOT="$WS/tickets"
+  source "$VM_LIB_DIR/manifest-write.sh"
+  write_ticket_manifest "$TID" _adhoc chore >/dev/null
+  set_ticket_env_carry "$TID" demo '{"source":"T-0","repo":"cloud-config","work":"local","pr":"acme/cloud-config#5","commits":[{"sha":"1111111111111111111111111111111111111111","subject":"x"}]}' >/dev/null
+)
+out=$(REPOS_ROOT="$WS/tickets" bash "$VM" "$TID" --ticket-dir "$TD" --no-log)
+[ "$out" = "$(printf 'VERIFY_MODE=build-only\nVERIFY_MODE_OVERRIDE=environment-ticket')" ] &&
+  _ok "the manifest's env field: build-only" || _ko "manifest env: $out"
+out=$(bash "$VM" "$TID" --ticket-dir "$TD" --no-log)
+[ "$out" = "VERIFY_MODE=browser" ] && _ok "no environment: the normal mode" || _ko "no env: $out"
+_ws_rm
+
 echo "=== gate-check.sh scores through verify-readiness.sh (no second classifier) ==="
 gc="$VM_LIB_DIR/gate-check.sh"
 if grep -q 'verify_readiness_score' "$gc" && ! grep -q '_build_signals=' "$gc" && ! grep -q 'grep -ciP' "$gc" && ! grep -q 'verify_mode_gate_class' "$gc"; then

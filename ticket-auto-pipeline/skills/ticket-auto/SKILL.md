@@ -230,8 +230,7 @@ Parse the `DETECT_RESUME_RESULT` block and set all routing variables:
 bash ~/.claude/skills/lib/plog.sh --log-file "{LOG_FILE}" META recovery info "Resuming from {RESUME_STEP}"
 ```
 
-**Before the recovery log entry, rehydrate the branch env vars from `detect-resume.sh` output** — on a crash-recovery the router does not re-run `resolve_branch_context`. The branch decisions were written to `META|branch-context` by the Step 0.1 preamble and are now in the `DETECT_RESUME_RESULT` block as `BASE_BRANCH`, `INTEGRATION_BRANCH`, `BRANCH_SOURCE`,
-`UAT_POLICY`, `MERGE_POLICY`. Write them back to the env file so sub-agents see branch vars even on resume — `AUTONOMY` is rehydrated too, from the same `DETECT_RESUME_RESULT` block (it comes from `META|autonomy|info|`, not branch-context, but needs the same resume-time re-export or a resumed pipeline's `ticket-pr-review` spawn would merge unconditionally):
+**Before the recovery log entry, rehydrate the branch env vars from `detect-resume.sh` output** — on a crash-recovery the router does not re-run `resolve_branch_context`. The Step 0.1 preamble wrote them to `META|branch-context`; they are in the `DETECT_RESUME_RESULT` block (the branch fields, `UAT_POLICY`, `MERGE_POLICY`, `TICKET_ENV`). Write them back to the env file so sub-agents see branch vars even on resume — `AUTONOMY` is rehydrated too, from the same `DETECT_RESUME_RESULT` block (it comes from `META|autonomy|info|`, not branch-context, but needs the same resume-time re-export or a resumed pipeline's `ticket-pr-review` spawn would merge unconditionally):
 
 ```bash
 if [ -n "{BASE_BRANCH}" ] || [ -n "{TICKET_BRANCH}" ]; then
@@ -252,16 +251,15 @@ if [ -n "{BASE_BRANCH}" ] || [ -n "{TICKET_BRANCH}" ]; then
     FROM_PLANNED="{FROM_PLANNED}" \
     BASE_BRANCH="{BASE_BRANCH}" \
     INTEGRATION_BRANCH="{INTEGRATION_BRANCH}" \
-    TICKET_BRANCH="{TICKET_BRANCH}" \
+    TICKET_BRANCH="{TICKET_BRANCH}" BRANCH_SOURCE="{BRANCH_SOURCE}" TICKET_ENV="{TICKET_ENV}" \
     UAT_POLICY="{UAT_POLICY}" \
     AUTONOMY="{AUTONOMY}" \
     MERGE_POLICY="{MERGE_POLICY}"
 fi
 ```
 
-The guard `[ -n "{BASE_BRANCH}" ] || [ -n "{TICKET_BRANCH}" ]` skips this on
-legacy logs that predate branch-context. `spawn_write_env` is idempotent — the
-env file is regenerated with the same values.
+The guard skips legacy logs that predate branch-context. `spawn_write_env` is
+idempotent — the env file is regenerated with the same values.
 
 ---
 

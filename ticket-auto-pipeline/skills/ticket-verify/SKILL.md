@@ -637,7 +637,7 @@ source ~/.claude/skills/lib/verifier-result.sh && verify_record_verdict "{VERIFY
 Verification passed on localhost — the implementation is confirmed working. Now open the PR:
 
 1. Take the branch, repo and worktree from `notes.md`'s `pre-implementation checkpoint` line.
-2. For each affected repo, check if a PR already exists for this branch, then open one against `$BASE_BRANCH`:
+2. For each affected repo, check if a PR already exists for this branch, else open one:
    ```bash
    source ~/.claude/skills/lib/ticket-env.sh {TICKET_ID}
    # checkpoint or path formula
@@ -653,7 +653,7 @@ Verification passed on localhost — the implementation is confirmed working. No
      echo "PR already exists: $existing_pr"
      _pr_url="$existing_pr"
    else
-     _pr_url=$(cd "$WORKTREE_PATH" && gh pr create --base "${BASE_BRANCH:-develop}" --head {branch-name} \
+     _pr_url=$(cd "$WORKTREE_PATH" && gh pr create --base "$(repo_branch_for_ticket "$WORKTREE_PATH")" --head {branch-name} \
        --title "{type}({TICKET-ID}): {description}" \
        --body "$(cat <<'EOF'
    ## Summary

@@ -62,6 +62,10 @@ ticket-auto-pipeline/lib/config.sh	source-data	1	lib-lookup	a named library scri
 ticket-auto-pipeline/lib/env-check.sh	source-data	1	lib-lookup	a named library script found through a path variable
 ticket-auto-pipeline/lib/epic-cleanup-sweep.sh	run-data	1	lib-lookup	a named script found through a path variable and run with bash
 ticket-auto-pipeline/lib/epic-cleanup-sweep.sh	source-data	1	lib-lookup	a named library script found through a path variable
+# allow-growth: environment-branches — env-tickets.sh runs create.sh and sources the tracker reader as epic-cleanup-sweep.sh does
+ticket-auto-pipeline/lib/env-tickets.sh	run-data	1	lib-lookup	a named script found through a path variable and run with bash
+# allow-growth: environment-branches — env-tickets.sh runs create.sh and sources the tracker reader as epic-cleanup-sweep.sh does
+ticket-auto-pipeline/lib/env-tickets.sh	source-data	1	lib-lookup	a named library script found through a path variable
 ticket-auto-pipeline/lib/error-handler.sh	source-data	1	lib-lookup	a named library script found through a path variable
 ticket-auto-pipeline/lib/events.sh	source-data	1	lib-lookup	a named library script found through a path variable
 ticket-auto-pipeline/lib/fence-check.sh	source-data	1	lib-lookup	a named library script found through a path variable

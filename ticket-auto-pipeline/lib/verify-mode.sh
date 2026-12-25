@@ -82,6 +82,11 @@
 # VERIFY_MODE_OVERRIDE=all-unit (no VERIFY_SHAPE), and logs one
 # META|verify-mode-override|info line naming the declared or classified
 # shape, then the load-context line with mode=build-only.
+# An environment ticket (environment-branches D7: TICKET_ENV set, else the
+# ticket manifest's `env` field) prints VERIFY_MODE=build-only and
+# VERIFY_MODE_OVERRIDE=environment-ticket whatever the ticket says, and logs
+#   META|verify-mode-override|info|environment ticket (env=<b>): mode=build-only, reason=environment-ticket
+# then the load-context line with mode=build-only.
 # Exit 0, 2 usage.
 #
 # -u (nounset) intentionally omitted (repo convention, see verifier-result.sh).
@@ -409,6 +414,20 @@ _verify_mode_usage() {
   echo "usage: verify-mode.sh <TICKET-ID> --ticket-dir D [--root R] [--description-file F] [--env local|uat] [--no-log]" >&2
 }
 
+# _verify_mode_ticket_env <TID> — the ticket's environment branch
+# (environment-branches): TICKET_ENV from the env file, else the ticket
+# manifest's `env` field (lib/env-tickets.sh writes it). Empty for every
+# other ticket.
+_verify_mode_ticket_env() {
+  local env="${TICKET_ENV:-}"
+  if [ -z "$env" ] && [ -n "${1:-}" ] && [ -f "$_VERIFY_MODE_DIR/manifest-read.sh" ]; then
+    env=$(source "$_VERIFY_MODE_DIR/manifest-read.sh" >/dev/null 2>&1 &&
+      get_ticket_manifest_field "$1" env 2>/dev/null) || env=""
+    [ "$env" != null ] || env=""
+  fi
+  printf '%s\n' "$env"
+}
+
 _verify_mode_main() {
   local tid="" td="" root="" desc_file="" env="" log=1
   while [ $# -gt 0 ]; do
@@ -468,7 +487,21 @@ _verify_mode_main() {
     return 2
   }
 
-  local _plan_file _text mode shape n_unit how
+  local _plan_file _text mode shape n_unit how env_b
+  # environment-branches D7: an environment ticket is checked by build and
+  # review, whatever its Verify mode field says; only the local environment
+  # runs here, so env-start.sh never starts (build-only skips Step 1.6).
+  env_b=$(_verify_mode_ticket_env "$tid")
+  if [ -n "$env_b" ]; then
+    echo "VERIFY_MODE=build-only"
+    echo "VERIFY_MODE_OVERRIDE=environment-ticket"
+    if [ "$log" = 1 ]; then
+      bash "$_VERIFY_MODE_DIR/plog.sh" META verify-mode-override info \
+        "environment ticket (env=${env_b}): mode=build-only, reason=environment-ticket"
+      bash "$_VERIFY_MODE_DIR/plog.sh" VERIFY load-context done "Context loaded, mode=build-only"
+    fi
+    return 0
+  fi
   _plan_file=$(bash "$_VERIFY_MODE_DIR/ticket-dir.sh" plan "$tid" --root "$root" --type simple-fix 2>/dev/null | sed -n 's/^PLAN_PATH=//p')
   [ -z "$_plan_file" ] && _plan_file="$td/notes.md"
   _text=$(verify_mode_text "$_plan_file" "$td" "$desc_file") || {
