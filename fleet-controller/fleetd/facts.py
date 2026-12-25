@@ -334,6 +334,11 @@ PR_PASS_BUDGET_SECS = 30.0        # time for all reads of one drain pass
 # A person decision whose judging raises this many times is not judged
 # again: one notice, one log line (round 2 of the slice 4b review).
 JUDGE_TRIES = 5
+# At a worker's reap a head read that failed is made again, this many
+# reads in all, REAP_HEAD_WAIT_SECS apart (the main thread waits at most
+# (REAP_HEAD_TRIES - 1) * REAP_HEAD_WAIT_SECS, and only after a failure).
+REAP_HEAD_TRIES = 3
+REAP_HEAD_WAIT_SECS = 0.05
 # Steps at or before the entry gate: a spawn there checks no plan approval.
 BEFORE_GATE = ('STEP_1', 'STEP_1_5', 'STEP_2', 'STEP_2_2', 'STEP_2_5',
                'STEP_3', 'STEP_3_5')
@@ -4129,6 +4134,10 @@ class Recorder:
         self._release_lock = threading.Lock()
         self._reap_seq = {}        # tid -> ledger seq read at the last reap
         self._reap_pending = set()  # reaped while the head could not be read
+        # tid -> the `reap_seq` set at the first good read after such a
+        # reap: whether a decision at or below it was made while the worker
+        # ran is not known (it is not counted, and the notice says why).
+        self._reap_late = {}
         self._unclassified = []    # decisions not yet judged (after a start)
         self._decided = {}         # tid -> {field: True} since the spawn
         # tid -> (decided, between) as they were before the last
@@ -4497,7 +4506,7 @@ class Recorder:
     def _reaped_now(self, tid, generation, pgid):
         if not _TICKET.match(tid or ''):
             return
-        head = self._head_seq()
+        head = self._head_seq(REAP_HEAD_TRIES)
         with self._release_lock:
             self._opened.pop(tid, None)
             if _int_ok(pgid):
@@ -4508,6 +4517,7 @@ class Recorder:
             else:
                 self._reap_seq[tid] = head
                 self._reap_pending.discard(tid)
+                self._reap_late.pop(tid, None)
             during = self._during.pop(tid, [])
         # A change first seen at a reap happened inside the bracket: taken
         # in as the new snapshot, never counted.
@@ -4665,16 +4675,25 @@ class Recorder:
 
     # ── the release step (slice 4b, design D3 "Release", D3a) ──
 
-    def _head_seq(self):
-        """The ledger head's seq now, or None (no head, unreadable)."""
-        try:
-            head, code = lg.read_head(self.root)
-        except Exception:  # noqa: BLE001
-            return None
-        if code is not None or not isinstance(head, dict):
-            return None
-        seq = head.get('seq')
-        return seq if _int_ok(seq) else None
+    def _head_seq(self, tries=1):
+        """The ledger head's seq now, or None (no head, unreadable). With
+        `tries` above 1 a read that failed is made again after
+        REAP_HEAD_WAIT_SECS; an absent head is not (nothing to wait for)."""
+        for attempt in range(tries):
+            if attempt:
+                time.sleep(REAP_HEAD_WAIT_SECS)
+            try:
+                head, code = lg.read_head(self.root)
+            except Exception:  # noqa: BLE001
+                continue
+            if head is None and code is None:
+                return None
+            if code is not None or not isinstance(head, dict):
+                continue
+            seq = head.get('seq')
+            if _int_ok(seq):
+                return seq
+        return None
 
     def release(self, tid=None):
         """The release step: first at every boundary and in every hold
@@ -4743,6 +4762,7 @@ class Recorder:
             if head is not None:
                 for tid in list(self._reap_pending):
                     self._reap_seq[tid] = head
+                    self._reap_late[tid] = head
                     self._reap_pending.discard(tid)
             known = self._known_seq
             # Records only this process appended since the last read: no
@@ -4816,6 +4836,10 @@ class Recorder:
             # A ticket with no reap by this fleetd and none in the ledger:
             # the ledger's highest seq at the first read (revision 10).
             reap_seq = self._reap_seq.get(tid, self._start_head)
+            # The head could not be read at the last reap, and this
+            # decision is not above the first head read after it.
+            unread = (reap_seq is not None and seq <= reap_seq
+                      and self._reap_late.get(tid) == reap_seq)
         with self._lock:
             if seq in self.index.applied.get(tid, set()):
                 return False
@@ -4842,6 +4866,12 @@ class Recorder:
                           '(or before the last reap) resets no class')
                 # One notice (review of #1002, S4).
                 self._notices.append((tid, (
+                    f'control facts: fleetd could not read the ledger when '
+                    f'the last worker of {tid} ended, so it cannot tell '
+                    f'whether a rejection of {tid} was made while that '
+                    'worker ran. It is not counted; the complexity class '
+                    'was not reset. Run the ticket-reject script again if '
+                    'it still applies.') if unread and not running else (
                     f'control facts: a rejection of {tid} made while a '
                     'worker of it ran is not counted; the complexity class '
                     'was not reset. Run the ticket-reject script again '
@@ -4853,7 +4883,8 @@ class Recorder:
                     if seq not in kept:
                         kept.append(seq)
             else:
-                self._during_note(tid, seq, epoch, gen)
+                self._during_note(tid, seq, epoch, gen,
+                                  unread=unread and not running)
             return False
         if answer == ANSWER_REJECT:
             return self._reset_class(tid, VIA_LEDGER, seq, epoch, gen,
@@ -4861,20 +4892,34 @@ class Recorder:
         return self._release_keys(tid, prefixes, VIA_LEDGER, seq, epoch,
                                   gen)
 
-    def _during_note(self, tid, seq, epoch, gen):
+    def _during_note(self, tid, seq, epoch, gen, unread=False):
+        """The note and the one notice of an approval that is not counted.
+        `unread`: not known to be made while a worker ran; the head could
+        not be read at the last reap (the same note, a notice of its
+        own)."""
         with self._lock:
             applied = self.index.applied.setdefault(tid, set())
             if seq in applied:
                 return
             applied.add(seq)
             self.counts['approval_during_run'] += 1
-            self._notices.append((tid, (
-                f'control facts: an approval of {tid} made while a worker '
-                'of it ran does not release a question; '
-                + (f'approve {tid} in the dashboard again after the worker '
-                   'finishes.' if self._managed else
-                   f'run approve.sh {tid} again after the worker '
-                   'finishes.'))))
+            if unread:
+                self._notices.append((tid, (
+                    f'control facts: fleetd could not read the ledger when '
+                    f'the last worker of {tid} ended, so it cannot tell '
+                    f'whether an approval of {tid} was made while that '
+                    'worker ran. The approval releases no question; '
+                    + (f'approve {tid} in the dashboard again.'
+                       if self._managed else
+                       f'run approve.sh {tid} again.'))))
+            else:
+                self._notices.append((tid, (
+                    f'control facts: an approval of {tid} made while a '
+                    'worker of it ran does not release a question; '
+                    + (f'approve {tid} in the dashboard again after the '
+                       'worker finishes.' if self._managed else
+                       f'run approve.sh {tid} again after the worker '
+                       'finishes.'))))
         self._queue_job(Job('note', tid, {
             'topic': TOPIC_APPROVAL_DURING_RUN,
             'ext': {'ticket': tid, 'epoch': epoch, 'generation': gen,

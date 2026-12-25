@@ -1596,7 +1596,13 @@ never recorded releases nothing):
    counted approval releases the keys it names: a
    `question-release` note (`keys`, `via: ledger`, `decision_seq`). One that
    does not count is an `approval-during-run` note and one notice ("run
-   approve.sh again after the worker finishes"). A decision is applied
+   approve.sh again after the worker finishes"). When the head cannot be
+   read at a reap, fleetd reads it again (`REAP_HEAD_TRIES`, 3 reads in
+   all, 0.05 s apart); when every read fails, `reap_seq` is the first head
+   read afterwards, and a decision at or below it is not counted either:
+   fleetd cannot tell whether it was made while the worker ran. Its notice
+   says so ("fleetd could not read the ledger when the last worker ended;
+   run approve.sh again"), for a rejection too. A decision is applied
    once: its seq is in the note, and a restart never applies it again. A
    prefix that two open keys share (a 12-hex collision) releases neither
    (`release_prefix_shared`). On the already-approved path a counted
@@ -3214,7 +3220,9 @@ in `docs/control-trust-debt.md`.
 - A process that left the worker's group (its own session) is not seen;
   that is the one-Linux-user limit above.
 - An approval made while a worker ran releases nothing: the person runs
-  `approve.sh` again after the worker finishes (one notice says so).
+  `approve.sh` again after the worker finishes (one notice says so). The
+  same holds for an approval fleetd first reads after a reap at which it
+  could not read the ledger's head (a notice of its own).
 - After a restart with a worker that ran unseen, a decision since its
   spawn is not counted (one note, one notice).
 - A prefix shown for a key the worker planted in `CONTROL_OPEN_KEYS`
