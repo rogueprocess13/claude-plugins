@@ -1316,6 +1316,39 @@ class TestOutcomeLabelIsReadAsBashReadsIt(unittest.TestCase):
                     else:
                         self.assertEqual(skip.action, 'skip')
 
+    # A log with a NUL byte or a byte that is not UTF-8. `grep` in
+    # `_am_last_msg` prints no line of a file with a NUL in it, and no
+    # label line with a bad byte in a UTF-8 locale; where the bad byte is
+    # on another line it still reads the label. fleetd reads no label from
+    # any of them: never `Smooth` where bash reads none.
+    # (the log's bytes, what bash reads: b'' or None for "not pinned")
+    BAD_BYTE_LOGS = (
+        (b'a|META|outcome-label|info|Smooth\x00\n', b''),
+        (b'a|META|x|info|a\x00b\nb|META|outcome-label|info|Smooth\n', b''),
+        (b'a|META|outcome-label|info|Smooth\nb|META|x|info|a\x00b\n', b''),
+        (b'a|META|outcome-label|info|Smooth\xff\n', None),
+        (b'a|META|x|info|a\xffb\nb|META|outcome-label|info|Smooth\n', None),
+        (b'a|META|outcome-label|info|Smooth\nb|META|x|info|\xc3\n', None),
+    )
+
+    def test_a_log_with_a_nul_or_a_byte_that_is_not_utf8_has_no_label(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / 'TEST-7-pipeline.log'
+            for data, bash_reads in self.BAD_BYTE_LOGS:
+                with self.subTest(data=data):
+                    log.write_bytes(
+                        data + b'c|PR-REVIEW|checkout-pr|done|#12\n')
+                    bash = self._bash(log)
+                    if bash_reads is not None:
+                        self.assertEqual(bash, bash_reads)
+                    inputs = self._inputs(tmp, log)
+                    self.assertEqual(inputs.outcome, '')
+                    self.assertIn(bash, (b'', b'Smooth', b'Smooth\xff'))
+                    skip = orchestration._policy_class_outcome_skip(inputs)
+                    self.assertEqual(skip.action, 'skip')
+                    self.assertEqual(skip.code,
+                                     orchestration.MERGE_INPUT_MISSING)
+
     def test_a_last_line_with_no_newline_is_read(self):
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / 'TEST-7-pipeline.log'

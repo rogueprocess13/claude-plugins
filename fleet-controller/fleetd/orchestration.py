@@ -493,11 +493,15 @@ def _last_outcome_label(log_file):
     reads it (`_am_last_msg`): a line ends at a newline and nowhere else,
     and the message is not trimmed. `Smooth` with a blank, a tab or a CR
     around it is not `Smooth` there, so it is not `Smooth` here.
+
+    A log with a NUL byte, or with bytes that are not UTF-8, has no label
+    here: `grep` there prints no line of a file it takes for binary, and
+    "no label" is the answer that merges nothing.
     """
     if not log_file:
         return ''
-    read = worker_file.log_text_path(log_file, newline='')
-    if not read.ok:
+    read = worker_file.log_text_path(log_file, newline='', errors='strict')
+    if not read.ok or '\x00' in read.data:
         return ''
     for line in reversed(read.data.split('\n')):
         if '|META|outcome-label|info|' in line:
