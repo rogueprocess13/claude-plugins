@@ -11,6 +11,8 @@ tests assert the Slack notify call fires (or doesn't) alongside the existing
 stderr/exit behavior — never in place of it.
 """
 
+import contextlib
+import io
 import sys
 import unittest
 from pathlib import Path
@@ -146,6 +148,67 @@ class TestPhaseDispatchGate(unittest.TestCase):
             sup_cls.side_effect = lambda **kw: order.append('sup') or mock.Mock()
             main_mod.main(deployment_file='/nonexistent/d.json')
         self.assertEqual(order, ['env', 'phase', 'sup'])
+
+
+class TestPortArgument(unittest.TestCase):
+    """`--port` with a value that is no whole number: one line on stderr and
+    exit 1, before any gate runs and before a supervisor exists."""
+
+    def _main(self, argv):
+        """main() with every gate and the supervisor replaced: (exit code,
+        stderr, the names that ran, the supervisor's arguments)."""
+        ran = []
+        err = io.StringIO()
+        code = None
+        gates = ('listen_gate', 'script_root_gate', 'two_user_pipeline_gate',
+                 'control_facts_gate', '_run_startup_env_check',
+                 '_run_phase_dispatch_gate')
+        with contextlib.ExitStack() as stack:
+            for name in gates:
+                stack.enter_context(mock.patch.object(
+                    main_mod, name,
+                    lambda *a, _n=name: ran.append(_n)))
+            stack.enter_context(mock.patch.object(
+                main_mod, 'control_state_gate', lambda state_dir: state_dir))
+            sup_cls = stack.enter_context(
+                mock.patch.object(main_mod, 'Supervisor'))
+            sup_cls.return_value.exit_code = 0
+            stack.enter_context(mock.patch.object(sys, 'argv', argv))
+            stack.enter_context(contextlib.redirect_stderr(err))
+            try:
+                main_mod.main(deployment_file='/nonexistent/d.json')
+            except SystemExit as exc:
+                code = exc.code
+        kwargs = sup_cls.call_args.kwargs if sup_cls.called else None
+        return code, err.getvalue(), ran, kwargs
+
+    def test_a_port_that_is_no_number_is_refused_in_one_line(self):
+        for value in ('abc', '', '21001x', '2.5', '0x10'):
+            with self.subTest(value=value):
+                code, err, ran, kwargs = self._main(
+                    ['fleetd', '--port', value])
+                self.assertEqual(code, 1)
+                self.assertIn('--port', err)
+                self.assertIn('fleetd does not start', err)
+                self.assertNotIn('Traceback', err)
+                self.assertEqual(err.count('\n'), 1)
+                self.assertEqual(ran, [])
+                self.assertIsNone(kwargs)
+
+    def test_a_port_number_reaches_the_supervisor_as_before(self):
+        for value, want in (('21002', 21002), (' 21002 ', 21002),
+                            ('0', 0), ('-1', -1)):
+            with self.subTest(value=value):
+                code, err, ran, kwargs = self._main(
+                    ['fleetd', '--port', value])
+                self.assertIsNone(code)
+                self.assertEqual(err, '')
+                self.assertEqual(kwargs['port'], want)
+
+    def test_no_port_argument_leaves_the_port_to_the_supervisor(self):
+        code, err, ran, kwargs = self._main(['fleetd'])
+        self.assertIsNone(code)
+        self.assertIsNone(kwargs['port'])
 
 
 if __name__ == '__main__':

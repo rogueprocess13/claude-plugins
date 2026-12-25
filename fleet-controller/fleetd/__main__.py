@@ -374,7 +374,14 @@ def main(deployment_file=None):
             _usage()
         elif arg == '--port':
             i += 1
-            port = int(args[i]) if i < len(args) else port
+            if i < len(args):
+                try:
+                    port = int(args[i])
+                except ValueError:
+                    print(f'fleetd: --port needs a whole number, not '
+                          f'{args[i]!r}. fleetd does not start.',
+                          file=sys.stderr)
+                    sys.exit(1)
         elif arg == '--state-dir':
             i += 1
             state_dir = args[i] if i < len(args) else state_dir
