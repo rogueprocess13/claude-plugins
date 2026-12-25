@@ -2875,7 +2875,9 @@
     "STEP_3_5",
     "dispatch"
    ],
-   "printed": [],
+   "printed": [
+    "fleetd[@PID@]: TST-1: the gate released its hold; its start waits in the queue"
+   ],
    "ran": [
     "gate-check.sh entry rc=0"
    ],
@@ -2890,6 +2892,7 @@
     "TST-1-gen2-exit.json",
     "TST-1-heartbeat.log",
     "TST-1-pipeline.log",
+    "fleet-default-spawn-queue.jsonl",
     "fleet-default-spawn-queue.jsonl.lock",
     "fleet-state.db",
     "worker-env-report.json"
@@ -2909,7 +2912,7 @@
      "from_step": "",
      "generation": 3,
      "phase": "GATE",
-     "reason": "dispatched",
+     "reason": "hold-released",
      "sequence_index": null,
      "spawn": "STEP_3_5"
     }
@@ -2962,7 +2965,7 @@
      "from_step": "",
      "generation": 4,
      "phase": "IMPLEMENT",
-     "reason": "dispatched",
+     "reason": "hold-released",
      "sequence_index": null,
      "spawn": "STEP_4"
     }
@@ -3020,7 +3023,7 @@
      "from_step": "",
      "generation": 5,
      "phase": "VERIFY",
-     "reason": "dispatched",
+     "reason": "hold-released",
      "sequence_index": null,
      "spawn": "STEP_4_5"
     }

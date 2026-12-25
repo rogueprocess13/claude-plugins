@@ -133,8 +133,9 @@ GateHoldDecision = namedtuple(
 )
 GateHoldDecision.__doc__ = """What to do with one held ticket, right now.
 
-action   — 'release' (clear the hold, dispatch GATE_RECONCILE_STEP, resume
-           from `position`), 'hold' (nothing changed, evidence a human has
+action   — 'release' (the hold is over; the caller clears the row, see
+           below for what starts the ticket), 'hold' (nothing changed,
+           evidence a human has
            not yet acted), 'gate-stop', or 'unavailable' (the release
            predicate could not run or did not answer — evidence of nothing,
            and never collapsed into 'hold': see the module docstring on
@@ -145,6 +146,19 @@ position — where dispatch had reached when the hold was set; what a release
            known rather than reconstructed (design.md D7).
 hold_id / hold_generation — carried from the row so the caller can release
            with store.release_hold's compare-and-swap guard.
+
+What follows a release is the caller's (`Supervisor._hold_reconcile_pass`),
+and it differs by kind. Nothing here starts a worker.
+  managed, every kind — the ticket is queued at `position` before the row
+           is cleared.
+  not managed, 'gate' — when the entry gate or the reapprove gate passed in
+           this probe (`exit_code` is the gate's pass), one start is queued
+           and the queue pass goes on at the stored position. A release with
+           no probe (`exit_code` None: the ticket's own run already passed
+           the gate, a person resumed it by hand) queues nothing.
+  not managed, 'human' — a tracker comment released it. Nothing is queued:
+           one notice tells the person to resume the ticket
+           (`fleet-dispatch.sh <EPIC> --resume`).
 """
 
 
@@ -1361,6 +1375,13 @@ def gate_hold_comment_body(tid, hold_id, reason, question='', managed=False):
     — no log text, no environment value, so nothing secret can reach it.
     `managed`: such a hold waits for the gate's next run, not for a person's
     approval (`managed_hold_text`, control-enforcement E3).
+
+    The last line says fleetd sees the approval on its next gate check.
+    What follows that check: the supervisor releases the row and queues one
+    start of the ticket, so the approver has nothing more to do (a fleetd
+    with spawning off keeps the entry until spawning is on). This is so for
+    this kind only; a hold released by a tracker comment is resumed by a
+    person (see `GateHoldDecision`).
     """
     if managed:
         return '\n'.join([

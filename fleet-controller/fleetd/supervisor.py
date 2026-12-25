@@ -16544,16 +16544,25 @@ class Supervisor:
                 if (self._deployment.managed
                         and not self._requeue_held(tid, row)):
                     continue
+                kind = row.get('hold_kind') or ''
+                if (not self._deployment.managed and kind == 'gate'
+                        and decision.exit_code
+                        == _gate_hold_mod.GATE_ENTRY_PASS):
+                    # The gate itself passed now, on a person's approval or
+                    # the policy approval of auto mode: the start follows.
+                    self._queue_gate_released(tid)
                 released = _store_release_hold(
                     self._state_dir, tid, decision.hold_id)
+                if (released is not None and kind == 'human'
+                        and not self._deployment.managed):
+                    self._say_comment_release(tid)
                 # The pipeline-log marker is what _find_unreleased_human_hold
                 # and pipeline-finalize.sh's _pf_has_unreleased_human_hold
                 # read. Without it the intake pass re-creates the same hold
                 # every cycle, ratcheting hold_attempts to HUMAN_HOLD_EXHAUSTED
                 # (#405). Skipped when the store call failed (None) so the
                 # next pass retries both together.
-                if released is not None and (
-                        row.get('hold_kind') or '') == 'human':
+                if released is not None and kind == 'human':
                     _append_pipeline_log_line(
                         self._state_dir, tid, 'META', 'human-hold-released',
                         'info', decision.hold_id)
@@ -16616,6 +16625,55 @@ class Supervisor:
                     1, decision.gate_stop_code, decision.detail,
                     already_logged=decision.exit_code is not None),
                 table, log_file, '', '', 'gate-hold', {}, step_from=floor)
+
+    def _queue_gate_released(self, tid):
+        """Not managed: queue one start for a ticket whose `gate` hold the
+        entry gate or the reapprove gate released in this pass. Written
+        before the store release: a release the store does not take leaves
+        the entry waiting behind the hold, and the queue keeps one entry per
+        ticket. The queue pass goes on at the stored position, with its own
+        checks (a run by hand that is live, a finished log, a stop). Not a
+        person's start: no `by`, so no loop limit is reset.
+
+        Only for a release the gate decided now. A hold released because
+        the ticket's own run already passed the gate (a person resumed it by
+        hand) queues nothing, and neither does a `human` hold, which a
+        tracker comment releases: a person resumes that ticket. Never
+        raises; a queue that cannot be written is said and the hold is
+        released as before."""
+        entry = {
+            'tid': tid, 'reason': 'hold-released',
+            'timestamp': datetime.now(timezone.utc).strftime(
+                '%Y-%m-%dT%H:%M:%SZ'),
+            'restarts': 0, 'dispatch_type': 'initial'}
+        try:
+            with self._state_lock:
+                entry['generation'] = self._resolve_generation(tid)
+                queued = _queue_append_entry(self._state_dir, entry)
+        except Exception as exc:  # noqa: BLE001 - never sinks the pass
+            print(f"fleetd[{os.getpid()}]: {tid}: its hold is released and "
+                  f"its start could not be queued ({type(exc).__name__}); "
+                  f"resume it with fleet-dispatch.sh <EPIC> --resume",
+                  file=sys.stderr)
+            return False
+        if queued:
+            print(f"fleetd[{os.getpid()}]: {tid}: the gate released its "
+                  f"hold; its start waits in the queue", file=sys.stderr)
+        return queued
+
+    def _say_comment_release(self, tid):
+        """Not managed: one notice for a `human` hold that a tracker comment
+        released. Nothing is queued for it, so the notice names the step
+        that is left to the person. Never raises."""
+        text = (f'{tid}: the hold is released, its question was answered in '
+                f'a tracker comment. fleetd starts nothing after a comment: '
+                f'resume the ticket with `fleet-dispatch.sh <EPIC> --resume` '
+                f'(or `bash fleet-controller/bin/fleet-start.sh {tid}`).')
+        try:
+            self._notify_control(tid, text)
+        except Exception as exc:  # noqa: BLE001 - a notice never sinks the pass
+            print(f"fleetd[{os.getpid()}]: {tid}: release notice not sent "
+                  f"({type(exc).__name__})", file=sys.stderr)
 
     def _requeue_held(self, tid, row):
         """Managed: queue a ticket at its step before its hold ends. Nothing

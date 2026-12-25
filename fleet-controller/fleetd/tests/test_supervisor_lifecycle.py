@@ -965,3 +965,99 @@ class WorkerDenyListTest(unittest.TestCase):
         with mock.patch.object(sup_mod, 'FLEET_WORKER_DISALLOWED_TOOLS', ''):
             cmd, said = self._cmd('claude --permission-mode acceptEdits')
         self.assertEqual((self._deny(cmd), said), ([], ''))
+
+
+class HoldReleaseStartTest(_StateDirTest):
+    """What follows the release of a hold when fleetd is not managed: a
+    hold the gate released now queues one start; a hold a tracker comment
+    released queues none and tells the person to resume."""
+
+    HOLD_ID = 'hold:TST-H1:g1:a0'
+
+    def _pass(self, kind, exit_code, released=1, queue_fails=False,
+              reason='complex-ticket', twice=False):
+        gate = sup_mod._gate_hold_mod
+        row = {'tid': 'TST-H1', 'hold_kind': kind, 'hold_id': self.HOLD_ID,
+               'hold_reason': reason, 'position': 'STEP_3_5',
+               'held_at': _iso(), 'hold_generation': 1}
+        decision = gate.GateHoldDecision(
+            gate.RELEASE, 'TST-H1', 1, exit_code, '', 'STEP_3_5', 'ok',
+            self.HOLD_ID, 1)
+        sup = self._supervisor()
+        self.notices = []
+        held = [[row]]
+        release = mock.Mock(side_effect=lambda *a: (
+            held.__setitem__(0, []) if released else None) or released)
+        with contextlib.ExitStack() as stack:
+            for target, name, value in (
+                    (sup_mod, '_store_held_tickets', lambda *_: held[0]),
+                    (sup_mod, '_store_release_hold', release),
+                    (sup_mod._phase_mod.DispatchTable, 'load',
+                     lambda *a, **k: object()),
+                    (gate, 'reconcile_hold', lambda *a, **k: decision),
+                    (gate, 'clear_needs_info_on_release',
+                     lambda *a, **k: 'absent'),
+                    (gate, '_emit_human_hold_released', lambda *a: True),
+                    (sup, '_notify_control',
+                     lambda thread, text: self.notices.append(
+                         (thread, text)) or True)):
+                stack.enter_context(mock.patch.object(target, name, value))
+            if queue_fails:
+                stack.enter_context(mock.patch.object(
+                    sup_mod, '_queue_append_entry',
+                    side_effect=OSError('disk full')))
+            stack.enter_context(mock.patch('sys.stderr'))
+            sup._hold_reconcile_pass()
+            if twice:
+                held[0] = [row]
+                sup._hold_reconcile_pass()
+        self.release = release
+        entries, _bad = sup_mod._parse_queue_with_malformed(str(self.state))
+        return [e for e in entries if e.get('tid') == 'TST-H1']
+
+    def test_a_gate_release_queues_exactly_one_start(self):
+        gate = sup_mod._gate_hold_mod
+        entries = self._pass('gate', gate.GATE_ENTRY_PASS)
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]['reason'], 'hold-released')
+        self.assertNotIn('by', entries[0])
+        self.assertEqual(self.release.call_count, 1)
+        self.assertEqual(self.notices, [])
+
+    def test_a_reapprove_gate_release_queues_one_start(self):
+        gate = sup_mod._gate_hold_mod
+        entries = self._pass('gate', gate.GATE_ENTRY_PASS,
+                             reason='reapprove-needs-human')
+        self.assertEqual(len(entries), 1)
+
+    def test_a_second_pass_adds_no_second_start(self):
+        gate = sup_mod._gate_hold_mod
+        entries = self._pass('gate', gate.GATE_ENTRY_PASS, released=None,
+                             twice=True)
+        self.assertEqual(len(entries), 1)
+
+    def test_a_tracker_comment_release_queues_no_start(self):
+        entries = self._pass('human', None)
+        self.assertEqual(entries, [])
+        self.assertEqual(self.release.call_count, 1)
+        self.assertEqual(len(self.notices), 1)
+        thread, text = self.notices[0]
+        self.assertEqual(thread, 'TST-H1')
+        self.assertIn('--resume', text)
+        self.assertIn('TST-H1', text)
+
+    def test_a_comment_release_the_store_did_not_take_sends_no_notice(self):
+        self.assertEqual(self._pass('human', None, released=None), [])
+        self.assertEqual(self.notices, [])
+
+    def test_a_release_with_no_gate_run_now_queues_no_start(self):
+        # The ticket's own run passed the gate (a person resumed it by
+        # hand): that run goes on, a second start would run beside it.
+        self.assertEqual(self._pass('gate', None), [])
+        self.assertEqual(self.release.call_count, 1)
+
+    def test_a_queue_that_cannot_be_written_still_releases(self):
+        gate = sup_mod._gate_hold_mod
+        self.assertEqual(
+            self._pass('gate', gate.GATE_ENTRY_PASS, queue_fails=True), [])
+        self.assertEqual(self.release.call_count, 1)
