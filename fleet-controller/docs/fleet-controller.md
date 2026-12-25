@@ -420,7 +420,10 @@ detection cycle, fleetd runs `fleet_reconcile_orphans` (bash,
 3. Classify the rest read-only (no Linear/gh calls): `done` (terminal outcome
    or gate-stop), `gate-held` (waiting on the human), `incomplete` (mid-flight).
    A `stopped: fleet-kill` outcome classifies `incomplete` — kill is a pause,
-   the stop-file pin is the stop — unless a gate-stop marker exists.
+   the stop-file pin is the stop — unless a gate-stop marker exists. A
+   gate-stop marker counts only in the current run (from the last
+   `META|run-id` line on): a run that crashed after a person resumed an
+   earlier gate-stop is `incomplete`.
 4. Re-enqueue `incomplete` tickets via the shared `_fleet_queue_append`
    (same flock/retry/dead-letter logic as normal dispatch). Entries carry no
    branch/epic context — the re-spawned `ticket-auto` resolves or rehydrates

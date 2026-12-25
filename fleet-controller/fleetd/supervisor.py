@@ -5084,8 +5084,10 @@ def _log_parked_for_person(state_dir, tid):
     `gate-stopped` or `gate-held` rather than `incomplete`: the last
     effective line is a `held: `, `stopped: gate-stop` or `stopped: exit `
     outcome or a
-    `gate-held` marker, or a `META|gate-stop|fail` line is anywhere in the
-    log. An unreadable log answers True (let the reconcile decide). Used by
+    `gate-held` marker, or a `META|gate-stop|fail` line is in the current
+    run (at or after the last `META|run-id|info` line, or anywhere in a log
+    with none; bash `_fleet_gate_stop_in_current_run`). An unreadable log
+    answers True (let the reconcile decide). Used by
     the control hold's direct re-queue, which takes only what the
     reconcile would resume (review of #1004, A2)."""
     read = _worker_file.LogLines(_pipeline_log_path(state_dir, tid),
@@ -5096,7 +5098,10 @@ def _log_parked_for_person(state_dir, tid):
         if not line:
             continue
         fields = line.split('|')
-        if (len(fields) >= 4 and fields[1] == 'META'
+        if (len(fields) >= 5 and fields[1] == 'META'
+                and fields[2] == 'run-id' and fields[3] == 'info'):
+            stopped = False
+        elif (len(fields) >= 4 and fields[1] == 'META'
                 and fields[2] == 'gate-stop' and fields[3] == 'fail'):
             stopped = True
         scan.feed(line)

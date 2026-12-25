@@ -94,6 +94,29 @@ CASES = [
     ('exit outcome then dead-letter',
      RUN + [f'{T}|META|outcome|info|stopped: exit 1',
             f'{T}|META|dead-letter|warn|reason=restart-cap'], 'done', True),
+    # A gate-stop line counts from the last run-id line on: a later run
+    # that crashed, or was killed, is not held by an earlier run's stop.
+    ('old gate-stop, later run that crashed', RUN + [
+        f'{T}|META|gate-stop|fail|ZERO_AC',
+        f'{T}|META|outcome|info|stopped: gate-stop ZERO_AC',
+    ] + RUN + [f'{T}|IMPLEMENT|implement|start|'], 'incomplete', False),
+    ('old gate-stop, later run that was killed', RUN + [
+        f'{T}|META|gate-stop|fail|ZERO_AC',
+        f'{T}|META|outcome|info|stopped: gate-stop ZERO_AC',
+    ] + RUN + [f'{T}|META|outcome|info|stopped: fleet-kill (SIGTERM)'],
+     'incomplete', False),
+    ('gate-stop of the current run, no outcome', RUN + [
+        f'{T}|META|outcome|info|stopped: exit 1',
+    ] + RUN + [f'{T}|META|gate-stop|fail|ZERO_AC'], 'gate-stopped', False),
+    ('gate-stop of the current run, then killed', RUN + [DONE] + RUN + [
+        f'{T}|META|gate-stop|fail|ZERO_AC',
+        f'{T}|META|outcome|info|stopped: fleet-kill (SIGTERM)',
+    ], 'gate-stopped', False),
+    ('gate-stop in a log with no run-id line', [
+        f'{T}|APPRAISE|appraise|start|investigating',
+        f'{T}|META|gate-stop|fail|ZERO_AC',
+        f'{T}|APPRAISE|appraise|fail|x',
+    ], 'gate-stopped', False),
     ('outcome before a tail window of bookkeeping',
      RUN + [DONE] + [f'{T}|META|tokens|info|in={i} out={i}'
                      for i in range(20000)], 'done', True),
@@ -133,11 +156,13 @@ class TrailingLinesAfterOutcome(unittest.TestCase):
                 self.assertEqual(
                     sup._log_reached_terminal(str(self.dir), TID),
                     py_terminal)
-                if bash_state in ('gate-stopped', 'gate-held'):
+                if bash_state != 'done':
                     # The control hold's direct re-queue leaves alone what
-                    # the reconcile would not resume by itself.
-                    self.assertTrue(
-                        sup._log_parked_for_person(str(self.dir), TID))
+                    # the reconcile would not resume by itself, and takes
+                    # what it would.
+                    self.assertEqual(
+                        sup._log_parked_for_person(str(self.dir), TID),
+                        bash_state in ('gate-stopped', 'gate-held'))
 
 
 if __name__ == '__main__':
