@@ -1706,9 +1706,34 @@ _gate_entry() {
     # earlier hold, or this check on a run that died before IMPLEMENT) is
     # not approved again — that wrote a second `human-approved` record and
     # replaced a human provenance with `policy`.
-    if [ "$(_gate_manifest_approved "$TICKET_ID" "Ready")" != "pass" ] &&
-      [ -n "$FLOW_SH" ] && [ -f "$FLOW_SH" ]; then
-      bash "$FLOW_SH" "$TICKET_ID" "human-approve" --provenance policy || true
+    # The write is read back, as in auto mode: an approval the manifest
+    # does not record at Ready is a hold, never a logged pass.
+    if [ "$(_gate_manifest_approved "$TICKET_ID" "Ready")" != "pass" ]; then
+      local _c5_cause="" _c5_rc=0 _c5_after
+      if [ -n "$FLOW_SH" ] && [ -f "$FLOW_SH" ]; then
+        bash "$FLOW_SH" "$TICKET_ID" "human-approve" --provenance policy || _c5_rc=$?
+      else
+        _c5_cause="flow.sh not found"
+      fi
+      _c5_after=$(_gate_manifest_approved "$TICKET_ID" "Ready")
+      if [ "$_c5_after" != "pass" ]; then
+        if [ -n "$_c5_cause" ]; then
+          :
+        elif [ -z "${REPOS_ROOT:-}" ]; then
+          _c5_cause="REPOS_ROOT not set, the manifest cannot be read"
+        elif [ "$_c5_after" = "hold-missing-manifest" ]; then
+          _c5_cause="no local manifest for $TICKET_ID"
+        elif [ "$_c5_rc" -ne 0 ]; then
+          _c5_cause="flow.sh human-approve exit $_c5_rc"
+        else
+          _c5_cause="the manifest does not record an approval at stage Ready after flow.sh human-approve"
+        fi
+        _plog "$LOG_FILE" "META" "gate-warn" "warn" "POLICY_APPROVAL_NOT_RECORDED — $_c5_cause"
+        _plog "$LOG_FILE" "GATE" "gate" "fail" "held: default"
+        hb_gate "entry-gate" "fail" "held: default fallback" "{\"cause\":\"policy approval not recorded\"}"
+        _gate_emit_held "default-fallback"
+        return 1
+      fi
     fi
     _plog "$LOG_FILE" "GATE" "gate" "done" "auto-approved"
     hb_gate "entry-gate" "ok" "auto-approved" "{\"complexity\":\"$complexity\",\"autonomy\":\"$autonomy\"}"
@@ -1731,8 +1756,9 @@ _gate_entry() {
 # stages at or before the approval point. rc 1, with the cause on stdout,
 # for every other stage (Review, UAT, Done, Canceled, an unknown word): the
 # approval was cleared when the ticket moved on, and `human-approve` there
-# would set the stage back to Ready. Auto mode only; semi-auto's Check 5 is
-# unchanged.
+# would set the stage back to Ready. Auto mode only: semi-auto's Check 5
+# has no stage guard; it reads its write back and holds the same way
+# (POLICY_APPROVAL_NOT_RECORDED) when the approval is not there.
 _gate_policy_write_stage_ok() {
   local stage="" rc=0
   if declare -f get_ticket_manifest_field >/dev/null 2>&1; then

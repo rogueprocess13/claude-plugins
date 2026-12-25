@@ -5237,6 +5237,41 @@ test_auto_policy_write_not_recorded_holds() {
     }
   done
 }
+# Semi-auto, simple ticket (Check 5): the same rule. A policy approval the
+# gate cannot read back is a hold, never a logged pass.
+test_semi_auto_policy_write_not_recorded_holds() {
+  local out
+  out=$(AUTO_ENTRY_MODE=semi-auto MOCK_FLOW_NO_WRITE=1 _auto_entry simple none)
+  _auto_not_recorded "$out" "the manifest does not record an approval at stage Ready" &&
+    [ "$(_auto_flow_calls "$out")" = "1" ] || {
+    echo "simple/semi-auto, flow.sh wrote nothing: expected a default hold with one gate-warn, got: $out"
+    return 1
+  }
+  out=$(AUTO_ENTRY_MODE=semi-auto MOCK_FLOW_NO_WRITE=1 MOCK_FLOW_RC=13 _auto_entry simple none)
+  _auto_not_recorded "$out" "flow.sh human-approve exit 13" || {
+    echo "simple/semi-auto, flow.sh exit 13: expected a default hold naming the exit code, got: $out"
+    return 1
+  }
+  out=$(AUTO_ENTRY_MODE=semi-auto MOCK_FLOW_NO_WRITE=1 _auto_entry simple nomanifest)
+  _auto_not_recorded "$out" "no local manifest for CRE-47" || {
+    echo "simple/semi-auto, no manifest: expected a default hold naming the missing manifest, got: $out"
+    return 1
+  }
+  # A write that took passes as before, and so does an approval already there.
+  out=$(AUTO_ENTRY_MODE=semi-auto _auto_entry simple none)
+  [ "${out%%|*}" = "0" ] && grep -q '|GATE|gate|done|auto-approved$' <<<"$out" &&
+    grep -q '^MANIFEST=.*"approval_provenance":"policy"' <<<"$out" &&
+    ! grep -q 'POLICY_APPROVAL_NOT_RECORDED' <<<"$out" || {
+    echo "simple/semi-auto, healthy: expected the pass as before, got: $out"
+    return 1
+  }
+  out=$(AUTO_ENTRY_MODE=semi-auto MOCK_FLOW_NO_WRITE=1 _auto_entry simple policy)
+  [ "${out%%|*}" = "0" ] && [ "$(_auto_flow_calls "$out")" = "0" ] &&
+    ! grep -q 'POLICY_APPROVAL_NOT_RECORDED' <<<"$out" || {
+    echo "simple/semi-auto, approved at Ready: expected a pass with no write, got: $out"
+    return 1
+  }
+}
 test_auto_policy_write_flow_failed_holds() {
   local out
   out=$(MOCK_FLOW_NO_WRITE=1 MOCK_FLOW_RC=13 _auto_entry complex none)
@@ -5539,15 +5574,16 @@ test_reapprove_releases_only_an_open_hold() {
   _teardown
   return $ok
 }
-# Semi-auto does not fail closed on the read-back: that is auto mode's rule,
-# and semi-auto is unchanged.
-test_semi_auto_simple_pass_unchanged_when_flow_writes_nothing() {
+# Semi-auto fails closed on the read-back too: with no manifest at all a
+# write that did not take is a hold, not a logged pass.
+test_semi_auto_simple_holds_when_flow_writes_nothing() {
   _setup
   _scaffold_exec_done "simple" "semi-auto" "simple-fix" "${_ws}/simple-fix.md"
   local rc=0 ok=0
   MOCK_FLOW_NO_WRITE=1 _gate_entry >/dev/null 2>&1 || rc=$?
-  [ "$rc" -eq 0 ] && grep -q '|GATE|gate|done|auto-approved$' "$LOG_FILE" &&
-    ! grep -q 'POLICY_APPROVAL_NOT_RECORDED' "$LOG_FILE" || ok=1
+  [ "$rc" -eq 1 ] && ! grep -q 'auto-approved' "$LOG_FILE" &&
+    grep -q '|GATE|gate|fail|held: default$' "$LOG_FILE" &&
+    [ "$(grep -c 'POLICY_APPROVAL_NOT_RECORDED' "$LOG_FILE")" = "1" ] || ok=1
   _teardown
   return $ok
 }
@@ -6040,6 +6076,7 @@ for fn in \
   test_auto_stale_human_approval_with_question_holds_plan_changed \
   test_auto_stale_human_approval_replaced_by_real_flow_sh \
   test_auto_policy_write_not_recorded_holds \
+  test_semi_auto_policy_write_not_recorded_holds \
   test_auto_policy_write_flow_failed_holds \
   test_auto_missing_manifest_fails_closed \
   test_auto_repos_root_unset_fails_closed \
@@ -6056,7 +6093,7 @@ for fn in \
   test_semi_auto_simple_done_line_and_event_unchanged \
   test_semi_auto_simple_releases_only_an_open_hold \
   test_reapprove_releases_only_an_open_hold \
-  test_semi_auto_simple_pass_unchanged_when_flow_writes_nothing \
+  test_semi_auto_simple_holds_when_flow_writes_nothing \
   test_auto_open_question_holds_any_class \
   test_auto_unreadable_question_count_holds_complex \
   test_auto_policy_approval_does_not_cover_open_question \
