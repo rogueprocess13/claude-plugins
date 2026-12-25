@@ -1,0 +1,45 @@
+# Lines written after a ticket's `completed:` outcome line: does the outcome
+# still decide? One table for the three readers of that question.
+#
+#   fleet   fleet-controller's terminal classifier: bash
+#           `_terminal_decision_line` (lib/fleet-detect.sh) and fleetd's
+#           `_TerminalDecisionScan` (fleetd/supervisor.py). It answers "does
+#           this ticket need a worker or a person?", so a new run, a line of
+#           a pipeline phase and a later gate-held, gate-stop or dead-letter
+#           marker each take the outcome's place.
+#   merge   `ticket_pipeline_merge_state` (lib/manifest-read.sh). It answers
+#           "may what waits on this ticket go on?" (blocked-by, epic
+#           readiness, seeds). Only a new run takes the outcome's place.
+#
+# The two agree on every row but the ones marked `void` / `stands`: lines a
+# finished ticket gets with no new run. A person's `/ticket-verify --env uat`
+# writes VERIFY lines and a refused `uat-pass` writes a gate-stop, both on a
+# ticket that is merged and stays merged. Fleet re-reads such a ticket and a
+# worker or a person ends the state; nothing would ever end "not complete"
+# for its dependents, so the merge reader keeps the outcome there. A row
+# whose last outcome is not `completed:` is `void` for the merge reader by
+# its older rule.
+#
+# Columns, TAB-separated: name, fleet (`stands`: the decision line is the
+# last outcome line; `void`: it is not), merge (`stands`: the completed
+# outcome counts; `void`: not-complete), then the log lines without their
+# timestamp, joined by ` ;; `.
+# Run by ticket-auto-pipeline/lib/tests/test-terminal-rule.sh (both bash
+# readers) and fleet-controller/fleetd/tests/test_terminal_rule_table.py.
+nothing after the outcome	stands	stands	META|outcome|info|completed: STEP_6
+token counts	stands	stands	META|outcome|info|completed: STEP_6 ;; META|tokens|info|IMPLEMENT:1/2/3
+a worker exit record	stands	stands	META|outcome|info|completed: STEP_6 ;; META|worker-exit|info|code=0
+a verifier result	stands	stands	META|outcome|info|completed: STEP_6 ;; META|verifier-result|info|{"verdict":"PASS"}
+a maintenance step	stands	stands	META|outcome|info|completed: STEP_6 ;; MAINTENANCE|maintenance|done|clean
+a person's merge note	stands	stands	META|outcome|info|completed: STEP_6 ;; META|manual-merge|info|merged by a person
+a new run starts	void	void	META|outcome|info|completed: STEP_6 ;; META|run-id|info|{"run_id":"r2"}
+a new run starts and works	void	void	META|outcome|info|completed: STEP_6 ;; META|run-id|info|{"run_id":"r2"} ;; META|version|info|1.0.0 ;; APPRAISE|appraise|start|again
+a new run starts and is held	stands	void	META|outcome|info|completed: STEP_6 ;; META|run-id|info|{"run_id":"r2"} ;; GATE|gate|fail|held: complex ticket ;; META|outcome|info|held: human
+a new run starts and completes	stands	stands	META|outcome|info|completed: STEP_6 ;; META|run-id|info|{"run_id":"r2"} ;; IMPLEMENT|implement|done|ok ;; META|outcome|info|completed: STEP_6
+a new run completes, then bookkeeping	stands	stands	META|outcome|info|completed: STEP_6 ;; META|run-id|info|{"run_id":"r2"} ;; META|outcome|info|completed: STEP_6 ;; META|tokens|info|VERIFY:1/2/3
+a verify line with no new run	void	stands	META|outcome|info|completed: STEP_6 ;; VERIFY|verify|start|uat
+a verify result with no new run	void	stands	META|outcome|info|completed: STEP_6 ;; VERIFY|verify|start|uat ;; VERIFY|verify|done|PASS
+a review line with no new run	void	stands	META|outcome|info|completed: STEP_6 ;; PR-REVIEW|find-pr|start|again
+a refused trigger's gate-stop with no new run	void	stands	META|outcome|info|completed: STEP_6 ;; META|gate-stop|fail|VERDICT_GATE_BLOCKED uat-pass
+a gate-held marker with no new run	void	stands	META|outcome|info|completed: STEP_6 ;; META|gate-held|info|h1
+a dead-letter marker with no new run	void	stands	META|outcome|info|completed: STEP_6 ;; META|dead-letter|fail|board

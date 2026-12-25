@@ -291,6 +291,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-planner-artifacts.sh
 	# tracker-local-facts-read-migration
 	bash ticket-auto-pipeline/lib/tests/test-manifest-read.sh
+	bash ticket-auto-pipeline/lib/tests/test-terminal-rule.sh
 	bash ticket-auto-pipeline/lib/tests/test-manifest-write.sh
 	bash ticket-auto-pipeline/lib/tests/test-readiness-waiver.sh
 	bash ticket-auto-pipeline/lib/tests/test-manifest-write-lock.sh
@@ -497,6 +498,7 @@ test-fleetd:
 	@echo "=== fleetd supervisor tests (must run from repo root) ==="
 	python3 -m pytest fleet-controller/fleetd/tests/test_supervisor.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_terminal_trailing_lines.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_terminal_rule_table.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_store.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_phase_dispatch.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_gate_hold.py -v

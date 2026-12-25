@@ -654,7 +654,9 @@ ticket_pipeline_pr_repo() {
 #   not-complete       rc 1  no pipeline log, or its last outcome is not
 #                            `completed:*` (held:/stopped:/dead-letter, or no
 #                            outcome yet — "blocker with no pipeline log yet
-#                            is unsatisfied", ticket-local-manifest spec)
+#                            is unsatisfied", ticket-local-manifest spec),
+#                            or a new run (`META|run-id`) started after its
+#                            last `completed:*` outcome and wrote none yet
 #   no-pr              rc 0  completed, and the log names no PR at all (a
 #                            no-code ticket) — unchanged from before #412
 #   merged             rc 0  completed, and its PR is merged
@@ -770,17 +772,29 @@ _mr_merge_state() { # any_outcome(0|1) tid [workspace]
   fi
   local log_view="$_WZ_PATH"
 
-  local last_outcome
-  last_outcome=$(grep '|META|outcome|info|' "$log_view" 2>/dev/null | tail -1 | _mr_field5) || last_outcome=""
+  local last_outcome_line last_outcome _mr_complete=0
+  last_outcome_line=$(grep -n '|META|outcome|info|' "$log_view" 2>/dev/null | tail -1) || last_outcome_line=""
+  last_outcome=$(printf '%s\n' "${last_outcome_line#*:}" | _mr_field5) || last_outcome=""
   case "$last_outcome" in
-  "completed:"*) ;;
-  *)
-    if [ "$_any_outcome" != 1 ]; then
-      echo "not-complete"
-      return 1
+  "completed:"*)
+    # A run that started after that outcome (`META|run-id`, written at every
+    # run start) has not finished: the ticket is in work again, so nothing
+    # that waits on it goes on until the new run writes its own outcome.
+    # Only a new run does this. Fleet's terminal classifier also drops the
+    # outcome for a phase line or a gate-stop with no new run; a person's
+    # UAT check writes those on a merged ticket, and nothing would end "not
+    # complete" for its dependents. The table of both rules:
+    # lib/tests/fixtures/terminal-rule/table.tsv.
+    if ! tail -n "+$((${last_outcome_line%%:*} + 1))" "$log_view" 2>/dev/null |
+      grep -qE '^[^|]*\|META\|run-id\|'; then
+      _mr_complete=1
     fi
     ;;
   esac
+  if [ "$_mr_complete" != 1 ] && [ "$_any_outcome" != 1 ]; then
+    echo "not-complete"
+    return 1
+  fi
 
   # A `META|pr-created` record that names no pull request number, with no
   # readable record and no `manual-merge|info|not-needed` line after it, is
