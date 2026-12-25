@@ -754,6 +754,9 @@ def cmd_synth(args):
             ok_runs |= {r[0] for r in tsv_rows(os.path.join(out, "res", name)) if len(r) >= 3 and r[2] == "ok"}
     # A unit is reviewed only when every lens units.tsv lists for it ran.
     reviewed = {u for u, lenses in all_lenses.items() if all("%s.%s" % (u, l) in ok_runs for l in lenses)}
+    # A cross run has one lens; its ledger rows carry its id as the unit. Its
+    # id is in `reviewed` for the ledger only: baseline.tsv is written per unit.
+    reviewed |= {c["id"] for c in load_cross() if "%s.%s" % (c["id"], c["lens"]) in ok_runs}
     seen_now = set()
     for f in findings:
         old = ledger.get(f["fp"])
@@ -778,7 +781,7 @@ def cmd_synth(args):
     for fp, row in ledger.items():
         if fp in seen_now or row[3] != "open" or row[5] not in reviewed:
             continue
-        # Not raised again in a unit that was fully reviewed: closed when the
+        # Not raised again in a unit, or by a cross run, that fully ran: closed when the
         # file or the quoted line is gone, left open (and listed) when it is not.
         path, _ = ref_parts(row[7])
         text = clean(read(os.path.join(root, path))) if os.path.isfile(os.path.join(root, path)) else ""
@@ -921,7 +924,7 @@ def cmd_synth(args):
                 md.append("- %s (%d): %s" % (uid, len(paths), ", ".join("`%s`" % p for p in paths)))
     md += ["", "## Against the ledger", ""]
     md.append("- New: %d. Still open from an earlier run: %d. Came back after a fix: %d." % (sum(f["history"] == "new" for f in live), sum(f["history"].startswith("still") for f in live), sum(f["history"] == "came back" for f in live)))
-    md.append("- Open in the ledger, unit reviewed, not raised again (%d): they stay open. Check and close them by hand in `ledger.tsv`." % len(quiet))
+    md.append("- Open in the ledger, unit or cross run reviewed, not raised again (%d): they stay open. Check and close them by hand in `ledger.tsv`." % len(quiet))
     md += ["  - `%s` %s" % (r[7], cell(r[8], 160)) for r in quiet]
     md.append("- Closed because the cited file or the quoted line is gone (%d)." % len(gone))
     md += ["  - `%s` %s" % (r[7], cell(r[8], 160)) for r in gone[:40]]

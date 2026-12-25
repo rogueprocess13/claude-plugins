@@ -426,6 +426,45 @@ _assert "review runs only: the unit whose reviews ran is recorded as reviewed" g
 _assert "review runs only: a verify row alone does not move a unit's baseline" bash -c '! grep -q "^ub	" "$1"' _ "$WORK/state10/baseline.tsv"
 _assert "review runs only: a review that did not run does not move it either, whatever its verify row says" bash -c '! grep -q "^uc	" "$1"' _ "$WORK/state10/baseline.tsv"
 
+# ── Case 11: the ledger rows of a cross run are closed or listed too ────────
+# x1 ran; x2 did not. Each has an open row whose quoted line is gone from the
+# file and one whose quoted line is still there. ua has one whose line is gone.
+S11="$WORK/out11"
+mkdir -p "$S11/res" "$WORK/kit11" "$WORK/state11"
+cp "$WORK/kit/units.tsv" "$WORK/kit11/units.tsv"
+{
+  _row x1 architect '*' 'the whole thing' lib/
+  _row x2 architect '*' 'another one' lib/
+} >"$WORK/kit11/cross.tsv"
+{
+  _row ua.analyzer review ok 0
+  _row ua.analyzer verify ok 0
+  _row ua.qa review ok 0
+  _row ua.qa verify ok 0
+  _row x1.architect review ok 0
+  _row x1.architect verify ok 0
+  _row x2.architect review not_run:malformed -
+  _row x2.architect verify not_run:no-review -
+} >"$S11/results.tsv"
+{
+  _row fpua 2098-01-01 2098-01-01 open P2 ua bug lib/a.sh:3 'unit row, line gone' 'a line that is no longer in the file'
+  _row fpx1gone 2098-01-01 2098-01-01 open P2 x1 design lib/a.sh:3 'cross row, line gone' 'a line that is no longer in the file'
+  _row fpx1here 2098-01-01 2098-01-01 open P2 x1 design lib/a.sh:15 'cross row, line still there' 'echo "the end of a.sh" >/dev/null'
+  _row fpx2gone 2098-01-01 2098-01-01 open P2 x2 design lib/a.sh:3 'row of a cross run that did not run' 'a line that is no longer in the file'
+} >"$WORK/state11/ledger.tsv"
+DEEP_REVIEW_KIT="$WORK/kit11" python3 "$DRLIB" --root "$R" synth --out "$S11" --state "$WORK/state11" --sha "$(git -C "$R" rev-parse HEAD)" --date 2099-04-01 >/dev/null 2>"$WORK/err"
+_assert "cross-run ledger: synth on a hand-written folder runs ($(head -2 "$WORK/err" | tr '\n' ' '))" [ $? -eq 0 ]
+_led() { awk -F'\t' -v fp="$1" '$1 == fp { print $4 }' "$WORK/state11/ledger.tsv"; }
+sed -n '/^## Against the ledger/,/^## /p' "$S11/README.md" >"$WORK/ledger11"
+_assert "cross-run ledger: a unit's row whose line is gone is closed" [ "$(_led fpua)" = fixed ]
+_assert "cross-run ledger: a cross run's row whose line is gone is closed" [ "$(_led fpx1gone)" = fixed ]
+_assert "cross-run ledger: …and listed as closed" grep -q '^  - .*cross row, line gone' "$WORK/ledger11"
+_assert "cross-run ledger: a cross run's row whose line is still there stays open" [ "$(_led fpx1here)" = open ]
+_assert "cross-run ledger: …and is listed as not raised again" grep -q '^  - .*cross row, line still there' "$WORK/ledger11"
+_assert "cross-run ledger: a cross run that did not run closes nothing" [ "$(_led fpx2gone)" = open ]
+_assert "cross-run ledger: …and lists nothing" _hasnt "$WORK/ledger11" 'did not run'
+_assert "cross-run ledger: the baseline holds unit ids only" bash -c '! grep -q "^x" "$1"' _ "$WORK/state11/baseline.tsv"
+
 echo
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
