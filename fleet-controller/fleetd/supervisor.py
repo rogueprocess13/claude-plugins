@@ -3390,6 +3390,10 @@ def _parse_queue_with_malformed(state_dir):
                 except json.JSONDecodeError:
                     malformed.append(line)
                     continue
+                if not isinstance(entry, dict):
+                    # JSON, but no object (`null`, a list, a number).
+                    malformed.append(line)
+                    continue
                 if entry.get('tid', ''):
                     entries.append(entry)
     except OSError:

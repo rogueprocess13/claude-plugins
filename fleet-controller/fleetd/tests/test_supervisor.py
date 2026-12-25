@@ -7280,5 +7280,36 @@ class MergePollCadenceTest(unittest.TestCase):
             self.assertEqual(calls, [])
 
 
+class SpawnQueueParseTest(unittest.TestCase):
+    """`_parse_queue_with_malformed`: a line that is JSON but no object is
+    reported as malformed and never stops the read."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.workspace = Path(self._tmp.name)
+
+    def tearDown(self):
+        _safe_tmp_cleanup(self._tmp)
+
+    def test_a_line_that_is_no_object_is_malformed_not_an_error(self):
+        from fleetd import supervisor as sup_mod
+
+        good = {'tid': 'TST-Q1', 'reason': 'test'}
+        odd = ['null', '[]', '"TST-Q2"', '7', 'true']
+        queue_file = (self.workspace
+                      / f'fleet-{sup_mod.FLEET_INSTANCE_ID}-spawn-queue.jsonl')
+        queue_file.write_text(
+            '\n'.join(odd[:2] + [json.dumps(good)] + odd[2:]) + '\n')
+
+        entries, malformed = sup_mod._parse_queue_with_malformed(
+            str(self.workspace))
+        self.assertEqual(entries, [good])
+        self.assertEqual(malformed, odd)
+        with mock.patch('sys.stderr'):
+            self.assertEqual(
+                list(sup_mod._read_queue_entries(str(self.workspace))),
+                [good])
+
+
 if __name__ == '__main__':
     unittest.main()
