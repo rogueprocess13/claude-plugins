@@ -1030,12 +1030,15 @@ _manifest_update() {
 # of `missing` that is no key of `waived`. The key `*` is the legacy waiver
 # manifest-backfill.sh writes for a ticket that predates the readiness gate;
 # it waives every code but BODY_DRIFT and BODY_UNVERIFIED, which are never
-# waivable (waive_ticket_readiness_code). A jq definition, put in front of
+# waivable (waive_ticket_readiness_code), and FLAG_NEEDS_INFO, which is a
+# person's hold (the live needs-info flag): the wildcard never makes a hold
+# easier to pass. Only seed_ticket_legacy_readiness writes the key, for a
+# ticket with no `ready` object yet. A jq definition, put in front of
 # each status rule below and used as is by dor-semantic.sh, which sources
 # this file. ticket-planner's readers hold the same line
 # (planner-refinement.sh, planner-stop-describe.sh);
 # lib/tests/fixtures/readiness-waiver/table.tsv is run through every copy.
-_MANIFEST_JQ_UNWAIVED='def unwaived: ((.waived // {}) | keys) as $w | (.missing // []) as $m | if ($w | index("*")) != null then [$m[] | select(. == "BODY_DRIFT" or . == "BODY_UNVERIFIED")] else $m - $w end;'
+_MANIFEST_JQ_UNWAIVED='def unwaived: ((.waived // {}) | keys) as $w | (.missing // []) as $m | if ($w | index("*")) != null then [$m[] | select(. == "BODY_DRIFT" or . == "BODY_UNVERIFIED" or . == "FLAG_NEEDS_INFO")] else $m - $w end;'
 
 # set_ticket_readiness <TID> <status|ready|not-ready> <missing_json> <advisory_json> [<extras_json>]
 # Writes a freshly computed readiness verdict (ticket-local-manifest spec).
@@ -1249,8 +1252,51 @@ set_ticket_readiness() {
   return "$write_rc"
 }
 
+# seed_ticket_legacy_readiness <TID>
+# manifest-backfill.sh's one write for a planned ticket that predates the
+# readiness gate: `ready` = ready, nothing missing, and the legacy waiver
+# `*` (by `legacy-backfill`). The only writer of the key `*`. It takes no
+# code, name or reason, and it refuses (rc 3, nothing written) a manifest
+# that already has a `ready` object, checked under the manifest lock: a
+# ticket that was ever scanned or seeded cannot get the wildcard through
+# any function of this file. rc 1: no manifest, or the write failed.
+# This stops a mistaken call and a caller that only runs the libs. It does
+# not stop a process that writes the manifest file itself.
+seed_ticket_legacy_readiness() {
+  local tid="$1"
+  local manifest_path
+  manifest_path=$(get_ticket_manifest_path "$tid" 2>/dev/null) || return 1
+  [ -f "$manifest_path" ] || return 1
+
+  _manifest_lock "$manifest_path" || return 1
+
+  local has_ready
+  has_ready=$(_manifest_jq -r 'if (.ready // null) == null then "no" else "yes" end' "$manifest_path" 2>/dev/null) || has_ready=""
+  if [ "$has_ready" != "no" ]; then
+    _manifest_unlock
+    if [ "$has_ready" = "yes" ]; then
+      echo "manifest-write: ticket $tid already has a readiness record — the legacy waiver is only for a ticket that has none" >&2
+      return 3
+    fi
+    return 1
+  fi
+
+  local content write_rc
+  content=$(_manifest_jq -c --arg checked_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    '.ready = {status: "ready", checked_at: $checked_at, missing: [], advisory: [],
+       waived: {"*": {by: "legacy-backfill", reason: "migration-granted: ticket predates the DoR readiness gate"}}}' \
+    "$manifest_path") || {
+    _manifest_unlock
+    return 1
+  }
+  write_rc=0
+  _manifest_atomic_write "$manifest_path" "$content" || write_rc=$?
+  _manifest_unlock
+  return "$write_rc"
+}
+
 # waive_ticket_readiness_code <TID> <CODE> <by> <reason>
-# The only writer that adds to `ready.waived`. Merges one waiver in and
+# The only writer that adds a named code to `ready.waived`. Merges one waiver in and
 # recomputes `status` from the manifest's own current `ready.missing` against
 # the updated waiver set — never touches `missing`, `advisory`, or any other
 # code's waiver. Serializes under the same manifest lock as
@@ -1268,7 +1314,14 @@ waive_ticket_readiness_code() {
   # BODY_DRIFT and BODY_UNVERIFIED are not waivable (planner-refinement-
   # convergence D6): they say the body itself is in doubt, and the fix is
   # `/ticket-planner resume <INIT> --refresh-bodies`, never a waiver.
+  # The key `*` waives nearly every code at once, so no caller of this
+  # function may write it: it is the backfill's, through
+  # seed_ticket_legacy_readiness.
   case "$code" in
+  "*")
+    echo "manifest-write: '*' cannot be waived here — a waiver names one code (only the legacy backfill writes the wildcard, for a ticket with no readiness record yet)" >&2
+    return 3
+    ;;
   BODY_DRIFT | BODY_UNVERIFIED)
     echo "manifest-write: $code cannot be waived — refresh the body instead (/ticket-planner resume <INIT> --refresh-bodies)" >&2
     return 3

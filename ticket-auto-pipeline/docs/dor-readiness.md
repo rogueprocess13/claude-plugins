@@ -29,7 +29,8 @@ and [`readiness-quality-score` spec](../../openspec/changes/dor-quality-score/sp
 
 `DOR_STATUS` is `not-ready` iff at least one hard code fails and is not waived (`ready.waived` in
 the manifest; the waiver key `*`, which only `manifest-backfill.sh` writes for a ticket that predates
-the gate, waives every code but `BODY_DRIFT` and `BODY_UNVERIFIED`). No score, dimension value, or gap ever affects `DOR_STATUS`.
+the gate, waives every code but `BODY_DRIFT`, `BODY_UNVERIFIED` and `FLAG_NEEDS_INFO`, and
+`dor-check.sh --waive` refuses `*`). No score, dimension value, or gap ever affects `DOR_STATUS`.
 
 A hard code can also leave `missing` through an **audit demotion** (`ready.demoted`, written only by
 `set_ticket_demotions`): it then sits in `advisory` for as long as the body hash is unchanged, and

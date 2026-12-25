@@ -387,13 +387,9 @@ for tid in "${_backfill_readiness_tids[@]}"; do
     continue
   fi
 
-  if ! set_ticket_readiness "$tid" ready '[]' '[]' 2>/dev/null; then
-    echo "$tid: FAIL (could not write readiness)"
-    ready_failed=$((ready_failed + 1))
-    continue
-  fi
-  if ! waive_ticket_readiness_code "$tid" "*" "legacy-backfill" \
-    "migration-granted: ticket predates the DoR readiness gate" 2>/dev/null; then
+  # One write, by the only writer of the wildcard waiver: it refuses a
+  # ticket that got a `ready` object since the check above.
+  if ! seed_ticket_legacy_readiness "$tid" 2>/dev/null; then
     echo "$tid: FAIL (could not write legacy waiver)"
     ready_failed=$((ready_failed + 1))
     continue

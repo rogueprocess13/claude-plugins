@@ -113,9 +113,16 @@ for f in manifest-write.sh dor-semantic.sh; do
 done
 
 # ── 4. the legacy waiver holds across a later scan ───────────────────────────
-_seed RW-90 '[]' '[]'
-set_ticket_readiness RW-90 ready '[]' '[]' >/dev/null 2>&1
-waive_ticket_readiness_code RW-90 "*" legacy-backfill "migration-granted" >/dev/null 2>&1
+mkdir -p "$(dirname "$(_manifest RW-90)")"
+echo "INIT-1" >"$REPOS_ROOT/.ticket-auto/initiatives/_index/RW-90.initiative"
+echo '{"type":"bug","initiative":"INIT-1","blocked_by":[],"dispatch":false}' >"$(_manifest RW-90)"
+rc=0
+seed_ticket_legacy_readiness RW-90 >/dev/null 2>&1 || rc=$?
+if [ "$rc" -eq 0 ] && [ "$(jq -c '[.ready.status, .ready.missing, .ready.advisory, .ready.waived["*"].by, (.ready.checked_at | type)]' "$(_manifest RW-90)")" = '["ready",[],[],"legacy-backfill","string"]' ]; then
+  _ok "the backfill's writer seeds ready with the legacy waiver"
+else
+  _no "the backfill's writer seeds ready with the legacy waiver (rc $rc)"
+fi
 set_ticket_readiness RW-90 not-ready '["AC_VAGUE"]' '[]' >/dev/null 2>&1
 if [ "$(_status RW-90)" = "ready" ] && [ "$(jq -c '.ready.missing' "$(_manifest RW-90)")" = '["AC_VAGUE"]' ]; then
   _ok "a legacy waiver keeps the ticket ready at the next scan; missing still lists the code"
@@ -140,6 +147,50 @@ if [ "$rc" -eq 3 ] && [ "$rc2" -eq 3 ] && [ "$(jq -c '.ready.waived' "$(_manifes
 else
   _no "BODY_DRIFT and BODY_UNVERIFIED are refused as waiver codes (rc $rc, $rc2)"
 fi
+
+# ── 6. who may write the key * ───────────────────────────────────────────────
+# Only the backfill's own writer, and only for a ticket that has no `ready`
+# object yet. Every other caller is refused and nothing is written.
+_seed RW-92 '["AC_VAGUE"]' '[]'
+before=$(cksum <"$(_manifest RW-92)")
+rc=0
+waive_ticket_readiness_code RW-92 "*" someone "why" >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 3 ] && [ "$before" = "$(cksum <"$(_manifest RW-92)")" ] && _ok "waive_ticket_readiness_code refuses the key *" ||
+  _no "waive_ticket_readiness_code refuses the key * (rc $rc)"
+rc=0
+waive_ticket_readiness_code RW-92 "*" legacy-backfill "migration-granted" >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 3 ] && [ "$before" = "$(cksum <"$(_manifest RW-92)")" ] && _ok "also under the backfill's name" ||
+  _no "also under the backfill's name (rc $rc)"
+rc=0
+out=$(bash "$LIB_DIR/dor-check.sh" --waive RW-92 '*' "why" 2>&1) || rc=$?
+[ "$rc" -ne 0 ] && [ "$before" = "$(cksum <"$(_manifest RW-92)")" ] && grep -q "cannot be waived" <<<"$out" &&
+  _ok "dor-check.sh --waive refuses the key *" || _no "dor-check.sh --waive refuses the key * (rc $rc: $out)"
+rc=0
+seed_ticket_legacy_readiness RW-92 >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 3 ] && [ "$before" = "$(cksum <"$(_manifest RW-92)")" ] && _ok "the backfill's writer refuses a ticket that already has a ready object" ||
+  _no "the backfill's writer refuses a ticket that already has a ready object (rc $rc)"
+rc=0
+seed_ticket_legacy_readiness RW-90 >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 3 ] && _ok "and a second run on a ticket it seeded" || _no "and a second run on a ticket it seeded (rc $rc)"
+rc=0
+waive_ticket_readiness_code RW-92 AC_VAGUE someone "why" >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 0 ] && [ "$(_status RW-92)" = "ready" ] && _ok "a waiver by name is unchanged" || _no "a waiver by name is unchanged (rc $rc)"
+
+# ── 7. a needs-info hold under the legacy waiver ─────────────────────────────
+# The readers of the stored status (ticket_is_ready: fleet's stalled-child
+# detector, the epic counts) must see a held ticket as not ready.
+_seed RW-93 '[]' '["*"]'
+jq -c '.flags = ["needs-info"]' "$(_manifest RW-93)" >"$WORK/rw93" && mv "$WORK/rw93" "$(_manifest RW-93)"
+set_ticket_readiness RW-93 not-ready '["FLAG_NEEDS_INFO"]' '[]' >/dev/null 2>&1
+rc=0
+ticket_is_ready RW-93 >/dev/null 2>&1 || rc=$?
+[ "$(_status RW-93)" = "not-ready" ] && [ "$rc" -ne 0 ] && _ok "a needs-info hold under the legacy waiver reads not ready" ||
+  _no "a needs-info hold under the legacy waiver reads not ready (status $(_status RW-93), ticket_is_ready rc $rc)"
+set_ticket_readiness RW-93 ready '[]' '[]' >/dev/null 2>&1
+rc=0
+ticket_is_ready RW-93 >/dev/null 2>&1 || rc=$?
+[ "$(_status RW-93)" = "ready" ] && [ "$rc" -eq 0 ] && _ok "and ready again once the hold is gone" ||
+  _no "and ready again once the hold is gone (status $(_status RW-93), rc $rc)"
 
 echo "---"
 echo "$PASS passed, $FAIL failed"

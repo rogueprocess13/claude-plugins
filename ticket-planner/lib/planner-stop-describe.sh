@@ -512,7 +512,7 @@ _planner_stop_crosscheck_codes() {
 # as the same jq line (the key `*`, a legacy waiver, waives every code but
 # BODY_DRIFT and BODY_UNVERIFIED). Held equal by
 # lib/tests/test-planner-readiness-waiver.sh.
-_PLANNER_STOP_JQ_UNWAIVED='def unwaived: ((.waived // {}) | keys) as $w | (.missing // []) as $m | if ($w | index("*")) != null then [$m[] | select(. == "BODY_DRIFT" or . == "BODY_UNVERIFIED")] else $m - $w end;'
+_PLANNER_STOP_JQ_UNWAIVED='def unwaived: ((.waived // {}) | keys) as $w | (.missing // []) as $m | if ($w | index("*")) != null then [$m[] | select(. == "BODY_DRIFT" or . == "BODY_UNVERIFIED" or . == "FLAG_NEEDS_INFO")] else $m - $w end;'
 
 # Waivable not-ready codes per Refinement child, "<TID>\t<CODE>" each, in
 # epic-children order then code order. SEMANTIC_UNAVAILABLE/UNVERIFIED/STALE
