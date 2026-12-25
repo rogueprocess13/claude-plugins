@@ -75,6 +75,23 @@ ${NOW}|META|run-id|info|T-3-${NOW}-2
 ${NOW}|IMPLEMENT|implement|start|x
 EOF
 
+# T-4 / T-5 / T-6: the implement outcome. The line outcome-label-check.sh
+# records wins over words in the implement agent's own text; with no such
+# line the text is still read.
+_outcome_log() { # <id> <hh> <implement done text> [recorded label]
+  {
+    echo "${YDAY}T$2:00:00Z|META|schema|info|1"
+    echo "${YDAY}T$2:00:00Z|META|run-id|info|$1-${YDAY}T$2:00:00Z-1"
+    echo "${YDAY}T$2:06:00Z|IMPLEMENT|implement|start|x"
+    echo "${YDAY}T$2:30:00Z|IMPLEMENT|implement|done|$3"
+    [ -z "${4:-}" ] || echo "${YDAY}T$2:31:00Z|META|outcome-label|info|$4"
+    echo "${YDAY}T$2:40:00Z|META|outcome|info|completed: STEP_6"
+  } >"$WS/logs/$1-pipeline.log"
+}
+_outcome_log T-4 13 "went fine, not Rough" Smooth
+_outcome_log T-5 14 "outcome: Smooth" Hard
+_outcome_log T-6 15 "outcome: Rough"
+
 echo "=== standup ==="
 out="$(python3 "$REPORT" standup --date "$REF" --workspace "$WS")"
 
@@ -101,6 +118,15 @@ if grep -q '\*\*T-1\*\*' <<<"$held_sec"; then
 else
   pass "a completed ticket is not under Stopped / Held"
 fi
+
+for want in "T-4 Smooth" "T-5 Hard" "T-6 Rough"; do
+  got="$(grep -A3 "^- \*\*${want% *}\*\*" <<<"$done_sec" | grep 'Implementation:' || true)"
+  if [ "$got" = "  - Implementation: ${want#* }" ]; then
+    pass "${want% *}: implementation outcome is ${want#* }"
+  else
+    fail "${want% *}: implementation outcome is ${want#* }" "$got"
+  fi
+done
 
 echo "=== status ==="
 out="$(python3 "$REPORT" status --workspace "$WS")"

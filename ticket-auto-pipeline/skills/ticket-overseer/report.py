@@ -254,12 +254,19 @@ def build_summaries(workspace: str) -> dict[str, TicketSummary]:
             ts = TicketSummary(ticket_id=tid)
             ts.started_at = events[0].ts
 
+            label_recorded = False
             for ev in events:
                 if ev.phase == "META":
                     if ev.step == "title":
                         ts.title = ev.msg
                     elif ev.step == "gate-result":
                         ts.gate_result = ev.msg
+                    elif ev.step == "outcome-label":
+                        # The recorded outcome (outcome-label-check.sh), which
+                        # the merge rule reads; it wins over the agent's text.
+                        if ev.msg.strip() in ("Smooth", "Rough", "Hard"):
+                            ts.implement_outcome = ev.msg.strip()
+                            label_recorded = True
                     elif ev.step == "outcome":
                         ts.outcome = ev.msg
                     elif ev.step == "run-id":
@@ -287,7 +294,8 @@ def build_summaries(workspace: str) -> dict[str, TicketSummary]:
                         ts.phases[ev.phase] = "waiting"
 
                 # Extract outcome details
-                if ev.phase == "IMPLEMENT" and ev.step == "implement" and ev.status == "done":
+                if (ev.phase == "IMPLEMENT" and ev.step == "implement" and ev.status == "done"
+                        and not label_recorded):
                     for word in ["Smooth", "Rough", "Hard"]:
                         if word in ev.msg:
                             ts.implement_outcome = word
