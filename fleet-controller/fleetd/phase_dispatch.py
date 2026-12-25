@@ -2977,7 +2977,9 @@ def _gate_reconcile_held(log_lines, strict=False):
     `strict` (control facts on, control-recorded-facts D7): `log_lines` is
     the bracket of a STEP_3_5 worker this fleetd spawned (empty for an
     adopted one), and no `GATE|reconcile|done` line in it counts as held:
-    only a clean line written inside that bracket advances.
+    only a clean line written inside that bracket advances. Without it a
+    bracket with no such line is not held here; `next_step` still holds it
+    when the worker's result is `fail`.
 
     Mirrors `detect-resume.sh`'s own distinction exactly: `GATE|reconcile|
     done|clean` advances the pipeline, `GATE|reconcile|done|cycle#N|held:
@@ -3088,6 +3090,13 @@ def next_step(table, step_id, result, counters, log_lines=(), is_bug=False,
                 1, loop_decision.gate_stop_code, loop_decision.detail)
         if _gate_reconcile_held(log_lines, strict=reconcile_strict):
             return _hold('gate', 'gate reconcile held again')
+        if (getattr(result, 'result', 'done') == 'fail'
+                and _gate_reconcile_held(log_lines, strict=True)):
+            # A worker that failed and left no reconcile line did not
+            # finish the step; detect-resume.sh reaches STEP_4 only on a
+            # gate pass or a clean reconcile line. A clean exit with no
+            # line still advances while control facts are off.
+            return _hold('gate', 'gate reconcile failed with no result line')
         return _advance('STEP_4', 'gate reconcile clean')
 
     if step_id == 'STEP_4':

@@ -2096,6 +2096,21 @@ class TestNextStep(unittest.TestCase):
         self.assertEqual((r.kind, r.hold_kind), (NEXT_HOLD, 'gate'))
         self.assertEqual(r.resume_step_id, 'STEP_3_5')
 
+    def test_a_failed_gate_reconcile_with_no_result_line_holds(self):
+        """A reconcile worker that failed and wrote no `GATE|reconcile|done`
+        line has not finished the step: it holds, as detect-resume.sh never
+        reaches the implement step from such a log. A clean exit with no
+        line advances as before, and so does a clean line."""
+        failed = PhaseOutcome('fail', '', 'exit-code', 'exit 1')
+        r = next_step(self.table, 'STEP_3_5', failed, {}, log_lines=[])
+        self.assertEqual((r.kind, r.hold_kind), (NEXT_HOLD, 'gate'))
+        self.assertEqual(r.resume_step_id, 'STEP_3_5')
+        r = next_step(self.table, 'STEP_3_5', self._done(), {}, log_lines=[])
+        self.assertEqual((r.kind, r.step_id), (NEXT_ADVANCE, 'STEP_4'))
+        clean = ['2026-09-06T10:00:01Z|GATE|reconcile|done|clean']
+        r = next_step(self.table, 'STEP_3_5', failed, {}, log_lines=clean)
+        self.assertEqual((r.kind, r.step_id), (NEXT_ADVANCE, 'STEP_4'))
+
     def test_gate_reconcile_exhausted_is_terminal(self):
         r = next_step(self.table, 'STEP_3_5', self._done(), {'RECONCILE_CYCLE': 3},
                       log_lines=[])
