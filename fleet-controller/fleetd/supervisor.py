@@ -3554,6 +3554,11 @@ def _remove_consumed_entries(state_dir, consumed_tids, entries=(),
                     except json.JSONDecodeError:
                         kept.append(line)
                         continue
+                    if not isinstance(entry, dict):
+                        # No entry (`null`, a list, a number): kept, as
+                        # the read reports it and never drops it.
+                        kept.append(line)
+                        continue
                     if ((entry.get('tid', '') not in consumed_tids
                          or (seen is not None and entry not in seen))
                             and entry not in entries

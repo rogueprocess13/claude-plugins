@@ -7310,6 +7310,50 @@ class SpawnQueueParseTest(unittest.TestCase):
                 list(sup_mod._read_queue_entries(str(self.workspace))),
                 [good])
 
+    def _odd_queue(self):
+        from fleetd import supervisor as sup_mod
+
+        good = {'tid': 'TST-Q1', 'reason': 'test', 'generation': 1,
+                'timestamp': datetime.now(timezone.utc).isoformat()}
+        queue_file = (self.workspace
+                      / f'fleet-{sup_mod.FLEET_INSTANCE_ID}-spawn-queue.jsonl')
+        queue_file.write_text(
+            'null\n[]\n' + json.dumps(good) + '\n7\n')
+        return queue_file
+
+    def test_the_rewrite_keeps_such_a_line_and_drops_the_consumed_one(self):
+        from fleetd import supervisor as sup_mod
+
+        queue_file = self._odd_queue()
+        sup_mod._remove_consumed_entries(str(self.workspace), {'TST-Q1'})
+        self.assertEqual(queue_file.read_text().splitlines(),
+                         ['null', '[]', '7'])
+
+    def test_a_started_ticket_leaves_the_queue_beside_such_lines(self):
+        """The whole pass: the valid entry is started once and is gone from
+        the queue, so a second pass starts nothing."""
+        from fleetd import supervisor as sup_mod
+
+        queue_file = self._odd_queue()
+        sup = sup_mod.Supervisor(
+            state_dir=str(self.workspace),
+            pidfile=str(self.workspace / 'test.pid'),
+            spawn_enabled=True, max_concurrent=1, cycle_interval=5)
+        cmd = _make_worker_cmd(sleep_secs=0)
+        try:
+            with mock.patch('sys.stderr'):
+                self.assertEqual(list(sup._consume_queue(cmd_override=cmd)),
+                                 ['TST-Q1'])
+                self.assertEqual(queue_file.read_text().splitlines(),
+                                 ['null', '[]', '7'])
+                _wait_children_exited(sup)
+                sup._reap_children()
+                self.assertEqual(list(sup._consume_queue(cmd_override=cmd)),
+                                 [])
+        finally:
+            _wait_children_exited(sup)
+            sup._reap_children()
+
 
 class DispatchRequestBodyTest(unittest.TestCase):
     """POST /dispatch and POST /stop: what the handler does with the body.
