@@ -2519,6 +2519,41 @@ test_stop_kill_refused_pins_not_killed() {
   return 0
 }
 
+# The stop file names the ticket before its worker is killed: a fleetd cycle
+# that sees the dead worker between the kill and the end of the stop must
+# find the pin.
+test_stop_pins_before_the_kill() {
+  local ws
+  ws=$(_setup_workspace)
+  sleep 30 &
+  local worker_pid=$!
+  echo "{\"tid\":\"CRE-102\",\"pid\":\"${worker_pid}\",\"generation\":1,\"started_at\":\"2026-08-18T00:00:00Z\",\"reason\":\"planned-dispatch from INIT-42\"}" >"$ws/CRE-102-run.json"
+
+  # The stand-in is defined after the source: sourcing loads the real one.
+  bash -c "
+    source '$LIB_DIR/fleet-dispatch.sh'
+    fleet_kill_pipeline() {
+      cat '$ws/stop-INIT-42.json' >'$ws/seen-at-kill' 2>/dev/null
+      return 1
+    }
+    fleet_stop_initiative 'INIT-42' 'test' '$ws' 2>&1
+  " >/dev/null 2>&1 || true
+  kill "$worker_pid" 2>/dev/null || true
+
+  jq -e '.tickets | index("CRE-102") != null' "$ws/seen-at-kill" >/dev/null 2>&1 || {
+    echo "stop file at kill time: $(cat "$ws/seen-at-kill" 2>/dev/null || echo none)" >&2
+    rm -rf "$ws"
+    return 1
+  }
+  jq -e '.tickets == ["CRE-102"]' "$ws/stop-INIT-42.json" >/dev/null 2>&1 || {
+    echo "final stop-file tickets: $(cat "$ws/stop-INIT-42.json")" >&2
+    rm -rf "$ws"
+    return 1
+  }
+  rm -rf "$ws"
+  return 0
+}
+
 # F6: a kill that returns success without terminating (kill-unverified
 # survivor) is pinned, never reported killed.
 test_stop_unverified_survivor_pinned_not_killed() {
@@ -3040,6 +3075,7 @@ _run "stop_children_query_failure_degrades" test_stop_children_query_failure_deg
 _run "stop_purge_flock_failure_aborts" test_stop_purge_flock_failure_aborts
 _run "stop_purge_keeps_entry_appended_at_lock_time" test_stop_purge_keeps_entry_appended_at_lock_time
 _run "stop_kill_refused_pins_not_killed" test_stop_kill_refused_pins_not_killed
+_run "stop_pins_before_the_kill" test_stop_pins_before_the_kill
 _run "stop_unverified_survivor_pinned_not_killed" test_stop_unverified_survivor_pinned_not_killed
 _run "stop_dead_worker_without_queue_entry_pinned" test_stop_dead_worker_without_queue_entry_pinned
 _run "stop_children_query_failure_pins_incomplete_workspace_logs" test_stop_children_query_failure_pins_incomplete_workspace_logs

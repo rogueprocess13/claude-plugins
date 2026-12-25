@@ -1474,6 +1474,30 @@ _fleet_stop_initiative_locked() {
   # resurrect a ticket of a stopped epic.
   local killed="[]" killed_list="" pinned="[]" pinned_list=""
   local run_file run_data run_tid run_reason run_pid
+  # Pin first: the stop-file names every ticket of the kill loop before the
+  # first kill, so a fleetd cycle that sees a worker die inside this stop
+  # finds the pin. Step 3 writes the file again with the full list.
+  local pre_list="" pre_existing="[]" pre_tickets
+  for run_file in "${state_dir}"/*-run.json; do
+    [ -f "$run_file" ] || continue
+    run_data=$(cat "$run_file" 2>/dev/null || true)
+    run_tid=$(echo "$run_data" | jq -r '.tid // empty' 2>/dev/null)
+    run_reason=$(echo "$run_data" | jq -r '.reason // empty' 2>/dev/null)
+    [ -z "$run_tid" ] && continue
+    if grep -qE "(planned-dispatch|campaign-resume) from ${epic_id}( |$)" <<<"$run_reason"; then
+      pre_list="${pre_list}${run_tid}"$'\n'
+    fi
+  done
+  if [ -n "$pre_list" ]; then
+    if _fleet_is_stopped "$workspace" "$epic_id"; then
+      pre_existing=$(jq -c '.tickets // []' "$(_fleet_epic_stop_file "$workspace" "$epic_id")" 2>/dev/null || echo "[]")
+    fi
+    pre_tickets=$(printf '%s' "$pre_list" | jq -R -s -c --argjson p "$purged" --argjson e "$pre_existing" \
+      '($p + $e + (split("\n") | map(select(length > 0)))) | unique' 2>/dev/null || echo "")
+    if [ -n "$pre_tickets" ]; then
+      _fleet_stop_write "$workspace" "$epic_id" "$pre_tickets" "$reason"
+    fi
+  fi
   for run_file in "${state_dir}"/*-run.json; do
     [ -f "$run_file" ] || continue
     run_data=$(cat "$run_file" 2>/dev/null || true)
