@@ -7150,6 +7150,8 @@ class Recorder:
             marked = not (facts.class_gate_seen and facts.questions_gate_seen)
             facts.class_gate_seen = True
             facts.questions_gate_seen = True
+            # As `_gate_now` judged this gate, before its own observation.
+            unreleased = facts.open_unreleased() > 0
         self._observe(tid, obs, 'boundary', generation, position,
                       at_gate=True, marked=marked)
         if intent.get('exit') != 0 or self._managed:
@@ -7169,6 +7171,11 @@ class Recorder:
         content = getattr(plan, 'content_id', None) if getattr(
             plan, 'ok', False) else None
         if need == POLICY:
+            if unreleased:
+                # `_gate_now` answered `mismatch` (an open key no person
+                # released holds in every mode): no policy approval here
+                # either, in the facts or in the ledger.
+                return
             with self._lock:
                 facts.approval = (POLICY, content)
             job = Job('plan', tid, {

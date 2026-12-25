@@ -780,6 +780,39 @@ class Gate(unittest.TestCase):
             'mismatch')
         self.assertEqual(rec.health()['gate_unreleased_hold'], 1)
 
+    def test_a_gate_held_for_an_unreleased_key_approves_nothing(self):
+        # The worker took the bullets out, so today's count is 0 and the
+        # bash gate passes; the keys fleetd recorded stay open. The answer
+        # is `mismatch`, and what the drain writes agrees with it: no
+        # policy approval of the plan, in memory, in the file, in the
+        # ledger or after a restart. Twice: the second gate finds the
+        # approval already `none`, so no clear note follows it.
+        for gates in ((2,), (2, 3)):
+            with self.subTest(gates=gates):
+                env = _env(self)
+                rec = _started(env, 'auto')
+                self.assertEqual(len(_open_keys(rec)), 2)
+                env.write_notes('simple', b'\n## Open Questions\n')
+                for gen in gates:
+                    obs = env.obs()
+                    self.assertEqual(obs.get('open_count'), 0)
+                    self.assertEqual(
+                        rec.gate(TID, 'entry-gate', 0, gen, 'STEP_2_5', obs),
+                        'mismatch')
+                    rec.drain_once()
+                self.assertEqual(len(_open_keys(rec)), 2)
+                self.assertEqual(env.policies('plan-approval'), [])
+                self.assertEqual(rec.facts_of(TID)['approval'],
+                                 (f.NONE, None))
+                self.assertIsNone(rec.facts_of(TID)['policy_plan'])
+                self.assertEqual(env.facts_file()['CONTROL_APPROVAL'],
+                                 'none')
+                again = _recorder(env)
+                again.drain_once()
+                self.assertNotEqual(
+                    (again.facts_of(TID)['approval'] or (f.NONE,))[0],
+                    f.POLICY)
+
     def test_released_keys_leave_today_s_rule(self):
         # Released: today's rule over the open bullets applies again (a
         # person's approval in the manifest passes it).
