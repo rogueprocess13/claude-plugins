@@ -2731,21 +2731,36 @@ def _worker_gen_file(state_dir, tid, phase, generation):
 
 
 def _last_run_id_for_generation(state_dir, tid, generation):
-    """The last `META|run-id` line's run_id, iff its `gen` matches.
+    """The run a worker of `generation` belongs to, for its cost event: the
+    last `META|run-id` line's run_id when that line's `gen` matches, or
+    when the run is still open (no `META|outcome` line after it, the rule
+    of `_open_run_id`). Else None.
 
-    A generation mismatch (a stale run-id line from a prior generation
-    still sitting as "last" due to a race) yields `None` rather than
-    mis-attributing a cost event to the wrong run (design.md Decision 3).
+    A run has one `META|run-id` line and can have several generations:
+    each phase spawn takes a new one, and a restart inside an open run
+    writes no second line. So the generation alone left those workers'
+    cost events without a run. A last line of another generation whose run
+    has ended is not this worker's run (a worker that ended before it
+    wrote its own line): None, as design.md Decision 3 has it, rather than
+    a cost on the wrong run. What decides there is the outcome line, not
+    the generation. Known gap: a worker of a later generation that itself
+    wrote the outcome of the run it resumed still gets None.
     """
     log_file = _pipeline_log_path(state_dir, tid)
     read = _worker_file.log_lines_path(log_file)
     if not read.ok:
         return None
+    closed = False
     for line in reversed(read.data):
         parts = line.split('|', 4)
-        if len(parts) == 5 and parts[1] == 'META' and parts[2] == 'run-id':
+        if len(parts) != 5 or parts[1] != 'META':
+            continue
+        if parts[2] == 'outcome':
+            closed = True
+        elif parts[2] == 'run-id':
             payload = _worker_file.json_object(parts[4])
-            if payload is None or payload.get('gen') != generation:
+            if payload is None or (closed
+                                   and payload.get('gen') != generation):
                 return None
             run_id = payload.get('run_id')
             return run_id if isinstance(run_id, str) else None

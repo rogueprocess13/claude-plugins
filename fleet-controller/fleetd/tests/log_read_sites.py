@@ -13,6 +13,11 @@ exactly what the plain read returned, line counts and offsets included.
 
 Record again only on purpose, from a checkout that still has the old
 readers: recording from the new code would compare the code with itself.
+
+One answer in the file was changed by hand, with its rule and not with its
+read: `supervisor._last_run_id_for_generation` for the second generation
+asked on the four `open-*` fixtures (an open run now names its id for a
+worker of any generation; it was null).
 """
 import contextlib
 import io

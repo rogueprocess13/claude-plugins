@@ -776,3 +776,54 @@ class BracketSliceTest(_StateDirTest):
                     sup._advance_phase_dispatch_locked(
                         'TST-B1', entry, 0, 'exit')
         self.assertEqual(seen.exception.lines, [self.OWN])
+
+
+class CostEventRunIdTest(_StateDirTest):
+    """A cost event names the run its worker belongs to: the open run,
+    whatever generation opened it."""
+
+    def _log(self, *lines):
+        (self.state / 'TST-C1-pipeline.log').write_text(
+            ''.join(f'2026-01-01T00:00:0{i}Z|{line}\n'
+                    for i, line in enumerate(lines)))
+
+    def _run_id(self, generation):
+        return sup_mod._last_run_id_for_generation(
+            str(self.state), 'TST-C1', generation)
+
+    @staticmethod
+    def _run(run_id, gen):
+        return 'META|run-id|info|' + json.dumps(
+            {'run_id': run_id, 'gen': gen})
+
+    def test_a_later_generation_of_an_open_run_gets_its_id(self):
+        self._log('META|schema|info|1', self._run('R-1', 1),
+                  'IMPLEMENT|implement|waiting|')
+        self.assertEqual(self._run_id(1), 'R-1')
+        self.assertEqual(self._run_id(4), 'R-1')
+
+    def test_a_closed_run_of_another_generation_is_not_named(self):
+        self._log(self._run('R-1', 1), 'META|outcome|info|completed: ok')
+        self.assertIsNone(self._run_id(2))
+        self.assertEqual(self._run_id(1), 'R-1')
+
+    def test_an_open_run_after_a_closed_one(self):
+        self._log(self._run('R-1', 1), 'META|outcome|info|stopped: x',
+                  self._run('R-2', 2), 'VERIFY|verify|waiting|')
+        self.assertEqual(self._run_id(3), 'R-2')
+
+    def test_a_line_that_names_no_run_gives_none(self):
+        self._log('META|run-id|info|not json')
+        self.assertIsNone(self._run_id(1))
+        self._log('META|run-id|info|{"run_id": 7, "gen": 1}')
+        self.assertIsNone(self._run_id(2))
+
+    def test_the_event_carries_the_open_run(self):
+        self._log(self._run('R-1', 1), 'IMPLEMENT|implement|waiting|')
+        events = []
+        with mock.patch.object(sup_mod, '_append_runs_event',
+                               side_effect=lambda d, e: events.append(e)):
+            sup_mod._record_cost_event(str(self.state), 'TST-C1', 3,
+                                       'IMPLEMENT', 0.25)
+        self.assertEqual([(e['run_id'], e['gen']) for e in events],
+                         [('R-1', 3)])
