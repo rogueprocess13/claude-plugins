@@ -31,7 +31,14 @@
 #                                            (param: an invalid `## Parameters` row of a
 #                                            contract initiative; valid rows are skipped)
 #                                            rc 0, 1 cannot read
-#   planner_specify_gate <INIT>              rc 0 clear, 3 at least one open decision
+#   planner_specify_decisions_unasked <INIT> O<n>\t<line_no> for every `variant` line
+#                                            under a `### O<n>` heading the scan reads
+#                                            whose subsection holds no marker the scan
+#                                            takes: the agent wrote that the outcome needs
+#                                            a person, in a form that cannot be asked.
+#                                            rc 0, 1 cannot read
+#   planner_specify_gate <INIT>              rc 0 clear, 3 at least one open decision,
+#                                            unasked outcome marker
 #                                            or open parameter row (planner_params_scan,
 #                                            contract initiatives only), 1 cannot scan. Writes no phase line; its
 #                                            only write is one deduplicated
@@ -98,7 +105,9 @@ _planner_specify_proposal() {
 
 # _planner_specify_awk <file> — the one scan pass. Prints
 #   T<TAB>O<n><TAB><line_no><TAB><question>   for a taken decision
-#   S<TAB><line_no><TAB><reason>               for a tripwire line
+#   S<TAB><line_no><TAB><reason>[<TAB>O<n>]    for a tripwire line; a `variant`
+#                                              line under a first `### O<n>`
+#                                              heading also names that outcome
 #   H<TAB>O<n><TAB><title>                     for each first `### O<n>` heading
 #   A<TAB>O<n><TAB><line_no><TAB><form><TAB><text>
 #                                              for an answered or deferred line
@@ -234,7 +243,7 @@ _planner_specify_awk() {
         sub(/^`+/, "", d)
         if (d == o) break
       }
-      if (variant_head(d)) print "S\t" NR "\tvariant"
+      if (variant_head(d)) print "S\t" NR "\tvariant\t" (sub_state == "ok" ? cur : "")
       else print "S\t" NR "\tprose"
     }
   ' <"$1"
@@ -312,6 +321,24 @@ planner_specify_decisions_stray() {
   return 0
 }
 
+# planner_specify_decisions_unasked <INIT> — the outcomes the agent marked as
+# needing a person in a form the scan refuses, with no marker it takes in the
+# same subsection: `O<n>\t<line_no>`, file order. The same awk pass as the
+# scan. No text of the line is printed: it is never asked as a question.
+planner_specify_decisions_unasked() {
+  local init="$1" p rc=0 raw
+  p=$(_planner_specify_proposal "$init") || rc=$?
+  [ "$rc" -eq 2 ] && return 0
+  [ "$rc" -eq 0 ] || return 1
+  raw=$(_planner_specify_awk "$p") || return 1
+  # shellcheck disable=SC2016  # awk program, not shell
+  printf '%s\n' "$raw" | LC_ALL=C awk -F'\t' '
+    $1 == "T" { taken[$2] = 1; next }
+    $1 == "S" && $3 == "variant" && $4 != "" { n++; oid[n] = $4; ln[n] = $2 }
+    END { for (i = 1; i <= n; i++) if (!(oid[i] in taken)) print oid[i] "\t" ln[i] }'
+  return 0
+}
+
 # _planner_specify_tripwire <INIT> <proposal> — write the warn line once per
 # proposal sha8. Never fails the gate.
 _planner_specify_tripwire() {
@@ -377,15 +404,17 @@ _planner_open_gap_tripwire() {
 }
 
 planner_specify_gate() {
-  local init="$1" p rc=0 open params
+  local init="$1" p rc=0 open params unasked
   p=$(_planner_specify_proposal "$init") || rc=$?
   [ "$rc" -eq 2 ] && return 0
   [ "$rc" -eq 0 ] || return 1
   open=$(planner_specify_decisions_scan "$init") || return 1
+  unasked=$(planner_specify_decisions_unasked "$init") || return 1
   params=$(_planner_specify_params_open "$init") || return 1
   _planner_specify_tripwire "$init" "$p"
   _planner_open_gap_tripwire "$init" "$p" "$params"
   [ -n "$open" ] && return 3
+  [ -n "$unasked" ] && return 3
   [ -n "$params" ] && return 3
   return 0
 }
@@ -420,12 +449,15 @@ _planner_open_gap_report_facts() {
 
 planner_specify_halt_report() {
   local init="$1" state_dir="$2" pos="${3:-Review}" open params n m oid h lno q gap_asked gap_held
+  local unasked k=0
   open=$(planner_specify_decisions_scan "$init") || return 1
+  unasked=$(planner_specify_decisions_unasked "$init") || return 1
   params=$(_planner_specify_params_open "$init") || return 1
   n=0
   m=0
   [ -n "$open" ] && n=$(printf '%s\n' "$open" | grep -c .)
   [ -n "$params" ] && m=$(printf '%s\n' "$params" | grep -c .)
+  [ -n "$unasked" ] && k=$(printf '%s\n' "$unasked" | grep -c .)
   # planner-open-gap-overlap (design D7), only under its marker: whether an
   # open row was asked by the Open Gaps rule, and the held-back rows.
   gap_asked=0
@@ -435,7 +467,9 @@ planner_specify_halt_report() {
     _planner_open_gap_report_facts "$init" "$params"
   fi
   if [ "$pos" = "Crosscheck" ]; then
-    echo "Consensus left $((n + m)) decision(s) open — this is a second stop, after Consensus and before Crosscheck."
+    echo "Consensus left $((n + m + k)) decision(s) open — this is a second stop, after Consensus and before Crosscheck."
+  elif [ $((n + m)) -eq 0 ] && [ "$k" -gt 0 ]; then
+    echo "Specify marked ${k} business outcome(s) as needing a person's decision, in a form the planner cannot ask."
   elif [ "$m" -gt 0 ] && [ "$gap_asked" -gt 0 ]; then
     echo "Specify is waiting on ${n} business decision(s) and ${m} parameter value(s) — the plan could not source them, or sourced them only from its own notes where the sealed intent left them open."
   elif [ "$m" -gt 0 ]; then
@@ -453,6 +487,19 @@ planner_specify_halt_report() {
   # whitespace and would collapse it): key is field 1, question field 6.
   if [ -n "$params" ]; then
     printf '%s\n' "$params" | awk -F'\t' '{ printf "  %s  %s\n", $1, $6 }'
+  fi
+  # A decorated marker under an outcome with no marker the scan takes: the
+  # line is named, never quoted, and the exact form is given.
+  if [ "$k" -gt 0 ]; then
+    if [ $((n + m)) -gt 0 ]; then
+      echo ""
+      echo "${k} more outcome(s) are marked ${PLANNER_SPECIFY_MARKER} in a form the planner cannot ask:"
+    fi
+    while IFS=$'\t' read -r oid lno; do
+      printf '  %s  proposal.md line %s\n' "$oid" "$lno"
+    done <<<"$unasked"
+    echo "Write each as one line that starts exactly with: **Outcome:** ${PLANNER_SPECIFY_MARKER} — <question>"
+    echo "(nothing before it: no list mark, quote mark or code span), or replace it with the decided outcome."
   fi
   if [ -n "$gap_held" ]; then
     echo ""

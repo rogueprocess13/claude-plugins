@@ -1019,18 +1019,32 @@ if [ "$parents" = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" ] && [ "$labels" = "[]"
 else
   fail "parentId/labels" "parents=$parents labels=$labels"
 fi
+# Each created body ends with its own create marker line (a fresh nonce per
+# create, so a later run can find the ticket of a lost answer). Every byte
+# before that line is the composed body and is the same in both runs.
+_marker_re='^<!-- ticket-planner create nonce=[0-9a-f]{32} -->$'
+_unmarked() { grep -vE "$_marker_re" "$1"; }
 same=1
+marked=1
 for t in CRE-11 CRE-12 CRE-13 CRE-14; do
   f1="${I1}/tickets/${t}/planner/body.md"
   f2="${I2}/tickets/${t}/planner/body.md"
-  if [ ! -s "$f1" ] || ! cmp -s "$f1" "$f2"; then
+  if [ ! -s "$f1" ] || [ "$(_unmarked "$f1")" != "$(_unmarked "$f2")" ]; then
     same=0
     fail "byte-identical body.md for $t" "$(diff "$f1" "$f2" 2>&1 | head -5)"
   fi
+  m1=$(tail -n 1 "$f1")
+  m2=$(tail -n 1 "$f2")
+  if ! [[ "$m1" =~ $_marker_re ]] || ! [[ "$m2" =~ $_marker_re ]] || [ "$m1" = "$m2" ] ||
+    [ "$(grep -cE "$_marker_re" "$f1")" != 1 ]; then
+    marked=0
+    fail "create marker of $t" "run1='$m1' run2='$m2'"
+  fi
 done
 [ "$same" = 1 ] && pass "all 4 bodies byte-identical across the two runs"
-d1=$(grep issueCreate "${R1}/stub/requests.jsonl" | jq -r '.variables.input.description' | sha256sum)
-d2=$(grep issueCreate "${R2}/stub/requests.jsonl" | jq -r '.variables.input.description' | sha256sum)
+[ "$marked" = 1 ] && pass "each body ends with one create marker line, with its own nonce per run"
+d1=$(grep issueCreate "${R1}/stub/requests.jsonl" | jq -r '.variables.input.description' | grep -vE "$_marker_re" | sha256sum)
+d2=$(grep issueCreate "${R2}/stub/requests.jsonl" | jq -r '.variables.input.description' | grep -vE "$_marker_re" | sha256sum)
 [ "$d1" = "$d2" ] && pass "the descriptions sent to Linear are byte-identical too" || fail "sent descriptions" "differ"
 grep -qxF -- '- Blocked by CRE-12 — Finance can export invoices' "${I1}/tickets/CRE-13/planner/body.md" &&
   pass "c-ui's Related Tickets names b-api's created id" || fail "related in body.md" "$(cat "${I1}/tickets/CRE-13/planner/body.md")"

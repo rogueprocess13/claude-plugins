@@ -143,9 +143,19 @@ Every entity-creating phase (EpicGen, StoryGen, TicketGen) follows a three-step 
 
 1. **Record intent** — `planner_record_intent` writes a JSON file to `.intents/{entity_key}.json` with status `"intent"`. Call BEFORE the Linear API call. Idempotent: if intent already exists, this is a no-op.
 2. **Check existence** — `planner_entity_exists` checks if the intent file has status `"created"`. If so, the entity was already created — skip the API call.
-3. **Mark created** — `planner_entity_mark_created` writes the Linear ID and sets status `"created"`. Call AFTER a successful Linear API call.
+3. **Mark created** — `planner_entity_mark_created` writes the Linear ID and sets status `"created"` (temp file, then rename). Call AFTER a successful Linear API call and check its result: when it fails, the phase writes a `fail` line and stops.
 
-A crash between step 1 and step 3 produces exactly one entity on resume: the intent file exists with status `"intent"`, `planner_entity_exists` returns false, and the phase re-executes the API call. The deterministic entity key prevents duplicates.
+Between steps 1 and 2 Epic Gen and Ticket Gen call `planner_entity_prepare_create`. It gives each create one marker line, `<!-- ticket-planner create nonce=<32 hex> -->`, which the phase appends as the last line of the description. The nonce and the time it was stored (`create_nonce`, `create_nonce_at`) are in the intent file before the create call is sent.
+
+A crash, or a lost answer, between step 1 and step 3 leaves the intent at status `"intent"`, and that status does not say whether the tracker made the issue. So the next run does not create at once. For an open intent that holds a nonce, `planner_entity_prepare_create` reads the team's issues created at or after the stored time (`planner_linear_find_marked_issues`, read-only) and looks for the exact marker line in their descriptions:
+
+| The lookup finds | Result |
+|---|---|
+| one issue with the line | It is adopted: the intent becomes `"created"` with that id, the state log gets `META\|entity-adopt\|info\|<key> <ID>`, and the phase takes its normal "already exists" path (for a ticket: `body.md`, the baseline and `planner_ticketgen_manifest_ensure`). |
+| no issue with the line | Nothing was made. The intent gets a new nonce and the phase creates. |
+| two or more, or no complete answer from the tracker | The phase writes a `fail` line and creates nothing. Run again when the tracker answers; with two marked issues, keep one first. |
+
+A title never adopts an issue, and neither does a marker in an issue created before the nonce was stored (the same rule as the epic cleanup sweep). Limits: an intent written before this version has no nonce and is created as before; when this host's clock is ahead of the tracker's, the issue of a lost answer looks older than its nonce and is not adopted, which is the behaviour before this version (a second issue); the lookup reads every issue the team got since the nonce's time, at most 40 pages of 50. The marker line is why two runs over the same specs give bodies that are byte-identical except for that last line.
 
 ## Contracts
 
@@ -258,6 +268,15 @@ The first answer wins: a decision that is no longer open refuses a later answer 
 `artifacts/answers/round-N.json`, never to state.log, and from proposal.md it reaches
 the Review, Consensus and Epic Gen agents and the Linear epic.
 
+**A marker the gate cannot ask.** The agent sometimes writes the marker as a list item, in a
+quote or a code span, as `**Outcome**:`, or with no separator before the question. When such a
+line stands under a `### O<n>` heading that has no marker in the exact form, the gate stops too:
+the agent said the outcome needs a person. The halt and the describer (one `note` question, id
+`unasked-O<n>-L<line>`) name the line and the exact form and quote nothing from it. Edit the line
+to the exact form, or to the decided outcome, then resume; answering the note alone releases
+nothing. The same line elsewhere (outside `## Business Outcomes`, under another heading) is only
+the `META|specify-gate|warn` line.
+
 **Trade-off.** Only the Outcome line changes. Who and Need stay as Specify wrote them,
 often "Not specified". Review and Consensus see the decision and may refine them. This
 avoids re-running Specify.
@@ -338,7 +357,7 @@ value is a change to text:
 |---|---|
 | Answer before Review | Intake rewrites the row. Consensus uses the registry Value in specs. Crosscheck then blocks any spec literal that no closed row declares, so a spec still holding the old suggestion fails with `PARAM_LITERAL`. |
 | Answer at the second stop | Same path: Crosscheck runs on the decided registry. |
-| Changing a decided value before Epic Gen | Tuning row: edit the row and the specs. Must-ask row: reopen it and answer it, then edit the specs. Crosscheck catches a spec left behind. |
+| Changing a decided value before Epic Gen | Tuning row: edit the row and the specs. Must-ask row: reopen it and answer it, then edit the specs. Crosscheck catches a spec left behind: after it passed, the draft readiness gate runs it again when a spec changed since the gate's last run. |
 | Changing a value after tickets exist | Manual: edit the row, the specs and the Linear tickets, or use re-plan (`Regenerate`), which regenerates undispatched Backlog tickets. Crosscheck does not run after Epic Gen, so nothing checks a post-creation edit. |
 | Specify re-run after answers | The prompt keeps `human:` rows verbatim. A dropped or altered row fails its anchor, reopens, and is asked again with the earlier answer as a hint. |
 
@@ -401,6 +420,17 @@ second stop) does not change.
 checks `artifacts/intent.md` (`planner_intent_verified_copy`): grill-me's own
 `grill-seal.sh verify` must pass, and its Content-Hash must equal the hash in
 `META|intent|done`. No grill-me file changes, and no sealed intent changes by a byte.
+`planner_intent_record` applies the same check before it writes that line, with the hash
+the gate read: `plan` copies the file first, and a copy that is missing, edited or sealed
+with another hash gets no provenance line (the run stops; run the gate again). So the file
+that every phase agent reads is the file the gate accepted, also when the source file
+changed between the gate and the copy.
+
+The verifier validates the last line of the exact form
+`**Content-Hash:** sha256:<64 hex>` and hashes only the bytes before it. The planner's
+check therefore reads the hash from that line alone, and refuses (`edited`) a copy with
+any line that is not blank after it: a second hash line written another way is not the
+seal, and text after the seal is covered by no hash.
 
 | Check result | What the rule does |
 |---|---|
@@ -838,8 +868,11 @@ repo has it, then `develop` (local or `origin/develop`), then the `origin/HEAD` 
 then `master`. One shared answer is persisted and recorded as
 `META|base-branch-source|done|detected:<repo>=<branch>,...`. With no pinned repos the base is
 `BASE_BRANCH` (`...|done|project`), else `develop` (`...|done|default`). `BASE_BRANCH` is read when
-Epic Gen first resolves the base; the persisted answer is reused after that. An invalid
-`BASE_BRANCH` is ignored. A repo listed in `REPO_ENV_BRANCHES` (an environment repo, whose
+Epic Gen first resolves the base; the persisted answer is reused after that. A base name follows
+the directive checker's rule (lowercase letters, digits and `. _ / -`, at most 99 characters): an
+explicit base that breaks it, or a `BASE_BRANCH` with an uppercase letter or over 99 characters
+when no base is explicit, fails with `BASE_BRANCH_INVALID`, and an `origin/HEAD` target of that
+kind resolves to nothing. Any other invalid `BASE_BRANCH` is ignored. A repo listed in `REPO_ENV_BRANCHES` (an environment repo, whose
 branches are environments; `lib/env-branches.sh`, a copy of ticket-auto-pipeline's) is left out
 of the detection and of the check of an explicit base: it gets no epic branch, and its tickets use
 its work branch. When only such repos are pinned, the base is the no-repo answer. Repos that disagree
@@ -864,10 +897,12 @@ When an initiative carries the `Regenerate` flag (set to `true` in the Planner C
 
 1. Reads aggregated feedback JSONs from `{initiative_dir}/feedback/`.
 2. Computes confidence drift from predicted vs actual outcomes.
-3. Regenerates tickets still in `Backlog` and not present in the spawn queue.
+3. Regenerates tickets still in `Backlog` and not dispatched. `planner_replan_eligible_tickets` reads this from each created ticket's local manifest: `dispatch` is not `true` and `stage` is absent or `Backlog`. A ticket whose manifest cannot be read is left unchanged.
 4. Dispatched, in-progress, and completed tickets are left unchanged and reported as such.
 5. Validates the regenerated dependency set remains acyclic.
 6. Aggregates each feedback file's `summary.readiness_gaps` (`planner_readiness_gaps_compute`) into a `META|replan-readiness-gaps` entry. Report-only: it surfaces gate-stop and no-test-user patterns from fleet-controller's readiness-gap scan, and never feeds confidence adjustment, ticket selection or dependency validation.
+
+Replan mode is read from `skills/ticket-planner/references/replan.md`, which SKILL.md loads only when the mode is `replan` (through `lib/planner-skill-ref.sh`). Its first step is one bash block: `planner_replan_flag_is_set`, `planner_feedback_status`, `planner_feedback_read_all`, `planner_drift_compute`, `planner_readiness_gaps_compute` and `planner_replan_eligible_tickets`. Its last step runs `planner_replan_validate_deps` and `planner_replan_record`. The agent writes only the regenerated Planner Context blocks. Drift is `confidence_actual` minus `confidence_predicted`, so overconfidence is a negative number, and the average is systematic below −0.15.
 
 **Regenerate is an explicit flag, not a default.** Reading feedback on every re-plan would make planner output depend on execution history in ways that are hard to reason about. Requiring the flag makes feedback ingestion a deliberate act with a visible trigger.
 
@@ -1654,7 +1689,12 @@ individually, so a held ticket does not stop its ready siblings from
 dispatching. The planner itself is stricter: while any child is not ready,
 Refinement halts (no `Refinement|gate|done`, no retry-budget consumption —
 same "content decision, not a transient failure" treatment as a Crosscheck
-halt) and the run does not advance to Completed.
+halt) and the run does not advance to Completed. Refinement judges the epic
+manifest's `children[]` only, so the gate also fails when a ticket this
+initiative created (an intent file with status `created`) is not in that
+list: it adds the ticket when the epic manifest takes it, and the next run
+judges it. An epic with no children and no created ticket passes and is not
+stamped.
 
 A halt prints a report per not-ready ticket: its deterministic codes, its
 round, each semantic finding with its quote and label (`Blocking (new)`,
@@ -2050,7 +2090,7 @@ The router never reasons about content. Phases never mutate state directly (they
 | `PLANNER_IDEA_MAX_LENGTH` | 2000 | Maximum idea length in chars (truncated with warning) |
 | `PLANNER_TSORT_TIMEOUT` | 30 | Seconds before timing out dependency graph sort |
 | `PLANNER_PHASE_TIMEOUT` | 600 | Seconds before timing out a hung phase agent |
-| `PLANNER_REQUIRE_INTENT` | false | When `true`, raw idea strings are refused — `plan` must be given a grill-me intent file |
+| `PLANNER_REQUIRE_INTENT` | false | When `true`, raw idea strings are refused — `plan` must be given a grill-me intent file. With any value, `plan` refuses a one-word argument that looks like a file path (ends in `.md`, or starts with `./`, `../`, `/` or `~/`) when no such file exists: `intent file not found`, not a plan built on the path as the idea (`planner_intent_gate_check_require`) |
 | `PLANNER_CONSENSUS_QUESTION_STOP` | false | When `true` at the first Consensus dispatch, writes the `consensus-questions-v1` marker: Open Questions become owner questions that stop the run before Crosscheck. See [Owner questions stop the run before Crosscheck](#owner-questions-stop-the-run-before-crosscheck) |
 | `PLANNER_OPEN_GAP_OVERLAP` | false | When `true` at the first Specify dispatch, writes the `open-gap-overlap-v1` marker: a must-ask parameter row that only the planner's own notes settle, where the sealed intent left it open, is asked at the Specify stop. See [Open Gaps](#open-gaps-a-guess-the-owner-left-open-is-asked) |
 | `PLANNER_DECISIONS_SECTION` | false | When `true` at a `pre … Crosscheck` dispatch before Crosscheck first starts, writes the `decisions-section-v1` marker: ticket bodies get `## Decisions`, the epic `## Initiative decisions`, and the create gate a counts line. See [Decisions](#decisions-how-each-one-was-settled) |
@@ -2186,6 +2226,15 @@ to look for it (#222).
 scope, `specify.json` is missing or unreadable — an initiative whose Specify ran before
 ticket-planner 0.44.0 has none. Audit the scope by hand, then accept it the same way, or
 re-run Specify.
+
+`CROSSCHECK_FAMILY_MISSING <function>` (blocking) means a check family's function is not defined,
+so that family did not run. Every family ships with the plugin: update or reinstall it, then
+resume.
+
+`CROSSCHECK_FAMILY_ERROR <function> exited <rc> …` (blocking) means a family stopped with an error
+and printed no finding, so it did not finish. The message ends with the first line the family
+wrote to stderr (for example an unset `REPOS_ROOT` or a missing artifacts directory). Fix what it
+names, then resume.
 
 `--accept CODE:"reason"` is **`resume` only**, same restriction as `--create` — a
 finding can only be accepted after Crosscheck has reported it. It is parsed and
@@ -2373,8 +2422,9 @@ violated (never retry).
 
 A question back is never an answer. The script does not touch `state.log`,
 `artifacts/` or the answers round: the open round stays open and its question stays
-pending. When `phase_running` is true a phase is running and the plan may still change;
-say so next to the answer.
+pending. `phase_running` is always `false`: no phase takes a lock, so the script cannot
+tell that a phase is running. The key stays in the object for callers that read it.
+`snapshot_unstable` is the sign that files changed while they were copied.
 
 ## Planned-Entry Gate Dormancy
 

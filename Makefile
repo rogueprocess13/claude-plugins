@@ -647,6 +647,8 @@ test-planner:
 	bash ticket-planner/lib/tests/test-planner-config-durability.sh
 	bash ticket-planner/lib/tests/test-planner-transitions.sh
 	bash ticket-planner/lib/tests/test-planner-generation.sh
+	bash ticket-planner/lib/tests/test-planner-ticketgen-manifest.sh
+	bash ticket-planner/lib/tests/test-planner-entity-adopt.sh
 	bash ticket-planner/lib/tests/test-planner-replan.sh
 	bash ticket-planner/lib/tests/test-planner-jq16-empty-input.sh
 	bash ticket-planner/lib/tests/test-planner-integration.sh
@@ -705,6 +707,8 @@ test-planner:
 	bash ticket-planner/lib/tests/test-planner-body-drift.sh
 	bash ticket-planner/lib/tests/test-planner-stop-describe.sh
 	bash ticket-planner/lib/tests/test-planner-specify-decisions.sh
+	bash ticket-planner/lib/tests/test-planner-spec-validate.sh
+	bash ticket-planner/lib/tests/test-planner-signals-block.sh
 	bash ticket-planner/lib/tests/test-planner-specify-params.sh
 	bash ticket-planner/lib/tests/test-planner-decisions-report.sh
 	bash ticket-planner/lib/tests/test-planner-decisions-section.sh

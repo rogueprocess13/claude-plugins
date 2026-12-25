@@ -167,6 +167,22 @@ if [ "$(echo "$m" | jq -r '.questions[0].binding + " " + (.questions[0].options 
 else
   fail "PROJECT_GATE: options are the candidate plus __none__" "$m"
 fi
+planner_config_set "$INIT" "no-project" "true"
+if [ "$(reason_of "$INIT")" != "PROJECT_GATE" ]; then
+  pass "PROJECT_GATE: an answered gate is no longer asked"
+else
+  fail "PROJECT_GATE: an answered gate is no longer asked" "$(reason_of "$INIT")"
+fi
+# A log written before the gate had a line of its own still describes.
+fresh_root shape-project-old
+halt_fixture_init project-gate "$INIT" >/dev/null
+planner_state_write "$INIT" "EpicGen" "project" "fail" \
+  "no project configured but team project 'Ledgerly' matches this initiative — confirm with --project 'Ledgerly' or opt out with --no-project"
+if [ "$(reason_of "$INIT")" = "PROJECT_GATE" ]; then
+  pass "PROJECT_GATE: the earlier fail line still describes"
+else
+  fail "PROJECT_GATE: the earlier fail line still describes" "$(reason_of "$INIT")"
+fi
 
 fresh_root shape-refinement
 halt_fixture_init refinement "$INIT" >/dev/null
@@ -245,12 +261,21 @@ else
   fail "RUNNING: an interrupted phase needs only a resume" "$(planner_stop_describe "$INIT")"
 fi
 
+# Nothing takes a phase lock. A file with that name and a live PID in it (left
+# by hand) decides nothing: the gate's stop is described, and a state init is
+# not refused.
 echo "$$" >"$(planner_state_log "$INIT").phase-lock"
 _halt_done "$INIT" Discovery Architecture Specify Review Consensus Crosscheck
-if [ "$(planner_stop_describe "$INIT")" = "REASON=RUNNING" ]; then
-  pass "RUNNING: a live phase lock wins over any gate"
+got=$(planner_stop_describe_json "$INIT" | jq -r '.reason')
+if [ "$got" = "CREATE_GATE" ]; then
+  pass "a file named like a phase lock does not hide the gate's stop"
 else
-  fail "RUNNING: a live phase lock wins over any gate" "$(planner_stop_describe "$INIT")"
+  fail "a file named like a phase lock does not hide the gate's stop" "reason=${got}"
+fi
+if planner_state_init "$INIT" "idea" >/dev/null 2>&1; then
+  pass "a file named like a phase lock does not refuse planner_state_init"
+else
+  fail "a file named like a phase lock does not refuse planner_state_init" "rc=$?"
 fi
 rm -f "$(planner_state_log "$INIT").phase-lock"
 
@@ -462,6 +487,45 @@ else
     pass "SPECIFY_DECISION: an answered decision is not asked; all answered → REASON=RUNNING"
   else
     fail "SPECIFY_DECISION: an answered decision is not asked; all answered → REASON=RUNNING" "partial=${got} all=$(planner_stop_describe "$INIT")"
+  fi
+
+  # A marker the scan refuses, under an outcome with no exact marker: the
+  # stop is described with one note question that names the line and quotes
+  # nothing from it.
+  if ! declare -f planner_specify_decisions_unasked >/dev/null 2>&1; then
+    fail "SPECIFY_DECISION unasked marker: tests" "planner_specify_decisions_unasked missing"
+  else
+    specify_fixture sd-unasked <<<"${SD_PROPOSAL/'**Outcome:** NEEDS_HUMAN_DECISION: how often is the export run?'/'- **Outcome:** NEEDS_HUMAN_DECISION — SECRETWORD how often?'}"
+    m=$(planner_stop_describe_json "$INIT")
+    lno=$(grep -n 'SECRETWORD' "$(planner_initiative_dir "$INIT")/artifacts/proposal.md" | cut -d: -f1)
+    got=$(echo "$m" | jq -r '.reason + " " + ([.questions[] | .id + "=" + .binding] | join(" "))')
+    scan=$(planner_specify_decisions_open "$INIT")
+    h1=$(printf '%s\n' "$scan" | awk -F'\t' '$1 == "O1" { print $2 }')
+    if [ "$got" = "SPECIFY_DECISION decision-O1-${h1}=specify-answer:O1 unasked-O3-L${lno}=note" ]; then
+      pass "SPECIFY_DECISION unasked marker: one note question after the open decisions"
+    else
+      fail "SPECIFY_DECISION unasked marker: one note question after the open decisions" "$got (line ${lno})"
+    fi
+    if echo "$m" | jq -e --arg l "line ${lno} " '.questions[1] | (.text | contains($l)) and (.text | contains("SECRETWORD") | not) and ((.options // []) | length == 0)' >/dev/null; then
+      pass "SPECIFY_DECISION unasked marker: the note names the line, quotes nothing from it, has no options"
+    else
+      fail "SPECIFY_DECISION unasked marker: the note names the line, quotes nothing from it, has no options" "$(echo "$m" | jq -c '.questions[1]')"
+    fi
+    planner_stop_describe "$INIT" >"${WORK}/sdu.hold"
+    parsed=$(bash "$HOLD_PARSER" --phase PLANNER --return-file "${WORK}/sdu.hold" 2>&1)
+    if [ $? -eq 0 ] && [ "$(printf '%s' "$parsed" | jq -r '.reason')" = "SPECIFY_DECISION" ]; then
+      pass "SPECIFY_DECISION unasked marker: block parses as a valid v2 human-hold"
+    else
+      fail "SPECIFY_DECISION unasked marker: block parses as a valid v2 human-hold" "$parsed"
+    fi
+    # Alone (the exact marker of O1 answered): still a stop, with the note only.
+    answer_line O1
+    got=$(planner_stop_describe_json "$INIT" | jq -r '.reason + " " + ([.questions[].binding] | join(" "))')
+    if [ "$got" = "SPECIFY_DECISION note" ]; then
+      pass "SPECIFY_DECISION unasked marker: alone it is still the stop"
+    else
+      fail "SPECIFY_DECISION unasked marker: alone it is still the stop" "$got"
+    fi
   fi
 
   # Only at Review: the same proposal at Consensus asks nothing.

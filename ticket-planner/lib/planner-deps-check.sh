@@ -15,6 +15,11 @@
 #
 # Sourceable library — no set -euo pipefail.
 
+if ! declare -f planner_signals_block >/dev/null 2>&1; then
+  # shellcheck source=planner-signals-block.sh
+  source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/planner-signals-block.sh"
+fi
+
 # ── External (cross-initiative) blocked-by references ─────────────────────────
 
 # A `blocked-by` target may name a ticket *outside* the current initiative by its
@@ -66,6 +71,15 @@ planner_deps_check_acyclic() {
 
   if [ -z "$pairs" ]; then
     return 0 # No edges — trivially acyclic
+  fi
+
+  # A ticket that depends on itself is a cycle of one. tsort reads the pair
+  # "a a" as "node a exists", not as an edge, so it is checked here.
+  local self_dep
+  self_dep=$(awk '$1 == $2 { print $1; exit }' <<<"$pairs")
+  if [ -n "$self_dep" ]; then
+    echo "planner-deps-check: cycle detected in dependency graph: ${self_dep} depends on itself" >&2
+    return 1
   fi
 
   # Run tsort with timeout to prevent unbounded hang on malformed graphs.
@@ -212,8 +226,8 @@ planner_branch_directive_recommend() {
     slug=$(basename "$spec_file" .md)
     count=$((count + 1))
 
-    # Extract Signals JSON block (```json ... ```)
-    signals=$(sed -n '/```json/,/```/p' "$spec_file" 2>/dev/null | sed '1d;$d' | jq -e . 2>/dev/null || echo "{}")
+    # The Signals block: the first fence under `## Signals`, read as an object.
+    signals=$(planner_signals_block "$spec_file" 2>/dev/null | jq -ce 'select(type == "object")' 2>/dev/null || echo "{}")
 
     # Extract blocked_by, defaulting to empty array. No Specify-phase output
     # observed in practice ever populates Signals.blocked_by — the canonical,
@@ -221,9 +235,10 @@ planner_branch_directive_recommend() {
     # comma-separated list including zero or more `blocked-by:<sibling-slug>`
     # entries (the same format Ticket Gen reads to set the real Linear
     # `blocked-by:{ID}` label). Falling back to that line when Signals is
-    # empty means this recommender sees the same dependency graph Ticket Gen
-    # will actually create — instead of a chain depth of 0 on every real
-    # initiative and a shared-branch directive that never fires.
+    # empty means this recommender sees the `## Labels` edges Ticket Gen will
+    # create (not the test-data synthesis and ownership sidecar edges that
+    # planner_ticketgen_deps_json adds) — instead of a chain depth of 0 on
+    # every real initiative and a shared-branch directive that never fires.
     blocked_by=$(echo "$signals" | jq -r '.blocked_by // []' 2>/dev/null)
     if [ "$blocked_by" = "[]" ] || [ -z "$blocked_by" ]; then
       # The Labels line's own formatting is not consistent across initiatives
