@@ -3420,16 +3420,35 @@ class KillResult:
         return f'KillResult(success={self.success}, method={self.method!r}, error={self.error!r})'
 
 
-def _record_start_ticks(tid, state_dir, pid):
+def _record_start_ticks(tid, state_dir, pid, found=None):
     """Start ticks from the ticket's run record, when that record names
-    `pid`. None when there is no record, another pid, or no ticks in it."""
+    `pid`. None when there is no record, another pid, or no ticks in it.
+
+    The record is `<tid>-run.json`, or for a phase worker
+    `<tid>-<phase>-run.json` (`_run_registry_file`): the ticket's own is
+    read first, then the phase records by name, and the first that names
+    `pid` (and no other ticket) answers. `found`: a list that gets that
+    record's path.
+    """
+    state = Path(state_dir)
+    names = [state / f'{tid}-run.json']
     try:
-        data = json.loads((Path(state_dir) / f'{tid}-run.json').read_text())
-        if int(data.get('pid', 0)) != int(pid):
-            return None
-    except (OSError, ValueError, TypeError, AttributeError):
-        return None
-    return _spawn_backend.parse_start_ticks(data.get('start_ticks'))
+        names += sorted(state.glob(f'{glob.escape(str(tid))}-*-run.json'))
+    except (OSError, ValueError):
+        pass
+    for name in names:
+        try:
+            data = json.loads(name.read_text())
+            if int(data.get('pid', 0)) != int(pid):
+                continue
+            if data.get('tid') not in (None, tid):
+                continue
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+        if found is not None:
+            found.append(name)
+        return _spawn_backend.parse_start_ticks(data.get('start_ticks'))
+    return None
 
 
 def _signal_process_group(pid, sig, start_ticks=None):
@@ -6464,8 +6483,10 @@ class Supervisor:
             # An adopted worker is not this fleetd's child: its handle comes
             # from the run record, start ticks included when the record has
             # them, so a reused pid reads as gone.
+            records = []
             if not _pid_is_alive(entry['pid'], _record_start_ticks(
-                    entry['tid'], self._state_dir, entry['pid'])):
+                    entry['tid'], self._state_dir, entry['pid'],
+                    found=records)):
                 # Preserve the last-known generation before deleting the
                 # registry entry — same continuity contract as scan_registry's
                 # stale-deletion path (see _write_last_generation). Without
@@ -6477,12 +6498,15 @@ class Supervisor:
                 # A late `phase-spawn` record when the spawn's own is
                 # missing (control-recorded-facts D4; flag on only).
                 self._facts_reaped(entry['tid'], entry)
-                # Clear the stale registry file too.
+                # Clear the stale registry file too, and the phase
+                # worker's record when that is the one that named the pid.
                 run_file = self._state_dir / f"{entry['tid']}-run.json"
-                try:
-                    run_file.unlink()
-                except OSError:
-                    pass
+                for stale in [run_file] + [r for r in records
+                                           if r != run_file]:
+                    try:
+                        stale.unlink()
+                    except OSError:
+                        pass
                 removed.append(entry['tid'])
                 if self._adopted_exit_owes_reconcile_locked(entry['tid']):
                     non_terminal_tids.append(entry['tid'])

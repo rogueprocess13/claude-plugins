@@ -827,3 +827,81 @@ class CostEventRunIdTest(_StateDirTest):
                                        'IMPLEMENT', 0.25)
         self.assertEqual([(e['run_id'], e['gen']) for e in events],
                          [('R-1', 3)])
+
+
+class PhaseRunRecordTicksTest(_StateDirTest):
+    """The start ticks of an adopted worker are also found in a phase
+    worker's run record (`<tid>-<phase>-run.json`), so a pid that now
+    names another process reads as gone and is never signalled."""
+
+    def _phase_record(self, tid, pid, ticks, phase='verify'):
+        path = self.state / f'{tid}-{phase}-run.json'
+        path.write_text(json.dumps({
+            'tid': tid, 'pid': str(pid), 'generation': 1,
+            'started_at': _iso(), 'reason': 'test', 'phase': phase,
+            'start_ticks': str(ticks)}))
+        return path
+
+    def test_the_ticks_come_from_the_record_that_names_the_pid(self):
+        self._phase_record('TST-T1', 4242, 111, phase='implement')
+        self._phase_record('TST-T1', 4343, 222, phase='verify')
+        state = str(self.state)
+        self.assertEqual(sup_mod._record_start_ticks('TST-T1', state, 4343),
+                         222)
+        self.assertEqual(sup_mod._record_start_ticks('TST-T1', state, 4242),
+                         111)
+        self.assertIsNone(sup_mod._record_start_ticks('TST-T1', state, 1))
+        self.assertIsNone(sup_mod._record_start_ticks('TST-T', state, 4343))
+
+    def test_the_ticket_record_is_read_first(self):
+        (self.state / 'TST-T2-run.json').write_text(json.dumps({
+            'tid': 'TST-T2', 'pid': '4242', 'start_ticks': '5'}))
+        self._phase_record('TST-T2', 4242, 6)
+        self.assertEqual(
+            sup_mod._record_start_ticks('TST-T2', str(self.state), 4242), 5)
+
+    def test_a_record_of_another_ticket_is_not_used(self):
+        path = self.state / 'TST-T3-verify-run.json'
+        path.write_text(json.dumps({
+            'tid': 'TST-T9', 'pid': '4242', 'start_ticks': '5'}))
+        self.assertIsNone(
+            sup_mod._record_start_ticks('TST-T3', str(self.state), 4242))
+
+    def test_the_poll_drops_a_pid_that_is_another_process_now(self):
+        other = _own_sleeper('TST-T4')
+        self.addCleanup(_end, other)
+        record = self._phase_record(
+            'TST-T4', other.pid, sup_mod._pid_start_time(other.pid) + 7)
+        sup = self._supervisor()
+        sup._children.add('TST-T4', other.pid, 1, adopted=True)
+        with mock.patch.object(sup_mod, '_notify_worker_event'), \
+                mock.patch.object(sup, 'reconcile_orphaned_tickets'), \
+                mock.patch('builtins.print'):
+            sup.poll_adopted_workers()
+        self.assertIsNone(sup._children.get('TST-T4'))
+        self.assertFalse(record.exists())
+        self.assertIsNone(other.poll())
+
+    def test_the_poll_keeps_a_live_phase_worker(self):
+        worker = _own_sleeper('TST-T5')
+        self.addCleanup(_end, worker)
+        record = self._phase_record(
+            'TST-T5', worker.pid, sup_mod._pid_start_time(worker.pid))
+        sup = self._supervisor()
+        sup._children.add('TST-T5', worker.pid, 1, adopted=True)
+        sup.poll_adopted_workers()
+        self.assertIsNotNone(sup._children.get('TST-T5'))
+        self.assertTrue(record.exists())
+
+    def test_a_kill_does_not_signal_a_pid_that_is_another_process_now(self):
+        other = _own_sleeper('TST-T6')
+        self.addCleanup(_end, other)
+        self._phase_record(
+            'TST-T6', other.pid, sup_mod._pid_start_time(other.pid) + 7)
+        with mock.patch('sys.stderr'):
+            result = sup_mod.kill_worker('TST-T6', other.pid, 1,
+                                         str(self.state), grace_secs=0.2)
+        self.assertTrue(result.success, result.error)
+        time.sleep(0.3)
+        self.assertIsNone(other.poll(),
+                          'a process the record does not name was signalled')
