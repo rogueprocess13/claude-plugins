@@ -261,9 +261,27 @@ _body_without_section() {
   ' <<<"$body"
 }
 
-# _has_section_ac <body> — true if body has atomic acceptance criteria
+# _has_section_ac <body> — true if body has atomic acceptance criteria.
+# A body with a `## Acceptance Criteria` heading (any case, text may follow
+# on the line) must hold, under one such heading and before the next `# ` or
+# `## ` heading, at least one line that is not a placeholder. Placeholder
+# lines: blank, a heading, a lone dash/bullet/rule or empty checkbox, and
+# bare TBD/TODO/N/A/none or a lone `{...}` token (any case, optional final
+# dot), also after a bullet or a checkbox. Text elsewhere in the body never
+# fills an empty section. A body without the heading keeps the loose rules
+# below.
 _has_section_ac() {
-  local body="$1"
+  local body="$1" content
+  if grep -qiP '^##[ \t]*acceptance criteria' <<<"$body" 2>/dev/null; then
+    content=$(awk '
+      { line = tolower($0) }
+      line ~ /^##[ \t]*acceptance criteria/ { f = 1; next }
+      f && /^##?([ \t]|$)/ { f = 0 }
+      f && !/^#/ { print }
+    ' <<<"$body" | grep -viP '^\s*((-|\*|_|–|—)+\s*)?(\[[ x]?\]\s*)?(\{[^}]*\}|TBD|TODO|N/?A|none)?\.?\s*$' 2>/dev/null || true)
+    [ -n "$content" ]
+    return
+  fi
   # Acceptance Criteria heading OR at least one checkbox line (- [ ] or - [x])
   if grep -qiP '(acceptance criteria|##\s*Acceptance)' <<<"$body" 2>/dev/null; then
     return 0
