@@ -204,11 +204,11 @@ In a two-user deployment steps 3 to 6 go through the spawner (`bin/spawner-run`)
 
 #### Generation Fencing (`{tid}-fence`)
 
-Kill writes a fence marker recording the fenced generation. `flow.sh` — the single chokepoint for every Linear mutation — consults the fence before any API call:
+Kill writes a fence marker recording the fenced generation. `flow.sh`, which makes every stage and flag change of a ticket, consults the fence before it writes the manifest or an outbox event, and `emit_event` (`ticket-auto-pipeline/lib/events.sh`) makes the same check for its own caller. `flow.sh` calls no tracker; the tracker gets its projection later, from the outbox. The rule is `check_generation_fence` in `ticket-auto-pipeline/lib/fence-check.sh`:
 
 | Scenario | Behavior |
 |----------|----------|
-| `caller_gen <= fenced_gen` | **Refuse** (exit 10, no Linear call) |
+| `caller_gen <= fenced_gen` | **Refuse** (exit 10, no manifest or outbox write) |
 | `caller_gen > fenced_gen` | **Allow** (current generation) |
 | No fence marker | **Unrestricted** (backward compatible) |
 | Fenced ticket, no generation token, `FLEET_WORKER_PID` set (a fleetd worker) | **Refuse** (exit 9, fail-closed) |
