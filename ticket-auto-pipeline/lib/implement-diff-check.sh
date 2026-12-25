@@ -2,7 +2,13 @@
 # implement-diff-check.sh — the writer of the `IMPLEMENT|commit-push|skip|`
 # contract (review finding DET-IP-9).
 #
-# Usage: implement-diff-check.sh --base-ref <REF> [--log-file <LOG>] <WORKTREE>...
+# Usage: implement-diff-check.sh --base-ref <REF|per-repo> [--log-file <LOG>] <WORKTREE>...
+#
+# --base-ref per-repo: each worktree against its own repo's branch for the
+# ticket, repo_base_ref_for_worktree (lib/env-branches.sh; BASE_BRANCH,
+# BRANCH_SOURCE and TICKET_ENV from the caller's environment, an environment
+# repo from REPO_ENV_BRANCHES). With no environment repo that is
+# origin/$BASE_BRANCH for every worktree, as before.
 #
 # ticket-pr-review's no-diff exemption keys on `IMPLEMENT|commit-push|skip|`
 # (a verification-only ticket legitimately produces no PR), but nothing ever
@@ -28,7 +34,7 @@
 set -eo pipefail
 
 _idc_usage() {
-  echo "Usage: implement-diff-check.sh --base-ref <REF> [--log-file <LOG>] <WORKTREE>..." >&2
+  echo "Usage: implement-diff-check.sh --base-ref <REF|per-repo> [--log-file <LOG>] <WORKTREE>..." >&2
   exit 2
 }
 
@@ -58,15 +64,26 @@ implement_diff_check() {
   done
   [ -n "$base_ref" ] && [ $# -ge 1 ] || _idc_usage
 
-  local wt
+  local wt ref refs=""
   for wt in "$@"; do
     if ! git -C "$wt" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
       echo "implement-diff-check: not a git checkout: $wt" >&2
       return 2
     fi
   done
+  if [ "$base_ref" = per-repo ]; then
+    # shellcheck source=env-branches.sh
+    declare -f repo_base_ref_for_worktree >/dev/null 2>&1 ||
+      source "$(dirname "${BASH_SOURCE[0]}")/env-branches.sh"
+    env_branches_parse
+  fi
   for wt in "$@"; do
-    if _idc_has_diff "$wt" "$base_ref"; then
+    ref="$base_ref"
+    if [ "$base_ref" = per-repo ]; then
+      ref=$(repo_base_ref_for_worktree "$wt") || ref="origin/${BASE_BRANCH:-develop}"
+    fi
+    case ", $refs, " in *", $ref, "*) ;; *) refs="${refs:+$refs, }$ref" ;; esac
+    if _idc_has_diff "$wt" "$ref"; then
       echo "IMPLEMENT_DIFF=present"
       return 0
     fi
@@ -74,7 +91,7 @@ implement_diff_check() {
 
   echo "IMPLEMENT_DIFF=none"
   if [ -n "$log" ]; then
-    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|IMPLEMENT|commit-push|skip|no source diff against ${base_ref} — verification-only ticket, nothing to commit or push" >>"$log"
+    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|IMPLEMENT|commit-push|skip|no source diff against ${refs} — verification-only ticket, nothing to commit or push" >>"$log"
   fi
   return 4
 }

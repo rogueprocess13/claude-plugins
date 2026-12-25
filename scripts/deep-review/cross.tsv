@@ -1,0 +1,12 @@
+# cross.tsv — review runs that cut across units (scripts/deep-review/deep-review.sh).
+# One line per run: <id><TAB><lens><TAB><unit id prefixes, comma-separated, or *><TAB><title><TAB><scope: where to start reading>.
+# A full review runs them all. A monthly review runs one when a selected unit's id starts
+# with one of its prefixes (* goes with any selected unit).
+a1	architect	u01,u02,u03,u04,u05,u06,u07	ticket-auto-pipeline as a whole	ticket-auto-pipeline/ (start: CLAUDE.md, plugin-overview.md, skills/ticket-flow/workflow.json, skills/ticket-flow/dispatch-table.json, lib/)
+a2	architect	u08,u09,u10	fleet-controller as a whole	fleet-controller/ (start: CLAUDE.md, docs/fleet-controller.md, docs/phase-transitions.md, fleetd/supervisor.py, fleetd/state_files.tsv, lib/)
+a3	architect	u11,u12	ticket-planner as a whole	ticket-planner/ (start: CLAUDE.md if present, skills/ticket-planner/SKILL.md and its references/, lib/planner-router.sh, lib/planner-state.sh)
+a4	architect	u13	grill-me and the shared plumbing every plugin copies	grill-me/ and the shared files (hooks/sync-contract.sh, lib/lib-sync-check.sh, lib/plugin-root.sh, requires.tsv in each plugin; scripts/tests/test-shared-copies.sh)
+a5	architect	*	the seams between the plugins	the contracts one plugin writes and another reads: Planner Context block, Branch Directive, local ticket and epic manifests, the outbox, the pipeline log, the spawn queue, feedback JSON (start: root CLAUDE.md "Ecosystem architecture", ticket-auto-pipeline/docs/branch-directive-schema.md, ticket-auto-pipeline/pipeline-log-format.md)
+b1	big-picture	u11,u12,u13	journey: a business idea becomes planned tickets	grill-me then ticket-planner (start: root README.md and CLAUDE.md, each plugin's README.md, openspec/specs/ under the specs root)
+b2	big-picture	u01,u02,u03,u04,u05,u06,u07	journey: one ticket becomes a merged pull request	ticket-auto-pipeline, every phase from appraise to merge and documentation (start: root README.md and CLAUDE.md, ticket-auto-pipeline/README.md, skills/ticket-flow/workflow.json, openspec/specs/ under the specs root)
+b3	big-picture	u08,u09,u10	journey: the fleet dispatches, holds, recovers and reports	fleet-controller with the pipeline it starts (start: root CLAUDE.md, fleet-controller/README.md, fleet-controller/docs/fleet-controller.md, fleet-controller/docs/phase-transitions.md, openspec/specs/ under the specs root)

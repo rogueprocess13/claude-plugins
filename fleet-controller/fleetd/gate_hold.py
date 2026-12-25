@@ -845,6 +845,25 @@ def human_hold_max_attempts():
     return value if value > 0 else DEFAULT_HOLD_MAX_ATTEMPTS
 
 
+# Every hold request fleetd posts opens with this text. With
+# FLEET_HOLD_ACCEPT_KEY_OWNER on, a comment by the key's owner that opens with
+# it is fleetd's own request, which quotes the hold id, and never an answer.
+HOLD_REQUEST_PREFIX = '\U0001f512 **Pipeline held'
+
+
+def hold_accept_key_owner():
+    """`FLEET_HOLD_ACCEPT_KEY_OWNER` (default off; only `true` turns it on).
+
+    Off: a comment by the owner of `LINEAR_API_KEY` never releases a
+    `'human'` hold. On: it does, when it quotes the hold id and is not
+    fleetd's own request. A worker holds the same key, so with the setting
+    on a comment that releases a hold is not proof that a person wrote it.
+    An opt-in for a deployment where the person answers with the same
+    tracker user the key belongs to, and which accepts that limit.
+    """
+    return os.environ.get('FLEET_HOLD_ACCEPT_KEY_OWNER', '') == 'true'
+
+
 def human_hold_attempt_exceeds_max(hold_attempts):
     """Whether creating one more human hold (`hold_attempts + 1`) would push
     the ticket past `FLEET_HOLD_MAX_ATTEMPTS`.
@@ -877,7 +896,8 @@ _EMIT_RELEASED_TEXT = ('source "$1"; if [ -n "$3" ]; then '
                        'else emit_event "$2" human-hold-released "$4"; fi')
 
 
-def probe_human_answer(tid, hold_id, held_at, lib_dir=None, timeout=30):
+def probe_human_answer(tid, hold_id, held_at, lib_dir=None, timeout=30,
+                       accept_key_owner=None):
     """The `'human'` release predicate's probe (design.md D3/D4).
 
     `ANSWERED` requires all three: a Linear comment created strictly after
@@ -893,9 +913,17 @@ def probe_human_answer(tid, hold_id, held_at, lib_dir=None, timeout=30):
     exhaust attempts and gate-stop a ticket over an outage rather than a
     silence (design.md D4).
 
+    `accept_key_owner` (default: `hold_accept_key_owner()`, off): a comment
+    by the bot identity also counts, unless it opens with
+    `HOLD_REQUEST_PREFIX` (fleetd's own request quotes the hold id). The
+    detail then says `key owner`, because a worker has the same key and
+    the comment is not proof of a person.
+
     Returns `(action, detail)` where action is one of `ANSWERED`,
     `NOT_ANSWERED`, `UNAVAILABLE`.
     """
+    if accept_key_owner is None:
+        accept_key_owner = hold_accept_key_owner()
     lib = Path(lib_dir) if lib_dir else phase_dispatch.ticket_auto_lib_dir()
     linear_api = lib / 'linear-api.sh'
     if not linear_api.is_file():
@@ -952,10 +980,17 @@ def probe_human_answer(tid, hold_id, held_at, lib_dir=None, timeout=30):
         # share the same zero-padded, 'Z'-suffixed shape.
         if held_at and created_at <= held_at:
             continue
-        if author_id == bot_id:
+        by_key_owner = author_id == bot_id
+        if by_key_owner and not accept_key_owner:
+            continue
+        if by_key_owner and (not isinstance(body, str)
+                             or body.lstrip().startswith(HOLD_REQUEST_PREFIX)):
             continue
         if not hold_id or hold_id not in body:
             continue
+        if by_key_owner:
+            return ANSWERED, (f'answered by key owner {author_id!r} at '
+                              f'{created_at} (FLEET_HOLD_ACCEPT_KEY_OWNER)')
         return ANSWERED, f'answered by {author_id!r} at {created_at}'
     return NOT_ANSWERED, 'no qualifying comment found'
 
@@ -1075,7 +1110,7 @@ def post_human_hold_comment(tid, hold_id, blocks, questions, lib_dir=None,
     linear_api = lib / 'linear-api.sh'
 
     lines = [
-        f'🔒 **Pipeline held — waiting on you** · `{hold_id}`',
+        f'{HOLD_REQUEST_PREFIX} — waiting on you** · `{hold_id}`',
         '',
         f'**Blocks:** {blocks}',
         '',
@@ -1279,10 +1314,10 @@ def gate_hold_comment_body(tid, hold_id, reason, question='', managed=False):
     """
     if managed:
         return '\n'.join([
-            f'🔒 **Pipeline held before the implementation** · `{hold_id}`',
+            f'{HOLD_REQUEST_PREFIX} before the implementation** · `{hold_id}`',
             '', managed_hold_text(tid, reason)])
     lines = [
-        f'🔒 **Pipeline held — waiting for approval** · `{hold_id}`',
+        f'{HOLD_REQUEST_PREFIX} — waiting for approval** · `{hold_id}`',
         '',
         f'**Why:** {gate_hold_reason_text(reason)}',
         '',

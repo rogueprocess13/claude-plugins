@@ -300,19 +300,28 @@ _veu_all_repos() {
 # log's last META|branch-context base=, so an epic directive's branch
 # counts), else BASE_BRANCH, else origin/HEAD, else develop, main or master,
 # on origin first; a repo with no base found is left out (not known to be
-# touched). Space-separated, sorted.
-_veu_resolved_base() {
+# touched). An environment repo (REPO_ENV_BRANCHES) is first tried on its own
+# branch for the ticket (repo_branch_for_ticket, with the line's source= and
+# env=). Space-separated, sorted.
+_veu_resolved_base() { _veu_branch_field base; }
+_veu_branch_field() {
   local log="${TAP_LOG:-${LOG_FILE:-}}"
   [ -n "$log" ] && [ -f "$log" ] && [ ! -L "$log" ] || return 0
   grep '^[^|]*|META|branch-context|info|' "$log" 2>/dev/null | tail -1 |
-    sed 's/^[^|]*|META|branch-context|info|//' | tr ';' '\n' | sed -n 's/^base=//p' | head -1
+    sed 's/^[^|]*|META|branch-context|info|//' | tr ';' '\n' | sed -n "s/^$1=//p" | head -1
 }
 _veu_touched_repos() {
-  local p d tickets branch="$2" ref base b n rbase
+  local p d tickets branch="$2" ref base b n rbase pb src tenv
   tickets=$(cd "${1:-.}" 2>/dev/null && pwd -P) || tickets=""
   rbase=$(_veu_resolved_base)
   case "$rbase" in *[!A-Za-z0-9._/-]* | -*) rbase="" ;; esac
   [ -n "$rbase" ] || rbase="${BASE_BRANCH:-}"
+  src=$(_veu_branch_field source)
+  tenv=$(_veu_branch_field env)
+  # shellcheck source=env-branches.sh
+  declare -f repo_branch_for_ticket >/dev/null 2>&1 ||
+    source "$(dirname "${BASH_SOURCE[0]}")/env-branches.sh" 2>/dev/null || true
+  if declare -f env_branches_parse >/dev/null 2>&1; then env_branches_parse; fi
   while IFS= read -r p; do
     d="$REPOS_ROOT/$p"
     git -C "$d" fetch origin "$branch" >/dev/null 2>&1 || true
@@ -321,8 +330,13 @@ _veu_touched_repos() {
       git -C "$d" rev-parse --verify -q "$b" >/dev/null && ref="$b" && break
     done
     [ -n "$ref" ] || continue
-    base=""
-    for b in ${rbase:+"refs/remotes/origin/$rbase" "refs/heads/$rbase"} \
+    base="" pb="$rbase"
+    if declare -f repo_branch_for_ticket >/dev/null 2>&1; then
+      pb=$(repo_branch_for_ticket "$p" --base "$rbase" --source "$src" --env "$tenv") || pb="$rbase"
+      case "$pb" in *[!A-Za-z0-9._/-]* | -*) pb="$rbase" ;; esac
+    fi
+    for b in ${pb:+"refs/remotes/origin/$pb" "refs/heads/$pb"} \
+      ${rbase:+"refs/remotes/origin/$rbase" "refs/heads/$rbase"} \
       refs/remotes/origin/HEAD refs/remotes/origin/develop refs/remotes/origin/main \
       refs/remotes/origin/master refs/heads/develop refs/heads/main refs/heads/master; do
       git -C "$d" rev-parse --verify -q "$b" >/dev/null && base="$b" && break

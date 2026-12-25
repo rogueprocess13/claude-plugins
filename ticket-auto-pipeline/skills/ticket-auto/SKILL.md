@@ -230,8 +230,7 @@ Parse the `DETECT_RESUME_RESULT` block and set all routing variables:
 bash ~/.claude/skills/lib/plog.sh --log-file "{LOG_FILE}" META recovery info "Resuming from {RESUME_STEP}"
 ```
 
-**Before the recovery log entry, rehydrate the branch env vars from `detect-resume.sh` output** — on a crash-recovery the router does not re-run `resolve_branch_context`. The branch decisions were written to `META|branch-context` by the Step 0.1 preamble and are now in the `DETECT_RESUME_RESULT` block as `BASE_BRANCH`, `INTEGRATION_BRANCH`, `BRANCH_SOURCE`,
-`UAT_POLICY`, `MERGE_POLICY`. Write them back to the env file so sub-agents see branch vars even on resume — `AUTONOMY` is rehydrated too, from the same `DETECT_RESUME_RESULT` block (it comes from `META|autonomy|info|`, not branch-context, but needs the same resume-time re-export or a resumed pipeline's `ticket-pr-review` spawn would merge unconditionally):
+**Before the recovery log entry, rehydrate the branch env vars from `detect-resume.sh` output** — on a crash-recovery the router does not re-run `resolve_branch_context`. The Step 0.1 preamble wrote them to `META|branch-context`; they are in the `DETECT_RESUME_RESULT` block (the branch fields, `UAT_POLICY`, `MERGE_POLICY`, `TICKET_ENV`). Write them back to the env file so sub-agents see branch vars even on resume — `AUTONOMY` is rehydrated too, from the same `DETECT_RESUME_RESULT` block (it comes from `META|autonomy|info|`, not branch-context, but needs the same resume-time re-export or a resumed pipeline's `ticket-pr-review` spawn would merge unconditionally):
 
 ```bash
 if [ -n "{BASE_BRANCH}" ] || [ -n "{TICKET_BRANCH}" ]; then
@@ -252,16 +251,15 @@ if [ -n "{BASE_BRANCH}" ] || [ -n "{TICKET_BRANCH}" ]; then
     FROM_PLANNED="{FROM_PLANNED}" \
     BASE_BRANCH="{BASE_BRANCH}" \
     INTEGRATION_BRANCH="{INTEGRATION_BRANCH}" \
-    TICKET_BRANCH="{TICKET_BRANCH}" \
+    TICKET_BRANCH="{TICKET_BRANCH}" BRANCH_SOURCE="{BRANCH_SOURCE}" TICKET_ENV="{TICKET_ENV}" \
     UAT_POLICY="{UAT_POLICY}" \
     AUTONOMY="{AUTONOMY}" \
     MERGE_POLICY="{MERGE_POLICY}"
 fi
 ```
 
-The guard `[ -n "{BASE_BRANCH}" ] || [ -n "{TICKET_BRANCH}" ]` skips this on
-legacy logs that predate branch-context. `spawn_write_env` is idempotent — the
-env file is regenerated with the same values.
+The guard skips legacy logs that predate branch-context. `spawn_write_env` is
+idempotent — the env file is regenerated with the same values.
 
 ---
 
@@ -363,18 +361,16 @@ if [ $_pre_rc -eq 2 ]; then
 fi
 ```
 
-**Then, before the agent spawn, claim the ticket immediately** so Linear reflects that work has started. Complexity defaults to `simple` — the appraise agent corrects it in Step 4 when the real score is known. `flow.sh` is idempotent: re-calling with the same params is a no-op.
+**Then, before the agent spawn, claim the ticket** so Linear shows that work has started. Complexity defaults to `simple`; the appraise agent corrects it in Step 4. The script fires `appraise-start` only with no stage yet, at `Backlog` or at `Todo`; at a later stage it prints `CLAIMED=skipped`, logs one `META|flow-warn` line, and the stage stays.
 
 ```bash
-bash ~/.claude/skills/lib/flow-run.sh --log-file "{LOG_FILE}" "{TICKET-ID}" appraise-start --data complexity=simple 2>&1
+bash ~/.claude/skills/lib/appraise-claim.sh --log-file "{LOG_FILE}" "{TICKET-ID}" --router 2>&1
 _rc=$?
 if [ $_rc -ne 0 ]; then
   # flow-run.sh already wrote META|flow-error (or the exit-11 gate-stop) and the retry heartbeat.
   bash ~/.claude/skills/lib/pipeline-finalize.sh "{TICKET_ID}" 1 "{LOG_FILE}" || true
   exit 1
 fi
-bash ~/.claude/skills/lib/plog.sh --log-file "{LOG_FILE}" META ticket-claimed info "{TICKET-ID} claimed → Todo"
-hb-wrap.sh gate "ticket-claimed" "ok" "ticket claimed — Todo + claimed label + assigned"
 ```
 
 ```

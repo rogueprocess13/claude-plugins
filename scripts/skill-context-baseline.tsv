@@ -11,7 +11,7 @@
 # allow-growth: planner-draft-blocker-context slice 7 — schema-doc section on blocker context and sourced findings (Blocker bodies list, request blockers field, the why table, structural_exempt, pointer_present) and four variable rows in dor-semantic-schema.md (+6,723 bytes, 0.163.0)
 # allow-growth: planner-decisions-report slice B2+3 — dor-semantic.sh adds the Decisions sentence and its body check (+1161 bytes, 0.169.0)
 # allow-growth: jq 1.6 empty input — six `jq -e` checks in dor-semantic.sh and one in dor-semantic-parse.sh read the input with -s (+42 bytes, 0.213.3)
-dor-semantic	140108
+dor-semantic	140098
 # allow-growth: cancel transition (#770) — the Cancel entries section in pipeline-log-format.md and the exit-14 row in ticket-flow/SKILL.md (+582 bytes, 0.129.0)
 # allow-growth: Regression Risk gate (#771) — the REGRESSION_RISK_UNACKNOWLEDGED gate-stop row in pipeline-log-format.md (+220 bytes, 0.132.0)
 # allow-growth: pre-fix-fails-gate — the META|pre-fix-fails entry in pipeline-log-format.md, less SKILL.md trims (+389 bytes, 0.143.0)
@@ -23,7 +23,9 @@ dor-semantic	140108
 # allow-growth: agent-assumed-questions slice A — the META|assumption warn entry in pipeline-log-format.md (+678 bytes, 0.225.0)
 # allow-growth: merge-at-reviewed-commit — the Reviewed commit entries (pr-reviewed, rereview, REVIEW_HEAD_UNSTABLE, the one-release warn line) in pipeline-log-format.md (+1,822 bytes, 0.226.0; then the begin marker and the old-run version rule)
 # allow-growth: agent-assumed-questions slice B (0.227.0) — pipeline-log-format.md documents META|assumption|info (+89 bytes)
-guidance-extractor	103773
+# allow-growth: environment-branches (0.228.0) — pipeline-log-format.md documents env= on branch-context and ENV_NOTE_MISSING (+310 bytes)
+# allow-growth: environment-branches PR 2 — pipeline-log-format.md documents META|env-tickets, env-carry and three gate-stop codes (0.229.0)
+guidance-extractor	105037
 guidance-extractor:conditional	11566
 # allow-growth: ticket-critique BLOCKED message names the needs-info-resolved trigger (+84 bytes, 0.113.2)
 # allow-growth: cancel transition (#770) — the Cancel entries section in pipeline-log-format.md and the exit-14 row in ticket-flow/SKILL.md (+659 bytes, 0.129.0)
@@ -39,7 +41,9 @@ guidance-extractor:conditional	11566
 # allow-growth: agent-assumed-questions slice A — the [agent-assumed] text in its SKILL.md and the META|assumption warn entry in pipeline-log-format.md (+2164 bytes, 0.225.0)
 # allow-growth: merge-at-reviewed-commit — the Reviewed commit entries (pr-reviewed, rereview, REVIEW_HEAD_UNSTABLE, the one-release warn line) in pipeline-log-format.md (+1,822 bytes, 0.226.0; then the begin marker and the old-run version rule)
 # allow-growth: agent-assumed-questions slice B (0.227.0) — tag rule per mode, and the log-format line (+148 bytes)
-ticket-appraise	164801
+# allow-growth: environment-branches (0.228.0) — pipeline-log-format.md documents env= on branch-context and ENV_NOTE_MISSING (+310 bytes)
+# allow-growth: environment-branches PR 2 — pipeline-log-format.md documents META|env-tickets, env-carry and three gate-stop codes (0.229.0)
+ticket-appraise	166062
 # allow-growth: cancel transition (#770) — the Cancel entries section in pipeline-log-format.md and the exit-14 row in ticket-flow/SKILL.md (+659 bytes, 0.129.0)
 # allow-growth: Regression Risk gate (#771) — the REGRESSION_RISK_UNACKNOWLEDGED gate-stop row in pipeline-log-format.md (+208 bytes, 0.132.0)
 # allow-growth: pre-fix-fails-gate — the META|pre-fix-fails entry in pipeline-log-format.md, less SKILL.md trims (+389 bytes, 0.143.0)
@@ -52,7 +56,9 @@ ticket-appraise	164801
 # allow-growth: agent-assumed-questions slice A — the [agent-assumed] text in its SKILL.md and the META|assumption warn entry in pipeline-log-format.md (+1275 bytes, 0.225.0)
 # allow-growth: merge-at-reviewed-commit — the Reviewed commit entries (pr-reviewed, rereview, REVIEW_HEAD_UNSTABLE, the one-release warn line) in pipeline-log-format.md (+1,822 bytes, 0.226.0; then the begin marker and the old-run version rule)
 # allow-growth: agent-assumed-questions slice B (0.227.0) — appraisal comment wording, and the log-format line (+102 bytes)
-ticket-appraise-exec	130814
+# allow-growth: environment-branches (0.228.0) — pipeline-log-format.md documents env= on branch-context and ENV_NOTE_MISSING (+310 bytes)
+# allow-growth: environment-branches PR 2 — pipeline-log-format.md documents META|env-tickets, env-carry and three gate-stop codes (0.229.0)
+ticket-appraise-exec	132078
 # allow-growth: adr-gate/references/gate.md (the ADR gate, moved out of adr-gate/SKILL.md) listed so the fingerprint covers the gate a phase follows inline from preamble § 8; read only when the phase composes an ADR request (+11,566 bytes, 0.137.1)
 # allow-growth: app-knowledge-in-wiki — the Step 3.7 role scope record (wiki role rule erratum, tickets Role Scope Registry entry) moved from SKILL.md into references/verification-plan.md, plus the resolved paths and the route-map source; the always-loaded row drops by 507 (+1,615 bytes, 0.213.0)
 ticket-appraise-exec:conditional	27467
@@ -71,7 +77,9 @@ ticket-appraise:conditional	47243
 # allow-growth: agent-assumed-questions slice A — the META|assumption warn entry in pipeline-log-format.md (+678 bytes, 0.225.0)
 # allow-growth: merge-at-reviewed-commit — the Reviewed commit entries (pr-reviewed, rereview, REVIEW_HEAD_UNSTABLE, the one-release warn line) in pipeline-log-format.md (+1,822 bytes, 0.226.0; then the begin marker and the old-run version rule)
 # allow-growth: agent-assumed-questions slice B (0.227.0) — pipeline-log-format.md documents META|assumption|info (+89 bytes)
-ticket-document	87940
+# allow-growth: environment-branches (0.228.0) — pipeline-log-format.md documents env= on branch-context and ENV_NOTE_MISSING (+310 bytes)
+# allow-growth: environment-branches PR 2 — pipeline-log-format.md documents META|env-tickets, env-carry and three gate-stop codes (0.229.0)
+ticket-document	89204
 # allow-growth: #920 — Step 6 appends the amendment through gate-reconcile-finish.sh amend so the approval binding holds (0.176.0)
 # allow-growth: agent-assumed-questions slice A — the [agent-assumed] text in its SKILL.md and the META|assumption warn entry in pipeline-log-format.md (+67 bytes, 0.225.0)
 # allow-growth: agent-assumed-questions slice B (0.227.0) — valid and demoted assumptions in the reconcile list (+162 bytes)
@@ -88,10 +96,14 @@ ticket-gate-reconcile	7449
 # allow-growth: agent-assumed-questions slice A — the META|assumption warn entry in pipeline-log-format.md (+678 bytes, 0.225.0)
 # allow-growth: merge-at-reviewed-commit — the Reviewed commit entries (pr-reviewed, rereview, REVIEW_HEAD_UNSTABLE, the one-release warn line) in pipeline-log-format.md (+1,822 bytes, 0.226.0; then the begin marker and the old-run version rule)
 # allow-growth: agent-assumed-questions slice B (0.227.0) — pipeline-log-format.md documents META|assumption|info (+89 bytes)
-ticket-implement	153159
+# allow-growth: environment-branches (0.228.0) — pipeline-log-format.md documents env= and ENV_NOTE_MISSING; SKILL.md names the per-repo lookup (+305 bytes)
+# allow-growth: environment-branches PR 2 — ticket-implement reads references/env-carry.md for an environment ticket, and pipeline-log-format.md documents META|env-tickets (0.229.0)
+ticket-implement	154635
 # allow-growth: adr-gate/references/gate.md (the ADR gate, moved out of adr-gate/SKILL.md) listed so the fingerprint covers the gate a phase follows inline from preamble § 8; read only when the phase composes an ADR request (+11,566 bytes, 0.137.1)
 # allow-growth: pre-fix-fails-gate — references/pre-fix-fails.md, read only on a bug ticket with PRE_FIX_FAILS not off (+2,484 bytes, 0.143.0)
-ticket-implement:conditional	23986
+# allow-growth: environment-branches (0.228.0) — references/env-notes.md, the environment-notes step read only when a changed repo is an environment repo (+1,847 bytes)
+# allow-growth: environment-branches PR 2 — ticket-implement reads references/env-carry.md for an environment ticket, and pipeline-log-format.md documents META|env-tickets (0.229.0)
+ticket-implement:conditional	28184
 ticket-plan-review	5431
 # allow-growth: cancel transition (#770) — the Cancel entries section in pipeline-log-format.md and the exit-14 row in ticket-flow/SKILL.md (+659 bytes, 0.129.0)
 # allow-growth: Regression Risk gate (#771) — the REGRESSION_RISK_UNACKNOWLEDGED gate-stop row in pipeline-log-format.md (+220 bytes, 0.132.0)
@@ -104,7 +116,9 @@ ticket-plan-review	5431
 # allow-growth: agent-assumed-questions slice A — the META|assumption warn entry in pipeline-log-format.md (+678 bytes, 0.225.0)
 # allow-growth: merge-at-reviewed-commit — the Reviewed commit entries (pr-reviewed, rereview, REVIEW_HEAD_UNSTABLE, the one-release warn line) in pipeline-log-format.md (+1,822 bytes, 0.226.0; then the begin marker and the old-run version rule)
 # allow-growth: agent-assumed-questions slice B (0.227.0) — pipeline-log-format.md documents META|assumption|info (+89 bytes)
-ticket-pr-iterate	113185
+# allow-growth: environment-branches (0.228.0) — pipeline-log-format.md documents env= on branch-context and ENV_NOTE_MISSING (+310 bytes)
+# allow-growth: environment-branches PR 2 — pipeline-log-format.md documents META|env-tickets, env-carry and three gate-stop codes (0.229.0)
+ticket-pr-iterate	114449
 ticket-pr-iterate:conditional	11566
 # allow-growth: cancel transition (#770) — the Cancel entries section in pipeline-log-format.md and the exit-14 row in ticket-flow/SKILL.md (+659 bytes, 0.129.0)
 # allow-growth: Regression Risk gate (#771) — the REGRESSION_RISK_UNACKNOWLEDGED gate-stop row in pipeline-log-format.md (+220 bytes, 0.132.0)
@@ -118,7 +132,9 @@ ticket-pr-iterate:conditional	11566
 # allow-growth: agent-assumed-questions slice A — the META|assumption warn entry in pipeline-log-format.md (+678 bytes, 0.225.0)
 # allow-growth: merge-at-reviewed-commit — the Reviewed commit entries in pipeline-log-format.md and the Step 4 record in its SKILL.md (+2,193 bytes, 0.226.0; then the begin marker and the old-run version rule)
 # allow-growth: agent-assumed-questions slice B (0.227.0) — changed criteria and the follows-every-assumption item, and the log-format line (+839 bytes)
-ticket-pr-review	141368
+# allow-growth: environment-branches (0.228.0) — pipeline-log-format.md documents env= on branch-context and ENV_NOTE_MISSING (+310 bytes)
+# allow-growth: environment-branches PR 2 — pipeline-log-format.md documents META|env-tickets, env-carry and three gate-stop codes (0.229.0)
+ticket-pr-review	142632
 # allow-growth: review-every-repo — references/multi-repo.md, read only for a ticket with pull requests in several repositories (+1760 bytes, 0.223.27)
 # allow-growth: #1075 — multi-repo.md Steps 5, 6a and 6b: all pull requests are merged, or none; a gap in a merged repository stops for a person
 # allow-growth: merge-at-reviewed-commit slice A — the reviewed-commit record in a reference the PR review reads (+135 bytes, 0.226.0; then the begin marker and the old-run version rule)
@@ -135,7 +151,9 @@ ticket-pr-review:conditional	13874
 # allow-growth: agent-assumed-questions slice A — the META|assumption warn entry in pipeline-log-format.md (+678 bytes, 0.225.0)
 # allow-growth: merge-at-reviewed-commit — the Reviewed commit entries (pr-reviewed, rereview, REVIEW_HEAD_UNSTABLE, the one-release warn line) in pipeline-log-format.md (+1,822 bytes, 0.226.0; then the begin marker and the old-run version rule)
 # allow-growth: agent-assumed-questions slice B (0.227.0) — pipeline-log-format.md documents META|assumption|info (+89 bytes)
-ticket-reproduce	115965
+# allow-growth: environment-branches (0.228.0) — pipeline-log-format.md documents env= on branch-context and ENV_NOTE_MISSING (+310 bytes)
+# allow-growth: environment-branches PR 2 — pipeline-log-format.md documents META|env-tickets, env-carry and three gate-stop codes (0.229.0)
+ticket-reproduce	117229
 # allow-growth: adr-gate/references/gate.md (the ADR gate, moved out of adr-gate/SKILL.md) listed so the fingerprint covers the gate a phase follows inline from preamble § 8; read only when the phase composes an ADR request (+11,566 bytes, 0.137.1)
 # allow-growth: workspace-claude-md slice 4 — ticket-setup/references/project-init.md Step 0.4.0 (with core/workspace.json in the wiki, print the render command for a person and stop), read only when the tickets CLAUDE.md is missing (+546 bytes, 0.223.17)
 ticket-reproduce:conditional	14683
@@ -155,7 +173,9 @@ ticket-retro:conditional	4179
 # allow-growth: agent-assumed-questions slice A — the META|assumption warn entry in pipeline-log-format.md (+678 bytes, 0.225.0)
 # allow-growth: merge-at-reviewed-commit — the Reviewed commit entries (pr-reviewed, rereview, REVIEW_HEAD_UNSTABLE, the one-release warn line) in pipeline-log-format.md (+1,822 bytes, 0.226.0; then the begin marker and the old-run version rule)
 # allow-growth: agent-assumed-questions slice B (0.227.0) — pipeline-log-format.md documents META|assumption|info (+86 bytes)
-ticket-verify	182567
+# allow-growth: environment-branches (0.228.0) — pipeline-log-format.md documents env= on branch-context and ENV_NOTE_MISSING (+306 bytes)
+# allow-growth: environment-branches PR 2 — pipeline-log-format.md documents META|env-tickets, env-carry and three gate-stop codes (0.229.0)
+ticket-verify	183827
 # allow-growth: ticket-auto-record — references/record.md (fixed viewport, one frame per settled step, the record.sh append call, password rule, failures ignored), read only when recording is on and VERIFY_MODE=browser (+3,984 bytes, 0.126.0)
 # allow-growth: #761 — one paragraph each in references/build-only.md (diff-only tickets: file and diff checks, no build tool) and references/live-backend.md (api-only tickets: curl and the test command, never a browser), read only in those modes (+917 bytes, 0.126.1)
 # allow-growth: #773 — references/ac-tags.md (guard, tag kept per item, the named test, one verify-ac-tags.sh run per repository, counting and reports), read only when VERIFY_AC_TAGS=true and the ticket has a [unit] criterion (+5,863 bytes, 0.137.0)
@@ -163,7 +183,7 @@ ticket-verify	182567
 # allow-growth: #858 — references/design-compare.md, read only for a browser ticket whose ## Design reference names design files (+4,807 bytes incl. the DESIGN_FILE_REFUSED note, 0.179.0)
 # allow-growth: app-knowledge-in-wiki — references/navigation.md (target order explicit, hint, route map; required authority; route-but-no-hint exploration; the hint errata forms), read only in browser mode; Step 2a's built-in screen list removed and the always-loaded row drops by 996 (+5,791 bytes, 0.213.0)
 # allow-growth: #1005/#1009 — references/blockers.md (a scripting ban is not a UI ban; placeholder, config-server and out-of-memory triage), read only when a project rule limits scripting, a service fails to start or verify is about to return BLOCK (+1,773 bytes, 0.223.10)
-ticket-verify:conditional	57579
+ticket-verify:conditional	57573
 # allow-growth: cancel transition (#770) — the Cancel entries section in pipeline-log-format.md and the exit-14 row in ticket-flow/SKILL.md (+582 bytes, 0.129.0)
 # allow-growth: Regression Risk gate (#771) — the REGRESSION_RISK_UNACKNOWLEDGED gate-stop row in pipeline-log-format.md (+220 bytes, 0.132.0)
 # allow-growth: pre-fix-fails-gate — the META|pre-fix-fails entry in pipeline-log-format.md, less SKILL.md trims (+389 bytes, 0.143.0)
@@ -175,7 +195,9 @@ ticket-verify:conditional	57579
 # allow-growth: agent-assumed-questions slice A — the META|assumption warn entry in pipeline-log-format.md (+678 bytes, 0.225.0)
 # allow-growth: merge-at-reviewed-commit — the Reviewed commit entries (pr-reviewed, rereview, REVIEW_HEAD_UNSTABLE, the one-release warn line) in pipeline-log-format.md (+1,822 bytes, 0.226.0; then the begin marker and the old-run version rule)
 # allow-growth: agent-assumed-questions slice B (0.227.0) — pipeline-log-format.md documents META|assumption|info (+89 bytes)
-wiki-maintenance	100525
+# allow-growth: environment-branches (0.228.0) — pipeline-log-format.md documents env= on branch-context and ENV_NOTE_MISSING (+310 bytes)
+# allow-growth: environment-branches PR 2 — pipeline-log-format.md documents META|env-tickets, env-carry and three gate-stop codes (0.229.0)
+wiki-maintenance	101789
 # allow-growth: ticket-critique BLOCKED message names the needs-info-resolved trigger (+84 bytes, 0.113.2)
 # allow-growth: ticket-setup/references/project-init.md (Step 0.4, read only when CLAUDE.md is missing) registered in the ticket-appraise manifest; the always-loaded row drops by 2,042
 # allow-growth: #918 — adr-decisions.md requires one ADR gate run and one recording call per Decisions finding, never a batch of pre-set verdicts (+783 bytes, 0.172.1)

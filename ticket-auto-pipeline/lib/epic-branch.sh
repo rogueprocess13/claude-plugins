@@ -32,6 +32,28 @@ if ! declare -f control_git >/dev/null 2>&1; then
   control_git_legacy() { control_git; }
 fi
 
+# env_repo_listed (lib/env-branches.sh, environment-branches D4): a repo whose
+# branches are environments (REPO_ENV_BRANCHES) never gets an epic branch.
+# Without that file beside this one nothing is listed, as before.
+if ! declare -f env_repo_listed >/dev/null 2>&1; then
+  if [ -f "$(dirname "${BASH_SOURCE[0]}")/env-branches.sh" ]; then
+    # shellcheck source=env-branches.sh
+    source "$(dirname "${BASH_SOURCE[0]}")/env-branches.sh"
+  fi
+fi
+
+# _epic_branch_env_skip <repo_path>: rc 0 (and one stdout line) when the repo
+# is an environment repo, before any git or GitHub call; else rc 1.
+_epic_branch_env_skip() {
+  declare -f env_repo_listed >/dev/null 2>&1 || return 1
+  local repo_path="${1:-.}" slug
+  [ "$repo_path" = . ] && repo_path="$PWD"
+  env_repo_listed "$repo_path" || return 1
+  slug="$(env_repo_slug "$repo_path")"
+  echo "epic-branch: $slug is an environment repo: no epic branch"
+  return 0
+}
+
 # >>> worker-zone loader (worker_zone_loader.py --write)
 # Writes into a worker's folder go through worker-zone.sh, beside this file.
 # BASH_SOURCE is empty when an agent sources this from zsh: then the synced
@@ -258,6 +280,8 @@ ensure_epic_branch() {
   local repo_path="${2:-.}"
   local dry_run="${FLEET_DRY_RUN:-false}"
 
+  _epic_branch_env_skip "$repo_path" && return 0
+
   # Resolve repo
   repo_path=$(_resolve_repo "$repo_path") || return 1
 
@@ -421,6 +445,8 @@ epic_branch_sync() {
   local epic_id="$1"
   local repo_path="${2:-.}"
   local dry_run="${FLEET_DRY_RUN:-false}"
+
+  _epic_branch_env_skip "$repo_path" && return 0
 
   # Resolve repo
   repo_path=$(_resolve_repo "$repo_path") || return 1
@@ -724,6 +750,8 @@ epic_branch_open_pr() {
   local auto_pr="${FLEET_EPIC_AUTO_PR:-false}"
 
   EPIC_BRANCH_PR_STATE="none"
+
+  _epic_branch_env_skip "$repo_path" && return 0
 
   # Resolve repo
   repo_path=$(_resolve_repo "$repo_path") || return 1
