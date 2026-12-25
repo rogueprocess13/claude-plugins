@@ -558,7 +558,10 @@ _two_users() {
   cp -R "$LIB_DIR"/*.sh "$LIB_DIR/board-drivers" "$ROOT/p/lib/"
   cp -R "$LIB_DIR/../skills/ticket-flow" "$ROOT/p/skills/"
   printf '{"version":1,"two_user":true,"worker_uid":%s}' "$1" >"$ROOT/deployment.json"
-  sed -i "s|^_WZ_DEPLOYMENT=.*|_WZ_DEPLOYMENT=$ROOT/deployment.json|" "$ROOT/p/lib/worker-zone.sh"
+  # The file is this user's, and nobody else can write it: that is "root's".
+  chmod 644 "$ROOT/deployment.json"
+  sed -i "s|^_WZ_DEPLOYMENT=.*|_WZ_DEPLOYMENT=$ROOT/deployment.json|
+s|^_WZ_ROOT_UID=0\$|_WZ_ROOT_UID=$EUID|" "$ROOT/p/lib/worker-zone.sh"
   local d="$ROOT/.ticket-auto/record/node_modules/playwright"
   mkdir -p "$d"
   printf '{"name":"playwright","main":"index.js"}\n' >"$d/package.json"

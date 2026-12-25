@@ -26,7 +26,7 @@ Or from a file:
 
 | Mode | Flag | Use case |
 |------|------|----------|
-| Interactive | (default) | Human refining an idea — asks up to `--max-rounds` rounds of questions |
+| Interactive | (default) | Human refining an idea — asks up to `--max-rounds` minus 1 rounds of questions (the flag counts assessments) |
 | Non-interactive | `--non-interactive` | Agent-to-agent — scores and seals without asking questions |
 | Headless | `--emit-questions <dir>` / `--answers <file>` | No terminal, but a person answers through another channel (Slack, a dashboard) — see below |
 
@@ -38,7 +38,7 @@ Or from a file:
 | `--file <path>` | — | Read input from file |
 | `--out <path>` | `.ticket-auto/intents/{slug}-{date}.md` | Output path for the sealed document |
 | `--non-interactive` | off | Score, render, seal — never ask questions |
-| `--max-rounds N` | 3 | Maximum grill question rounds |
+| `--max-rounds N` | 3 | Maximum assessment rounds: at most N-1 question rounds are asked (none with `1`) |
 | `--id <id>` | brief hash | Work-directory id (`${REPOS_ROOT}/.grill/<id>`); pass the same one on every headless round |
 | `--emit-questions <dir>` | off | Headless: score, then seal if ready or write `round-N.hold` and exit |
 | `--answers <file>` | off | Headless: fold answers, re-score, then seal or emit the next round |
@@ -70,9 +70,16 @@ questions over Slack, say:
    assessment as quoted data, re-assesses and re-scores, then seals or writes
    `round-2.hold`.
 
+One `--id` is one run. `--emit-questions` in a work directory whose round 1 was
+already answered is refused (`ROUND_1_ALREADY_ANSWERED`, no hold is written; the
+assessment and score in that directory are already the new brief's): start the new
+run with a new `--id`.
+
 When the round cap is reached and a critical dimension is still unresolved, the next
 hold is one operator question — `seal-with-gaps` or `abort` — instead of a silent
-seal. A seal with gaps lists them under Open Gaps and is never `ready`.
+seal. A seal with gaps lists them under Open Gaps and is never `ready`. When the
+score is `do-not-proceed` the question says that the sealed intent will be
+`do-not-proceed` and that ticket-planner refuses it.
 
 Answers to a stale round or to an unknown question id are rejected with nothing
 changed. Answer text is capped, stripped of control characters and code fences, and

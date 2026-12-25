@@ -35,7 +35,7 @@ Pre-work readiness gate. Assesses an input against profile-driven quality dimens
 | `--profile <id>` | `product-idea` | Dimension profile to assess against |
 | `--out <path>` | `${REPOS_ROOT}/.ticket-auto/intents/{slug}-{date}.md` | Output path for the sealed document |
 | `--non-interactive` | off | Score, render, seal — never ask questions |
-| `--max-rounds N` | 3 | Maximum grill question rounds before sealing with terminal verdict (headless: before the round-cap escalation) |
+| `--max-rounds N` | 3 | Assessment rounds (N-1 question rounds) before sealing with terminal verdict (headless: before the round cap) |
 | `--id <id>` | sha256 of the brief, first 12 hex | Work-directory id under `${REPOS_ROOT}/.grill/`. Headless callers pass the same `--id` on every round |
 | `--emit-questions <dir>` | off | Headless. Assess and score; seal if ready, otherwise write `round-N.hold` + `state.json` (also copied to `<dir>`) and exit. Never calls `AskUserQuestion` |
 | `--answers <file>` | off | Headless. Fold an answers file into the open round, re-assess, re-score, then seal or emit the next round |

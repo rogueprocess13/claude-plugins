@@ -17,6 +17,18 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.230.9 (2026-12-26)
+
+fleet-controller 0.146.9, ticket-planner 0.97.2, grill-me 0.9.1. The shared-scripts check with two users, and grill-me's seal and answer rounds.
+
+- **With two users, control starts no sync hook.** In a two-user deployment a control process reports a stale plugin as `stale` with one stderr line, and runs no installed hook. The image, or a session start as the worker user, brings the shared folder up to date. The worker's own process, and a host with no deployment file, are unchanged.
+- **Who the worker is.** The worker's own process is taken only from a deployment file that root alone can write.
+- **grill-me: text after the seal.** A sealed document with text after its hash line returns `MISMATCH`, and the seal fills in its own hash line only.
+- **grill-me: an answers file sent twice.** An answers file sent again after a cut fold adds no answer twice, two files for one round fold one at a time, and a fold waits a bounded time for the lock and says when it has none.
+- **grill-me: a round 1 that was answered.** `--emit-questions` in a work directory whose round 1 was answered is refused with `ROUND_1_ALREADY_ANSWERED` and a hint to pass a new `--id`.
+- **grill-me: the round cap.** The question asked at the round cap says when the seal will be `do-not-proceed`.
+- **Docs.** `--max-rounds` counts assessment rounds. Shared files are equal only inside one release. A project-scope install is not supported with the shared folder.
+
 ## 0.230.8 (2026-12-25)
 
 fleet-controller 0.146.8 (version only), ticket-planner 0.97.1. The state machine, a cancel and the done check do what their docs say.

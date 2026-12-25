@@ -39,9 +39,10 @@
 #
 # Who asks. The deployment file says which user the worker is. The worker's
 # own process (its user id is `worker_uid`) uses the plain commands: the
-# files are its own. Every other process in a two-user deployment is
-# control's. It is refused, never served plainly, when the tool cannot be
-# found or the file cannot be read.
+# files are its own. That is taken only from a file that root owns, that
+# nobody else can write, and that holds the name `worker_uid` once. Every
+# other process in a two-user deployment is control's. It is refused, never
+# served plainly, when the tool cannot be found or the file cannot be read.
 #
 # fleetd names the tool to its helpers (FLEET_ZONE_TOOL). A script a person
 # starts finds it beside this file or through the install record.
@@ -73,19 +74,23 @@ case "$_WZ_LIB" in */*) _WZ_LIB="${_WZ_LIB%/*}" ;; *) _WZ_LIB=. ;; esac
 
 # _wz_judge — set _WZ_MODE to `plain` or `zone`. Runs with a file present.
 _wz_judge() {
-  local text="" uid=""
+  local text="" uid="" rest=""
   _WZ_MODE=zone
+  # Either answer `plain` is the word of a file only root can write.
+  [[ "$(stat -c '%u %A' -- "$_WZ_DEPLOYMENT" 2>/dev/null)" =~ ^${_WZ_ROOT_UID}\ -....-..-.$ ]] || return 0
   # Not `$(<file)`: with errexit that ends the shell for an unreadable file.
   { IFS= read -r -d '' text <"$_WZ_DEPLOYMENT"; } 2>/dev/null || :
   if [[ "$text" =~ \"worker_uid\"[[:space:]]*:[[:space:]]*([0-9]+) ]]; then
     # zsh puts the group in `match`, counted from 1.
     uid="${BASH_REMATCH[1]:-${match[1]:-}}"
+    # The name twice: no one value is the file's.
+    rest="${text#*\"worker_uid\"}"
+    [[ "$rest" != *\"worker_uid\"* ]] || uid=""
   fi
   if [ -n "$uid" ] && [ "$uid" = "$EUID" ]; then
     _WZ_MODE=plain
-  elif [[ "$text" =~ \"two_user\"[[:space:]]*:[[:space:]]*false ]] &&
-    [[ "$(stat -c '%u %A' -- "$_WZ_DEPLOYMENT" 2>/dev/null)" =~ ^${_WZ_ROOT_UID}\ -....-..-.$ ]]; then
-    # One user, said by a file only root can write.
+  elif [[ "$text" =~ \"two_user\"[[:space:]]*:[[:space:]]*false ]]; then
+    # One user.
     _WZ_MODE=plain
   fi
   return 0
