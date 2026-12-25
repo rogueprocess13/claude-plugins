@@ -2743,10 +2743,9 @@ def add_notes_headings(tid, repos_root, tickets_root=''):
     """Append them. Never raises; a ticket without them is asked about once
     more, nothing worse."""
     due = notes_headings_due(read_notes(tid, repos_root, tickets_root))
-    if due:
-        wf.append_line_path(os.path.join(ticket_dir(tid, repos_root,
-                                                    tickets_root),
-                                         cid.NOTES_FILE), due.decode())
+    tdir = ticket_dir(tid, repos_root, tickets_root) if due else None
+    if tdir is not None:
+        wf.append_line_path(os.path.join(tdir, cid.NOTES_FILE), due.decode())
 
 
 def gather(log_lines=None, notes=None, step='', bracket=None, explicit='',

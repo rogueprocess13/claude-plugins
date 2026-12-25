@@ -1552,6 +1552,28 @@ class Headings(unittest.TestCase):
             with self.subTest(notes=notes):
                 self.assertEqual(due(notes), want)
 
+    def test_the_append_never_raises(self):
+        # The folder is resolved twice. One that is gone, or is two folders,
+        # at the second time adds nothing.
+        root = tempfile.mkdtemp(prefix='headings-')
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        tdir = os.path.join(root, 'TST-1--x')
+        os.mkdir(tdir)
+        notes = os.path.join(tdir, 'notes.md')
+        with open(notes, 'wb') as out:
+            out.write(b'# N\n')
+        answers = [tdir, None]
+        with mock.patch.object(facts_mod, 'ticket_dir',
+                               lambda *a, **k: answers.pop(0)):
+            facts_mod.add_notes_headings('TST-1', root)
+        self.assertEqual(answers, [])
+        with open(notes, 'rb') as got:
+            self.assertEqual(got.read(), b'# N\n')
+        facts_mod.add_notes_headings('TST-1', root)
+        with open(notes, 'rb') as got:
+            self.assertEqual(
+                got.read(), b'# N\n\n## Review Notes\n\n## Session Log\n')
+
 
 if __name__ == '__main__':
     unittest.main()
