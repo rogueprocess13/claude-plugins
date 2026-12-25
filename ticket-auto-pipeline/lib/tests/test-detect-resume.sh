@@ -2183,6 +2183,52 @@ test_verify_checkpoint_empty_without_checkpoints() {
     [ -z "$(_field "$out" VERIFY_CHECKPOINT)" ]
 }
 
+# ── Worker liveness: the run registry's guards ───────────────────────────────
+# detect-resume.sh, "Worker liveness": a registry row is evidence only for a
+# process outside this script's own chain ("Evidence must come from a process
+# outside our own chain"), and "a recycled pid is a different process and
+# must not be read as this worker still running". Each fake worker's command
+# line names no ticket, so only the registry row can vouch for it.
+
+# _zombie_log_with_registry <TID> <row json> — the log after one resume.
+_zombie_log_with_registry() {
+  local tid="$1" row="$2" state out
+  state=$(mktemp -d)
+  printf '%s\n' "$row" >"${state}/${tid}-run.json"
+  export FLEET_STATE_DIR="$state"
+  out=$(_detect_resume_log_after "$tid" \
+    "$(_old_ts)|META|schema|info|1" \
+    "$(_old_ts)|IMPLEMENT|implement|waiting|agent running")
+  unset FLEET_STATE_DIR
+  rm -rf "$state"
+  printf '%s\n' "$out"
+}
+
+test_zombie_not_suppressed_by_recycled_registry_pid() {
+  # The pid is alive, but its start time is not the one the row recorded:
+  # another process got the pid. The zombie must be reported.
+  local out rc ticks
+  _fake_worker "sleep-for-ZBL-6"
+  ticks=$(awk '{print $22}' "/proc/${FAKE_PID}/stat")
+  out=$(_zombie_log_with_registry "ZBL-6" \
+    "{\"tid\":\"ZBL-6\",\"pid\":${FAKE_PID},\"start_ticks\":$((ticks + 1)),\"generation\":1}")
+  if [ -n "$ticks" ] && grep -q 'zombie-detected' <<<"$out"; then rc=0; else rc=1; fi
+  _reap "$FAKE_PID"
+  return $rc
+}
+
+test_zombie_suppressed_by_registry_pid_with_matching_start_ticks() {
+  # The same row with the process's real start time: the worker is alive.
+  local out rc ticks
+  _fake_worker "sleep-for-ZBL-7"
+  ticks=$(awk '{print $22}' "/proc/${FAKE_PID}/stat")
+  out=$(_zombie_log_with_registry "ZBL-7" \
+    "{\"tid\":\"ZBL-7\",\"pid\":${FAKE_PID},\"start_ticks\":${ticks},\"generation\":1}")
+  if [ -n "$ticks" ] && ! grep -q 'zombie-detected' <<<"$out"; then rc=0; else rc=1; fi
+  _reap "$FAKE_PID"
+  return $rc
+}
+
 for fn in \
   test_gate_held_human_approval_resumes_at_reconcile \
   test_gate_held_plan_binding \
@@ -2298,7 +2344,9 @@ for fn in \
   test_verify_from_seed_precheck_restarts_verify \
   test_verify_from_unknown_step_restarts_verify \
   test_verify_from_load_context_restarts_verify \
-  test_verify_from_known_steps_unchanged; do
+  test_verify_from_known_steps_unchanged \
+  test_zombie_not_suppressed_by_recycled_registry_pid \
+  test_zombie_suppressed_by_registry_pid_with_matching_start_ticks; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
 done
