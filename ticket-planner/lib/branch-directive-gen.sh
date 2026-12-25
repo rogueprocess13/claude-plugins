@@ -432,6 +432,55 @@ planner_manifest_source_helpers() {
   return 0
 }
 
+# Make sure a ticket that exists in the tracker has its local manifest and is
+# a child of its epic's manifest. The manifest is what dispatch and
+# planner_verify_tickets read, so every Ticket Gen branch that ends with a
+# known ticket id calls this: the branch that just created the ticket, and the
+# branch that skips a ticket an earlier run created (that run may have stopped
+# before this step).
+#
+# Idempotent. The ticket manifest is written only when none exists: an
+# existing one also holds what the pipeline wrote since (stage, flags,
+# approval, readiness) and is left as it is. The child is added once
+# (add_epic_manifest_child keeps the list unique).
+#
+# Usage: planner_ticketgen_manifest_ensure <initiative_id> <epic_id> <ticket_id> <type> [<blocked-by id> ...]
+# Returns: 0 the manifest exists and the epic lists the child; 1 otherwise,
+#          with one WARNING line per step on stderr. Never fatal for the
+#          caller: Ticket Gen's verify step judges the result.
+planner_ticketgen_manifest_ensure() {
+  local initiative_id="${1:-}" epic_id="${2:-}" ticket_id="${3:-}" type="${4:-}"
+  if [ "$#" -lt 4 ]; then
+    echo "WARNING: planner_ticketgen_manifest_ensure: usage: <initiative_id> <epic_id> <ticket_id> <type> [<blocked-by id> ...]" >&2
+    return 1
+  fi
+  shift 4
+  planner_manifest_source_helpers || return 1
+
+  local rc=0 exists_rc=0 blocked_by
+  ticket_manifest_exists "$ticket_id" 2>/dev/null || exists_rc=$?
+  case "$exists_rc" in
+  0) ;;
+  1)
+    blocked_by=$(printf '%s\n' "$@" | jq -R -s 'split("\n") | map(select(length > 0))') || blocked_by='[]'
+    write_ticket_manifest "$ticket_id" "$initiative_id" "$type" "$blocked_by" || {
+      echo "WARNING: failed to write ticket manifest for ${ticket_id}" >&2
+      rc=1
+    }
+    ;;
+  *)
+    echo "WARNING: the ticket manifest of ${ticket_id} could not be read (rc ${exists_rc}) — not written" >&2
+    rc=1
+    ;;
+  esac
+
+  add_epic_manifest_child "$epic_id" "$ticket_id" || {
+    echo "WARNING: could not add ${ticket_id} to the children of epic ${epic_id} (is the epic manifest written?)" >&2
+    rc=1
+  }
+  return "$rc"
+}
+
 # ── Self-test mode ────────────────────────────────────────────────────────────
 # Run with --self-test to smoke-check internal helpers.
 
