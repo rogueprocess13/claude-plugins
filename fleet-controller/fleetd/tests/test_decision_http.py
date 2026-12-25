@@ -1175,5 +1175,32 @@ class TextAtItsLimits(_Case):
         self.assertEqual(record['ext']['text'], text)
 
 
+class TheSecondClickAndItsContentId(_Case):
+    """Today's rule, pinned (`docs/decision-interface.md`, "A second
+    click"; `decisions.record_decision`, check 5): a request is one content
+    id, a decision that is there is found before every other check, and
+    the same answer and text are the same decision, whatever `content_id`
+    and `snapshot_sha256` the second body holds. Whether such a body is to
+    be refused instead is the owner's decision; this test then changes."""
+
+    def test_another_content_id_is_still_the_first_decision(self):
+        h, page = self.plan_held()
+        shown = page.open()
+        first = page.click(shown, 'reject', 'One.')[1]
+        before = h.records()
+        other = {**shown, 'content_id': 'f' * 64, 'snapshot_sha256': 'e' * 64}
+        self.assertNotEqual(other['content_id'], shown['content_id'])
+        status, again = page.click(other, 'reject', 'One.')
+        self.assertEqual((status, again), (200, {**first,
+                                                 'duplicate': True}))
+        self.assertEqual(again['decision'], first['decision'])
+        # Another text with it is refused as ever, and nothing is written.
+        self.refused(page.click(other, 'reject', 'Two.'), 409,
+                     'REQUEST_USED')
+        self.assertEqual(h.records(), before)
+        (record,) = self.decisions(h)
+        self.assertEqual(record['content_id'], shown['content_id'])
+
+
 if __name__ == '__main__':
     unittest.main()
