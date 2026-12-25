@@ -63,9 +63,8 @@ BLOCKEOF
 # Ensures a "| Cross-repo | <wiki-root>/index.md |" row exists in the "Lookup by
 # Topic" table of the prescan INDEX.md. Idempotent: any prior Cross-repo row
 # (e.g. pointing at a stale wiki-root value) is dropped and replaced, never
-# duplicated. INDEX.md is normally regenerated wholesale by prescan-docs.sh
-# before this script runs, so in practice there is nothing to drop — this
-# handles the case of this script being re-run standalone.
+# duplicated. prescan-docs.sh keeps the rows of an existing INDEX.md, this
+# row too, so on a refresh the row of the last run is the one replaced.
 _wire_index_cross_repo_row() {
   local index_path="$1" wiki_root="$2" dry_run="$3"
 
