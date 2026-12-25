@@ -7,8 +7,9 @@
 # Asserted, from the script's header: the usage errors (exit 2, nothing
 # written), the exact set of files a run writes (exit 0), what a spec is cut
 # to, what is left out, and exit 1 for a missing state log or diagnostic file.
-# Not asserted: what the output folder holds after exit 1 (the header does not
-# say), and a source that exists but cannot be read.
+# A missing spec or draft directory and a source that cannot be read are exit 1
+# with a `missing <path>` line too. Not asserted: what the output folder holds
+# after exit 1 (the header does not say).
 # Usage: bash scripts/tests/test-corpus-harvest.sh
 set -uo pipefail
 
@@ -239,9 +240,41 @@ missing "iteration 02 needs its Crosscheck copy, not its last state log" iter-02
 missing "a missing state log of iteration 03 is exit 1" iter-03/state.log 'corpus-harvest: missing .*iter-03/state.log'
 missing "a missing state log of a later iteration is exit 1" iter-07/state.log 'corpus-harvest: missing .*iter-07/state.log'
 missing "a missing state log of the last iteration is exit 1" iter-10/state.log 'corpus-harvest: missing .*iter-10/state.log'
-missing "a missing diagnostic scan result is exit 1" iter-06/diag-scaffold/scan-result.txt 'diag-scaffold/scan-result.txt'
-missing "a missing diagnostic audit result is exit 1" iter-06/diag-scaffold/audit-result.txt 'diag-scaffold/audit-result.txt'
-missing "a missing diagnostic deterministic result is exit 1" iter-06/diag-scaffold/dor-result.json 'diag-scaffold/dor-result.json'
+missing "a missing diagnostic scan result is exit 1" iter-06/diag-scaffold/scan-result.txt 'corpus-harvest: missing .*diag-scaffold/scan-result.txt'
+missing "a missing diagnostic audit result is exit 1" iter-06/diag-scaffold/audit-result.txt 'corpus-harvest: missing .*diag-scaffold/audit-result.txt'
+missing "a missing diagnostic deterministic result is exit 1" iter-06/diag-scaffold/dor-result.json 'corpus-harvest: missing .*diag-scaffold/dor-result.json'
+
+echo "=== a source that is there but cannot be used ==="
+no_specs() { rm -r "$1/iter-05/specs-final"; }
+empty_specs() { rm "$1"/iter-05/specs-final/*.md; }
+no_drafts() { rm -r "$1/iter-05/draft-readiness"; }
+no_drafts_04() { rm -r "$1/iter-04/draft-readiness"; }
+log_unreadable() { chmod 000 "$1/iter-05/state.log"; }
+spec_unreadable() { chmod 000 "$1/iter-05/specs-final/spec-05.md"; }
+result_unreadable() { chmod 000 "$1/iter-05/draft-readiness/draft-05/scan-result.txt"; }
+# broken <name> <function that breaks the tree> <pattern>
+broken() {
+  local name="$1" r="$TMP/r-broken" o="$TMP/out-broken" out rc
+  [ -d "$r" ] && chmod -R u+rw "$r"
+  rm -rf "$r" "$o"
+  tree "$r"
+  "$2" "$r"
+  out=$(harvest "$r" "$o")
+  rc=$?
+  check "$name" 1 "$rc" "$out" "$3"
+  if grep -q '^corpus-harvest: [0-9]* file' <<<"$out"; then bad "$name: it still printed the closing line"; else ok "$name: no closing line is printed"; fi
+  [ -z "$(find "$o" -name '*[*]*' 2>/dev/null)" ] && ok "$name: no file is named after a pattern" || bad "$name: wrote $(find "$o" -name '*[*]*')"
+}
+broken "a missing spec directory is exit 1" no_specs 'corpus-harvest: missing .*iter-05/specs-final'
+broken "a spec directory with no spec is exit 1" empty_specs 'corpus-harvest: missing .*iter-05/specs-final/\*\.md'
+broken "a missing draft-readiness directory is exit 1" no_drafts 'corpus-harvest: missing .*iter-05/draft-readiness'
+broken "a missing draft-readiness directory of iteration 04 is exit 1" no_drafts_04 'corpus-harvest: missing .*iter-04/draft-readiness'
+if [ "$(id -u)" != 0 ]; then
+  broken "a state log that cannot be read is exit 1" log_unreadable 'corpus-harvest: missing .*iter-05/state.log'
+  broken "a spec that cannot be read is exit 1" spec_unreadable 'corpus-harvest: missing .*iter-05/specs-final/spec-05.md'
+  broken "a draft result that cannot be read is exit 1" result_unreadable 'corpus-harvest: missing .*draft-05/scan-result.txt'
+  chmod -R u+rw "$TMP/r-broken"
+fi
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
