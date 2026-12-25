@@ -197,7 +197,9 @@ Kill writes a fence marker recording the fenced generation. `flow.sh` — the si
 | `caller_gen <= fenced_gen` | **Refuse** (exit 10, no Linear call) |
 | `caller_gen > fenced_gen` | **Allow** (current generation) |
 | No fence marker | **Unrestricted** (backward compatible) |
-| Fenced ticket, no generation token | **Refuse** (exit 9, fail-closed) |
+| Fenced ticket, no generation token, `FLEET_WORKER_PID` set (a fleetd worker) | **Refuse** (exit 9, fail-closed) |
+| Fenced ticket, no generation token, no `FLEET_WORKER_PID` (a person at a terminal, fleetd itself) | **Allow** (non-participant, not fenced) |
+| Caller has a generation, and it or the marker's is not a whole number | **Refuse** (exit 10) |
 
 Gated behind `FLEET_FENCE_ENFORCE=true` (default). Set to `false` for emergency rollback.
 
