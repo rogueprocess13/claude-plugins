@@ -376,14 +376,18 @@ python3 -m fleetd.ledger show --root DIR --ticket T --type TYPE --scheme S --con
   record leaves one); at most 20 are listed. An `ext.blobs` that is not a
   list of sha256 names is `WARN blob-list-malformed`. `show` does not
   read the copies.
-- `show` prints the latest decision for exactly that ticket, type, scheme
-  and content id as one JSON line, exit 0. Exit 1: none. Exit 3: the
+- `show` prints the latest `decision` or `policy` record for exactly that
+  ticket, type, scheme and content id that no `revoke` record names, as
+  one JSON line, exit 0. It does not say that the record stands: the
+  rules of `find_decision` (a policy record is not a person's decision, a
+  later "no" for any content, a decision that does not agree with its
+  request) are not applied. Exit 1: no such record. Exit 3: the
   ledger does not verify up to its head; the fault goes to stderr and no
   decision is printed. `show` uses the records up to the head and
   ignores what follows. So damage after the head's record (a torn
   tail, a broken record) does not change `show`'s exit code: it answers
   0 or 1 as usual, while `verify` exits 3 for the same ledger.
-- **Exit 1 means "no decision" and nothing else.** An error nobody
+- **Exit 1 means "no such record" and nothing else.** An error nobody
   expected is exit 3 with one stderr line that names the error's type,
   never a traceback and never exit 1.
 - Both print one stderr line for a cooperative ledger: "cooperative
