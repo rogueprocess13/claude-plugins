@@ -2329,6 +2329,12 @@ def _store_set_hold(state_dir, tid, kind, hold_id, reason='', generation=0,
         'set hold')
 
 
+def _same_gate_hold(row, hold_id):
+    """Whether the ticket's store row is held at the gate hold `hold_id`."""
+    return bool(row and row.get('held') and row.get('hold_kind') == 'gate'
+                and row.get('hold_id') == hold_id)
+
+
 def _create_phase_dispatch_hold(state_dir, tid, generation, reconcile_cycle,
                                 reason='', fleet_lib_dir=None,
                                 resume_step='STEP_3_5'):
@@ -2369,9 +2375,14 @@ def _create_phase_dispatch_hold(state_dir, tid, generation, reconcile_cycle,
         return None
     rowcount = _store_set_hold(
         state_dir, tid, 'gate', hold_id, reason=reason, generation=generation)
-    if rowcount:
+    if rowcount or _store_do(
+            state_dir, lambda st: _same_gate_hold(st.get_ticket(tid), hold_id),
+            'held check'):
+        # Also for the row of this very hold that an earlier call made (the
+        # retry above): its position write may be the one that was lost.
         _store_record_position(state_dir, tid, resume_step or 'STEP_3_5',
                                source='dispatch')
+    if rowcount:
         if fleet_lib_dir is not None:
             record = _find_unreleased_gate_hold(state_dir, tid)
             announce_reason = (
