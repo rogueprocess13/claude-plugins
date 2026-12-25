@@ -668,7 +668,7 @@ def _command_matches(text, predicates):
 def _tool_matches_claim_predicate(call_event, predicates):
     name = call_event.get('name') or ''
     for prefix in predicates.get('tool_name_prefixes') or []:
-        if name.startswith(prefix):
+        if prefix and name.startswith(prefix):
             return True
     return _command_matches(call_event.get('input') or '', predicates)
 
