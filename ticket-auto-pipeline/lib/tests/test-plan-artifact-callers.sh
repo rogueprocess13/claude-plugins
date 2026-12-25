@@ -95,6 +95,15 @@ test_gr_simple_fix_path() {
     grep -qx 'ARTIFACT_PATH=./TEST-7--fix/simple-fix.md' <<<"$out"
 }
 
+# ticket-verify Step 1c finds the workspace by the whole ticket id: a name
+# prefix would also match T-10 for T-1.
+test_verify_skill_resolves_workspace_by_id() {
+  local sk="$SKILLS_DIR/ticket-verify/SKILL.md"
+  ! grep -qE -e '-name "\{TICKET-ID\}\*"' "$sk" &&
+    grep -qF 'lib/ticket-dir.sh ticket-dir {TICKET-ID} "$TICKETS_ROOT"' "$sk"
+}
+_run "ticket-verify resolves its workspace by the whole id" test_verify_skill_resolves_workspace_by_id
+
 # Lint: no SKILL.md keeps a substring plan-artifact lookup.
 test_skills_have_no_substring_plan_lookup() {
   local hits

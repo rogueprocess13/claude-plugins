@@ -1271,13 +1271,6 @@ merge_checks_read() {
 #   must also equal the live pair. No entry, a `stale` one, or facts that
 #   cannot be read: REVIEWED_HEAD_MOVED. Returns 0.
 #   The twin is fleetd's orchestration.reviewed_check.
-#
-# _MERGE_REVIEWED_UNRECORDED: what no record means (design D1). `rereview`
-# since 0.230.0 (task 6.8): a log with no record that counts is
-# REVIEWED_COMMIT_UNRECORDED and goes back to review, for every log; the
-# one-release warn merge of 0.226.0 is gone. Its fleetd twin is
-# orchestration.REVIEWED_UNRECORDED_ACTION.
-_MERGE_REVIEWED_UNRECORDED=rereview
 
 reviewed_commit() {
   local log="${1:-}" repo="${2:-}" n="${3:-}"

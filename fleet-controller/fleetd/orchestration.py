@@ -2009,11 +2009,6 @@ REVIEWED_HEAD_UNREADABLE = 'REVIEWED_HEAD_UNREADABLE'
 #: never to a person.
 REVIEWED_REREVIEW_CODES = (REVIEWED_HEAD_MOVED, REVIEWED_BASE_MOVED,
                            REVIEWED_COMMIT_UNRECORDED)
-#: What no record means (design D1). `rereview` since fleet 0.146.0
-#: (task 6.8): no record that counts is REVIEWED_COMMIT_UNRECORDED, back to
-#: review, for every log; the one-release warn merge of 0.142.0 is gone. The
-#: bash twin is `_MERGE_REVIEWED_UNRECORDED`.
-REVIEWED_UNRECORDED_ACTION = 'rereview'
 _REVIEWED_REPO_RE = re.compile(
     r'[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*\Z')
 # A pull request named in a record: `<owner/repo>` and the number, split at

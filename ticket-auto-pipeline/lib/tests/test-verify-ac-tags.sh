@@ -183,10 +183,11 @@ cat >"$TMP_ROOT/fake-test.sh" <<'SH'
 [ -f "$FAKE_REPORT" ] && mkdir -p reports && cp "$FAKE_REPORT" reports/TEST-result.xml
 [ -f "$FAKE_OUTPUT" ] && cat "$FAKE_OUTPUT"
 pwd >"$FAKE_CWD"
+git rev-parse HEAD >"$FAKE_HEAD" 2>/dev/null || true
 exit "${FAKE_RC:-0}"
 SH
 chmod +x "$TMP_ROOT/fake-test.sh"
-export FAKE_REPORT="$TMP_ROOT/report.xml" FAKE_OUTPUT="$TMP_ROOT/output.txt" FAKE_CWD="$TMP_ROOT/cwd.txt"
+export FAKE_REPORT="$TMP_ROOT/report.xml" FAKE_OUTPUT="$TMP_ROOT/output.txt" FAKE_CWD="$TMP_ROOT/cwd.txt" FAKE_HEAD="$TMP_ROOT/head.txt"
 printf '%s\n' 'BE_SERVICES = `api`' "BE_TEST_CMD = \`bash $TMP_ROOT/fake-test.sh\`" >"$MD"
 
 RUN_RC=0
@@ -290,6 +291,32 @@ RUN_OUT=$(bash "$HELPER" run "$TID" --repo-path "$GREPO" --branch feat/sample --
 assert_eq "run: creates the verify worktree when there is none" "$(cat "$FAKE_CWD" 2>/dev/null)" "$REPOS_ROOT/.verify-worktrees/lib-repo/$TID"
 assert_eq "run: and judges the test from that run" "$(_result rejectsNegativeTotal)" "pass: output: named in a passing run"
 
+# A retry in build-only mode: no Step 1.6 resynced the worktree, and a commit
+# landed on the branch after the first attempt. Without --resync the existing
+# worktree is used as it is; with it the run sees the branch tip.
+GWT="$REPOS_ROOT/.verify-worktrees/lib-repo/$TID"
+first=$(git -C "$GREPO" rev-parse feat/sample)
+git -C "$GREPO" checkout -q feat/sample
+git -C "$GREPO" -c user.email=t@example.invalid -c user.name=t commit -q --allow-empty -m fix
+git -C "$GREPO" checkout -q main
+tip=$(git -C "$GREPO" rev-parse feat/sample)
+RUN_RC=0
+RUN_OUT=$(bash "$HELPER" run "$TID" --repo-path "$GREPO" --branch feat/sample --out "$OUT" --claude-md "$MD" --test rejectsNegativeTotal 2>&1) || RUN_RC=$?
+assert_eq "run: an existing worktree is used as it is" "$(cat "$FAKE_HEAD" 2>/dev/null)" "$first"
+RUN_RC=0
+RUN_OUT=$(bash "$HELPER" run "$TID" --repo-path "$GREPO" --branch feat/sample --out "$OUT" --claude-md "$MD" --resync --test rejectsNegativeTotal 2>&1) || RUN_RC=$?
+assert_eq "run --resync: the tests run on the branch tip" "$(cat "$FAKE_HEAD" 2>/dev/null)" "$tip"
+assert_eq "run --resync: and the test is judged from that run" "$(_result rejectsNegativeTotal)" "pass: output: named in a passing run"
+assert_has "run --resync: the worktree is the same folder" "$RUN_OUT" "dir=$GWT"
+# A worktree that cannot be brought to the tip is no worktree: nothing runs.
+rm -f "$FAKE_CWD"
+git -C "$GREPO" branch feat/other main
+RUN_RC=0
+RUN_OUT=$(bash "$HELPER" run "$TID" --repo-path "$GREPO" --branch feat/other --out "$OUT" --claude-md "$MD" --resync --test rejectsNegativeTotal 2>&1) || RUN_RC=$?
+assert_has "run --resync: a worktree of another branch is refused" "$RUN_OUT" $'UNIT_RUN\tstatus=no-worktree'
+assert_eq "run --resync: and the test fails" "$RUN_RC" "1"
+[ ! -e "$FAKE_CWD" ] && _pass "run --resync: nothing ran in the refused worktree" || _fail "run --resync: something ran in a refused worktree"
+
 # Usage.
 for args in "" "--test x" "--repo-path $REPO --branch b --out $OUT"; do
   rc=0
@@ -311,6 +338,7 @@ ref=$(cat "$REF_MD" 2>/dev/null || true)
 assert_has "reference: a unit criterion that cannot be proved fails" "$ref" 'If a `[unit]` criterion cannot be proved by a named test, it **fails**.'
 assert_has "reference: a claim is not proof" "$ref" 'notes.md, the plan, the PR text, an IMPLEMENT log line, a CI result and an earlier verify attempt are not proof'
 assert_has "reference: the helper runs the command" "$ref" 'bash ~/.claude/skills/lib/verify-ac-tags.sh run {TICKET-ID}'
+assert_has "reference: build-only passes --resync" "$ref" 'In build-only mode add `--resync`'
 assert_has "reference: unit items still count" "$ref" 'It counts in `criteria_met` and `criteria_total`'
 assert_has "reference: live and untagged are unchanged" "$ref" 'a criterion with no tag, is proved on the running system exactly as SKILL.md'
 # The verify agent holds Bash, Read and Playwright only.

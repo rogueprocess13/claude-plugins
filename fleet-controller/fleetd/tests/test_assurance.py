@@ -717,5 +717,77 @@ class ManagedItems(unittest.TestCase):
         self.assertEqual([i.id for i in check.run(broken, 1)], ['ledger'])
 
 
+class Limits(_Files):
+    """The largest value each limit lets through is a valid file. A file
+    that is refused is a bad deployment, by which fleetd dispatches
+    nothing, so the limit itself must not be refused by mistake."""
+
+    AT = {
+        'a user id': dict(worker_uid=2 ** 31),
+        'a group id': dict(workspace_gid=2 ** 31),
+        'a path': dict(probe='/' + 'x' * (a._MAX_PATH - 1)),
+        'a list of ids': dict(worker_gids=[1] * a._MAX_LIST),
+        'a list of paths': dict(control_paths=['/x'] * a._MAX_LIST),
+        'a list of ports': dict(control_ports=[65535] * a._MAX_LIST),
+    }
+    OVER = {
+        'a user id': dict(worker_uid=2 ** 31 + 1),
+        'a path': dict(probe='/' + 'x' * a._MAX_PATH),
+        'a list of ids': dict(worker_gids=[1] * (a._MAX_LIST + 1)),
+        'a list of ports': dict(control_ports=[65536]),
+    }
+
+    def test_the_numbers_this_test_was_written_for(self):
+        self.assertEqual((a._MAX_PATH, a._MAX_LIST, a.MAX_BYTES),
+                         (4096, 256, 65536))
+
+    def test_a_value_at_its_limit_is_valid(self):
+        for name, over in self.AT.items():
+            with self.subTest(name):
+                data, code = a.parse(json.dumps(good(**over)))
+                self.assertEqual(code, '')
+                self.assertEqual(data, good(**over))
+
+    def test_one_more_is_not(self):
+        for name, over in self.OVER.items():
+            with self.subTest(name):
+                self.assertEqual(a.parse(json.dumps(good(**over))),
+                                 ({}, 'BAD_VALUE'))
+
+    def test_a_file_at_its_limit_is_read(self):
+        text = json.dumps(good(**self.AT['a list of ids']))
+        self.write(text + ' ' * (a.MAX_BYTES - len(text)))
+        self.assertEqual(self.path.stat().st_size, a.MAX_BYTES)
+        dep = self.load()
+        self.assertEqual((dep.state, dep.code), (a.TRUSTED, ''))
+        self.assertEqual(len(dep.data['worker_gids']), a._MAX_LIST)
+        self.write(text + ' ' * (a.MAX_BYTES - len(text) + 1))
+        dep = self.load()
+        self.assertEqual((dep.state, dep.code), (a.BAD, 'TOO_LARGE'))
+
+
+class LimitsInBothRules(BothRules):
+    """`wz_managed` (lib/worker-zone.sh) has the same limits: a file at a
+    limit is "not managed" by both, and one over it is strict by both."""
+
+    # Its own cases only: the table of `BothRules` runs there.
+    test_one_table = test_what_is_not_a_file = None
+    test_without_jq_it_is_strict = test_every_key_is_known_to_both = None
+
+    def test_at_the_limit_and_over_it(self):
+        pad = json.dumps(good())
+        cases = [(json.dumps(good(**over)), False)
+                 for over in Limits.AT.values()]
+        cases += [(json.dumps(good(**over)), True)
+                  for over in Limits.OVER.values()]
+        cases += [(pad + ' ' * (a.MAX_BYTES - len(pad)), False),
+                  (pad + ' ' * (a.MAX_BYTES - len(pad) + 1), True)]
+        for number, (text, strict) in enumerate(cases):
+            with self.subTest(number=number, text=text[:60]):
+                self.write(text)
+                self.assertEqual((self.python(), self.bash()[0]),
+                                 (strict, strict))
+
+
 if __name__ == '__main__':
     unittest.main()

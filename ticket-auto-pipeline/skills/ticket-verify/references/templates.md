@@ -68,11 +68,10 @@ All acceptance criteria confirmed. PR {URL} opened against {base}.
 | {criterion} | ✅ Pass |
 
 All acceptance criteria confirmed — this run's own verification passed. The ticket could
-**not** move to Done: `flow.sh` found a trailing FAIL/BLOCK verifier-result still on record
-for a different check on this ticket, with no later PASS/WARN superseding it
-(`VERDICT_FAIL_NOT_ENFORCED` guard, issue #368). A human needs to review the other check's
-failure and either fix it (a later PASS clears the block automatically) or re-run
-`/ticket-flow {TICKET-ID} uat-pass --override <reason>` once satisfied it's safe to close.
+**not** move to Done. {One of, by `flow.sh`'s `refusing` line:}
+- Another check's FAIL/BLOCK is still the latest on record (#368). A person fixes it (a
+  later PASS clears the block), or re-runs `/ticket-flow {TICKET-ID} uat-pass --override <reason>`.
+- The pull request is not merged. A person merges it; then UAT runs again.
 ```
 
 ## UAT PASS comment

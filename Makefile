@@ -343,6 +343,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-qa-persona-wanted.sh
 	bash ticket-auto-pipeline/lib/tests/test-pre-fix-fails.sh
 	bash ticket-auto-pipeline/lib/tests/test-playwright-scrub.sh
+	bash ticket-auto-pipeline/lib/tests/test-reproduce-plan-secrets.sh
 	bash ticket-auto-pipeline/lib/tests/test-secret-file.sh
 	bash ticket-auto-pipeline/lib/tests/test-secret-patterns.sh
 	bash ticket-auto-pipeline/lib/tests/test-critique-status.sh

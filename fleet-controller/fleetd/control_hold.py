@@ -847,6 +847,13 @@ class ControlHolds:
                                            'started')}
             under['person'] = False
             pause['under'] = under
+        elif not person and now >= min(
+                pause['started'] + self.pause,
+                pause['since'] + PAUSE_BOUND * self.pause):
+            # A timed pause already past its end that no pass has released
+            # yet is gone: the new key starts a fresh one (its PAUSE_BOUND
+            # counts from now), as it does after a release.
+            pause['since'] = now
         pause['started'] = now
         pause['code'], pause['key'] = code, key
         pause['person'] = pause['person'] or person

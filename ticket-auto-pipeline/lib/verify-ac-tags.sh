@@ -26,7 +26,7 @@
 #       Prints TEST_CMD_SOURCE=<field> and TEST_CMD=<command>; exit 1 with
 #       TEST_CMD_NONE=<reason> when no command can be learned.
 #   verify-ac-tags.sh run <TID> --repo-path <repo> --branch <branch>
-#                     --out <dir> [--claude-md FILE] --test <name>...
+#                     --out <dir> [--claude-md FILE] [--resync] --test <name>...
 #       Runs the test command once in the repo's verify worktree and prints
 #         UNIT_RUN  TAB status=<ran|no-command|no-worktree> TAB rc=<n> TAB
 #                   source=<field> TAB dir=<worktree> TAB log=<file> TAB reports=<n>
@@ -49,8 +49,13 @@
 #
 # Worktree: $REPOS_ROOT/.verify-worktrees/<slug>/<TID>. An existing one is
 # used as it is (Step 1.6 made it under the verify lock, and the stack may be
-# serving from it, so it is never resynced here); a missing one (build-only
-# mode) is created with ensure_verify_worktree at the pushed branch tip.
+# serving from it, so it is not resynced here by default); a missing one
+# (build-only mode) is created with ensure_verify_worktree at the pushed
+# branch tip. With --resync an existing one is first brought to the pushed
+# branch tip by ensure_verify_worktree (a hard reset and clean): the caller
+# passes it in build-only mode, where no Step 1.6 ran and no stack serves the
+# worktree, so a retry tests the latest pushed commit and not the commit of an
+# earlier attempt. A worktree that cannot be brought there is "no worktree".
 #
 # A named test passed when:
 #   1. a JUnit XML report written during this run (any *.xml under the
@@ -273,10 +278,10 @@ _vat_output() {
   done
 }
 
-# vat_run <TID> <repo-path> <branch> <out-dir> <claude-md> <name>...
+# vat_run <TID> <repo-path> <branch> <out-dir> <claude-md> <resync 0|1> <name>...
 vat_run() {
-  local tid="$1" repo_path="$2" branch="$3" out="$4" md="$5" slug wt log marker reports rc n_reports name timeout_s
-  shift 5
+  local tid="$1" repo_path="$2" branch="$3" out="$4" md="$5" resync="$6" slug wt log marker reports rc n_reports name timeout_s
+  shift 6
   slug=$(basename "$repo_path")
 
   # shellcheck source=ticket-env.sh
@@ -301,7 +306,7 @@ vat_run() {
   wt=""
   if verify_env_init "$tid" "$md" 2>/dev/null; then
     wt=$(verify_worktree_path "$slug" "$tid")
-    if [ ! -d "$wt" ]; then
+    if [ ! -d "$wt" ] || [ "$resync" = 1 ]; then
       wt=$(ensure_verify_worktree "$tid" "$repo_path" "$branch" 2>/dev/null) || wt=""
     fi
   fi
@@ -347,7 +352,7 @@ _vat_usage() {
 }
 
 _vat_main() {
-  local cmd="${1:-}" pos="" env="local" body="" repo="" md="./CLAUDE.md" repo_path="" branch="" out=""
+  local cmd="${1:-}" pos="" env="local" body="" repo="" md="./CLAUDE.md" repo_path="" branch="" out="" resync=0
   local -a tests=()
   [ $# -gt 0 ] && shift
   while [ $# -gt 0 ]; do
@@ -368,6 +373,10 @@ _vat_main() {
       --test) tests+=("$2") ;;
       esac
       shift 2
+      ;;
+    --resync)
+      resync=1
+      shift
       ;;
     -*)
       echo "verify-ac-tags: unknown option $1" >&2
@@ -419,7 +428,7 @@ _vat_main() {
       return 2
       ;;
     esac
-    vat_run "$pos" "$repo_path" "$branch" "$out" "$md" "${tests[@]}"
+    vat_run "$pos" "$repo_path" "$branch" "$out" "$md" "$resync" "${tests[@]}"
     ;;
   *)
     _vat_usage

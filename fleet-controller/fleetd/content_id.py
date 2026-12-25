@@ -279,6 +279,15 @@ def simple_fix_checklist_exception(data):
     return (b''.join(out), True) if applied else (data, False)
 
 
+#: Why `split_sections` refuses a file whose heading lines end in CRLF.
+CRLF_ENDINGS = 'crlf-line-endings'
+
+
+def _heading_text(name):
+    return bool(name) and not any(ord(ch) < 32 or ord(ch) == 127
+                                  for ch in name)
+
+
 def split_sections(data):
     """The `## ` sections of a markdown file, on bytes.
 
@@ -291,7 +300,10 @@ def split_sections(data):
     Refused (`ok` False, `error` says which): a `## ` line inside a code
     fence (`fenced-heading`), the same name twice
     (`duplicate-heading`), a name that is empty, not UTF-8 or holds a
-    control character (`heading-not-text`).
+    control character (`heading-not-text`). A name that is text but for
+    one carriage return at its end, as in a file with CRLF line endings,
+    has a reason of its own (`crlf-line-endings`): it is refused as
+    before, and the reason says what to change in the file.
     """
     lines = data.split(b'\n')
     flags = fence_flags(lines)
@@ -305,9 +317,11 @@ def split_sections(data):
                 name = line[3:].rstrip(b' \t').decode('utf-8')
             except UnicodeDecodeError:
                 return Sections(False, 'heading-not-text', None, None)
-            if not name or any(ord(ch) < 32 or ord(ch) == 127
-                               for ch in name):
-                return Sections(False, 'heading-not-text', None, None)
+            if not _heading_text(name):
+                return Sections(
+                    False, CRLF_ENDINGS if name.endswith('\r')
+                    and _heading_text(name[:-1].rstrip(' \t'))
+                    else 'heading-not-text', None, None)
             if name in names:
                 return Sections(False, 'duplicate-heading', None, None)
             parts.append(b''.join(current))
@@ -448,13 +462,18 @@ def _need(dirfd, name, what):
 
 # Characters a plan file's name may not hold, besides the control
 # characters `worker_file` refuses: the C1 controls, the soft hyphen,
-# and the marks that change the direction of text or have no width. A
-# name with one can look like another name where it is shown. The list
-# is fixed here, so the answer does not move with the Unicode tables of
-# the Python that runs it.
+# and a fixed list of marks that change the direction of text or have
+# no width. A name with one can look like another name where it is
+# shown. The list is fixed here, so the answer does not move with the
+# Unicode tables of the Python that runs it. It holds the combining
+# grapheme joiner, the variation selectors and the tag characters; it is
+# not every character with no width (a Hangul filler and other
+# default-ignorable characters are read: `docs/decision-ledger.md`,
+# "Limit of `bad-name`").
 _NAME_HIDDEN = re.compile(
-    '[\u0080-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e'
-    '\u2060-\u206f\ufeff\ufff9-\ufffb]')
+    '[\u0080-\u009f\u00ad\u034f\u061c\u180e\u200b-\u200f\u2028-\u202e'
+    '\u2060-\u206f\ufe00-\ufe0f\ufeff\ufff9-\ufffb'
+    '\U000e0000-\U000e007f\U000e0100-\U000e01ef]')
 
 
 def _walk(dirfd, prefix, depth, found, total_limit=DISPLAY_LIMIT):

@@ -5,8 +5,14 @@ slice E4, task 5.7). Until it passes nothing starts.
 It looks at what runs, not at a constant: each part is asked a question with
 a known answer, on the running supervisor and on the running server's own
 handler, and the code of the functions that start a worker is read for the
-call of the guard and of the judge. No question writes a record, starts a
+name of the guard and of the judge. No question writes a record, starts a
 worker or sends anything. A part that cannot be asked is missing.
+
+Limit: the read of the code finds a name the function uses, not a call
+before the start. A function that names the guard or the judge in a branch
+that never runs, after the start, or without calling it, passes. The check
+finds a part that was removed or replaced; the order of the calls is held
+by the tests of the functions themselves.
 """
 
 import email.message

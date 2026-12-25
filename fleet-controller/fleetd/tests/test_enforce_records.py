@@ -674,6 +674,53 @@ class StartRecord(unittest.TestCase):
                                                       timeout=0.1), code)
                 self.assertEqual(env.rec.settle(TID, timeout=0.1), not code)
 
+    def test_no_record_goes_behind_one_that_was_dropped(self):
+        """An intent or a record lost in the settle step: a person's
+        decision, and fleetd's own record, are not written then, and the
+        answer is LEDGER_BUSY. The lost one is another ticket's, so only
+        the lost count stops the write, not a record that still waits."""
+        def boom(*_args):
+            raise OSError('no room')
+
+        def a_job(rec):
+            rec._queue_job(f.Job('note', 'TST-8', {'topic': f.TOPIC_GAP,
+                                                   'ext': {}}))
+            return mock.patch.object(rec, '_append_note', boom)
+
+        def an_intent(rec):
+            rec._submit({'k': 'terminal', 'tid': 'TST-8', 'gen': 1,
+                         'outcome': 'done'})
+            return mock.patch.object(rec, '_apply', boom)
+
+        for name, lose, count in (('record', a_job, 'append_errors'),
+                                  ('intent', an_intent, 'apply_errors')):
+            with self.subTest(lost=name):
+                env = _Env(self)
+                rec = env.rec
+                wrote = []
+
+                def write(wrote=wrote, rec=rec):
+                    wrote.append(1)
+                    return rec.ledger.append('note', {'topic': f.TOPIC_GAP},
+                                             {'ticket': TID})
+                before = len(env.records())
+                with lose(rec):
+                    self.assertEqual(rec.decide(TID, write, timeout=0.5),
+                                     lg.LEDGER_BUSY)
+                self.assertEqual(rec.counts[count], 1)
+                self.assertEqual(wrote, [])
+                self.assertEqual(len(env.records()), before)
+                self.assertFalse(rec._waits(TID))
+                with lose(rec):
+                    self.assertEqual(
+                        rec.record_start(TID, 1, CLICK, 1, 0, timeout=0.5),
+                        lg.LEDGER_BUSY)
+                self.assertIsNone(rec.start_of(TID))
+                # Nothing is lost at the next try: it is written.
+                self.assertEqual(rec.decide(TID, write, timeout=0.5), '')
+                self.assertEqual(wrote, [1])
+                self.assertEqual(len(env.records()), before + 1)
+
     def test_a_ledger_that_cannot_be_written_is_not_tried_all_the_time(self):
         for code, low, high in ((lg.LEDGER_WRITE_FAILED, 2, 6),
                                 (lg.LEDGER_BUSY, 10, 10 ** 6)):

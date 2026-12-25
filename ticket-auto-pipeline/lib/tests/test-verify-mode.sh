@@ -322,6 +322,58 @@ got=$(VERIFY_AC_TAGS=true bash "$VM_LIB_DIR/verify-ac-tags.sh" gate "$TD" --env 
 [ "$got" = "AC_TAGS=on" ] && _ok "whenever it fires, verify-ac-tags.sh gate is on too" || _ko "ac-tags gate: $got"
 _ws_rm
 
+echo "=== the failure brief VERIFY appends to the plan never moves the mode ==="
+# Step 7c5 appends `## Verification #N`, the brief and a closing marker to the
+# plan. Its own words ("Snapshot excerpt", "Test user") are not the ticket's.
+_ws_new
+_brief=$(sed -n '/^### 7c5 /,/^Then append it/p' "$VM_LIB_DIR/../skills/ticket-verify/SKILL.md" | sed -n '/^```markdown/,/^```/p' | sed '1d;$d')
+grep -q 'Snapshot excerpt' <<<"$_brief" && _ok "the Step 7c5 template was read" || _ko "Step 7c5 template not found in SKILL.md"
+printf '# Simple fix
+Run mvn test; expect BUILD SUCCESS.
+' >"$TD/simple-fix.md"
+printf 'notes mention nothing
+' >"$TD/notes.md"
+want=$(bash "$VM" "$TID" --ticket-dir "$TD" --root "$TICKETS_ROOT" --no-log)
+[ "$want" = "VERIFY_MODE=build-only" ] && _ok "mvn test plan -> build-only" || _ko "mvn test plan: $want"
+printf '\n## Verification #1\n\n%s\n\n<!-- /REMEDIATION_BRIEF -->\n' "$_brief" >>"$TD/simple-fix.md"
+out=$(bash "$VM" "$TID" --ticket-dir "$TD" --root "$TICKETS_ROOT" --no-log)
+[ "$out" = "VERIFY_MODE=build-only" ] && _ok "with a failure brief appended -> still build-only" || _ko "with a brief appended: $out"
+# shellcheck source=/dev/null
+got=$(source "$VM" && verify_mode_gate_profile "$(cat "$TD/simple-fix.md")" 0 0)
+[ "$got" = "build-only" ] && _ok "gate profile with a brief appended -> build-only" || _ko "gate profile with a brief: $got"
+# Text after the brief still counts, and a brief with no closing marker is
+# kept as it is (nothing after it is dropped).
+printf '\nThen click the Save button on the page.\n' >>"$TD/simple-fix.md"
+out=$(bash "$VM" "$TID" --ticket-dir "$TD" --root "$TICKETS_ROOT" --no-log)
+[ "$out" = "VERIFY_MODE=browser" ] && _ok "plan text after the brief still counts" || _ko "text after the brief: $out"
+printf '# Simple fix\nRun mvn test; expect BUILD SUCCESS.\n\n## Verification #1\n\nClick the Save button.\n' >"$TD/simple-fix.md"
+out=$(bash "$VM" "$TID" --ticket-dir "$TD" --root "$TICKETS_ROOT" --no-log)
+[ "$out" = "VERIFY_MODE=browser" ] && _ok "a section with no closing marker is not dropped" || _ko "no closing marker: $out"
+# An unclosed section, then plan text under its own heading, then a closed
+# brief: the text under that heading is kept.
+printf '# Simple fix\nRun mvn test; expect BUILD SUCCESS.\n\n## Verification #1\n\ncut short\n\n## Steps\nClick the Save button on the page.\n\n## Verification #2\n\n%s\n\n<!-- /REMEDIATION_BRIEF -->\n' "$_brief" >"$TD/simple-fix.md"
+out=$(bash "$VM" "$TID" --ticket-dir "$TD" --root "$TICKETS_ROOT" --no-log)
+[ "$out" = "VERIFY_MODE=browser" ] && _ok "text between an unclosed section and a later brief is kept" || _ko "unclosed then closed: $out"
+printf '# Simple fix\nRun mvn test; expect BUILD SUCCESS.\n\n## Verification #1\n\nClick the Save button.\n\n## Verification #2\n\n%s\n\n<!-- /REMEDIATION_BRIEF -->\n' "$_brief" >"$TD/simple-fix.md"
+out=$(bash "$VM" "$TID" --ticket-dir "$TD" --root "$TICKETS_ROOT" --no-log)
+[ "$out" = "VERIFY_MODE=build-only" ] && _ok "a brief with no closing line, directly before a closed one, is dropped with it" || _ko "unclosed directly before: $out"
+# A brief ends at its closing line or at the next heading that is not a
+# brief's, and its own lines are never read: here it has browser words and a
+# "Verify mode:" field, no closing line, and plan text follows under a heading.
+printf '# Simple fix\nRun mvn test; expect BUILD SUCCESS.\n\n## Verification #1\n\nVerify mode: browser\nClick the Save button and take a snapshot.\n\n## Other\nRun mvn clean install.\n' >"$TD/simple-fix.md"
+out=$(bash "$VM" "$TID" --ticket-dir "$TD" --root "$TICKETS_ROOT" --no-log)
+[ "$out" = "VERIFY_MODE=build-only" ] && _ok "a brief ended by a heading is not read; the mode is the plan's" || _ko "brief ended by a heading: $out"
+# shellcheck source=/dev/null
+got=$(source "$VM" && _vm_text_without_briefs "$(cat "$TD/simple-fix.md")")
+grep -q '^## Other$' <<<"$got" && grep -q 'mvn clean install' <<<"$got" && ! grep -q 'Verify mode: browser' <<<"$got" &&
+  _ok "the heading that ends a brief, and the text after it, are kept" || _ko "text after the ending heading: $got"
+# The closing line wins over a heading inside the brief: a closed brief is
+# dropped whole, whatever its body holds.
+printf '# Simple fix\nRun mvn test; expect BUILD SUCCESS.\n\n## Verification #1\n\n### Observed\nfailed\n\n## Notes\nVerify mode: browser\nClick the Save button and take a snapshot.\n\n<!-- /REMEDIATION_BRIEF -->\n' >"$TD/simple-fix.md"
+out=$(bash "$VM" "$TID" --ticket-dir "$TD" --root "$TICKETS_ROOT" --no-log)
+[ "$out" = "VERIFY_MODE=build-only" ] && _ok "a closed brief with a heading in its body is dropped whole" || _ko "closed brief with an inner heading: $out"
+_ws_rm
+
 echo "=== an environment ticket is build-only (environment-branches D7) ==="
 _ws_new
 _case_browser
