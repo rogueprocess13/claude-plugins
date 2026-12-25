@@ -14,6 +14,8 @@ test_supervisor.py's HoldReconcilePassTest stub-and-SystemExit pattern to
 prove the ENABLE gate at the run_observe call site itself.
 """
 
+import contextlib
+import io
 import json
 import os
 import stat
@@ -347,6 +349,32 @@ class DeadLetterTest(unittest.TestCase):
             os.environ.pop('FLEET_BOARD_MAX_ATTEMPTS', None)
             self.assertEqual(self._drains_until_dead_letter('T-DL5'), 5)
             self.assertEqual(pusher.DEFAULT_MAX_ATTEMPTS, 5)
+
+    def test_a_value_that_is_no_count_reads_as_five(self):
+        """The same rule as outbox-drain.sh: only digits, above 0."""
+        for value in ('abc', '0', '-3', '1.5', '2 x'):
+            with self.subTest(value=value), mock.patch.dict(
+                    os.environ, {'FLEET_BOARD_MAX_ATTEMPTS': value}):
+                pusher._bad_cap_said.clear()
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    got = self._drains_until_dead_letter(
+                        'T-DL-' + str(abs(hash(value)) % 10 ** 6))
+                self.assertEqual(got, 5)
+                self.assertEqual(
+                    err.getvalue().count('FLEET_BOARD_MAX_ATTEMPTS'), 1,
+                    err.getvalue())
+
+    def test_blanks_around_the_number_are_left_out(self):
+        with mock.patch.dict(os.environ, {'FLEET_BOARD_MAX_ATTEMPTS': ' 2 '}):
+            self.assertEqual(self._drains_until_dead_letter('T-DL6'), 2)
+
+    def test_an_empty_setting_is_five_with_no_message(self):
+        with mock.patch.dict(os.environ, {'FLEET_BOARD_MAX_ATTEMPTS': ''}):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(pusher.board_max_attempts(), 5)
+            self.assertEqual(err.getvalue(), '')
 
     def test_success_after_failures_resets_attempts(self):
         script = self.driver_dir / 'linear.sh'

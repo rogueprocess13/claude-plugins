@@ -134,6 +134,43 @@ SCRIPT
   [ "$cursor" -eq 1 ] && [ "$logged" -eq 0 ]
 }
 
+# ── A FLEET_BOARD_MAX_ATTEMPTS that is no whole number above 0 reads as 5,
+#    with a stderr line that names the setting (the same rule as fleetd's
+#    pusher.py; `abc` used to never dead-letter, `0` at the first failure) ──
+test_bad_max_attempts_reads_as_five() {
+  local value rc=0
+  for value in abc 0 -3 1.5 "2 x"; do
+    _setup
+    export FLEET_BOARD_MAX_ATTEMPTS="$value"
+    emit_event T-5 gate-held '{"reason":"a"}' >/dev/null
+    local failing_dir err n=0 logged_at=0
+    failing_dir=$(mktemp -d)
+    printf '#!/usr/bin/env bash\nexit 1\n' >"$failing_dir/linear.sh"
+    chmod +x "$failing_dir/linear.sh"
+    err="$_ws/err.txt"
+    : >"$err"
+    while [ "$n" -lt 7 ] && [ "$logged_at" -eq 0 ]; do
+      n=$((n + 1))
+      OUTBOX_DRAIN_DRIVER_DIR_OVERRIDE="$failing_dir" outbox_drain_ticket T-5 >/dev/null 2>>"$err" || true
+      if grep -q 'META|board-dead-letter|warn|seq=1' "$_ws/T-5-pipeline.log" 2>/dev/null; then
+        logged_at=$n
+      fi
+    done
+    if [ "$logged_at" -ne 5 ]; then
+      echo "  value '$value': dead letter at drain $logged_at, want 5" >&2
+      rc=1
+    fi
+    if ! grep -q 'FLEET_BOARD_MAX_ATTEMPTS' "$err"; then
+      echo "  value '$value': no stderr line names the setting" >&2
+      rc=1
+    fi
+    rm -rf "$failing_dir"
+    unset FLEET_BOARD_MAX_ATTEMPTS
+    _teardown
+  done
+  return "$rc"
+}
+
 # ── drain-after-flow: flow.sh's own exit-time drain actually advances the
 # cursor, proving the wiring (not just outbox_drain_ticket called directly) ──
 test_drain_after_flow() {
@@ -303,6 +340,7 @@ _run "4.3 three entries drain in order, cursor advances to last seq" test_three_
 _run "4.4 second run with no new entries is a no-op" test_second_run_with_no_new_entries_is_noop
 _run "4.5 driver failure leaves cursor at N-1, no skip-ahead" test_driver_failure_leaves_cursor_at_n_minus_1
 _run "dead-letter after FLEET_BOARD_MAX_ATTEMPTS" test_dead_letter_after_max_attempts
+_run "a FLEET_BOARD_MAX_ATTEMPTS that is no count reads as 5" test_bad_max_attempts_reads_as_five
 _run "drain-after-flow: flow.sh's exit-time drain advances the cursor" test_drain_after_flow
 _run "concurrent drain and pusher advance past each entry exactly once" test_concurrent_drain_and_pusher_exactly_once
 

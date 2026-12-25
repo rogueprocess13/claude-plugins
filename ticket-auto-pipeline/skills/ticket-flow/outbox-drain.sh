@@ -201,7 +201,7 @@ _outbox_drain_resolve_fleet_notify() {
 # advances the cursor past the entry, and resets its attempts counter —
 # so later events for this ticket keep projecting.
 _outbox_drain_dead_letter() {
-  local tid="$1" board_id="$2" seq="$3"
+  local tid="$1" board_id="$2" seq="$3" max_attempts="${4:-5}"
   local log_file="$(_outbox_drain_dir)/${tid}-pipeline.log"
   _plog "$log_file" "META" "board-dead-letter" "warn" "seq=${seq}" 2>/dev/null || true
 
@@ -211,7 +211,7 @@ _outbox_drain_dead_letter() {
       source "$notify_lib"
       declare -f fleet_slack_post >/dev/null 2>&1 &&
         fleet_slack_post "$tid" "${FLEET_STATE_DIR:-$(_outbox_drain_dir)}" \
-          "BOARD_PROJECTION_STALLED: ${tid}/${board_id} entry seq ${seq} dead-lettered after ${FLEET_BOARD_MAX_ATTEMPTS:-5} failed attempts"
+          "BOARD_PROJECTION_STALLED: ${tid}/${board_id} entry seq ${seq} dead-lettered after ${max_attempts} failed attempts"
     ) 2>/dev/null || true
   fi
 
@@ -222,6 +222,32 @@ _outbox_drain_dead_letter() {
 # board-cursor.sh's _board_cursor_resolve (lib/log-dir.sh, state-root-anchor),
 # so the outbox read here and the cursors board-cursor.sh writes name the
 # same directory whatever this process's cwd is.
+# _outbox_drain_max_attempts — FLEET_BOARD_MAX_ATTEMPTS as a count: failed
+# attempts on one entry before it is dead-lettered. Unset or empty: 5. Only
+# digits (blanks around them left out) that make a number above 0 count; any
+# other value reads as 5 with one stderr line that names the setting. The
+# same rule as board_max_attempts in fleet-controller/fleetd/pusher.py.
+_outbox_drain_max_attempts() {
+  local raw="${FLEET_BOARD_MAX_ATTEMPTS:-}" text
+  text="${raw#"${raw%%[![:blank:]]*}"}"
+  text="${text%"${text##*[![:blank:]]}"}"
+  if [ -z "$text" ]; then
+    echo 5
+    return 0
+  fi
+  case "$text" in
+  *[!0-9]*) ;;
+  *)
+    if [ "${#text}" -le 9 ] && [ "$((10#$text))" -gt 0 ]; then
+      echo "$((10#$text))"
+      return 0
+    fi
+    ;;
+  esac
+  echo "outbox-drain.sh: FLEET_BOARD_MAX_ATTEMPTS='${raw}' is not a whole number above 0; using 5" >&2
+  echo 5
+}
+
 _outbox_drain_dir() {
   printf '%s\n' "${_OD_LOG_DIR:-${FLEET_PIPELINE_LOG_DIR:-./logs}}"
 }
@@ -293,13 +319,15 @@ _outbox_drain_one_board() {
       board_cursor_note_failure "$tid" "$board_id"
       local attempts
       attempts=$(board_cursor_get_attempts "$tid" "$board_id")
-      if [ "$attempts" -ge "${FLEET_BOARD_MAX_ATTEMPTS:-5}" ]; then
+      local max_attempts
+      max_attempts=$(_outbox_drain_max_attempts)
+      if [ "$attempts" -ge "$max_attempts" ]; then
         echo "outbox-drain.sh: driver ${driver_script} failed ${attempts} times on ${tid}/${event} (seq ${seq}) — dead-lettering" >&2
-        _outbox_drain_dead_letter "$tid" "$board_id" "$seq"
+        _outbox_drain_dead_letter "$tid" "$board_id" "$seq" "$max_attempts"
         cursor="$seq"
         continue
       fi
-      echo "outbox-drain.sh: driver ${driver_script} failed on ${tid}/${event} (seq ${seq}), attempt ${attempts}/${FLEET_BOARD_MAX_ATTEMPTS:-5} — cursor left at last successful entry, will retry next drain" >&2
+      echo "outbox-drain.sh: driver ${driver_script} failed on ${tid}/${event} (seq ${seq}), attempt ${attempts}/${max_attempts} — cursor left at last successful entry, will retry next drain" >&2
       rc=1
       break
     fi
