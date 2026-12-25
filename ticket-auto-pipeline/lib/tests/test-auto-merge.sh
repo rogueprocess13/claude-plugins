@@ -106,6 +106,21 @@ test_happy_path_merges() {
   [ "$ok" = 1 ]
 }
 
+# environment-branches Q2 (review finding): an environment ticket whose
+# only mark is TICKET_ENV in the env file (no manifest, no env= in the log)
+# waits for a person.
+test_env_file_ticket_env_skips() {
+  _setup
+  echo 'export TICKET_ENV="demo"' >"$_ws/env.sh"
+  _am
+  local ok=1
+  [ "$_rc" = 3 ] && ! _merged && grep -qx 'AUTO_MERGE=skipped' <<<"$_out" &&
+    grep -q '|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: environment ticket (env=demo) requires human merge$' "$_ws/log" || ok=0
+  ! grep -q '|META|branch-context|.*env=' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
 test_semi_auto_merges() {
   _setup
   _am --autonomy semi-auto
@@ -869,6 +884,7 @@ EOF
 }
 
 _run "happy path merges" test_happy_path_merges
+_run "TICKET_ENV in the env file alone skips the merge (environment ticket)" test_env_file_ticket_env_skips
 _run "semi-auto merges" test_semi_auto_merges
 _run "MERGE_POLICY=manual skips" test_merge_policy_manual_skips
 _run "MERGE_POLICY=on-all-children-done skips" test_merge_policy_on_all_children_done_skips

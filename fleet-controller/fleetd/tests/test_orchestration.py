@@ -545,6 +545,77 @@ class TestAutoMerge(unittest.TestCase):
         self.assertFalse(result.blocking)
 
 
+class TestRecordedEnv(unittest.TestCase):
+    """`_recorded_env`, the copy of `merge_env_ticket_reason` (owner
+    decision Q2): every source, and "not there" against "cannot be read"."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(__import__('shutil').rmtree, self.tmp, True)
+        self.root = Path(self.tmp)
+        self.log = self.root / 'T-1-pipeline.log'
+        self.base = self.root / '.ticket-auto' / 'initiatives'
+        self.manifest = (self.base / '_adhoc' / 'tickets' / 'T-1' / 'planner'
+                         / 'manifest.json')
+
+    def _env(self, tid='T-1', log=None, ticket_env=''):
+        return orchestration._recorded_env(
+            str(self.log if log is None else log), self.tmp, tid, ticket_env)
+
+    def _manifest(self, text):
+        (self.base / '_index').mkdir(parents=True, exist_ok=True)
+        (self.base / '_index' / 'T-1.initiative').write_text('_adhoc\n')
+        self.manifest.parent.mkdir(parents=True, exist_ok=True)
+        self.manifest.write_text(text)
+
+    def test_no_environment_passes(self):
+        # No manifest, no log; then a log with no branch-context line (most
+        # logs today), one with no env field and one with an empty field.
+        self.assertEqual(self._env(), '')
+        self.log.write_text('2026|META|run-id|info|x\n')
+        self.assertEqual(self._env(), '')
+        self._manifest('{"id": "T-1"}')
+        with open(self.log, 'a') as fh:
+            fh.write('2026|META|branch-context|info|base=main;ticket=feat\n')
+        self.assertEqual(self._env(), '')
+        with open(self.log, 'a') as fh:
+            fh.write('2026|META|branch-context|info|base=main;env=\n')
+        self.assertEqual(self._env(), '')
+        self.assertEqual(orchestration._recorded_env('', '', '', ''), '')
+
+    def test_each_source_blocks(self):
+        self.assertEqual(self._env(ticket_env='demo'), 'demo')
+        self.log.write_text('2026|META|branch-context|info|base=d;env=demo\n')
+        self.assertEqual(self._env(), 'demo')
+        self.log.unlink()
+        self._manifest('{"id": "T-1", "env": "demo"}')
+        self.assertEqual(self._env(), 'demo')
+        self._manifest('{"id": "T-1", "env_carry": {"repo": "r"}}')
+        self.assertEqual(self._env(), 'carry')
+
+    def test_unreadable_is_none(self):
+        self._manifest('{"id": ')
+        self.assertIsNone(self._env())
+        real = self.root / 'real.json'
+        real.write_text('{"id": "T-1"}')
+        self.manifest.unlink()
+        self.manifest.symlink_to(real)
+        self.assertIsNone(self._env())
+        self.manifest.unlink()
+        self._manifest('{"id": "T-1"}')
+        (self.base / '_index' / 'T-1.initiative').write_text('not an/init\n')
+        self.assertIsNone(self._env())
+        (self.base / '_index' / 'T-1.initiative').write_text('_adhoc\n')
+        self.assertEqual(self._env(), '')
+        logdir = self.root / 'dir-pipeline.log'
+        logdir.mkdir()
+        self.assertIsNone(self._env(log=logdir))
+
+    def test_decide_merge_skips_on_none(self):
+        self.assertIn('env=unreadable', orchestration.ENV_TICKET_REASON.format(
+            env='unreadable'))
+
+
 class TestMergeRuleParity(unittest.TestCase):
     """One table, three copies of the merge rule (task 3.5).
 
@@ -633,6 +704,7 @@ class TestMergeRuleParity(unittest.TestCase):
                         ctx['merge_policy'] = 'manual'
                     _merge_rule.write_assumed(
                         case, tmp, Path(tmp) / 'TEST-7--fix-thing')
+                    _merge_rule.write_env(case, tmp)
                     if case == 'ledger-absent':
                         # FLEET_CONTROL_FACTS on, the ledger not read yet.
                         ctx['control_facts'] = _ControlStub(None)
@@ -677,6 +749,10 @@ class TestMergeRuleParity(unittest.TestCase):
                                       'MERGE_AUTHORIZATION: '
                                       + _merge_rule.assumed_reason(case),
                                       text)
+                    if case in _merge_rule.ENV_REASONS:
+                        self.assertIn('|META|pr-auto-merge|skip|'
+                                      'MERGE_AUTHORIZATION: '
+                                      + _merge_rule.ENV_REASONS[case], text)
                     if case == 'checks-pending':
                         self.assertIn('|META|pr-auto-merge|skip|'
                                       'MERGE_SET_OPEN: ', text)

@@ -17,6 +17,108 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.229.1 (2026-12-24) — an opt-in for a hold answered by the key's own tracker user
+
+With fleet-controller 0.145.0. No pipeline behaviour changes.
+
+- fleetd releases a ticket that waits on a person's answer when a tracker
+  comment quotes the hold id, and it ignores every comment by the owner of
+  `LINEAR_API_KEY`. Where one person uses a personal key, that person's
+  own answer was therefore never heard. New setting
+  `FLEET_HOLD_ACCEPT_KEY_OWNER` (default off; only `true` turns it on):
+  such a comment then releases the hold.
+- fleetd's own hold request quotes the hold id and is posted with the same
+  key. It never counts as an answer (`gate_hold.HOLD_REQUEST_PREFIX`).
+- Limit, stated in `fleet-controller/docs/control-trust-debt.md` section
+  13e: workers run with the same key, so with the setting on a release is
+  not proof that a person wrote the comment. The default is unchanged. A
+  separate tracker user for the pipeline needs no setting.
+
+## 0.229.0 (2026-12-25) — environment tickets: a merge into a work branch is carried to each environment
+
+With fleet-controller 0.144.1 (openspec change `environment-branches`, PR 2;
+it builds on PR 1, the per-repo branch lookup, 0.228.0 and fleet 0.144.0).
+
+- New `lib/env-tickets.sh`. After a source ticket's pull request merges into
+  an environment repo's work branch, it creates one held environment ticket
+  per other branch of the repo's `REPO_ENV_BRANCHES` list, through
+  `create.sh --type chore --kind enabler --parent <source>` (parent link
+  only). Title `<repo>: carry <TID> to <branch>`; body the merged commits read
+  from GitHub, then the branch's note or the fixed line "No note: check the
+  values for this environment.". A note `Applies: no` makes no ticket.
+  Per-ticket lock and state file, a nonce marker for adoption as in the epic
+  cleanup sweep, three tries, one notice on the final failure; never blocks
+  the source. Called by `pr-merge-gate.sh`, `auto-merge.sh`, `merge-poll.sh`
+  after `merge-observed`, and `merge_poll_sweep`. `META|env-tickets` lines go
+  to `runs.jsonl` once the source's run is closed.
+- New `lib/env-carry.sh` and ticket-implement `references/env-carry.md`: an
+  environment ticket refuses any repo but its environment repo, cherry-picks
+  its commits with `-x` onto `origin/<branch>`, skips one already carried,
+  and stops on any conflict (gate-stops `ENV_REPO_REFUSED`,
+  `ENV_CHERRY_PICK_CONFLICT`, `ENV_CARRY_UNREADABLE`).
+- `verify-mode.sh`: an environment ticket is `build-only`
+  (`VERIFY_MODE_OVERRIDE=environment-ticket`); no `env-start.sh`.
+- Merge rule (owner decision Q2): an environment ticket's pull request
+  always waits for a person, in every mode, and no epic Merge Policy loosens
+  it. `merge_env_ticket_reason` in `branch-resolve.sh`, fleetd's
+  `decide_merge` (`MergeInputs.env`); table rows `env-ticket`, `env-empty`, `env-manifest`, `env-unreadable`.
+- `set_ticket_env_carry` in `lib/manifest-write.sh` writes the manifest's
+  `env` and `env_carry`.
+- Two-user deployment (Q1): control creates no environment ticket; one log
+  line and one notice per pull request. Known limit.
+
+## 0.228.0 (2026-12-24) — environment repos: each repo of a ticket gets its own base
+
+With fleet-controller 0.144.0 and ticket-planner 0.96.0 (openspec change
+`environment-branches`, PR 1).
+
+- New `REPO_ENV_BRANCHES=repo=work:env2[:...],...` setting and
+  `lib/env-branches.sh`. A listed repo has no gitflow base: its first
+  branch is the work branch, the others are environment branches.
+  `repo_branch_for_ticket` answers every repo's branch: the `--branch`
+  flag's branch; else, for a listed repo, the ticket's environment when it
+  is in that repo's list, else its work branch; else `BASE_BRANCH`. A
+  malformed entry warns once and is ignored; an empty or unset setting
+  changes nothing. Fixture tables under `lib/tests/fixtures/env-branches/`
+  hold the bash lookup and its Python twin (`fleetd/env_branches.py`)
+  equal.
+- The ticket's environment is resolved once by `resolve_branch_context`:
+  the manifest's `env`, else exactly one `env:<branch>` label (two or
+  more warn and none is used). It is recorded as `env=` at the end of
+  `META|branch-context`, as `TICKET_ENV` (with `BRANCH_SOURCE`) in the
+  ticket's env file and in the preamble and detect-resume result blocks.
+  An older log line reads as no environment.
+- Every place that picked a repo's base now asks the lookup: worktree
+  creation, the pull request base in ticket-verify, the code-review and
+  sanity diffs in ticket-implement, `implement-diff-check.sh` and
+  `plan-base-moved.sh` (new `--base-ref per-repo`), `ai-context-prep.sh`
+  (new `WORKTREE_<i>_BASE_REF`), `verify-env-up.sh`,
+  `planned-feedback-write.sh`, the prescan gate, `pr-set.sh`'s
+  `PR_NOT_RECORDED` check, `pr-set-merge.sh` (new `--env` and `--source`;
+  each pull request is merged into its own repo's branch) and
+  `ticket_pipeline_merge_state`.
+- `epic-branch.sh` makes, syncs and opens no epic branch in a listed repo.
+- Environment notes: a ticket with no environment that changed a listed
+  repo writes `<ticket-dir>/env-notes/<repo>/<branch>.md` for each other
+  branch of that repo, first line `Applies: yes|no`
+  (`skills/ticket-implement/references/env-notes.md`, `lib/env-notes.sh`).
+  `router-step.sh post-spawn IMPLEMENT` checks them and logs
+  `META|gate-warn|info|ENV_NOTE_MISSING — <repo>/<branch>, ...`; it never
+  stops the ticket.
+- ticket-planner 0.96.0: the planner leaves a repo listed in
+  `REPO_ENV_BRANCHES` out of the base-branch detection and out of the
+  check of an explicit `--base-branch`. When only such repos are pinned,
+  the base is the project's `BASE_BRANCH`, else `develop`.
+- fleet-controller 0.144.0: `fleetd/env_branches.py`, the twin of
+  `lib/env-branches.sh`. The control branch fact's ledger note carries
+  `branch_ext {env, source}` (the v1 record is unchanged); `verify_pr`,
+  the live read and the set merge take each pull request's base per repo,
+  and the set merge passes `--env`/`--source` to
+  `pr-set-merge.sh --control`. `requires.tsv` raises the pipeline minimum
+  to 0.228.0. Downgrade limit: a fleetd before 0.144.0 skips a branch note
+  that has `branch_ext`, so that ticket has no branch fact until the older
+  fleetd records one again.
+
 ## 0.227.0 (2026-12-24) — in auto mode a valid assumption no longer holds the ticket
 
 With fleet-controller 0.143.0 (openspec change `agent-assumed-questions`,
