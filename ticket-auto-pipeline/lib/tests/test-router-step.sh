@@ -697,6 +697,80 @@ test_inspector_done_without_log_is_noop() {
 
 for c in $RS_POST_CASES; do _run "post-spawn $c matches the pre-extraction block" test_post_spawn "$c"; done
 for c in $RS_INSP_CASES; do _run "inspector $c matches the pre-extraction block" test_inspector "$c"; done
+# ── resume-stop: the stops after state detection close the run ──────────────
+# The preamble has opened a run (META|run-id) before detect-resume.sh answers
+# GATE_STILL_HELD, SCHEMA_MISMATCH, REPOS_ROOT_UNRESOLVED or
+# PR_REVIEW_EXHAUSTED. The stop writes
+# the run's outcome through pipeline-finalize.sh, never as a completed run.
+_resume_stop_case() { # RESUME_STEP → sets RC, OUT; leaves $LOG
+  _ws_new
+  printf '%s\n' \
+    '2026-11-10T10:00:01Z|META|run-id|info|{"run_id":"T-1-a","gen":null,"trigger":"manual","pid":1}' \
+    '2026-11-10T10:00:02Z|META|autonomy|info|auto' >>"$LOG"
+  RC=0
+  OUT=$(cd "$WS" && bash "$RS" resume-stop "$1" $TID --log-file "$LOG" 2>/dev/null) || RC=$?
+}
+_last_outcome() { grep '|META|outcome|info|' "$LOG" | tail -1 | cut -d'|' -f5-; }
+
+test_resume_stop_closes_the_run() {
+  local step want rc=0
+  for step in GATE_STILL_HELD SCHEMA_MISMATCH REPOS_ROOT_UNRESOLVED PR_REVIEW_EXHAUSTED; do
+    case "$step" in
+    GATE_STILL_HELD) want="held: gate" ;;
+    *) want="stopped: gate-stop $step" ;;
+    esac
+    _resume_stop_case "$step"
+    [ "$RC" = 1 ] && [ "$(_last_outcome)" = "$want" ] &&
+      [ "$(grep -c '|META|outcome|' "$LOG")" = 1 ] &&
+      grep -qxF "RESUME_STOP_OUTCOME=$want" <<<"$OUT" || {
+      echo "  $step: rc=$RC outcome=$(_last_outcome) out=$OUT" >&2
+      rc=1
+    }
+    # The run is closed: the open-run guard of the next preamble finds none.
+    [ -z "$(
+      source "$RS_LIB_DIR/run-identity.sh" >/dev/null 2>&1
+      run_identity_current "$LOG"
+    )" ] || {
+      echo "  $step: the run is still open" >&2
+      rc=1
+    }
+    _ws_rm
+  done
+  return $rc
+}
+
+test_resume_stop_is_never_a_completed_run() {
+  # A hold that rests on other evidence than a META|gate-held line (the
+  # manifest) still ends `held: gate`, not `completed`.
+  _resume_stop_case GATE_STILL_HELD
+  local rc=0
+  [ "$RC" = 1 ] && grep -q '|META|outcome|info|held: gate' "$LOG" &&
+    ! grep -q '|META|outcome|info|completed' "$LOG" || rc=1
+  _ws_rm
+  return $rc
+}
+
+test_resume_stop_refuses_any_other_value() {
+  local step rc=0
+  for step in STEP_4 done GATE_HELD "{RESUME_STEP}" ""; do
+    _resume_stop_case "$step"
+    [ "$RC" = 2 ] && ! grep -q '|META|outcome|' "$LOG" || {
+      echo "  '$step': rc=$RC" >&2
+      rc=1
+    }
+    _ws_rm
+  done
+  return $rc
+}
+
+test_skill_closes_the_run_at_the_resume_stops() {
+  local skill="$RS_LIB_DIR/../skills/ticket-auto/SKILL.md" line
+  line=$(grep -F '**Stop on these `RESUME_STEP` values:**' "$skill") || return 1
+  grep -qF 'router-step.sh resume-stop {RESUME_STEP} {TICKET_ID} --log-file "{LOG_FILE}"' <<<"$line" &&
+    grep -q 'SCHEMA_MISMATCH' <<<"$line" && grep -q 'GATE_STILL_HELD' <<<"$line" &&
+    grep -q 'REPOS_ROOT_UNRESOLVED' <<<"$line" && grep -q 'PR_REVIEW_EXHAUSTED' <<<"$line"
+}
+
 _run "inspector-done matches the pre-extraction block" test_inspector_done
 for c in $RS_RETRO_CASES; do _run "retro-check $c matches the pre-extraction block" test_retro "$c"; done
 _run "#318: PR-REVIEW N/A is a clean outcome" test_retro_n_a_is_clean
@@ -724,6 +798,10 @@ _run "inspector-done re-asserts over a malformed claim" test_inspector_done_malf
 _run "inspector-done re-asserts when validation fails" test_inspector_done_validate_failure_reasserts
 _run "inspector-done override is idempotent" test_inspector_done_is_idempotent
 _run "ticket-auto SKILL.md calls router-step.sh" test_skill_uses_router_step
+_run "resume-stop closes the run with the stop's outcome" test_resume_stop_closes_the_run
+_run "resume-stop never writes a completed outcome" test_resume_stop_is_never_a_completed_run
+_run "resume-stop refuses any other RESUME_STEP" test_resume_stop_refuses_any_other_value
+_run "ticket-auto SKILL.md closes the run at the resume stops" test_skill_closes_the_run_at_the_resume_stops
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"

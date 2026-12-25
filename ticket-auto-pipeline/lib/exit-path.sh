@@ -211,6 +211,11 @@ _derive_failure_class_evidence() {
 
   local exit_path
   exit_path=$(LOG_FILE="$log_file" EXIT_CODE="${EXIT_CODE:-0}" _derive_exit_path "")
+  # The two line checks below read the current run only, as the exit path
+  # does (#821): a hold or stop that an earlier run resolved is not evidence
+  # for this one.
+  local run_win
+  run_win=$(_exitpath_run_window "$log_file") || run_win=""
 
   # 2. readiness — a Definition-of-Ready stop: a gate-stop code naming a
   #    readiness failure, or a plan-missing entry-gate hold. Checked ahead of
@@ -228,7 +233,7 @@ _derive_failure_class_evidence() {
     return
     ;;
   esac
-  if grep -q '|GATE|gate|fail|held: plan missing' "$log_view" 2>/dev/null; then
+  if grep -q '|GATE|gate|fail|held: plan missing' <<<"$run_win" 2>/dev/null; then
     echo "readiness"
     return
   fi
@@ -238,7 +243,7 @@ _derive_failure_class_evidence() {
     echo "approval_gate"
     return
   fi
-  if grep -q '|META|gate-stop|fail|APPROVAL_REVOKED' "$log_view" 2>/dev/null; then
+  if grep -q '|META|gate-stop|fail|APPROVAL_REVOKED' <<<"$run_win" 2>/dev/null; then
     echo "approval_gate"
     return
   fi

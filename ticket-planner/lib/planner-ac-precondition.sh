@@ -966,13 +966,14 @@ _planner_acpre_cache_key() {
 # in PLANNER_ACPRE_CACHE_DIR when that directory exists, so one run computes
 # one (tree, path, entity) once.
 _planner_acpre_entity_scan() {
-  local tree="$1" sub="$2" ent="$3" label="$4" cf="" target where fn n
+  local tree="$1" sub="$2" ent="$3" label="$4" cf="" part="" target where fn n
   if [ -n "${PLANNER_ACPRE_CACHE_DIR:-}" ] && [ -d "$PLANNER_ACPRE_CACHE_DIR" ]; then
     cf="${PLANNER_ACPRE_CACHE_DIR}/scan-$(_planner_acpre_cache_key "${tree}|${sub}|${ent}|${label}")"
     if [ -f "$cf" ]; then
       cat "$cf"
       return 0
     fi
+    part="${cf}.${BASHPID}.tmp"
   fi
   {
     target="${tree}${sub:+/${sub}}"
@@ -993,8 +994,10 @@ _planner_acpre_entity_scan() {
         "$fn" "$tree" "$sub" "$ent" "$label"
       done
     fi
-  } | LC_ALL=C awk '!seen[$0]++' >"${cf:-/dev/stdout}"
-  [ -z "$cf" ] || cat "$cf"
+  } | LC_ALL=C awk '!seen[$0]++' >"${part:-/dev/stdout}"
+  [ -n "$cf" ] || return 0
+  # The file gets its name only when it is whole: no reader sees a part.
+  mv -f "$part" "$cf" && cat "$cf"
 }
 
 # _planner_acpre_enum_decls <tree> <Type> — one line per `enum <Type>`

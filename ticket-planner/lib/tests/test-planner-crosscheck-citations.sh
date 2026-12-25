@@ -386,6 +386,98 @@ else
 fi
 rm -rf "${APP_DIR}/node_modules"
 
+# ── a path that several repositories share ──────────────────────────────────
+
+echo "--- a citation is checked against every file its path matches ---"
+mkdir -p "${REPOS_ROOT}/aaa-svc/src/shared" "${REPOS_ROOT}/zzz-svc/src/shared"
+printf 'export function shortOne() {}\n' >"${REPOS_ROOT}/aaa-svc/src/shared/util.ts"
+printf '// 1\n// 2\n// 3\n// 4\n// 5\n// 6\n// 7\nexport function longOne() {}\n' >"${REPOS_ROOT}/zzz-svc/src/shared/util.ts"
+MULTI_SPEC="${TMPDIR}/multi-spec.md"
+multi_spec() {
+  printf '## Title\nShared path spec\n\n## Signals\n```json\n{"TargetSymbols": "%s"}\n```\n' "$1" >"$MULTI_SPEC"
+}
+multi_spec "longOne:src/shared/util.ts:8"
+OUT=$(planner_crosscheck_citations_one "$MULTI_SPEC" "$REPOS_ROOT" 2>&1)
+if [ $? -eq 0 ]; then
+  pass "a citation that fits the second file passes"
+else
+  fail "a citation that fits the second file passes" "$OUT"
+fi
+multi_spec "shortOne:src/shared/util.ts:1"
+OUT=$(planner_crosscheck_citations_one "$MULTI_SPEC" "$REPOS_ROOT" 2>&1)
+if [ $? -eq 0 ]; then
+  pass "a citation that fits the first file passes"
+else
+  fail "a citation that fits the first file passes" "$OUT"
+fi
+multi_spec "noSuchName:src/shared/util.ts:1"
+OUT=$(planner_crosscheck_citations_one "$MULTI_SPEC" "$REPOS_ROOT" 2>&1)
+if [ $? -ne 0 ] && [ "$(grep -c "CITATION_" <<<"$OUT")" = 1 ] &&
+  grep -q "CITATION_SYMBOL_MISMATCH.*aaa-svc/src/shared/util.ts.*2 files match 'src/shared/util.ts', none fits" <<<"$OUT"; then
+  pass "a citation that fits no file is one finding, on the first file in sorted order"
+else
+  fail "a citation that fits no file is one finding, on the first file in sorted order" "$OUT"
+fi
+got=$(_planner_crosscheck_resolve_path "$REPOS_ROOT" "src/shared/util.ts")
+if [ "$got" = "${REPOS_ROOT}/aaa-svc/src/shared/util.ts" ]; then
+  pass "the single-path resolver answers the first file in sorted order"
+else
+  fail "the single-path resolver answers the first file in sorted order" "$got"
+fi
+rm -rf "${REPOS_ROOT}/aaa-svc" "${REPOS_ROOT}/zzz-svc"
+
+# ── last line of a file with no final newline ───────────────────────────────
+
+echo "--- the last line of a file with no final newline is in range ---"
+printf '{\n  "a": 1,\n  "b": 2 }' >"${APP_DIR}/lib/no-final-newline.json"
+NONL_SPEC="${TMPDIR}/nonl-spec.md"
+cat >"$NONL_SPEC" <<'EOF'
+## Title
+No final newline spec
+
+## Description
+The setting is at `lib/no-final-newline.json:3`.
+EOF
+OUT=$(planner_crosscheck_citations_one "$NONL_SPEC" "$REPOS_ROOT" 2>&1)
+if [ $? -eq 0 ] && ! grep -q "CITATION_LINE_OUT_OF_RANGE" <<<"$OUT"; then
+  pass "last line without a final newline is not out of range"
+else
+  fail "last line without a final newline is not out of range" "$OUT"
+fi
+sed -i 's|json:3|json:4|' "$NONL_SPEC"
+OUT=$(planner_crosscheck_citations_one "$NONL_SPEC" "$REPOS_ROOT" 2>&1)
+if [ $? -ne 0 ] && grep -q "CITATION_LINE_OUT_OF_RANGE.*has 3 lines" <<<"$OUT"; then
+  pass "the line after it is out of range"
+else
+  fail "the line after it is out of range" "$OUT"
+fi
+rm -f "${APP_DIR}/lib/no-final-newline.json"
+
+# ── extensions of other stacks ──────────────────────────────────────────────
+
+echo "--- a citation of a .kt, .cs, .php, .xml, .properties or .vue file is checked ---"
+mkdir -p "${APP_DIR}/more"
+EXT_SPEC="${TMPDIR}/ext-spec.md"
+for ext in kt cs php xml properties vue; do
+  printf 'one\ntwo\n' >"${APP_DIR}/more/sample.${ext}"
+  printf '## Title\nExt spec\n\n## Description\nSee `more/sample.%s:9999`.\n' "$ext" >"$EXT_SPEC"
+  OUT=$(planner_crosscheck_citations_one "$EXT_SPEC" "$REPOS_ROOT" 2>&1)
+  if [ $? -ne 0 ] && grep -q "CITATION_LINE_OUT_OF_RANGE.*more/sample.${ext}:9999" <<<"$OUT"; then
+    pass "an out-of-range line in a .${ext} file is reported"
+  else
+    fail "an out-of-range line in a .${ext} file is reported" "$OUT"
+  fi
+done
+printf 'class OrderLedgerKt\n' >"${APP_DIR}/more/sample.kt"
+printf '## Title\nPrecedent spec\n\n## Description\nThis mirrors the existing `OrderLedgerKt` class.\n' >"$EXT_SPEC"
+OUT=$(planner_crosscheck_citations_one "$EXT_SPEC" "$REPOS_ROOT" 2>&1)
+if [ $? -eq 0 ]; then
+  pass "a precedent that lives in a .kt file is found"
+else
+  fail "a precedent that lives in a .kt file is found" "$OUT"
+fi
+rm -rf "${APP_DIR}/more"
+
 # ── summary ──────────────────────────────────────────────────────────────────
 
 echo ""

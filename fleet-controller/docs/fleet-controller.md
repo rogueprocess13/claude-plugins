@@ -465,8 +465,10 @@ and an empty child set; the stop never aborts on a Linear outage.
 
 `_consume_queue_locked` (supervisor.py) evaluates each queue entry's
 pipeline log with `_log_reached_terminal` — the Python mirror of the
-resume-relevant rules in `fleet_ticket_terminal_state` (kill outcomes are
-resumable, gate-stop and dead-letter are terminal, `held: gate` is not).
+resume-relevant rules in `fleet_ticket_terminal_state` (a completed outcome
+and a dead-letter are terminal; a kill outcome, a `held: <kind>` outcome, a
+`stopped: gate-stop` outcome and a `stopped: exit <n>` outcome are not: the
+last two are `gate-stopped`, resumed only under an explicit epic scope).
 The raw `|META|outcome|` grep it replaces would have dropped the
 campaign-resume entries the classification fix produces. Keep the two in
 sync: both sides carry cross-referencing comments.

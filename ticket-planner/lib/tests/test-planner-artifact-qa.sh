@@ -534,15 +534,11 @@ mode answered-ok
 ask "Q?" --about no-such-question
 check "unknown --about: about_open false, phase_running false" "$([ "$(echo "$OUT" | jq -c '[.about, .about_open, .phase_running]')" = '["no-such-question",false,false]' ] && echo 0 || echo 1)" "$OUT"
 
-sleep 30 &
-LOCKPID=$!
-LIVE_PIDS+=("$LOCKPID")
-echo "$LOCKPID" >"$(planner_state_log "$INIT").phase-lock"
+# Nothing takes a phase lock, so a file with that name decides nothing.
+echo "$$" >"$(planner_state_log "$INIT").phase-lock"
 ask "Q?" --about create
-check "RUNNING: phase_running true, about_open null" "$([ "$(echo "$OUT" | jq -c '[.phase_running, .about_open]')" = '[true,null]' ] && echo 0 || echo 1)" "$OUT"
-check "RUNNING: the prompt says a phase is running" "$(grep -qi 'planning phase is running' "${WORK}/rec/stdin" && echo 0 || echo 1)"
-kill "$LOCKPID" 2>/dev/null
-wait "$LOCKPID" 2>/dev/null
+check "a file named like a phase lock: phase_running false, about_open true" "$([ "$(echo "$OUT" | jq -c '[.phase_running, .about_open]')" = '[false,true]' ] && echo 0 || echo 1)" "$OUT"
+check "a file named like a phase lock: the prompt names no running phase" "$(grep -qi 'planning phase is running' "${WORK}/rec/stdin" && echo 1 || echo 0)"
 rm -f "$(planner_state_log "$INIT").phase-lock"
 
 if [ -f "$HOLD_PARSER" ]; then

@@ -112,6 +112,40 @@ class _Case(unittest.TestCase):
         return [step for step, _ in self.spawned]
 
 
+class ReviewLimitAtResumeTest(_Case):
+    """A dispatch of the PR review after reviews that ended BLOCK: at the
+    review limit no worker is started and the run stops with the loop's
+    gate-stop code."""
+
+    def _blocked(self, count):
+        self.ws.add('IMPLEMENT|implement|done|Smooth',
+                    'VERIFY|verify|done|PASS')
+        for _ in range(count):
+            self.ws.add('PR-REVIEW|pr-review|done|BLOCK — a finding',
+                        'META|outcome|info|stopped: gate-stop ')
+
+    def test_below_the_limit_the_review_runs_again(self):
+        limit = self.table.loop('STEP_4_6')['max_iterations']
+        self._blocked(limit - 1)
+        self.assertTrue(self.dispatch('STEP_4_6'))
+        self.assertEqual(self.steps(), ['STEP_4_6'])
+        self.assertEqual(self.finalized, [])
+
+    def test_at_the_limit_no_review_is_started(self):
+        loop = self.table.loop('STEP_4_6')
+        self._blocked(loop['max_iterations'])
+        self.assertTrue(self.dispatch('STEP_4_6'))
+        self.assertEqual(self.steps(), [])
+        self.assertEqual(self.finalized, [(1, loop['gate_stop_code'], False)])
+
+    def test_a_review_that_passed_since_is_not_stopped(self):
+        self._blocked(self.table.loop('STEP_4_6')['max_iterations'])
+        self.ws.add('PR-REVIEW|pr-review|done|OK — fine')
+        self.assertTrue(self.dispatch('STEP_4_6'))
+        self.assertEqual(self.steps(), ['STEP_4_6'])
+        self.assertEqual(self.finalized, [])
+
+
 class DispatchTest(_Case):
 
     def test_pass_spawns_the_reviewer_then_goes_to_the_gate(self):

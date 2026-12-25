@@ -265,6 +265,30 @@ third line" >/dev/null
   }
 }
 
+test_very_long_error_is_still_logged() {
+  # The message is cut to 250 bytes. The cut must not end the hook before the
+  # log line is written: the dedup mark is already on disk by then.
+  _setup
+  local big="${_ws}/big.txt" rc=0 n i
+  for i in 1 2 3; do
+    head -c 200000 /dev/zero | tr '\0' 'x' >"$big"
+    rm -f "${_ws}/${_tid}-tool-errors.log" "$TICKET_TMP_DIR"/tool-err-"${_tid}"-*
+    rc=0
+    jq -nc --rawfile e "$big" --arg s "$_sid" \
+      '{tool_name:"Bash", error:("exit status 1 " + $e), session_id:$s}' | bash "$HOOK" || rc=$?
+    n=$(wc -l <"${_ws}/${_tid}-tool-errors.log" 2>/dev/null || echo 0)
+    [ "$rc" -eq 0 ] && [ "$n" -eq 1 ] || {
+      echo "  try $i: exit $rc, $n log lines (want exit 0 and 1 line)"
+      return 1
+    }
+  done
+  n=$(wc -c <"${_ws}/${_tid}-tool-errors.log")
+  [ "$n" -lt 400 ] || {
+    echo "  the message was not cut: $n bytes"
+    return 1
+  }
+}
+
 test_pipes_in_the_error_do_not_corrupt_fields() {
   _setup
   local line

@@ -19,7 +19,14 @@
 #     decayed|missing  → MAINTENANCE|prescan|skip|<slug> <status> — full fan-out needs an
 #                        interactive /ticket-prescan <repo> (headless prescan agent has no Agent tool)
 #     anything else    → MAINTENANCE|prescan|skip|<slug> unknown prescan status '<status>' — not spawning
-#     stale            → non-blocking flock probe on R/.ticket-auto/<slug>/.lock:
+#     stale            → with a branch, first a second prescan-check.sh <repo>
+#                        --repos-root R (no --branch: the local checkout, which the
+#                        agent's own gate judges and the docs are built from).
+#                        fresh there → MAINTENANCE|prescan|skip|<slug> stale only
+#                        against origin/<B>: the local checkout is not at it and its
+#                        docs are fresh — pull to refresh them, and no spawn (the
+#                        agent would answer skipped-fresh on every run). Else a
+#                        non-blocking flock probe on R/.ticket-auto/<slug>/.lock:
 #                          held  → MAINTENANCE|prescan|skip|<slug> locked by another process
 #                          free  → MAINTENANCE|prescan|waiting|<slug> prescan triggered (stale)
 #                                  and stop: this repo is the one to spawn for.
@@ -162,6 +169,22 @@ _pr_release() {
   fi
 }
 
+# One freshness check: sets PRESCAN_STATUS from prescan-check.sh's status line.
+# Read as text, never evaluated: the status is one of four plain words,
+# which prescan-check.sh prints unquoted. Anything else (a quoted form, no
+# line, no reader) leaves it empty, the "unknown prescan status" branch: no
+# spawn. Args: the arguments of prescan-check.sh.
+_pr_check() {
+  local out
+  PRESCAN_STATUS=""
+  out=$(bash "$check_sh" "$@" 2>/dev/null) || true
+  # shellcheck source=ticket-tmp.sh
+  declare -f kv_read >/dev/null 2>&1 || source "$_PR_DIR/ticket-tmp.sh" 2>/dev/null || true
+  if declare -f kv_read >/dev/null 2>&1; then
+    kv_read PRESCAN_STATUS <<<"$out"
+  fi
+}
+
 _pr_gate() {
   case "$_pr_resume_step" in
   STEP_4 | STEP_4_5 | STEP_4_6 | STEP_5 | STEP_5_5 | STEP_6 | done)
@@ -186,7 +209,7 @@ _pr_gate() {
   fi
 
   local check_sh="${PRESCAN_CHECK_SH:-$_PR_DIR/prescan-check.sh}"
-  local skipping=false repo slug out PRESCAN_STATUS lock_file KV_READ_SEEN="" branch
+  local skipping=false repo slug PRESCAN_STATUS lock_file KV_READ_SEEN="" branch
   # Each repo is checked against its own branch for the ticket
   # (environment-branches): an environment repo's work branch or the ticket's
   # environment, else --branch. How the base was chosen and the environment
@@ -214,20 +237,23 @@ _pr_gate() {
     if declare -f repo_branch_for_ticket >/dev/null 2>&1; then
       branch=$(repo_branch_for_ticket "$repo" --base "$_pr_branch") || branch="$_pr_branch"
     fi
-    out=$(bash "$check_sh" "$repo" --repos-root "$_pr_repos_root" --branch "$branch" 2>/dev/null) || true
-    # Read as text, never evaluated: the status is one of four plain words,
-    # which prescan-check.sh prints unquoted. Anything else (a quoted form, no
-    # line, no reader) falls to "unknown prescan status" below: no spawn.
-    # shellcheck source=ticket-tmp.sh
-    declare -f kv_read >/dev/null 2>&1 || source "$_PR_DIR/ticket-tmp.sh" 2>/dev/null || true
-    if declare -f kv_read >/dev/null 2>&1; then
-      kv_read PRESCAN_STATUS <<<"$out"
-    fi
+    _pr_check "$repo" --repos-root "$_pr_repos_root" --branch "$branch"
     case "${PRESCAN_STATUS}" in
     fresh)
       continue
       ;;
-    stale) ;;
+    stale)
+      # The agent's gate has no branch: it judges the local checkout, which
+      # the docs are built from. Fresh there, the spawn would do nothing.
+      if [ -n "$branch" ]; then
+        _pr_check "$repo" --repos-root "$_pr_repos_root"
+        if [ "$PRESCAN_STATUS" = fresh ]; then
+          _pr_plog MAINTENANCE prescan skip "$slug stale only against origin/$branch: the local checkout is not at it and its docs are fresh — pull to refresh them"
+          continue
+        fi
+        PRESCAN_STATUS=stale
+      fi
+      ;;
     decayed | missing)
       _pr_plog MAINTENANCE prescan skip "$slug ${PRESCAN_STATUS} — full fan-out needs an interactive /ticket-prescan $repo (headless prescan agent has no Agent tool)"
       continue
@@ -268,7 +294,15 @@ _pr_done() {
     echo "prescan-run: spawn_capture failed (continuing)" >&2
   # Judge success by the PRESCAN_RESULT block's per-repo marker, not by
   # spawn_capture's exit code (a log write that succeeds regardless).
-  if grep -q "$_pr_slug: scanned" "$_pr_result_file" 2>/dev/null; then
+  # The slug is whole: at the line start or after a character no repo name
+  # holds, so "web-api: scanned" is no marker for the repo "api".
+  local _pr_line _pr_scanned=false
+  while IFS= read -r _pr_line || [ -n "$_pr_line" ]; do
+    case "$_pr_line" in
+    "$_pr_slug: scanned"* | *[!A-Za-z0-9._-]"$_pr_slug: scanned"*) _pr_scanned=true ;;
+    esac
+  done 2>/dev/null <"$_pr_result_file" || true
+  if [ "$_pr_scanned" = true ]; then
     spawn_agent_post TICKET_ID="$_pr_tid" RESULT=done \
       MSG="$_pr_slug prescan complete: $_pr_status → fresh" NEXT_PHASE=APPRAISE || true
     _pr_plog MAINTENANCE prescan done "$_pr_slug prescan complete"

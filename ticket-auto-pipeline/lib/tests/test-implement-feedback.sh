@@ -144,6 +144,50 @@ bash "$IRATE" --summary "$SUMF" >/dev/null 2>&1 || rc=$?
 [ "$rc" = 2 ] && _ok "rate: unreadable summary → 2" || _ko "rate: rc=$rc"
 rm -f "$SUMF"
 
+echo "=== implement-rate: the top of each band, and every unreadable signal ==="
+# The header's table: 1-2 is Rough for both counts, 3+ is Hard.
+for row in "0 2 followed Rough" "2 2 adapted Rough" "2 2 followed Rough" "2 3 followed Hard" \
+  "3 2 followed Hard" "0 0 followed Smooth" "2 2 rewrote Hard"; do
+  set -- $row
+  out=$(bash "$IRATE" --fix-cycles "$1" --discovery-rounds "$2" --plan-deviation "$3")
+  _same "rate $1/$2/$3" "OUTCOME=$4" "$out"
+done
+SUMF=$(mktemp)
+printf '{"fix_cycles":2,"discovery_rounds":2,"plan_deviation":"adapted"}' >"$SUMF"
+_same "rate --summary 2/2/adapted" "OUTCOME=Rough" "$(bash "$IRATE" --summary "$SUMF")"
+printf '{"fix_cycles":0,"discovery_rounds":0,"plan_deviation":"followed"}' >"$SUMF"
+_same "rate --summary: a count of 0 is a count" "OUTCOME=Smooth" "$(bash "$IRATE" --summary "$SUMF")"
+
+# "Exit 0, 2 usage or an unreadable signal": each of these exits 2 and prints
+# no OUTCOME line.
+_ir_refused() { # label, then the arguments
+  local label="$1" out rc=0
+  shift
+  out=$(bash "$IRATE" "$@" 2>/dev/null) || rc=$?
+  if [ "$rc" = 2 ] && [ -z "$out" ]; then
+    _ok "rate: $label → 2, no outcome"
+  else
+    _ko "rate: $label rc=$rc out='$out'"
+  fi
+}
+_ir_refused "a summary file that is not there" --summary "$SUMF.absent"
+printf '{"fix_cycles":1,"discovery_rounds":0}' >"$SUMF"
+_ir_refused "a summary with no plan_deviation" --summary "$SUMF"
+printf '{"fix_cycles":1,"plan_deviation":"followed"}' >"$SUMF"
+_ir_refused "a summary with no discovery_rounds" --summary "$SUMF"
+printf '{"discovery_rounds":1,"plan_deviation":"followed"}' >"$SUMF"
+_ir_refused "a summary with no fix_cycles" --summary "$SUMF"
+_ir_refused "a negative fix count" --fix-cycles -1 --discovery-rounds 0 --plan-deviation followed
+_ir_refused "a negative discovery count" --fix-cycles 0 --discovery-rounds -1 --plan-deviation followed
+_ir_refused "a decimal fix count" --fix-cycles 1.5 --discovery-rounds 0 --plan-deviation followed
+_ir_refused "a decimal discovery count" --fix-cycles 0 --discovery-rounds 0.5 --plan-deviation followed
+_ir_refused "an unknown deviation word" --fix-cycles 0 --discovery-rounds 0 --plan-deviation ignored
+_ir_refused "a deviation word in capitals" --fix-cycles 0 --discovery-rounds 0 --plan-deviation Followed
+_ir_refused "an odd number of arguments" --fix-cycles 0 --discovery-rounds 0 --plan-deviation
+_ir_refused "an option that does not exist" --fix-cycles 0 --discovery-rounds 0 --plan-deviation followed --extra 1
+_ir_refused "no arguments"
+rm -f "$SUMF"
+
 echo
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

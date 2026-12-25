@@ -7,6 +7,10 @@
 # drift is computed, and undispatched Backlog tickets are regenerated with
 # adjusted confidence. Dispatched, in-progress, and completed tickets are untouched.
 #
+# Caller: the bash blocks of skills/ticket-planner/references/replan.md, which
+# SKILL.md reads only in `replan` mode. Each block is a fresh shell, so this
+# file finds its sibling libs by its own folder, never by CLAUDE_PLUGIN_ROOT.
+#
 # Sourceable library — no set -euo pipefail.
 
 _source_if_missing() {
@@ -25,7 +29,7 @@ _planner_replan_state_dir() {
   local state_dir
 
   # Validate initiative_id before any path construction
-  _source_if_missing "planner_validate_initiative_id" "${CLAUDE_PLUGIN_ROOT:-.}/lib/planner-state.sh"
+  _source_if_missing "planner_validate_initiative_id" "${_PLANNER_REPLAN_LIB_DIR}/planner-state.sh"
 
   if ! planner_validate_initiative_id "$initiative_id" 2>/dev/null; then
     echo "ERROR: invalid initiative ID '${initiative_id}' — rejected for path safety" >&2
@@ -61,9 +65,12 @@ planner_replan_flag_is_set() {
     fi
   fi
 
-  # Check proposal for regenerate field
+  # Check proposal for regenerate field: a line that starts with the field
+  # name (list or bold marks allowed) and whose value is true. Prose that
+  # only holds both words is not the flag.
   if [ -f "${state_dir}/artifacts/proposal.md" ]; then
-    if grep -qi 'regenerate.*true' "${state_dir}/artifacts/proposal.md" 2>/dev/null; then
+    if grep -qiE '^[[:space:]>*_`-]*regenerate[*_`]*[[:space:]]*[:=][*_`[:space:]]*true([^[:alnum:]_]|$)' \
+      "${state_dir}/artifacts/proposal.md" 2>/dev/null; then
       return 0
     fi
   fi
@@ -82,7 +89,7 @@ planner_replan_flag_is_set() {
 # Usage: planner_replan_flag_set <initiative_id>
 planner_replan_flag_set() {
   local initiative_id="$1"
-  _source_if_missing "planner_state_write" "${CLAUDE_PLUGIN_ROOT:-.}/lib/planner-state.sh"
+  _source_if_missing "planner_state_write" "${_PLANNER_REPLAN_LIB_DIR}/planner-state.sh"
   planner_state_write "$initiative_id" "META" "replan-flag" "start" "true"
 }
 
@@ -212,12 +219,16 @@ planner_drift_compute() {
   fi
 
   echo "$feedback_json" | jq '
-    # Flatten if nested: each feedback file may contain multiple tickets
-    [ .[] | if type == "array" then .[] else . end | select(.confidence_predicted != null) ] as $entries |
+    # Flatten: a feedback file as fleet-feedback.sh writes it is one object
+    # whose per-ticket entries are under .tickets (named by source_tid); a
+    # bare array of entries and a bare entry are read too.
+    [ .[]
+      | if type == "array" then .[] elif (type == "object" and (.tickets | type) == "array") then .tickets[] else . end
+      | select(type == "object" and .confidence_predicted != null) ] as $entries |
 
     # Per-ticket drift
     ($entries | map({
-      ticket_id: (.ticket_id // "unknown"),
+      ticket_id: (.ticket_id // .source_tid // "unknown"),
       confidence_predicted: .confidence_predicted,
       confidence_actual: .confidence_actual,
       drift: (.confidence_actual - .confidence_predicted),
@@ -227,7 +238,7 @@ planner_drift_compute() {
     })) as $per_ticket |
 
     # Aggregate
-    ($per_ticket | map(.drift) | select(length > 0)) as $drifts |
+    ($per_ticket | map(.drift)) as $drifts |
 
     {
       per_ticket: $per_ticket,
@@ -313,8 +324,15 @@ planner_readiness_gaps_summarize() {
 # Only undispatched Backlog tickets are eligible — dispatched, in-progress,
 # and completed tickets are left unchanged.
 #
+# "Dispatched" and "past Backlog" are read from the ticket's local manifest
+# (ticket-auto-pipeline's manifest-read.sh): `dispatch` is stamped true at
+# dispatch and never reverts, and `stage` is absent or Backlog until the
+# ticket's first transition. A created ticket whose manifest cannot be read is
+# not known to be in Backlog, so it is not eligible.
+#
 # Usage: planner_replan_eligible_tickets <initiative_id>
-# Returns: JSON array of eligible ticket entity keys.
+# Returns: JSON array of eligible ticket entity keys. 1, with `[]`, when the
+# manifest reader is not installed.
 planner_replan_eligible_tickets() {
   local initiative_id="$1"
   local intents_dir
@@ -323,6 +341,16 @@ planner_replan_eligible_tickets() {
   if [ ! -d "$intents_dir" ]; then
     echo "[]"
     return 0
+  fi
+
+  local reader=""
+  _source_if_missing "planner_pipeline_lib_path" "${_PLANNER_REPLAN_LIB_DIR}/planner-plugin-cache.sh" || true
+  reader=$(planner_pipeline_lib_path manifest-read.sh 2>/dev/null) || reader=""
+  _source_if_missing "get_ticket_manifest_field" "$reader" || true
+  if ! declare -f get_ticket_manifest_field >/dev/null 2>&1; then
+    echo "planner-replan: manifest-read.sh not found (install ticket-auto-pipeline): no ticket is eligible" >&2
+    echo "[]"
+    return 1
   fi
 
   # List all ticket intent files that are in "created" status
@@ -339,23 +367,13 @@ planner_replan_eligible_tickets() {
       continue
     fi
 
-    # Check if this ticket is already dispatched (in spawn queue)
-    # The spawn queue lives under fleet-controller's state dir
-    local spawn_dir="${REPOS_ROOT:-${HOME}/repos}/.ticket-auto/spawn-queue"
-    if [ -d "$spawn_dir" ]; then
-      if grep -qr "$linear_id" "$spawn_dir" 2>/dev/null; then
-        continue # Already dispatched — skip
-      fi
-    fi
-
-    # Check if the ticket has moved past Backlog via pipeline log
-    # Look for pipeline log files matching this ticket ID
-    local pipeline_dir="${REPOS_ROOT:-${HOME}/repos}/.ticket-auto/pipelines"
-    if [ -d "$pipeline_dir" ]; then
-      if find "$pipeline_dir" -name "${linear_id}--*" -type d 2>/dev/null | grep -q .; then
-        continue # Has a pipeline directory — in progress or completed
-      fi
-    fi
+    # Dispatched, in progress or done: the manifest says so. A read that
+    # fails (no manifest, malformed, refused) leaves the ticket alone.
+    local dispatch stage
+    dispatch=$(get_ticket_manifest_field "$linear_id" dispatch 2>/dev/null) || continue
+    stage=$(get_ticket_manifest_field "$linear_id" stage 2>/dev/null) || continue
+    [ "$dispatch" != "true" ] || continue
+    [ -z "$stage" ] || [ "$stage" = "Backlog" ] || continue
 
     # This ticket is eligible
     echo "$entity_key"
@@ -384,7 +402,7 @@ planner_replan_record() {
   local tickets_regenerated="$4" tickets_unchanged="$5" tickets_skipped="$6"
   local drift_summary_json="$7" readiness_gaps_json="${8:-}"
 
-  _source_if_missing "planner_state_write" "${CLAUDE_PLUGIN_ROOT:-.}/lib/planner-state.sh"
+  _source_if_missing "planner_state_write" "${_PLANNER_REPLAN_LIB_DIR}/planner-state.sh"
 
   planner_state_write "$initiative_id" "META" "replan-start" "start" \
     "Regenerate-flag: ${trigger_flag}, feedback files: ${feedback_files}"

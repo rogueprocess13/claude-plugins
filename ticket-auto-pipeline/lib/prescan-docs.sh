@@ -46,7 +46,12 @@ UI route map (prescan-ui-routes.sh, no model call):
                          PRESCAN_DOCS_NOTE line naming it; `none` is silent.
   --ui-routes-only      With --repo-path: write only ui-routes.md and add or
                          drop its INDEX.md row in place; no other doc and no
-                         INDEX.md rebuild. No gitnexus input needed.
+                         other INDEX.md change. No gitnexus input needed.
+
+INDEX.md: written new when there is none (or none with a Lookup by Topic
+table). One that is there is kept: a row whose File cell names only docs that
+are gone is dropped, a new doc gets a row at the end of its table, every
+other line stays.
 
 Flags:
   --help, -h            Show this help
@@ -267,8 +272,112 @@ _sync_index_ui_routes_row() {
   return 0
 }
 
+# Keeps an existing INDEX.md and brings its two lookup tables in step with
+# the docs on disk, the way _sync_index_ui_routes_row keeps its one row: a
+# row whose File cell names only docs that are gone is dropped, a generated
+# row whose doc no kept row of that table names is added at the table's end,
+# and every other line (the technical-writer agent's keyword rows, text
+# around the tables, a row for a path outside docs/) stays as it is. A table
+# left with no row gets the `(no entries yet)` row.
+# Args: docs_dir, rows file (lines `T|S<TAB>doc<TAB>row`).
+# Returns 1, with INDEX.md untouched, when the file has no Lookup by Topic
+# table to keep: the caller then writes it new.
+_sync_index_rows() {
+  local docs_dir="$1" rows_file="$2" index="$1/INDEX.md" tmp docs_list rc=0
+  [ -s "$index" ] || return 1
+  tmp="${index}.tmp.$$"
+  docs_list="${index}.docs.$$"
+  (cd "$docs_dir" && find . -type f -name '*.md' | sed 's|^\./||') >"$docs_list" 2>/dev/null || {
+    rm -f "$docs_list"
+    return 1
+  }
+  awk -v docs_list="$docs_list" -v rows_file="$rows_file" '
+    function flush(   i, any) {
+      any = kept
+      for (i = 1; i <= ng; i++)
+        if (gsec[i] == sec && !((sec SUBSEP gdoc[i]) in named)) {
+          print grow[i]
+          named[sec SUBSEP gdoc[i]] = 1
+          any = 1
+        }
+      if (!any) print (placeholder != "" ? placeholder : "| (no entries yet) | |")
+      phase = 0
+    }
+    # Sets alive / judged for the docs the last cell of a table row names.
+    function judge(line,   cell, n, parts, tok, j) {
+      alive = 0; judged = 0; nn = 0
+      n = split(line, parts, "|")
+      cell = (n >= 3) ? parts[n - 1] : ""
+      while (match(cell, /[A-Za-z0-9_.\/{}-]+[.]md/)) {
+        tok = substr(cell, RSTART, RLENGTH)
+        cell = substr(cell, RSTART + RLENGTH)
+        while (substr(tok, 1, 2) == "./") tok = substr(tok, 3)
+        if (substr(tok, 1, 1) == "/" || index(tok, "..") || index(tok, "{")) {
+          alive = 1
+          continue
+        }
+        judged = 1
+        if (tok in docs) { alive = 1; names[++nn] = tok }
+      }
+    }
+    BEGIN {
+      while ((getline line < docs_list) > 0) docs[line] = 1
+      close(docs_list)
+      while ((getline line < rows_file) > 0) {
+        t1 = index(line, "\t"); rest = substr(line, t1 + 1); t2 = index(rest, "\t")
+        if (!t1 || !t2) continue
+        ng++
+        gsec[ng] = substr(line, 1, t1 - 1)
+        gdoc[ng] = substr(rest, 1, t2 - 1)
+        grow[ng] = substr(rest, t2 + 1)
+      }
+      close(rows_file)
+      phase = 0; found = 0
+    }
+    {
+      if (phase == 2) {
+        if (substr($0, 1, 1) == "|") {
+          if (index($0, "(no entries yet)")) { placeholder = $0; next }
+          judge($0)
+          if (judged && !alive) next
+          for (j = 1; j <= nn; j++) named[sec SUBSEP names[j]] = 1
+          kept = 1
+          print
+          next
+        }
+        flush()
+      }
+      if ($0 == "## Lookup by Topic" || $0 == "## Lookup by Service") {
+        sec = ($0 == "## Lookup by Topic") ? "T" : "S"
+        phase = 1; kept = 0; placeholder = ""
+      } else if (phase == 1 && $0 ~ /^\|[-: ]+\|[-: ]+\|$/) {
+        phase = 2
+        if (sec == "T") found = 1
+      } else if (substr($0, 1, 1) == "#") {
+        phase = 0
+      }
+      print
+    }
+    END {
+      if (phase == 2) flush()
+      if (!found) exit 3
+    }
+  ' "$index" >"$tmp" || rc=$?
+  rm -f "$docs_list"
+  if [ "$rc" -ne 0 ]; then
+    rm -f "$tmp"
+    return 1
+  fi
+  if cmp -s "$tmp" "$index"; then rm -f "$tmp"; else mv "$tmp" "$index"; fi
+  return 0
+}
+
 # Write INDEX.md with lookup tables
 # This is the critical file: appraise Step 3a reads it for Tier 1 routing.
+# An INDEX.md that is already there is kept: its tables only gain the rows of
+# new docs and lose the rows of docs that are gone (_sync_index_rows), so a
+# refresh does not undo the keyword rows a full scan wrote. It is written new
+# when there is none, or none with a Lookup by Topic table.
 _write_index() {
   local docs_dir="$1"
   local meta_path
@@ -307,6 +416,8 @@ _write_index() {
   local topic_entries=""
   local service_entries=""
   local new_titles="{}"
+  # The same rows as `T|S<TAB>doc<TAB>row` lines, for _sync_index_rows.
+  local gen_rows=""
 
   # Build Lookup by Topic from doc files
   if [ -d "$services_dir" ] && [ -n "$(ls -A "$services_dir" 2>/dev/null)" ]; then
@@ -318,6 +429,8 @@ _write_index() {
       service_name=$(_resolve_title "$rel_path" "$f")
       topic_entries="${topic_entries}| ${service_name} | services/${basename}.md |\n"
       service_entries="${service_entries}| ${service_name} | services/${basename}.md |\n"
+      gen_rows="${gen_rows}T\tservices/${basename}.md\t| ${service_name//\\/\\\\} | services/${basename}.md |\n"
+      gen_rows="${gen_rows}S\tservices/${basename}.md\t| ${service_name//\\/\\\\} | services/${basename}.md |\n"
       # Track resolved title for write-back to meta.json
       new_titles=$(echo "$new_titles" | jq --arg k "$rel_path" --arg v "$service_name" '. + {($k): $v}' 2>/dev/null || echo "$new_titles")
     done
@@ -339,27 +452,40 @@ _write_index() {
   if [ -f "$docs_dir/processes.md" ]; then
     topic_entries="${topic_entries}| Processes | processes.md |\n"
     service_entries="${service_entries}| Processes | processes.md |\n"
+    gen_rows="${gen_rows}T\tprocesses.md\t| Processes | processes.md |\nS\tprocesses.md\t| Processes | processes.md |\n"
   fi
 
   # Add routes
   if [ -f "$docs_dir/routes.md" ]; then
     topic_entries="${topic_entries}| API Routes | routes.md |\n"
     service_entries="${service_entries}| API Routes | routes.md |\n"
+    gen_rows="${gen_rows}T\troutes.md\t| API Routes | routes.md |\nS\troutes.md\t| API Routes | routes.md |\n"
   fi
 
   # Add the UI route map
   if [ -f "$docs_dir/ui-routes.md" ]; then
     topic_entries="${topic_entries}${_UI_ROUTES_ROW}\n"
+    gen_rows="${gen_rows}T\tui-routes.md\t${_UI_ROUTES_ROW}\n"
   fi
 
   # Add overview
   if [ -f "$docs_dir/overview.md" ]; then
     topic_entries="${topic_entries}| Architecture Overview | overview.md |\n"
+    gen_rows="${gen_rows}T\toverview.md\t| Architecture Overview | overview.md |\n"
   fi
 
   # Add security surfaces
   if [ -f "$docs_dir/security-surfaces.md" ]; then
     topic_entries="${topic_entries}| Security | security-surfaces.md |\n"
+    gen_rows="${gen_rows}T\tsecurity-surfaces.md\t| Security | security-surfaces.md |\n"
+  fi
+
+  if [ -s "$docs_dir/INDEX.md" ]; then
+    local rows_file="$docs_dir/INDEX.md.rows.$$" synced=1
+    printf '%b' "$gen_rows" >"$rows_file"
+    _sync_index_rows "$docs_dir" "$rows_file" || synced=0
+    rm -f "$rows_file"
+    [ "$synced" = 0 ] || return 0
   fi
 
   if [ -z "$topic_entries" ]; then
@@ -513,7 +639,7 @@ main() {
     _write_ui_routes "$docs_dir" "$repo_path"
   fi
 
-  # Always rebuild INDEX.md from what we have
+  # Write INDEX.md, or bring an existing one in step with the docs on disk
   _write_index "$docs_dir"
 
   # Update meta if requested
