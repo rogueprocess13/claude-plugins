@@ -97,6 +97,11 @@ A person who runs `approve.sh`, `reject.sh` or
 root ("approve.sh and the switch file"). To turn the setting off again,
 read "Rollback".
 
+Start fleetd through `bin/fleetd-start.sh`, or as
+`python3 <folder>/fleetd/__main__.py`. Those scripts do not see a fleetd
+started as `python -m fleet-controller.fleetd` (same section): fleetd does
+not refuse that start.
+
 With the setting on, fleetd loads `fleetd/facts.py` and starts one
 background thread. The main loop hands that thread what each boundary saw
 and goes on at once. The thread opens the ledger
@@ -2592,7 +2597,18 @@ from `REPOS_ROOT`: `FLEET_CONTROL_STATE_DIR` (absolute), else
 equal by `fleetd/tests/test_facts_consumers.py`). It stats the switch file
 once. It acts only when the file names a live process whose command line
 holds `fleetd/__main__.py` and whose start time matches; a file left by a
-stopped fleetd changes nothing. Then:
+stopped fleetd changes nothing.
+
+Known limit: the command line of a fleetd started as
+`python -m fleet-controller.fleetd` does not hold that text. Its switch file
+reads as left by a stopped fleetd: `approve.sh` and `reject.sh` make no
+running-worker check and record no decision in the ledger (fleetd sees
+the approval only in the manifest, and `reject.sh` writes no `last_reject`,
+so the class is not reset), and `fleet-directive-confirm.sh` says fleetd is
+not running. Start fleetd through `bin/fleetd-start.sh`
+(`docs/process-supervision.md`).
+
+With a live switch:
 
 - **A worker is running** (`CONTROL_WORKER_RUNNING=1`), checked before the
   question and again after the answer: exit 21, one stderr line, nothing
