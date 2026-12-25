@@ -508,6 +508,8 @@ _pm_case "merged and completed: both agree" PM-3 merged merged
 _pm_case "no pull request, no outcome" PM-4 no-pr not-complete
 _pm_case "no log" PM-ABSENT not-complete not-complete
 _pm_case "a linked log is not read" PM-L not-complete not-complete
+printf '%s\n' '2026-10-01T10:00:00Z|META|pr-created|info|{"pr":7,"url":' '2026-10-01T10:05:00Z|META|outcome|info|completed: STEP_6' >"$_pm_ws/PM-5-pipeline.log"
+_pm_case "a pull request record with no number: unknown in flight, as before when finished" PM-5 unknown no-pr
 
 echo "---"
 echo "$PASS passed, $FAIL failed"

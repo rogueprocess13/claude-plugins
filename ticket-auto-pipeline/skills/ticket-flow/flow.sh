@@ -701,42 +701,58 @@ fi
 # A trigger declaring `"merge_gate": true` (uat-pass) is refused with exit 11
 # while the ticket's log records a pull request that is not known to be
 # merged (ticket_pipeline_pr_merge_state: the merge poll's observations in
-# runs.jsonl, else the log's own merge record). No log, or a log that names
-# no pull request, passes as before. --override is for the verdict gate and
-# does not pass this one: a person merges, the merge is recorded, and the
-# UAT step runs again. Local files only, no network.
+# runs.jsonl, else the log's own merge record). A log that names no pull
+# request passes as before. --override is for the verdict gate and does not
+# pass this one: a person merges, the merge is recorded, and the UAT step
+# runs again. Local files only, no network.
+# Which log: the ticket's own log in the resolved log dir (lib/log-dir.sh: an
+# absolute FLEET_PIPELINE_LOG_DIR, else the anchor), never the folder of the
+# caller's LOG_FILE while that dir resolves; without one, LOG_FILE's folder,
+# else the legacy ./logs. No ticket log there at all: the gate is unarmed and
+# says so (stderr, META|merge-gate|warn|UNARMED, heartbeat), as the verdict
+# gate does; the transition goes through.
 _merge_gate=$(echo "$def" | jq -r '.merge_gate // false')
 if [ "$_merge_gate" = "true" ]; then
   _mg_ws=""
-  [ -z "${LOG_FILE:-}" ] || _mg_ws=$(dirname "$LOG_FILE")
-  if [ -z "$_mg_ws" ] && declare -f ticket_log_dir_or >/dev/null 2>&1; then
-    _mg_ws=$(ticket_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")
+  if declare -f ticket_log_dir >/dev/null 2>&1; then
+    _mg_ws=$(ticket_log_dir 2>/dev/null) || _mg_ws=""
   fi
-  _mg_ws="${_mg_ws:-${FLEET_PIPELINE_LOG_DIR:-./logs}}"
-  _mg_log="$_mg_ws/${TICKET_ID}-pipeline.log"
-  if [ -e "$_mg_log" ] || [ -L "$_mg_log" ]; then
-    if ! declare -f ticket_pipeline_pr_merge_state >/dev/null 2>&1; then
-      echo "flow.sh: WARNING — merge gate UNARMED for '${TRIGGER}' on ${TICKET_ID}: ticket_pipeline_pr_merge_state not loaded; the pull request was not checked" >&2
-      _log "META|merge-gate|warn|UNARMED trigger=${TRIGGER} — ticket_pipeline_pr_merge_state not loaded"
+  if [ -z "$_mg_ws" ]; then
+    if [ -n "${LOG_FILE:-}" ]; then
+      _mg_ws=$(dirname "$LOG_FILE")
     else
-      _mg_state=$(ticket_pipeline_pr_merge_state "$TICKET_ID" "$_mg_ws" 2>/dev/null) || true
-      case "$_mg_state" in
-      merged | no-pr) ;;
-      *)
-        _mg_pr=$(ticket_pipeline_pr_ref "$_mg_log" 2>/dev/null | cut -f2) || _mg_pr=""
-        case "$_mg_pr" in '' | *[!0-9]*) _mg_pr="" ;; esac
-        case "$_mg_state" in
-        open | closed) _mg_what="pull request${_mg_pr:+ $_mg_pr} is ${_mg_state}, not merged" ;;
-        merged-other-base) _mg_what="pull request${_mg_pr:+ $_mg_pr} was merged into another branch than the ticket's base" ;;
-        *) _mg_what="pull request${_mg_pr:+ $_mg_pr} is not known to be merged (${_mg_state:-unreadable})" ;;
-        esac
-        echo "flow.sh: refusing '${TRIGGER}' for ${TICKET_ID} — ${_mg_what}. Merge it, then run the UAT step again once the merge is on record: fleetd's merge poll records it by itself; without fleetd a person runs 'bash ~/.claude/skills/lib/merge-poll.sh --observe ${TICKET_ID} <OWNER/REPO> ${_mg_pr:-<NUMBER>} ${_mg_ws}/runs.jsonl' from the tickets root. --override does not pass this check." >&2
-        _log "META|merge-gate|fail|trigger=${TRIGGER} ${_mg_what}"
-        _hb_gate "merge-gate" "fail" "pull request not merged blocks trigger" "$(_hb_detail ticket "$TICKET_ID" trigger "$TRIGGER")"
-        exit 11
-        ;;
-      esac
+      _mg_ws="${FLEET_PIPELINE_LOG_DIR:-./logs}"
     fi
+  fi
+  _mg_log="$_mg_ws/${TICKET_ID}-pipeline.log"
+  _mg_unarmed=""
+  if [ ! -e "$_mg_log" ] && [ ! -L "$_mg_log" ]; then
+    _mg_unarmed="no pipeline log for the ticket in ${_mg_ws}"
+  elif ! declare -f ticket_pipeline_pr_merge_state >/dev/null 2>&1; then
+    _mg_unarmed="ticket_pipeline_pr_merge_state not loaded"
+  fi
+  if [ -n "$_mg_unarmed" ]; then
+    echo "flow.sh: WARNING — merge gate UNARMED for '${TRIGGER}' on ${TICKET_ID}: ${_mg_unarmed}; the pull request was not checked" >&2
+    _log "META|merge-gate|warn|UNARMED trigger=${TRIGGER} — ${_mg_unarmed//|/ }"
+    _hb_gate "merge-gate" "warn" "merge gate unarmed: ${_mg_unarmed}" "$(_hb_detail ticket "$TICKET_ID" trigger "$TRIGGER")"
+  else
+    _mg_state=$(ticket_pipeline_pr_merge_state "$TICKET_ID" "$_mg_ws" 2>/dev/null) || true
+    case "$_mg_state" in
+    merged | no-pr) ;;
+    *)
+      _mg_pr=$(ticket_pipeline_pr_ref "$_mg_log" 2>/dev/null | cut -f2) || _mg_pr=""
+      case "$_mg_pr" in '' | *[!0-9]*) _mg_pr="" ;; esac
+      case "$_mg_state" in
+      open | closed) _mg_what="pull request${_mg_pr:+ $_mg_pr} is ${_mg_state}, not merged" ;;
+      merged-other-base) _mg_what="pull request${_mg_pr:+ $_mg_pr} was merged into another branch than the ticket's base" ;;
+      *) _mg_what="pull request${_mg_pr:+ $_mg_pr} is not known to be merged (${_mg_state:-unreadable})" ;;
+      esac
+      echo "flow.sh: refusing '${TRIGGER}' for ${TICKET_ID} — ${_mg_what}. Merge it, then run the UAT step again once the merge is on record: fleetd's merge poll records it by itself; without fleetd a person runs 'bash ~/.claude/skills/lib/merge-poll.sh --observe ${TICKET_ID} <OWNER/REPO> ${_mg_pr:-<NUMBER>} ${_mg_ws}/runs.jsonl' from the tickets root. --override does not pass this check." >&2
+      _log "META|merge-gate|fail|trigger=${TRIGGER} ${_mg_what}"
+      _hb_gate "merge-gate" "fail" "pull request not merged blocks trigger" "$(_hb_detail ticket "$TICKET_ID" trigger "$TRIGGER")"
+      exit 11
+      ;;
+    esac
   fi
 fi
 

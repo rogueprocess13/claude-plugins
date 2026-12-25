@@ -704,7 +704,10 @@ ticket_pipeline_merge_state() { _mr_merge_state 0 "$@"; }
 # request while the ticket is still in flight (flow.sh's uat-pass): the last
 # outcome is not looked at, so a log with a pull request and no `completed:*`
 # outcome answers open, merged, unknown and so on, never not-complete.
-# not-complete is then only "no readable log".
+# not-complete is then only "no readable log". A log with a pull request
+# record (`META|pr-created`, `PR-REVIEW|checkout-pr|done`) that names no
+# number answers unknown here, never no-pr; ticket_pipeline_merge_state
+# keeps its answer for that log.
 ticket_pipeline_pr_merge_state() { _mr_merge_state 1 "$@"; }
 
 _mr_merge_state() { # any_outcome(0|1) tid [workspace]
@@ -770,6 +773,13 @@ _mr_merge_state() { # any_outcome(0|1) tid [workspace]
     return 1
   }
   if [ -z "$pr_ref" ]; then
+    # A pull request record that is there and names no number is not "no
+    # pull request" for the in-flight caller: it is not known.
+    if [ "$_any_outcome" = 1 ] &&
+      grep -qE '^[^|]*\|(META\|pr-created\|info|PR-REVIEW\|checkout-pr\|done)\|' "$log_view" 2>/dev/null; then
+      echo "unknown"
+      return 1
+    fi
     echo "no-pr"
     return 0
   fi
