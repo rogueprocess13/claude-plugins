@@ -1903,6 +1903,36 @@ class Secrets(_Case):
                      'Authorization: Basic or Digest?'):
             self.assertEqual(redact.redact(text), text)
 
+    def test_redact_token_shapes(self):
+        # Made-up values in the shape of a fine-grained GitHub token and of
+        # a three-part web token; each has a pattern of its own.
+        pat = 'github_pat_' + 'a' * 30
+        web = '.'.join(('eyJ' + 'a' * 12, 'b' * 12, 'c' * 12))
+        for token in (pat, web):
+            self.assertEqual(redact.redact(token), redact.MASK)
+            self.assertEqual(redact.redact(f'x {token} y'),
+                             f'x {redact.MASK} y')
+            self.assertEqual(redact.redact_lines(f'x\n{token}\ny'),
+                             (f'x\n{redact.MASK}\ny', 1))
+
+    def test_a_word_after_a_name_is_read_as_a_question(self):
+        # The choice, pinned so that it is seen: one word of one case, of
+        # at most 20 characters, after `token:` or `secret:` reads like
+        # "The token: production or staging?" and is NOT masked. A secret
+        # that is such a word goes on as it is.
+        for text in ('token: swordfish', 'secret: hunter',
+                     'the token: swordfish'):
+            self.assertEqual(redact.redact(text), text)
+        # What ends the question reading: an assignment, a name with
+        # "pass" in it, a longer name of a setting, a digit, 21 characters.
+        for name, value in (('token=', 'swordfish'),
+                            ('password: ', 'swordfish'),
+                            ('my_token: ', 'swordfish'),
+                            ('token: ', 'swordfish1'),
+                            ('token: ', 'a' * 21)):
+            self.assertEqual(redact.redact(name + value),
+                             name + redact.MASK, name + value)
+
     def test_short_values_of_the_environment(self):
         text = 'RUN_STOPPED at step 1 a plan'
         with mock.patch.dict(os.environ, {
