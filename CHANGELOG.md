@@ -32,7 +32,7 @@ fleet-controller 0.146.10, ticket-planner 0.97.3. Stop, restart, reconcile and t
 - **Score export.** A post that did not get through (no connection, a gateway error, 401, 403, 407, 408 or 429) is no longer recorded as sent: it is tried again for three sweeps, then given up with a line. A refused record is logged and skipped. fleetd prints these lines on stderr. The key and the record are no longer in the process arguments.
 - **Feedback.** A `TICKET_NOT_READY` gate-stop line with no code list counts under `unknown` in `gate_stop_codes`. The feedback file is written whole with `jq` before 1.7.
 - **Post-mortem issues.** With `POSTMORTEM_FILE_ISSUES=true` an issue is filed by signal type. Its body holds no ticket id, run id, log path or raw log line, and a gate-stop word only when it has the shape of a code.
-- **Planner: `Related Tickets`.** A spec that says `None` can no longer be read as naming a ticket when a pipe closes early, and composing a body no longer prints `Broken pipe`.
+- **Planner: reading a long spec.** A section reader reads the spec to its end. Before, one that stopped early could, on a busy machine, print `Broken pipe` and report a failed read, or say that a section that is there is missing.
 
 ## 0.230.9 (2026-12-26)
 
