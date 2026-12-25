@@ -255,19 +255,15 @@ source for decisions that already have better sources.
 
 ## Consumer rule: no usable claim fails closed
 
-A consumer that routes on phase results and meets an absent, malformed or `UNKNOWN` claim
-**SHALL NOT** synthesize a verdict, infer one from adjacent log lines, or read the missing
-claim as success. Both consumers fail closed:
+A consumer that meets an absent, malformed or `UNKNOWN` claim **SHALL NOT** synthesize a
+verdict, infer one from adjacent log lines, or read it as success. Both fail closed:
 
-- `lib/phase-route.sh` (the manual router) answers `fail` for a VERIFY with no usable
-  record and `BLOCK` for a PR review with none.
-- fleetd's `classify_phase` (`fleet-controller/fleetd/phase_dispatch.py`) answers `fail`
-  for a loop-bearing phase that leaves no usable verdict, whatever its exit code. It does
-  not fall back to the whole-run classification of `fleet_ticket_terminal_state`.
+- `lib/phase-route.sh` (the manual router): `fail` for a VERIFY with no usable record,
+  `BLOCK` for a PR review with none.
+- fleetd's `classify_phase`: `fail` for a loop-bearing phase with no usable verdict,
+  whatever its exit code, with no fallback to `fleet_ticket_terminal_state`.
 
-Emission depends on an agent following a prompt instruction, and no deterministic check
-can observe whether it did. So a missing claim is never a pass: the phase runs again
-against its loop cap. See `pipeline-log-format.md` § `phase-result`.
+A missing claim is never a pass. See `pipeline-log-format.md` § `phase-result`.
 
 ## Exit Codes
 

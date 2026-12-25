@@ -350,12 +350,11 @@ context (`_gate_reapprove`) is unaffected and still gate-stops on the first fail
 there would be indistinguishable from an entry-gate hold to `detect-resume.sh`'s `GATE_HELD`
 resume logic and would misroute.
 
-`fleetd/gate_hold.py`'s reconcile probe runs the gate against a scratch copy of the real
-log every pass. The `gate-fetch-fail` line the gate adds to that copy is not carried over,
-so the gate's own count does not grow from pass to pass. The copy does hold the
-`gate-fetch-fail` lines that earlier runs wrote to the real log: with two or more of them
-(at the default cap of 3) a failed read in a probe is the gate's own gate-stop
-`LINEAR_FETCH_FAILED` at once, and a person resumes the ticket. The probe's own cap (`FLEET_GATE_FETCH_MAX_ATTEMPTS`,
+`fleetd/gate_hold.py`'s reconcile probe runs the gate on a scratch copy of the real log
+every pass, so a `gate-fetch-fail` line added there is not kept. The copy does hold the
+real log's earlier `gate-fetch-fail` lines: with two or more (default cap 3) a failed
+read in a probe is the gate-stop `LINEAR_FETCH_FAILED` at once, and a person resumes the
+ticket. The probe's own cap (`FLEET_GATE_FETCH_MAX_ATTEMPTS`,
 default 3) counts a reconciler-only line in the real log since the store hold row's
 `held_at`, which fleetd writes (a row without one: since the last `META|gate-held`):
 
@@ -853,20 +852,20 @@ attempt, each carrying its own `attempt`.
 **MSG parsing rule**: join fields 5+ with awk (`awk -F'|' '{s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print s}'`), NEVER `cut -f5` — JSON payloads contain `|`.
 
 **Routing**: `lib/phase-route.sh` (the manual router) and fleetd's `classify_phase`
-(`fleet-controller/fleetd/phase_dispatch.py`) route VERIFY and PR-REVIEW on this record.
+(`fleetd/phase_dispatch.py`) route VERIFY and PR-REVIEW on this record.
 
 #### No usable claim fails closed
 
 Emission depends on an agent following a prompt instruction, and **no deterministic check
 can observe whether an LLM followed an instruction**. An absent block, a malformed block,
-or a `claimed_verdict` of `UNKNOWN` therefore means *absence of information*, and absence
-of information is never a pass.
+or a `claimed_verdict` of `UNKNOWN` therefore means *absence of information*, which is
+never a pass.
 
-A consumer that routes on phase results SHALL NOT synthesize a verdict, infer one from
-adjacent log lines, or read a missing claim as success. `phase-route.sh` answers `fail`
-for a VERIFY with no usable record and `BLOCK` for a PR review with none. fleetd answers
-`fail` for a loop-bearing phase with no usable verdict, whatever its exit code; it does
-not fall back to the whole-run classification of `fleet_ticket_terminal_state`.
+A consumer SHALL NOT synthesize a verdict, infer one from adjacent log lines, or read a
+missing claim as success. `phase-route.sh` answers `fail` for a VERIFY with no usable
+record and `BLOCK` for a PR review with none. fleetd answers `fail` for a loop-bearing
+phase with no usable verdict, whatever its exit code, with no fallback to
+`fleet_ticket_terminal_state`.
 
 ### phase-result coexistence
 
