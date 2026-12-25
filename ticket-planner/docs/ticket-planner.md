@@ -416,6 +416,12 @@ with another hash gets no provenance line (the run stops; run the gate again). S
 that every phase agent reads is the file the gate accepted, also when the source file
 changed between the gate and the copy.
 
+The verifier validates the last line of the exact form
+`**Content-Hash:** sha256:<64 hex>` and hashes only the bytes before it. The planner's
+check therefore reads the hash from that line alone, and refuses (`edited`) a copy with
+any line that is not blank after it: a second hash line written another way is not the
+seal, and text after the seal is covered by no hash.
+
 | Check result | What the rule does |
 |---|---|
 | no intent (a raw-idea initiative) | nothing |

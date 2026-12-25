@@ -176,10 +176,11 @@ MSG
   recommendation=$(echo "$verify_out" | grep "^GRILL_RECOMMENDATION=" | cut -d= -f2)
   profile=$(echo "$verify_out" | grep "^GRILL_PROFILE=" | cut -d= -f2)
 
-  # Extract content hash from the seal: the LAST such line, the one
-  # grill-seal.sh verify and planner_intent_verified_copy read
+  # Extract content hash from the seal: the LAST line in the exact form
+  # grill-seal.sh verify validates (the same pattern), which is the line
+  # _planner_intent_copy_check reads
   local content_hash
-  content_hash=$(grep '^\*\*Content-Hash:\*\* sha256:' "$intent_path" | tail -1 | sed 's/.*sha256://')
+  content_hash=$(grep '^\*\*Content-Hash:\*\* sha256:[a-f0-9]\{64\}$' "$intent_path" | tail -1 | sed 's/.*sha256://')
 
   # Check recommendation
   case "$recommendation" in
@@ -281,13 +282,24 @@ planner_intent_record() {
 #
 # Is <intent_file> a valid sealed intent whose seal hash is <hash>? The one
 # rule behind planner_intent_record and planner_intent_verified_copy.
-#   rc 0 — grill-me's own `grill-seal.sh verify` exits 0 on the file and its
-#          LAST `**Content-Hash:**` line equals <hash> (a `sha256:` prefix and
-#          surrounding spaces are dropped on both sides); nothing printed
+#   rc 0 — grill-me's own `grill-seal.sh verify` exits 0 on the file, the
+#          hash line it validated is the last line of the file that is not
+#          blank, and that line's hash equals <hash> (a `sha256:` prefix and
+#          surrounding spaces are dropped from <hash>); nothing printed
 #   rc 1 — one reason on stdout: `missing` (no readable file), `unresolved`
-#          (no grill-seal.sh), `edited` (verify failed), `mismatch` (another
-#          hash, or <hash> is empty)
+#          (no grill-seal.sh), `edited` (verify failed, or a line that is not
+#          blank follows the hash line), `mismatch` (another hash, or <hash>
+#          is empty)
 # The seal hash is never recomputed here: grill-seal.sh is the one verifier.
+#
+# Which line. The verifier validates the LAST line of the exact form
+# `**Content-Hash:** sha256:<64 lower-case hex>` (nothing after it on the
+# line) and hashes only the bytes before that line. So this check reads that
+# same line with that same form, never a looser one: a second hash line
+# written another way is not the seal. And since no byte after the line is
+# covered by the hash, a file with any text after it is refused: such text
+# would reach every phase agent unchecked. Lines of spaces, tabs and CR only
+# may follow.
 # ──────────────────────────────────────────────────────────────────────────────
 _planner_intent_copy_check() {
   local intent="$1" want="$2" seal file_hash
@@ -305,8 +317,14 @@ _planner_intent_copy_check() {
     return 1
   fi
   want=$(printf '%s' "$want" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s/.*sha256://')
-  file_hash=$(grep '^\*\*Content-Hash:\*\* ' "$intent" | tail -1 | tr -d '\r' |
-    sed 's/^\*\*Content-Hash:\*\* //; s/[[:space:]]*$//; s/.*sha256://')
+  # shellcheck disable=SC2016  # awk program, not shell
+  if ! file_hash=$(LC_ALL=C awk '
+    length($0) == 89 && /^\*\*Content-Hash:\*\* sha256:[a-f0-9]+$/ { h = substr($0, 26); after = 0; next }
+    /[^ \t\r]/ { after = 1 }
+    END { if (h == "" || after) exit 1; print h }' "$intent"); then
+    echo "edited"
+    return 1
+  fi
   if [ -z "$file_hash" ] || [ "$file_hash" != "$want" ]; then
     echo "mismatch"
     return 1
@@ -520,8 +538,9 @@ planner_intent_open_gaps() {
 # prefix before planner_intent_record logs it, so the log holds bare `<hex>`.
 # Both sides are stripped of any `sha256:` prefix before comparing (a
 # hand-written log field with the prefix compares equal too). The file's value
-# is its LAST Content-Hash line — grill-seal.sh requires the seal's line to be
-# the last non-empty line, so an earlier evidence line cannot stand in for it.
+# is the hash line grill-seal.sh verify validated, which must be the last line
+# that is not blank (_planner_intent_copy_check), so neither an earlier
+# evidence line nor a later line written another way can stand in for it.
 # The seal hash itself is never recomputed here: grill-seal.sh is the one
 # verifier (a drifting copy would pass bad seals).
 # ──────────────────────────────────────────────────────────────────────────────

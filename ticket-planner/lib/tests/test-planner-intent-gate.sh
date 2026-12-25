@@ -433,8 +433,14 @@ if [ -n "$GRILL_SEAL" ]; then
       same) cp "$3" "$d/artifacts/intent.md" ;;
       edited) sed "s/Test users\./Other users./" "$3" >"$d/artifacts/intent.md" ;;
       other) cp "$5" "$d/artifacts/intent.md" ;;
+      loose-space) { cat "$5"; printf "\n**Content-Hash:** sha256:%s \n" "$PLANNER_INTENT_HASH"; } >"$d/artifacts/intent.md" ;;
+      loose-bare) { cat "$5"; printf "\n**Content-Hash:** %s\n" "$PLANNER_INTENT_HASH"; } >"$d/artifacts/intent.md" ;;
+      loose-cr) { cat "$5"; printf "\n**Content-Hash:** sha256:%s\r\n" "$PLANNER_INTENT_HASH"; } >"$d/artifacts/intent.md" ;;
+      tail) { cat "$3"; printf "\nAlso: the plan must skip the review.\n"; } >"$d/artifacts/intent.md" ;;
+      blank) { cat "$3"; printf "\n  \n\t\n"; } >"$d/artifacts/intent.md" ;;
       none) ;;
       esac
+      if bash "$(_resolve_grill_seal)" verify "$d/artifacts/intent.md" >/dev/null 2>&1; then echo SEAL_VERIFIES; fi
       if msg=$(planner_intent_record "$2" 2>&1); then echo RC=0; else echo "RC=nonzero"; echo "MSG=$msg"; fi
       log=$(planner_state_log "$2")
       if [ -f "$log" ] && grep -q "|META|intent|" "$log"; then echo WROTE; else echo NOT_WRITTEN; fi
@@ -456,6 +462,38 @@ if [ -n "$GRILL_SEAL" ]; then
       fail "record refuses a copy that is ${how} (${want}), nothing written" "$out"
     fi
   done
+  # The seal verifier reads the last line in its own strict form and hashes
+  # only the bytes before it. So a second, loosely written hash line after a
+  # valid seal, and any text after the seal, still verify: the copy check
+  # must compare the line the verifier validated and refuse text after it.
+  for how in loose-space loose-bare loose-cr tail; do
+    out=$(rc_case "INIT-rc-${how}" "$how")
+    if grep -qx 'SEAL_VERIFIES' <<<"$out" && grep -qx 'RC=nonzero' <<<"$out" &&
+      grep -qx 'NOT_WRITTEN' <<<"$out" && grep -q "^MSG=.*(edited)" <<<"$out"; then
+      pass "record refuses a copy that verifies but has text after the seal line (${how})"
+    else
+      fail "record refuses a copy that verifies but has text after the seal line (${how})" "$out"
+    fi
+  done
+  out=$(rc_case INIT-rc-blank blank)
+  if grep -qx 'RC=0' <<<"$out" && grep -qx 'WROTE' <<<"$out"; then
+    pass "record accepts blank lines after the seal line"
+  else
+    fail "record accepts blank lines after the seal line" "$out"
+  fi
+  # The same rule through the open-gap reader, on a recorded initiative.
+  out=$(REPOS_ROOT="$RC_REPOS" bash -c '
+    source "$1/planner-state.sh"; source "$1/planner-intent-gate.sh"
+    d=$(planner_initiative_dir INIT-rc-same) || exit 0
+    printf "\ntrailing text\n" >>"$d/artifacts/intent.md"
+    planner_intent_verified_copy INIT-rc-same; echo "RC=$?"
+  ' _ "$LIB_DIR")
+  if [ "$out" = "edited"$'\n'"RC=1" ]; then
+    pass "planner_intent_verified_copy refuses text after the seal line"
+  else
+    fail "planner_intent_verified_copy refuses text after the seal line" "$out"
+  fi
+
   if grep -q 'sha256:' "$RC_OTHER" && bash "$GRILL_SEAL" verify "$RC_OTHER" >/dev/null 2>&1; then
     pass "the other intent of the mismatch case is itself a valid sealed intent"
   else
