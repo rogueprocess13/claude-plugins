@@ -203,7 +203,7 @@ bash ~/.claude/skills/lib/router-step.sh inspector-done {P} {TICKET_ID} || true
 
 ## Step 0.7 — State detection (direct bash invocation)
 
-Resolve the `detect-resume.sh` path dynamically and invoke directly as bash — no Claude agent spawn. This replaces the old pattern of calling the `ticket-detect-resume` skill:
+Resolve the `detect-resume.sh` path and invoke it directly as bash, no agent spawn:
 
 ```bash
 # Resolve detect-resume.sh: synced copy, else the installed (else newest cached) version (#468)
@@ -222,14 +222,14 @@ DETECT_OUTPUT=$(bash "$DETECT_SH" "{TICKET_ID}")
 Parse the `DETECT_RESUME_RESULT` block and set all routing variables:
 `{RESUME_STEP}`, `{APPRAISE_FROM}`, `{REPRODUCE_FROM}`, `{EXEC_FROM}`, `{IMPLEMENT_FROM}`, `{MAINTENANCE_FROM}`, `{DOCUMENT_FROM}`, `{VERIFY_FROM}`, `{VERIFY_CHECKPOINT}`, `{PR_REVIEW_FROM}`, `{PR_ITERATE_FROM}`, `{TICKET_DIR}`, `{COMPLEXITY}`, `{AUTONOMY}`, `{ARTIFACT_TYPE}`, `{BRANCH}`, `{BASE_BRANCH}`, `{INTEGRATION_BRANCH}`, `{BRANCH_SOURCE}`, `{MERGE_POLICY}`, `{TICKET_TITLE}`, `{VERIFY_ATTEMPTS}`, `{VERIFY_LAST}`, `{ITERATION}`, `{RECONCILE_CYCLE}`, `{PR_FEEDBACK_CYCLE}`, `{PLAN_REVIEW}`.
 
-**Stop on these `RESUME_STEP` values:** `SCHEMA_MISMATCH` (report log vs expected versions); `GATE_STILL_HELD` (held: a person runs `bash ~/.claude/skills/ticket-approve/approve.sh {TICKET_ID}` in a terminal); `REPOS_ROOT_UNRESOLVED` (report its stderr: approval unknown).
+**Stop on these `RESUME_STEP` values:** `SCHEMA_MISMATCH` (report log vs expected versions); `GATE_STILL_HELD` (held: a person runs `bash ~/.claude/skills/ticket-approve/approve.sh {TICKET_ID}` in a terminal); `REPOS_ROOT_UNRESOLVED` (report its stderr: approval unknown). First close the run: `bash ~/.claude/skills/lib/router-step.sh resume-stop {RESUME_STEP} {TICKET_ID} --log-file "{LOG_FILE}"`.
 
 **If recovering (`RESUME_STEP ≠ STEP_1`):**
 ```bash
 bash ~/.claude/skills/lib/plog.sh --log-file "{LOG_FILE}" META recovery info "Resuming from {RESUME_STEP}"
 ```
 
-**Before the recovery log entry, rehydrate the branch env vars from `detect-resume.sh` output** — on a crash-recovery the router does not re-run `resolve_branch_context`. The Step 0.1 preamble wrote them to `META|branch-context`; they are in the `DETECT_RESUME_RESULT` block (the branch fields, `UAT_POLICY`, `MERGE_POLICY`, `TICKET_ENV`). Write them back to the env file so sub-agents see branch vars even on resume — `AUTONOMY` is rehydrated too, from the same `DETECT_RESUME_RESULT` block (it comes from `META|autonomy|info|`, not branch-context, but needs the same resume-time re-export or a resumed pipeline's `ticket-pr-review` spawn would merge unconditionally):
+**Before the recovery log entry, rehydrate the branch env vars from `detect-resume.sh` output** — on a crash-recovery the router does not re-run `resolve_branch_context`. The Step 0.1 preamble wrote them to `META|branch-context`; they are in the `DETECT_RESUME_RESULT` block (the branch fields, `UAT_POLICY`, `MERGE_POLICY`, `TICKET_ENV`). Write them back to the env file so sub-agents see them on resume — `AUTONOMY` is rehydrated too, from the same `DETECT_RESUME_RESULT` block (it comes from `META|autonomy|info|`, not branch-context, but needs the same re-export, or a resumed `ticket-pr-review` spawn would merge unconditionally):
 
 ```bash
 if [ -n "{BASE_BRANCH}" ] || [ -n "{TICKET_BRANCH}" ]; then
