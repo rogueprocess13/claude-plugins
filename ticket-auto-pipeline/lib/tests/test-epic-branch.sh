@@ -781,6 +781,35 @@ test_sync_does_not_push_a_deleted_epic_branch() {
 }
 _run "sync does not push an epic branch that origin deleted" test_sync_does_not_push_a_deleted_epic_branch
 
+# The epic branch is on origin only (no local ref yet) and the checked-out
+# base tracks a path of the same name: the sync must take the name as a
+# branch, never as a path.
+test_sync_reads_the_branch_name_as_a_branch() {
+  _setup_fixture
+  ensure_epic_branch "CRE-100" "$FIXTURE_REPO" 2>&1 || return 1
+  git -C "$FIXTURE_REPO" branch -D "epic/test-branch" >/dev/null 2>&1 || return 1
+  mkdir -p "$FIXTURE_REPO/epic"
+  echo "a file" >"$FIXTURE_REPO/epic/test-branch"
+  git -C "$FIXTURE_REPO" add -A
+  git -C "$FIXTURE_REPO" commit -q -m "a path named as the branch" --no-gpg-sign || return 1
+  git -C "$FIXTURE_REPO" push -q origin main >/dev/null 2>&1 || return 1
+
+  epic_branch_sync "CRE-100" "$FIXTURE_REPO" 2>&1 || {
+    echo "  sync failed: the branch name was not read as a branch" >&2
+    return 1
+  }
+  git -C "$ORIGIN_REPO" merge-base --is-ancestor main "epic/test-branch" 2>/dev/null || {
+    echo "  origin's epic branch lacks the base commit" >&2
+    return 1
+  }
+  [ "$(git -C "$FIXTURE_REPO" rev-parse --abbrev-ref HEAD)" = main ] || {
+    echo "  the repository was not left on its own branch" >&2
+    return 1
+  }
+  return 0
+}
+_run "sync reads the epic branch name as a branch, not as a path" test_sync_reads_the_branch_name_as_a_branch
+
 echo ""
 echo "=== Readiness tests ==="
 echo ""

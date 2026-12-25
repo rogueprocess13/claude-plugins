@@ -499,8 +499,14 @@ epic_branch_sync() {
   local original_branch
   original_branch=$(control_git "$repo_path" rev-parse --abbrev-ref HEAD 2>/dev/null)
 
-  # Switch to epic branch, merge base, push result
-  control_git_legacy -C "$repo_path" checkout "$branch" >/dev/null 2>&1 || {
+  # Switch to epic branch, merge base, push result. `--` after the name: git
+  # reads it as a branch only, never as a path. With two Linux users the
+  # worker's job takes the two-word form alone (lib/worker-job.sh).
+  local -a co_end=(--)
+  if declare -f wz_on >/dev/null 2>&1 && wz_on; then
+    co_end=()
+  fi
+  control_git_legacy -C "$repo_path" checkout "$branch" "${co_end[@]}" >/dev/null 2>&1 || {
     echo "epic-branch: failed to checkout '$branch' for sync" >&2
     return 1
   }
@@ -523,7 +529,7 @@ epic_branch_sync() {
       echo "epic-branch: $merge_what syncing '$branch' with '$merge_from': $merge_output" >&2
       control_git_legacy -C "$repo_path" merge --abort 2>/dev/null || true
       # Return to original branch if possible
-      control_git_legacy -C "$repo_path" checkout "$original_branch" >/dev/null 2>&1 || true
+      control_git_legacy -C "$repo_path" checkout "$original_branch" "${co_end[@]}" >/dev/null 2>&1 || true
       return 1
     }
   done
@@ -532,12 +538,12 @@ epic_branch_sync() {
   if ! control_git_legacy -C "$repo_path" push origin "$branch" >/dev/null 2>&1; then
     echo "epic-branch: failed to push merged '$branch'" >&2
     # Return to original branch
-    control_git_legacy -C "$repo_path" checkout "$original_branch" >/dev/null 2>&1 || true
+    control_git_legacy -C "$repo_path" checkout "$original_branch" "${co_end[@]}" >/dev/null 2>&1 || true
     return 1
   fi
 
   # Return to original branch
-  control_git_legacy -C "$repo_path" checkout "$original_branch" >/dev/null 2>&1 || true
+  control_git_legacy -C "$repo_path" checkout "$original_branch" "${co_end[@]}" >/dev/null 2>&1 || true
 
   echo "epic-branch: synced '$branch' with 'origin/$base' for epic $epic_id"
   return 0
