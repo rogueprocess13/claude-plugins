@@ -386,6 +386,63 @@ test_template_trace_with_failed_evaluate_is_not_pass() {
   return "$ok"
 }
 
+# ── the edge of the phase-start bracket ───────────────────────────────────────
+# The script calls evidence fresh only with an "mtime after the phase-start
+# bracket": a file of the same second is a leftover, one second later is not.
+test_evidence_of_the_bracket_second_is_stale() {
+  _setup
+  _claim_block PASS 3 3 >"$_ws/ret.txt"
+  _write_bracket "2026-10-01T12:00:00Z"
+  _write_session 3 0
+  local ok=0
+  touch -d "2026-10-01T12:00:00Z" "$_ws/ticket/verify-session.md"
+  _recompute --log-file "$_ws/pipeline.log"
+  if [ "$_RC" -ne 1 ] || [ "$(_json .evidence_state)" != "stale" ] ||
+    [ "$(_json .verified_met)" != "0" ]; then
+    echo "  same second: rc=$_RC state=$(_json .evidence_state) met=$(_json .verified_met), want 1 stale 0"
+    ok=1
+  fi
+  touch -d "2026-10-01T12:00:01Z" "$_ws/ticket/verify-session.md"
+  _recompute --log-file "$_ws/pipeline.log"
+  if [ "$_RC" -ne 0 ] || [ "$(_json .evidence_state)" != "fresh" ] ||
+    [ "$(_json .verified_met)" != "3" ]; then
+    echo "  one second later: rc=$_RC state=$(_json .evidence_state) met=$(_json .verified_met), want 0 fresh 3"
+    ok=1
+  fi
+  _teardown
+  return "$ok"
+}
+
+# A retry writes a second bracket line. The last one is the start of this
+# attempt, so evidence written between the two is the earlier attempt's.
+test_last_bracket_line_is_the_phase_start() {
+  _setup
+  _claim_block PASS 3 3 >"$_ws/ret.txt"
+  _write_bracket "2026-10-01T10:00:00Z"
+  {
+    echo "2026-10-01T10:30:00Z|VERIFY|verify|fail|FAIL criterion 2"
+    echo "2026-10-01T12:00:00Z|VERIFY|verify|waiting|Agent launched"
+  } >>"$_ws/pipeline.log"
+  _write_session 3 0
+  local ok=0
+  touch -d "2026-10-01T11:00:00Z" "$_ws/ticket/verify-session.md"
+  _recompute --log-file "$_ws/pipeline.log"
+  if [ "$_RC" -ne 1 ] || [ "$(_json .evidence_state)" != "stale" ] ||
+    [ "$(_json .verified_verdict)" != "FAIL" ]; then
+    echo "  between the brackets: rc=$_RC state=$(_json .evidence_state) verdict=$(_json .verified_verdict), want 1 stale FAIL"
+    ok=1
+  fi
+  # Written after the second bracket, it is this attempt's.
+  touch -d "2026-10-01T12:30:00Z" "$_ws/ticket/verify-session.md"
+  _recompute --log-file "$_ws/pipeline.log"
+  if [ "$_RC" -ne 0 ] || [ "$(_json .evidence_state)" != "fresh" ]; then
+    echo "  after the last bracket: rc=$_RC state=$(_json .evidence_state), want 0 fresh"
+    ok=1
+  fi
+  _teardown
+  return "$ok"
+}
+
 # ── main ─────────────────────────────────────────────────────────────────────
 
 TESTS=(
@@ -407,6 +464,8 @@ TESTS=(
   test_non_verify_phase_exits_2
   test_missing_ticket_dir_exits_2
   test_template_trace_with_failed_evaluate_is_not_pass
+  test_evidence_of_the_bracket_second_is_stale
+  test_last_bracket_line_is_the_phase_start
 )
 
 FILTER="${1:-}"
