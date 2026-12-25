@@ -259,6 +259,29 @@ class Pause(_Base):
         self.holds.record(TID, ch.MODE_LOOSENED, ('semi-auto',))
         self.assertEqual(self.holds.pause_end(TID), T0 + 1300)
 
+    def test_new_key_after_an_ended_pause_starts_fresh(self):
+        # No pass ran between the pause's end and the new key (a blocked
+        # loop, fleetd down): the ended pause is gone, the new key starts
+        # one of its own, and the next pass does not release the ticket.
+        self.holds.record(TID, ch.MODE_LOOSENED, ('auto',))
+        self.clock = T0 + 700
+        out = self.holds.record(TID, ch.GATE_LINE_FORGED, self.gate(1))
+        self.assertTrue(out['paused'])
+        self.assertEqual(self.holds.pause_end(TID), T0 + 1000)
+        self.assertEqual(self.holds.run_pass()['released'], [])
+        self.clock = T0 + 1000
+        self.assertEqual(self.holds.run_pass()['released'], [TID])
+
+    def test_new_key_at_the_exact_end_starts_fresh(self):
+        self.holds.record(TID, ch.MODE_LOOSENED, ('auto',))
+        self.clock = T0 + 300
+        self.holds.record(TID, ch.GATE_LINE_FORGED, self.gate(1))
+        self.assertEqual(self.holds.pause_end(TID), T0 + 600)
+        # The bound counts from the fresh start, not from the ended one.
+        self.clock = T0 + 550
+        self.holds.record(TID, ch.GATE_LINE_FORGED, self.gate(2))
+        self.assertEqual(self.holds.pause_end(TID), T0 + 850)
+
     def test_pause_setting(self):
         self.assertEqual(ch.pause_secs({}), 300)
         self.assertEqual(ch.pause_secs({ch.PAUSE_SETTING: ''}), 300)

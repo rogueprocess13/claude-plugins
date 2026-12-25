@@ -294,6 +294,142 @@ test_reset_cap_is_enforced() {
   [ "$ok" = 1 ]
 }
 
+# ── verify-attempts-reset.sh: the cap setting ────────────────────────────────
+# _reset_n <cap|-> — runs the reset three times on a fresh log with that
+# VERIFY_RESET_MAX ("-" leaves it unset) and prints the three exit codes and
+# the number of `reset|` records, as "rc rc rc records".
+_reset_n() {
+  local cap="$1" i rc out="" n=0
+  for i in 1 2 3; do
+    rc=0
+    if [ "$cap" = "-" ]; then
+      env -u VERIFY_RESET_MAX -u CLAUDE_CODE_SESSION_ID -u FLEET_WORKER_PID \
+        bash "$LIB_DIR/verify-attempts-reset.sh" --log-file "$_ws/log" TEST-1 "fix $i" \
+        >>"$_ws/reset.out" 2>&1 </dev/null || rc=$?
+    else
+      VERIFY_RESET_MAX="$cap" _reset_cli --log-file "$_ws/log" TEST-1 "fix $i" \
+        >>"$_ws/reset.out" 2>&1 </dev/null || rc=$?
+    fi
+    out="$out$rc "
+  done
+  [ ! -f "$_ws/log.verify-ctl" ] || n=$(grep -c '^reset|' "$_ws/log.verify-ctl" || true)
+  echo "$out$n"
+}
+
+test_reset_cap_default_is_two() {
+  # Header: "Refuses once VERIFY_RESET_MAX (default 2) resets are on record
+  # (exit 5)".
+  _setup
+  _two_fails
+  local got ok=1
+  got=$(_reset_n -)
+  [ "$got" = "0 0 5 2" ] || {
+    echo "  unset: got '$got', want '0 0 5 2'"
+    ok=0
+  }
+  # The refused run adds no audit line to the log either.
+  [ "$(grep -c '|META|verify-attempts-reset|' "$_ws/log")" = 2 ] || ok=0
+  grep -q 'recorded for TEST-1 at log line [0-9]* (2/2)' "$_ws/reset.out" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_reset_cap_zero_refuses_every_reset() {
+  # Zero resets on record already meets a cap of 0.
+  _setup
+  _two_fails
+  local got ok=1 before
+  before=$(wc -l <"$_ws/log")
+  got=$(_reset_n 0)
+  [ "$got" = "5 5 5 0" ] || {
+    echo "  cap 0: got '$got', want '5 5 5 0'"
+    ok=0
+  }
+  [ ! -e "$_ws/log.verify-ctl" ] && [ "$(wc -l <"$_ws/log")" = "$before" ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_reset_cap_not_a_number_is_two() {
+  # A cap that is no whole number counts as the default, as the counters
+  # read it (lib/start-point.sh: "cap not a number counts as 2").
+  local v got ok=1
+  for v in abc -1 2x; do
+    _setup
+    _two_fails
+    got=$(_reset_n "$v")
+    [ "$got" = "0 0 5 2" ] || {
+      echo "  cap '$v': got '$got', want '0 0 5 2'"
+      ok=0
+    }
+    grep -q 'VERIFY_RESET_MAX=2 ' "$_ws/reset.out" || ok=0
+    _teardown
+  done
+  [ "$ok" = 1 ]
+}
+
+test_reset_cap_one_and_three() {
+  # The setting is the cap: the count of records never passes it.
+  local ok=1 got
+  _setup
+  _two_fails
+  got=$(_reset_n 1)
+  [ "$got" = "0 5 5 1" ] || {
+    echo "  cap 1: got '$got', want '0 5 5 1'"
+    ok=0
+  }
+  _teardown
+  _setup
+  _two_fails
+  got=$(_reset_n 3)
+  [ "$got" = "0 0 0 3" ] || {
+    echo "  cap 3: got '$got', want '0 0 0 3'"
+    ok=0
+  }
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_two_resets_at_once_keep_the_cap() {
+  # One reset on record, cap 2, two runs at the same time: one records, one is
+  # refused (exit 5), and the control file holds exactly 2 records. `date` is
+  # the script's one outside call between its cap check and its append; the
+  # stub holds each run there until both have arrived (or 3 s have passed, for
+  # a script that takes a lock before the check).
+  _setup
+  _two_fails
+  printf 'reset|1|t|first\n' >"$_ws/log.verify-ctl"
+  mkdir -p "$_ws/bin" "$_ws/gate"
+  cat >"$_ws/bin/date" <<STUB
+#!/usr/bin/env bash
+: >"$_ws/gate/in.\$\$"
+i=0
+while [ ! -e "$_ws/gate/go" ] && [ \$i -lt 100 ]; do sleep 0.1; i=\$((i + 1)); done
+exec /bin/date "\$@"
+STUB
+  chmod +x "$_ws/bin/date"
+  local p1 p2 rc1=0 rc2=0 i=0 n ok=1
+  PATH="$_ws/bin:$PATH" VERIFY_RESET_MAX=2 _reset_cli --log-file "$_ws/log" TEST-1 one >/dev/null 2>&1 </dev/null &
+  p1=$!
+  PATH="$_ws/bin:$PATH" VERIFY_RESET_MAX=2 _reset_cli --log-file "$_ws/log" TEST-1 two >/dev/null 2>&1 </dev/null &
+  p2=$!
+  while [ "$(find "$_ws/gate" -name 'in.*' | wc -l)" -lt 2 ] && [ "$i" -lt 30 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  : >"$_ws/gate/go"
+  wait "$p1" || rc1=$?
+  wait "$p2" || rc2=$?
+  n=$(grep -c '^reset|' "$_ws/log.verify-ctl" || true)
+  [ "$n" = 2 ] || {
+    echo "  records: got $n, want 2 (exit codes $rc1 $rc2)"
+    ok=0
+  }
+  case "$rc1 $rc2" in "0 5" | "5 0") ;; *) ok=0 ;; esac
+  _teardown
+  [ "$ok" = 1 ]
+}
+
 test_first_pass_advances() {
   _setup
   _line VERIFY 'verify|done|PASS'
@@ -506,6 +642,11 @@ _run "#1006: a released hold, then a real FAIL, retries" test_released_hold_then
 _run "#1006: a FAIL with a hold record counts and exhausts" test_fail_with_hold_record_counts
 _run "#1006: a hold before the route anchor counts" test_hold_before_anchor_counts
 _run "router uses verify-retry-decide.sh" test_router_uses_script
+_run "reset cap: unset is 2" test_reset_cap_default_is_two
+_run "reset cap: 0 refuses every reset" test_reset_cap_zero_refuses_every_reset
+_run "reset cap: not a number counts as 2" test_reset_cap_not_a_number_is_two
+_run "reset cap: 1 and 3" test_reset_cap_one_and_three
+_run "reset cap: two resets at once" test_two_resets_at_once_keep_the_cap
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"

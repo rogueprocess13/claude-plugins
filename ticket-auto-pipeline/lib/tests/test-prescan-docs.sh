@@ -208,6 +208,119 @@ test_mixed_meta_coverage() {
   return 0
 }
 
+# A refresh keeps an INDEX.md that is already there: the keyword rows a full
+# scan wrote stay, a row for a doc that is gone goes, a new doc gets a row.
+test_refresh_keeps_existing_rows() {
+  _setup
+  local slug="test-repo" rc=0
+  local docs="$_ws/repos-root/.ticket-auto/$slug/docs"
+  _write_meta "$slug" '{}'
+  _write_service_doc "$slug" "alpha" "# Alpha"
+  _write_service_doc "$slug" "beta" "# Beta"
+  printf '# Overview\n' >"$docs/overview.md"
+  cat >"$docs/INDEX.md" <<'IDX'
+# Prescan Index — test-repo
+
+Written by the technical writer.
+
+## Lookup by Topic
+
+| Topic | File |
+| --- | --- |
+| order / checkout / basket | services/alpha.md |
+| payments, refunds | `services/beta.md`, [overview](overview.md) |
+| Cross-repo | /srv/wiki/index.md |
+| legacy import | services/gone.md |
+
+## Lookup by Service
+
+| Service | File |
+|---------|------|
+| Alpha service | services/alpha.md |
+| Gone service | services/gone.md |
+
+## Notes
+
+Keep this line.
+IDX
+  _write_service_doc "$slug" "gamma" "# Gamma"
+  _run_index "$slug"
+  local idx="$docs/INDEX.md" want
+  want='# Prescan Index — test-repo
+
+Written by the technical writer.
+
+## Lookup by Topic
+
+| Topic | File |
+| --- | --- |
+| order / checkout / basket | services/alpha.md |
+| payments, refunds | `services/beta.md`, [overview](overview.md) |
+| Cross-repo | /srv/wiki/index.md |
+| Gamma | services/gamma.md |
+
+## Lookup by Service
+
+| Service | File |
+|---------|------|
+| Alpha service | services/alpha.md |
+| Beta | services/beta.md |
+| Gamma | services/gamma.md |
+
+## Notes
+
+Keep this line.'
+  if [ "$(cat "$idx")" != "$want" ]; then
+    diff <(printf '%s\n' "$want") "$idx" >&2 || true
+    rc=1
+  fi
+  # A second run changes nothing, and leaves no work file behind.
+  local before
+  before=$(cksum <"$idx")
+  _run_index "$slug"
+  [ "$(cksum <"$idx")" = "$before" ] || rc=1
+  [ "$(find "$docs" -maxdepth 1 -name 'INDEX.md.*' | wc -l)" = 0 ] || rc=1
+  _teardown
+  return $rc
+}
+
+# The last row of a table at the end of the file, and the placeholder row.
+test_refresh_adds_at_end_of_file() {
+  _setup
+  local slug="test-repo" rc=0
+  local docs="$_ws/repos-root/.ticket-auto/$slug/docs"
+  _write_meta "$slug" '{}'
+  mkdir -p "$docs"
+  _run_index "$slug"
+  grep -q '^| (no entries yet) | |$' "$docs/INDEX.md" || rc=1
+  _write_service_doc "$slug" "alpha" "# Alpha"
+  _run_index "$slug"
+  [ "$(grep -c '^| Alpha | services/alpha.md |$' "$docs/INDEX.md")" = 2 ] || rc=1
+  ! grep -q 'no entries yet' "$docs/INDEX.md" || rc=1
+  rm -f "$docs/services/alpha.md"
+  _run_index "$slug"
+  ! grep -q 'services/alpha.md' "$docs/INDEX.md" || rc=1
+  [ "$(grep -c '^| (no entries yet) | |$' "$docs/INDEX.md")" = 2 ] || rc=1
+  _teardown
+  return $rc
+}
+
+# An INDEX.md with no Lookup by Topic table cannot be kept: written new.
+test_index_without_topic_table_is_written_new() {
+  _setup
+  local slug="test-repo" rc=0
+  local docs="$_ws/repos-root/.ticket-auto/$slug/docs"
+  _write_meta "$slug" '{}'
+  _write_service_doc "$slug" "alpha" "# Alpha"
+  printf '# Index\n\nsome text\n' >"$docs/INDEX.md"
+  _run_index "$slug"
+  grep -q '^## Lookup by Topic$' "$docs/INDEX.md" &&
+    grep -q '^| Alpha | services/alpha.md |$' "$docs/INDEX.md" &&
+    ! grep -q 'some text' "$docs/INDEX.md" || rc=1
+  _teardown
+  return $rc
+}
+
 # ── Runner ─────────────────────────────────────────────────────────────────────
 
 echo "=== prescan-docs.sh _write_index title tests ==="
@@ -219,6 +332,9 @@ _run "fallback to basename when heading missing" test_fallback_to_basename_when_
 _run "no meta.json — graceful fallback" test_no_meta_json_graceful
 _run "INDEX.md schema unchanged" test_index_schema_unchanged
 _run "mixed meta coverage" test_mixed_meta_coverage
+_run "a refresh keeps the rows of an existing INDEX.md" test_refresh_keeps_existing_rows
+_run "a refresh adds and drops rows at the end of the file" test_refresh_adds_at_end_of_file
+_run "an INDEX.md with no topic table is written new" test_index_without_topic_table_is_written_new
 
 echo ""
 echo "=== $PASS passed, $FAIL failed ==="

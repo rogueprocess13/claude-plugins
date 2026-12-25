@@ -937,7 +937,10 @@ it adds only the start checks and a health row, and records nothing.
   missing, unreadable, a link, or has no usable line: "no minimum"),
   `CONTROL_FACTS_ROOT_STALE` (`FLEET_SCRIPT_ROOT` is set and the root has
   no regular `lib/control-facts.sh`, or its `pipeline-version` is missing
-  or below the minimum). Until slice 3 ships `lib/control-facts.sh`, the
+  or below the minimum), `CONTROL_FACTS_START_NOT_SEEN` (fleetd's own
+  command line does not hold `fleetd/__main__.py`, so `approve.sh` would
+  not see it: start it through `bin/fleetd-start.sh`; checked by fleetd's
+  start only, not by `fleet-env-check.sh`). Until slice 3 ships `lib/control-facts.sh`, the
   flag cannot be on together with a script root.
 - **Home copy.** With the flag on, fleetd compares
   `~/.claude/skills/lib/control-facts.sh` with the installed pipeline's

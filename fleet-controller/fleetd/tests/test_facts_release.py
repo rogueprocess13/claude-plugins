@@ -18,6 +18,7 @@ the plan at a spawn past the gate. No network, no model, no host setting.
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
@@ -305,6 +306,84 @@ class LedgerRelease(unittest.TestCase):
         self.assertEqual(len(env.notes_of(f.TOPIC_APPROVAL_DURING_RUN)), 1)
         marks = env.notes_of(f.TOPIC_REAP_MARK)
         self.assertEqual(len(marks), 1)
+
+    def _reap_with_head_reads(self, env, rec, failures):
+        """Reap the ticket's worker while the ledger's head cannot be read
+        `failures` times; the reads tried."""
+        env.running.add(TID)
+        rec.spawned(TID, 'STEP_4', 2)
+        rec.drain_once()
+        env.running.discard(TID)
+        real, calls = lg.read_head, []
+
+        def read(root):
+            calls.append(root)
+            if len(calls) <= failures:
+                return None, lg.HEAD_INVALID
+            return real(root)
+        with mock.patch.object(lg, 'read_head', read), \
+                mock.patch.object(f.time, 'sleep') as nap:
+            rec.reaped(TID, 'STEP_4', 2, env.obs())
+        self.assertEqual(nap.call_count, len(calls) - 1)
+        rec.drain_once()
+        return len(calls)
+
+    def test_a_head_read_that_fails_at_the_reap_is_made_again(self):
+        env = _env(self)
+        rec = _started(env)
+        keys = _open_keys(rec)
+        self.assertEqual(
+            self._reap_with_head_reads(env, rec, f.REAP_HEAD_TRIES - 1),
+            f.REAP_HEAD_TRIES)
+        self.assertEqual(len(env.notes_of(f.TOPIC_REAP_MARK)), 1)
+        _decide(env, self, questions=_prefixes(keys))
+        self.assertEqual(rec.release(TID), {TID})
+        self.assertEqual(_open_keys(rec), [])
+
+    def test_an_absent_head_at_the_reap_is_read_once(self):
+        env = _env(self)
+        rec = _started(env)
+        with mock.patch.object(lg, 'read_head',
+                               return_value=(None, None)) as read, \
+                mock.patch.object(f.time, 'sleep') as nap:
+            self.assertIsNone(rec._head_seq(f.REAP_HEAD_TRIES))
+        self.assertEqual((read.call_count, nap.call_count), (1, 0))
+
+    def test_an_approval_after_a_reap_with_no_head_gets_its_own_notice(self):
+        # Every read at the reap failed: fleetd cannot tell whether the
+        # approval was made while the worker ran. The strict answer
+        # stands (nothing released); the notice gives the true reason.
+        for answer, word in (('approve', 'approval'),
+                             ('reject', 'rejection')):
+            with self.subTest(answer=answer):
+                env = _env(self)
+                rec = _started(env)
+                keys = _open_keys(rec)
+                self.assertEqual(
+                    self._reap_with_head_reads(env, rec, 99),
+                    f.REAP_HEAD_TRIES)
+                self.assertEqual(env.notes_of(f.TOPIC_REAP_MARK), [])
+                rec.take_notices()
+                _decide(env, self, answer=answer,
+                        questions=_prefixes(keys))
+                self.assertEqual(rec.release(TID), set())
+                rec.drain_once()
+                self.assertEqual(_open_keys(rec), keys)
+                told = [t for _t, t in rec.take_notices()]
+                self.assertEqual(len(told), 1, told)
+                self.assertIn('could not read the ledger', told[0])
+                self.assertIn(word, told[0])
+                self.assertNotIn('made while a worker', told[0])
+                self.assertEqual(
+                    len(env.notes_of(f.TOPIC_APPROVAL_DURING_RUN)),
+                    1 if answer == 'approve' else 0)
+                # The next approval, after a reap whose head was read,
+                # counts as before.
+                if answer == 'approve':
+                    _spawn_and_reap(env, rec, gen=3, position='STEP_4')
+                    _decide(env, self, questions=_prefixes(keys))
+                    self.assertEqual(rec.release(TID), {TID})
+                    self.assertEqual(_open_keys(rec), [])
 
     def test_f11m_a_prefix_fleetd_never_recorded_releases_nothing(self):
         env = _env(self)
@@ -812,6 +891,35 @@ class Gate(unittest.TestCase):
                 self.assertNotEqual(
                     (again.facts_of(TID)['approval'] or (f.NONE,))[0],
                     f.POLICY)
+
+    def test_a_gate_held_for_an_unreleased_key_observes_no_approval(self):
+        # The same gate with a person's approval in the manifest: the
+        # answer is `mismatch`, so the drain records no `human-observed`
+        # approval and no `approval-observed` note, now or after a restart.
+        for gates in ((2,), (2, 3)):
+            with self.subTest(gates=gates):
+                env = _env(self)
+                rec = _started(env, 'auto')
+                env.manifest = {'stage': 'Approve', 'approved': True,
+                                'approval_provenance': 'human'}
+                for gen in gates:
+                    self.assertEqual(
+                        rec.gate(TID, 'entry-gate', 0, gen, 'STEP_2_5',
+                                 env.obs()),
+                        'mismatch')
+                    rec.drain_once()
+                self.assertEqual(len(_open_keys(rec)), 2)
+                self.assertEqual(rec.facts_of(TID)['approval'],
+                                 (f.NONE, None))
+                self.assertEqual(
+                    env.notes_of(f.TOPIC_APPROVAL_OBSERVED), [])
+                self.assertEqual(env.facts_file()['CONTROL_APPROVAL'],
+                                 'none')
+                again = _recorder(env)
+                again.drain_once()
+                self.assertEqual(
+                    (again.facts_of(TID)['approval'] or (f.NONE,))[0],
+                    f.NONE)
 
     def test_released_keys_leave_today_s_rule(self):
         # Released: today's rule over the open bullets applies again (a

@@ -144,13 +144,51 @@ test_missing_index_file_is_noop() {
   [ "$rc" -eq 0 ]
 }
 
+# A separator row with spaces ("| --- | --- |", what an agent-written INDEX.md
+# may hold) is a separator too: the row goes under it, once, inside the Topic
+# table, and no other line changes.
+test_wiki_root_row_spaced_separator() {
+  _setup
+  local idx="$_ws/.ticket-auto/myrepo/docs/INDEX.md" before ok=0
+  printf '# Prescan Index\n\n## Lookup by Topic\n\n| Topic | File |\n| --- | --- |\n| Billing | services/billing.md |\n\n## Lookup by Service\n\n| Service | File |\n| --- | --- |\n| Billing | services/billing.md |\n' >"$idx"
+  before=$(cat "$idx")
+  bash "$WIRE" --claude-md "$_ws/CLAUDE.md" --prescan-index "$idx" --repo-slug myrepo --wiki-root "$_ws/wiki" >/dev/null
+  bash "$WIRE" --claude-md "$_ws/CLAUDE.md" --prescan-index "$idx" --repo-slug myrepo --wiki-root "$_ws/wiki" >/dev/null
+  [ "$(grep -c '^| Cross-repo |' "$idx")" = 1 ] || ok=1
+  [ "$(sed -n 7p "$idx")" = "| Cross-repo | $_ws/wiki/index.md |" ] || ok=1
+  [ "$(grep -v '^| Cross-repo |' "$idx")" = "$before" ] || ok=1
+  _teardown
+  [ "$ok" -eq 0 ]
+}
+
+# START line present, END line gone (a person's edit): nothing below the
+# START line may be lost, and the next run is a plain replace again.
+test_claude_md_missing_end_keeps_rest() {
+  _setup
+  printf '# CLAUDE.md\n\n<!-- ticket-auto:agent-knowledge START -->\nold block text\n\n## Notes\n\nhand-written\n' >"$_ws/CLAUDE.md"
+  local ok=0 err
+  err=$(bash "$WIRE" --claude-md "$_ws/CLAUDE.md" --prescan-index "$_ws/.ticket-auto/myrepo/docs/INDEX.md" --repo-slug myrepo 2>&1 >/dev/null) || ok=1
+  grep -qxF '## Notes' "$_ws/CLAUDE.md" && grep -qxF 'hand-written' "$_ws/CLAUDE.md" || ok=1
+  [ "$(grep -cxF '<!-- ticket-auto:agent-knowledge START -->' "$_ws/CLAUDE.md")" = 1 ] || ok=1
+  [ "$(grep -cxF '<!-- ticket-auto:agent-knowledge END -->' "$_ws/CLAUDE.md")" = 1 ] || ok=1
+  grep -q 'END marker' <<<"$err" || ok=1
+  local first second
+  first=$(cat "$_ws/CLAUDE.md")
+  bash "$WIRE" --claude-md "$_ws/CLAUDE.md" --prescan-index "$_ws/.ticket-auto/myrepo/docs/INDEX.md" --repo-slug myrepo >/dev/null 2>&1 || ok=1
+  second=$(cat "$_ws/CLAUDE.md")
+  [ "$first" = "$second" ] || ok=1
+  _teardown
+  [ "$ok" -eq 0 ]
+}
+
 # ── Runner ───────────────────────────────────────────────────────────────────
 
 for t in test_claude_md_block_inserted test_claude_md_block_idempotent \
+  test_claude_md_missing_end_keeps_rest \
   test_no_wiki_root_no_cross_repo_row test_wiki_root_adds_cross_repo_row \
   test_wiki_root_row_under_lookup_by_topic test_wiki_root_row_idempotent_no_duplicate \
   test_wiki_root_row_replaced_on_change test_existing_topic_rows_preserved \
-  test_missing_index_file_is_noop; do
+  test_missing_index_file_is_noop test_wiki_root_row_spaced_separator; do
   if "$t"; then
     _pass "$t"
   else

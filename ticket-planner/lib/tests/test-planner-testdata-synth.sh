@@ -615,6 +615,31 @@ assert_contains "the need it could not own is still TEST_DATA_UNOWNED" "$(planne
 assert_eq "no testdata-synth fail line (phase fail count stays per attempt)" "$(grep -c '|Crosscheck|testdata-synth|fail|' "$LOG")" 0
 assert_contains "UNOWNED remedy no longer asks for a hand-written pack" "$(grep 'TEST_DATA_UNOWNED' "$LOG" | tail -1)" "do not hand-write a test-data pack"
 
+echo "--- slug length boundary ---"
+stem50=$(printf 'a%.0s' $(seq 1 50))
+assert_eq "stem + suffix of exactly 60 characters is unchanged" \
+  "$(planner_testdata_synth_slug "$stem50" "-test-data")" "${stem50}-test-data"
+assert_eq "the cap is 60" "${PLANNER_TESTDATA_SYNTH_SLUG_MAX}:$((${#stem50} + 10))" "60:60"
+stem51="${stem50}b"
+s61=$(planner_testdata_synth_slug "$stem51" "-test-data")
+h61=$(printf '%s' "${stem51}-test-data" | sha256sum | cut -c1-6)
+assert_eq "61 characters: stem cut to 43, 6 hex of the full slug, suffix kept" "$s61" "${stem51:0:43}-${h61}-test-data"
+assert_eq "61 characters: the result is exactly at the cap" "${#s61}" 60
+# A cut that lands on `-` drops it: no `--` before the hash.
+dash=$(printf 'a%.0s' $(seq 1 42))-tail-of-the-stem
+sd=$(planner_testdata_synth_slug "$dash" "-test-data")
+assert_eq "a stem cut at a dash drops the dash" "$sd" \
+  "${dash:0:42}-$(printf '%s' "${dash}-test-data" | sha256sum | cut -c1-6)-test-data"
+# A suffix that leaves no room for the stem (no caller passes one: the two
+# suffixes are -test-data and -test-data-pack). One stem character is kept,
+# so the slug still starts with a letter and holds the hash and the suffix;
+# it is then longer than the cap.
+suf60=-$(printf 's%.0s' $(seq 1 59))
+sl=$(planner_testdata_synth_slug "Stem" "$suf60")
+assert_eq "a 60-character suffix keeps one stem character, the hash and the suffix" "$sl" \
+  "s-$(printf '%s' "stem${suf60}" | sha256sum | cut -c1-6)${suf60}"
+[[ "$sl" =~ ^[a-z0-9][a-z0-9_-]*$ ]] && pass "…and is a valid slug" || fail "long suffix: valid slug" "$sl"
+
 echo ""
 echo "Results: ${PASS} passed, ${FAIL} failed"
 [ "$FAIL" -eq 0 ]

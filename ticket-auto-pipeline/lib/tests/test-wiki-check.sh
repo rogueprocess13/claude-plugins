@@ -743,6 +743,65 @@ test_core_workspace_json_skipped_through_symlink_route() {
   [ "$ok" = "1" ]
 }
 
+# ── verified_against.repo found by its slug (no folder of that exact name) ────
+# The repo value is compared as a slug (lower case, every other character a
+# dash) with every git repo under --repos-root whose .git is at most three
+# levels down, outside .ticket-auto/ and .verify-worktrees/.
+
+_slug_sha1=""
+_slug_sha2=""
+_slug_repo() { # <path under repos/> — a git repo with two commits
+  local r="$_ws/repos/$1"
+  mkdir -p "$r"
+  git init -q "$r"
+  printf 'one\n' >"$r/a.txt"
+  git -C "$r" add -A
+  git -C "$r" -c user.email=t@t.com -c user.name=t commit -q -m one
+  _slug_sha1=$(git -C "$r" rev-parse HEAD)
+  printf 'two\n' >"$r/a.txt"
+  git -C "$r" add -A
+  git -C "$r" -c user.email=t@t.com -c user.name=t commit -q -m two
+  _slug_sha2=$(git -C "$r" rev-parse HEAD)
+}
+
+test_va_repo_found_by_slug_in_a_group_folder() {
+  _setup
+  _slug_repo "group/My-Repo"
+  local fresh behind none ok=0
+  # At the repo's HEAD: fresh, which only a resolved repo can be.
+  fresh=$(_va_run "verified_against: {repo: \"my_repo\", sha: \"$_slug_sha2\"}")
+  # One commit behind with a churn limit of 1: decayed by that repo's own
+  # history. A repo that is not found is stale, never decayed here.
+  behind=$(_va_run "verified_against: {repo: \"my_repo\", sha: \"$_slug_sha1\"}" WIKI_CHECK_DECAY_COMMIT_LIMIT=1)
+  # No repo with that slug: not resolved, so stale.
+  none=$(_va_run "verified_against: {repo: \"other_repo\", sha: \"$_slug_sha2\"}" WIKI_CHECK_DECAY_COMMIT_LIMIT=1)
+  [[ "$fresh" == *"frontmatter=complete"* && "$fresh" == *"freshness=fresh"* ]] || ok=1
+  [[ "$behind" == *"frontmatter=complete"* && "$behind" == *"freshness=decayed"* ]] || ok=1
+  [[ "$none" == *"frontmatter=complete"* && "$none" == *"freshness=stale"* ]] || ok=1
+  [ "$ok" -eq 0 ] || printf '%s\n' "fresh: $fresh" "behind: $behind" "none: $none" >&2
+  _teardown
+  [ "$ok" -eq 0 ]
+}
+
+test_va_repo_slug_search_bounds() {
+  _setup
+  local deep scratch verify ok=0
+  # .git four levels down is outside the search.
+  _slug_repo "a/b/Deep-Repo"
+  deep=$(_va_run "verified_against: {repo: \"deep_repo\", sha: \"$_slug_sha2\"}")
+  # A checkout under .ticket-auto/ or .verify-worktrees/ is never the repo.
+  _slug_repo ".ticket-auto/Scratch-Repo"
+  scratch=$(_va_run "verified_against: {repo: \"scratch_repo\", sha: \"$_slug_sha2\"}")
+  _slug_repo ".verify-worktrees/Verify-Repo"
+  verify=$(_va_run "verified_against: {repo: \"verify_repo\", sha: \"$_slug_sha2\"}")
+  [[ "$deep" == *"freshness=stale"* ]] || ok=1
+  [[ "$scratch" == *"freshness=stale"* ]] || ok=1
+  [[ "$verify" == *"freshness=stale"* ]] || ok=1
+  [ "$ok" -eq 0 ] || printf '%s\n' "deep: $deep" "scratch: $scratch" "verify: $verify" >&2
+  _teardown
+  [ "$ok" -eq 0 ]
+}
+
 # ── Runner ───────────────────────────────────────────────────────────────────
 
 for t in test_complete_frontmatter_fresh test_stale_after_one_commit \
@@ -772,7 +831,9 @@ for t in test_complete_frontmatter_fresh test_stale_after_one_commit \
   test_stale_after_date_expires test_backtick_glob_not_expanded \
   test_decisions_dir_skipped test_va_empty_pair_in_any_file \
   test_core_workspace_json_skipped_rules_md_checked \
-  test_core_workspace_json_skipped_through_symlink_route; do
+  test_core_workspace_json_skipped_through_symlink_route \
+  test_va_repo_found_by_slug_in_a_group_folder \
+  test_va_repo_slug_search_bounds; do
   if "$t"; then
     _pass "$t"
   else
