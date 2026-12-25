@@ -934,7 +934,7 @@ def cmd_synth(args):
         rows = [f for f in findings if f["verdict"] == verdict]
         md += ["", "## %s (%d)" % (title, len(rows)), ""]
         if verdict == "KNOWN-LIMIT" and rows:
-            md += ["Confirm each: open the document the verifier names. Later reviewers of the unit are given these rows as limits a verifier called documented, with this run's date; where no document states it, set the row to `open` in `ledger.tsv`.", ""]
+            md += ["Confirm each: open the document the verifier names. Later reviewers of a unit are given that unit's rows as limits a verifier called documented, with this run's date (a row of a cross-cutting run is given to no reviewer); where no document states it, set the row to `open` in `ledger.tsv`.", ""]
         md += ["- %s `%s` %s. Verifier: %s" % (f["sev"], f["ref"], cell(f["claim"], 200), cell(f["why"], 200)) for f in rows] or ["None."]
     md += ["", "## Not run (%d)" % len(not_run), ""]
     md += ["- %s (%s): %s" % (r[0], r[1], r[2][8:]) for r in not_run] or ["None."]
