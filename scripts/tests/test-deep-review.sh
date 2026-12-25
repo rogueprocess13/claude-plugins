@@ -338,6 +338,43 @@ _assert "the repository itself is never changed" git -C "$R" diff --quiet
 python3 "$MUTATE" --root "$R" --sandbox "$R" --unit ua --out "$WORK/mut2.tsv" >/dev/null 2>&1
 _assert "the repository cannot be its own mutation checkout" [ $? -ne 0 ]
 
+# ── Case 9: the numbers table of the report, column by column ───────────────
+# synth on a folder written by hand: three findings of unit ua (one P0, two
+# P1, no verifier) and none of ub; four judged mutants of ua (2 survived, 1
+# killed, plus rows that are not a verdict) and one of ub that is not a verdict.
+_row() { # fields… → one TAB-separated line
+  local IFS=$'\t'
+  printf '%s\n' "$*"
+}
+S9="$WORK/out9"
+mkdir -p "$S9/res"
+{
+  _row ua.analyzer review ok 3
+  _row ua.analyzer verify not_run:no-result -
+  _row ua.qa review ok 0
+  _row ua.qa verify ok 0
+  _row ub.analyzer review ok 0
+  _row ub.analyzer verify ok 0
+} >"$S9/results.tsv"
+{
+  _row ua.analyzer ua analyzer F1 P0 bug lib/a.sh:3 ok live '[ "$1" -eq 1 ] && echo one' 'claim one' 'scenario' '-'
+  _row ua.analyzer ua analyzer F2 P1 bug lib/b.sh:3 ok live 'if [ "$1" -eq 2 ]; then echo two; fi' 'claim two' 'scenario' '-'
+  _row ua.analyzer ua analyzer F3 P1 bug lib/long.sh:2 ok live 'first_half() { echo a; }' 'claim three' 'scenario' '-'
+} >"$S9/res/ua.analyzer.findings.tsv"
+{
+  _row ua lib/a.sh 3 op before after tests survived 1
+  _row ua lib/a.sh 4 op before after tests survived 1
+  _row ua lib/a.sh 6 op before after tests killed 1
+  _row ua lib/a.sh 7 op before after tests timeout 1
+  _row ua lib/a.sh 8 op before after - uncovered 0
+  _row ub lib/b.sh 3 op before after - no-test 0
+} >"$S9/mutation.tsv"
+python3 "$DRLIB" --root "$R" synth --out "$S9" --state "$WORK/state9" --sha "$(git -C "$R" rev-parse HEAD)" --date 2099-02-01 >/dev/null 2>"$WORK/err"
+_assert "numbers: synth on a hand-written folder runs ($(head -2 "$WORK/err" | tr '\n' ' '))" [ $? -eq 0 ]
+_assert "numbers: findings kept, P0, P1 and mutants survived / run of a unit, in that order" _has "$S9/README.md" '| ua | 3 | 1 | 2 | 2 / 3 |'
+_assert "numbers: a unit with no finding and no judged mutant has zeros and a dash" _has "$S9/README.md" '| ub | 0 | 0 | 0 | - |'
+_assert "numbers: one row per unit, in the order of the unit ids" [ "$(sed -n '/^## Numbers per unit/,/^## /p' "$S9/README.md" | grep -c '^| u[ab] |')" -eq 2 ]
+
 echo
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
