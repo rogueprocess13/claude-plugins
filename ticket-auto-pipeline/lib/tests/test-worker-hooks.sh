@@ -494,6 +494,38 @@ test_token_tracker_removes_its_own_start_file_as_before() {
   [ ! -e "$start" ] && [ ! -e "$start.used" ]
 }
 
+# A router spawn's bracket is closed by spawn_agent_post (`CLOSED=1`, the last
+# value wins). A subagent that stops in the same session after that belongs
+# to no live spawn: the hook writes nothing. An open bracket is counted.
+_tt_fire_subagent() {
+  # _tt_fire_subagent <scratch> <sid> <transcript>
+  printf '{"session_id":"%s","hook_event_name":"SubagentStop","agent_transcript_path":"%s"}\n' "$2" "$3" |
+    TICKET_TMP_DIR="$1" bash "$HOOKS_DIR/token-tracker.sh"
+}
+
+test_token_tracker_counts_nothing_after_the_router_bracket_closed() {
+  local d tid="TTCL" sid="sess-ttcl" log meta
+  d=$(_mktemp_test_dir)
+  _tt_setup "$d" "$tid" "$sid"
+  log="$d/$tid-pipeline.log"
+  meta="$d/scratch/ticket-auto-$tid-spawn-meta.txt"
+  printf 'PHASE=MAINTENANCE\nSTEP=document\nTICKET_ID=%s\nLOG_FILE=%s\nSESSION_ID=%s\nCLOSED=0\n' \
+    "$tid" "$log" "$sid" >"$meta"
+  # Open bracket: the phase's own subagent is counted.
+  _tt_fire_subagent "$d/scratch" "$sid" "$d/transcript.jsonl" 2>/dev/null || return 1
+  [ "$(grep -c '|META|tokens|info|MAINTENANCE:100/50/14' "$log")" = 1 ] || return 1
+  # Closed bracket, then the outcome: a later subagent adds no line.
+  echo "CLOSED=1" >>"$meta"
+  echo "2026-01-01T00:00:00Z|META|outcome|info|completed: STEP_6" >>"$log"
+  cp "$log" "$d/before.log"
+  _tt_fire_subagent "$d/scratch" "$sid" "$d/transcript.jsonl" 2>/dev/null || return 1
+  cmp -s "$log" "$d/before.log" || return 1
+  # The start hook resolves the same way: no start file for a closed spawn.
+  printf '{"session_id":"%s"}\n' "$sid" |
+    TICKET_TMP_DIR="$d/scratch" bash "$HOOKS_DIR/token-tracker-start.sh" || return 1
+  [ -z "$(find "$d/scratch" -name "ticket-auto-$tid-start-MAINTENANCE-*.ts")" ]
+}
+
 for fn in \
   test_capture_writes_last_assistant_message \
   test_capture_leaves_no_temporary_file \
@@ -524,7 +556,8 @@ for fn in \
   test_hooks_with_the_session_name_never_write_the_state_dir \
   test_failure_with_exchange_dir_and_no_absolute_log_dir_writes_nothing \
   test_token_tracker_survives_a_start_file_it_cannot_remove \
-  test_token_tracker_removes_its_own_start_file_as_before; do
+  test_token_tracker_removes_its_own_start_file_as_before \
+  test_token_tracker_counts_nothing_after_the_router_bracket_closed; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
 done

@@ -29,14 +29,18 @@ PHASE=""
 TICKET_ID=""
 for f in $(ls -t "$SCRATCH"/ticket-auto-*-spawn-meta.txt 2>/dev/null || true); do
   [ -f "$f" ] || continue
-  _phase="" _sid=""
+  _phase="" _sid="" _by="" _closed=""
   while IFS='=' read -r key val; do
     case "$key" in
     PHASE) _phase="$val" ;;
     SESSION_ID) _sid="$val" ;;
+    SPAWNED_BY) _by="$val" ;;
+    CLOSED) _closed="$val" ;;
     esac
   done <"$f"
   if [ "$_sid" = "$SESSION_ID" ]; then
+    # Same rule as token-tracker.sh: a closed router spawn is no live spawn.
+    [ "$_closed" = "1" ] && [ "$_by" != "fleetd" ] && exit 0
     PHASE="$_phase"
     TICKET_ID=$(basename "$f" | sed 's/ticket-auto-\(.*\)-spawn-meta\.txt/\1/')
     break
