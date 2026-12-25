@@ -608,6 +608,23 @@ new=$(bash "$WF_LIB_DIR/ai-context-find.sh" --root "$WS/t/tickets" | sort)
 new=$(bash "$WF_LIB_DIR/ai-context-find.sh" --root "$WS/t" --days 365 | sort | sed "s|$WS|\$WS|g" | tr '\n' ' ')
 [ "$new" = "\$WS/t/tickets/A-1--x/ai-context.md \$WS/t/tickets/A-2--y/ai-context.md " ] &&
   _ok "find: --root and --days" || _ko "find: --root/--days gave $new"
+# A tickets root with another name is searched only when --root names it:
+# its ticket folders, one level deep, and old files still drop out. With no
+# --root nothing outside a `tickets` folder is ever listed.
+mkdir -p "$WS/board/A-1--x" "$WS/board/A-2--y" "$WS/board/A-3--z/artifacts/deep"
+: >"$WS/board/A-1--x/ai-context.md"
+: >"$WS/board/A-2--y/ai-context.md"
+: >"$WS/board/A-3--z/artifacts/deep/ai-context.md"
+touch -d '200 days ago' "$WS/board/A-2--y/ai-context.md"
+new=$(bash "$WF_LIB_DIR/ai-context-find.sh" --root "$WS/board" | sort)
+[ "$new" = "$WS/board/A-1--x/ai-context.md" ] &&
+  _ok "find: --root names a tickets root with another name" || _ko "find: --root board gave '$new'"
+new=$(cd "$WS/board" && bash "$WF_LIB_DIR/ai-context-find.sh" | sort)
+[ -z "$new" ] &&
+  _ok "find: no --root, a folder not named tickets lists nothing" || _ko "find: board with no --root gave '$new'"
+new=$(bash "$WF_LIB_DIR/ai-context-find.sh" --root "$WS/t" | sort)
+[ "$new" = "$WS/t/tickets/A-1--x/ai-context.md" ] &&
+  _ok "find: --root with a tickets folder keeps to it" || _ko "find: --root t gave '$new'"
 rc=0
 bash "$WF_LIB_DIR/ai-context-find.sh" --root "$WS/missing" >/dev/null 2>&1 || rc=$?
 [ "$rc" = 1 ] && _ok "find: a find error exits 1, never an empty success" || _ko "find error exit $rc"
