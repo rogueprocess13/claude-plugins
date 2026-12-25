@@ -347,7 +347,7 @@ value is a change to text:
 |---|---|
 | Answer before Review | Intake rewrites the row. Consensus uses the registry Value in specs. Crosscheck then blocks any spec literal that no closed row declares, so a spec still holding the old suggestion fails with `PARAM_LITERAL`. |
 | Answer at the second stop | Same path: Crosscheck runs on the decided registry. |
-| Changing a decided value before Epic Gen | Tuning row: edit the row and the specs. Must-ask row: reopen it and answer it, then edit the specs. Crosscheck catches a spec left behind. |
+| Changing a decided value before Epic Gen | Tuning row: edit the row and the specs. Must-ask row: reopen it and answer it, then edit the specs. Crosscheck catches a spec left behind: after it passed, the draft readiness gate runs it again when a spec changed since the gate's last run. |
 | Changing a value after tickets exist | Manual: edit the row, the specs and the Linear tickets, or use re-plan (`Regenerate`), which regenerates undispatched Backlog tickets. Crosscheck does not run after Epic Gen, so nothing checks a post-creation edit. |
 | Specify re-run after answers | The prompt keeps `human:` rows verbatim. A dropped or altered row fails its anchor, reopens, and is asked again with the earlier answer as a hint. |
 
