@@ -537,6 +537,32 @@ test_readiness_gap_codes_have_no_space_around_them() {
 # ── Run all tests ────────────────────────────────────────────────────────────────
 
 # Skip integration tests that need linear-api (just test internal helpers + dry paths)
+# A gate-stop line with no " — " (no script writes it) has no code list: it
+# counts under `unknown`, the word the writer uses for a stop with no codes,
+# and the log line itself is never a key.
+test_readiness_gap_line_without_separator_counts_as_unknown() {
+  local ws repos_root
+  ws=$(_setup_workspace)
+  repos_root=$(_setup_workspace)
+  _test_plog "$ws" "CRE-505" "META" "gate-stop" "fail" "TICKET_NOT_READY"
+  _test_plog "$ws" "CRE-506" "META" "gate-stop" "fail" "TICKET_NOT_READY: SCOPE_MISSING"
+  _test_plog "$ws" "CRE-506" "META" "gate-stop" "fail" "TICKET_NOT_READY — SCOPE_MISSING"
+  (
+    source "$TAP_LIB_DIR/manifest-write.sh"
+    REPOS_ROOT="$repos_root" write_ticket_manifest "CRE-505" "INIT-83" "feature" '[]' >/dev/null
+    REPOS_ROOT="$repos_root" write_ticket_manifest "CRE-506" "INIT-83" "feature" '[]' >/dev/null
+  )
+  REPOS_ROOT="$repos_root" fleet_aggregate_feedback "$ws" >/dev/null 2>&1
+  local content
+  content=$(cat "${repos_root}/.ticket-auto/initiatives/INIT-83/feedback/$(date +%Y-%m-%d).json" 2>/dev/null)
+  rm -rf "$ws" "$repos_root"
+  echo "$content" | jq -e '.summary.readiness_gaps
+    | .gate_stop_count == 3 and .gate_stop_codes == {"unknown": 2, "SCOPE_MISSING": 1}' >/dev/null 2>&1 || {
+    echo "readiness_gaps: $(echo "$content" | jq -c '.summary.readiness_gaps' 2>/dev/null)" >&2
+    return 1
+  }
+}
+
 _run "feedback_no_logs" test_feedback_no_logs
 _run "feedback_no_entries" test_feedback_no_entries
 _run "feedback_malformed_json_skipped" test_feedback_malformed_json_skipped
@@ -560,6 +586,7 @@ _run "readiness_gap_clean_initiative_reports_empty_not_absent" test_readiness_ga
 _run "readiness_gap_log_marker_literals_have_not_drifted" test_readiness_gap_log_marker_literals_have_not_drifted
 _run "readiness_gap_codes_of_one_line_are_split_at_the_comma" test_readiness_gap_codes_of_one_line_are_split_at_the_comma
 _run "readiness_gap_codes_have_no_space_around_them" test_readiness_gap_codes_have_no_space_around_them
+_run "readiness_gap_line_without_separator_counts_as_unknown" test_readiness_gap_line_without_separator_counts_as_unknown
 
 echo ""
 echo "=== Results ==="

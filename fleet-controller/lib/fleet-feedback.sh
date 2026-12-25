@@ -250,7 +250,10 @@ fleet_aggregate_feedback() {
       local codes_json="{}"
       if [ "$gate_stop_n" -gt 0 ]; then
         local all_codes
-        all_codes=$(printf '%s\n' "$gate_stop_lines" | sed 's/.*TICKET_NOT_READY — //' | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; /^$/d')
+        # A line with no " — " (no script writes it) has no code list: it
+        # counts under `unknown`, the writer's own word for a stop with no
+        # codes, never with the log line as its key.
+        all_codes=$(printf '%s\n' "$gate_stop_lines" | sed '/TICKET_NOT_READY — /!s/.*/unknown/; s/.*TICKET_NOT_READY — //' | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; /^$/d')
         codes_json=$(printf '%s\n' "$all_codes" | jq -Rsc '
           split("\n") | map(select(length > 0))
           | reduce .[] as $c ({}; .[$c] = ((.[$c] // 0) + 1))
