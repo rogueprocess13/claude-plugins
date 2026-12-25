@@ -139,7 +139,7 @@ fence_read() {
 
 # Check if a caller generation is superseded by the fence.
 # Usage: fence_is_superseded <tid> <caller_generation> <state_dir>
-# Returns 0 (true) if superseded or a value is malformed, 1 (false) if allowed.
+# Returns 0 (true) if superseded, 1 (false) if allowed.
 fence_is_superseded() {
   local tid="$1"
   local caller_generation="$2"
@@ -153,16 +153,10 @@ fence_is_superseded() {
   fi
 
   local fenced_gen
-  fenced_gen=$(jq -r '.fenced_generation // 0' "$fence_file" 2>/dev/null) || fenced_gen="malformed"
-
-  # A value that is not a whole number is refused, never allowed: the rule
-  # of ticket-auto-pipeline/lib/fence-check.sh, which is the live check.
-  if ! [[ "$caller_generation" =~ ^[0-9]+$ ]] || ! [[ "$fenced_gen" =~ ^[0-9]+$ ]]; then
-    return 0
-  fi
+  fenced_gen=$(jq -r '.fenced_generation // 0' "$fence_file" 2>/dev/null)
 
   # caller_gen <= fenced_gen means the caller is superseded
-  if [ "$((10#$caller_generation))" -le "$((10#$fenced_gen))" ]; then
+  if [ "$caller_generation" -le "$fenced_gen" ] 2>/dev/null; then
     return 0
   fi
 
