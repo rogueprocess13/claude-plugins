@@ -29,8 +29,8 @@ Words used below:
 | `human-reject` | `skills/ticket-reject/reject.sh` | a person's terminal | no | next gate probe | the person's answer |
 | `implement-outcome` | `lib/implement-feedback.sh` (ticket-implement Step 4c) | worker (STEP_4) | yes | reap of STEP_4 | the worker's own outcome |
 | `implement-complete` | fleetd post-dispatch item of STEP_4 (`run_flow_trigger`) | control, off the lock | no | the item runs at the boundary | step result of the reaped worker |
-| `pr-review-pass-done` | `lib/pr-review-transition.sh` (ticket-pr-review) | worker (STEP_4_6) | yes | reap of STEP_4_6 | the reviewer's verdict, UAT target and Branch Directive |
-| `pr-review-pass-uat` | `lib/pr-review-transition.sh` | worker (STEP_4_6) | yes | reap of STEP_4_6 | as above |
+| `pr-review-pass-done` | no pipeline step fires it any more: `lib/pr-review-transition.sh` takes `pr-review-pass-merge-pending` for a pull request the pipeline merges itself, and `merge-observed` closes the ticket. Kept for a person's `flow.sh` call | a person's terminal | no | none needed | the person's own decision |
+| `pr-review-pass-uat` | `lib/pr-review-transition.sh` (ticket-pr-review) | worker (STEP_4_6) | yes | reap of STEP_4_6 | the reviewer's verdict, UAT target and Branch Directive |
 | `pr-review-pass-merge-pending` | `lib/pr-review-transition.sh` | worker (STEP_4_6) | yes | reap of STEP_4_6 | as above, plus the merge rule |
 | `pr-review-fail` | `lib/pr-review-transition.sh` | worker (STEP_4_6) | yes | reap of STEP_4_6 | the reviewer's verdict |
 | `merge-observed` | `lib/merge-poll.sh`; `merge-poll.sh --observe <ID> <owner/repo> <n> <runs.jsonl>` by hand, after a merge fleetd gave up on and cannot observe (the give-up notice gives the step) | control (fleetd cycle), or a person's terminal | no | none needed | pull request state read from GitHub; the manual call (run in the tickets root with `REPOS_ROOT` set) closes only on its own fresh `merged` read of exactly the pull request the ticket log names, never on a `runs.jsonl` record |

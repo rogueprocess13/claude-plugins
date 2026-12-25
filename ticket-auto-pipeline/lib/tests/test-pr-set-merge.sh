@@ -505,7 +505,7 @@ test_set_only_is_silent_for_one_repository() {
 test_the_transition_keeps_the_ticket_in_review() {
   local ok=1 c
   for c in "two epic pr-review-pass-merge-pending" "two per-ticket pr-review-pass-merge-pending" \
-    "one epic pr-review-pass-done" "one per-ticket pr-review-pass-done"; do
+    "one epic pr-review-pass-merge-pending" "one per-ticket pr-review-pass-merge-pending"; do
     # shellcheck disable=SC2086 # three words
     set -- $c
     if [ "$1" = two ]; then _two; else _setup && _rec web 12 && _pr web 12 OPEN && _review_ok 12; fi

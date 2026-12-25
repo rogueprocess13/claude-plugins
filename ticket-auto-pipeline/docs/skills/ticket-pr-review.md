@@ -134,10 +134,12 @@ A "human merge" is any of: autonomy `manual`, an epic `Merge Policy`, or a ticke
 
 | UAT Policy | Human merge | Trigger | Result |
 |------------|-------------|---------|--------|
-| `epic` | No | `pr-review-pass-done` | `Done` |
+| `epic` | No | `pr-review-pass-merge-pending` | Stays in `Review` until the pipeline's own merge is seen, then `Done` |
 | `epic` | Yes | `pr-review-pass-merge-pending` | Stays in `Review`; `merge-poll.sh` moves it to `Done` when it sees the merge |
 | `per-ticket` (default) | Yes, or a UAT target is set | `pr-review-pass-uat` | `UAT`; with a human merge, a person merges and fires `uat-pass` |
-| `per-ticket` (default) | No, and no UAT target | `pr-review-pass-done` | `Done` |
+| `per-ticket` (default) | No, and no UAT target | `pr-review-pass-merge-pending` | Stays in `Review` until the pipeline's own merge is seen, then `Done` |
+
+Step 6a never fires `pr-review-pass-done`. The merge comes after it (Step 6b, the router's auto-merge or fleetd), and that code reads the checks and may refuse, so a ticket whose pull request is still open must not show `Done`. `merge-poll.sh` fires `merge-observed` (`Review → Done`) when it sees the merge: `pipeline-finalize.sh` runs it once at the end of the run, and fleetd runs it in its sweep. A ticket the pipeline merged is therefore `Done` one poll after the merge, not at the review. If the merge is refused, the ticket stays in `Review`, marked reviewed, until a person merges.
 
 Exit `11` (the script prints `GATE_BLOCKED=true`) means the verdict gate refused the transition: another verifier's FAIL or BLOCK is still the latest. The merge is then skipped and the phase result is `BLOCK`.
 

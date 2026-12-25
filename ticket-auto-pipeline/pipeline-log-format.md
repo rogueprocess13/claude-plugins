@@ -191,8 +191,8 @@ log alone.
 echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|uat-policy|info|epic" >> "$LOG_FILE"
 ```
 
-`MSG` is the resolved policy: `per-ticket` or `epic`. `epic`: `Review → Done` via
-`pr-review-pass-done`. `per-ticket` with a UAT target: `Review → UAT` via `pr-review-pass-uat`.
+`MSG`: `per-ticket` or `epic`. `per-ticket` with a UAT target: `Review → UAT` via
+`pr-review-pass-uat`. Else `Review` (`pr-review-pass-merge-pending`), `Done` on `merge-observed`.
 `uat_decide_trigger` (`lib/branch-resolve.sh`) decides, never ambient environment.
 
 When the PR is left for a human merge (`merge_blocked_reason` non-empty: autonomy `manual`, or
