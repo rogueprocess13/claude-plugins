@@ -372,7 +372,26 @@ _grill_reject() {
 }
 
 # grill_answers_fold <work_dir> <answers.json>
+# The fold runs under a lock on the work directory itself (flock on a
+# descriptor of the directory, so no lock file is left in it). The check for
+# an earlier answer and the writes are then one step: of two different files
+# for one round, one folds and the other gets ROUND_ALREADY_ANSWERED. Where
+# flock is missing or the lock cannot be taken, the fold runs without it.
 grill_answers_fold() {
+  local work_dir="${1:-}" fd rc=0
+  if [ -d "$work_dir" ] && command -v flock >/dev/null 2>&1 &&
+    { exec {fd}<"$work_dir"; } 2>/dev/null; then
+    if flock -x "$fd" 2>/dev/null; then
+      _grill_answers_fold_locked "$@" || rc=$?
+      exec {fd}<&-
+      return "$rc"
+    fi
+    exec {fd}<&-
+  fi
+  _grill_answers_fold_locked "$@"
+}
+
+_grill_answers_fold_locked() {
   local work_dir="$1" file="$2"
   local state_file="${work_dir}/state.json" assessment="${work_dir}/assessment.json"
 

@@ -393,6 +393,52 @@ else
   fail "the same file after a cut fold: each answer is in resolved[] once" "rc_cut=$rc_cut rc=$rc resolved=$(jq -c '[.resolved[].answer]' "$W/assessment.json")"
 fi
 
+echo "=== two files for one round at the same time ==="
+
+# Both folds pass their checks before either writes (the stub holds each one
+# at its first write step). One file is the round's answer; the other gets
+# ROUND_ALREADY_ANSWERED and leaves nothing behind.
+if command -v flock >/dev/null 2>&1; then
+  new_work pair
+  grill_hold_emit "$W" 1 3 >/dev/null
+  answers "$SCRATCH/pair-a.json" 1 client "r1-q1=from file a" "r1-q2=from file a"
+  answers "$SCRATCH/pair-b.json" 1 operator "r1-q1=from file b" "r1-q2=from file b"
+  # One process per fold, as two callers are.
+  slow_fold() {
+    bash -c 'source "$1"
+      mkdir() {
+        sleep 1
+        command mkdir "$@"
+      }
+      grill_answers_fold "$2" "$3"' _ "$LIB_DIR/grill-hold.sh" "$W" "$1" >/dev/null 2>&1
+  }
+  slow_fold "$SCRATCH/pair-a.json" &
+  pid_a=$!
+  slow_fold "$SCRATCH/pair-b.json" &
+  pid_b=$!
+  wait "$pid_a"
+  rc_a=$?
+  wait "$pid_b"
+  rc_b=$?
+  winner=a
+  [ "$rc_a" -eq 0 ] || winner=b
+  if [ "$(printf '%s\n' "$rc_a" "$rc_b" | sort | tr '\n' ' ')" = "0 3 " ] &&
+    [ "$(jq -r '[.resolved[].answer] | join("|")' "$W/assessment.json")" = "from file ${winner}|from file ${winner}" ] &&
+    [ "$(jq -r '.answered["1"]' "$W/state.json")" = "$(sha256sum <"$SCRATCH/pair-${winner}.json" | cut -d' ' -f1)" ] &&
+    [ "$(jq -r '[.answers[].answer] | unique | join("|")' "$W/answers/round-1.json")" = "from file ${winner}" ]; then
+    pass "two files for one round: one folds, the other is ROUND_ALREADY_ANSWERED"
+  else
+    fail "two files for one round: one folds, the other is ROUND_ALREADY_ANSWERED" "rc_a=$rc_a rc_b=$rc_b resolved=$(jq -c '[.resolved[].answer]' "$W/assessment.json")"
+  fi
+  if [ -z "$(find "$W" -name '*lock*')" ]; then
+    pass "the fold leaves no lock file in the work dir"
+  else
+    fail "the fold leaves no lock file in the work dir" "$(find "$W" -name '*lock*')"
+  fi
+else
+  echo "  SKIP two files for one round (no flock on this machine)"
+fi
+
 echo ""
 echo "=== Results ==="
 echo "${PASS}/$((PASS + FAIL)) passed"
