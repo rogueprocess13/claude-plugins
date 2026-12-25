@@ -673,7 +673,9 @@ ticket_pipeline_pr_repo() {
 #                            the ticket's own `META|branch-context` recorded
 #   unknown            rc 1  completed with a PR whose merge state cannot be
 #                            determined — fail safe: never release on missing
-#                            evidence (CLAUDE.md "Tracker read failure policy")
+#                            evidence (CLAUDE.md "Tracker read failure policy").
+#                            Also a pull request record that names no number
+#                            (a torn line) with no readable record after it.
 #
 # Merge evidence, strongest first:
 #   1. `merge` events for this tid + PR number in `{workspace}/runs.jsonl`,
@@ -725,11 +727,12 @@ _mr_pr_record_unread() {
 # request while the ticket is still in flight (flow.sh's uat-pass): the last
 # outcome is not looked at, so a log with a pull request and no `completed:*`
 # outcome answers open, merged, unknown and so on, never not-complete.
-# not-complete is then only "no readable log". Two more answers are unknown
-# here, and unchanged in ticket_pipeline_merge_state: a `META|pr-created`
-# record that names no number with no readable record or not-needed line
-# after it (also beside a merged pull request), and a log whose only pull
-# request record is a `PR-REVIEW|checkout-pr|done` line with no number.
+# not-complete is then only "no readable log". Two answers are unknown for
+# both callers: a `META|pr-created` record that names no number with no
+# readable record or not-needed line after it (also beside a merged or an
+# open pull request), and a log whose pull request record names no number
+# (a torn `META|pr-created` line, or a `PR-REVIEW|checkout-pr|done` line
+# with none). Only a log with no pull request line at all is no-pr.
 ticket_pipeline_pr_merge_state() { _mr_merge_state 1 "$@"; }
 
 _mr_merge_state() { # any_outcome(0|1) tid [workspace]
@@ -779,11 +782,12 @@ _mr_merge_state() { # any_outcome(0|1) tid [workspace]
     ;;
   esac
 
-  # In flight only: a `META|pr-created` record that names no pull request
-  # number, with no readable record and no `manual-merge|info|not-needed`
-  # line after it, is a pull request that is not known. A later readable
+  # A `META|pr-created` record that names no pull request number, with no
+  # readable record and no `manual-merge|info|not-needed` line after it, is
+  # a pull request that is not known, for a finished ticket too: an earlier
+  # line may name a pull request that is still open. A later readable
   # record takes its place, so a torn line never holds a ticket for good.
-  if [ "$_any_outcome" = 1 ] && _mr_pr_record_unread "$log_view"; then
+  if _mr_pr_record_unread "$log_view"; then
     echo "unknown"
     return 1
   fi
@@ -805,9 +809,8 @@ _mr_merge_state() { # any_outcome(0|1) tid [workspace]
   }
   if [ -z "$pr_ref" ]; then
     # A pull request record that is there and names no number is not "no
-    # pull request" for the in-flight caller: it is not known.
-    if [ "$_any_outcome" = 1 ] &&
-      grep -qE '^[^|]*\|(META\|pr-created\|info|PR-REVIEW\|checkout-pr\|done)\|' "$log_view" 2>/dev/null; then
+    # pull request": it is not known. no-pr is a log with no such line.
+    if grep -qE '^[^|]*\|(META\|pr-created\|info|PR-REVIEW\|checkout-pr\|done)\|' "$log_view" 2>/dev/null; then
       echo "unknown"
       return 1
     fi
