@@ -162,6 +162,42 @@ test_claim_usage_errors() {
     _fail "appraise-claim.sh usage (rc=$rc1/$rc2/$rc3 records=$lines)"
 }
 
+# A claim that fails is reported and is not fatal: the score is still a fact.
+test_claim_failed_flow_still_scores() {
+  _setup
+  printf '#!/usr/bin/env bash\nexit 3\n' >"$_root/flow-stub.sh"
+  local out rc=0
+  out=$(_run env FLOW_RUN_FLOW_SH="$_root/flow-stub.sh" bash "$CLAIM_SH" "$TID" --complexity complex 2>/dev/null) || rc=$?
+  local started scored
+  started=$(_count appraise-started)
+  scored=$(_count complexity-scored)
+  _teardown
+  [ "$rc" -eq 0 ] && [ "$started" = "0" ] && [ "$scored" = "1" ] &&
+    [ "$out" = $'CLAIMED=failed\nSCORED=emitted' ] &&
+    _pass "a failed claim: CLAIMED=failed, exit 0, one complexity-scored" ||
+    _fail "failed claim (rc=$rc appraise-started=$started complexity-scored=$scored out=$out)"
+}
+
+# A manifest that control was refused has no readable revision: no score event
+# is written under revision 0.
+test_claim_refused_manifest_scores_nothing() {
+  _setup
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$_root/flow-stub.sh"
+  local out rc=0
+  out=$(_run env FLOW_RUN_FLOW_SH="$_root/flow-stub.sh" EMIT_MARK="$_root/emitted" bash -c '
+    get_ticket_manifest_field() { return 2; }
+    manifest_refused() { [ "${1:-0}" -eq 2 ]; }
+    emit_event() { echo "$*" >>"$EMIT_MARK"; }
+    source "$1"
+    _ac_main "$2" --complexity simple' _ "$CLAIM_SH" "$TID" 2>/dev/null) || rc=$?
+  local marked=no
+  [ ! -e "$_root/emitted" ] || marked=yes
+  _teardown
+  [ "$rc" -eq 0 ] && [ "$marked" = no ] && grep -qx 'SCORED=failed' <<<"$out" &&
+    _pass "a refused manifest: SCORED=failed and no complexity-scored event" ||
+    _fail "refused manifest (rc=$rc emit called=$marked out=$out)"
+}
+
 # ── human-approved ───────────────────────────────────────────────────────────
 
 _to_gate() {
@@ -260,6 +296,8 @@ test_standalone_appraisal_claims_once
 test_step4_rerun_is_one_score
 test_corrected_score_and_reappraisal_emit_again
 test_claim_usage_errors
+test_claim_failed_flow_still_scores
+test_claim_refused_manifest_scores_nothing
 test_double_approve_emits_one_human_approved
 test_reapproval_after_reject_and_rehold_emits
 test_human_over_policy_still_fires
