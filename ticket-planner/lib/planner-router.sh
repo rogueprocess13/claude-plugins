@@ -734,6 +734,9 @@ planner_phase_retries_exhausted() {
   local initiative_id="$1" phase="$2"
   local max="${PLANNER_MAX_PHASE_RETRIES:-2}"
   local fails
+  # A phase the log has moved past succeeded on its latest attempt: its
+  # earlier fail lines are no reason to stop.
+  [ "$(planner_position_derive "$initiative_id")" = "$phase" ] || return 1
   fails=$(planner_phase_fail_count "$initiative_id" "$phase")
 
   # `fails` counts attempts that already failed; the budget is retries *after*
