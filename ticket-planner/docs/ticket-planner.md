@@ -838,8 +838,11 @@ repo has it, then `develop` (local or `origin/develop`), then the `origin/HEAD` 
 then `master`. One shared answer is persisted and recorded as
 `META|base-branch-source|done|detected:<repo>=<branch>,...`. With no pinned repos the base is
 `BASE_BRANCH` (`...|done|project`), else `develop` (`...|done|default`). `BASE_BRANCH` is read when
-Epic Gen first resolves the base; the persisted answer is reused after that. An invalid
-`BASE_BRANCH` is ignored. A repo listed in `REPO_ENV_BRANCHES` (an environment repo, whose
+Epic Gen first resolves the base; the persisted answer is reused after that. A base name follows
+the directive checker's rule (lowercase letters, digits and `. _ / -`, at most 99 characters): an
+explicit base that breaks it, or a `BASE_BRANCH` with an uppercase letter or over 99 characters
+when no base is explicit, fails with `BASE_BRANCH_INVALID`, and an `origin/HEAD` target of that
+kind resolves to nothing. Any other invalid `BASE_BRANCH` is ignored. A repo listed in `REPO_ENV_BRANCHES` (an environment repo, whose
 branches are environments; `lib/env-branches.sh`, a copy of ticket-auto-pipeline's) is left out
 of the detection and of the check of an explicit base: it gets no epic branch, and its tickets use
 its work branch. When only such repos are pinned, the base is the no-repo answer. Repos that disagree

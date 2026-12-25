@@ -48,6 +48,19 @@ VALID_SYNC_POLICIES_GEN=("rebase-on-base-change" "none")
 # before this field existed are byte-identical.
 VALID_UAT_POLICIES_GEN=("per-ticket" "epic")
 
+# ── Branch name rule ─────────────────────────────────────────────────────────
+
+# The validator's rule for a branch name (_validate_branch_name in
+# branch-directive-check.sh; its forbidden characters are all outside the
+# character class). test-branch-directive-gen.sh holds the two equal.
+# Usage: branch_directive_name_valid <name>
+branch_directive_name_valid() {
+  local name="$1"
+  [[ "$name" =~ ^[a-z0-9][a-z0-9._/-]{0,98}$ ]] || return 1
+  case "$name" in *..* | */) return 1 ;; esac
+  return 0
+}
+
 # ── Branch name derivation ───────────────────────────────────────────────────
 
 # Derive a deterministic epic integration branch name from initiative identity.
@@ -329,6 +342,13 @@ branch_directive_generate() {
       echo "branch-directive-gen: invalid UAT Policy '$uat_policy' (must be per-ticket|epic)" >&2
       return 1
     fi
+  fi
+
+  # A Base the validator refuses is refused here: the block would gate-stop
+  # every child ticket.
+  if ! branch_directive_name_valid "$base_branch"; then
+    echo "branch-directive-gen: invalid Base '${base_branch:0:120}' (lowercase letters, digits and . _ / -, at most 99 characters)" >&2
+    return 1
   fi
 
   # Derive branch name deterministically
