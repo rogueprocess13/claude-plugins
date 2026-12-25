@@ -819,41 +819,6 @@ class PhaseDispatchHoldTest(unittest.TestCase):
             str(self.state_dir), 'CRE-9', generation=2, reconcile_cycle=1)
         self.assertEqual(first, second)
 
-    def test_retry_after_a_lost_position_write_stores_the_position(self):
-        # fleetd stopped between set_hold and the position write: the row
-        # of this very hold is there, the place is still the old one.
-        from fleetd import supervisor as sup_mod
-
-        state = str(self.state_dir)
-        sup_mod._store_record_position(state, 'CRE-9', 'PR_ITERATE',
-                                       source='dispatch')
-        hold_id = sup_mod._store_mint_hold_id(state, 'CRE-9', 2, 101)
-        self.assertEqual(sup_mod._store_set_hold(
-            state, 'CRE-9', 'gate', hold_id, generation=2), 1)
-
-        again = sup_mod._create_phase_dispatch_hold(
-            state, 'CRE-9', generation=2, reconcile_cycle=101,
-            resume_step='STEP_4')
-        self.assertEqual(again, hold_id)
-        self.assertEqual(
-            sup_mod._store_get_position(state, 'CRE-9')['position'], 'STEP_4')
-
-    def test_another_hold_keeps_its_position(self):
-        # A row of another hold is not this call's: its place stays.
-        from fleetd import supervisor as sup_mod
-
-        state = str(self.state_dir)
-        sup_mod._store_record_position(state, 'CRE-9', 'STEP_5',
-                                       source='dispatch')
-        other = sup_mod._store_mint_hold_id(state, 'CRE-9', 2, 0)
-        sup_mod._store_set_hold(state, 'CRE-9', 'human', other, generation=2)
-
-        sup_mod._create_phase_dispatch_hold(
-            state, 'CRE-9', generation=2, reconcile_cycle=101,
-            resume_step='STEP_4')
-        self.assertEqual(
-            sup_mod._store_get_position(state, 'CRE-9')['position'], 'STEP_5')
-
     def test_disabled_store_returns_none_not_raise(self):
         from unittest import mock
         from fleetd import supervisor as sup_mod
@@ -5290,53 +5255,6 @@ class CrashRecoveryTest(unittest.TestCase):
                              "adopted PID should match the real process")
         finally:
             sup.release_lock()
-            sleeper.terminate()
-            sleeper.wait(timeout=5)
-
-    def test_matching_start_ticks_adopt_despite_a_stepped_clock(self):
-        """The run record's start ticks are the exact start time of
-        /proc/<pid>/stat. When they match the live process, a wall clock
-        that was stepped back after the start (`started_at` reads as later
-        than the process start) does not make the worker foreign."""
-        from fleetd.supervisor import _pid_start_time, scan_registry
-
-        sleeper = self._spawn_sleeper(tid_marker='TST-A8')
-        try:
-            ahead = (datetime.now(timezone.utc) + timedelta(seconds=60))
-            run_file = self.workspace / 'TST-A8-run.json'
-            run_file.write_text(json.dumps({
-                'tid': 'TST-A8', 'pid': str(sleeper.pid), 'generation': 1,
-                'started_at': ahead.strftime('%Y-%m-%dT%H:%M:%SZ'),
-                'reason': 'test',
-                'start_ticks': str(_pid_start_time(sleeper.pid)),
-            }))
-            entries = scan_registry(self.workspace, verify_ownership=True)
-            self.assertEqual([e['tid'] for e in entries], ['TST-A8'])
-            self.assertTrue(run_file.exists(),
-                            "the live worker's run record must stay")
-        finally:
-            sleeper.terminate()
-            sleeper.wait(timeout=5)
-
-    def test_other_start_ticks_do_not_adopt_on_a_stepped_clock(self):
-        """Start ticks that are not the live process's change nothing: the
-        wall-clock comparison decides, as before."""
-        from fleetd.supervisor import _pid_start_time, scan_registry
-
-        sleeper = self._spawn_sleeper(tid_marker='TST-A9')
-        try:
-            ahead = (datetime.now(timezone.utc) + timedelta(seconds=60))
-            run_file = self.workspace / 'TST-A9-run.json'
-            run_file.write_text(json.dumps({
-                'tid': 'TST-A9', 'pid': str(sleeper.pid), 'generation': 1,
-                'started_at': ahead.strftime('%Y-%m-%dT%H:%M:%SZ'),
-                'reason': 'test',
-                'start_ticks': str(_pid_start_time(sleeper.pid) + 7),
-            }))
-            self.assertEqual(
-                scan_registry(self.workspace, verify_ownership=True), [])
-            self.assertFalse(run_file.exists())
-        finally:
             sleeper.terminate()
             sleeper.wait(timeout=5)
 

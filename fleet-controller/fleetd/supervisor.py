@@ -1167,10 +1167,7 @@ def scan_registry(state_dir, verify_ownership=False, only=None):
         # adopting a reused PID that happens to be alive.
         ownership_verified = True
         if verify_ownership and alive:
-            ownership_verified = _verify_pid_ownership(
-                pid, started_at, tid,
-                record_ticks=_spawn_backend.parse_start_ticks(
-                    data.get('start_ticks')))
+            ownership_verified = _verify_pid_ownership(pid, started_at, tid)
             if not ownership_verified:
                 # PID ownership cannot be confirmed — preserve the last-known
                 # generation, clear the stale entry, and do NOT adopt.
@@ -1262,8 +1259,7 @@ def _boot_time_epoch():
     return None
 
 
-def _verify_pid_ownership(pid, registry_started_at_iso, tid='',
-                          record_ticks=None):
+def _verify_pid_ownership(pid, registry_started_at_iso, tid=''):
     """Check whether `pid` plausibly belongs to the process described by the
     registry entry.
 
@@ -1273,11 +1269,6 @@ def _verify_pid_ownership(pid, registry_started_at_iso, tid='',
 
     A process whose start time is BEFORE the registry was written cannot be
     our worker — it's a PID that was reused.
-
-    `record_ticks`: the start ticks the run record holds. When they are the
-    live process's own, that is the exact start time and the wall-clock
-    comparison (which a stepped clock makes wrong) is not asked; the cmdline
-    check still is. Ticks that differ, or none, change nothing.
     """
     if pid == 0:
         return False
@@ -1285,9 +1276,6 @@ def _verify_pid_ownership(pid, registry_started_at_iso, tid='',
     start_ticks = _pid_start_time(pid)
     if start_ticks is None:
         return False  # can't read /proc — unsafe to claim ownership
-
-    if record_ticks is not None and record_ticks == start_ticks:
-        return _cmdline_contains(pid, tid)
 
     boot_epoch = _boot_time_epoch()
     clk_tck = os.sysconf(os.sysconf_names['SC_CLK_TCK'])
@@ -2307,12 +2295,6 @@ def _store_set_hold(state_dir, tid, kind, hold_id, reason='', generation=0,
         'set hold')
 
 
-def _same_gate_hold(row, hold_id):
-    """Whether the ticket's store row is held at the gate hold `hold_id`."""
-    return bool(row and row.get('held') and row.get('hold_kind') == 'gate'
-                and row.get('hold_id') == hold_id)
-
-
 def _create_phase_dispatch_hold(state_dir, tid, generation, reconcile_cycle,
                                 reason='', fleet_lib_dir=None,
                                 resume_step='STEP_3_5'):
@@ -2353,14 +2335,9 @@ def _create_phase_dispatch_hold(state_dir, tid, generation, reconcile_cycle,
         return None
     rowcount = _store_set_hold(
         state_dir, tid, 'gate', hold_id, reason=reason, generation=generation)
-    if rowcount or _store_do(
-            state_dir, lambda st: _same_gate_hold(st.get_ticket(tid), hold_id),
-            'held check'):
-        # Also for the row of this very hold that an earlier call made (the
-        # retry above): its position write may be the one that was lost.
+    if rowcount:
         _store_record_position(state_dir, tid, resume_step or 'STEP_3_5',
                                source='dispatch')
-    if rowcount:
         if fleet_lib_dir is not None:
             record = _find_unreleased_gate_hold(state_dir, tid)
             announce_reason = (
