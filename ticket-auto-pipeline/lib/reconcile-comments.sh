@@ -70,10 +70,12 @@ fi
 # What the last finished reconcile fetched. gate-reconcile-prep.sh logs
 # `GATE|reconcile|info|fetched newest=<createdAt>` for every fetch: the
 # tracker's own time of the newest comment it read, never this host's clock.
-# A cycle has finished with its fetch once an `amended #N` or a
-# `GATE|reconcile|done|` line follows it; the fetch line before the log's
-# last such line is the boundary. A fetch with no such line after it (the
-# cycle died) is none, so its comments are shown again.
+# A cycle has finished with its fetch once its own closing line follows it:
+# `GATE|reconcile|done|cycle#N held:` or `GATE|reconcile|done|clean`. The
+# fetch line before the log's last such line is the boundary. A fetch with
+# no such line after it is none, so its comments are shown again: also when
+# the cycle died after its `amended #N` line (the amend step answers
+# AMEND=already on the next run, so nothing is appended twice).
 #
 # An amendment comment is never a boundary. Anyone who can comment can post
 # its marker, the pipeline and a person post with one tracker key, and the
@@ -83,7 +85,7 @@ fi
 # appraisal as the boundary: more comments are shown, never fewer.
 LAST_FETCH_AT=""
 if [ -f "$LOG_FILE" ] && [ -r "$LOG_FILE" ]; then
-  _rc_end=$(grep -n '^[^|]*|GATE|reconcile|\(done|\|info|amended #[0-9]\)' "$LOG_FILE" 2>/dev/null |
+  _rc_end=$(grep -n '^[^|]*|GATE|reconcile|done|\(cycle#[0-9][0-9]* held:\|clean\)' "$LOG_FILE" 2>/dev/null |
     tail -n 1 | cut -d: -f1 || true)
   if [ -n "$_rc_end" ]; then
     LAST_FETCH_AT=$(head -n "$_rc_end" "$LOG_FILE" 2>/dev/null |

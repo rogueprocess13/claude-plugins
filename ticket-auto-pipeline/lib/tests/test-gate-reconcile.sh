@@ -195,6 +195,15 @@ grep -q '^- 2026-11-02T10:00:00Z|alice|Use the v2 API\|alice' <<<"$out" && _ok "
   _ok "prep: the fetch is recorded with the newest comment's time" || _ko "prep: fetch record: $(cat "$WS/logs/$TID-pipeline.log")"
 out3=$(_new_prep)
 grep -q '|alice|' <<<"$out3" && _ok "prep: an unfinished cycle's comments are shown again" || _ko "prep: unfinished cycle: $out3"
+# A run that died after its amend line and before its held or clean line:
+# the comments are listed again and the cycle still ends in the hold.
+echo "2026-11-02T10:30:00Z|GATE|reconcile|info|amended #1" >>"$WS/logs/$TID-pipeline.log"
+out3=$(_new_prep)
+_n3=$(grep -c '|alice|' <<<"$out3" || true)
+_d3=$(bash "$GR_LIB_DIR/reconcile-decide.sh" --notes "$WS/$TID--fix/notes.md" --comments "$_n3" 2>/dev/null || true)
+[ "$_n3" = 1 ] && grep -qx 'RECONCILE_DECISION=hold' <<<"$_d3" &&
+  _ok "prep: a cycle that died after its amend line shows the comments again and holds" || _ko "prep: died after amend: n=$_n3 $_d3 / $out3"
+sed -i '$d' "$WS/logs/$TID-pipeline.log"
 echo "2026-11-02T11:00:00Z|GATE|reconcile|done|cycle#2 held: unprocessed_comments" >>"$WS/logs/$TID-pipeline.log"
 out3=$(_new_prep)
 grep -qx 'LAST_RECONCILE_AT: 2026-11-02T10:00:00Z' <<<"$out3" && ! grep -q '|alice|' <<<"$out3" &&

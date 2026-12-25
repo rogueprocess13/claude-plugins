@@ -102,15 +102,19 @@ test_boundary_is_the_recorded_fetch() {
     ! grep -q "first answer\|ticket-auto:\|Amendment cycle" <<<"$output"
 }
 
-# A fetch whose cycle never finished (no amended or done line after it) is
-# no boundary: its comments are shown again.
+# A fetch whose cycle never finished (no held or clean line after it) is
+# no boundary: its comments are shown again. An `amended #N` line, a
+# reconcile fail line and a done line of another shape end no cycle.
 test_unfinished_fetch_is_no_boundary() {
   local tmpdir output
   tmpdir=$(mktemp -d)
   printf '%s\n' \
     "2024-01-01T10:03:10Z|GATE|reconcile|info|fetched newest=2024-01-01T10:02:00Z" \
     "2024-01-01T10:04:20Z|GATE|reconcile|done|cycle#1 held: x" \
-    "2024-01-01T11:00:10Z|GATE|reconcile|info|fetched newest=2024-01-01T10:59:00Z" >"$tmpdir/pipeline.log"
+    "2024-01-01T11:00:10Z|GATE|reconcile|info|fetched newest=2024-01-01T10:59:00Z" \
+    "2024-01-01T11:00:20Z|GATE|reconcile|info|amended #2" \
+    "2024-01-01T11:00:21Z|GATE|reconcile|fail|amend: x" \
+    "2024-01-01T11:00:22Z|GATE|reconcile|done|other" >"$tmpdir/pipeline.log"
   output=$(_rc_out "$tmpdir/pipeline.log" '[
     {"id":"c1","body":"**Ticket appraised** — info","createdAt":"2024-01-01T10:00:00Z","user":{"name":"bot"}},
     {"id":"c2","body":"seen by the crashed cycle","createdAt":"2024-01-01T10:59:00Z","user":{"name":"alice"}}

@@ -184,7 +184,7 @@ fi
 if [ -z "$_gr_file" ]; then
   RECONCILE_OUTPUT=$(bash "$_GR_DIR/reconcile-comments.sh" "$TID" "$TAP_LOG" <<<"$COMMENTS_JSON")
   # What this fetch read: the tracker's time of its newest comment. The
-  # next reconcile starts after it once this cycle has finished
+  # next reconcile starts after it once this cycle has logged its held or clean line
   # (reconcile-comments.sh); written after the boundary above was read.
   _gr_newest=$(jq -r '[.[] | .createdAt | select(type == "string")] | max // ""' <<<"$COMMENTS_JSON" 2>/dev/null) || _gr_newest=""
   [[ "$_gr_newest" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$ ]] || _gr_newest=""
