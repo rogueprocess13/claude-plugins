@@ -171,6 +171,21 @@ persona "version: 19"
 run2 bump "$P" >/dev/null 2>&1 </dev/null
 if [ "$(grep '^version' "$P")" = "version: 20" ]; then ok "bump: 19 → 20"; else nok "bump: 19 → 20: $(grep '^version' "$P")"; fi
 
+# 11b. bump changes the frontmatter only: a body line that starts like a field stays
+printf -- '---\nname: Subject\nversion: 1\nlast-reviewed: 2026-01-01\n---\n\nbody\nlast-reviewed: never\nversion: 1\n---\nversion: 1\n' >"$P"
+run2 bump "$P" >/dev/null 2>&1 </dev/null
+printf -- '---\nname: Subject\nversion: 2\nlast-reviewed: %s\n---\n\nbody\nlast-reviewed: never\nversion: 1\n---\nversion: 1\n' "$TODAY" >"$TMP/want.md"
+if cmp -s "$P" "$TMP/want.md"; then ok "bump changes the frontmatter only"; else nok "bump changed a body line: $(cat "$P")"; fi
+# A version line outside a frontmatter is no version field.
+printf -- 'name: Subject\nversion: 1\nlast-reviewed: 2026-01-01\n\nbody\n' >"$P"
+cp "$P" "$TMP/before.md"
+refused "bump refuses a file with no frontmatter" "no version field" run2 bump "$P"
+if unchanged; then ok "bump: no frontmatter leaves the file unchanged"; else nok "bump: no frontmatter changed the file"; fi
+printf -- '---\nname: Subject\nversion: 1\nlast-reviewed: 2026-01-01\n\nbody\n' >"$P"
+cp "$P" "$TMP/before.md"
+refused "bump refuses a frontmatter that is never closed" "no version field" run2 bump "$P"
+if unchanged; then ok "bump: open frontmatter leaves the file unchanged"; else nok "bump: open frontmatter changed the file"; fi
+
 # 12. bump refuses a version it cannot read, and changes nothing
 persona "version: 1 " # trailing space
 refused "bump refuses a version line with a trailing space" "invalid version" run2 bump "$P"
