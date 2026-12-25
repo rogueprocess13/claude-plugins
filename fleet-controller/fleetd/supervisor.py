@@ -4104,6 +4104,27 @@ def _cmd_already_sets_permission_mode(cmd_str):
     return any(marker in cmd_str for marker in _PERMISSION_FLAG_MARKERS)
 
 
+_DENY_LIST_FLAG_MARKERS = ('--disallowedTools', '--disallowed-tools')
+_DENY_LIST_SAID = False
+
+
+def _cmd_already_sets_deny_list(cmd_str):
+    return any(marker in (cmd_str or '') for marker in _DENY_LIST_FLAG_MARKERS)
+
+
+def _say_deny_list_not_added():
+    """Once per fleetd: CLAUDE_CMD has a deny list of its own, so the
+    setting's is not added (the command's wins, as for the other flags)."""
+    global _DENY_LIST_SAID
+    if _DENY_LIST_SAID:
+        return
+    _DENY_LIST_SAID = True
+    print(f'fleetd[{os.getpid()}]: FLEET_WORKER_DISALLOWED_TOOLS is set and '
+          f'the worker command names its own --disallowedTools; the '
+          f"command's list is used and the setting's is not added",
+          file=sys.stderr)
+
+
 def _cmd_already_sets_agent(cmd_str):
     return '--agent' in cmd_str
 
@@ -4257,7 +4278,12 @@ def _build_worker_cmd(tid, claude_bin=None, claude_cmd=None, session_id=None,
         args += ['--agent', agent]
     if not _cmd_already_sets_permission_mode(cmd_str):
         args += ['--permission-mode', FLEET_WORKER_PERMISSION_MODE]
-        if FLEET_WORKER_DISALLOWED_TOOLS:
+    # The deny list does not depend on who named the permission mode: a
+    # deny rule binds under every mode.
+    if FLEET_WORKER_DISALLOWED_TOOLS:
+        if _cmd_already_sets_deny_list(cmd_str):
+            _say_deny_list_not_added()
+        else:
             args += ['--disallowedTools', FLEET_WORKER_DISALLOWED_TOOLS]
     if not _cmd_already_sets_system_prompt(cmd_str):
         args += ['--append-system-prompt', HEADLESS_WORKER_CONTRACT]

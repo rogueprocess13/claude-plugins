@@ -905,3 +905,63 @@ class PhaseRunRecordTicksTest(_StateDirTest):
         time.sleep(0.3)
         self.assertIsNone(other.poll(),
                           'a process the record does not name was signalled')
+
+
+class WorkerDenyListTest(unittest.TestCase):
+    """FLEET_WORKER_DISALLOWED_TOOLS reaches the worker whenever it is
+    set, also when CLAUDE_CMD names a permission mode of its own."""
+
+    DENY = 'Bash(sudo:*),Bash(rm -rf:*)'
+
+    def setUp(self):
+        for patcher in (
+                mock.patch.object(sup_mod, 'FLEET_WORKER_DISALLOWED_TOOLS',
+                                  self.DENY),
+                mock.patch.object(sup_mod, '_DENY_LIST_SAID', False,
+                                  create=True)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _cmd(self, claude_cmd):
+        with mock.patch('sys.stderr') as err:
+            cmd = sup_mod._build_worker_cmd('TST-D1', claude_cmd=claude_cmd)
+        said = ''.join(c.args[0] for c in err.write.call_args_list)
+        return cmd, said
+
+    def _deny(self, cmd):
+        return [cmd[i + 1] for i, a in enumerate(cmd)
+                if a in ('--disallowedTools', '--disallowed-tools')]
+
+    def test_the_list_is_passed_with_fleetd_s_own_mode(self):
+        cmd, said = self._cmd('claude')
+        self.assertEqual(self._deny(cmd), [self.DENY])
+        self.assertIn('--permission-mode', cmd)
+        self.assertEqual(said, '')
+
+    def test_the_list_is_passed_when_the_command_names_a_mode(self):
+        for own in ('claude --permission-mode acceptEdits',
+                    'claude --dangerously-skip-permissions'):
+            with self.subTest(own=own):
+                cmd, said = self._cmd(own)
+                self.assertEqual(self._deny(cmd), [self.DENY])
+                self.assertEqual(cmd.count('--permission-mode'),
+                                 own.count('--permission-mode'))
+                self.assertEqual(said, '')
+
+    def test_a_command_with_its_own_list_keeps_it_and_is_said_once(self):
+        for flag in ('--disallowedTools', '--disallowed-tools'):
+            with self.subTest(flag=flag):
+                sup_mod._DENY_LIST_SAID = False
+                own = f'claude --permission-mode acceptEdits {flag} WebFetch'
+                cmd, said = self._cmd(own)
+                self.assertEqual(self._deny(cmd), ['WebFetch'])
+                self.assertEqual(said.count('FLEET_WORKER_DISALLOWED_TOOLS'),
+                                 1)
+                self.assertNotIn(self.DENY, said)
+                _, again = self._cmd(own)
+                self.assertEqual(again, '')
+
+    def test_no_setting_no_list(self):
+        with mock.patch.object(sup_mod, 'FLEET_WORKER_DISALLOWED_TOOLS', ''):
+            cmd, said = self._cmd('claude --permission-mode acceptEdits')
+        self.assertEqual((self._deny(cmd), said), ([], ''))
