@@ -4101,6 +4101,7 @@ class Recorder:
         self._lines = {}           # tid -> fleetd-line entries of this run
         self._lines_since = None   # see lines_since
         self._file_problem = None
+        self._file_unwritten = set()  # tickets whose facts file is stale
         self.counts = collections.Counter()
         # Pull-request reads (slice 4a): the reader, the back-off of a pair
         # whose read failed ((tid, epoch, pair) -> (next read at, delay)),
@@ -9997,11 +9998,22 @@ class Recorder:
             if not self._facts_dir_ok():
                 return
             missing = (self._rev[tid] > 1 and not os.path.lexists(path))
+            # The writer answers with a result; it does not raise.
             try:
-                wf.write_atomic_path(path, text, mode=0o644)
-            except Exception:  # noqa: BLE001
+                problem = None
+                result = wf.write_atomic_path(path, text, mode=0o644)
+                if not result.ok:
+                    problem = str(result.reason)
+            except Exception as exc:  # noqa: BLE001
+                problem = type(exc).__name__
+            if problem is not None:
                 self.counts['file_write_failed'] += 1
+                if tid not in self._file_unwritten:
+                    self._file_unwritten.add(tid)
+                    self._log(f'facts file {path} not written ({problem}); '
+                              'the older file stays')
                 return
+            self._file_unwritten.discard(tid)
         if missing:
             self._queue_job(Job('note', tid, {
                 'topic': TOPIC_FILE_MISSING,
@@ -10009,8 +10021,10 @@ class Recorder:
 
     def _remove_file(self, tid):
         with self._file_lock:
+            self._file_unwritten.discard(tid)
             try:
-                if os.path.lexists(self._facts_path(tid)):
-                    wf.remove_path(self._facts_path(tid))
+                if (os.path.lexists(self._facts_path(tid))
+                        and not wf.remove_path(self._facts_path(tid)).ok):
+                    self.counts['file_remove_failed'] += 1
             except Exception:  # noqa: BLE001
                 self.counts['file_remove_failed'] += 1

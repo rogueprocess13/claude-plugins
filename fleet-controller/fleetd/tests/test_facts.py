@@ -969,6 +969,53 @@ class Recording(unittest.TestCase):
         self.assertEqual(env.notes_of(f.TOPIC_TERMINAL)[0]['outcome'],
                          'done')
 
+    def test_a_facts_file_that_is_not_written_is_counted_and_told(self):
+        # The writer answers with a result and does not raise: a refused
+        # write is counted, and one log line names the file while it lasts.
+        env = _Env(self)
+        rec = env.recorder()
+        rec.first_dispatch(TID, 1, env.obs(
+            [_line('META|autonomy|info|auto')], whole=True))
+        rec.drain_once()
+        path = env.facts_dir / f'{TID}.facts'
+        before = path.read_text()
+        refused = f.wf.Result(False, None, 'no-room')
+
+        def told():
+            return [line for line in env.lines if str(path) in line]
+        with mock.patch.object(f.wf, 'write_atomic_path',
+                               lambda *a, **k: refused):
+            rec._write_file(TID)
+            rec._write_file(TID)
+        self.assertEqual(rec.counts['file_write_failed'], 2)
+        self.assertEqual(len(told()), 1, env.lines)
+        self.assertIn('no-room', told()[0])
+        self.assertEqual(path.read_text(), before)
+        # A folder at the name: the real writer refuses, nothing raises.
+        path.unlink()
+        path.mkdir()
+        rec._write_file(TID)
+        self.assertEqual(rec.counts['file_write_failed'], 3)
+        self.assertEqual(env.notes_of(f.TOPIC_FILE_MISSING), [])
+        path.rmdir()
+        # Written again: nothing more is counted, and a later refusal is
+        # told again.
+        rec._write_file(TID)
+        self.assertNotEqual(path.read_text(), before)
+        self.assertEqual(rec.counts['file_write_failed'], 3)
+        with mock.patch.object(f.wf, 'write_atomic_path',
+                               lambda *a, **k: refused):
+            rec._write_file(TID)
+        self.assertEqual(len(told()), 2, env.lines)
+        with mock.patch.object(f.wf, 'remove_path',
+                               lambda *a, **k: refused):
+            rec._remove_file(TID)
+        self.assertEqual(rec.counts['file_remove_failed'], 1)
+        self.assertTrue(path.exists())
+        rec._remove_file(TID)
+        self.assertEqual(rec.counts['file_remove_failed'], 1)
+        self.assertFalse(path.exists())
+
     def test_render_keeps_values_to_one_word(self):
         facts = f.TicketFacts()
         facts.outcomes = ['Smooth', 'x\ny']
