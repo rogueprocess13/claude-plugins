@@ -94,8 +94,9 @@
 #      ${TMPDIR:-/tmp}, GIT_INDEX_FILE for that one call, removed after it,
 #      also when the call fails). The answer is the one plain git gives; the
 #      repository's index stays as it was, so a file whose timestamp moved
-#      is hashed again on every wrapped read. A copy that cannot be made is
-#      a refusal (exit 125). A split index is read through its shared file
+#      is hashed again on every wrapped read. A copy that cannot be made,
+#      or is not done at the time limit below, is a refusal (exit 125). A
+#      split index is read through its shared file
 #      in the repository and is never written (core.splitIndex=false for the
 #      call).
 #   `status` and a working-tree `diff` also get --ignore-submodules=dirty,
@@ -333,7 +334,19 @@ _control_git_tree_run() {
     # No index yet (a new repository): the private path stays absent, which
     # git reads as an empty index.
     if [ -e "$_cgx_idx" ]; then
-      if ! (umask 077 && cp -- "$_cgx_idx" "$_cgx_dir/index") 2>/dev/null; then
+      # The copy has the time limit of a wrapped call: what is at the
+      # index's place may never answer a read.
+      _cgx_limit=()
+      if command -v timeout >/dev/null 2>&1; then
+        _cgx_limit=(timeout -k 5 "$CONTROL_GIT_TIME_LIMIT")
+      fi
+      _cgx_crc=0
+      (umask 077 && ${_cgx_limit[@]+"${_cgx_limit[@]}"} cp -- "$_cgx_idx" "$_cgx_dir/index") 2>/dev/null || _cgx_crc=$?
+      if [ "$_cgx_crc" -eq 124 ] || [ "$_cgx_crc" -eq 137 ]; then
+        echo "control_git: not read: ${_cgx_cmd} reads the working tree and the copy of the index was stopped at the time limit of ${CONTROL_GIT_TIME_LIMIT} seconds" >&2
+        exit "$CONTROL_GIT_TREE_REFUSED"
+      fi
+      if [ "$_cgx_crc" -ne 0 ]; then
         echo "control_git: not read: ${_cgx_cmd} reads the working tree and the index could not be copied" >&2
         exit "$CONTROL_GIT_TREE_REFUSED"
       fi
