@@ -5258,53 +5258,6 @@ class CrashRecoveryTest(unittest.TestCase):
             sleeper.terminate()
             sleeper.wait(timeout=5)
 
-    def test_matching_start_ticks_adopt_despite_a_stepped_clock(self):
-        """The run record's start ticks are the exact start time of
-        /proc/<pid>/stat. When they match the live process, a wall clock
-        that was stepped back after the start (`started_at` reads as later
-        than the process start) does not make the worker foreign."""
-        from fleetd.supervisor import _pid_start_time, scan_registry
-
-        sleeper = self._spawn_sleeper(tid_marker='TST-A8')
-        try:
-            ahead = (datetime.now(timezone.utc) + timedelta(seconds=60))
-            run_file = self.workspace / 'TST-A8-run.json'
-            run_file.write_text(json.dumps({
-                'tid': 'TST-A8', 'pid': str(sleeper.pid), 'generation': 1,
-                'started_at': ahead.strftime('%Y-%m-%dT%H:%M:%SZ'),
-                'reason': 'test',
-                'start_ticks': str(_pid_start_time(sleeper.pid)),
-            }))
-            entries = scan_registry(self.workspace, verify_ownership=True)
-            self.assertEqual([e['tid'] for e in entries], ['TST-A8'])
-            self.assertTrue(run_file.exists(),
-                            "the live worker's run record must stay")
-        finally:
-            sleeper.terminate()
-            sleeper.wait(timeout=5)
-
-    def test_other_start_ticks_do_not_adopt_on_a_stepped_clock(self):
-        """Start ticks that are not the live process's change nothing: the
-        wall-clock comparison decides, as before."""
-        from fleetd.supervisor import _pid_start_time, scan_registry
-
-        sleeper = self._spawn_sleeper(tid_marker='TST-A9')
-        try:
-            ahead = (datetime.now(timezone.utc) + timedelta(seconds=60))
-            run_file = self.workspace / 'TST-A9-run.json'
-            run_file.write_text(json.dumps({
-                'tid': 'TST-A9', 'pid': str(sleeper.pid), 'generation': 1,
-                'started_at': ahead.strftime('%Y-%m-%dT%H:%M:%SZ'),
-                'reason': 'test',
-                'start_ticks': str(_pid_start_time(sleeper.pid) + 7),
-            }))
-            self.assertEqual(
-                scan_registry(self.workspace, verify_ownership=True), [])
-            self.assertFalse(run_file.exists())
-        finally:
-            sleeper.terminate()
-            sleeper.wait(timeout=5)
-
     def test_adopted_worker_older_than_the_window_can_be_killed(self):
         """An adopted worker keeps the start time of its run record, so the
         ownership check before a kill still passes when the worker was older

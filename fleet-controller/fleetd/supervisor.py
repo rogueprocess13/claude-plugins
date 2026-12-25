@@ -1165,10 +1165,7 @@ def scan_registry(state_dir, verify_ownership=False, only=None):
         # adopting a reused PID that happens to be alive.
         ownership_verified = True
         if verify_ownership and alive:
-            ownership_verified = _verify_pid_ownership(
-                pid, started_at, tid,
-                record_ticks=_spawn_backend.parse_start_ticks(
-                    data.get('start_ticks')))
+            ownership_verified = _verify_pid_ownership(pid, started_at, tid)
             if not ownership_verified:
                 # PID ownership cannot be confirmed — preserve the last-known
                 # generation, clear the stale entry, and do NOT adopt.
@@ -1260,8 +1257,7 @@ def _boot_time_epoch():
     return None
 
 
-def _verify_pid_ownership(pid, registry_started_at_iso, tid='',
-                          record_ticks=None):
+def _verify_pid_ownership(pid, registry_started_at_iso, tid=''):
     """Check whether `pid` plausibly belongs to the process described by the
     registry entry.
 
@@ -1271,11 +1267,6 @@ def _verify_pid_ownership(pid, registry_started_at_iso, tid='',
 
     A process whose start time is BEFORE the registry was written cannot be
     our worker — it's a PID that was reused.
-
-    `record_ticks`: the start ticks the run record holds. When they are the
-    live process's own, that is the exact start time and the wall-clock
-    comparison (which a stepped clock makes wrong) is not asked; the cmdline
-    check still is. Ticks that differ, or none, change nothing.
     """
     if pid == 0:
         return False
@@ -1283,9 +1274,6 @@ def _verify_pid_ownership(pid, registry_started_at_iso, tid='',
     start_ticks = _pid_start_time(pid)
     if start_ticks is None:
         return False  # can't read /proc — unsafe to claim ownership
-
-    if record_ticks is not None and record_ticks == start_ticks:
-        return _cmdline_contains(pid, tid)
 
     boot_epoch = _boot_time_epoch()
     clk_tck = os.sysconf(os.sysconf_names['SC_CLK_TCK'])
