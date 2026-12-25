@@ -1153,5 +1153,27 @@ class TheMainLoop(unittest.TestCase):
         sup._shutdown_event.wait.assert_called_once_with(timeout=7)
 
 
+class TextAtItsLimits(_Case):
+    """`docs/decision-interface.md`: "at most 4000 characters, no control
+    characters but line break and tab". The control characters are those
+    below U+0020 and U+007F to U+009F; the first character after them
+    (a no-break space) is text."""
+
+    def test_the_first_and_the_last_character_on_each_side(self):
+        h, page = self.plan_held()
+        shown = page.open()
+        for text in ('a\x7f', 'a\x80', 'a\x9f', 'a\x1f', 'x' * 4001):
+            with self.subTest(text[:8]):
+                self.refused(page.click(shown, 'reject', text), 400,
+                             'TEXT_INVALID')
+        self.assertEqual(self.decisions(h), [])
+        text = 'a\u00a0b~ \n\r\t' + 'x' * (dh.TEXT_LIMIT - 8)
+        self.assertEqual((len(text), dh.TEXT_LIMIT), (4000, 4000))
+        status, got = page.click(shown, 'reject', text)
+        self.assertEqual((status, got.get('recorded')), (200, True), got)
+        (record,) = self.decisions(h)
+        self.assertEqual(record['ext']['text'], text)
+
+
 if __name__ == '__main__':
     unittest.main()
