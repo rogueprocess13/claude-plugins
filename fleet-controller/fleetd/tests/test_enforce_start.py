@@ -1669,6 +1669,86 @@ class ClearHolds(_Case):
             h.sup.queue_waits_switch_remove()    # fleetd stops
             self.assertEqual(self.run_it(h)[:2], (0, ['T-1']))
 
+    def test_not_while_a_fleetd_holds_the_lock_of_the_store(self):
+        """A running fleetd holds a lock beside the store, whatever its
+        pidfile is and whether or not its switch file was written."""
+        h = self.harness()
+        self.hold(h, 'T-1', 'human')
+        path = store.lock_path(h.state_dir)
+        self.assertEqual(path.parent, store.store_path(h.state_dir).parent)
+        before = self.rows(h)
+        lock = sup_mod.StoreLock(path)
+        lock.acquire()                           # as `run` does at start
+        try:
+            for args in ((), ('--dry-run',)):
+                code, out, err = self.run_it(h, *args)
+                self.assertEqual((code, out), (3, []), args)
+                self.assertIn(str(path), err)
+            self.assertEqual(self.rows(h), before)
+        finally:
+            lock.release()                       # fleetd stops
+        self.assertEqual(self.run_it(h, '--dry-run')[:2], (0, ['T-1']))
+        self.assertEqual(self.run_it(h)[:2], (0, ['T-1']))
+
+    def test_a_fleetd_with_its_lock_elsewhere_does_not_start_meanwhile(self):
+        """The command holds the lock of the store while it writes, so a
+        fleetd that starts then stops, wherever its pidfile is."""
+        h = self.harness()
+        self.hold(h, 'T-1', 'human')
+        path = store.lock_path(h.state_dir)
+        self.assertFalse(path.exists())
+        self.assertEqual(self.run_it(h, '--dry-run')[0], 0)
+        self.assertFalse(path.exists())          # a dry run writes nothing
+        real, seen = store.FleetStore.clear_holds, []
+
+        def spy(*args, **kwargs):
+            starting = sup_mod.Supervisor(
+                state_dir=str(h.state_dir), spawn_enabled=False,
+                pidfile=str(h.root / 'elsewhere.pid'))
+            err = io.StringIO()
+            try:
+                with contextlib.redirect_stderr(err):
+                    starting.acquire_lock()
+                seen.append('started')
+                starting.release_lock()
+            except SystemExit:
+                seen.append(err.getvalue())
+                # The pidfile's lock was given back.
+                self.assertIsNone(starting._lock.hold_fd)
+            return real(*args, **kwargs)
+        with mock.patch.object(store.FleetStore, 'clear_holds', spy):
+            self.assertEqual(self.run_it(h)[:2], (0, ['T-1']))
+        self.assertEqual(len(seen), 1)
+        self.assertIn('Refusing to start', seen[0])
+        self.assertIn(str(path), seen[0])
+        # Afterwards it starts, and a second fleetd on this store does not.
+        first = sup_mod.Supervisor(state_dir=str(h.state_dir),
+                                   spawn_enabled=False,
+                                   pidfile=str(h.root / 'elsewhere.pid'))
+        second = sup_mod.Supervisor(state_dir=str(h.state_dir),
+                                    spawn_enabled=False,
+                                    pidfile=str(h.root / 'other.pid'))
+        first.acquire_lock()
+        try:
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            with contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit):
+                second.acquire_lock()
+            self.assertIsNone(second._lock.hold_fd)
+        finally:
+            first.release_lock()
+        second.acquire_lock()
+        second.release_lock()
+
+    def test_a_lock_of_the_store_that_cannot_be_looked_at(self):
+        h = self.harness()
+        self.hold(h, 'T-1', 'human')
+        store.lock_path(h.state_dir).symlink_to(h.root / 'elsewhere')
+        for args in ((), ('--dry-run',)):
+            self.assertEqual(self.run_it(h, *args)[0], 3, args)
+        self.assertFalse((h.root / 'elsewhere').exists())
+        self.assertTrue(sup_mod._store_ticket_is_held(h.state_dir, 'T-1'))
+
     def test_a_switch_file_and_no_fleetd(self):
         """A switch file a crash left names a process that is gone, and one
         that is no file cannot be looked at."""

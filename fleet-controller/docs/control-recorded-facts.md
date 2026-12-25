@@ -597,7 +597,11 @@ after fleetd's hold pass (exit 1, nothing cleared, when that mark cannot be
 written). Exit 3: a fleetd runs, or that
 is not known. Exit 4: there is no store in that directory. Run it as the owner
 of the state directory, and do not start fleetd meanwhile: it would find its
-lock taken and stop.
+lock taken and stop. The command looks at the pidfile's places, at fleetd's
+switch file and at the lock of the store (`fleet-state.db.lock` beside the
+store), which a running fleetd holds whatever its pidfile is, and it holds
+that lock itself while it writes. A fleetd from before that lock, started
+with a pidfile at another place and with no switch file, is not found.
 
 **The ledger is kept and the state directory is lost.** A worker's generation
 goes on from the highest one in the ledger. Each ticket waits for a person's
