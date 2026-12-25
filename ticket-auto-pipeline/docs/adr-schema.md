@@ -166,7 +166,8 @@ requires, strictly in order:
 5. Only then, the previous ADR's transition to `superseded`.
 
 `adr-check.sh` detects a body change to an Accepted ADR with no
-corresponding supersession and reports it as an immutability violation —
+corresponding supersession, while the change is not yet committed (see
+[Enforcement](#enforcement)), and reports it as an immutability violation —
 this holds regardless of the editor's intent, including a well-meant
 wording fix. A wording improvement to an Accepted ADR still requires a
 superseding ADR; there is no "cosmetic edit" exception.
@@ -226,15 +227,20 @@ places, each covering different content:
    commit outright on an `ACCEPTED_ADR_MODIFIED` finding.
 3. **The wiki repo's own CI**, if it adopts
    [the template](wiki-repo-ci-template.yml), runs it against every push and
-   pull request to that repo — unlike `wiki-verify.sh`'s non-blocking
+   pull request to that repo. There it finds only what the files themselves
+   show (schema, ids, sections, reciprocity, hedging): the three history
+   checks (transition, new-ADRs-are-Proposed, immutability) compare the
+   working tree with the last commit, and in a CI checkout the two are the
+   same. Unlike `wiki-verify.sh`'s non-blocking
    posture inside this pipeline (no safe fallback tier below a structural
    warn — design.md D13), a schema violation caught in the wiki repo's own
    CI has an obvious safe response: don't merge it.
 
 **The accepted gap:** `WIKI_ROOT` is a separate repository this repo's CI
 does not check out and cannot gate. A hand edit committed directly to the
-wiki repo, outside `wiki-maintenance` and without that repo adopting (3),
-reaches `WIKI_ROOT` unguarded — no `adr-check.sh` run sees it until the next
+wiki repo, outside `wiki-maintenance`, reaches `WIKI_ROOT` unguarded for
+the history checks even when that repo adopts (3), and for every check when
+it does not — no `adr-check.sh` run sees it until the next
 `wiki-maintenance` run's Step 4, which checks the state left behind, not the
 edit that produced it. Closing this fully would mean content-hash sealing
 (reusing `grill-me/lib/grill-seal.sh`'s canonicalisation) — deferred until
