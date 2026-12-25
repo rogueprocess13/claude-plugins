@@ -1094,6 +1094,100 @@ test_hand_run_without_a_manifest_is_silent() {
   return $ok
 }
 
+# ── one ticket per session: the claim's age and the other run's log ────────
+# session-single-flight.sh's header: a claim held by another ticket blocks
+# only while it "was written within TICKET_TMP_TTL_MIN minutes (default
+# 1440)" and that ticket's log "exists and its last `META|run-id` line has no
+# `META|outcome` line after it". Each case below is one side of one of those.
+
+# _ssf_try <session> <ticket> [VAR=value] — prints the preamble's exit code.
+_ssf_try() {
+  local sid="$1" tid="$2" rc=0
+  shift 2
+  env "$@" CLAUDE_CODE_SESSION_ID="$sid" bash -c 'cd "$1" && bash "$1/lib/ticket-preamble.sh" TICKET_ID="$2" PROJECT_DIR="$1" SKIP_PREFLIGHT=true NEW_RUN=true' _ "$_SANDBOX" "$tid" >/dev/null 2>&1 </dev/null || rc=$?
+  echo "$rc"
+}
+
+test_session_single_flight_missing_log_hands_the_session_on() {
+  _sandbox_new
+  local claim="$TICKET_TMP_DIR/ticket-auto-session-sess-910-ctx.txt" ok=0 rc
+  [ "$(_ssf_try sess-910 TEST-PRE-58)" = 0 ] || ok=1
+  rm -f "$_SANDBOX/logs/TEST-PRE-58-pipeline.log"
+  rc=$(_ssf_try sess-910 TEST-PRE-59)
+  { [ "$rc" = 0 ] && grep -qx 'TICKET_ID=TEST-PRE-59' "$claim"; } || {
+    ok=1
+    echo "missing log: rc=$rc" >&2
+  }
+  _sandbox_rm
+  rm -f "$TICKET_TMP_DIR"/ticket-auto-session-*
+  return $ok
+}
+
+# _ssf_run_open itself, sourced from the real file. Only wz_view (the
+# worker-zone view of a two-user deployment, which this host is not) is
+# replaced, and only for the refused case.
+test_ssf_run_open_log_states() {
+  local d ok=0
+  d=$(mktemp -d)
+  printf '%s\n' '2026-01-01T00:00:00Z|META|schema|info|1' \
+    '2026-01-01T00:00:01Z|META|run-id|info|r1' >"$d/open.log"
+  printf '%s\n' '2026-01-01T00:00:01Z|META|run-id|info|r1' \
+    '2026-01-01T00:00:02Z|META|outcome|info|done' >"$d/finished.log"
+  printf '%s\n' '2026-01-01T00:00:01Z|META|run-id|info|r1' \
+    '2026-01-01T00:00:02Z|META|outcome|info|held: gate' \
+    '2026-01-01T00:00:03Z|META|run-id|info|r2' >"$d/reopened.log"
+  printf '%s\n' '2026-01-01T00:00:00Z|META|schema|info|1' \
+    '2026-01-01T00:00:02Z|APPRAISE|appraise|waiting|x' >"$d/norun.log"
+  (
+    # shellcheck source=/dev/null
+    source "$LIB_DIR/session-single-flight.sh"
+    _ssf_run_open "$d/open.log" || exit 11
+    ! _ssf_run_open "$d/finished.log" || exit 12
+    _ssf_run_open "$d/reopened.log" || exit 13
+    ! _ssf_run_open "$d/norun.log" || exit 14
+    ! _ssf_run_open "$d/absent.log" || exit 15
+    # A view that is refused says nothing about the run: it counts as open,
+    # for a finished log too, so the second ticket is refused, never let in.
+    wz_view() {
+      _WZ_PATH=/dev/null/refused
+      return 1
+    }
+    _ssf_run_open "$d/finished.log" || exit 16
+    _ssf_run_open "$d/absent.log" || exit 17
+  ) </dev/null || {
+    ok=1
+    echo "_ssf_run_open case $?" >&2
+  }
+  rm -rf "$d"
+  return $ok
+}
+
+test_session_single_flight_refused_view_blocks() {
+  # The whole claim with a refused view of the other ticket's finished log.
+  local d rc=0 ok=0
+  d=$(mktemp -d)
+  mkdir -m 700 "$d/tmp"
+  printf '%s\n' '2026-01-01T00:00:01Z|META|run-id|info|r1' \
+    '2026-01-01T00:00:02Z|META|outcome|info|done' >"$d/A.log"
+  (
+    export TICKET_TMP_DIR="$d/tmp" CLAUDE_CODE_SESSION_ID=sess-911
+    # shellcheck source=/dev/null
+    source "$LIB_DIR/session-single-flight.sh"
+    session_single_flight_claim TEST-PRE-60 "$d/A.log" || exit 21
+    wz_view() {
+      _WZ_PATH=/dev/null/refused
+      return 1
+    }
+    session_single_flight_claim TEST-PRE-61 "$d/B.log" 2>/dev/null
+  ) </dev/null || rc=$?
+  { [ "$rc" -eq 7 ] && grep -qx 'TICKET_ID=TEST-PRE-60' "$d/tmp/ticket-auto-session-sess-911-ctx.txt"; } || {
+    ok=1
+    echo "refused view: rc=$rc" >&2
+  }
+  rm -rf "$d"
+  return $ok
+}
+
 _run "writes env file, log and branch context" test_writes_env_file_log_and_branch_context
 _run "env BASE_BRANCH is the default base (#817)" test_env_base_branch_is_the_default
 _run "no env BASE_BRANCH falls back to develop" test_no_env_base_branch_falls_back_to_develop
@@ -1144,6 +1238,9 @@ _run "hand run with an open blocker warns and goes on" test_hand_run_with_an_ope
 _run "hand run with every blocker done writes nothing" test_hand_run_with_every_blocker_done_is_silent
 _run "no blocker warning inside fleetd or without NEW_RUN" test_blocker_warning_never_inside_fleetd
 _run "hand run without a manifest writes nothing" test_hand_run_without_a_manifest_is_silent
+_run "one ticket per session: a claim whose log is gone passes on" test_session_single_flight_missing_log_hands_the_session_on
+_run "_ssf_run_open: open, finished, reopened, no run, no log, refused view" test_ssf_run_open_log_states
+_run "one ticket per session: a refused view of the other log blocks" test_session_single_flight_refused_view_blocks
 
 echo ""
 echo "ticket-preamble: $PASS passed, $FAIL failed"
