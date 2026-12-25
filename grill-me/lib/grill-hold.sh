@@ -34,7 +34,7 @@
 #
 # grill_answers_fold exit codes (same meanings as ticket-planner's intake):
 #   0 folded, or this exact file was already folded (no-op)
-#   1 could not run
+#   1 could not run (FOLD_BUSY: another fold holds the work directory) — nothing written
 #   2 rejected (malformed, UNSUPPORTED_SCHEMA_VERSION, UNKNOWN_QUESTION_ID,
 #     ROLE_NOT_PERMITTED, INVALID_VALUE) — nothing written
 #   3 ROUND_ALREADY_ANSWERED
@@ -47,6 +47,8 @@
 
 GRILL_ANSWERS_SCHEMA_MAJOR=1
 GRILL_ANSWER_MAX_BYTES=4096
+# How long a fold waits for another fold of the same work directory.
+GRILL_FOLD_LOCK_WAIT_SECS=30
 
 # Run telemetry (#631, lib/grill-telemetry.sh): silent, best effort, never
 # changes a return code. Inactive outside a Claude Code session.
@@ -372,19 +374,41 @@ _grill_reject() {
 # The fold runs under a lock on the work directory itself (flock on a
 # descriptor of the directory, so no lock file is left in it). The check for
 # an earlier answer and the writes are then one step: of two different files
-# for one round, one folds and the other gets ROUND_ALREADY_ANSWERED. Where
-# flock is missing or the lock cannot be taken, the fold runs without it.
+# for one round, one folds and the other gets ROUND_ALREADY_ANSWERED.
+# The wait for the lock is bounded (GRILL_FOLD_LOCK_WAIT_SECS): when another
+# fold still holds it after that, this one is refused with exit 1 FOLD_BUSY
+# and nothing written; it never folds beside the holder. Where flock is not
+# installed, or the directory cannot be locked at all, the fold runs without
+# a lock and says so in one stderr line.
 grill_answers_fold() {
   local work_dir="${1:-}" fd rc=0
-  if [ -d "$work_dir" ] && command -v flock >/dev/null 2>&1 &&
-    { exec {fd}<"$work_dir"; } 2>/dev/null; then
-    if flock -x "$fd" 2>/dev/null; then
+  if [ ! -d "$work_dir" ]; then
+    _grill_answers_fold_locked "$@"
+    return
+  fi
+  if ! command -v flock >/dev/null 2>&1; then
+    echo "grill-me: flock is not installed — folding without a lock; send one answers file at a time" >&2
+    _grill_answers_fold_locked "$@"
+    return
+  fi
+  # flock exits 1 when the wait ran out; any other failure (the directory
+  # cannot be opened, the file system has no locks) is not a holder.
+  local lock_rc=0
+  if { exec {fd}<"$work_dir"; } 2>/dev/null; then
+    flock -x -w "$GRILL_FOLD_LOCK_WAIT_SECS" "$fd" 2>/dev/null || lock_rc=$?
+    if [ "$lock_rc" -eq 1 ]; then
+      exec {fd}<&-
+      echo "FOLD_BUSY: another fold holds ${work_dir} (waited ${GRILL_FOLD_LOCK_WAIT_SECS}s) — nothing folded; send the same file again later" >&2
+      return 1
+    fi
+    if [ "$lock_rc" -eq 0 ]; then
       _grill_answers_fold_locked "$@" || rc=$?
       exec {fd}<&-
       return "$rc"
     fi
     exec {fd}<&-
   fi
+  echo "grill-me: ${work_dir} cannot be locked — folding without a lock; send one answers file at a time" >&2
   _grill_answers_fold_locked "$@"
 }
 

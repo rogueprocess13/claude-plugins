@@ -404,8 +404,66 @@ if command -v flock >/dev/null 2>&1; then
   else
     fail "the fold leaves no lock file in the work dir" "$(find "$W" -name '*lock*')"
   fi
+
+  # Another fold holds the lock and does not let go: this one waits for the
+  # bound, then refuses. It never folds without the lock.
+  new_work held
+  grill_hold_emit "$W" 1 3 >/dev/null
+  answers "$SCRATCH/held.json" 1 client "r1-q1=finance analysts" "r1-q2=under a minute"
+  before=$(snapshot "$W")
+  exec {held_fd}<"$W"
+  flock -x "$held_fd"
+  (
+    GRILL_FOLD_LOCK_WAIT_SECS=1
+    grill_answers_fold "$W" "$SCRATCH/held.json" >/dev/null 2>"$SCRATCH/held.err"
+    echo $? >"$SCRATCH/held.rc"
+  ) &
+  held_pid=$!
+  for ((i = 0; i < 40; i++)); do
+    kill -0 "$held_pid" 2>/dev/null || break
+    sleep 0.2
+  done
+  if kill -0 "$held_pid" 2>/dev/null; then
+    pkill -P "$held_pid" 2>/dev/null
+    kill "$held_pid" 2>/dev/null
+    fail "a held lock: the fold refuses after the bound, nothing written" "still waiting after 8s"
+  elif [ "$(cat "$SCRATCH/held.rc" 2>/dev/null)" = "1" ] && grep -q '^FOLD_BUSY: ' "$SCRATCH/held.err" &&
+    [ "$(snapshot "$W")" = "$before" ]; then
+    pass "a held lock: the fold refuses after the bound, nothing written"
+  else
+    fail "a held lock: the fold refuses after the bound, nothing written" "rc=$(cat "$SCRATCH/held.rc" 2>/dev/null) err=$(cat "$SCRATCH/held.err")"
+  fi
+  wait "$held_pid" 2>/dev/null
+  exec {held_fd}<&-
+  out=$(grill_answers_fold "$W" "$SCRATCH/held.json" 2>&1)
+  [[ "$out" == *"GRILL_ANSWERS_FOLDED round=1"* ]] && pass "the lock released: the same file folds" ||
+    fail "the lock released: the same file folds" "$out"
 else
   echo "  SKIP two files for one round (no flock on this machine)"
+fi
+
+# No flock on the machine: the fold still runs, and says that it is not locked.
+new_work noflock
+grill_hold_emit "$W" 1 3 >/dev/null
+answers "$SCRATCH/noflock.json" 1 client "r1-q1=finance analysts" "r1-q2=under a minute"
+NOFLOCK_PATH=""
+i=0
+IFS=: read -r -a path_dirs <<<"$PATH"
+for d in "${path_dirs[@]}"; do
+  [ -d "$d" ] || continue
+  i=$((i + 1))
+  mkdir -p "$SCRATCH/bin$i"
+  ln -s "$d"/* "$SCRATCH/bin$i/" 2>/dev/null
+  rm -f "$SCRATCH/bin$i/flock"
+  NOFLOCK_PATH="${NOFLOCK_PATH:+$NOFLOCK_PATH:}$SCRATCH/bin$i"
+done
+out=$(PATH="$NOFLOCK_PATH" grill_answers_fold "$W" "$SCRATCH/noflock.json" 2>"$SCRATCH/noflock.err")
+rc=$?
+if [ "$rc" -eq 0 ] && [[ "$out" == *"GRILL_ANSWERS_FOLDED round=1"* ]] &&
+  [ "$(grep -c 'flock' "$SCRATCH/noflock.err")" = "1" ] && grep -q 'without a lock' "$SCRATCH/noflock.err"; then
+  pass "no flock installed: the fold runs and prints one line that says so"
+else
+  fail "no flock installed: the fold runs and prints one line that says so" "rc=$rc err=$(cat "$SCRATCH/noflock.err")"
 fi
 
 echo ""
