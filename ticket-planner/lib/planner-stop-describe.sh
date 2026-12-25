@@ -510,7 +510,7 @@ _planner_stop_crosscheck_codes() {
 # The codes of a `ready` object that still count after its waivers: the
 # rule of ticket-auto-pipeline's manifest-write.sh (_MANIFEST_JQ_UNWAIVED),
 # as the same jq line (the key `*`, a legacy waiver, waives every code but
-# BODY_DRIFT and BODY_UNVERIFIED). Held equal by
+# BODY_DRIFT, BODY_UNVERIFIED and FLAG_NEEDS_INFO). Held equal by
 # lib/tests/test-planner-readiness-waiver.sh.
 _PLANNER_STOP_JQ_UNWAIVED='def unwaived: ((.waived // {}) | keys) as $w | (.missing // []) as $m | if ($w | index("*")) != null then [$m[] | select(. == "BODY_DRIFT" or . == "BODY_UNVERIFIED" or . == "FLAG_NEEDS_INFO")] else $m - $w end;'
 

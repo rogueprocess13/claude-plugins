@@ -1260,8 +1260,10 @@ set_ticket_readiness() {
 # that already has a `ready` object, checked under the manifest lock: a
 # ticket that was ever scanned or seeded cannot get the wildcard through
 # any function of this file. rc 1: no manifest, or the write failed.
-# This stops a mistaken call and a caller that only runs the libs. It does
-# not stop a process that writes the manifest file itself.
+# This stops a mistaken call. A caller that runs the libs can still seed a
+# manifest that has no `ready` object yet (the backfill is told apart only
+# by the function it calls), and a process that writes the manifest file
+# itself is not stopped.
 seed_ticket_legacy_readiness() {
   local tid="$1"
   local manifest_path
