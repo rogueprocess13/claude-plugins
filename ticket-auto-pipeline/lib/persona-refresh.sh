@@ -269,7 +269,7 @@ cmd_apply() {
   [ -s "$tmp" ] || die "refusing to write empty content to $file"
 
   # Validate: new content must have valid YAML frontmatter delimiters
-  grep -q '^---$' "$tmp" || die "new content missing opening frontmatter (---)"
+  [ "$(head -n 1 "$tmp")" = "---" ] || die "new content missing opening frontmatter (---)"
 
   # Atomic replace
   mv "$tmp" "$file"

@@ -254,6 +254,24 @@ refused "unknown command" "unknown command: frob" run2 frob
 refused "bump needs a file" "bump requires" run2 bump
 refused "apply needs a file" "apply requires" run2 apply
 
+# 16. apply refuses content with no opening frontmatter: no `---` line at
+#     all, and a `---` line that is only a rule further down in the body
+persona "version: 1"
+rc=0
+printf 'body\nmore\n' | run2 apply "$P" >/dev/null 2>"$TMP/err" || rc=$?
+if [ "$rc" -eq 1 ] && grep -q 'missing opening frontmatter' "$TMP/err" && unchanged; then
+  ok "apply refuses content with no --- line"
+else
+  nok "apply refuses content with no --- line (rc=$rc)"
+fi
+rc=0
+printf 'body\n---\nmore\n' | run2 apply "$P" >/dev/null 2>"$TMP/err" || rc=$?
+if [ "$rc" -eq 1 ] && grep -q 'missing opening frontmatter' "$TMP/err" && unchanged; then
+  ok "apply refuses content whose only --- line is a rule in the body"
+else
+  nok "apply refuses content whose only --- line is a rule in the body (rc=$rc): $(head -3 "$P" | tr '\n' '|')"
+fi
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
