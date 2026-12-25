@@ -265,6 +265,31 @@ grep -q '|MAINTENANCE|wiki-commit|skip|WIKI_ROOT lock not re-acquired (rc 3) —
   _ok "other ticket's lock kept, nothing committed" || _ko "holder=$NEW_HOLDER head=$NEW_HEAD rc=$NEW_RC"
 _ws_rm
 
+# Our lock was broken as stale by another ticket, which then released it: the
+# acquire in finalize succeeds, but as a new lock whose baseline already holds
+# this run's edits. Nothing of them is committed, and that is logged.
+_ws_new
+_acquire
+printf 'a fixed\n' >"$WIKI/flows/a.md"
+echo "$TID 1000" >"$WIKI/.git/wiki-maintenance.lock.d/owner"
+bash "$LIB/wiki-lock.sh" acquire --wiki-root "$WIKI" --ticket T-2 >/dev/null
+bash "$LIB/wiki-lock.sh" release --wiki-root "$WIKI" --ticket T-2 >/dev/null
+: >"$TAP_LOG"
+_run_new "$WIKI"
+[ "$(grep -c '|MAINTENANCE|wiki-commit|skip|WIKI_ROOT lock not re-acquired (taken new: acquired) — edits made before this step are not committed$' "$TAP_LOG")" = 1 ] &&
+  _ok "lock lost and taken new: logs a skip" || _ko "lock lost and taken new: logs a skip: $(cat "$TAP_LOG")"
+[ "$NEW_HEAD" = init ] && [ "$NEW_RC" = 0 ] && [ -z "$NEW_HOLDER" ] &&
+  _ok "lock lost and taken new: nothing committed, lock released" || _ko "head=$NEW_HEAD rc=$NEW_RC holder=$NEW_HOLDER"
+_ws_rm
+
+# A lock this run still holds logs no such line.
+_ws_new
+root=$(_case committed)
+_run_new "$root"
+! grep -q 'lock not re-acquired' "$TAP_LOG" &&
+  _ok "lock still held: no skip line" || _ko "lock still held: $(cat "$TAP_LOG")"
+_ws_rm
+
 # --log-file wins over TAP_LOG.
 _ws_new
 root=$(_case empty_root)

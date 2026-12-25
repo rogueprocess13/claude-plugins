@@ -15,7 +15,12 @@
 #   1. not configured  -> wiki-commit|skip|WIKI_ROOT not configured or not a git repo
 #   2. `wiki-lock.sh acquire` (refreshes the lock's age). Not 0 -> another run
 #      broke the lock as stale: wiki-commit|skip|WIKI_ROOT lock not re-acquired
-#      (rc N) — commit skipped, and go to the release.
+#      (rc N) — commit skipped, and go to the release. 0 with a status other
+#      than `reacquired` -> the lock was lost and is taken new, so its
+#      baseline already lists this run's edits: step 4 still runs (it commits
+#      the --include files only), then wiki-commit|skip|WIKI_ROOT lock not
+#      re-acquired (taken new: <status>) — edits made before this step are
+#      not committed.
 #   3. adr-check.sh, only when R has a decisions/ store (no store, nothing to
 #      check — the same skip wiki-verify.sh makes): ACCEPTED_ADR_MODIFIED ->
 #      wiki-commit|fail|… commit refused, lock released, exit 1 (no integrity
@@ -189,8 +194,11 @@ if [ -z "$_WF_ROOT" ] || [ ! -d "$_WF_ROOT/.git" ]; then
   echo "WARNING: WIKI_ROOT not configured or not a git repo — skipping wiki commit" >&2
   _wf_plog wiki-commit skip "WIKI_ROOT not configured or not a git repo"
 else
-  _acq_rc=0
-  bash "$_wlock" acquire --wiki-root "$_WF_ROOT" --ticket "$_WF_TID" --log-file "${_WF_LOG:-${TAP_LOG:-}}" >/dev/null || _acq_rc=$?
+  _acq_rc=0 _acq_st=""
+  _acq_out=$(bash "$_wlock" acquire --wiki-root "$_WF_ROOT" --ticket "$_WF_TID" --log-file "${_WF_LOG:-${TAP_LOG:-}}") || _acq_rc=$?
+  while IFS= read -r _acq_line; do
+    case "$_acq_line" in WIKI_LOCK_STATUS=*) _acq_st="${_acq_line#WIKI_LOCK_STATUS=}" ;; esac
+  done <<<"$_acq_out"
   if [ "$_acq_rc" -ne 0 ]; then
     echo "WARNING: WIKI_ROOT lock not re-acquired by $_WF_TID (rc $_acq_rc) — skipping wiki commit" >&2
     _wf_plog wiki-commit skip "WIKI_ROOT lock not re-acquired (rc $_acq_rc) — commit skipped"
@@ -237,6 +245,14 @@ else
       --include .wiki-manifest.json --include app/navigation.md \
       --include app/knowledge.md "${_wf_adr_args[@]}" --exclude core) || _wcommit_rc=$?
     [ -z "$_wcommit_out" ] || printf '%s\n' "$_wcommit_out"
+    # Rc 0 from the acquire is not "still my lock": acquired / stale-broken is
+    # a new lock, whose baseline already lists what this run edited.
+    case "$_acq_st:$_wcommit_rc" in
+    acquired:[06] | stale-broken:[06])
+      echo "WARNING: WIKI_ROOT lock was not held by $_WF_TID before this step (taken new: $_acq_st) — earlier edits are not committed" >&2
+      _wf_plog wiki-commit skip "WIKI_ROOT lock not re-acquired (taken new: $_acq_st) — edits made before this step are not committed"
+      ;;
+    esac
     case "$_wcommit_rc" in
     0) ;;
     6) echo "Nothing of this run's to commit in WIKI_ROOT — skipping commit." ;;
