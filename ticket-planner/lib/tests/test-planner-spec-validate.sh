@@ -61,6 +61,29 @@ for shape in '["x"]' '"str"' '7'; do
   fi
 done
 
+# planner_spec_validate_all: a specs directory with nothing to validate is
+# not a pass (the header: it validates that every spec file is well formed).
+export REPOS_ROOT="${WORK}/repos"
+SPECS="${REPOS_ROOT}/.ticket-auto/initiatives/INIT-1-1000/artifacts/specs"
+mkdir -p "$SPECS"
+printf '# Index\n' >"${SPECS}/INDEX.md"
+out=$(planner_spec_validate_all INIT-1-1000 2>&1)
+rc=$?
+if [ "$rc" -eq 1 ] && grep -q "no spec files" <<<"$out"; then
+  pass "a specs directory with only INDEX.md fails"
+else
+  fail "a specs directory with only INDEX.md fails" "rc=${rc} out=${out}"
+fi
+write_spec good "$GOOD"
+cp "${WORK}/good.md" "${SPECS}/spec-1.md"
+out=$(planner_spec_validate_all INIT-1-1000 2>&1)
+rc=$?
+if [ "$rc" -eq 0 ] && grep -q "1 passed, 0 failed out of 1" <<<"$out"; then
+  pass "a specs directory with one good spec passes"
+else
+  fail "a specs directory with one good spec passes" "rc=${rc} out=${out}"
+fi
+
 echo ""
 echo "=== planner spec validate: $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]

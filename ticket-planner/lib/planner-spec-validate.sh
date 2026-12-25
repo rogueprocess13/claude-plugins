@@ -8,7 +8,8 @@
 #
 # Usage:
 #   planner_spec_validate_all <initiative_id>
-#     Returns: 0 if all spec files pass, 1 if any fail (reports each failure).
+#     Returns: 0 if all spec files pass, 1 if any fail (reports each failure)
+#     or the directory holds no spec file.
 #
 #   planner_spec_validate_one <spec_file>
 #     Returns: 0 if spec passes, 1 if it fails.
@@ -80,7 +81,7 @@ planner_spec_validate_one() {
 
 # Validate all spec files in an initiative's artifacts/specs/ directory.
 # Usage: planner_spec_validate_all <initiative_id>
-# Returns: 0 if all pass, 1 if any fail.
+# Returns: 0 if all pass, 1 if any fail or there is none.
 planner_spec_validate_all() {
   local initiative_id="$1"
   local repos_root="${REPOS_ROOT:-}"
@@ -110,6 +111,11 @@ planner_spec_validate_all() {
       failed=$((failed + 1))
     fi
   done
+
+  if [ "$total" -eq 0 ]; then
+    echo "planner-spec-validate: no spec files in $specs_dir" >&2
+    return 1
+  fi
 
   echo "planner-spec-validate: $passed passed, $failed failed out of $total spec files"
   return $((failed > 0 ? 1 : 0))
