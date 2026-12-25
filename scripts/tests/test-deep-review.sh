@@ -375,6 +375,36 @@ _assert "numbers: findings kept, P0, P1 and mutants survived / run of a unit, in
 _assert "numbers: a unit with no finding and no judged mutant has zeros and a dash" _has "$S9/README.md" '| ub | 0 | 0 | 0 | - |'
 _assert "numbers: one row per unit, in the order of the unit ids" [ "$(sed -n '/^## Numbers per unit/,/^## /p' "$S9/README.md" | grep -c '^| u[ab] |')" -eq 2 ]
 
+# ── Case 10: only the review runs of this call name the units of a report ───
+# ua: both reviews ran. ub: this call has only a verify row for it, and an
+# earlier call's res/ file says its review ran. uc: its review did not run,
+# its verify row says ok.
+S10="$WORK/out10"
+mkdir -p "$S10/res" "$WORK/kit10"
+cp "$WORK/kit/units.tsv" "$WORK/kit10/units.tsv"
+_row uc 'unit c' analyzer 'docs/*' >>"$WORK/kit10/units.tsv"
+: >"$WORK/kit10/cross.tsv"
+{
+  _row ua.analyzer review ok 0
+  _row ua.analyzer verify ok 0
+  _row ua.qa review ok 0
+  _row ua.qa verify ok 0
+  _row ub.analyzer verify ok 0
+  _row uc.analyzer review not_run:malformed -
+  _row uc.analyzer verify ok 0
+} >"$S10/results.tsv"
+_row ub.analyzer review ok 0 >"$S10/res/ub.analyzer.review.tsv"
+DEEP_REVIEW_KIT="$WORK/kit10" python3 "$DRLIB" --root "$R" synth --out "$S10" --state "$WORK/state10" --sha "$(git -C "$R" rev-parse HEAD)" --date 2099-03-01 >/dev/null 2>"$WORK/err"
+_assert "review runs only: synth on a hand-written folder runs ($(head -2 "$WORK/err" | tr '\n' ' '))" [ $? -eq 0 ]
+sed -n '/^## Numbers per unit/,/^## /p' "$S10/README.md" >"$WORK/numbers10"
+_assert "review runs only: a unit whose reviews ran has a numbers row" _has "$WORK/numbers10" '| ua |'
+_assert "review runs only: a unit whose review did not run has a numbers row too" _has "$WORK/numbers10" '| uc |'
+_assert "review runs only: a verify row alone gives a unit no numbers row" _hasnt "$WORK/numbers10" '| ub |'
+_assert "review runs only: the numbers table has those two rows and no other" [ "$(grep -c '^| u' "$WORK/numbers10")" -eq 2 ]
+_assert "review runs only: the unit whose reviews ran is recorded as reviewed" grep -q '^ua	' "$WORK/state10/baseline.tsv"
+_assert "review runs only: a verify row alone does not move a unit's baseline" bash -c '! grep -q "^ub	" "$1"' _ "$WORK/state10/baseline.tsv"
+_assert "review runs only: a review that did not run does not move it either, whatever its verify row says" bash -c '! grep -q "^uc	" "$1"' _ "$WORK/state10/baseline.tsv"
+
 echo
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
