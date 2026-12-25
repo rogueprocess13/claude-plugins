@@ -131,6 +131,47 @@ test_severity_3_restart_path_is_unaffected_by_the_kill_reason_change() {
   return $ok
 }
 
+# FLEET_DRY_RUN=true: "interventions logged, not executed". The dry run of
+# fleet_restart_pipeline writes nothing, so a restart-intent marker in the log
+# is one an earlier real restart left: it is no reason to queue a worker.
+# The real fleet_restart_pipeline runs here; only the detector is a stand-in.
+test_dry_run_severity_3_queues_no_restart() {
+  local tmpdir ok=0
+  tmpdir=$(mktemp -d)
+  local queue_file="${tmpdir}/fleet-test-dry-spawn-queue.jsonl"
+  local log_file="${tmpdir}/T-4-pipeline.log"
+  printf '%s\n' \
+    "2026-07-07T10:00:00Z|META|run-id|info|r1" \
+    "2026-07-07T10:00:01Z|META|fleet-restart-marker|info|restart-intent auto-restart" \
+    "2026-07-07T10:05:00Z|IMPLEMENT|implement|start|" >"$log_file"
+  local before
+  before=$(cat "$log_file")
+  (cd "$LIB_DIR/.." && FLEET_LOG_FILE=/dev/null FLEET_HB_LOG_FILE=/dev/null \
+    FLEET_DRY_RUN=true FLEET_AUTO_RESTART=true FLEET_INSTANCE_ID=test-dry \
+    FLEET_STATE_DIR="$tmpdir" bash -c '
+      unset FLEET_CONTROL_STATE_DIR
+      source "'"$LIB_DIR"'/fleet-monitor.sh"
+      fleet_detect_all() {
+        echo "{\"pipelines\":[{\"tid\":\"T-4\",\"severity\":3,\"anomalies\":\"stall(S3)\"}]}"
+      }
+      fleet_monitor_cycle "'"$tmpdir"'"
+    ') >"$tmpdir/out" 2>&1 || true
+  grep -q 'DRY-RUN\] would RESTART ticket T-4' "$tmpdir/out" || {
+    echo "the cycle never reached the dry run of the restart" >&2
+    ok=1
+  }
+  [ ! -s "$queue_file" ] || {
+    echo "a dry run queued a worker: $(cat "$queue_file")" >&2
+    ok=1
+  }
+  [ "$(cat "$log_file")" = "$before" ] || {
+    echo "a dry run wrote the pipeline log" >&2
+    ok=1
+  }
+  rm -rf "$tmpdir"
+  return "$ok"
+}
+
 # ── Spawn queue tests ──────────────────────────────────────────────────────────
 
 test_spawn_queue_writes_valid_json() {
@@ -559,7 +600,8 @@ for fn in \
   test_stop_file_pinger_watchdog_agree_on_dir \
   test_severity_2_kill_carries_the_stall_anomaly \
   test_non_stall_kill_reason_is_unchanged_in_shape \
-  test_severity_3_restart_path_is_unaffected_by_the_kill_reason_change; do
+  test_severity_3_restart_path_is_unaffected_by_the_kill_reason_change \
+  test_dry_run_severity_3_queues_no_restart; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
 done

@@ -361,8 +361,10 @@ fleet_monitor_cycle() {
           fi
         fi
         if fleet_restart_pipeline "$tid" "auto-restart" "$workspace" 2>/dev/null; then
-          # Scan for fresh restart-intent markers
-          if wz_view "${workspace}/${tid}-pipeline.log" &&
+          # Scan for fresh restart-intent markers. A dry run wrote none, so
+          # a marker found then is an old one: nothing is queued.
+          if [ "${FLEET_DRY_RUN:-false}" != "true" ] &&
+            wz_view "${workspace}/${tid}-pipeline.log" &&
             command grep -q "META|fleet-restart-marker|info|restart-intent" "$_WZ_PATH" 2>/dev/null; then
             fl_write "INFO" "monitor" "Spawning restart for ${tid}"
             _spawn_restart "$tid" "auto-restart" 0 "$workspace" >&2 || true
