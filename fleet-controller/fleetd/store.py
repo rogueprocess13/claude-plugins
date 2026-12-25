@@ -31,11 +31,9 @@ and survive independently of any workspace toolchain.
 """
 
 import json
-import os
 import re
 import sqlite3
 import sys
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -1029,31 +1027,6 @@ class FleetStore:
         self.conn.execute('DELETE FROM ingest_state')
         self.conn.commit()
         return self.ingest_workspace(workspace)
-
-    def prune_log_events(self, older_than_days=None):
-        """Drop projection rows older than the retention window.
-
-        Safe because they are projections: anything pruned is still in the
-        pipeline log and comes back on a rebuild. Retention is about query
-        cost, not durability.
-        """
-        days = older_than_days
-        if days is None:
-            try:
-                days = int(os.environ.get('FLEET_STORE_EVENT_RETENTION_DAYS', '30'))
-            except ValueError:
-                days = 30
-        if days <= 0:
-            return 0
-        cutoff = int(time.time()) - days * 86400
-        removed = 0
-        for table in ('log_events', 'activity_events'):
-            cur = self.conn.execute(
-                f'DELETE FROM {table} WHERE epoch IS NOT NULL AND epoch < ?',
-                (cutoff,))
-            removed += cur.rowcount
-        self.conn.commit()
-        return removed
 
     # ── Legacy file import ───────────────────────────────────────────────────
 

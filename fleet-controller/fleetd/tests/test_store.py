@@ -23,7 +23,6 @@ import os
 import sqlite3
 import tempfile
 import threading
-import time
 import unittest
 from pathlib import Path
 
@@ -438,36 +437,6 @@ class TestRebuild(StoreTestCase):
             row = st.conn.execute(
                 'SELECT status FROM log_events WHERE line_no = 5').fetchone()
         self.assertEqual(row['status'], 'fail')
-
-    def test_pruning_removes_only_rows_past_the_retention_window(self):
-        # Timestamps are generated relative to now, not hard-coded, so the
-        # test does not start failing once the fixture dates age past the
-        # retention window. StoreTestCase.setUp's own CRE-1 pipeline/activity
-        # fixtures use hard-coded dates instead (by design, for tests that
-        # don't care about retention) — remove both here so neither can cross
-        # the 5-day window and inflate `removed` (prune_log_events sums
-        # log_events and activity_events together) as calendar time passes.
-        self.log.unlink()
-        self.activity.unlink()
-        recent = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
-        stale = time.strftime('%Y-%m-%dT%H:%M:%SZ',
-                              time.gmtime(time.time() - 10 * 86400))
-        (self.ws / 'CRE-9-pipeline.log').write_text(
-            f'{stale}|APPRAISE|appraise|done|old\n'
-            f'{recent}|IMPLEMENT|implement|done|new\n')
-
-        with self._open() as st:
-            st.ingest_workspace(self.ws)
-            st.record_position('CRE-9', 'STEP_4')
-            removed = st.prune_log_events(older_than_days=5)
-            ticket = st.get_ticket('CRE-9')
-            remaining = [r['msg'] for r in st.conn.execute(
-                "SELECT msg FROM log_events WHERE tid = 'CRE-9' ORDER BY line_no")]
-        self.assertEqual(removed, 1)
-        self.assertEqual(remaining, ['new'])
-        # Retention is about query cost; fleetd-authored state is never pruned.
-        self.assertEqual(ticket['position'], 'STEP_4')
-
 
 # ── Position, hold and ownership ─────────────────────────────────────────────
 
