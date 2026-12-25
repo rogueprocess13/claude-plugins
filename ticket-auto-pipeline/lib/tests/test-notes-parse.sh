@@ -89,6 +89,22 @@ test_critique_single_section_score() {
   [ "$result" = "90" ]
 }
 
+# The score label is read in the forms the status label is read in.
+_critique_score_of() { # <the Score line> → the score read
+  local tmpdir result
+  tmpdir=$(mktemp -d)
+  printf '## Readiness Critique\n\n**Status**: CLEAR\n%s\n\n## Next\n**Score:** 5\n' "$1" >"$tmpdir/notes.md"
+  result=$(bash -c "source $LIB_DIR/notes-parse.sh; get_critique_score '$tmpdir'" 2>/dev/null) || true
+  rm -rf "$tmpdir"
+  echo "$result"
+}
+test_critique_score_colon_outside_bold() { [ "$(_critique_score_of '**Score**: 72')" = "72" ]; }
+test_critique_score_label_case() { [ "$(_critique_score_of '**score:** 72')" = "72" ]; }
+test_critique_score_bold_value() { [ "$(_critique_score_of '**Score**: **72**/100')" = "72" ]; }
+test_critique_score_backticked_value() { [ "$(_critique_score_of '**Score:** `72`')" = "72" ]; }
+test_critique_score_no_number_is_empty() { [ -z "$(_critique_score_of '**Score**: high')" ]; }
+test_critique_score_plain_label_is_empty() { [ -z "$(_critique_score_of 'Score: 72')" ]; }
+
 test_critique_single_section_status() {
   local tmpdir
   tmpdir=$(mktemp -d)
@@ -675,6 +691,12 @@ for fn in \
   test_missing_score_section \
   test_windows_line_endings \
   test_critique_single_section_score \
+  test_critique_score_colon_outside_bold \
+  test_critique_score_label_case \
+  test_critique_score_bold_value \
+  test_critique_score_backticked_value \
+  test_critique_score_no_number_is_empty \
+  test_critique_score_plain_label_is_empty \
   test_critique_single_section_status \
   test_critique_rerun_score_takes_latest \
   test_critique_rerun_status_takes_latest \

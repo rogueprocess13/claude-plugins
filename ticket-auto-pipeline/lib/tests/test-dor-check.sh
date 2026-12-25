@@ -1684,6 +1684,22 @@ done
   _pass "dor-check: >64KB body still scores an early numeric-bound AC under pipefail" ||
   _fail "dor-check: >64KB body lost the numeric-bound AC under pipefail"
 
+# ── An empty Acceptance Criteria section is AC_MISSING ──────────────────────
+_write_body "$TMP_ROOT/ac-empty.md" "${full_body/- \[ \] Save button works
+- \[ \] Error toast appears/TBD}"
+check_ticket_ready "AC-1" --body "$TMP_ROOT/ac-empty.md" --type feature --no-fetch >/dev/null 2>&1 || true
+if grep -q 'TBD' "$TMP_ROOT/ac-empty.md" && ! grep -q 'Save button works' "$TMP_ROOT/ac-empty.md" &&
+  [ "$(jq -r '.AC_MISSING.detail' <<<"$DOR_CHECKS")" = "no Acceptance Criteria found" ]; then
+  _pass "dor-check: an Acceptance Criteria heading with only TBD is AC_MISSING"
+else
+  _fail "dor-check: empty Acceptance Criteria section not AC_MISSING (got $(jq -c '.AC_MISSING' <<<"$DOR_CHECKS"))"
+fi
+_write_body "$TMP_ROOT/ac-full.md" "$full_body"
+check_ticket_ready "AC-2" --body "$TMP_ROOT/ac-full.md" --type feature --no-fetch >/dev/null 2>&1 || true
+[ "$(jq -r '.AC_MISSING.detail' <<<"$DOR_CHECKS")" = "Acceptance Criteria present" ] &&
+  _pass "dor-check: a filled Acceptance Criteria section is not AC_MISSING" ||
+  _fail "dor-check: filled Acceptance Criteria section read as missing"
+
 echo "---"
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ] && exit 0 || exit 1

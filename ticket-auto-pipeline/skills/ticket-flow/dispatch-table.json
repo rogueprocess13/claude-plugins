@@ -45,7 +45,12 @@
             "complexity": "simple"
           },
           "on_failure": "gate_stop",
-          "description": "Claim the ticket before the spawn so Linear reflects that work has started. Idempotent; complexity defaults to simple and is corrected in STEP_4.",
+          "only_from": [
+            "",
+            "Backlog",
+            "Todo"
+          ],
+          "description": "Claim the ticket before the spawn so Linear reflects that work has started; complexity defaults to simple and is corrected in STEP_4. Fired only from the stages in only_from (no stage yet, Backlog, Todo: the trigger's own from list): at any later stage nothing is fired, one META|flow-warn line is written and the stage stays (a cancelled ticket is still exit 14 with nothing written, and a superseded generation is still refused by the fence with 9 or 10). The manual router runs it as `appraise-claim.sh --router`; under fleetd the worker's Step 4 (`appraise-claim.sh --complexity`) makes the claim under the same rule.",
           "fleetd": "in-phase"
         }
       ],
@@ -699,6 +704,7 @@
     "ticket-implement": {
       "files": [
         "plugin:skills/ticket-implement/SKILL.md",
+        "plugin:skills/ticket-implement/references/env-carry.md",
         "plugin:skills/ticket-implement/references/env-notes.md",
         "plugin:skills/ticket-implement/references/feedback.md",
         "plugin:skills/ticket-implement/references/pre-fix-fails.md",

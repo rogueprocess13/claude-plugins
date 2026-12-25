@@ -93,6 +93,77 @@ test_wiki_service_count_3_flags() {
   grep -q "wiki_service_count" <<<"$SIGNALS" || return 1
 }
 
+# ── AC count: boundary and numbered lines ─────────────────────────────────────
+
+_lines() { # <count> <printf format with one %s>
+  local i
+  for i in $(seq 1 "$1"); do
+    # shellcheck disable=SC2059  # the format is the argument
+    printf -- "$2\n" "$i"
+  done
+}
+
+test_ac_count_boundary_5_bullets_no_flag() {
+  _run_size_check "$(_lines 5 '- Item %s')" ""
+  grep -q "ac_count" <<<"$SIGNALS" && return 1
+  [ "${SIGNAL_COUNT:-0}" -eq 0 ]
+}
+
+test_ac_count_boundary_6_bullets_flags() {
+  _run_size_check "$(_lines 6 '- Item %s')" ""
+  grep -q "ac_count" <<<"$SIGNALS" || return 1
+  [ "${SIGNAL_COUNT:-0}" -eq 1 ]
+}
+
+test_ac_count_5_numbered_no_flag() {
+  _run_size_check "$(_lines 5 '%s. Item')" ""
+  grep -q "ac_count" <<<"$SIGNALS" && return 1
+  return 0
+}
+
+test_ac_count_6_numbered_flags() {
+  _run_size_check "$(_lines 6 '%s. Item')" ""
+  grep -q "ac_count" <<<"$SIGNALS" || return 1
+  _run_size_check "$(_lines 6 '  %s) Item')" ""
+  grep -q "ac_count" <<<"$SIGNALS"
+}
+
+test_ac_count_bullets_and_numbered_add_up() {
+  _run_size_check "$(_lines 3 '- Item %s')
+$(_lines 3 '%s. Item')" ""
+  grep -q "ac_count" <<<"$SIGNALS"
+}
+
+test_ac_count_letter_d_lines_not_counted() {
+  # GNU grep reads \d as the letter d: "d. x" is no numbered line.
+  _run_size_check "$(_lines 6 'd. Item %s')" ""
+  grep -q "ac_count" <<<"$SIGNALS" && return 1
+  return 0
+}
+
+test_numbered_acs_and_words_split_candidate() {
+  local text
+  text="$(printf 'word%.0s ' $(seq 1 401))
+$(_lines 8 '%s. Item')"
+  _run_size_check "$text" ""
+  grep -q "ac_count" <<<"$SIGNALS" || return 1
+  [ "${SIGNAL_COUNT:-0}" -ge 2 ] || return 1
+  [ "$SPLIT_SUGGESTION" = "Split candidate: ticket spans 8 acceptance criteria, large scope (417+ words). Suggested split by: logical feature boundary (group 2-3 related ACs per ticket)" ]
+}
+
+test_split_suggestion_service_boundary() {
+  local text
+  text="The attorney-service API, case-service module, and payment-service handler all need changes.
+$(_lines 6 '- Item %s')"
+  _run_size_check "$text" "attorney-service,case-service,payment-service"
+  [ "$SPLIT_SUGGESTION" = "Split candidate: ticket spans 6 acceptance criteria, touches 3+ services. Suggested split by: service boundary (one ticket per service)" ]
+}
+
+test_split_suggestion_empty_below_two_signals() {
+  _run_size_check "$(_lines 6 '- Item %s')" ""
+  [ -z "$SPLIT_SUGGESTION" ]
+}
+
 # ── Split candidate: 2+ signals ───────────────────────────────────────────────
 
 test_two_signals_triggers_split() {
@@ -141,6 +212,15 @@ for fn in \
   test_word_count_boundary_401_flags \
   test_wiki_service_count_below_3_no_flag \
   test_wiki_service_count_3_flags \
+  test_ac_count_boundary_5_bullets_no_flag \
+  test_ac_count_boundary_6_bullets_flags \
+  test_ac_count_5_numbered_no_flag \
+  test_ac_count_6_numbered_flags \
+  test_ac_count_bullets_and_numbered_add_up \
+  test_ac_count_letter_d_lines_not_counted \
+  test_numbered_acs_and_words_split_candidate \
+  test_split_suggestion_service_boundary \
+  test_split_suggestion_empty_below_two_signals \
   test_two_signals_triggers_split \
   test_single_signal_no_split \
   test_empty_text_zero_signals \

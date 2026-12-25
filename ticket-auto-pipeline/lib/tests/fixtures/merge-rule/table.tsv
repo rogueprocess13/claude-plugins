@@ -126,6 +126,19 @@
 #                       folder is ambiguous, never "no folder": no merge,
 #                       `… the assumptions could not be read …`
 #
+# Case rows of environment-branches (owner decision Q2), asked of all three
+# copies (both bash paths and fleetd). The block comes right after the
+# assumed-questions block, before the epic-child rule:
+#   env-ticket   the log's META|branch-context ends `;env=demo`: an
+#                environment ticket. No merge in any mode, also as an epic
+#                child: `environment ticket (env=demo) requires human merge`
+#   env-empty    the same line ends `;env=` (the field is there and empty):
+#                the rule as without it
+#   env-manifest the ticket manifest's `env` is demo and the log has no
+#                `env` field: the same block
+#   env-unreadable the ticket manifest is there and is not JSON: no merge,
+#                `environment ticket (env=unreadable) requires human merge`
+#
 # The rows with control facts are in table-control.tsv.
 simple	auto	auto	Smooth	yes	-	base	match
 simple	semi-auto	semi-auto	Smooth	yes	-	base	match
@@ -215,3 +228,11 @@ complex	auto	auto	Hard	yes	assumed-none	epic	match
 complex	auto	auto	Hard	no	assumed-unreadable	epic	match
 simple	auto	auto	Smooth	no	assumed-two-folders	base	match
 complex	auto	auto	Hard	no	assumed-two-folders	epic	match
+simple	auto	auto	Smooth	no	env-ticket	base	match
+complex	auto	auto	Smooth	no	env-ticket	base	match
+simple	semi-auto	semi-auto	Smooth	no	env-ticket	base	match
+simple	auto	auto	Smooth	yes	env-empty	base	match
+complex	auto	auto	Hard	no	env-ticket	epic	match
+simple	auto	auto	Smooth	no	env-manifest	base	match
+complex	auto	auto	Smooth	no	env-manifest	base	match
+simple	auto	auto	Smooth	no	env-unreadable	base	match

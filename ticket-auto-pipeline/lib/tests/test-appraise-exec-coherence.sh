@@ -142,6 +142,26 @@ for c in $AEC_CASES; do
   _ws_rm
 done
 
+echo "=== a score that is neither simple nor complex ==="
+# get_complexity prints the word after **Score:** as written, and one line per
+# Score line it finds. Only `simple` and `complex` are coherent with anything.
+for c in "Complex|complex_ok" "Complex|no_score" "two|complex_ok"; do
+  _ws_new "${c#*|}"
+  case "${c%%|*}" in
+  two) printf '# Notes\n\n## Complexity\n**Score:** complex\n**Score:** simple\n' >"$TD/notes.md" ;;
+  *) printf '# Notes\n\n## Complexity\n**Score:** %s (escalated)\n' "${c%%|*}" >"$TD/notes.md" ;;
+  esac
+  [ "$c" != "Complex|no_score" ] || rm -f "$TD/simple-fix.md"
+  rc=0
+  out=$(cd "$WS/tickets" && bash "$AEC" "$TID" "$TD") || rc=$?
+  [ "$rc" = 1 ] && _ok "$c: exit 1" || _ko "$c: exit $rc (want 1): $out"
+  [ "$(grep -c '|META|gate-stop|fail|COMPLEXITY_ARTIFACT_MISMATCH — declared=' "$TAP_LOG")" = 1 ] && [ "$(wc -l <"$TAP_LOG" | tr -d ' ')" = 1 ] &&
+    _ok "$c: one gate-stop line" || _ko "$c: log: $(cat "$TAP_LOG")"
+  [ "$(grep -c '^COMPLEXITY=' <<<"$out")" = 1 ] && [ "$(wc -l <<<"$out" | tr -d ' ')" = 4 ] && _ok "$c: output is four lines" || _ko "$c: output: $out"
+  ! grep -q '|gate|coherence-check|ok|' "$HB_LOG_FILE" 2>/dev/null && _ok "$c: no ok heartbeat" || _ko "$c: ok heartbeat written"
+  _ws_rm
+done
+
 echo "=== usage ==="
 rc=0
 bash "$AEC" "$TID" >/dev/null 2>&1 || rc=$?
