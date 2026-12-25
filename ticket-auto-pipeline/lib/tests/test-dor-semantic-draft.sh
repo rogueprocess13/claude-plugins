@@ -132,6 +132,34 @@ rc=0
 dor_semantic_apply "MM-2" "$b22" "$s" "$a" >/dev/null 2>&1 || rc=$?
 _check "apply: still rc 1 on a ticket mismatch (maps findings' 2)" [ "$rc" = "1" ]
 
+# A findings list that cannot be built is a failed evaluation (non-zero),
+# never an empty list: the callers store nothing and stop on it.
+jf_q=$(grep -m1 '[A-Za-z]\{12,\}' "$b22" | sed 's/^[-#* ]*//')
+jf_s=$(_scan_json "MM-1" "$b22" "[$(_f EDGE_CASE_GAP "$jf_q")]")
+jf_ok=$(dor_semantic_findings "MM-1" "$(cat "$b22")" "$jf_s" "$a" 2>/dev/null | jq -c '[.findings[] | .verified]')
+_check "findings: the case's one finding is built and verified" [ "$jf_ok" = "[true]" ]
+rc=0
+jf_out=$(
+  jq() { # the build of the findings list fails; every other call is real
+    case " $* " in *" --arg code0 "*) return 5 ;; esac
+    command jq "$@"
+  }
+  dor_semantic_findings "MM-1" "$(cat "$b22")" "$jf_s" "$a" 2>/dev/null
+) || rc=$?
+_check "findings: a failed build of the list is non-zero (rc=$rc), not an empty list" [ "$rc" != "0" ]
+_check "findings: a failed build prints no result" [ -z "$jf_out" ]
+_fresh_manifest "MM-1" "$b22"
+rc=0
+(
+  jq() {
+    case " $* " in *" --arg code0 "*) return 5 ;; esac
+    command jq "$@"
+  }
+  dor_semantic_apply "MM-1" "$b22" "$jf_s" "$a" >/dev/null 2>&1
+) || rc=$?
+_check "apply: a failed build of the list stores nothing (rc 1)" [ "$rc" = "1" ]
+_check "apply: no semantic verdict in the manifest" [ "$(get_ticket_manifest_field "MM-1" ready | jq -r '.semantic // "none" | if type == "object" then "set" else . end')" = "none" ]
+
 # ── 3. Parity (D16) over the golden set ────────────────────────────────────
 # apply on a fresh manifest vs findings + lineage_from(null) + blocking codes.
 

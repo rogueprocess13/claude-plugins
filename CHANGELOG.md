@@ -17,6 +17,66 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.229.4 (2026-12-25) — prescan, wiki, retro and overseer: fixes from the December deep review
+
+Fixes and tests for the prescan, wiki maintenance, retro, guidance and
+overseer scripts. With fleet-controller 0.145.3 (the list of
+names a worker script reads, regenerated).
+
+- Prescan: the gate no longer spawns the prescan agent for a repo whose
+  docs are fresh for the local checkout and stale only against
+  `origin/<branch>`; it logs one `MAINTENANCE|prescan|skip` line. Pull
+  the repo to refresh its docs.
+- Prescan: a commit-range diff that cannot be read is stale once per
+  commit (recorded in `meta.json` as `diff_unread_sha`), then fresh. It
+  used to read as "no source changes".
+- Prescan: a refresh keeps the rows of an existing `INDEX.md`, drops rows
+  of docs that are gone and adds rows for new docs. The Cross-repo row
+  goes under a separator row with spaces too; lines after a managed block
+  with no END line are kept; the done marker names the whole slug; the
+  sweep's JSON lists no repo when every repo is fresh.
+- Wiki maintenance: `--root` may name a tickets root that is not called
+  `tickets`. A lost lock that still commits logs `warn`, not `skip`, and
+  a skip is logged when finalize takes the wiki lock new.
+- Overseer: "Recent (last 24h)" lists what ended in the last 24 hours,
+  shows the recorded implement outcome, and reads the outcome line the
+  pipeline writes.
+- Retro files a failure under its phase by the date of the phase line.
+  The guidance extractor's guardrail allows the commands its skill tells
+  the agent to run.
+- New tests for the wiki lock, the wiki check, ticket-create templates,
+  the env check and the audit comment guard.
+
+## 0.229.3 (2026-12-25) — appraise, audit and readiness checks: fixes from the December deep review
+
+With fleet-controller 0.145.2 (one doc row). Fixes and tests for the
+appraise, exec, audit, critique and readiness scripts.
+
+- The appraise claim no longer moves a ticket that is past Todo back to
+  Todo. A claim that is not fired keeps `flow.sh`'s refusals: the router
+  stops with exit 14 on a cancelled ticket, and a superseded worker is
+  refused.
+- Resume mode gives a phase agent a branch that asks nothing.
+- `ticket-audit`: numbered repro steps, numbered acceptance criteria and
+  action bullets are counted; an empty text argument is empty text, not
+  standard input; two texts with no word are not a match, and the title
+  similarity script prints a score for a title with no word.
+- `ticket-audit-exec`: an item is marked done or failed in its own
+  section only; two structural findings of one ticket each get their
+  comment.
+- The planned body check reads the Layer of a Scope row from the column
+  named Layer, and an Acceptance Criteria heading with only a placeholder
+  under it counts as missing.
+- A complexity score that is neither simple nor complex is a coherence
+  mismatch. A DoR semantic findings list that cannot be built fails the
+  evaluation instead of reading as no findings.
+- `ticket-setup` finds the workspace again for any title and stops on two
+  folders. The critique score label is read in both bold forms.
+- `persona-refresh.sh`: `apply` refuses content that does not open with a
+  frontmatter line; `bump` changes the frontmatter only.
+- New tests for the claim step, the fast-path check, critique status,
+  persona refresh and the audit similarity scripts.
+
 ## 0.229.2 (2026-12-24) — fleetd keeps a worker's spawn phase, an adopted worker's start time, and starts nothing during an epic stop
 
 With fleet-controller 0.145.1. No pipeline behaviour changes. First fixes

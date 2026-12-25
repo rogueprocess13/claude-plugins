@@ -123,6 +123,21 @@ rc=0
 bash "$STORE" record-finding --component x >/dev/null 2>&1 || rc=$?
 _same "usage exits 2" 2 "$rc"
 
+# The skill's Phase 2 guardrail allows the commands the skill itself tells
+# the agent to run, and names each as a command that exists.
+GR_SKILL="$GR_LIB_DIR/../skills/guidance-extractor/SKILL.md"
+allow=$(grep -F 'Phase 2 — Tool calls allowed' "$GR_SKILL" || true)
+missing=""
+while IFS= read -r script; do
+  grep -qF "\`$script" <<<"$allow" || missing="$missing $script"
+done < <(grep -o '^bash ~/\.claude/skills/lib/[a-z-]*\.sh' "$GR_SKILL" | sed 's|.*/||' | sort -u)
+[ -n "$allow" ] && [ -z "$missing" ] && _ok "guardrail allows every script the skill runs" || _ko "guardrail leaves out:$missing"
+! grep -q 'guidance_query' "$GR_SKILL" && _ok "skill names no function as a command" || _ko "skill names guidance_query, which is no command"
+rc=0
+bash "$STORE" query --component x >/dev/null 2>&1 || rc=$?
+grep -qF '`guidance-store.sh` (`record-finding`, `query`)' <<<"$allow" && [ "$rc" = 0 ] &&
+  _ok "guardrail names the store's query command" || _ko "query rc=$rc allow=$allow"
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
