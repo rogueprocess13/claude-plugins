@@ -418,16 +418,23 @@ _planner_crosscheck_emit_finding() {
 # A family whose function is not defined did not run: that is one blocking
 # CROSSCHECK_FAMILY_MISSING finding, never zero findings. Every family ships
 # in this plugin, so a missing one is an install that is not whole.
+#
+# A family returns non-zero when it reports a finding, and every family
+# prints a finding line for each one. So a non-zero return with no finding
+# line (a summary line is not one) is a check that did not finish: one
+# blocking CROSSCHECK_FAMILY_ERROR with the exit code and the first line the
+# family wrote to stderr.
 # Usage: _planner_crosscheck_run_family <initiative_id> <check_fn> [<check_fn_args...>]
 # Output (stdout): "<blocking_count> <warn_count> <accepted_count>"
 _planner_crosscheck_run_family() {
   local initiative_id="$1"
   shift
   local blocking=0 warn=0 accepted=0
-  local line rc out
+  local line rc out fam_rc=0 errf first
 
   if declare -F "$1" >/dev/null 2>&1; then
-    out=$("$@" 2>/dev/null)
+    errf=$(mktemp 2>/dev/null) || errf=/dev/null
+    out=$("$@" 2>"$errf") || fam_rc=$?
   else
     out="planner-crosscheck: CROSSCHECK_FAMILY_MISSING ${1} is not defined, so this check did not run — the ticket-planner install is not whole: update or reinstall the plugin, then resume"
   fi
@@ -442,6 +449,17 @@ _planner_crosscheck_run_family() {
     3) accepted=$((accepted + 1)) ;;
     esac
   done <<<"$out"
+
+  if [ "$fam_rc" -ne 0 ] && [ $((blocking + warn + accepted)) -eq 0 ]; then
+    first=$(grep -m1 '[^[:space:]]' "$errf" 2>/dev/null | tr -d '\r' | cut -c1-200)
+    _planner_crosscheck_emit_finding "$initiative_id" \
+      "planner-crosscheck: CROSSCHECK_FAMILY_ERROR ${1} exited ${fam_rc} with no finding, so this check did not finish${first:+ — ${first}}"
+    case $? in
+    0) blocking=1 ;;
+    3) accepted=1 ;;
+    esac
+  fi
+  [ -z "${errf:-}" ] || [ "$errf" = /dev/null ] || rm -f "$errf"
 
   echo "$blocking $warn $accepted"
 }
@@ -768,7 +786,7 @@ planner_crosscheck_findings_summary() {
 # Codes whose findings are inherently about a set of artifacts rather than one
 # — grouping them under whichever filename happens to appear first in the
 # message would point the operator at an arbitrary member of the set.
-PLANNER_CROSSCHECK_CROSS_FILE_CODES="RESOLUTION_NOT_PROPAGATED CARVE_SCOPE_LOST CHECK_ERRORED CROSSCHECK_FAMILY_MISSING SIGNALS_UNIFORM TEST_DATA_UNOWNED TEST_DATA_UNSOURCED_LEGACY OWN_MULTI_WRITER OWN_MULTI_FIRE"
+PLANNER_CROSSCHECK_CROSS_FILE_CODES="RESOLUTION_NOT_PROPAGATED CARVE_SCOPE_LOST CHECK_ERRORED CROSSCHECK_FAMILY_MISSING CROSSCHECK_FAMILY_ERROR SIGNALS_UNIFORM TEST_DATA_UNOWNED TEST_DATA_UNSOURCED_LEGACY OWN_MULTI_WRITER OWN_MULTI_FIRE"
 
 # One-line remediation hint per finding code. Deliberately canned and code-
 # scoped: it says what shape the fix takes, not what the specific fix is —
@@ -856,6 +874,9 @@ planner_crosscheck_fix_hint() {
     ;;
   CROSSCHECK_FAMILY_MISSING)
     echo "a check family is not defined, so it did not run — the ticket-planner install is not whole (a lib file is missing or did not load): update or reinstall the plugin, then resume"
+    ;;
+  CROSSCHECK_FAMILY_ERROR)
+    echo "a check family stopped with an error and reported nothing, so it did not finish — read the message for what it could not read (REPOS_ROOT, the artifacts directory, proposal.md), fix that, then resume"
     ;;
   CHECK_ERRORED)
     echo "a check could not read its input and did not run — fix or regenerate the input it names (for carve scope, re-run Specify so bash records specify.json), or audit by hand and accept"

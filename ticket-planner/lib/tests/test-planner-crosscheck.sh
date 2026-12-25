@@ -564,6 +564,74 @@ else
   fail "missing families: the code blocks and has a fix hint" "hint='$(planner_crosscheck_fix_hint CROSSCHECK_FAMILY_MISSING)'"
 fi
 
+# ── A family that fails without a finding ───────────────────────────────────
+
+echo "--- a check family that exits non-zero with no finding ---"
+
+INIT_ID7="INIT-1700000007-0007"
+_clean_init "$INIT_ID7"
+log_file7=$(planner_state_log "$INIT_ID7")
+rc=0
+(
+  planner_crosscheck_codespan() {
+    echo "" >&2
+    echo "boom: cannot read | the specs" >&2
+    echo "second line" >&2
+    return 2
+  }
+  planner_crosscheck_ac_coverage() {
+    echo "planner-crosscheck-ac-coverage: 0 passed, 1 failed out of 1 files"
+    return 1
+  }
+  planner_crosscheck_run "$INIT_ID7"
+) >/dev/null 2>&1 || rc=$?
+if [ "$rc" -eq 1 ] &&
+  grep -qF "|META|crosscheck|fail|CROSSCHECK_FAMILY_ERROR planner_crosscheck_codespan exited 2 with no finding" "$log_file7" &&
+  grep -F "CROSSCHECK_FAMILY_ERROR planner_crosscheck_codespan" "$log_file7" | grep -qF "boom: cannot read   the specs" &&
+  ! grep -qF "second line" "$log_file7"; then
+  pass "family error: exit 2 and no finding is one blocking finding with the first stderr line"
+else
+  fail "family error: exit 2 and no finding is one blocking finding with the first stderr line" "rc=$rc $(grep -F '|crosscheck|' "$log_file7")"
+fi
+if grep -qF "|META|crosscheck|fail|CROSSCHECK_FAMILY_ERROR planner_crosscheck_ac_coverage exited 1 with no finding" "$log_file7"; then
+  pass "family error: a summary line is not a finding"
+else
+  fail "family error: a summary line is not a finding" "$(grep -F '|crosscheck|' "$log_file7")"
+fi
+if grep -qF "|Crosscheck|check|fail|2 blocking finding(s)" "$log_file7"; then
+  pass "family error: the phase fails with exactly the two findings"
+else
+  fail "family error: the phase fails with exactly the two findings" "$(grep -F '|Crosscheck|check|' "$log_file7")"
+fi
+
+INIT_ID8="INIT-1700000008-0008"
+_clean_init "$INIT_ID8"
+log_file8=$(planner_state_log "$INIT_ID8")
+rc=0
+(
+  planner_crosscheck_codespan() {
+    echo "planner-crosscheck-codespan: CODE_SPAN_EDGE_SPACE vs-a.md:3 a warn-only finding"
+    return 1
+  }
+  planner_crosscheck_goldfish() {
+    echo "noise on stderr" >&2
+    return 0
+  }
+  planner_crosscheck_run "$INIT_ID8"
+) >/dev/null 2>&1 || rc=$?
+if [ "$rc" -eq 0 ] && ! grep -qF "CROSSCHECK_FAMILY_ERROR" "$log_file8" &&
+  grep -qF "|META|crosscheck|warn|info CODE_SPAN_EDGE_SPACE" "$log_file8"; then
+  pass "family error: a non-zero exit with a finding, and stderr text with exit 0, are not errors"
+else
+  fail "family error: a non-zero exit with a finding, and stderr text with exit 0, are not errors" "rc=$rc $(grep -F '|crosscheck|' "$log_file8")"
+fi
+if [ -n "$(planner_crosscheck_fix_hint CROSSCHECK_FAMILY_ERROR)" ] &&
+  ! _planner_crosscheck_is_warn_code CROSSCHECK_FAMILY_ERROR; then
+  pass "family error: the code blocks and has a fix hint"
+else
+  fail "family error: the code blocks and has a fix hint" "hint='$(planner_crosscheck_fix_hint CROSSCHECK_FAMILY_ERROR)'"
+fi
+
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]

@@ -2194,6 +2194,11 @@ re-run Specify.
 so that family did not run. Every family ships with the plugin: update or reinstall it, then
 resume.
 
+`CROSSCHECK_FAMILY_ERROR <function> exited <rc> …` (blocking) means a family stopped with an error
+and printed no finding, so it did not finish. The message ends with the first line the family
+wrote to stderr (for example an unset `REPOS_ROOT` or a missing artifacts directory). Fix what it
+names, then resume.
+
 `--accept CODE:"reason"` is **`resume` only**, same restriction as `--create` — a
 finding can only be accepted after Crosscheck has reported it. It is parsed and
 persisted the same way `--create`/`--until` are: written to the state log as
