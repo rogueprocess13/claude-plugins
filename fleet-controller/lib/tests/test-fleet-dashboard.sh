@@ -470,20 +470,20 @@ done
 # ── The stand-in for a missing or too old worker-zone.sh ───────────────────────
 # fleet-dashboard.sh defines `_wz_absent` and `wz_view` itself when no worker-zone.sh
 # with `_wz_deployment` is beside it: "the plain commands stand in; with a
-# deployment file they refuse". The file is sourced from a folder of links
-# that leaves worker-zone.sh out (or holds an older one). The stand-in reads
+# deployment file they refuse". The file is sourced through a link in a
+# folder that holds nothing else (or an older worker-zone.sh): every fleet
+# script carries the same generated loader and the last one sourced wins, so
+# only alone is it this file's copy that answers. The stand-in reads
 # the fixed path /etc/fleet-controller/deployment.json, so the probe's own
 # `[` sends a test of that one path to a scratch file; every other test is
 # the builtin. Nothing under /etc is read or written. HOME is a scratch folder
 # with no synced scripts, and no ticket-auto-pipeline checkout is beside the
-# links, so no later `source` finds a whole worker-zone.sh either.
+# link, so no later `source` finds a whole worker-zone.sh either.
 _wz_fallback_probe() { # <old|none>: prints one line per case
-  local d f rc=0
+  local d rc=0
   d=$(mktemp -d)
   mkdir "$d/lib" "$d/home"
-  for f in "$LIB_DIR"/*.sh; do
-    [ "${f##*/}" = worker-zone.sh ] || ln -s "$f" "$d/lib/"
-  done
+  ln -s "$LIB_DIR/fleet-dashboard.sh" "$d/lib/"
   if [ "$1" = old ]; then
     printf '%s\n' 'wz_view() { _WZ_PATH="old:$1"; }' >"$d/lib/worker-zone.sh"
   fi
