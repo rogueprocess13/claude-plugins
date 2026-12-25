@@ -261,30 +261,14 @@ _last_effective_line() {
 _POST_OUTCOME_RUN_PHASES='^(APPRAISE|EXEC|GATE|IMPLEMENT|VERIFY|PR-REVIEW)$'
 _POST_OUTCOME_DECISIVE_META='^(run-id|gate-held|gate-stop|dead-letter)$'
 
-# A ticket opened again after a `completed` outcome, before its new run wrote
-# `META|run-id`: a person's start that fleetd took (ticket-start), a reset of
-# the verify attempts, a new question to a person (human-hold), or the
-# `trigger-def` line of any trigger but the two that close a finished ticket
-# (uat-pass, merge-observed), for example uat-fail or re-claim. The same
-# shapes end "done" in the pipeline's detect-resume.sh
-# (`_DONE_TRAILING_ALLOWED`). They count after a `completed` outcome only: a
-# `needs-info` trigger and a human-hold record follow every `held: human`
-# outcome and leave that hold in force. Read by the terminal classifier
-# (_terminal_decision_line) only; the detectors (_pipeline_decision_line)
-# pass no `reopen` and read such a ticket as before. fleetd/supervisor.py's
-# `_TerminalDecisionScan` does not have this rule yet.
-_POST_COMPLETED_REOPEN_META='^(ticket-start|verify-attempts-reset|human-hold)$'
-_POST_COMPLETED_CLOSING_TRIGGERS='^(uat-pass|merge-observed)(:|$)'
-
 # The one awk program of that rule, for a file (_terminal_decision_line) and
 # for the detectors' row source (_pipeline_decision_line).
 # shellcheck disable=SC2016
 _TERMINAL_DECISION_AWK='
     $0 == "" { next }
     $3 !~ allow { eff = $0 }
-    $3 == "outcome" { out = $0; cancelled = 0; fin = ($5 ~ /^completed/); next }
+    $3 == "outcome" { out = $0; cancelled = 0; next }
     out != "" && ($2 ~ runph || ($2 == "META" && $3 ~ dec)) { cancelled = 1 }
-    out != "" && fin && reopen != "" && $2 == "META" && ($3 ~ reopen || ($3 == "trigger-def" && $5 !~ closing)) { cancelled = 1 }
     END { if (out != "" && !cancelled) print out; else print eff }
   '
 
@@ -303,7 +287,6 @@ _terminal_decision_line() {
   fi
   awk -F'|' -v allow="$_HARMLESS_TRAILING_META_STEPS" \
     -v runph="$_POST_OUTCOME_RUN_PHASES" -v dec="$_POST_OUTCOME_DECISIVE_META" \
-    -v reopen="$_POST_COMPLETED_REOPEN_META" -v closing="$_POST_COMPLETED_CLOSING_TRIGGERS" \
     "$_TERMINAL_DECISION_AWK" "$file_view"
 }
 
