@@ -184,7 +184,7 @@ Schema version `1`. Declared as the first line of every state log:
 2024-01-15T10:00:00Z|META|schema|start|1
 ```
 
-`planner_state_init` writes this automatically. `planner_state_repair` validates it.
+`planner_state_init` writes this automatically. `planner_state_repair` validates it when a person runs it; nothing calls it today (see Integrity below).
 
 ## Integrity
 

@@ -614,7 +614,8 @@ planner_phase_index() {
 # ── State log repair ────────────────────────────────────────────────────────────
 
 # Validate each line of the state log, drop invalid lines, and strip trailing
-# partial lines (crash mid-write). Called by resume before position derivation.
+# partial lines (crash mid-write). No caller today: resume derives the position
+# from the log as it is. A person runs it by hand on a damaged log.
 #
 # Usage: planner_state_repair <initiative_id>
 # Returns: 0 if log is valid (or repaired successfully), 1 if log is unrecoverable.
