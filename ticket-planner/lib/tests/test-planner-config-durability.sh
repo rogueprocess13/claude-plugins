@@ -738,6 +738,60 @@ else
   fail "PLANNER_DECISIONS_SECTION read elsewhere" "${hits} router=${n_router}"
 fi
 
+# ── A config value with shell characters stays a literal in the prompt ────────
+#
+# The agent runs the prompt's assignment lines in its shell, so a value holding
+# `"`, `$`, a backtick or a backslash must come back unchanged and run nothing.
+
+echo "--- a project, milestone or team with shell characters is a literal ---"
+
+ODD_PROJECT='Q3 $launch "a" `id` \n $(touch '"${TMPDIR}"'/pwned)'
+export ODD_PROJECT
+in_new_process_odd() {
+  env -i HOME="$HOME" PATH="$PATH" REPOS_ROOT="$REPOS_ROOT" LIB_DIR="$LIB_DIR" ODD_PROJECT="$ODD_PROJECT" \
+    bash -c '
+      source "${LIB_DIR}/planner-state.sh"
+      source "${LIB_DIR}/planner-router.sh"
+      source "${LIB_DIR}/planner-phase-prompts.sh"
+      '"$1"'
+    '
+}
+in_new_process_odd 'planner_state_init INIT-ODD "an idea" >/dev/null
+                    planner_authorize_create INIT-ODD
+                    planner_config_set INIT-ODD linear-team "$ODD_PROJECT"
+                    planner_config_set INIT-ODD linear-project "$ODD_PROJECT"
+                    planner_config_set INIT-ODD linear-milestone "$ODD_PROJECT"'
+odd_prompt=$(in_new_process_odd 'planner_prompt_epicgen INIT-ODD "an idea" /tmp/state')
+for odd_name in TEAM_REF PROJECT_REF MILESTONE_REF; do
+  odd_line=$(grep -m1 "^${odd_name}=" <<<"$odd_prompt" || true)
+  odd_got=$(env -i PATH="$PATH" bash -c "${odd_line}"$'\n''printf "%s" "$'"${odd_name}"'"' 2>/dev/null || true)
+  if [ -n "$odd_line" ] && [ "$odd_got" = "$ODD_PROJECT" ]; then
+    pass "${odd_name} gives back the stored value unchanged"
+  else
+    fail "${odd_name} gives back the stored value unchanged" "line: ${odd_line} — got: ${odd_got}"
+  fi
+done
+if [ -e "${TMPDIR}/pwned" ]; then
+  rm -f "${TMPDIR}/pwned"
+  fail "nothing in the value runs" "the command substitution ran"
+else
+  pass "nothing in the value runs"
+fi
+
+odd_prompt=$(in_new_process_odd 'planner_prompt_ticketgen INIT-ODD "an idea" /tmp/state' 2>/dev/null || true)
+odd_line=$(grep -m1 '^TEAM_ID=' <<<"$odd_prompt" || true)
+odd_got=$(env -i PATH="$PATH" bash -c "${odd_line}"$'\n''printf "%s" "$TEAM_ID"' 2>/dev/null || true)
+if [ -n "$odd_line" ] && [ "$odd_got" = "$ODD_PROJECT" ]; then
+  pass "Ticket Gen's TEAM_ID gives back the stored value unchanged"
+else
+  fail "Ticket Gen's TEAM_ID gives back the stored value unchanged" "line: ${odd_line} — got: ${odd_got}"
+fi
+if grep -qF "\"${ODD_PROJECT}\" \\" <<<"$odd_prompt"; then
+  fail "Ticket Gen's create call takes the project as a literal" "the raw value is in the prompt"
+else
+  pass "Ticket Gen's create call takes the project as a literal"
+fi
+
 echo ""
 echo "=== planner config durability: ${PASS} passed, ${FAIL} failed ==="
 [ "$FAIL" -eq 0 ]

@@ -215,6 +215,16 @@ _planner_prompt_config() {
   planner_config_get "$initiative_id" "$key" 2>/dev/null || echo ""
 }
 
+# A config value as the inside of a double-quoted bash literal: the agent's
+# shell reads it back unchanged and runs nothing in it.
+# Usage: _planner_prompt_dq <value>
+_planner_prompt_dq() {
+  local v="${1//\\/\\\\}"
+  v="${v//\"/\\\"}"
+  v="${v//\$/\\\$}"
+  printf '%s' "${v//\`/\\\`}"
+}
+
 # ── Acceptance-criteria checklist (generator side of the DoR rubric) ─────────
 # One binary rule per line, each tagged with the Definition-of-Ready codes it
 # pre-empts: the semantic evaluator's closed vocabulary (DOR_SEMANTIC_CODE_ORDER
@@ -1733,6 +1743,9 @@ planner_prompt_epicgen() {
   project_ref=$(_planner_prompt_config "$initiative_id" "linear-project")
   milestone_ref=$(_planner_prompt_config "$initiative_id" "linear-milestone")
   branch_override=$(_planner_prompt_config "$initiative_id" "branch-override")
+  team_ref=$(_planner_prompt_dq "$team_ref")
+  project_ref=$(_planner_prompt_dq "$project_ref")
+  milestone_ref=$(_planner_prompt_dq "$milestone_ref")
 
   # UAT policy (planner-test-data-derivation 5.1, planner-ac-coverage-and-epic-uat):
   # the operator's explicit choice is the `uat-policy` config key, persisted
@@ -2380,6 +2393,9 @@ planner_prompt_ticketgen() {
   milestone_ref=$(_planner_prompt_config "$initiative_id" "linear-milestone-id")
   [ -n "$project_ref" ] || project_ref=$(_planner_prompt_config "$initiative_id" "linear-project")
   [ -n "$milestone_ref" ] || milestone_ref=$(_planner_prompt_config "$initiative_id" "linear-milestone")
+  team_ref=$(_planner_prompt_dq "$team_ref")
+  project_ref=$(_planner_prompt_dq "$project_ref")
+  milestone_ref=$(_planner_prompt_dq "$milestone_ref")
 
   cat <<AGENT_PROMPT
 You are the **Ticket Generation** phase agent for the ticket-planner. Your job is
