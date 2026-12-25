@@ -40,12 +40,16 @@
 # state — read from the log alone (this is what makes the step resumable):
 #   off       no router marker
 #   review    no verdict yet, or the plan was produced again (an
-#             EXEC|exec|done| line) after a BLOCKED verdict → run STEP_2_2
+#             EXEC|exec|done| line) after a BLOCKED verdict or after a skip
+#             that had nothing to judge (complexity not known, no plan
+#             artifact) → run STEP_2_2
 #   revise    latest verdict BLOCKED, under the cap, plan not yet revised
 #             → re-run STEP_2 (EXEC) with the findings file as input
 #   stopped   latest verdict BLOCKED and its ADVERSARIAL_BLOCKED gate-stop
 #             written → a person decides (re-run, or adversarial-override.sh)
-#   resolved  latest verdict PASS/WARNINGS, or the review was skipped
+#   resolved  latest verdict PASS/WARNINGS, or the review was skipped (a
+#             simple ticket's skip for good, any other skip until EXEC
+#             produces the plan again)
 #
 # prepare — before the spawn. Prints PLAN_REVIEW_READY=skip when there is
 # nothing to review (state is not `review`; a simple ticket unless the marker
@@ -179,12 +183,17 @@ plan_review_state() {
     $2 == "EXEC" && $3 == "adversarial-review" && $4 == "done" {
       v = $5; sub(/[^A-Z].*$/, "", v); redone = 0; stop = 0; next
     }
-    $2 == "EXEC" && $3 == "plan-review" && $4 == "skip" { v = "SKIP"; next }
+    # The skip of a simple ticket stands. Any other skip had nothing to judge
+    # (complexity not known, no plan) and stands until EXEC runs again.
+    $2 == "EXEC" && $3 == "plan-review" && $4 == "skip" {
+      v = ($5 ~ /^complexity=simple( |$)/) ? "SKIP" : "SKIPX"; redone = 0; next
+    }
     $2 == "EXEC" && $3 == "exec" && $4 == "done" { redone = 1; next }
     $2 == "META" && $3 == "gate-stop" && $4 == "fail" && $5 ~ /^ADVERSARIAL_BLOCKED([^A-Za-z0-9_]|$)/ { stop = 1 }
     END {
       if (v == "") print "review"
       else if (v == "PASS" || v == "WARNINGS" || v == "SKIP") print "resolved"
+      else if (v == "SKIPX") print (redone ? "review" : "resolved")
       else if (redone) print "review"
       else if (stop) print "stopped"
       else print "revise"

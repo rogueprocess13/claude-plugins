@@ -32,7 +32,7 @@ _hasnt() { ! grep -qF -- "$2" "$1"; }
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-unset CI DEEP_REVIEW_KIT ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
+unset CI DEEP_REVIEW_KIT ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX
 
 # ── Case 1: the real units.tsv covers every code file of this repository ────
 python3 "$DRLIB" --root "$REPO_ROOT" units --check >/dev/null 2>"$WORK/err"
@@ -298,6 +298,16 @@ _assert "a finding in a file that is not code does not break the report" python3
 _assert "second run: the facts file names the file the last review did not open" grep -A4 '^## Not opened in the last review' "$WORK/out2/facts/ua.md" | grep -qF 'lib/long.sh'
 _assert "second run: the facts file lists what is already known" _has "$WORK/out2/facts/ua.md" "[open, P2]"
 _assert "ledger: one row per finding, not two" [ "$(grep -c 'lib/a.sh:3' "$WORK/state/ledger.tsv")" -eq 1 ]
+# A row a verifier called a documented limit is not under "Already known": it
+# is listed apart, with the date of that verdict, and may be reported again.
+python3 "$DRLIB" --root "$R" facts --unit ub --state "$WORK/state" --out "$WORK/facts-ub.md"
+kl_date="$(awk -F'\t' '$4 == "known-limit" && $6 == "ub" { print $3 }' "$WORK/state/ledger.tsv" | head -1)"
+_assert "ledger: unit ub has a known-limit row with a date" [ -n "$kl_date" ]
+_assert "facts: a known-limit row is not under 'Already known'" bash -c '! sed -n "/^## Already known/,/^## Called a documented limit/p" "$1" | grep -q "lib/b.sh"' _ "$WORK/facts-ub.md"
+_assert "facts: it is listed apart, with the date of the verdict" bash -c 'sed -n "/^## Called a documented limit/,\$p" "$1" | grep -qF -- "- [$2, " && sed -n "/^## Called a documented limit/,\$p" "$1" | grep -q "lib/b.sh"' _ "$WORK/facts-ub.md" "$kl_date"
+_assert "facts: the reviewer may report it again when no document states it" _has "$WORK/facts-ub.md" "Report one again if you cannot find the document that states it"
+_assert "facts: a unit with no such row says so" bash -c 'sed -n "/^## Called a documented limit/,\$p" "$1" | grep -qx "None."' _ "$WORK/out2/facts/ua.md"
+_assert "report: a person is asked to confirm each known limit" bash -c 'sed -n "/^## Known limits/,/^## Not run/p" "$1" | grep -q "Confirm each"' _ "$WORK/out/README.md"
 
 # ── Case 7: failures of the agent itself ────────────────────────────────────
 : >"$STUB_LOG"
@@ -325,6 +335,17 @@ _assert "total cap reached: no agent started" [ ! -s "$STUB_LOG" ]
 DEEP_REVIEW_CLAUDE_BIN="" ANTHROPIC_API_KEY=x bash "$SUT" --root "$R" --state "$WORK/state6" --out "$WORK/out6" --no-mutate --only ua >/dev/null 2>"$WORK/stderr"
 _assert "an API key in the environment: refused, exit 2" [ $? -eq 2 ]
 _assert "…with the reason" _has "$WORK/stderr" "billed per token"
+# The refusal holds whichever binary is named: DEEP_REVIEW_CLAUDE_BIN (the stub
+# here) chooses the binary and nothing else.
+for name in ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX; do
+  : >"$STUB_LOG"
+  rm -rf "$WORK/out6"
+  env -u DEEP_REVIEW_ALLOW_API_BILLING "$name=1" bash "$SUT" --root "$R" --state "$WORK/state6" --out "$WORK/out6" --no-mutate --only ua >/dev/null 2>"$WORK/stderr"
+  _assert "$name set and a binary named: refused, exit 2" [ $? -eq 2 ]
+  _assert "…with the reason" _has "$WORK/stderr" "billed per token"
+  _assert "…no agent started" [ ! -s "$STUB_LOG" ]
+  _assert "…no output folder made" [ ! -e "$WORK/out6" ]
+done
 
 # ── Case 8: the mutation sample tells a real test from a hollow one ─────────
 BOX="$WORK/box"
@@ -337,6 +358,112 @@ _assert "the mutation checkout is left as it was" git -C "$BOX" diff --quiet
 _assert "the repository itself is never changed" git -C "$R" diff --quiet
 python3 "$MUTATE" --root "$R" --sandbox "$R" --unit ua --out "$WORK/mut2.tsv" >/dev/null 2>&1
 _assert "the repository cannot be its own mutation checkout" [ $? -ne 0 ]
+
+# ── Case 9: the numbers table of the report, column by column ───────────────
+# synth on a folder written by hand: three findings of unit ua (one P0, two
+# P1, no verifier) and none of ub; four judged mutants of ua (2 survived, 1
+# killed, plus rows that are not a verdict) and one of ub that is not a verdict.
+_row() { # fields… → one TAB-separated line
+  local IFS=$'\t'
+  printf '%s\n' "$*"
+}
+S9="$WORK/out9"
+mkdir -p "$S9/res"
+{
+  _row ua.analyzer review ok 3
+  _row ua.analyzer verify not_run:no-result -
+  _row ua.qa review ok 0
+  _row ua.qa verify ok 0
+  _row ub.analyzer review ok 0
+  _row ub.analyzer verify ok 0
+} >"$S9/results.tsv"
+{
+  _row ua.analyzer ua analyzer F1 P0 bug lib/a.sh:3 ok live '[ "$1" -eq 1 ] && echo one' 'claim one' 'scenario' '-'
+  _row ua.analyzer ua analyzer F2 P1 bug lib/b.sh:3 ok live 'if [ "$1" -eq 2 ]; then echo two; fi' 'claim two' 'scenario' '-'
+  _row ua.analyzer ua analyzer F3 P1 bug lib/long.sh:2 ok live 'first_half() { echo a; }' 'claim three' 'scenario' '-'
+} >"$S9/res/ua.analyzer.findings.tsv"
+{
+  _row ua lib/a.sh 3 op before after tests survived 1
+  _row ua lib/a.sh 4 op before after tests survived 1
+  _row ua lib/a.sh 6 op before after tests killed 1
+  _row ua lib/a.sh 7 op before after tests timeout 1
+  _row ua lib/a.sh 8 op before after - uncovered 0
+  _row ub lib/b.sh 3 op before after - no-test 0
+} >"$S9/mutation.tsv"
+python3 "$DRLIB" --root "$R" synth --out "$S9" --state "$WORK/state9" --sha "$(git -C "$R" rev-parse HEAD)" --date 2099-02-01 >/dev/null 2>"$WORK/err"
+_assert "numbers: synth on a hand-written folder runs ($(head -2 "$WORK/err" | tr '\n' ' '))" [ $? -eq 0 ]
+_assert "numbers: findings kept, P0, P1 and mutants survived / run of a unit, in that order" _has "$S9/README.md" '| ua | 3 | 1 | 2 | 2 / 3 |'
+_assert "numbers: a unit with no finding and no judged mutant has zeros and a dash" _has "$S9/README.md" '| ub | 0 | 0 | 0 | - |'
+_assert "numbers: one row per unit, in the order of the unit ids" [ "$(sed -n '/^## Numbers per unit/,/^## /p' "$S9/README.md" | grep -c '^| u[ab] |')" -eq 2 ]
+
+# ── Case 10: only the review runs of this call name the units of a report ───
+# ua: both reviews ran. ub: this call has only a verify row for it, and an
+# earlier call's res/ file says its review ran. uc: its review did not run,
+# its verify row says ok.
+S10="$WORK/out10"
+mkdir -p "$S10/res" "$WORK/kit10"
+cp "$WORK/kit/units.tsv" "$WORK/kit10/units.tsv"
+_row uc 'unit c' analyzer 'docs/*' >>"$WORK/kit10/units.tsv"
+: >"$WORK/kit10/cross.tsv"
+{
+  _row ua.analyzer review ok 0
+  _row ua.analyzer verify ok 0
+  _row ua.qa review ok 0
+  _row ua.qa verify ok 0
+  _row ub.analyzer verify ok 0
+  _row uc.analyzer review not_run:malformed -
+  _row uc.analyzer verify ok 0
+} >"$S10/results.tsv"
+_row ub.analyzer review ok 0 >"$S10/res/ub.analyzer.review.tsv"
+DEEP_REVIEW_KIT="$WORK/kit10" python3 "$DRLIB" --root "$R" synth --out "$S10" --state "$WORK/state10" --sha "$(git -C "$R" rev-parse HEAD)" --date 2099-03-01 >/dev/null 2>"$WORK/err"
+_assert "review runs only: synth on a hand-written folder runs ($(head -2 "$WORK/err" | tr '\n' ' '))" [ $? -eq 0 ]
+sed -n '/^## Numbers per unit/,/^## /p' "$S10/README.md" >"$WORK/numbers10"
+_assert "review runs only: a unit whose reviews ran has a numbers row" _has "$WORK/numbers10" '| ua |'
+_assert "review runs only: a unit whose review did not run has a numbers row too" _has "$WORK/numbers10" '| uc |'
+_assert "review runs only: a verify row alone gives a unit no numbers row" _hasnt "$WORK/numbers10" '| ub |'
+_assert "review runs only: the numbers table has those two rows and no other" [ "$(grep -c '^| u' "$WORK/numbers10")" -eq 2 ]
+_assert "review runs only: the unit whose reviews ran is recorded as reviewed" grep -q '^ua	' "$WORK/state10/baseline.tsv"
+_assert "review runs only: a verify row alone does not move a unit's baseline" bash -c '! grep -q "^ub	" "$1"' _ "$WORK/state10/baseline.tsv"
+_assert "review runs only: a review that did not run does not move it either, whatever its verify row says" bash -c '! grep -q "^uc	" "$1"' _ "$WORK/state10/baseline.tsv"
+
+# ── Case 11: the ledger rows of a cross run are closed or listed too ────────
+# x1 ran; x2 did not. Each has an open row whose quoted line is gone from the
+# file and one whose quoted line is still there. ua has one whose line is gone.
+S11="$WORK/out11"
+mkdir -p "$S11/res" "$WORK/kit11" "$WORK/state11"
+cp "$WORK/kit/units.tsv" "$WORK/kit11/units.tsv"
+{
+  _row x1 architect '*' 'the whole thing' lib/
+  _row x2 architect '*' 'another one' lib/
+} >"$WORK/kit11/cross.tsv"
+{
+  _row ua.analyzer review ok 0
+  _row ua.analyzer verify ok 0
+  _row ua.qa review ok 0
+  _row ua.qa verify ok 0
+  _row x1.architect review ok 0
+  _row x1.architect verify ok 0
+  _row x2.architect review not_run:malformed -
+  _row x2.architect verify not_run:no-review -
+} >"$S11/results.tsv"
+{
+  _row fpua 2098-01-01 2098-01-01 open P2 ua bug lib/a.sh:3 'unit row, line gone' 'a line that is no longer in the file'
+  _row fpx1gone 2098-01-01 2098-01-01 open P2 x1 design lib/a.sh:3 'cross row, line gone' 'a line that is no longer in the file'
+  _row fpx1here 2098-01-01 2098-01-01 open P2 x1 design lib/a.sh:15 'cross row, line still there' 'echo "the end of a.sh" >/dev/null'
+  _row fpx2gone 2098-01-01 2098-01-01 open P2 x2 design lib/a.sh:3 'row of a cross run that did not run' 'a line that is no longer in the file'
+} >"$WORK/state11/ledger.tsv"
+DEEP_REVIEW_KIT="$WORK/kit11" python3 "$DRLIB" --root "$R" synth --out "$S11" --state "$WORK/state11" --sha "$(git -C "$R" rev-parse HEAD)" --date 2099-04-01 >/dev/null 2>"$WORK/err"
+_assert "cross-run ledger: synth on a hand-written folder runs ($(head -2 "$WORK/err" | tr '\n' ' '))" [ $? -eq 0 ]
+_led() { awk -F'\t' -v fp="$1" '$1 == fp { print $4 }' "$WORK/state11/ledger.tsv"; }
+sed -n '/^## Against the ledger/,/^## /p' "$S11/README.md" >"$WORK/ledger11"
+_assert "cross-run ledger: a unit's row whose line is gone is closed" [ "$(_led fpua)" = fixed ]
+_assert "cross-run ledger: a cross run's row whose line is gone is closed" [ "$(_led fpx1gone)" = fixed ]
+_assert "cross-run ledger: …and listed as closed" grep -q '^  - .*cross row, line gone' "$WORK/ledger11"
+_assert "cross-run ledger: a cross run's row whose line is still there stays open" [ "$(_led fpx1here)" = open ]
+_assert "cross-run ledger: …and is listed as not raised again" grep -q '^  - .*cross row, line still there' "$WORK/ledger11"
+_assert "cross-run ledger: a cross run that did not run closes nothing" [ "$(_led fpx2gone)" = open ]
+_assert "cross-run ledger: …and lists nothing" _hasnt "$WORK/ledger11" 'did not run'
+_assert "cross-run ledger: the baseline holds unit ids only" bash -c '! grep -q "^x" "$1"' _ "$WORK/state11/baseline.tsv"
 
 echo
 echo "Results: $PASS passed, $FAIL failed"

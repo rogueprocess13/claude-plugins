@@ -836,7 +836,8 @@ _gate_fetch_issue() {
 # own cadence for any held ticket, and detect-resume.sh's GATE_HELD handling
 # already resumes a held ticket once the approved label appears — with zero
 # new code in either. It gate-stops only after GATE_FETCH_MAX_ATTEMPTS (3,
-# matching the verify/PR-iterate/reconcile caps) consecutive failures.
+# matching the verify/PR-iterate/reconcile caps) consecutive failures: a
+# gate result that is not a fetch-failed hold starts the count again.
 #
 # reapprove-gate context still gate-stops immediately, unchanged from
 # before this section. A "held: " line looks identical, in the log's
@@ -862,7 +863,14 @@ _gate_fetch_issue_fail() {
   local prior_attempts attempt log_view
   wz_view "$LOG_FILE" || true
   log_view="$_WZ_PATH"
-  prior_attempts=$(grep -c '|META|gate-fetch-fail|fail|' "$log_view" 2>/dev/null || true)
+  # In a row: only the failures after the gate's last result line that is
+  # not a fetch-failed hold. Such a run read the ticket.
+  local reset_at
+  reset_at=$(grep -n '^[^|]*|GATE|gate|\(done\|fail\)|' "$log_view" 2>/dev/null |
+    grep -v '^[0-9]*:[^|]*|GATE|gate|fail|held: linear fetch failed' |
+    tail -n 1 | cut -d: -f1 || true)
+  prior_attempts=$(tail -n "+$((${reset_at:-0} + 1))" "$log_view" 2>/dev/null |
+    grep -c '|META|gate-fetch-fail|fail|' || true)
   attempt=$((${prior_attempts:-0} + 1))
 
   _plog "$LOG_FILE" "META" "gate-fetch-fail" "fail" "attempt=${attempt}/${max_attempts} ticket=${ticket_id} ${detail}"
@@ -1698,9 +1706,34 @@ _gate_entry() {
     # earlier hold, or this check on a run that died before IMPLEMENT) is
     # not approved again — that wrote a second `human-approved` record and
     # replaced a human provenance with `policy`.
-    if [ "$(_gate_manifest_approved "$TICKET_ID" "Ready")" != "pass" ] &&
-      [ -n "$FLOW_SH" ] && [ -f "$FLOW_SH" ]; then
-      bash "$FLOW_SH" "$TICKET_ID" "human-approve" --provenance policy || true
+    # The write is read back, as in auto mode: an approval the manifest
+    # does not record at Ready is a hold, never a logged pass.
+    if [ "$(_gate_manifest_approved "$TICKET_ID" "Ready")" != "pass" ]; then
+      local _c5_cause="" _c5_rc=0 _c5_after
+      if [ -n "$FLOW_SH" ] && [ -f "$FLOW_SH" ]; then
+        bash "$FLOW_SH" "$TICKET_ID" "human-approve" --provenance policy || _c5_rc=$?
+      else
+        _c5_cause="flow.sh not found"
+      fi
+      _c5_after=$(_gate_manifest_approved "$TICKET_ID" "Ready")
+      if [ "$_c5_after" != "pass" ]; then
+        if [ -n "$_c5_cause" ]; then
+          :
+        elif [ -z "${REPOS_ROOT:-}" ]; then
+          _c5_cause="REPOS_ROOT not set, the manifest cannot be read"
+        elif [ "$_c5_after" = "hold-missing-manifest" ]; then
+          _c5_cause="no local manifest for $TICKET_ID"
+        elif [ "$_c5_rc" -ne 0 ]; then
+          _c5_cause="flow.sh human-approve exit $_c5_rc"
+        else
+          _c5_cause="the manifest does not record an approval at stage Ready after flow.sh human-approve"
+        fi
+        _plog "$LOG_FILE" "META" "gate-warn" "warn" "POLICY_APPROVAL_NOT_RECORDED — $_c5_cause"
+        _plog "$LOG_FILE" "GATE" "gate" "fail" "held: default"
+        hb_gate "entry-gate" "fail" "held: default fallback" "{\"cause\":\"policy approval not recorded\"}"
+        _gate_emit_held "default-fallback"
+        return 1
+      fi
     fi
     _plog "$LOG_FILE" "GATE" "gate" "done" "auto-approved"
     hb_gate "entry-gate" "ok" "auto-approved" "{\"complexity\":\"$complexity\",\"autonomy\":\"$autonomy\"}"
@@ -1723,8 +1756,9 @@ _gate_entry() {
 # stages at or before the approval point. rc 1, with the cause on stdout,
 # for every other stage (Review, UAT, Done, Canceled, an unknown word): the
 # approval was cleared when the ticket moved on, and `human-approve` there
-# would set the stage back to Ready. Auto mode only; semi-auto's Check 5 is
-# unchanged.
+# would set the stage back to Ready. Auto mode only: semi-auto's Check 5
+# has no stage guard; it reads its write back and holds the same way
+# (POLICY_APPROVAL_NOT_RECORDED) when the approval is not there.
 _gate_policy_write_stage_ok() {
   local stage="" rc=0
   if declare -f get_ticket_manifest_field >/dev/null 2>&1; then

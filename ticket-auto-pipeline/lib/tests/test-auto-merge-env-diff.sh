@@ -54,8 +54,18 @@ export AUTO_MERGE_CHECKS_WAIT_SEC=0
 # applies exactly that to the recorded file; every other line (exit code,
 # output, log lines, what gh saw, merge_blocked_reason) is compared as it
 # was recorded.
+#
+# One more difference, in what the rule answers and not in what is read: with
+# an empty AUTONOMY (the `empty-over-env` variant) and a log that records
+# `manual` (table rows 6, 7, 8, 23, 24 and 27), merge_blocked_reason now
+# judges the log's mode. The run was a skip before and is one now; the
+# reason and the skip line name the mode.
 _recorded() {
-  sed -E 's/^(am\|[^|]*\|[^|]*\|gh\|)pr view 12 --json headRefName --jq \.headRefName$/\1pr view 12 --json headRefName,headRefOid,baseRefName\n\1pr checks 12 --json name,state,bucket/' "$FIXTURE"
+  local manual='pipeline autonomy=manual requires human merge' rows='(6|7|8|23|24|27)'
+  sed -E -e 's/^(am\|[^|]*\|[^|]*\|gh\|)pr view 12 --json headRefName --jq \.headRefName$/\1pr view 12 --json headRefName,headRefOid,baseRefName\n\1pr checks 12 --json name,state,bucket/' \
+    -e "s/^(am\\|${rows}\\|empty-over-env\\|out\\|AUTO_MERGE_REASON=)autonomy=unset\$/\\1${manual}/" \
+    -e "s/^(am\\|${rows}\\|empty-over-env\\|log\\|)\$/\\1META|pr-auto-merge|skip|MERGE_AUTHORIZATION: ${manual}/" \
+    -e "s/^(mbr\\|${rows}\\|empty-over-env\\|reason=).*\$/\\1${manual}/" "$FIXTURE"
 }
 test_same_as_sourcing_the_file() {
   local out="$TOP/new.txt"

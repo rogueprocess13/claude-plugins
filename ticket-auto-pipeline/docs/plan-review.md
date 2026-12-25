@@ -59,10 +59,10 @@ The verdict records are the ones Step 3.6 writes inline (`EXEC|adversarial-revie
 | State | When | `detect-resume.sh` |
 |---|---|---|
 | `off` | no `router` line | unchanged |
-| `review` | no verdict yet, or EXEC ran again after a BLOCKED verdict | `STEP_2_2` |
+| `review` | no verdict yet, or EXEC ran again after a BLOCKED verdict or after a skip that had nothing to judge (complexity not known, no plan artifact) | `STEP_2_2` |
 | `revise` | latest verdict BLOCKED, under the cap, plan not revised yet | `STEP_2`, `EXEC_FROM=create-artifact` |
 | `stopped` | latest verdict BLOCKED and its gate-stop written | `STEP_2` from `create-artifact` (the existing recovery) |
-| `resolved` | latest verdict PASS or WARNINGS, or the review was skipped | `STEP_2_5` |
+| `resolved` | latest verdict PASS or WARNINGS, or the review was skipped (a simple ticket's skip for good; any other skip until EXEC runs again) | `STEP_2_5` |
 
 A review agent that died leaves `EXEC|plan-review|waiting|` open; zombie detection closes it and routes back to STEP_2_2.
 

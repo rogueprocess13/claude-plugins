@@ -109,6 +109,7 @@ _log() { # <mode the log records> <outcome labels>
   [ -z "$mode" ] || echo "2026-10-01T00:00:00Z|META|autonomy|info|$mode" >>"$W/log"
   IFS='>' read -ra labels <<<"$outcome"
   for l in "${labels[@]}"; do
+    l="${l//\\r/$'\r'}" # `\r` in the table: a carriage return
     [ -z "$l" ] || echo "2026-10-01T00:00:00Z|META|outcome-label|info|$l" >>"$W/log"
   done
   # The review run recorded the head and base the gh stub answers
@@ -193,6 +194,9 @@ while IFS=$'\t' read -r score req logmode outcome want tcase target reviewed; do
   [ "${tcase:--}" = - ] || continue
   # An epic child (column 7) needs the epic fixture; not an env-file case.
   [ "${target:-base}" = base ] || continue
+  # The plain rows the fixture was recorded on. A later one is asked of
+  # both paths by test-pr-merge-gate.sh.
+  [ "$row" -lt 30 ] || continue
   row=$((row + 1))
   [ "$req" != - ] || req=""
   [ "$logmode" != - ] || logmode=""

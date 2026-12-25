@@ -24,7 +24,8 @@
 #                                    "Type <expected> to <last word> ..." to
 #                                    the controlling terminal, reads one line
 #                                    from it (never stdin), and returns 0 only
-#                                    when the answer equals <expected>; 4 with
+#                                    when the answer equals <expected>
+#                                    (blanks at its two ends aside); 4 with
 #                                    no terminal, 6 on any other answer
 #   managed_refuse <id> [more]       call it first. In a managed deployment a
 #                                    person decides in the dashboard and the
@@ -112,7 +113,9 @@ human_terminal_confirm() {
     printf 'Type %s to confirm (anything else aborts): ' "$expected" >&7
     IFS= read -r answer <&7 || answer=""
   } 7<>/dev/tty || return 4
-  answer=$(printf '%s' "$answer" | tr -d '[:space:]') || answer=""
+  # Blanks at the two ends are dropped; a blank inside is another answer.
+  answer="${answer#"${answer%%[![:space:]]*}"}"
+  answer="${answer%"${answer##*[![:space:]]}"}"
   [ -n "$expected" ] && [ "$answer" = "$expected" ] || return 6
   return 0
 }

@@ -109,6 +109,78 @@ test_registered_but_missing_fails() {
   [ "$RC" -eq 1 ] && grep -q "MISSING: plug/lib/tests/test-gone.sh" <<<"$OUT"
 }
 
+test_echo_only_reference_is_not_registration() {
+  local d
+  d="$(_mk_repo)"
+  : >"$d/plug/lib/tests/test-zeta.sh"
+  printf '\t@echo running plug/lib/tests/test-zeta.sh\n' >>"$d/Makefile"
+  _run "$d"
+  rm -rf "$d"
+  [ "$RC" -eq 1 ] && grep -q "UNREGISTERED: plug/lib/tests/test-zeta.sh" <<<"$OUT"
+}
+
+test_inline_comment_reference_is_not_registration() {
+  local d
+  d="$(_mk_repo)"
+  : >"$d/plug/lib/tests/test-eta.sh"
+  printf '\tbash plug/lib/tests/test-alpha.sh # bash plug/lib/tests/test-eta.sh\n' >>"$d/Makefile"
+  _run "$d"
+  rm -rf "$d"
+  [ "$RC" -eq 1 ] && grep -q "UNREGISTERED: plug/lib/tests/test-eta.sh" <<<"$OUT"
+}
+
+test_non_test_list_reference_is_not_registration() {
+  # A format or lint list names the file; nothing runs it.
+  local d
+  d="$(_mk_repo)"
+  : >"$d/plug/lib/tests/test-theta.sh"
+  printf '\tshfmt -d plug/lib/tests/test-alpha.sh plug/lib/tests/test-theta.sh\n' >>"$d/Makefile"
+  _run "$d"
+  rm -rf "$d"
+  [ "$RC" -eq 1 ] && grep -q "UNREGISTERED: plug/lib/tests/test-theta.sh" <<<"$OUT"
+}
+
+test_target_that_test_does_not_run_is_not_registration() {
+  # test-iota.sh has its own target, but `make test` never reaches it.
+  local d
+  d="$(_mk_repo)"
+  : >"$d/plug/lib/tests/test-iota.sh"
+  printf '\ntest-iota:\n\tbash plug/lib/tests/test-iota.sh\n' >>"$d/Makefile"
+  _run "$d"
+  rm -rf "$d"
+  [ "$RC" -eq 1 ] && grep -q "UNREGISTERED: plug/lib/tests/test-iota.sh" <<<"$OUT"
+}
+
+test_test_targets_and_gate_prerequisites_count() {
+  # The layout of the real Makefile: `test` runs its gates as prerequisites
+  # and hands the TEST_TARGETS list to run-tests.sh; CI reads the same list
+  # from print-test-targets.
+  local d
+  d="$(_mk_repo)"
+  : >"$d/plug/lib/tests/test-kappa.sh"
+  : >"$d/plug/lib/tests/test-lambda.sh"
+  cat >"$d/Makefile" <<'EOF'
+TEST_TARGETS := test-lib test-py
+test: check-gate
+	bash scripts/run-tests.sh $(TEST_TARGETS)
+print-test-targets:
+	@echo $(TEST_TARGETS)
+check-gate:
+	@echo "=== gate ==="
+	bash plug/lib/tests/test-kappa.sh
+test-lib:
+	bash plug/lib/tests/test-alpha.sh
+	CLAUDE_SKILLS_LIB="$(CURDIR)/plug/lib" bash $(CURDIR)/plug/skills/flow/tests/phase1.sh
+	bash plug/lib/tests/test-lambda.sh \
+		--verbose
+test-py:
+	python3 -m pytest plug/py/tests/test_beta.py -v
+EOF
+  _run "$d"
+  rm -rf "$d"
+  [ "$RC" -eq 0 ] && grep -q "OK — 5 test files" <<<"$OUT"
+}
+
 test_missing_makefile_is_usage_error() {
   local d
   d="$(_mk_repo)"
@@ -131,6 +203,11 @@ for t in \
   test_comment_only_reference_is_not_registration \
   test_substring_match_is_not_registration \
   test_registered_but_missing_fails \
+  test_echo_only_reference_is_not_registration \
+  test_inline_comment_reference_is_not_registration \
+  test_non_test_list_reference_is_not_registration \
+  test_target_that_test_does_not_run_is_not_registration \
+  test_test_targets_and_gate_prerequisites_count \
   test_missing_makefile_is_usage_error \
   test_real_repo_is_clean; do
   if "$t"; then _ok "$t"; else _ko "$t (rc=${RC:-?}) ${OUT:-}"; fi
