@@ -191,17 +191,15 @@ else
   fi
   # The reviewed commit (merge-at-reviewed-commit, design 2.4): a pull
   # request whose head or base is no longer the one the review recorded is
-  # never closed before the merge path sees it. Only for a log with a
-  # META|pr-reviewed line, or with control facts on: an old log with none is
-  # `warn-merge` (D1 option A, this release), as in Step 6b, and needs no
-  # GitHub read. `ok` and `warn-merge` change nothing; any other code defers.
+  # never closed before the merge path sees it, and neither is one whose
+  # review recorded no commit (design D1). `ok` changes nothing; any other
+  # code defers.
   _prt_rv=""
   if [ -z "$_prt_reason$_prt_deferred$_prt_epic_deferred$_prt_set" ] && [ -n "$_prt_log_file" ] &&
-    declare -f merge_reviewed_check >/dev/null 2>&1 &&
-    { [ -n "${FLEET_CONTROL_FACTS_DIR:-}" ] || ! _merge_reviewed_none "$_prt_log_file"; }; then
+    declare -f merge_reviewed_check >/dev/null 2>&1; then
     _prt_rv=$(_prt_reviewed "$_prt_log_file" "$_prt_pr" "$_prt_tid")
     case "$_prt_rv" in
-    ok | warn-merge) _prt_rv="" ;;
+    ok) _prt_rv="" ;;
     *) _prt_pending=(--merge-deferred) ;;
     esac
   fi

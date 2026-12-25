@@ -17,9 +17,9 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
-## 0.229.6 (2026-12-25) — verify: fixes from the December deep review
+## 0.230.1 (2026-12-25) — verify: fixes from the December deep review
 
-With fleet-controller 0.145.4 (two doc sections and one test).
+With fleet-controller 0.146.1 (two doc sections and one test).
 
 Stricter checks (a run that passed before may now stop):
 
@@ -50,6 +50,35 @@ Other fixes:
   files with one base name get two copies.
 - Step 1c finds the workspace by the whole ticket id. The reproduce plan
   template has no password field.
+
+## 0.230.0 (2026-12-25) — a pull request with no reviewed commit is never merged
+
+With fleet-controller 0.146.0. Task 6.8 of merge-at-reviewed-commit: the
+follow-up release that 0.226.0 promised (owner's decision D1, option A).
+
+- A pipeline merge needs the commit the PR review recorded
+  (`META|pr-reviewed`) in every log. A log with no record that counts is
+  `REVIEWED_COMMIT_UNRECORDED` and goes back to the PR review (STEP_4_6,
+  the `rereview` route a moved head already takes), never a merge and
+  never a person. The one-release path is gone: a log with no
+  `META|pr-reviewed` line whose review run a pipeline before 0.226.0 made
+  no longer merges at the live head, and
+  `META|merge-rule|warn|reviewed-commit-unrecorded` is no longer written.
+  An in-flight ticket of that kind costs one more PR review.
+- Step 6a (`pr-review-transition.sh`) asks the reviewed-commit check for
+  every log, so a passing review with no record stays in Review
+  (`merge deferred: REVIEWED_COMMIT_UNRECORDED`).
+- Removed: `_merge_reviewed_none`, `_merge_reviewed_old_run`,
+  `merge_reviewed_warn` and `MERGE_REVIEWED_WARN_LINE` in
+  `lib/branch-resolve.sh`; fleetd's `REVIEWED_WARN_MERGE`,
+  `REVIEWED_WARN_LINE`, `REVIEWED_FIRST_VERSION` and the version reading
+  of `reviewed_records`. The PR review's Step 3 no longer writes the
+  `META|pr-reviewed|info|begin` marker, which only that path read.
+  `_MERGE_REVIEWED_UNRECORDED` and `REVIEWED_UNRECORDED_ACTION` read
+  `rereview`.
+- The merge-rule table's `none-old` row is `rereview`; the pr-merge-gate
+  frozen fixture was recorded again with a review record (its five merging
+  cases lose only the warn line).
 
 ## 0.229.5 (2026-12-25) — ticket-planner 0.97.0: fixes from the December deep review
 
