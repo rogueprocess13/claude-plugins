@@ -8,7 +8,8 @@
 # fall inside the hashed region.
 #
 # The Content-Hash line MUST be the last non-empty line of the file.
-# Trailing whitespace after the hash line is ignored by verification.
+# Verification ignores whitespace after the hash line and reports MISMATCH
+# for any other text there (those bytes are outside the hash).
 #
 # Exports:
 #   grill_seal_generate  <doc-path> <work-dir>
@@ -21,7 +22,8 @@
 # unkeyed SHA-256, so anyone can re-seal an edited file.
 #
 #   grill_seal_verify  <doc-path>
-#     Exit 0 VALID, 2 missing/unreadable, 3 NO_SEAL, 4 MISMATCH.
+#     Exit 0 VALID, 2 missing/unreadable, 3 NO_SEAL, 4 MISMATCH (the hash
+#     differs, or text follows the hash line).
 #     Emits GRILL_SEAL_STATUS, GRILL_READINESS, GRILL_RECOMMENDATION,
 #     GRILL_PROFILE, GRILL_GENERATED as KEY=value on stdout.
 # ───────────────────────────────────────────────────────────────────────────────
@@ -152,9 +154,10 @@ EOF
   local hash_val
   hash_val=$(head -c "$end_byte" "$doc_path" | sha256sum | cut -d' ' -f1)
 
-  # Replace the placeholder Content-Hash line with the actual hash
+  # Replace the placeholder Content-Hash line with the actual hash: that one
+  # line only, so a body line of the same shape stays as it was hashed.
   local tmp="${doc_path}.tmp.$$"
-  sed "s/^\*\*Content-Hash:\*\*$/**Content-Hash:** sha256:${hash_val}/" "$doc_path" >"$tmp"
+  sed "${ch_line_num}s/^\*\*Content-Hash:\*\*$/**Content-Hash:** sha256:${hash_val}/" "$doc_path" >"$tmp"
   mv "$tmp" "$doc_path"
 
   echo "grill-seal: seal generated for ${doc_path} (readiness=${readiness}, rec=${recommendation})" >&2
@@ -194,6 +197,17 @@ grill_seal_verify() {
 
   local ch_line_num
   ch_line_num=$(echo "$ch_line" | cut -d: -f1)
+
+  # The hash line must be the last non-empty line: anything but whitespace
+  # after it is outside the hashed bytes, so the file is not the sealed one.
+  # grep -c reads its whole input, so the count never depends on a closed pipe.
+  local after
+  after=$(tail -n "+$((ch_line_num + 1))" "$doc_path" | grep -ac '[^[:space:]]' || true)
+  if [ "${after:-1}" != "0" ]; then
+    echo "grill-seal: text follows the Content-Hash line — it is not covered by the seal" >&2
+    echo "GRILL_SEAL_STATUS=MISMATCH"
+    return 4
+  fi
 
   # Extract recorded hash
   local recorded_hash

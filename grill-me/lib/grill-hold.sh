@@ -20,6 +20,10 @@
 #   grill_work_dir [--id <id>] <brief>     resolve (never create) the work dir
 #   grill_hold_emit <work_dir> <round> <max_rounds> [export_dir]
 #                                          round-N.hold + state.json from result.json
+#                                          (round 1 is refused, rc 1
+#                                          ROUND_1_ALREADY_ANSWERED, in a work
+#                                          dir whose round 1 was answered: an
+#                                          earlier run's; pass a new --id)
 #   grill_hold_cap_emit <work_dir> <round> <max_rounds> [export_dir]
 #                                          the round-cap operator question
 #   grill_answers_fold <work_dir> <answers.json>
@@ -34,7 +38,7 @@
 #
 # grill_answers_fold exit codes (same meanings as ticket-planner's intake):
 #   0 folded, or this exact file was already folded (no-op)
-#   1 could not run
+#   1 could not run (FOLD_BUSY: another fold holds the work directory) — nothing written
 #   2 rejected (malformed, UNSUPPORTED_SCHEMA_VERSION, UNKNOWN_QUESTION_ID,
 #     ROLE_NOT_PERMITTED, INVALID_VALUE) — nothing written
 #   3 ROUND_ALREADY_ANSWERED
@@ -47,6 +51,8 @@
 
 GRILL_ANSWERS_SCHEMA_MAJOR=1
 GRILL_ANSWER_MAX_BYTES=4096
+# How long a fold waits for another fold of the same work directory.
+GRILL_FOLD_LOCK_WAIT_SECS=30
 
 # Run telemetry (#631, lib/grill-telemetry.sh): silent, best effort, never
 # changes a return code. Inactive outside a Claude Code session.
@@ -228,6 +234,23 @@ grill_hold_sealed() {
 
 # ── emit ──────────────────────────────────────────────────────────────────────
 
+# _grill_round1_unused <work_dir> <round> — rc 1, one stderr line and nothing
+# written when <round> is 1 and state.json already holds answers for round 1:
+# the work directory belongs to an earlier run. A new round 1 there would keep
+# that run's answered record, so its own answers could never fold; and with
+# the record cleared, the earlier run's answers file would fold into the new
+# run (question ids are fixed by position). The way out is a work directory
+# of its own. An emit of round 1 again BEFORE it is answered is not refused.
+_grill_round1_unused() {
+  local work_dir="$1" round="$2"
+  [ "$round" = "1" ] && [ -f "${work_dir}/state.json" ] || return 0
+  if jq -e '(.answered // {}) | has("1")' "${work_dir}/state.json" >/dev/null 2>&1; then
+    echo "grill-me: ROUND_1_ALREADY_ANSWERED: ${work_dir} holds the answers of an earlier run's round 1 — nothing emitted; start this run in a work directory of its own (pass a new --id)" >&2
+    return 1
+  fi
+  return 0
+}
+
 # grill_hold_emit <work_dir> <round> <max_rounds> [export_dir]
 # One client question per ranked question in result.json, bound to
 # grill:<dimension>. Question ids are r<round>-q<rank>, so the same result
@@ -239,6 +262,7 @@ grill_hold_emit() {
     echo "grill-me: no result.json in ${work_dir}" >&2
     return 1
   }
+  _grill_round1_unused "$work_dir" "$round" || return 1
 
   local questions dims state
   questions=$(jq -c --arg round "$round" '
@@ -276,15 +300,23 @@ grill_hold_emit() {
 # grill_hold_cap_emit <work_dir> <round> <max_rounds> [export_dir]
 # The round cap is reached with critical dimensions unresolved: one operator
 # approval, seal-with-gaps or abort. Never a silent seal.
+# When result.json's recommendation is do-not-proceed, the question adds one
+# sentence: the seal will be do-not-proceed, which ticket-planner refuses.
 grill_hold_cap_emit() {
   local work_dir="$1" round="$2" max_rounds="$3" export_dir="${4:-}"
-  local result="${work_dir}/result.json" unresolved state q
+  local result="${work_dir}/result.json" unresolved state q refused=""
+  _grill_round1_unused "$work_dir" "$round" || return 1
   unresolved=$(_grill_unresolved_critical "$work_dir") || return 1
-  q=$(jq -nc --arg round "$round" --arg unresolved "$unresolved" --arg max "$max_rounds" '{
+  # A gap seal keeps the scored recommendation (only `ready` is lowered), and
+  # ticket-planner refuses a do-not-proceed intent: the operator is told.
+  if [ "$(jq -r '.recommendation // empty' "$result" 2>/dev/null)" = "do-not-proceed" ]; then
+    refused=" As scored now, the sealed intent will have the recommendation do-not-proceed, which ticket-planner refuses."
+  fi
+  q=$(jq -nc --arg round "$round" --arg unresolved "$unresolved" --arg max "$max_rounds" --arg refused "$refused" '{
     id: "r\($round)-cap",
     dimension: "",
     question: "round cap",
-    text: "The grill reached its round cap (\($max)) with critical dimensions still unresolved: \($unresolved). Seal the intent anyway, with these listed as Open Gaps and a recommendation that is not ready, or abort?",
+    text: "The grill reached its round cap (\($max)) with critical dimensions still unresolved: \($unresolved). Seal the intent anyway, with these listed as Open Gaps and a recommendation that is not ready, or abort?\($refused)",
     options: ["seal-with-gaps", "abort"],
     default: "abort",
     binding: "note"}')
@@ -369,7 +401,48 @@ _grill_reject() {
 }
 
 # grill_answers_fold <work_dir> <answers.json>
+# The fold runs under a lock on the work directory itself (flock on a
+# descriptor of the directory, so no lock file is left in it). The check for
+# an earlier answer and the writes are then one step: of two different files
+# for one round, one folds and the other gets ROUND_ALREADY_ANSWERED.
+# The wait for the lock is bounded (GRILL_FOLD_LOCK_WAIT_SECS): when another
+# fold still holds it after that, this one is refused with exit 1 FOLD_BUSY
+# and nothing written; it never folds beside the holder. Where flock is not
+# installed, or the directory cannot be locked at all, the fold runs without
+# a lock and says so in one stderr line.
 grill_answers_fold() {
+  local work_dir="${1:-}" fd rc=0
+  if [ ! -d "$work_dir" ]; then
+    _grill_answers_fold_locked "$@"
+    return
+  fi
+  if ! command -v flock >/dev/null 2>&1; then
+    echo "grill-me: flock is not installed — folding without a lock; send one answers file at a time" >&2
+    _grill_answers_fold_locked "$@"
+    return
+  fi
+  # flock exits 1 when the wait ran out; any other failure (the directory
+  # cannot be opened, the file system has no locks) is not a holder.
+  local lock_rc=0
+  if { exec {fd}<"$work_dir"; } 2>/dev/null; then
+    flock -x -w "$GRILL_FOLD_LOCK_WAIT_SECS" "$fd" 2>/dev/null || lock_rc=$?
+    if [ "$lock_rc" -eq 1 ]; then
+      exec {fd}<&-
+      echo "FOLD_BUSY: another fold holds ${work_dir} (waited ${GRILL_FOLD_LOCK_WAIT_SECS}s) — nothing folded; send the same file again later" >&2
+      return 1
+    fi
+    if [ "$lock_rc" -eq 0 ]; then
+      _grill_answers_fold_locked "$@" || rc=$?
+      exec {fd}<&-
+      return "$rc"
+    fi
+    exec {fd}<&-
+  fi
+  echo "grill-me: ${work_dir} cannot be locked — folding without a lock; send one answers file at a time" >&2
+  _grill_answers_fold_locked "$@"
+}
+
+_grill_answers_fold_locked() {
   local work_dir="$1" file="$2"
   local state_file="${work_dir}/state.json" assessment="${work_dir}/assessment.json"
 
@@ -506,9 +579,12 @@ grill_answers_fold() {
       return 1
     }
     # resolved[] is what grill-render.sh reads ({question, dimension, why,
-    # round, answer}); the attribution rides along beside it.
+    # round, answer}); the attribution rides along beside it. A record that
+    # is already there, field for field, is from a fold of this file that
+    # stopped before state.json was written: it is not added again.
     _grill_write_json "$assessment" \
-      "$(jq -c --argjson recs "$records" '.resolved = ((.resolved // []) + ($recs | map(del(.id))))' "$assessment")" || return 1
+      "$(jq -c --argjson recs "$records" '(.resolved // []) as $old
+        | .resolved = $old + ($recs | map(del(.id) | select(. as $r | $old | any(. == $r) | not)))' "$assessment")" || return 1
     state=$(printf '%s' "$state" | jq -c --arg r "$round" --arg sha "$sha" \
       '.answered[$r] = $sha | .status = "answers-folded"')
   fi

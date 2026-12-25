@@ -463,11 +463,31 @@ if [ -n "$GRILL_SEAL" ]; then
     fi
   done
   # The seal verifier reads the last line in its own strict form and hashes
-  # only the bytes before it. So a second, loosely written hash line after a
-  # valid seal, and any text after the seal, still verify: the copy check
-  # must compare the line the verifier validated and refuse text after it.
+  # only the bytes before it. A second, loosely written hash line after a
+  # valid seal, and any text after the seal, are refused by the copy check
+  # itself: it compares the line the verifier validated and refuses text
+  # after it. The verifier refuses such a file too (MISMATCH), so the cases
+  # do not depend on what the verifier says about them.
   for how in loose-space loose-bare loose-cr tail; do
     out=$(rc_case "INIT-rc-${how}" "$how")
+    if grep -qx 'RC=nonzero' <<<"$out" &&
+      grep -qx 'NOT_WRITTEN' <<<"$out" && grep -q "^MSG=.*(edited)" <<<"$out"; then
+      pass "record refuses a copy with text after the seal line (${how})"
+    else
+      fail "record refuses a copy with text after the seal line (${how})" "$out"
+    fi
+  done
+  # The same four with an installed verifier that accepts every file (the
+  # verifier of an older grill-me accepted text after the seal line): the copy
+  # check's own reading of the last line is what refuses them. The resolver
+  # finds no grill-me folder here, so the copy in ~/.claude/skills/lib is used.
+  RC_LOOSE_HOME="$SCRATCH/home-loose-verifier"
+  mkdir -p "$RC_LOOSE_HOME/.claude/skills/lib"
+  printf '%s\n' '#!/usr/bin/env bash' 'echo GRILL_SEAL_STATUS=VALID' 'echo GRILL_READINESS=86' \
+    'echo GRILL_RECOMMENDATION=ready' 'echo GRILL_PROFILE=product-idea' 'exit 0' \
+    >"$RC_LOOSE_HOME/.claude/skills/lib/grill-seal.sh"
+  for how in loose-space loose-bare loose-cr tail; do
+    out=$(HOME="$RC_LOOSE_HOME" PLUGIN_ROOT_SELF="$RC_LOOSE_HOME/no-plugin" rc_case "INIT-rc-lv-${how}" "$how")
     if grep -qx 'SEAL_VERIFIES' <<<"$out" && grep -qx 'RC=nonzero' <<<"$out" &&
       grep -qx 'NOT_WRITTEN' <<<"$out" && grep -q "^MSG=.*(edited)" <<<"$out"; then
       pass "record refuses a copy that verifies but has text after the seal line (${how})"
