@@ -320,6 +320,50 @@ check "no --group is a usage error" 2 $? "$out"
 out=$(person bash "$ACCEPT" --root "$R" --group ticket-auto-pipeline/nope --reason x 2>&1)
 check "an unknown group is a usage error" 2 $? "$out"
 
+echo "=== eval-accept: two accepts at the same time ==="
+# The script calls `date` once, when it writes the accept row, which is after
+# it has read the stamp. A stub `date` on PATH holds a run there until a go
+# file exists, so the first run is held between its read and its write.
+mkdir -p "$TMP/bin" "$TMP/hold"
+cat >"$TMP/bin/date" <<STUB
+#!/usr/bin/env bash
+if [ -n "\${ACCEPT_HOLD:-}" ]; then
+  : >"\$ACCEPT_HOLD/arrived.\$\$"
+  for _ in \$(seq 1 200); do [ -e "\$ACCEPT_HOLD/go" ] && break; sleep 0.05; done
+fi
+exec "$(command -v date)" "\$@"
+STUB
+chmod +x "$TMP/bin/date"
+sed -i '$s/$/ (typo fixed)/' "$AGENT"
+(
+  PATH="$TMP/bin:$PATH" ACCEPT_HOLD="$TMP/hold" accept --reason "first of two" >"$TMP/par1.out"
+  echo $? >"$TMP/par1.rc"
+) &
+(
+  PATH="$TMP/bin:$PATH" ACCEPT_HOLD="$TMP/hold" accept --reason "second of two" >"$TMP/par2.out"
+  echo $? >"$TMP/par2.rc"
+) &
+# Time for both to start; the second must not get as far as the first did.
+for _ in $(seq 1 60); do
+  [ "$(find "$TMP/hold" -name 'arrived.*' | wc -l)" -ge 2 ] && break
+  sleep 0.05
+done
+arrived=$(find "$TMP/hold" -name 'arrived.*' | wc -l)
+[ "$arrived" = 1 ] && ok "while one accept is between its read and its write, the other has not read the stamp" ||
+  bad "$arrived accept(s) were between the read and the write at the same time, want 1"
+: >"$TMP/hold/go"
+wait
+done_n=$(cat "$TMP/par1.rc" "$TMP/par2.rc" | grep -c '^0$')
+rows=$(grep -c $'^accept\t' "$STAMPF")
+[ "$rows" = "$done_n" ] && ok "every accept that reported success has its row in the stamp" ||
+  bad "$done_n accepts reported success, the stamp holds $rows accept row(s): $(cat "$TMP/par1.out" "$TMP/par2.out" | grep accepted | tr '\n' ' ')"
+[ "$(cat "$TMP/par1.rc" "$TMP/par2.rc" | sort | tr '\n' ' ')" = "0 3 " ] && cat "$TMP/par1.out" "$TMP/par2.out" | grep -q 'nothing to accept' &&
+  ok "the accept that waited saw the first one's stamp and was refused: nothing to accept" ||
+  bad "exit codes $(cat "$TMP/par1.rc" "$TMP/par2.rc" | tr '\n' ' '): $(cat "$TMP/par1.out" "$TMP/par2.out" | tr '\n' ' ')"
+out=$(gate)
+check "the gate passes on the stamp the two left" 0 $? "$out"
+restore
+
 echo "=== accept debt in the stamp ==="
 # Each starts from the stamp and agent file as they were after the first accept.
 debt_base() { cp "$TMP/accepted1" "$STAMPF" && cp "$TMP/agent1" "$AGENT"; }

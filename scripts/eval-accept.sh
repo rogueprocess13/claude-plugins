@@ -21,6 +21,11 @@
 # and lines removed); or an evaluated version is not in this clone's git
 # objects, so the lines cannot be counted. A real run resets both counts.
 #
+# One accept per group at a time: the stamp is read, checked and written under
+# an exclusive `flock` on the group's folder, so a second accept started
+# meanwhile waits (60 s at most, then it is refused) and then judges the stamp
+# the first one wrote. On a machine with no `flock` nothing is locked.
+#
 # Exit 0 accepted, 2 usage, 3 refused.
 set -euo pipefail
 
@@ -73,6 +78,11 @@ REASON="$(printf '%s' "$REASON" | tr '\t\n\r' '   ' | sed -E 's/^ +//; s/ +$//')
 [ -n "$REASON" ] || refuse "REASON is empty. Say why this edit needs no real run"
 
 STAMP="$GDIR/stamp.tsv"
+# Held until this process ends: every read of the stamp below and the write.
+if command -v flock >/dev/null 2>&1; then
+  exec 9<"$GDIR"
+  flock -w 60 9 || refuse "another eval-accept for $GROUP is still running. Run it again when that one has ended"
+fi
 [ -f "$STAMP" ] || refuse "the group has no stamp. Run: $RUN"
 eval_stamp_wellformed "$STAMP" >/dev/null && [ "$(awk -F'\t' '$1 == "digest" { print $2 }' "$STAMP")" = "$(eval_stamp_digest "$STAMP")" ] ||
   refuse "the stamp is malformed or its digest does not match. Run: $RUN"
