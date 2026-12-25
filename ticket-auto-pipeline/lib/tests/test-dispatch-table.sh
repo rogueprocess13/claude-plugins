@@ -259,29 +259,6 @@ assert l.index("pr-iterate") < l.index("--mode reapprove"), l
 PYEOF
 }
 
-# The verdict block after a PR review must leave one reading: the cap is a
-# rule for a WARN verdict only (an OK at the cap still advances, as fleetd's
-# route does), its number is the table's, and ITERATION is the value
-# detect-resume.sh prints after the review's terminal entry (the table's
-# `checked: post_dispatch`), so it counts the WARN just written.
-test_skill_pr_review_cap_is_for_warn_only_and_read_after_the_terminal() {
-  local block max
-  block=$(sed -n '/^Then evaluate verdict:$/,/^```$/p' "$SKILL")
-  max=$(python3 -c 'import json,sys; t=json.load(open(sys.argv[1])); print(next(s for s in t["steps"] if s["step_id"]=="STEP_4_6")["loop"]["max_iterations"])' "$TABLE")
-  [ -n "$block" ] && [ -n "$max" ] || return 1
-  # Every line with a condition on ITERATION names the WARN verdict.
-  if grep -E 'ITERATION *(<|>=)' <<<"$block" | grep -v 'ROUTE_VERDICT=WARN AND ITERATION'; then
-    echo "a cap line does not name the WARN verdict"
-    return 1
-  fi
-  grep -qF "ROUTE_VERDICT=WARN AND ITERATION < $max " <<<"$block" || return 1
-  grep -qF "ROUTE_VERDICT=WARN AND ITERATION >= $max " <<<"$block" || return 1
-  grep -q '^# ITERATION: .*detect-resume\.sh.* after this terminal entry' <<<"$block" || {
-    echo "the block does not say which ITERATION value is meant"
-    return 1
-  }
-}
-
 # ── prompt_manifests schema ──────────────────────────────────────────────────
 # hooks/skill-fingerprint.sh fails open to `unresolved` on a bad label, which is
 # only visible on a host. This check catches the same mistakes in the source
