@@ -448,10 +448,12 @@ def _need(dirfd, name, what):
 
 # Characters a plan file's name may not hold, besides the control
 # characters `worker_file` refuses: the C1 controls, the soft hyphen,
-# and the marks that change the direction of text or have no width. A
-# name with one can look like another name where it is shown. The list
-# is fixed here, so the answer does not move with the Unicode tables of
-# the Python that runs it.
+# and a fixed list of marks that change the direction of text or have
+# no width. A name with one can look like another name where it is
+# shown. The list is fixed here, so the answer does not move with the
+# Unicode tables of the Python that runs it; it is not every character
+# with no width (a variation selector, U+034F and other combining marks
+# are read: `docs/decision-ledger.md`, "Limit of `bad-name`").
 _NAME_HIDDEN = re.compile(
     '[\u0080-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e'
     '\u2060-\u206f\ufeff\ufff9-\ufffb]')

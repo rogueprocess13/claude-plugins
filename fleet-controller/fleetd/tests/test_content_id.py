@@ -21,6 +21,7 @@ import io
 import inspect
 import os
 import random
+import re
 import shutil
 import stat
 import sys
@@ -183,6 +184,42 @@ class PlanNames(Tree):
                 os.unlink(made)
         os.mkdir(os.path.join(self.change, 'dir\u202e'))
         self.unreadable(self.openspec(), 'plan file: bad-name')
+
+    def test_the_doc_lists_the_hidden_characters_the_code_refuses(self):
+        """`docs/decision-ledger.md` names the refused code points one by
+        one, and says which marks with no width are still read. Both
+        halves are held to the code here."""
+        doc = (Path(__file__).resolve().parents[2] / 'docs'
+               / 'decision-ledger.md').read_text(encoding='utf-8')
+        doc = ' '.join(doc.split())
+        self.assertIn('`bad-name`', doc)
+        listed = doc.split('this fixed list:', 1)
+        self.assertEqual(len(listed), 2, 'the doc has no fixed list')
+        listed = listed[1].split('(`bad-name`', 1)[0]
+        named = set(range(0x80, 0xa0)) | {0xad}   # "C1", "a soft hyphen"
+        for first, last in re.findall(
+                r'U\+([0-9A-F]{4,6})(?: to U\+([0-9A-F]{4,6}))?', listed):
+            named |= set(range(int(first, 16), int(last or first, 16) + 1))
+        refused = {code for code in range(0x80, 0x110000)
+                   if not 0xd800 <= code <= 0xdfff
+                   and cid._NAME_HIDDEN.search(chr(code))}
+        self.assertEqual(sorted(named), sorted(refused))
+        # What the doc says is read: no width, and not on the list.
+        accepted = doc.split('is not on the list and is read:', 1)
+        self.assertEqual(len(accepted), 2, 'the doc names no accepted mark')
+        accepted = accepted[1].split('.', 1)[0]
+        marks = []
+        for first, last in re.findall(
+                r'U\+([0-9A-F]{4,6})(?: to U\+([0-9A-F]{4,6}))?', accepted):
+            marks += [int(first, 16), int(last or first, 16)]
+        self.assertIn(0xfe0f, marks)
+        self.assertIn(0x34f, marks)
+        for code in marks:
+            self.assertNotIn(code, refused)
+            made = self.put(self.change, f'spec{chr(code)}s.md', b'x\n')
+            found = self.openspec()
+            self.assertTrue(found.ok, (hex(code), found.detail))
+            os.unlink(made)
 
     def test_a_name_that_is_plain_text_in_another_script_is_read(self):
         for name in ('\u00e9t\u00e9.md', '\u8a2d\u8a08.md', 'a b.md',
