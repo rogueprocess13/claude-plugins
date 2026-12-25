@@ -203,19 +203,6 @@ planner_state_init() {
   local log_file
   log_file=$(planner_state_log "$initiative_id") || return 1
 
-  # Phase concurrency lock — prevent resume during active phase
-  local lock_file="${log_file}.phase-lock"
-  if [ -f "$lock_file" ]; then
-    local lock_pid
-    lock_pid=$(cat "$lock_file" 2>/dev/null)
-    if kill -0 "$lock_pid" 2>/dev/null; then
-      echo "planner-state: phase is already running (PID $lock_pid). Refusing concurrent execution." >&2
-      return 2
-    fi
-    # Stale lock — remove it
-    rm -f "$lock_file"
-  fi
-
   # Check for schema declaration line, not just file existence (P2-44)
   if [ -f "$log_file" ] && grep -q '^[^|]*|META|schema|start|1$' "$log_file" 2>/dev/null; then
     return 0
@@ -399,40 +386,6 @@ planner_phase_position() {
   local idx
   idx=$(planner_phase_index "$phase") || return 1
   echo "$((idx + 1))"
-}
-
-# ── Phase concurrency lock ────────────────────────────────────────────────────
-
-# Acquire a phase-level lock to prevent concurrent resume while an agent runs.
-# Usage: planner_phase_lock <initiative_id> <phase>
-# Returns: 0 if lock acquired, 1 if another phase is running.
-planner_phase_lock() {
-  local initiative_id="$1" phase="$2"
-  local lock_file
-  lock_file="$(planner_state_log "$initiative_id").phase-lock"
-
-  if [ -f "$lock_file" ]; then
-    local lock_phase lock_pid
-    lock_phase=$(head -1 "$lock_file" 2>/dev/null | cut -d' ' -f1)
-    lock_pid=$(head -1 "$lock_file" 2>/dev/null | cut -d' ' -f2)
-    if [ -n "$lock_pid" ] && kill -0 "$lock_pid" 2>/dev/null; then
-      echo "planner-state: phase '$lock_phase' is running (PID $lock_pid). Refusing concurrent '$phase'." >&2
-      return 1
-    fi
-    rm -f "$lock_file"
-  fi
-
-  echo "$phase $$" >"$lock_file"
-  return 0
-}
-
-# Release the phase concurrency lock.
-# Usage: planner_phase_unlock <initiative_id>
-planner_phase_unlock() {
-  local initiative_id="$1"
-  local lock_file
-  lock_file="$(planner_state_log "$initiative_id").phase-lock"
-  rm -f "$lock_file"
 }
 
 # ── Position derivation ────────────────────────────────────────────────────────

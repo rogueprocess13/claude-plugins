@@ -261,12 +261,21 @@ else
   fail "RUNNING: an interrupted phase needs only a resume" "$(planner_stop_describe "$INIT")"
 fi
 
+# Nothing takes a phase lock. A file with that name and a live PID in it (left
+# by hand) decides nothing: the gate's stop is described, and a state init is
+# not refused.
 echo "$$" >"$(planner_state_log "$INIT").phase-lock"
 _halt_done "$INIT" Discovery Architecture Specify Review Consensus Crosscheck
-if [ "$(planner_stop_describe "$INIT")" = "REASON=RUNNING" ]; then
-  pass "RUNNING: a live phase lock wins over any gate"
+got=$(planner_stop_describe_json "$INIT" | jq -r '.reason')
+if [ "$got" = "CREATE_GATE" ]; then
+  pass "a file named like a phase lock does not hide the gate's stop"
 else
-  fail "RUNNING: a live phase lock wins over any gate" "$(planner_stop_describe "$INIT")"
+  fail "a file named like a phase lock does not hide the gate's stop" "reason=${got}"
+fi
+if planner_state_init "$INIT" "idea" >/dev/null 2>&1; then
+  pass "a file named like a phase lock does not refuse planner_state_init"
+else
+  fail "a file named like a phase lock does not refuse planner_state_init" "rc=$?"
 fi
 rm -f "$(planner_state_log "$INIT").phase-lock"
 

@@ -2405,8 +2405,9 @@ violated (never retry).
 
 A question back is never an answer. The script does not touch `state.log`,
 `artifacts/` or the answers round: the open round stays open and its question stays
-pending. When `phase_running` is true a phase is running and the plan may still change;
-say so next to the answer.
+pending. `phase_running` is always `false`: no phase takes a lock, so the script cannot
+tell that a phase is running. The key stays in the object for callers that read it.
+`snapshot_unstable` is the sign that files changed while they were copied.
 
 ## Planned-Entry Gate Dormancy
 

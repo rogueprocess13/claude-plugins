@@ -15,7 +15,6 @@
 # describer is plain bash over files, unit-testable with fixture logs.
 #
 # Reasons, in the order they are checked:
-#   RUNNING                 a phase holds the live phase lock
 #   COMPLETED               planner_position_derive returns empty
 #   ADR_GATE                Architecture parked on a blocking ADR verdict
 #   SPECIFY_DECISION        position Review with an open NEEDS_HUMAN_DECISION
@@ -145,16 +144,6 @@ _planner_stop_terminal() {
   jq -nc --arg reason "$1" --arg detail "${2:-}" \
     '{reason: $reason, terminal: true}
      + (if $detail == "" then {} else {detail: $detail} end)'
-}
-
-# Is a phase holding the live phase lock right now?
-_planner_stop_locked() {
-  local log lock pid
-  log=$(planner_state_log "$1") || return 1
-  lock="${log}.phase-lock"
-  [ -f "$lock" ] || return 1
-  pid=$(cat "$lock" 2>/dev/null)
-  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
 }
 
 # Latest non-META line for <phase>: "<step>|<status>|<msg>".
@@ -608,11 +597,6 @@ planner_stop_describe_json() {
   if [ ! -f "$log" ]; then
     echo "planner-stop-describe: no state log for '${init}'" >&2
     return 1
-  fi
-
-  if _planner_stop_locked "$init"; then
-    _planner_stop_terminal RUNNING "a phase holds the phase lock"
-    return 0
   fi
 
   pos=$(planner_position_derive "$init")
