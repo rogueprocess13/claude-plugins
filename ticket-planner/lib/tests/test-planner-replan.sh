@@ -128,6 +128,29 @@ else
   fail "Regenerate: false everywhere" "flag incorrectly detected"
 fi
 
+echo "--- 1i: proposal.md prose is not the flag; only a Regenerate field line is ---"
+_proposal_flag() { # <init> <proposal line>: prints set|unset
+  planner_state_init "$1" "test proposal prose" >/dev/null
+  mkdir -p "${TMPDIR}/.ticket-auto/initiatives/$1/artifacts"
+  printf '# Proposal\n\n%s\n' "$2" >"${TMPDIR}/.ticket-auto/initiatives/$1/artifacts/proposal.md"
+  if planner_replan_flag_is_set "$1"; then echo set; else echo unset; fi
+}
+_n=0
+while IFS='|' read -r _want _line; do
+  _n=$((_n + 1))
+  _got=$(_proposal_flag "INIT-PROSE${_n}" "$_line")
+  [ "$_got" = "$_want" ] && pass "proposal line '${_line}' → ${_want}" ||
+    fail "proposal line '${_line}'" "flag is ${_got}, want ${_want}"
+done <<'LINES'
+unset|Regenerate the session token when refresh returns true
+unset|We do not regenerate existing tickets unless the feedback flag is true
+unset|Regenerate: false (true only after feedback)
+unset|Regenerate: truely
+set|**Regenerate:** true
+set|- regenerate: TRUE
+set|Regenerate = true (after the first feedback round)
+LINES
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # 2. Regeneration does not modify in-flight tickets
 # ═══════════════════════════════════════════════════════════════════════════════

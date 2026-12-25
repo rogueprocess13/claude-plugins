@@ -61,9 +61,12 @@ planner_replan_flag_is_set() {
     fi
   fi
 
-  # Check proposal for regenerate field
+  # Check proposal for regenerate field: a line that starts with the field
+  # name (list or bold marks allowed) and whose value is true. Prose that
+  # only holds both words is not the flag.
   if [ -f "${state_dir}/artifacts/proposal.md" ]; then
-    if grep -qi 'regenerate.*true' "${state_dir}/artifacts/proposal.md" 2>/dev/null; then
+    if grep -qiE '^[[:space:]>*_`-]*regenerate[*_`]*[[:space:]]*[:=][*_`[:space:]]*true([^[:alnum:]_]|$)' \
+      "${state_dir}/artifacts/proposal.md" 2>/dev/null; then
       return 0
     fi
   fi
