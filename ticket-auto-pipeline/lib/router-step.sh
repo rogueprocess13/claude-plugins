@@ -95,8 +95,10 @@
 #   (comma-separated, shell-quoted), all eval-safe.
 #
 # pr-feedback-check — after a passed PR review: prints NEXT=STEP_6 (the pull
-# request is closed without a merge), NEXT=STEP_5_5 (a person commented after
-# the bot's last comment) or NEXT=STEP_5 (a merged one too). A `gh` that is unavailable or fails
+# request is closed without a merge) or NEXT=STEP_5 (a merged one too). A
+# person's comment after the bot's last comment is a notice only: one
+# META|pr-comment-notice line, a NOTICE=<pull request> line before NEXT=STEP_5,
+# and no route of its own. A `gh` that is unavailable or fails
 # prints NEXT=STEP_5 and writes META|pr-feedback-check|warn|. With
 # FLEET_CONTROL_FACTS on and the pull request outside fleetd's verified set
 # it prints NEXT=UNAVAILABLE (nothing read; detect-resume.sh stays at

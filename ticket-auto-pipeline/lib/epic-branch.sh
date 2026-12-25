@@ -175,8 +175,20 @@ _resolve_ref() {
   return 1
 }
 
+# _epic_branch_on_origin <repo_path> <branch>
+# Returns 0 only when GitHub answers that the branch exists in the origin
+# repository now. Any failure (gone, no gh, no network) returns 1.
+_epic_branch_on_origin() {
+  local url slug name
+  url=$(control_git "$1" remote get-url origin 2>/dev/null) || return 1
+  slug=$(echo "$url" | sed 's|.*[:/]\([^/]*/[^/]*\)\.git.*|\1|')
+  name=$(GH_PROMPT_DISABLED=1 GH_PAGER=cat gh api "repos/$slug/branches/$2" --jq '.name' 2>/dev/null) || return 1
+  [ "$name" = "$2" ]
+}
+
 # _epic_branch_has_commits <repo_path> <branch> <base>
-# Returns 0 when the epic branch carries at least one commit beyond base.
+# Returns 0 when the epic branch, local or origin's, carries at least one
+# commit beyond base.
 #
 # Returns 1 when it carries none, and also when either ref cannot be resolved.
 # The repo set enumerated for an epic is every repo under REPOS_ROOT, which
@@ -193,7 +205,23 @@ _epic_branch_has_commits() {
   base_ref=$(_resolve_ref "$repo_path" "$base") || return 1
 
   count=$(control_git "$repo_path" rev-list --count "$base_ref..$branch_ref" 2>/dev/null) || return 1
-  [ "${count:-0}" -gt 0 ]
+  [ "${count:-0}" -le 0 ] || return 0
+
+  # The local epic ref is created at the base and nothing moves it when child
+  # pull requests merge on GitHub: origin's epic branch is then the one with
+  # the commits. Judge it against origin's base, so an epic branch the base
+  # already holds stays "nothing to integrate" while the local base is behind.
+  # A tracking ref alone proves nothing: no fetch here prunes it, so it
+  # outlives a branch origin deleted after the integration. The branch must
+  # be on origin now; when that cannot be confirmed the answer above stands.
+  [ "$branch_ref" != "origin/$branch" ] || return 1
+  control_git "$repo_path" rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null 2>&1 || return 1
+  if control_git "$repo_path" rev-parse --verify --quiet "refs/remotes/origin/$base" >/dev/null 2>&1; then
+    base_ref="origin/$base"
+  fi
+  count=$(control_git "$repo_path" rev-list --count "$base_ref..origin/$branch" 2>/dev/null) || return 1
+  [ "${count:-0}" -gt 0 ] || return 1
+  _epic_branch_on_origin "$repo_path" "$branch"
 }
 
 # _branch_exists <repo_path> <branch_name>
@@ -293,6 +321,14 @@ ensure_epic_branch() {
     _cached_uat=$(get_epic_manifest_field "$epic_id" uat_policy 2>/dev/null)
     _cached_merge=$(get_epic_manifest_field "$epic_id" merge_policy 2>/dev/null)
 
+    # A changed branch name splits the epic: children already merged stay on
+    # the old branch, later ones target the new one. Said once, here, before
+    # the refresh makes the two copies equal again.
+    if [ -n "$_cached_branch" ] && [ -n "${_DIRECTIVE_BRANCH:-}" ] &&
+      [ "$_cached_branch" != "$_DIRECTIVE_BRANCH" ]; then
+      echo "epic-branch: epic $epic_id Branch changed from '$_cached_branch' to '$_DIRECTIVE_BRANCH': work already merged into the old branch is not on the new one" >&2
+    fi
+
     if [ "$_cached_branch" != "${_DIRECTIVE_BRANCH:-}" ] ||
       [ "$_cached_uat" != "$_norm_uat" ] ||
       [ "$_cached_merge" != "${_DIRECTIVE_MERGE_POLICY:-}" ]; then
@@ -311,11 +347,20 @@ ensure_epic_branch() {
   local base="$_DIRECTIVE_BASE"
 
   # Fetch origin to get latest refs
-  control_git_legacy -C "$repo_path" fetch origin 2>/dev/null || true
+  local _fetched=true _have_local=false _ahead
+  control_git_legacy -C "$repo_path" fetch origin 2>/dev/null || _fetched=false
 
   # Already exists?
   if _branch_exists "$repo_path" "$branch"; then
-    return 0
+    # A run stopped between the `branch` and the end of the push below leaves
+    # a local ref that origin never got. Only that state goes on to the push:
+    # the fetch worked, origin has no such branch, and the local ref holds no
+    # commit beyond origin's base. Anything else is "exists", as before.
+    [ "$_fetched" = true ] || return 0
+    ! control_git "$repo_path" rev-parse --verify "origin/$branch" >/dev/null 2>&1 || return 0
+    _ahead=$(control_git "$repo_path" rev-list --count "origin/$base..$branch" 2>/dev/null) || return 0
+    [ "$_ahead" = 0 ] || return 0
+    _have_local=true
   fi
 
   # Create and push
@@ -327,7 +372,8 @@ ensure_epic_branch() {
   # Create the branch as a plain ref — no checkout. The shared clone may be
   # used concurrently by other processes; branch creation must never move
   # its checked-out HEAD or touch its working tree.
-  if ! control_git_legacy -C "$repo_path" branch "$branch" "origin/$base" >/dev/null 2>&1; then
+  if [ "$_have_local" != true ] &&
+    ! control_git_legacy -C "$repo_path" branch "$branch" "origin/$base" >/dev/null 2>&1; then
     echo "epic-branch: failed to create branch '$branch' from '$base'" >&2
     return 1
   fi
@@ -442,11 +488,21 @@ epic_branch_sync() {
   local branch="$_DIRECTIVE_BRANCH"
   local base="$_DIRECTIVE_BASE"
 
-  # Fetch latest from origin
-  control_git_legacy -C "$repo_path" fetch origin 2>/dev/null || {
-    echo "epic-branch: fetch failed for $epic_id" >&2
-    return 1
-  }
+  # Fetch latest from origin, then the epic branch by name: that second fetch
+  # succeeds only while the branch is on origin now. No fetch here prunes, so
+  # the tracking ref alone outlives a branch origin deleted.
+  local fetch_branch on_origin=false
+  local -a fetch_args
+  for fetch_branch in "" "$branch"; do
+    fetch_args=(fetch origin)
+    [ -z "$fetch_branch" ] || fetch_args=(fetch origin "$fetch_branch" --quiet)
+    if control_git_legacy -C "$repo_path" "${fetch_args[@]}" 2>/dev/null; then
+      [ -z "$fetch_branch" ] || on_origin=true
+    elif [ -z "$fetch_branch" ]; then
+      echo "epic-branch: fetch failed for $epic_id" >&2
+      return 1
+    fi
+  done
 
   # Ensure the epic branch exists
   if ! _branch_exists "$repo_path" "$branch"; then
@@ -454,14 +510,22 @@ epic_branch_sync() {
     return 1
   fi
 
-  # Check if base has advanced
-  if ! _base_advanced "$repo_path" "$branch" "$base"; then
+  # Check if base has advanced. Origin's epic branch is the one judged while
+  # it is on origin: after a failed push the local branch already holds the
+  # base, and judging that one would end every later run here with nothing
+  # pushed. Not on origin, or not confirmed: the local branch, as before.
+  local sync_ref="$branch"
+  if [ "$on_origin" = true ] &&
+    control_git "$repo_path" rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null 2>&1; then
+    sync_ref="origin/$branch"
+  fi
+  if ! _base_advanced "$repo_path" "$sync_ref" "$base"; then
     # Base hasn't advanced — no-op
     return 0
   fi
 
   if [ "$dry_run" = "true" ]; then
-    echo "[DRY-RUN] would merge 'origin/$base' into '$branch' for epic $epic_id"
+    echo "[DRY-RUN] would merge 'origin/$branch' and 'origin/$base' into '$branch' for epic $epic_id"
     return 0
   fi
 
@@ -469,38 +533,51 @@ epic_branch_sync() {
   local original_branch
   original_branch=$(control_git "$repo_path" rev-parse --abbrev-ref HEAD 2>/dev/null)
 
-  # Switch to epic branch, merge base, push result
-  control_git_legacy -C "$repo_path" checkout "$branch" >/dev/null 2>&1 || {
+  # Switch to epic branch, merge base, push result. `--` after the name: git
+  # reads it as a branch only, never as a path. With two Linux users the
+  # worker's job takes the two-word form alone (lib/worker-job.sh).
+  local -a co_end=(--)
+  if declare -f wz_on >/dev/null 2>&1 && wz_on; then
+    co_end=()
+  fi
+  control_git_legacy -C "$repo_path" checkout "$branch" "${co_end[@]}" >/dev/null 2>&1 || {
     echo "epic-branch: failed to checkout '$branch' for sync" >&2
     return 1
   }
 
   # Merge origin/base into the epic branch. Never rebase — this is a published
-  # branch that worktrees are based on.
-  local merge_output merge_rc=0
-  merge_output=$(control_git_legacy -C "$repo_path" merge "origin/$base" 2>&1) || merge_rc=$?
-  [ "$merge_rc" -eq 0 ] || {
-    # Conflict — abort merge, leave branch untouched. 125: the worker's job
-    # did not run, or what it did is not known (two Linux users).
-    local merge_what="merge conflict"
-    [ "$merge_rc" -ne 125 ] || merge_what="merge not confirmed"
-    echo "epic-branch: $merge_what syncing '$branch' with 'origin/$base': $merge_output" >&2
-    control_git_legacy -C "$repo_path" merge --abort 2>/dev/null || true
-    # Return to original branch if possible
-    control_git_legacy -C "$repo_path" checkout "$original_branch" >/dev/null 2>&1 || true
-    return 1
-  }
+  # branch that worktrees are based on. Origin's own epic branch comes first:
+  # child pull requests merge there on GitHub, and without them the push
+  # below is not a fast-forward. Normally that first merge is a fast-forward.
+  local merge_output merge_rc=0 merge_from
+  for merge_from in "origin/$branch" "origin/$base"; do
+    if [ "$merge_from" = "origin/$branch" ]; then
+      control_git "$repo_path" rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null 2>&1 || continue
+    fi
+    merge_output=$(control_git_legacy -C "$repo_path" merge "$merge_from" 2>&1) || merge_rc=$?
+    [ "$merge_rc" -eq 0 ] || {
+      # Conflict — abort merge, leave branch untouched. 125: the worker's job
+      # did not run, or what it did is not known (two Linux users).
+      local merge_what="merge conflict"
+      [ "$merge_rc" -ne 125 ] || merge_what="merge not confirmed"
+      echo "epic-branch: $merge_what syncing '$branch' with '$merge_from': $merge_output" >&2
+      control_git_legacy -C "$repo_path" merge --abort 2>/dev/null || true
+      # Return to original branch if possible
+      control_git_legacy -C "$repo_path" checkout "$original_branch" "${co_end[@]}" >/dev/null 2>&1 || true
+      return 1
+    }
+  done
 
   # Push the merged result (NOT force-pushed)
   if ! control_git_legacy -C "$repo_path" push origin "$branch" >/dev/null 2>&1; then
     echo "epic-branch: failed to push merged '$branch'" >&2
     # Return to original branch
-    control_git_legacy -C "$repo_path" checkout "$original_branch" >/dev/null 2>&1 || true
+    control_git_legacy -C "$repo_path" checkout "$original_branch" "${co_end[@]}" >/dev/null 2>&1 || true
     return 1
   fi
 
   # Return to original branch
-  control_git_legacy -C "$repo_path" checkout "$original_branch" >/dev/null 2>&1 || true
+  control_git_legacy -C "$repo_path" checkout "$original_branch" "${co_end[@]}" >/dev/null 2>&1 || true
 
   echo "epic-branch: synced '$branch' with 'origin/$base' for epic $epic_id"
   return 0

@@ -861,7 +861,7 @@ class TestPhaseSpawnConstruction(unittest.TestCase):
                           'ticket-auto-pipeline:ticket-appraise-agent')
 
     def test_agent_is_none_for_a_step_with_no_dedicated_type(self):
-        spawn = build_phase_spawn(self.table, 'STEP_5_5', 'CRE-9', '/w/log')
+        spawn = build_phase_spawn(self.table, PR_ITERATE, 'CRE-9', '/w/log')
         self.assertIsNone(spawn.agent)
 
     def test_extra_flags_from_the_table_are_used_verbatim(self):
@@ -1153,8 +1153,11 @@ class TestLoopCaps(unittest.TestCase):
     def _loop(self, step_id):
         return self.table.loop(step_id)
 
-    def test_the_table_declares_exactly_four_loops(self):
-        self.assertEqual(len(self.table.loop_steps()), 4)
+    def test_the_table_declares_exactly_three_loops(self):
+        # The PR comment reconcile loop is gone: a person's comment after a
+        # passed review is a notice, and no step answers it.
+        self.assertEqual(len(self.table.loop_steps()), 3)
+        self.assertNotIn('STEP_5_5', self.table.step_ids())
 
     def test_a_non_loop_step_is_reported_as_such(self):
         d = evaluate_loop(self.table, 'STEP_1', {})

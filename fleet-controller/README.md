@@ -75,7 +75,7 @@ Two companion skills:
 
 Renders a health table (ticket, phase, stall time, severity, anomalies) to the terminal and writes `logs/reports/fleet-dashboard.md`. Start here when something looks wrong.
 
-Tickets that stopped without finishing are not in the health table, because no detector watches them. They are listed in a separate **Needs Attention** section with the reason and a next step: a gate-stop (for example `EXEC_NO_ARTIFACT`), an exhausted retry loop (`VERIFY_EXHAUSTED`, `PR_FEEDBACK_EXHAUSTED`), a non-zero exit, or a dead-letter (for example the restart cap was reached).
+Tickets that stopped without finishing are not in the health table, because no detector watches them. They are listed in a separate **Needs Attention** section with the reason and a next step: a gate-stop (for example `EXEC_NO_ARTIFACT`), an exhausted retry loop (`VERIFY_EXHAUSTED`, `PR_REVIEW_EXHAUSTED`), a non-zero exit, or a dead-letter (for example the restart cap was reached).
 
 ### monitor
 

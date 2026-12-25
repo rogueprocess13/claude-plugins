@@ -13,7 +13,7 @@
     "VERIFY_ATTEMPTS": "Verify retry counter, derived by detect-resume.sh from VERIFY terminal lines.",
     "ITERATION": "PR-review iteration counter, derived from PR-REVIEW terminal lines carrying a canonical VERDICT token.",
     "RECONCILE_CYCLE": "Gate hold -> re-approve -> re-hold counter.",
-    "PR_FEEDBACK_CYCLE": "PR comment reconciliation counter, derived from the cycle#N marker in the pr-reconcile terminal line.",
+    "PR_FEEDBACK_CYCLE": "Count of pr-reconcile terminal lines (cycle#N) in a log written before a person's pull request comment became a notice only. No step reads it; detect-resume.sh still prints it.",
     "REREVIEW_CYCLE": "Re-review counter (merge-at-reviewed-commit D6): META|rereview|info| marker lines, written before each PR review that runs again because the merge found the pull request off its reviewed commit."
   },
   "steps": [
@@ -45,7 +45,12 @@
             "complexity": "simple"
           },
           "on_failure": "gate_stop",
-          "description": "Claim the ticket before the spawn so Linear reflects that work has started. Idempotent; complexity defaults to simple and is corrected in STEP_4.",
+          "only_from": [
+            "",
+            "Backlog",
+            "Todo"
+          ],
+          "description": "Claim the ticket before the spawn so Linear reflects that work has started; complexity defaults to simple and is corrected in STEP_4. Fired only from the stages in only_from (no stage yet, Backlog, Todo: the trigger's own from list): at any later stage nothing is fired, one META|flow-warn line is written and the stage stays (a cancelled ticket is still exit 14 with nothing written, and a superseded generation is still refused by the fence with 9 or 10). The manual router runs it as `appraise-claim.sh --router`; under fleetd the worker's Step 4 (`appraise-claim.sh --complexity`) makes the claim under the same rule.",
           "fleetd": "in-phase"
         }
       ],
@@ -552,37 +557,6 @@
       "description": "Documentation and wiki maintenance. Non-blocking: a failure warns and the pipeline continues."
     },
     {
-      "step_id": "STEP_5_5",
-      "table_label": "`STEP_5_5`",
-      "table_action": "PR comment reconciliation",
-      "action": "agent",
-      "aliases": [],
-      "loop": {
-        "counter": "PR_FEEDBACK_CYCLE",
-        "max_iterations": 3,
-        "exit_condition": "PR_FEEDBACK_CYCLE >= 3",
-        "gate_stop_code": "PR_FEEDBACK_EXHAUSTED",
-        "checked": "pre_dispatch",
-        "description": "Caps repeated human review rounds. The terminal line MUST carry a cycle#N counter or the cap never advances past 0."
-      },
-      "spawn": {
-        "step": "pr-reconcile",
-        "phase": "PR-REVIEW",
-        "skill": "/ticket-auto-pipeline:ticket-pr-iterate",
-        "from_step_var": null,
-        "extra_flags": null,
-        "next_phase": "PR-REVIEW",
-        "description": "Reconcile PR comments from human reviewers",
-        "instructions": "Check for new human comments on the open PR. Apply amend/push-back/clean logic.",
-        "loop_bearing": true,
-        "terminal_msg_expr": "cycle#$((PR_FEEDBACK_CYCLE + 1)) reconciled",
-        "agent": null
-      },
-      "pre_dispatch": [],
-      "post_dispatch": [],
-      "description": "PR comment reconciliation for human reviewer feedback after the automated review passed."
-    },
-    {
       "step_id": "STEP_6",
       "table_label": "`STEP_6`",
       "table_action": "Retro check + optional `ticket-retro` + outcome write",
@@ -699,6 +673,7 @@
     "ticket-implement": {
       "files": [
         "plugin:skills/ticket-implement/SKILL.md",
+        "plugin:skills/ticket-implement/references/env-carry.md",
         "plugin:skills/ticket-implement/references/env-notes.md",
         "plugin:skills/ticket-implement/references/feedback.md",
         "plugin:skills/ticket-implement/references/pre-fix-fails.md",

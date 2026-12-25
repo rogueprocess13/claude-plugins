@@ -72,12 +72,11 @@ bash ~/.claude/skills/lib/plog.sh PR-REVIEW fetch-ticket done "Fetched"
 from the title or branch):
 
 ```bash
-find . -type d -name "{TICKET-ID}*"
+bash ~/.claude/skills/lib/ticket-dir.sh ticket-dir {TICKET-ID}
 ```
 
 This is `{ticket-dir}` for the rest of this skill (Step 0.6's trace file, and any
-build-output log in Step 4). If not found, fall back to `resolve_ticket_dir` in
-`~/.claude/skills/lib/ticket-dir.sh`.
+build-output log in Step 4).
 
 ---
 
@@ -270,21 +269,20 @@ bash ~/.claude/skills/lib/plog.sh PR-REVIEW post-findings start "Posting review 
 Write any Step 4.5 flows to `{ticket-dir}/pr-review-impact.tsv` (`flow<TAB>risk`), and on
 `VERDICT=gaps` one suggested next step per line ("Add a commit addressing X" or "Confirm with the
 team if X was intentionally descoped") to `pr-review-steps.txt`. The script renders the comment
-ticket-pr-iterate parses back, with Step 5.6's `{THRESHOLD}`. Post with REST, not
-`gh pr comment` (GraphQL lags on a new PR):
+ticket-pr-iterate parses back, with Step 5.6's `{THRESHOLD}`, and posts it:
 
 ```bash
 _lib="${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}" _d="{ticket-dir}"
 export PR_REVIEW_FIX_SEVERITY="{THRESHOLD}"
 bash "$_lib/pr-review-comment.sh" render --ticket "{TICKET-ID}" --url "{Linear URL}" --rows "$_d/pr-review-rows.tsv" \
   --impact "$_d/pr-review-impact.tsv" --next-steps "$_d/pr-review-steps.txt" >"$_d/pr-review-comment.md" &&
-  gh api "repos/{owner}/{repo}/issues/{number}/comments" -F body=@"$_d/pr-review-comment.md"
+  bash "$_lib/pr-review-comment.sh" post --repo {owner}/{repo} --pr {number} --body "$_d/pr-review-comment.md" --verdict {VERDICT} --log-file "{LOG_FILE}"; echo "POSTED=$?"
 grep '^\*\*Verdict:' "$_d/pr-review-comment.md"
 bash "$_lib/review-notes.sh" write "$_d/notes.md" {number} "$(date -u +%F)" "$_d/pr-review-rows.tsv" ||
   bash "$_lib/plog.sh" META review-notes warn "notes.md not updated"
 ```
 
-Leave out `--impact` / `--next-steps` when you wrote no such file.
+Leave out `--impact` / `--next-steps` when no such file. `POSTED` not `0`: stop, no Step 6a.
 
 ### Step 6a — Update Linear label
 

@@ -318,6 +318,99 @@ test_usage_is_2() {
   [ "$ok" = 1 ]
 }
 
+# ── A set read from GitHub: the head is read before and after the diff ─────
+# test_the_review_records_the_commits_it_read gives every head read the same
+# commit, so only its base can differ. Here each head read of a pull request
+# has its own answer: line N of $WS/gh/<pr>.heads is the Nth one (`FAIL`: the
+# call fails; past the last line: the last line), given through the caller's
+# own --jq filter.
+_heads_stub() {
+  cat >"$WS/bin/gh" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >>"$WS/calls"
+case "\$1 \$2" in
+"pr view")
+  key="\${5/\//_}_\$3"
+  case "\$*" in
+  *headRefOid*)
+    filter="" prev=""
+    for a in "\$@"; do
+      [ "\$prev" != --jq ] || filter="\$a"
+      prev="\$a"
+    done
+    c=\$((\$(cat "$WS/gh/\$key.n" 2>/dev/null || echo 0) + 1))
+    echo "\$c" >"$WS/gh/\$key.n"
+    line=\$(sed -n "\${c}p" "$WS/gh/\$key.heads")
+    [ -n "\$line" ] || line=\$(tail -1 "$WS/gh/\$key.heads")
+    [ "\$line" != FAIL ] || exit 1
+    printf '{"headRefOid":"%s","baseRefName":"%s"}\n' "\${line%% *}" "\${line#* }" | jq -r "\$filter"
+    ;;
+  *) cat "$WS/gh/\$key" ;;
+  esac
+  ;;
+"pr diff") echo "gh diff of \$5#\$3" ;;
+*) exit 1 ;;
+esac
+EOF
+}
+# _heads <answers of o/api#7> <answers of o/web#9> — "|" between the answers.
+_heads() {
+  _two
+  _heads_stub
+  echo 1 >"$WS/fetch-rc"
+  tr '|' '\n' <<<"$1" >"$WS/gh/o_api_7.heads"
+  tr '|' '\n' <<<"$2" >"$WS/gh/o_web_9.heads"
+}
+test_a_set_s_head_that_moved_during_the_read_is_not_recorded() {
+  local ok=1 a b c
+  a=$(printf '%040d' 1) b=$(printf '%040d' 2) c=$(printf '%040d' 3)
+  # Control: nothing moves. Two head reads each, and both commits recorded.
+  _heads "$a develop" "$c develop"
+  _ps diff --record
+  [ "$RC" = 0 ] && grep -q "|META|pr-reviewed|info|o/api#7 $a develop\$" "$WS/log" &&
+    grep -q "|META|pr-reviewed|info|o/web#9 $c develop\$" "$WS/log" &&
+    [ "$(cat "$WS/gh/o_api_7.n")" = 2 ] && [ "$(cat "$WS/gh/o_web_9.n")" = 2 ] || {
+    echo "  control: rc $RC" >&2
+    ok=0
+  }
+  _teardown
+  # A push between the two reads of the first pull request: nothing recorded.
+  _heads "$a develop|$b develop" "$c develop"
+  _ps diff --record
+  [ "$RC" = 1 ] && grep -q 'o/api#7: its head commit cannot be read, or it changed during the review' "$WS/err" &&
+    ! grep -q pr-reviewed "$WS/log" || {
+    echo "  first moved: rc $RC $(grep -c pr-reviewed "$WS/log") line(s)" >&2
+    ok=0
+  }
+  _teardown
+  # The same for the second one: neither the old nor the new commit of it.
+  _heads "$a develop" "$c develop|$b develop"
+  _ps diff --record
+  [ "$RC" = 1 ] && grep -q 'o/web#9: .*changed during the review' "$WS/err" &&
+    ! grep -q 'pr-reviewed|info|o/web#9' "$WS/log" || {
+    echo "  second moved: rc $RC" >&2
+    ok=0
+  }
+  _teardown
+  # A head read that fails, before or after the diff or both, records nothing.
+  local h
+  for h in "$a develop|FAIL" "FAIL|$a develop" "FAIL|FAIL"; do
+    _heads "$h" "$c develop"
+    _ps diff --record
+    [ "$RC" = 1 ] && grep -q 'o/api#7: its head commit cannot be read' "$WS/err" && ! grep -q pr-reviewed "$WS/log" || {
+      echo "  '$h': rc $RC" >&2
+      ok=0
+    }
+    _teardown
+  done
+  # Without --record no head is read and nothing is written.
+  _heads "$a develop|$b develop" "$c develop"
+  _ps diff
+  [ "$RC" = 0 ] && [ ! -e "$WS/gh/o_api_7.n" ] && ! grep -q pr-reviewed "$WS/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do _run "$t"; done
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

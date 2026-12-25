@@ -76,7 +76,6 @@ expected = {
     "STEP_3_5": ("RECONCILE_CYCLE", 3, "RECONCILE_EXHAUSTED"),
     "STEP_4_5": ("VERIFY_ATTEMPTS", 2, "VERIFY_EXHAUSTED"),
     "STEP_4_6": ("ITERATION", 3, "PR_REVIEW_EXHAUSTED"),
-    "STEP_5_5": ("PR_FEEDBACK_CYCLE", 3, "PR_FEEDBACK_EXHAUSTED"),
 }
 assert set(loops) == set(expected), f"loop steps drifted: {sorted(loops)}"
 for sid, (counter, cap, code) in expected.items():

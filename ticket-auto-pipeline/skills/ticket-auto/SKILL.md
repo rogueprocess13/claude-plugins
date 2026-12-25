@@ -112,7 +112,7 @@ exit <exit-code>
 
 `pipeline-finalize.sh` handles: postmortem analysis (fail-soft, timeout 60s), outcome derivation from log evidence (not exit code alone), and tail-check idempotency (F10: only skips if outcome IS the last log line — prevents stale outcomes from crash-resume blocking fresh writes).
 
-**Covered exit paths:** gate-stop, gate-held, VERIFY_EXHAUSTED, PR_FEEDBACK_EXHAUSTED, REVIEW_HEAD_UNSTABLE, router-error, STEP_6 completion. Fleet-killed pipelines use the fleet-side trigger (`fleet-controller/lib/fleet-intervene.sh`).
+**Covered exit paths:** gate-stop, gate-held, VERIFY_EXHAUSTED, REVIEW_HEAD_UNSTABLE, router-error, STEP_6 completion. Fleet-killed pipelines use the fleet-side trigger (`fleet-controller/lib/fleet-intervene.sh`).
 
 ### :rotating_light: CRITICAL — Agent isolation requirement
 
@@ -318,7 +318,6 @@ After state detection, enter the stateless dispatch loop. Re-run `detect-resume.
 | `STEP_4_5` | Verify retry sub-loop (see below) |
 | `STEP_4_6` | PR review + iteration sub-loop (see below) |
 | `STEP_5` | Spawn `ticket-document`, then `wiki-maintenance` (sequential) |
-| `STEP_5_5` | PR comment reconciliation |
 | `STEP_6` | Retro check + optional `ticket-retro` + outcome write |
 | `done` | Exit 0 |
 | `*` (unknown) | Log error, exit 1 |
@@ -338,7 +337,6 @@ After state detection, enter the stateless dispatch loop. Re-run `detect-resume.
 | `/ticket-auto-pipeline:ticket-pr-review` | `ticket-auto-pipeline:ticket-pr-review-agent` |
 | `/ticket-auto-pipeline:ticket-document` | `ticket-auto-pipeline:ticket-maintenance-agent` |
 | `/ticket-auto-pipeline:wiki-maintenance` | `ticket-auto-pipeline:ticket-maintenance-agent` |
-| `/ticket-auto-pipeline:ticket-pr-iterate` | `general-purpose` |
 | `/ticket-auto-pipeline:ticket-retro` | `general-purpose` |
 <!-- GENERATED:dispatch-table END -->
 
@@ -360,18 +358,16 @@ if [ $_pre_rc -eq 2 ]; then
 fi
 ```
 
-**Then, before the agent spawn, claim the ticket immediately** so Linear reflects that work has started. Complexity defaults to `simple` — the appraise agent corrects it in Step 4 when the real score is known. `flow.sh` is idempotent: re-calling with the same params is a no-op.
+**Then, before the agent spawn, claim the ticket** so Linear shows that work has started. Complexity defaults to `simple`; the appraise agent corrects it in Step 4. The script fires `appraise-start` only with no stage yet, at `Backlog` or at `Todo`; at a later stage it prints `CLAIMED=skipped`, logs one `META|flow-warn` line, and the stage stays.
 
 ```bash
-bash ~/.claude/skills/lib/flow-run.sh --log-file "{LOG_FILE}" "{TICKET-ID}" appraise-start --data complexity=simple 2>&1
+bash ~/.claude/skills/lib/appraise-claim.sh --log-file "{LOG_FILE}" "{TICKET-ID}" --router 2>&1
 _rc=$?
 if [ $_rc -ne 0 ]; then
   # flow-run.sh already wrote META|flow-error (or the exit-11 gate-stop) and the retry heartbeat.
   bash ~/.claude/skills/lib/pipeline-finalize.sh "{TICKET_ID}" 1 "{LOG_FILE}" || true
   exit 1
 fi
-bash ~/.claude/skills/lib/plog.sh --log-file "{LOG_FILE}" META ticket-claimed info "{TICKET-ID} claimed → Todo"
-HB_LOG_FILE="{HB_LOG_FILE}" ~/.claude/skills/lib/hb-wrap.sh gate "ticket-claimed" "ok" "ticket claimed — Todo + claimed label + assigned"
 ```
 
 ```
@@ -432,7 +428,7 @@ fi
 
 Spawned only when a held ticket is re-approved. **Before dispatching**, check
 `RECONCILE_CYCLE` from `detect-resume.sh`. Caps at 3, matching the
-`VERIFY_ATTEMPTS`/`ITERATION`/`PR_FEEDBACK_CYCLE` cap pattern — otherwise a
+`VERIFY_ATTEMPTS`/`ITERATION` cap pattern — otherwise a
 hold → re-approve → re-hold cycle could repeat without bound:
 
 ```bash
@@ -642,7 +638,7 @@ Then evaluate verdict:
 # ROUTE_VERDICT=OK → proceed to STEP_5 (Document + Wiki)
 # ROUTE_VERDICT=WARN AND ITERATION < 3 → spawn pr-iterate (Review→Ready, policy approval in manifest, no label) → gate-check.sh --mode reapprove (exit 1 held: META gate-held, print approve.sh, stop; 2 gate-stop) → implement → outcome-check → implement-complete → verify → loop back to pr-review
 # ROUTE_VERDICT=BLOCK → gate-stop
-# ITERATION >= 3 → gate-stop with code PR_REVIEW_EXHAUSTED (matching the VERIFY_EXHAUSTED / PR_FEEDBACK_EXHAUSTED cap convention)
+# ITERATION >= 3 → gate-stop with code PR_REVIEW_EXHAUSTED (matching the VERIFY_EXHAUSTED cap convention)
 ```
 
 **PR iteration loop:**
@@ -712,35 +708,11 @@ STEP_5→STEP_6 transition needs this marker; without it a resumed run loops STE
 bash ~/.claude/skills/lib/plog.sh --log-file "{LOG_FILE}" MAINTENANCE maintenance done "clean"
 ```
 
-### STEP_5_5 — PR Comment Reconciliation
+### A person's comment on the pull request
 
-**Before dispatching**, check `PR_FEEDBACK_CYCLE` from `detect-resume.sh`. Caps at 3,
-matching the `VERIFY_ATTEMPTS`/`ITERATION` cap pattern — otherwise a single reviewer
-leaving repeated new comments could cycle the pipeline indefinitely:
-
-```bash
-if [ "{PR_FEEDBACK_CYCLE}" -ge 3 ]; then
-  bash ~/.claude/skills/lib/plog.sh --log-file "{LOG_FILE}" META gate-stop fail "PR_FEEDBACK_EXHAUSTED"
-  echo "PR feedback reconciliation exhausted after 3 cycles for {TICKET_ID}. Needs human review."
-  bash ~/.claude/skills/lib/pipeline-finalize.sh "{TICKET_ID}" 1 "{LOG_FILE}" || true
-  exit 1
-fi
-```
-
-```
-STEP=pr-reconcile PHASE=PR-REVIEW SKILL=/ticket-auto-pipeline:ticket-pr-iterate
-DESCRIPTION="Reconcile PR comments from human reviewers"
-INSTRUCTIONS="Check for new human comments on the open PR. Apply amend/push-back/clean logic."
-NEXT_PHASE=PR-REVIEW
-```
-
-**After pr-reconcile completes**, write the terminal entry with a `cycle#N` counter so
-`PR_FEEDBACK_CYCLE` (see `detect-resume.sh`) can track reconciliation rounds — without
-this, the cap above never advances past 0:
-
-```bash
-spawn_agent_post TICKET_ID={TICKET-ID} RESULT=done MSG="cycle#$(({PR_FEEDBACK_CYCLE} + 1)) reconciled" NEXT_PHASE=PR-REVIEW LOOP_BEARING=true
-```
+Never a step. After a passed review, `detect-resume.sh` writes one
+`META|pr-comment-notice` line for a person's new comment and routes as if there were none.
+Tell the user that line's text. Never spawn an agent, fire a trigger or merge because of it.
 
 ### STEP_6 — Report
 
@@ -781,7 +753,7 @@ exit 1
 Statelessness, no inline reasoning and bash-only gates: see the introduction. The spawn pattern: "Agent spawn template".
 
 1. **Sequential dispatch**: one agent in flight at a time.
-2. **Router-managed loops**: the verify retry, PR iteration, reconcile and PR-feedback loops are counted by the router from the pipeline log, never inside a phase agent.
+2. **Router-managed loops**: the verify retry, PR iteration and reconcile loops are counted by the router from the pipeline log, never inside a phase agent.
 3. **Bash routes VERIFY / PR-REVIEW**: `phase-route.sh` turns the `META|phase-result` (`phase-result-parse.sh`) and `META|claim-delta` (`verdict-recompute.sh`) lines into `ROUTE_*`; a missing or invalid block never passes. For IMPLEMENT the parser stays advisory. See [phase-result schema](../../docs/phase-result-schema.md) and [pipeline-log-format.md](../../pipeline-log-format.md#claim-delta-entries-rlvr-verdict-recompute).
 
 ---

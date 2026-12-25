@@ -51,7 +51,7 @@ Never use `>>` without a trailing newline on the echo string. Always quote `$LOG
 `load-requirements` `launch-browser` `execute-steps` `evaluate` `report`
 
 ### PR-REVIEW
-`fetch-ticket` `extract-requirements` `find-pr` `validate-diff` `post-findings` `merge-decision` `pr-reconcile`
+`fetch-ticket` `extract-requirements` `find-pr` `validate-diff` `post-findings` `merge-decision` (`pr-reconcile`: older logs only)
 
 ### MAINTENANCE
 `document` `maintenance` `prescan`
@@ -108,20 +108,16 @@ This is additive — schema version stays **1**. Older log lines written before 
 existed simply have no token prefix; consumers that grep for the token (not just the phase)
 treat those as non-matches, which is the correct conservative behavior (unknown verdict ≠ pass).
 
-### PR feedback reconciliation cycle marker
+### A person's comment on the pull request
 
-`STEP_5_5`'s `pr-reconcile` terminal entry carries a `cycle#N` counter in `MSG` so
-`detect-resume.sh` can compute `PR_FEEDBACK_CYCLE` — the number of reconciliation rounds
-already run, capped at 3 (`PR_FEEDBACK_EXHAUSTED` gate-stop, see below):
-
-```bash
-echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|PR-REVIEW|pr-reconcile|done|cycle#2 reconciled" >> "$LOG_FILE"
-```
+After a passed review a person's comment is a notice only: `pr-feedback-check.sh` writes one
+`META|pr-comment-notice|info|<owner/repo#n> (comment of <time>): <fixed sentence>` line per
+comment, never its text or author, and nothing else follows. Older logs may hold
+`PR-REVIEW|pr-reconcile|done|cycle#N reconciled` (`PR_FEEDBACK_CYCLE`), which no step reads.
 
 ### Code review cycle marker
 
-`IMPLEMENT`'s `code-review` terminal entry carries a `cycle#N` counter in `MSG`, same
-convention as PR feedback reconciliation. The fix-and-re-review loop is capped at 3 cycles;
+`IMPLEMENT`'s `code-review` terminal entry carries a `cycle#N` counter in `MSG`. The fix-and-re-review loop is capped at 3 cycles;
 only `medium`-severity-and-above findings are blockers and drive another cycle, `low`-severity
 findings are recorded to notes.md but never gate the commit. Exhausting all 3 cycles with
 medium+ findings still open is a gate-stop (`CODE_REVIEW_EXHAUSTED`, see below):
@@ -191,8 +187,8 @@ log alone.
 echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|uat-policy|info|epic" >> "$LOG_FILE"
 ```
 
-`MSG` is the resolved policy: `per-ticket` or `epic`. `epic`: `Review → Done` via
-`pr-review-pass-done`. `per-ticket` with a UAT target: `Review → UAT` via `pr-review-pass-uat`.
+`MSG`: `per-ticket` or `epic`. `per-ticket` with a UAT target: `Review → UAT` via
+`pr-review-pass-uat`. Else `Review` (`pr-review-pass-merge-pending`), `Done` on `merge-observed`.
 `uat_decide_trigger` (`lib/branch-resolve.sh`) decides, never ambient environment.
 
 When the PR is left for a human merge (`merge_blocked_reason` non-empty: autonomy `manual`, or
@@ -644,6 +640,10 @@ severity (`none`, `invalid` or one of the four words) and `effective` is the one
 text. `META|review-notes|warn|notes.md not updated` means `review-notes.sh write` failed; the
 review went on.
 
+### Environment tickets (environment-branches)
+
+`lib/env-tickets.sh` writes `META|env-tickets|done|<owner/repo>#<n> <repo>:<branch>=<TID>|skipped,...` once per merged pull request into a work branch, `skip|...` (note `Applies: no`, another base, two-user control) and `fail|<repo>:<branch> attempt=<k>/3|final: <why>`; after `META|outcome` they go to `runs.jsonl` (`kind:"env-tickets"`). An environment ticket logs `env=<branch>` in `META|branch-context` and `IMPLEMENT|env-carry|done|<repo> picked=<n> skipped=<m>` (`env-carry.sh`).
+
 ### runs.jsonl — post-outcome evidence channel (Branch B, Commercial Evidence MVP)
 
 `META|outcome` stays the pipeline log's contractual last line (both terminal
@@ -655,7 +655,7 @@ truth, human approval, cost (Branch C) — is recorded instead in
 pipeline logs. Nothing in this capability ever appends to the pipeline log
 past `META|outcome`.
 
-Four event kinds, one writer each, folded by consumers on `tid`/`run_id`:
+Five event kinds, one writer each, folded by consumers on `tid`/`run_id`:
 
 ```bash
 # run — lib/run-summary.sh's run_summary_json, appended once per run by
@@ -671,6 +671,8 @@ Four event kinds, one writer each, folded by consumers on `tid`/`run_id`:
 # approval (approved_plan, else last_approval) or LINEAR_API_KEY is set.
 # human_actions/comment_words: null without a key or on a failed fetch.
 {"kind":"human","tid":"CRE-40","run_id":"CRE-40-2026-09-05T18:00:00Z-4821","approved_by":"Jane","approved_at":"2026-09-05T17:55:00Z","approval_provenance":"human","approval_state":"cleared","human_actions":2,"comment_words":37,"observed_at":"2026-09-05T18:10:01Z"}
+
+# env-tickets — lib/env-tickets.sh: {kind, tid, line: "META|env-tickets|…", at}.
 
 # cost — Branch C (fleet-controller), not written by this branch.
 ```
@@ -1116,6 +1118,9 @@ echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|gate-stop|fail|<CODE>" >> "$LOG_FILE"
 | Code | Meaning |
 |------|---------|
 | `EXEC_NO_ARTIFACT` | Exec phase produced no artifact file (Phase 2) |
+| `ENV_REPO_REFUSED` | An environment ticket would change a repo other than its environment repo (`env-carry.sh repo-check`) |
+| `ENV_CHERRY_PICK_CONFLICT` | `env-carry.sh apply`: a carried commit conflicts; aborted, a person resolves it |
+| `ENV_CARRY_UNREADABLE` | `env-carry.sh apply`: no readable `env_carry` or no environment |
 | `COMPLEXITY_ARTIFACT_MISMATCH` | Complexity label and artifact type disagree (Phase 2) |
 | `CRITIQUE_NOT_RUN` | Check 2.5: `APPRAISE\|critique\|start` logged but notes.md has no `## Readiness Critique` (the critique died) |
 | `LINEAR_FETCH_FAILED` | Entry-gate `get_issue` failed or returned an unparseable payload. Reached only after `GATE_FETCH_MAX_ATTEMPTS` (default 3) consecutive holds (see "Gate fetch-attempt entries"); earlier attempts hold. `_gate_reapprove` still gate-stops on the first failure, never conflated with `APPROVAL_REVOKED` |
@@ -1127,7 +1132,7 @@ echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|gate-stop|fail|<CODE>" >> "$LOG_FILE"
 | `ADVERSARIAL_BLOCKED` | Adversarial review found blocking issues in the implementation plan (Phase 2). Detail is `ADVERSARIAL_BLOCKED — round N — …`; the `EXEC\|adversarial-review\|done\|BLOCKED` line is written just before it. From round 3 on the reviewer also does an approach review (`lib/adversarial-rounds.sh`, #203) |
 | `REPRO_NOT_CONFIRMED` | Reproduce skill determined bug does not manifest on UAT (Step 1.5) |
 | `REPRO_BLOCKED` | Reproduce skill blocked — insufficient detail in ticket (Step 1.5) |
-| `PR_FEEDBACK_EXHAUSTED` | `PR_FEEDBACK_CYCLE` reached 3 — reconciliation cycle capped, needs human review (Step 5.5) |
+| `PR_FEEDBACK_EXHAUSTED` | Older logs only: the cap of the removed PR comment reconcile step |
 | `PR_REVIEW_EXHAUSTED` | `ITERATION` reached 3 — the pr-review → pr-iterate → re-implement → verify cycle is capped, needs human review (Step 4.6) |
 | `BRANCH_DIRECTIVE_INVALID` | Parent epic has a malformed `## Branch Directive` block — gate-stop, no fallback (preamble) |
 | `CODE_REVIEW_EXHAUSTED` | Code-review fix-and-re-review loop reached 3 cycles with medium+ severity findings still open (Step 4b) |

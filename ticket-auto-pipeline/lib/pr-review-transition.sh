@@ -18,8 +18,13 @@
 #          answer for a complex ticket (mergeable only in effective mode
 #          `auto` with outcome `Smooth`; otherwise merge pending).
 #          Under `epic` a pending merge selects pr-review-pass-merge-pending
-#          (stay in Review; merge-poll.sh fires merge-observed later, #765),
-#          otherwise pr-review-pass-done.
+#          (stay in Review; merge-poll.sh fires merge-observed later, #765).
+#          A pull request the pipeline merges itself is merged after this
+#          step, by code that reads the checks and may refuse. So this step
+#          never fires pr-review-pass-done for it: the ticket takes
+#          pr-review-pass-merge-pending (per-ticket with a UAT target:
+#          pr-review-pass-uat, as before) and merge-poll.sh moves it to Done
+#          when it sees the merge, at the end of the run that merged it.
 #          --pr is the pair Step 6b passes to pr-merge-gate.sh (--repo/--pr),
 #          so both steps judge one pull request (control facts on: a pair
 #          that differs from the log's is PR_UNVERIFIED). Without it the
@@ -47,6 +52,7 @@
 #   META|uat-decision|info|trigger=<trigger>; merge deferred: pull requests in several repositories
 #   META|uat-decision|info|trigger=<trigger>; merge deferred: epic child into <epic branch>
 #                                         (auto-mode-epic-child-merge, D3)
+#   META|uat-decision|info|trigger=<trigger>; merge deferred: the pipeline merges after this step
 #   META|uat-decision|info|trigger=<trigger>; merge deferred: <code>
 #                                         (merge-at-reviewed-commit: the head
 #                                         or base is not the reviewed one;
@@ -206,6 +212,18 @@ else
     esac
   fi
 
+  # Nothing above blocks or defers the merge, so the pipeline merges this
+  # pull request itself, after this step (Step 6b, auto-merge.sh or fleetd).
+  # Those read the checks and may still refuse, so the ticket is never Done
+  # here: reviewed, in Review, and merge-poll.sh moves it to Done once the
+  # merge is seen (pipeline-finalize.sh's sweep at the end of this run, or
+  # fleetd's). A per-ticket ticket with a UAT target goes to UAT as before.
+  _prt_self=""
+  if [ "${#_prt_pending[@]}" -eq 0 ]; then
+    _prt_pending=(--merge-deferred)
+    _prt_self=1
+  fi
+
   _prt_trigger=$(uat_decide_trigger --policy "$_prt_policy" "${_prt_pending[@]}")
 
   # Record the decision so any Done reached without an individual UAT step is
@@ -221,6 +239,8 @@ else
     _prt_plog META uat-decision info "trigger=${_prt_trigger}; merge deferred: pull requests in several repositories"
   elif [ -n "$_prt_rv" ]; then
     _prt_plog META uat-decision info "trigger=${_prt_trigger}; merge deferred: ${_prt_rv}"
+  elif [ -n "$_prt_self" ]; then
+    _prt_plog META uat-decision info "trigger=${_prt_trigger}; merge deferred: the pipeline merges after this step"
   fi
 fi
 

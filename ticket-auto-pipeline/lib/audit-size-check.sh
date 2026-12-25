@@ -20,7 +20,10 @@
 set -eo pipefail
 
 audit_size_check() {
-  local text="${1:-$(cat)}"
+  # An argument, also an empty one, is the text; standard input is read only
+  # when no argument is given.
+  local text
+  if [ $# -gt 0 ]; then text="$1"; else text=$(cat); fi
   local wiki_services_csv="${2:-}"
 
   local signal_count=0
@@ -29,7 +32,7 @@ audit_size_check() {
   # Signal 1: AC count > 5
   # Count bullet points and numbered list items in the text
   local ac_count
-  ac_count=$(echo "$text" | grep -cE '^\s*[-*+]\s|^\s*\d+[.)]\s' 2>/dev/null || true)
+  ac_count=$(echo "$text" | grep -cE '^\s*[-*+]\s|^\s*[0-9]+[.)]\s' 2>/dev/null || true)
   ac_count=${ac_count:-0}
   if [ "$ac_count" -gt 5 ] 2>/dev/null; then
     signal_count=$((signal_count + 1))
