@@ -454,7 +454,7 @@ When mode is `plan`:
 4. Generate an initiative ID: `INIT-$(date +%s)-$(shuf -i 1000-9999 -n 1)` to avoid collision.
 5. Initialize state: `planner_state_init "$INITIATIVE_ID" "$IDEA"`
 6. **Persist the invocation config** — run step 2b now that `$INITIATIVE_ID` exists.
-7. **If an intent file was accepted:** Copy the verified file byte-identically to `${state_dir}/artifacts/intent.md`, then run `planner_intent_capture_brief "$path" "$state_dir"`: a grill-me 0.4.0+ intent's `## Original Brief` replaces `artifacts/idea.txt` verbatim (Discovery reads it); an older intent prints `absent` and changes nothing. Write provenance with `planner_intent_record "$INITIATIVE_ID"` (`META|intent|done|<readiness>,<recommendation>,<hash>`), never by hand: it fails loudly, writing nothing, if a value is empty — then stop and re-run the gate.
+7. **If an intent file was accepted:** Copy the verified file unchanged to `${state_dir}/artifacts/intent.md`, then run `planner_intent_capture_brief "$path" "$state_dir"`: a grill-me 0.4.0+ intent's `## Original Brief` replaces `artifacts/idea.txt` verbatim (Discovery reads it); an older intent prints `absent` and changes nothing. Write provenance with `planner_intent_record "$INITIATIVE_ID"` (`META|intent|done|<readiness>,<recommendation>,<hash>`), never by hand: it fails, writing nothing, on an empty value or a changed copy — then stop and re-run the gate.
 8. Run the dispatch loop (see below). It ends after Crosscheck — `plan` creates nothing in Linear.
 
 ### 4. Resume mode

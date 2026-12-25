@@ -410,6 +410,11 @@ second stop) does not change.
 checks `artifacts/intent.md` (`planner_intent_verified_copy`): grill-me's own
 `grill-seal.sh verify` must pass, and its Content-Hash must equal the hash in
 `META|intent|done`. No grill-me file changes, and no sealed intent changes by a byte.
+`planner_intent_record` applies the same check before it writes that line, with the hash
+the gate read: `plan` copies the file first, and a copy that is missing, edited or sealed
+with another hash gets no provenance line (the run stops; run the gate again). So the file
+that every phase agent reads is the file the gate accepted, also when the source file
+changed between the gate and the copy.
 
 | Check result | What the rule does |
 |---|---|

@@ -227,6 +227,13 @@ MSG
 #
 # Fails loudly (return 1, nothing written) when readiness, recommendation or
 # hash is empty — an empty provenance record (`,,`) is worse than none (#456).
+#
+# Fails the same way when the initiative's artifacts/intent.md is not the
+# file the gate accepted: missing, not a valid sealed intent any more, or
+# sealed with another hash than PLANNER_INTENT_HASH (_planner_intent_copy_check,
+# the rule planner_intent_verified_copy uses). The file can change between
+# the gate and the copy; the copy is what every phase agent reads, so it gets
+# a provenance line only when it is the gated intent. Copy first, then record.
 # ──────────────────────────────────────────────────────────────────────────────
 planner_intent_record() {
   local initiative_id="$1"
@@ -254,8 +261,57 @@ planner_intent_record() {
     return 1
   fi
 
+  local dir reason
+  if ! dir=$(planner_initiative_dir "$initiative_id" 2>/dev/null); then
+    echo "planner-intent-gate: refusing to write META|intent|done — the initiative directory of '${initiative_id}' does not resolve." >&2
+    return 1
+  fi
+  if ! reason=$(_planner_intent_copy_check "${dir}/artifacts/intent.md" "$hash"); then
+    echo "planner-intent-gate: refusing to write META|intent|done — artifacts/intent.md is not the intent the gate accepted (${reason})." >&2
+    echo "Copy the gated file there unchanged before recording, or run the gate again on the file as it is now." >&2
+    return 1
+  fi
+
   planner_state_write "$initiative_id" META intent done \
     "${readiness},${recommendation},${hash}"
+}
+
+# ── _planner_intent_copy_check ────────────────────────────────────────────────
+# Usage: _planner_intent_copy_check <intent_file> <hash>
+#
+# Is <intent_file> a valid sealed intent whose seal hash is <hash>? The one
+# rule behind planner_intent_record and planner_intent_verified_copy.
+#   rc 0 — grill-me's own `grill-seal.sh verify` exits 0 on the file and its
+#          LAST `**Content-Hash:**` line equals <hash> (a `sha256:` prefix and
+#          surrounding spaces are dropped on both sides); nothing printed
+#   rc 1 — one reason on stdout: `missing` (no readable file), `unresolved`
+#          (no grill-seal.sh), `edited` (verify failed), `mismatch` (another
+#          hash, or <hash> is empty)
+# The seal hash is never recomputed here: grill-seal.sh is the one verifier.
+# ──────────────────────────────────────────────────────────────────────────────
+_planner_intent_copy_check() {
+  local intent="$1" want="$2" seal file_hash
+  if [ ! -f "$intent" ] || [ ! -r "$intent" ]; then
+    echo "missing"
+    return 1
+  fi
+  seal=$(_resolve_grill_seal)
+  if [ -z "$seal" ]; then
+    echo "unresolved"
+    return 1
+  fi
+  if ! bash "$seal" verify "$intent" >/dev/null 2>&1; then
+    echo "edited"
+    return 1
+  fi
+  want=$(printf '%s' "$want" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s/.*sha256://')
+  file_hash=$(grep '^\*\*Content-Hash:\*\* ' "$intent" | tail -1 | tr -d '\r' |
+    sed 's/^\*\*Content-Hash:\*\* //; s/[[:space:]]*$//; s/.*sha256://')
+  if [ -z "$file_hash" ] || [ "$file_hash" != "$want" ]; then
+    echo "mismatch"
+    return 1
+  fi
+  return 0
 }
 
 # ── planner_intent_brief ──────────────────────────────────────────────────────
@@ -470,7 +526,7 @@ planner_intent_open_gaps() {
 # verifier (a drifting copy would pass bad seals).
 # ──────────────────────────────────────────────────────────────────────────────
 planner_intent_verified_copy() {
-  local initiative_id="${1:-}" dir log intent log_hash="" file_hash seal
+  local initiative_id="${1:-}" dir log intent log_hash=""
   if ! declare -f planner_initiative_dir >/dev/null 2>&1; then
     # shellcheck source=planner-state.sh
     source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/planner-state.sh"
@@ -493,27 +549,5 @@ planner_intent_verified_copy() {
   if [ ! -e "$intent" ] && [ -z "$log_hash" ]; then
     return 2
   fi
-  if [ ! -f "$intent" ] || [ ! -r "$intent" ]; then
-    echo "missing"
-    return 1
-  fi
-
-  seal=$(_resolve_grill_seal)
-  if [ -z "$seal" ]; then
-    echo "unresolved"
-    return 1
-  fi
-  if ! bash "$seal" verify "$intent" >/dev/null 2>&1; then
-    echo "edited"
-    return 1
-  fi
-
-  log_hash=$(printf '%s' "${log_hash#x}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s/.*sha256://')
-  file_hash=$(grep '^\*\*Content-Hash:\*\* ' "$intent" | tail -1 | tr -d '\r' |
-    sed 's/^\*\*Content-Hash:\*\* //; s/[[:space:]]*$//; s/.*sha256://')
-  if [ -z "$file_hash" ] || [ "$file_hash" != "$log_hash" ]; then
-    echo "mismatch"
-    return 1
-  fi
-  return 0
+  _planner_intent_copy_check "$intent" "${log_hash#x}"
 }

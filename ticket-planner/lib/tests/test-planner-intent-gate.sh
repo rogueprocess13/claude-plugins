@@ -370,6 +370,7 @@ if [ -n "$GRILL_SEAL" ]; then
     planner_intent_gate '$EXPORT_DOC' >/dev/null 2>&1 || { echo GATE_FAILED; exit 0; }
     echo \"SHELL=\${PLANNER_INTENT_READINESS:-},\${PLANNER_INTENT_RECOMMENDATION:-},\${PLANNER_INTENT_HASH:-},\${PLANNER_INTENT_PROFILE:-}\"
     bash -c 'echo \"CHILD=\${PLANNER_INTENT_READINESS:-},\${PLANNER_INTENT_HASH:-}\"'
+    d=\$(planner_initiative_dir_init INIT-test-456) && cp '$EXPORT_DOC' \"\$d/artifacts/intent.md\"
     planner_intent_record INIT-test-456 2>/dev/null || echo RECORD_FAILED
     grep '|META|intent|done|' \"\$(planner_state_log INIT-test-456)\" 2>/dev/null | cut -d'|' -f5 | sed 's/^/META=/'
   " 2>&1)
@@ -407,6 +408,58 @@ if [ -n "$GRILL_SEAL" ]; then
     pass "failed gate clears stale PLANNER_INTENT_* values"
   else
     fail "failed gate clears stale values" "got '${STALE_PROBE}'"
+  fi
+fi
+
+# Record compares the copy with the gated file: a copy that is missing, was
+# edited after the gate, or is another sealed intent gets no provenance line.
+if [ -n "$GRILL_SEAL" ]; then
+  RC_DOC=$(make_sealed_doc "86" "ready")
+  RC_OTHER="$SCRATCH/doc-other.md"
+  sed '/^## Intent Seal$/,$d' "$RC_DOC" | sed 's/^Test objective\.$/Another objective./' >"$RC_OTHER"
+  mkdir -p "$RC_OTHER.work"
+  printf '{"profile":"product-idea","round":1,"readiness":86,"recommendation":"ready"}\n' >"$RC_OTHER.work/result.json"
+  bash "$GRILL_SEAL" generate "$RC_OTHER" "$RC_OTHER.work" >/dev/null 2>&1 || true
+  RC_REPOS="$SCRATCH/repos-record-copy"
+  mkdir -p "$RC_REPOS"
+  # rc_case <INIT> <how>: gate on RC_DOC, prepare the copy as <how>, record.
+  rc_case() {
+    # shellcheck disable=SC2016 # expanded by the inner shell
+    REPOS_ROOT="$RC_REPOS" bash -c '
+      source "$1/planner-state.sh"; source "$1/planner-intent-gate.sh"
+      planner_intent_gate "$3" >/dev/null 2>&1 || { echo GATE_FAILED; exit 0; }
+      d=$(planner_initiative_dir_init "$2") || exit 0
+      case "$4" in
+      same) cp "$3" "$d/artifacts/intent.md" ;;
+      edited) sed "s/Test users\./Other users./" "$3" >"$d/artifacts/intent.md" ;;
+      other) cp "$5" "$d/artifacts/intent.md" ;;
+      none) ;;
+      esac
+      if msg=$(planner_intent_record "$2" 2>&1); then echo RC=0; else echo "RC=nonzero"; echo "MSG=$msg"; fi
+      log=$(planner_state_log "$2")
+      if [ -f "$log" ] && grep -q "|META|intent|" "$log"; then echo WROTE; else echo NOT_WRITTEN; fi
+    ' _ "$LIB_DIR" "$1" "$RC_DOC" "$2" "$RC_OTHER"
+  }
+  out=$(rc_case INIT-rc-same same)
+  if grep -qx 'RC=0' <<<"$out" && grep -qx 'WROTE' <<<"$out"; then
+    pass "record writes when the copy is the gated file"
+  else
+    fail "record writes when the copy is the gated file" "$out"
+  fi
+  for how in edited other none; do
+    case "$how" in edited) want=edited ;; other) want=mismatch ;; none) want=missing ;; esac
+    out=$(rc_case "INIT-rc-${how}" "$how")
+    if grep -qx 'RC=nonzero' <<<"$out" && grep -qx 'NOT_WRITTEN' <<<"$out" &&
+      grep -q "^MSG=.*(${want})" <<<"$out"; then
+      pass "record refuses a copy that is ${how} (${want}), nothing written"
+    else
+      fail "record refuses a copy that is ${how} (${want}), nothing written" "$out"
+    fi
+  done
+  if grep -q 'sha256:' "$RC_OTHER" && bash "$GRILL_SEAL" verify "$RC_OTHER" >/dev/null 2>&1; then
+    pass "the other intent of the mismatch case is itself a valid sealed intent"
+  else
+    fail "the other intent of the mismatch case is itself a valid sealed intent" "seal generate or verify failed on the fixture"
   fi
 fi
 
@@ -712,15 +765,15 @@ vc_call() {
 }
 
 # vc_plan <INIT> <intent>: the real plan-mode path — planner_intent_gate, then
-# planner_intent_record (bare hex in the log), then the copy into artifacts/.
+# the copy into artifacts/, then planner_intent_record (bare hex in the log).
 vc_plan() {
   # shellcheck disable=SC2016 # expanded by the inner shell
   REPOS_ROOT="$VC_REPOS" bash -c '
     source "$1/planner-state.sh"; source "$1/planner-intent-gate.sh"
     planner_intent_gate "$3" >/dev/null 2>&1 || exit 1
-    planner_intent_record "$2" >/dev/null 2>&1 || exit 1
     d=$(planner_initiative_dir_init "$2") || exit 1
     cp "$3" "$d/artifacts/intent.md"
+    planner_intent_record "$2" >/dev/null 2>&1 || exit 1
   ' _ "$LIB_DIR" "$1" "$2"
 }
 
@@ -848,8 +901,8 @@ if [ -n "$GRILL_SEAL" ]; then
     source "$1/planner-state.sh"; source "$1/planner-intent-gate.sh"
     planner_intent_gate "$2" >/dev/null 2>&1 || { echo GATE_FAILED; exit 0; }
     echo "HASH=${PLANNER_INTENT_HASH:-}"
-    planner_intent_record INIT-early >/dev/null 2>&1 || echo RECORD_FAILED
     d=$(planner_initiative_dir_init INIT-early) && cp "$2" "$d/artifacts/intent.md"
+    planner_intent_record INIT-early >/dev/null 2>&1 || echo RECORD_FAILED
     out=$(planner_intent_verified_copy INIT-early); rc=$?
     echo "COPY=${rc}:${out}"
   ' _ "$LIB_DIR" "$EARLY_DOC" 2>&1)
