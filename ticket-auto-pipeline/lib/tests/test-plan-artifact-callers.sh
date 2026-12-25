@@ -95,6 +95,15 @@ test_gr_simple_fix_path() {
     grep -qx 'ARTIFACT_PATH=./TEST-7--fix/simple-fix.md' <<<"$out"
 }
 
+# ticket-verify Step 1c finds the workspace by the whole ticket id: a name
+# prefix would also match T-10 for T-1.
+test_verify_skill_resolves_workspace_by_id() {
+  local sk="$SKILLS_DIR/ticket-verify/SKILL.md"
+  ! grep -qE -e '-name "\{TICKET-ID\}\*"' "$sk" &&
+    grep -qF 'lib/ticket-dir.sh ticket-dir {TICKET-ID} "$TICKETS_ROOT"' "$sk"
+}
+_run "ticket-verify resolves its workspace by the whole id" test_verify_skill_resolves_workspace_by_id
+
 # Lint: no SKILL.md keeps a substring plan-artifact lookup.
 test_skills_have_no_substring_plan_lookup() {
   local hits
@@ -107,11 +116,30 @@ test_skills_have_no_substring_plan_lookup() {
   return 0
 }
 
+# Lint: a workspace lookup by id prefix (`find … -name "{TICKET-ID}*"`) also
+# returns WIL-42--x for WIL-4. The whole-id rule is `ticket-dir.sh ticket-dir`.
+test_skills_have_no_prefix_workspace_lookup() {
+  local hits f
+  hits=$(grep -rnE -e '-name "\{TICKET-ID\}\*"' "$SKILLS_DIR" --include=SKILL.md || true)
+  if [ -n "$hits" ]; then
+    echo "$hits" >&2
+    return 1
+  fi
+  for f in ticket-implement ticket-pr-iterate ticket-pr-review; do
+    grep -q 'lib/ticket-dir.sh ticket-dir {TICKET-ID}' "$SKILLS_DIR/$f/SKILL.md" || {
+      echo "$f/SKILL.md does not call ticket-dir.sh ticket-dir" >&2
+      return 1
+    }
+  done
+  return 0
+}
+
 _run "gate-reconcile skill runs gate-reconcile-prep.sh" test_gr_skill_calls_prep
 _run "gate-reconcile: notes.md fallback resolves openspec (DET-IP-13)" test_gr_notes_fallback_resolves_openspec
 _run "gate-reconcile: TEST-7 never resolves test-77 change dir" test_gr_openspec_whole_id_fails_closed
 _run "gate-reconcile: simple-fix path" test_gr_simple_fix_path
 _run "no SKILL.md keeps a substring plan-artifact lookup" test_skills_have_no_substring_plan_lookup
+_run "no SKILL.md looks a workspace up by id prefix" test_skills_have_no_prefix_workspace_lookup
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"

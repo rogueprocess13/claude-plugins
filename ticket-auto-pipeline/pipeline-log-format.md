@@ -51,7 +51,7 @@ Never use `>>` without a trailing newline on the echo string. Always quote `$LOG
 `load-requirements` `launch-browser` `execute-steps` `evaluate` `report`
 
 ### PR-REVIEW
-`fetch-ticket` `extract-requirements` `find-pr` `validate-diff` `post-findings` `merge-decision` `pr-reconcile`
+`fetch-ticket` `extract-requirements` `find-pr` `validate-diff` `post-findings` `merge-decision` (`pr-reconcile`: older logs only)
 
 ### MAINTENANCE
 `document` `maintenance` `prescan`
@@ -108,20 +108,16 @@ This is additive — schema version stays **1**. Older log lines written before 
 existed simply have no token prefix; consumers that grep for the token (not just the phase)
 treat those as non-matches, which is the correct conservative behavior (unknown verdict ≠ pass).
 
-### PR feedback reconciliation cycle marker
+### A person's comment on the pull request
 
-`STEP_5_5`'s `pr-reconcile` terminal entry carries a `cycle#N` counter in `MSG` so
-`detect-resume.sh` can compute `PR_FEEDBACK_CYCLE` — the number of reconciliation rounds
-already run, capped at 3 (`PR_FEEDBACK_EXHAUSTED` gate-stop, see below):
-
-```bash
-echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|PR-REVIEW|pr-reconcile|done|cycle#2 reconciled" >> "$LOG_FILE"
-```
+After a passed review a person's comment is a notice only: `pr-feedback-check.sh` writes one
+`META|pr-comment-notice|info|<owner/repo#n> (comment of <time>): <fixed sentence>` line per
+comment, never its text or author, and nothing else follows. Older logs may hold
+`PR-REVIEW|pr-reconcile|done|cycle#N reconciled` (`PR_FEEDBACK_CYCLE`), which no step reads.
 
 ### Code review cycle marker
 
-`IMPLEMENT`'s `code-review` terminal entry carries a `cycle#N` counter in `MSG`, same
-convention as PR feedback reconciliation. The fix-and-re-review loop is capped at 3 cycles;
+`IMPLEMENT`'s `code-review` terminal entry carries a `cycle#N` counter in `MSG`. The fix-and-re-review loop is capped at 3 cycles;
 only `medium`-severity-and-above findings are blockers and drive another cycle, `low`-severity
 findings are recorded to notes.md but never gate the commit. Exhausting all 3 cycles with
 medium+ findings still open is a gate-stop (`CODE_REVIEW_EXHAUSTED`, see below):
@@ -191,8 +187,8 @@ log alone.
 echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|uat-policy|info|epic" >> "$LOG_FILE"
 ```
 
-`MSG` is the resolved policy: `per-ticket` or `epic`. `epic`: `Review → Done` via
-`pr-review-pass-done`. `per-ticket` with a UAT target: `Review → UAT` via `pr-review-pass-uat`.
+`MSG`: `per-ticket` or `epic`. `per-ticket` with a UAT target: `Review → UAT` via
+`pr-review-pass-uat`. Else `Review` (`pr-review-pass-merge-pending`), `Done` on `merge-observed`.
 `uat_decide_trigger` (`lib/branch-resolve.sh`) decides, never ambient environment.
 
 When the PR is left for a human merge (`merge_blocked_reason` non-empty: autonomy `manual`, or
@@ -279,14 +275,8 @@ echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|rereview|info|acme/app#12 reason=REVIE
 ticket stops with `META|gate-stop|fail|REVIEW_HEAD_UNSTABLE: <pr> moved off its reviewed commit
 after <n> re-reviews (<code>)`. `ITERATION` does not count a re-review.
 
-Step 3 also writes `META|pr-reviewed|info|begin` (not a record). For this one release (owner's
-decision D1, option A) a log with no `META|pr-reviewed` line at all, whose review run a pipeline
-before 0.226.0 made (the last `META|version` or `version-change` line at or before the run's end;
-none or unreadable counts as new), merges at the live head and says so:
-
-```bash
-echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|merge-rule|warn|reviewed-commit-unrecorded: merged at the live head" >> "$LOG_FILE"
-```
+A log with no record that counts is `REVIEWED_COMMIT_UNRECORDED`: the ticket goes back to review
+(the 0.226.0 one-release warn merge was removed in 0.230.0).
 
 ### Blockers and starts (dispatch-faults-everywhere)
 
@@ -1136,14 +1126,14 @@ echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|gate-stop|fail|<CODE>" >> "$LOG_FILE"
 | `ADVERSARIAL_BLOCKED` | Adversarial review found blocking issues in the implementation plan (Phase 2). Detail is `ADVERSARIAL_BLOCKED — round N — …`; the `EXEC\|adversarial-review\|done\|BLOCKED` line is written just before it. From round 3 on the reviewer also does an approach review (`lib/adversarial-rounds.sh`, #203) |
 | `REPRO_NOT_CONFIRMED` | Reproduce skill determined bug does not manifest on UAT (Step 1.5) |
 | `REPRO_BLOCKED` | Reproduce skill blocked — insufficient detail in ticket (Step 1.5) |
-| `PR_FEEDBACK_EXHAUSTED` | `PR_FEEDBACK_CYCLE` reached 3 — reconciliation cycle capped, needs human review (Step 5.5) |
-| `PR_REVIEW_EXHAUSTED` | `ITERATION` reached 3 — the pr-review → pr-iterate → re-implement → verify cycle is capped, needs human review (Step 4.6) |
+| `PR_FEEDBACK_EXHAUSTED` | Older logs only: the cap of the removed PR comment reconcile step |
+| `PR_REVIEW_EXHAUSTED` | `ITERATION` reached 3 (PR review loop cap, Step 4.6), or a resume after 3 PR reviews in a row ended `BLOCK` |
 | `BRANCH_DIRECTIVE_INVALID` | Parent epic has a malformed `## Branch Directive` block — gate-stop, no fallback (preamble) |
 | `CODE_REVIEW_EXHAUSTED` | Code-review fix-and-re-review loop reached 3 cycles with medium+ severity findings still open (Step 4b) |
 | `RECONCILE_EXHAUSTED` | `RECONCILE_CYCLE` reached 3 — gate hold → re-approve → re-hold cycle capped, needs human review (Step 3.5) |
 | `HUMAN_HOLD_EXHAUSTED` | A human-hold request would push `hold_attempts` past `FLEET_HOLD_MAX_ATTEMPTS` (default 3) — the ask → partial-answer → re-ask cycle is capped, needs human review. Written by fleetd, not the router (`human-hold-protocol`, mirrors `RECONCILE_EXHAUSTED`'s shape) |
 | `ADR_CONFLICT` | The ADR gate returned `CONFLICT` — a phase's proposed approach contradicts an Accepted ADR. Not a park: the approach needs rethinking, not ratification (`adr-governance-gate`, see [docs/adr-gate-schema.md](docs/adr-gate-schema.md)) |
-| `VERDICT_GATE_BLOCKED` | `flow.sh` refused a `verdict_gate`-declared trigger (`pr-review-pass-done`, `pr-review-pass-uat`, `uat-pass`) with exit `11`: a FAIL/BLOCK verifier-result for another `(verifier, phase)` pair is still the latest. Agent-emitted by verify/PR review (#368) |
+| `VERDICT_GATE_BLOCKED` | `flow.sh` exit `11`: a `verdict_gate` trigger (`pr-review-pass-*`, `uat-pass`) while another `(verifier, phase)` pair's latest verifier-result is FAIL/BLOCK (#368), or `uat-pass` with an unmerged pull request (`META\|merge-gate\|fail`) |
 | `VERIFY_WORKTREE_FAILED` | `ticket-verify` Step 1.6a4 could not prepare an isolated verify worktree for an affected repo, or could not resolve `REPOS_ROOT` (`verify_env_init`). Agent-emitted |
 | `VERIFY_SERVED_WRONG_WORKTREE` | `ticket-verify` Step 1.6b: a process listening on `LOCAL_URL`'s port (or a `VERIFY_SERVED_PORTS` port) runs from another checkout of a repo under test, on a different commit or with uncommitted changes, so the run would verify the wrong code ([#419](https://github.com/willard-pro/claude-plugins/issues/419)). `VERIFY_SERVED_WORKTREE_ENFORCE=false` writes it as a `gate-warn` instead. Agent-emitted |
 | `VERIFY_SERVED_UNVERIFIED` | `ticket-verify` Step 1.6b could not tell which checkout is served (no visible listener, container port, or no verify worktree to compare with). A gate-stop only when `VERIFY_SERVED_WORKTREE_STRICT=true`; otherwise written as a `gate-warn` and verify proceeds. Only `LOCAL_URL`'s port can make the check pass: an extra `VERIFY_SERVED_PORTS` port that is ok does not cover an undecided `LOCAL_URL` port. Agent-emitted |

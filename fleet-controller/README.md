@@ -75,7 +75,7 @@ Two companion skills:
 
 Renders a health table (ticket, phase, stall time, severity, anomalies) to the terminal and writes `logs/reports/fleet-dashboard.md`. Start here when something looks wrong.
 
-Tickets that stopped without finishing are not in the health table, because no detector watches them. They are listed in a separate **Needs Attention** section with the reason and a next step: a gate-stop (for example `EXEC_NO_ARTIFACT`), an exhausted retry loop (`VERIFY_EXHAUSTED`, `PR_FEEDBACK_EXHAUSTED`), a non-zero exit, or a dead-letter (for example the restart cap was reached).
+Tickets that stopped without finishing are not in the health table, because no detector watches them. They are listed in a separate **Needs Attention** section with the reason and a next step: a gate-stop (for example `EXEC_NO_ARTIFACT`), an exhausted retry loop (`VERIFY_EXHAUSTED`, `PR_REVIEW_EXHAUSTED`), a non-zero exit, or a dead-letter (for example the restart cap was reached).
 
 ### monitor
 
@@ -197,8 +197,10 @@ OBSERVE (0) → WARN (1) → KILL (2) → KILL+RESTART (3)
 `fleetd` is a stdlib-only Python 3 daemon that owns worker process lifecycle. It's the recommended way to run the fleet continuously, replacing cron-based invocation.
 
 ```bash
-FLEETD_SPAWN_ENABLED=1 python -m fleet-controller.fleetd --state-dir /path/to/workspace
+FLEETD_SPAWN_ENABLED=1 bash fleet-controller/bin/fleetd-start.sh --state-dir /path/to/workspace
 ```
+
+The start script runs `python3 <installed folder>/fleetd/__main__.py`. `python -m fleet-controller.fleetd` still works from a source checkout, but with `FLEET_CONTROL_FACTS=true` fleetd refuses that start (`CONTROL_FACTS_START_NOT_SEEN`): see `docs/process-supervision.md`.
 
 Health API: `bash ~/.claude/skills/lib/fleetd-http.sh GET /health` (TCP `127.0.0.1:21001` by default, or fleetd's Unix socket with `FLEETD_LISTEN`; see "HTTP API") → live workers, queue depth, cycle status.
 
@@ -213,7 +215,7 @@ Health API: `bash ~/.claude/skills/lib/fleetd-http.sh GET /health` (TCP `127.0.0
 | Spawn instructions printed, unconsumed | Forks `claude` directly |
 | No health endpoint | `GET /health` |
 
-Single-instance enforced via `fcntl.flock` on a pidfile (default `/tmp/ticket-auto-<euid>/fleetd.pid`, the private per-user scratch dir, or `<FLEET_CONTROL_STATE_DIR>/fleetd.pid` when that setting is set; override with `FLEETD_PIDFILE` or `--pidfile`). On restart it verifies surviving PIDs against `/proc/<pid>/stat` start time before adopting them, so a recycled PID can't be mistaken for a live worker.
+Single-instance enforced via `fcntl.flock` on a pidfile (default `/tmp/ticket-auto-<euid>/fleetd.pid`, the private per-user scratch dir, or `<FLEET_CONTROL_STATE_DIR>/fleetd.pid` when that setting is set; override with `FLEETD_PIDFILE` or `--pidfile`), and on a lock beside the store (`<state dir>/fleet-state.db.lock`), so two fleetds with different pidfiles never run on one state directory. On restart it verifies surviving PIDs against `/proc/<pid>/stat` start time before adopting them, so a recycled PID can't be mistaken for a live worker.
 
 ## Control and exchange directories
 

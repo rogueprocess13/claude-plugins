@@ -109,9 +109,10 @@ TOOL_NAME="${TOOL_NAME//$'\n'/ }"
 PHASE="${PHASE//|/_}"
 
 # printf's %(...)T builtin formats the current time with no fork, which
-# matters when this runs once per tool call.
+# matters when this runs once per tool call. The builtin formats in the
+# process's zone, so TZ=UTC makes the stamp match its Z suffix on any host.
 NOW=""
-printf -v NOW '%(%Y-%m-%dT%H:%M:%SZ)T' -1 2>/dev/null
+TZ=UTC printf -v NOW '%(%Y-%m-%dT%H:%M:%SZ)T' -1 2>/dev/null
 if [ -z "$NOW" ]; then
   NOW=$(TZ=UTC date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || exit 0
 fi

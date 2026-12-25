@@ -319,7 +319,8 @@ fi
 # Off (the default): one `info` row, nothing read. On: every reason fleetd
 # would refuse to start on (fleetd/control_facts_flag.py `refusals`: phase
 # dispatch off, a pipeline below the flag's own minimum in
-# requires-flags.tsv or no such minimum, a stale script root) is a `fail`
+# requires-flags.tsv or no such minimum, a stale script root; not fleetd's
+# own command line, which only fleetd's start can check) is a `fail`
 # row and an issue, and the home copy of lib/control-facts.sh is compared
 # with the pipeline's (CONTROL_FACTS_HOME_LIB: `warn` when it differs or is
 # missing, never an issue; the shared-scripts sync repairs it). Not a

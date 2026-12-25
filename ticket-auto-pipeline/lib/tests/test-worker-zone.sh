@@ -824,7 +824,7 @@ test_one_bad_line() {
   ok "the others are still polled" "T-1 T-2" "$(RUNS="$runs" with_lib merge-poll.sh 'merge_poll_candidates "$RUNS" | jq -r ".[].tid"' 2>/dev/null | xargs)"
   rm -f "$TOP/etc/deployment.json"
   ok "one user: as before" "[]" "$(RUNS="$runs" with_lib merge-poll.sh 'merge_poll_candidates "$RUNS"' 2>/dev/null)"
-  ok "one user: as before, verdict" "" "$(latest)"
+  ok "one user: the bad record is left out, the BLOCK beside it stands" "pr_review|PR-REVIEW|BLOCK" "$(latest)"
   unset L
 }
 
@@ -1129,6 +1129,41 @@ test_a_large_log_is_read() {
   done
   plant link "$LOGF"
   ok "zone: refused" unreadable "$(z "$code" 2>/dev/null)"
+}
+
+# The synced copy in ~/.claude/skills/lib has no fleetd folder beside it:
+# the tool is then the one in the folder plugin_root answers with
+# (lib/plugin-root.sh, here its step 2, the root a session recorded).
+test_the_tool_of_the_installed_plugin() {
+  local root="$TOP/found" tool
+  # with_root <code> — no FLEET_ZONE_TOOL, and the recorded root is $TOP/marker.
+  with_root() { (
+    unset FLEET_ZONE_TOOL
+    export PLUGIN_ROOT_FILE="$TOP/marker"
+    z "$1"
+  ); }
+  fresh
+  deployment 4242
+  rm -rf "$root" "$TOP/marker"
+  mkdir -p "$root/.claude-plugin" "$root/fleetd"
+  printf '{"name": "fleet-controller", "version": "0.0.0"}\n' >"$root/.claude-plugin/plugin.json"
+  cp "$TOP/tool.py" "$root/fleetd/zone_io.py"
+  printf '%s\n' "$root" >"$TOP/marker"
+  ok "no tool beside the library" "1 1" "$(rc test -e "$ZLIB/../fleetd") $(rc test -e "$ZLIB/../../fleet-controller")"
+  tool="$(with_root '_wz_tool; echo "$_WZ_TOOL"' 2>&1)" || true
+  ok "the tool is the installed plugin's" "$root/fleetd/zone_io.py" "$tool"
+  ok "append goes through it" "0 one append" \
+    "$(rc with_root 'wz_append logs/a one') $(cat "$TOP/zone/logs/a" 2>/dev/null) $(xargs <"$TOP/calls")"
+  ok "a file both write, so the tool wrote it" 660 "$(stat -c %a "$TOP/zone/logs/a" 2>/dev/null)"
+  # No answer, or an answer with no tool in it: refused, nothing written.
+  rm -f "$root/fleetd/zone_io.py"
+  ok "a plugin folder with no tool" "1 1" "$(rc with_root 'wz_append logs/b two') $(rc test -e "$TOP/zone/logs/b")"
+  cp "$TOP/tool.py" "$root/fleetd/zone_io.py"
+  rm -f "$TOP/marker"
+  ok "no plugin folder" "1 1" "$(rc with_root 'wz_append logs/b two') $(rc test -e "$TOP/zone/logs/b")"
+  ok "and it says so" "worker-zone: two-user deployment and fleetd/zone_io.py not found; nothing is written" \
+    "$(with_root 'wz_append logs/b two' 2>&1 || true)"
+  rm -rf "$root"
 }
 
 echo "worker zone ($LIB)"

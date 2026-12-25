@@ -3,6 +3,10 @@
 # `- [ ]` boxes in a ticket's plan artifact (openspec tasks.md or simple-fix.md's
 # ## Completion Checklist). Modeled on gate-check.sh's exit-code idiom:
 # 0 complete, 1 incomplete, 2 error. Zero LLM tokens.
+# A box is a list item at any indent, with `-`, `*`, `+` or a number (`1.`,
+# `1)`); `[x]` and `[X]` are ticked. It is the task checkbox of
+# plan-binding.sh (plan_binding_normalize), so a sub-task under a ticked
+# parent is counted.
 # -u (nounset) intentionally omitted: Claude Code shell snapshots inject
 # ZSH_VERSION references that trigger false-positive "unbound variable"
 # errors in this bash version when nounset is active.
@@ -156,6 +160,12 @@ _find_simple_fix_file() {
 
 # ── Counting ──────────────────────────────────────────────────────────────────
 
+# The list-item prefix of a task box (plan-binding.sh, plan_binding_normalize).
+_RCC_ITEM='^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]+'
+_RCC_OPEN="${_RCC_ITEM}\\[ \\]"
+_RCC_DONE="${_RCC_ITEM}\\[[xX]\\]"
+_RCC_HUMAN="${_RCC_OPEN}[[:space:]]+\\[human\\]"
+
 # A `[human]` task (GitHub #919): `- [ ] [human] <task>`, a step agents may not
 # run (a database reset, a destructive data command). It is counted like any
 # other box, so it still keeps the plan incomplete until a person ticks it:
@@ -165,9 +175,9 @@ _find_simple_fix_file() {
 _count_human_boxes() {
   local text
   text=$(cat)
-  HUMAN_UNCHECKED_COUNT=$(grep -c '^- \[ \] \[human\]' <<<"$text" 2>/dev/null || true)
+  HUMAN_UNCHECKED_COUNT=$(grep -cE "$_RCC_HUMAN" <<<"$text" 2>/dev/null || true)
   HUMAN_UNCHECKED_COUNT="${HUMAN_UNCHECKED_COUNT:-0}"
-  HUMAN_UNCHECKED_ITEMS=$(grep '^- \[ \] \[human\]' <<<"$text" 2>/dev/null | head -5 | sed 's/^- \[ \] \[human\] *//' | paste -sd';' - || true)
+  HUMAN_UNCHECKED_ITEMS=$(grep -E "$_RCC_HUMAN" <<<"$text" 2>/dev/null | head -5 | sed -E "s/${_RCC_HUMAN} *//" | paste -sd';' - || true)
 }
 
 # The REASON for unchecked boxes: HUMAN_TASKS_PENDING when every open box is
@@ -183,17 +193,17 @@ _unchecked_reason() {
 
 _count_boxes() {
   local tasks_view="$1"
-  UNCHECKED_COUNT=$(grep -c '^- \[ \]' "$tasks_view" 2>/dev/null || true)
+  UNCHECKED_COUNT=$(grep -cE "$_RCC_OPEN" "$tasks_view" 2>/dev/null || true)
   UNCHECKED_COUNT="${UNCHECKED_COUNT:-0}"
   local checked_count
-  checked_count=$(grep -c '^- \[x\]' "$tasks_view" 2>/dev/null || true)
+  checked_count=$(grep -cE "$_RCC_DONE" "$tasks_view" 2>/dev/null || true)
   checked_count="${checked_count:-0}"
   TOTAL_COUNT=$((UNCHECKED_COUNT + checked_count))
-  UNCHECKED_ITEMS=$(grep '^- \[ \]' "$tasks_view" 2>/dev/null | head -5 | sed 's/^- \[ \] //' | paste -sd';' - || true)
+  UNCHECKED_ITEMS=$(grep -E "$_RCC_OPEN" "$tasks_view" 2>/dev/null | head -5 | sed -E "s/${_RCC_OPEN} ?//" | paste -sd';' - || true)
   _count_human_boxes <"$tasks_view"
 }
 
-# Count - [ ] and - [x] boxes within a named markdown section of a file.
+# Count open and ticked boxes within a named markdown section of a file.
 # Only counts items inside the section body between the heading and the next
 # ## heading or EOF. Sets: UNCHECKED_COUNT, TOTAL_COUNT, UNCHECKED_ITEMS.
 _count_checklist_boxes() {
@@ -203,13 +213,13 @@ _count_checklist_boxes() {
   # The sed range /^## Heading/,/^## / captures everything from the target
   # heading to the next ## heading inclusive; we delete the boundary lines.
   section_content=$(sed -n "/^${section_heading}/,/^## /{ /^${section_heading}/d; /^## /d; p; }" "$file_view" 2>/dev/null || true)
-  UNCHECKED_COUNT=$(echo "$section_content" | grep -c '^- \[ \]' 2>/dev/null || true)
+  UNCHECKED_COUNT=$(echo "$section_content" | grep -cE "$_RCC_OPEN" 2>/dev/null || true)
   UNCHECKED_COUNT="${UNCHECKED_COUNT:-0}"
   local checked_count
-  checked_count=$(echo "$section_content" | grep -c '^- \[x\]' 2>/dev/null || true)
+  checked_count=$(echo "$section_content" | grep -cE "$_RCC_DONE" 2>/dev/null || true)
   checked_count="${checked_count:-0}"
   TOTAL_COUNT=$((UNCHECKED_COUNT + checked_count))
-  UNCHECKED_ITEMS=$(echo "$section_content" | grep '^- \[ \]' 2>/dev/null | head -5 | sed 's/^- \[ \] //' | paste -sd';' - || true)
+  UNCHECKED_ITEMS=$(echo "$section_content" | grep -E "$_RCC_OPEN" 2>/dev/null | head -5 | sed -E "s/${_RCC_OPEN} ?//" | paste -sd';' - || true)
   _count_human_boxes <<<"$section_content"
 }
 

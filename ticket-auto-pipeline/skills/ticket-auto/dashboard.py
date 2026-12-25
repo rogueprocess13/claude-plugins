@@ -387,7 +387,8 @@ class Renderer:
         # Outcome banner
         if state.outcome:
             t.append("\n  ● Pipeline: ", style="dim")
-            if state.outcome == "complete":
+            # pipeline-finalize.sh writes `completed: <step>` for a finished run.
+            if state.outcome == "complete" or state.outcome.startswith("completed"):
                 t.append("COMPLETE ✓\n", style="bold green")
             else:
                 t.append(f"{state.outcome}\n", style="bold red")
@@ -477,13 +478,24 @@ def _read_ticket_manifest(tid: str, repos_root: Optional[str] = None) -> Optiona
         return None
 
 
+# Lines that, after an outcome line, start a new run or put a hold or a stop in
+# its place (fleet-detect.sh `_POST_OUTCOME_RUN_PHASES` and
+# `_POST_OUTCOME_DECISIVE_META`, without dead-letter, which ends a ticket).
+_RUN_PHASES = frozenset({"APPRAISE", "EXEC", "GATE", "IMPLEMENT", "VERIFY", "PR-REVIEW"})
+_NEW_RUN_META = frozenset({"run-id", "gate-held", "gate-stop"})
+
+
 def read_fleet_row(log_path: str, now: Optional[datetime] = None) -> Optional[FleetRow]:
     """Build one fleet row from a pipeline log. Returns None for a finished run.
 
     Completed pipelines are filtered out here rather than rendered greyed-out, to
-    match `fleet_detect_all`'s definition of an active pipeline: a log carrying
-    `META|outcome` is done, and a fleet view that keeps showing it competes for
-    attention with the runs that still need it.
+    match `fleet_detect_all`'s definition of an active pipeline: a fleet view
+    that keeps showing a finished run competes for attention with the runs that
+    still need it. A run is finished when its last `META|outcome` is not a hold
+    (`held: ...` waits for a person) and no new run follows it: a `META|run-id`,
+    a pipeline phase line, or a later gate-held or gate-stop marker (the rule of
+    fleet-detect.sh's `_terminal_decision_line`). Tokens, model and MAINTENANCE
+    lines after an outcome are bookkeeping of the finished run.
     """
     now = now or datetime.now(timezone.utc)
     tid = os.path.basename(log_path)[: -len("-pipeline.log")]
@@ -500,6 +512,7 @@ def read_fleet_row(log_path: str, now: Optional[datetime] = None) -> Optional[Fl
     last_waiting = None  # (index, iso, phase, step)
     terminals = set()  # (phase, step) seen after each waiting, resolved below
     last_entry = None
+    finished = False
 
     for idx, line in enumerate(lines):
         m = LINE_RE.match(line)
@@ -508,7 +521,10 @@ def read_fleet_row(log_path: str, now: Optional[datetime] = None) -> Optional[Fl
         iso, phase, step, status, msg = (g.strip() for g in m.groups())
 
         if phase == "META" and step == "outcome":
-            return None  # finished run
+            finished = not msg.startswith("held:")
+            continue
+        if phase in _RUN_PHASES or (phase == "META" and step in _NEW_RUN_META):
+            finished = False
 
         if phase == "META":
             if step.startswith("gate"):
@@ -536,6 +552,9 @@ def read_fleet_row(log_path: str, now: Optional[datetime] = None) -> Optional[Fl
                 row.verify_attempts += 1
             elif phase == "PR-REVIEW" and step == "pr-review":
                 row.pr_iterations += 1
+
+    if finished:
+        return None
 
     if last_entry:
         row.phase, row.step, row.status = last_entry[1], last_entry[2], last_entry[3]

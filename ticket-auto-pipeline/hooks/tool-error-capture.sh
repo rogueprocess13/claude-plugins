@@ -257,6 +257,9 @@ LOG_DIR=$(dirname "$LOG_FILE")
 ERROR_LOG="${LOG_DIR}/${TICKET_ID}-tool-errors.log"
 mkdir -p "$LOG_DIR"
 
-# Escape pipes in error message, collapse whitespace, truncate to 250 chars
-SAFE_MSG=$(echo "$ERROR_MSG" | tr '\n' ' ' | sed 's/|/<pipe>/g' | tr -s ' ' | head -c 250)
+# Escape pipes in error message, collapse whitespace, truncate to 250 chars.
+# The cut is made in the shell: a `head -c` at the end of the pipeline closes
+# it early, and under pipefail a long message then ended the hook here.
+SAFE_MSG=$(echo "$ERROR_MSG" | tr '\n' ' ' | sed 's/|/<pipe>/g' | tr -s ' ')
+SAFE_MSG="${SAFE_MSG:0:250}"
 echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|${TOOL_NAME}|${ERROR_TYPE}|${PHASE}|${SAFE_MSG}" >>"$ERROR_LOG"

@@ -13,7 +13,7 @@
     "VERIFY_ATTEMPTS": "Verify retry counter, derived by detect-resume.sh from VERIFY terminal lines.",
     "ITERATION": "PR-review iteration counter, derived from PR-REVIEW terminal lines carrying a canonical VERDICT token.",
     "RECONCILE_CYCLE": "Gate hold -> re-approve -> re-hold counter.",
-    "PR_FEEDBACK_CYCLE": "PR comment reconciliation counter, derived from the cycle#N marker in the pr-reconcile terminal line.",
+    "PR_FEEDBACK_CYCLE": "Count of pr-reconcile terminal lines (cycle#N) in a log written before a person's pull request comment became a notice only. No step reads it; detect-resume.sh still prints it.",
     "REREVIEW_CYCLE": "Re-review counter (merge-at-reviewed-commit D6): META|rereview|info| marker lines, written before each PR review that runs again because the merge found the pull request off its reviewed commit."
   },
   "steps": [
@@ -555,37 +555,6 @@
       "pre_dispatch": [],
       "post_dispatch": [],
       "description": "Documentation and wiki maintenance. Non-blocking: a failure warns and the pipeline continues."
-    },
-    {
-      "step_id": "STEP_5_5",
-      "table_label": "`STEP_5_5`",
-      "table_action": "PR comment reconciliation",
-      "action": "agent",
-      "aliases": [],
-      "loop": {
-        "counter": "PR_FEEDBACK_CYCLE",
-        "max_iterations": 3,
-        "exit_condition": "PR_FEEDBACK_CYCLE >= 3",
-        "gate_stop_code": "PR_FEEDBACK_EXHAUSTED",
-        "checked": "pre_dispatch",
-        "description": "Caps repeated human review rounds. The terminal line MUST carry a cycle#N counter or the cap never advances past 0."
-      },
-      "spawn": {
-        "step": "pr-reconcile",
-        "phase": "PR-REVIEW",
-        "skill": "/ticket-auto-pipeline:ticket-pr-iterate",
-        "from_step_var": null,
-        "extra_flags": null,
-        "next_phase": "PR-REVIEW",
-        "description": "Reconcile PR comments from human reviewers",
-        "instructions": "Check for new human comments on the open PR. Apply amend/push-back/clean logic.",
-        "loop_bearing": true,
-        "terminal_msg_expr": "cycle#$((PR_FEEDBACK_CYCLE + 1)) reconciled",
-        "agent": null
-      },
-      "pre_dispatch": [],
-      "post_dispatch": [],
-      "description": "PR comment reconciliation for human reviewer feedback after the automated review passed."
     },
     {
       "step_id": "STEP_6",

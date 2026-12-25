@@ -21,6 +21,7 @@ control_facts_flag.py:_root_problem	1	control: the script root or an installed p
 control_facts_flag.py:flag_minimum	2	control: the script root or an installed plugin
 control_facts_flag.py:installed_version	1	control: the script root or an installed plugin
 control_facts_flag.py:is_plain_file	1	control: the script root or an installed plugin
+control_facts_flag.py:own_command	1	control: /proc
 control_hold.py:save	1	control: its own state file
 control_state.py:_not_migrated	1	control: the old state directory
 control_state.py:_protected_hardlinks	1	control: /proc

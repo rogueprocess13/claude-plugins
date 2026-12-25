@@ -237,6 +237,67 @@ test_render_agrees_with_verdict() {
   done
 }
 
+# ── The rows file itself: a last row with no line end, and an empty cell ────
+
+# A last row that does not end in a newline is a row like any other. Without
+# it this file would read as "all met".
+test_rows_last_row_without_a_newline_is_counted() {
+  local f out rc=0
+  f=$(_rows nonl '1\ta\t✅\n2\tb\t❌')
+  out=$(pr_review_severity_rows "$f" major) || return 1
+  [ "$out" = $'1\t1\t✅\tOK\t-\t-\ta\n2\t2\t❌\tGAP\tmajor\tnone\tb' ] || return 1
+  out=$(_verdict --rows "$f") || return 1
+  grep -qx 'VERDICT=gaps' <<<"$out" && grep -qx 'GAPS=1' <<<"$out" || return 1
+  # The same with a severity cell, and for a file of one row.
+  f=$(_rows nonl4 '1\ta\t✅\n2\tb\t⚠️\tminor')
+  out=$(pr_review_severity_rows "$f" major) || return 1
+  [ "$(tail -1 <<<"$out")" = $'2\t2\t⚠️\tNOTE\tminor\tminor\tb' ] || return 1
+  f=$(_rows nonl1 '7\tonly\t⚠️')
+  out=$(pr_review_severity_rows "$f" major) || rc=$?
+  [ "$rc" = 0 ] && [ "$out" = $'1\t7\t⚠️\tGAP\tmajor\tnone\tonly' ]
+}
+
+# Blank lines are ignored and do not count as a position.
+test_rows_blank_lines_are_not_rows() {
+  local f out
+  f=$(_rows blank '\n1\ta\t✅\n\n \n2\tb\t⚠️\tnit\n\n')
+  out=$(pr_review_severity_rows "$f" major) || return 1
+  [ "$out" = $'1\t1\t✅\tOK\t-\t-\ta\n2\t2\t⚠️\tNOTE\tnit\tnit\tb' ]
+}
+
+# An empty severity cell (a tab at the end of the row) is "no value": major.
+test_rows_empty_severity_cell_is_major() {
+  local f out
+  f=$(_rows emptysev '1\tx\t⚠️\t\n2\ty\t⚠️\t\t\n')
+  out=$(pr_review_severity_rows "$f" major) || return 1
+  [ "$out" = $'1\t1\t⚠️\tGAP\tmajor\tnone\tx\n2\t2\t⚠️\tGAP\tmajor\tnone\ty' ]
+}
+
+# An empty requirement cell. `read` with a tab separator takes two tabs for
+# one, so the cells after it move one place to the left. Today's rule: such a
+# file is refused (exit 2, one stderr line that names the row), whatever the
+# other rows say, and the verdict prints nothing. It is never read as a
+# passed review. This pins what the code does today.
+test_rows_empty_requirement_cell_is_refused_never_passed() {
+  local row f rc out err
+  for row in '3\t\t❌\tblocker\n' '3\t\t❌\n' '3\t\t⚠️\tminor\n' '3\t\t✅\n' '3\t\t⚠️\n'; do
+    f=$(_rows emptyreq "1\\ta\\t✅\\n$row")
+    rc=0
+    out=$(pr_review_severity_rows "$f" major 2>"$T/emptyreq.err") || rc=$?
+    err=$(cat "$T/emptyreq.err")
+    [ "$rc" = 2 ] || return 1
+    # Only the row before it was printed; the row itself never as a row.
+    [ "$out" = $'1\t1\t✅\tOK\t-\t-\ta' ] || return 1
+    [ "$(wc -l <<<"$err")" -eq 1 ] && [[ "$err" == "pr-review-severity: row 3 has status "* ]] || return 1
+    rc=0
+    out=$(_verdict --rows "$f" 2>/dev/null) || rc=$?
+    [ "$rc" = 2 ] && [ -z "$out" ] || return 1
+    rc=0
+    out=$(bash "$PRC" render --ticket T-1 --url u --rows "$f" 2>/dev/null) || rc=$?
+    [ "$rc" = 2 ] && ! grep -q 'Verdict' <<<"$out" || return 1
+  done
+}
+
 for t in $(declare -F | awk '$3 ~ /^test_/ {print $3}'); do
   _run "$t" "$t"
 done
