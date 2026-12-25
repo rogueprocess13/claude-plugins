@@ -4942,8 +4942,8 @@ def _log_reached_terminal(state_dir, tid):
     Terminal iff (mirrors fleet_ticket_terminal_state branch order —
     the bash classifier is the authority):
       - the last line's step is `outcome`: any `held: <kind>` message,
-        `stopped: gate-stop` and `stopped: fleet-kill` are NOT terminal;
-        any other outcome message IS terminal, or
+        `stopped: gate-stop`, `stopped: exit <n>` and `stopped: fleet-kill`
+        are NOT terminal; any other outcome message IS terminal, or
       - the last line's step is `dead-letter` (terminal).
     A missing/empty log is NOT terminal, same as the bash classifier.
 
@@ -5028,6 +5028,10 @@ def _log_reached_terminal(state_dir, tid):
             # a scoped campaign resume is entitled to retry it, so this
             # entry must not be dropped as stale. See the docstring.
             return False
+        if 'stopped: exit ' in msg:
+            # bash: gate-stopped. The run ended on a non-zero exit code
+            # with no gate-stop of its own: it did not finish.
+            return False
         if msg.startswith('held: '):
             # Waiting on the human, not terminal — any hold kind, not just
             # "gate" (see docstring).
@@ -5047,7 +5051,8 @@ def _log_reached_terminal(state_dir, tid):
 def _log_parked_for_person(state_dir, tid):
     """Whether `fleet_ticket_terminal_state` would read the log as
     `gate-stopped` or `gate-held` rather than `incomplete`: the last
-    effective line is a `held: ` or `stopped: gate-stop` outcome or a
+    effective line is a `held: `, `stopped: gate-stop` or `stopped: exit `
+    outcome or a
     `gate-held` marker, or a `META|gate-stop|fail` line is anywhere in the
     log. An unreadable log answers True (let the reconcile decide). Used by
     the control hold's direct re-queue, which takes only what the
@@ -5069,7 +5074,8 @@ def _log_parked_for_person(state_dir, tid):
     fields = scan.decision().split('|')
     if len(fields) >= 3 and fields[2] == 'outcome':
         msg = '|'.join(fields[4:])
-        if msg.startswith('held: ') or 'stopped: gate-stop' in msg:
+        if (msg.startswith('held: ') or 'stopped: gate-stop' in msg
+                or 'stopped: exit ' in msg):
             return True
     if len(fields) >= 3 and fields[2] == 'gate-held':
         return True

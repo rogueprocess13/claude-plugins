@@ -314,6 +314,17 @@ fi
 # yields "completed" — this is not a blanket revert of the F07 fix above,
 # only a correction for the two outcomes a hold can leave unambiguous
 # evidence for.
+#
+# The three failure lookups below (gate-stop, VERIFY_EXHAUSTED,
+# PR_FEEDBACK_EXHAUSTED) read the current run only: the lines from the last
+# `META|run-id` line to the end, the boundary exit-path.sh's
+# `_exitpath_run_window` and run-summary.sh use. A log with no run-id line is
+# read whole. A code that an earlier, resolved run wrote is not this run's
+# outcome: this run then ends `stopped: exit <n>`, which fleet reads as not
+# finished (`fleet_ticket_terminal_state`: gate-stopped).
+_pf_run_start=$(grep -n '|META|run-id|info|' "$LOG_VIEW" 2>/dev/null | tail -1 | cut -d: -f1) || _pf_run_start=""
+_pf_run_window=$(tail -n "+${_pf_run_start:-1}" "$LOG_VIEW" 2>/dev/null) || _pf_run_window=""
+
 _outcome_summary=""
 if [ -n "$OUTCOME_OVERRIDE" ]; then
   _outcome_summary="$OUTCOME_OVERRIDE"
@@ -323,12 +334,12 @@ elif _pf_has_unreleased_gate_hold "$LOG_VIEW"; then
   _outcome_summary="held: gate"
 elif [ "$EXIT_CODE" -eq 0 ]; then
   _outcome_summary="completed: STEP_6"
-elif grep -q '|META|gate-stop|fail|' "$LOG_VIEW" 2>/dev/null; then
-  _gs_code=$(grep '|META|gate-stop|fail|' "$LOG_VIEW" | tail -1 | awk -F'|' '{for(i=5;i<=NF;i++) printf "%s%s", $i, (i==NF?"":"|")}')
+elif grep -q '|META|gate-stop|fail|' <<<"$_pf_run_window" 2>/dev/null; then
+  _gs_code=$(grep '|META|gate-stop|fail|' <<<"$_pf_run_window" | tail -1 | awk -F'|' '{for(i=5;i<=NF;i++) printf "%s%s", $i, (i==NF?"":"|")}')
   _outcome_summary="stopped: gate-stop ${_gs_code}"
-elif grep -q 'VERIFY_EXHAUSTED' "$LOG_VIEW" 2>/dev/null; then
+elif grep -q 'VERIFY_EXHAUSTED' <<<"$_pf_run_window" 2>/dev/null; then
   _outcome_summary="stopped: VERIFY_EXHAUSTED"
-elif grep -q 'PR_FEEDBACK_EXHAUSTED' "$LOG_VIEW" 2>/dev/null; then
+elif grep -q 'PR_FEEDBACK_EXHAUSTED' <<<"$_pf_run_window" 2>/dev/null; then
   _outcome_summary="stopped: PR_FEEDBACK_EXHAUSTED"
 else
   _outcome_summary="stopped: exit ${EXIT_CODE}"
