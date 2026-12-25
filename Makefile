@@ -330,6 +330,7 @@ test-lib:
 	bash scripts/tests/test-select-tests.sh
 	bash scripts/tests/test-ci-nightly-issue.sh
 	bash scripts/tests/test-check-grep-q-pipe.sh
+	bash scripts/tests/test-rewrite-grep-q-pipe.sh
 	bash scripts/tests/test-drift-report.sh
 	bash scripts/tests/test-corpus-scrub.sh
 	bash scripts/tests/test-corpus-harvest.sh
