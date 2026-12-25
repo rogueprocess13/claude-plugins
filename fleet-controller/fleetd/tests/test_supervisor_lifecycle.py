@@ -142,6 +142,10 @@ class DispatchBodyDryRunTest(_StateDirTest):
                            ({'dry_run': None}, False),
                            ({'dry_run': 0}, False),
                            ({'dry_run': ''}, False),
+                           ({'dry_run': []}, False),
+                           ({'dry_run': {}}, False),
+                           ({'resume': []}, False),
+                           ({'resume': {}}, False),
                            ({}, False)):
             with self.subTest(data=data):
                 status, _body, calls = self._dispatch(

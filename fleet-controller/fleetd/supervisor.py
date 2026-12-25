@@ -1805,7 +1805,9 @@ class HealthHandler(http.server.BaseHTTPRequestHandler):
             return
         # Only the boolean `true` resumes (it clears a person's stop). A
         # value that would count as true and is not it, such as the text
-        # "false", is refused, never read as a resume.
+        # "false", is refused, never read as a resume. What counts as
+        # false reads as false, as before: `null`, `0`, `""`, and also an
+        # empty list or object.
         resume = data.get('resume', False)
         if resume and resume is not True:
             self._send_json(400, {'error': 'resume must be true or false'})
@@ -6478,8 +6480,11 @@ class Supervisor:
 
     def _adopted_exit_owes_reconcile_locked(self, tid):
         """Whether the exit of the adopted worker of `tid` is to be
-        reconciled: never a sidecar, a held or finished ticket, or with the
-        circuit breaker open. An error reads as no."""
+        reconciled: never a sidecar, a ticket under a log hold or a
+        control hold, a finished ticket, or with the circuit breaker open.
+        A `gate` or `human` hold row of the store is not looked at here:
+        such a ticket is reconciled, as on the reap path, and the queue
+        pass defers its entry while the row holds. An error reads as no."""
         try:
             if tid in (otel_service_id(), observer_service_id()):
                 return False
