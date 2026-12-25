@@ -59,6 +59,9 @@
 #        FAIL/BLOCK verifier-result is still on record. Not a transient error:
 #        do not retry, do not report the step as passed. A human resolves it or
 #        re-runs with --override "<reason>".
+#        Also uat-pass (`merge_gate`) while the ticket's recorded pull request
+#        is not known to be merged: a person merges it and the UAT step runs
+#        again; --override does not pass that check.
 #   12   an earlier pending event could not be replayed; nothing applied, retry
 #   13   REPOS_ROOT unset — the ticket manifest cannot be resolved; nothing
 #        applied. Source the ticket env file (or export REPOS_ROOT) and retry
@@ -76,6 +79,8 @@
 # Side effects on failure (none on exit 0)
 #   11:      LOG  <ts>|META|gate-stop|fail|VERDICT_GATE_BLOCKED — <trigger> refused, see flow.sh stderr
 #            HB   gate verdict-gate fail
+#            (a merge_gate refusal: "… refused: its pull request is not
+#            merged, see flow.sh stderr", HB gate merge-gate fail)
 #   14:      no log line (the cancelled ticket's log stays closed)
 #            HB   gate ticket-cancelled fail
 #   127:     LOG  <ts>|META|flow-error|fail|flow.sh not found: <trigger>
@@ -271,8 +276,10 @@ _fr_snippet() {
 }
 _fr_snip=""
 _fr_usage_err=false
+_fr_merge_gate=false
 if [ -n "$_fr_err" ]; then
   _fr_snip=$(_fr_snippet "$_fr_err") || true
+  if grep -q "^flow\.sh: refusing '.*' for .* — pull request" "$_fr_err" 2>/dev/null; then _fr_merge_gate=true; fi
   grep -q '^Usage: .*flow\.sh' "$_fr_err" 2>/dev/null && _fr_usage_err=true
   rm -f "$_fr_err"
 fi
@@ -283,9 +290,15 @@ case "$_fr_rc" in
   _fr_report 0 false
   ;;
 11)
-  _fr_log "META|gate-stop|fail|VERDICT_GATE_BLOCKED — ${_fr_trigger_safe} refused, see flow.sh stderr"
-  _fr_hb gate "verdict-gate" "fail" "${_fr_trigger_safe} blocked by trailing FAIL/BLOCK verifier-result" \
-    "{\"trigger\":\"${_fr_trigger_safe}\",\"ticket\":\"${_fr_tid}\"}"
+  if [ "$_fr_merge_gate" = true ]; then
+    _fr_log "META|gate-stop|fail|VERDICT_GATE_BLOCKED — ${_fr_trigger_safe} refused: its pull request is not merged, see flow.sh stderr"
+    _fr_hb gate "merge-gate" "fail" "${_fr_trigger_safe} blocked: pull request not merged" \
+      "{\"trigger\":\"${_fr_trigger_safe}\",\"ticket\":\"${_fr_tid}\"}"
+  else
+    _fr_log "META|gate-stop|fail|VERDICT_GATE_BLOCKED — ${_fr_trigger_safe} refused, see flow.sh stderr"
+    _fr_hb gate "verdict-gate" "fail" "${_fr_trigger_safe} blocked by trailing FAIL/BLOCK verifier-result" \
+      "{\"trigger\":\"${_fr_trigger_safe}\",\"ticket\":\"${_fr_tid}\"}"
+  fi
   _fr_report 11 true
   ;;
 14)

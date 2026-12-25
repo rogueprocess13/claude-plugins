@@ -126,7 +126,7 @@ Store goal context for embedding in the report file.
 - If candidates exist: for each ticket in `CHANGED_IDS` + `NEW_IDS`, run LLM drift check against persisted `## Goal Context`:
   - Compare current description/ACs against the goal
   - If ticket no longer addresses the milestone goal → flag as drift
-  - Append drift findings under `## Drift` section with `- [ ] drift:` prefix
+  - Append each finding under `## Drift` as `- [ ] {ID} — drift:`
   - Existing `## Needs Info` and `## Structural` sections remain untouched
 
 ---

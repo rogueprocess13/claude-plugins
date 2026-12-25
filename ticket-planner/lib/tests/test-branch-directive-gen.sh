@@ -82,6 +82,19 @@ branch_directive_generate "$BAD_SYNC" >/dev/null 2>&1 && echo "FAIL: bad sync po
   PASS=$((PASS + 1))
 }
 
+# Test G3b: a Base the directive checker refuses
+echo "--- G3b: invalid base branch → rejected ---"
+for bad_base in Develop 'a b' 'x/../y' 'trail/' "$(printf 'a%.0s' $(seq 1 100))"; do
+  BAD_BASE=$(jq -cn --arg b "$bad_base" '{initiative_id:"INIT-42",title_slug:"test",base_branch:$b,merge_policy:"manual",sync_policy:"none"}')
+  if out=$(branch_directive_generate "$BAD_BASE" 2>/dev/null) || [ -n "$out" ]; then
+    echo "FAIL: base '${bad_base:0:20}' accepted"
+    FAIL=$((FAIL + 1))
+  else
+    echo "PASS: base '${bad_base:0:20}' rejected, nothing printed"
+    PASS=$((PASS + 1))
+  fi
+done
+
 # Test G4: Unparseable JSON
 echo "--- G4: unparseable JSON → rejected ---"
 branch_directive_generate "not json" >/dev/null 2>&1 && echo "FAIL: unparseable accepted" && FAIL=$((FAIL + 1)) || {
@@ -187,6 +200,33 @@ ${VALID_OUTPUT}"
   else
     echo "SKIP: check_branch_directive_description not available (prereq source failed)"
   fi
+
+  # Test R1b: one rule for a branch name in three places. The generator's
+  # rule is the validator's; the planner's base rule refuses everything the
+  # validator refuses (and `.lock` names besides).
+  echo "--- R1b: branch name rule, generator and planner against the validator ---"
+  source "${LIB_DIR}/planner-state.sh"
+  source "${LIB_DIR}/planner-crosscheck-repo-ref.sh"
+  NAME99=$(printf 'a%.0s' $(seq 1 99))
+  for name in develop main release/1.2 feat_x-y 0start a "$NAME99" "${NAME99}a" Develop release/V2 \
+    '' -main .hidden /lead trail/ a..b 'a b' 'a$b' 'a;b' 'a~b' 'a*b'; do
+    _validate_branch_name "$name" && want=0 || want=1
+    branch_directive_name_valid "$name" && got=0 || got=1
+    if [ "$got" -eq "$want" ]; then
+      PASS=$((PASS + 1))
+    else
+      echo "FAIL: generator rule on '${name:0:20}': ${got}, validator ${want}"
+      FAIL=$((FAIL + 1))
+    fi
+    planner_base_branch_name_valid "$name" && got=0 || got=1
+    if [ "$got" -eq "$want" ]; then
+      PASS=$((PASS + 1))
+    else
+      echo "FAIL: planner base rule on '${name:0:20}': ${got}, validator ${want}"
+      FAIL=$((FAIL + 1))
+    fi
+  done
+  echo "PASS: branch name rule table done"
 
   # Test R2: Branch name from derive passes validator
   echo "--- R2: derived branch name is valid ---"

@@ -1882,6 +1882,27 @@ class Secrets(_Case):
         self.assertNotIn('ghp_x', facts_mod.several_changes(
             TID, str(h.root)))
 
+    def test_notes_with_crlf_line_endings_are_named(self):
+        """The hold of a plan that cannot be read for this reason says
+        what to change in the file."""
+        crlf = b'# T\r\n\r\n## Complexity\r\n\r\nsimple\r\n'
+        self.assertEqual(facts_mod.notes_line_endings(crlf),
+                         'crlf-line-endings')
+        self.assertEqual(facts_mod.enforce.CRLF_NOTES, cid.CRLF_ENDINGS)
+        for other in (None, b'', b'## A\n', b'## A\x01\n', b'## A\n## A\n'):
+            self.assertEqual(facts_mod.notes_line_endings(other), '')
+        h = self.auto()
+        self.assertEqual(h.sup._facts.plan_detail(TID), '')
+        (h.ticket_dir / 'notes.md').write_bytes(crlf)
+        self.assertEqual(h.sup._facts.plan_detail(TID), 'crlf-line-endings')
+        said = spawn_hold.notice_text(TID, {
+            'code': 'PLAN_UNREADABLE', 'detail': 'crlf-line-endings'})
+        self.assertIn('CRLF line endings', said)
+        self.assertIn('its notes file', said)
+        plain = spawn_hold.notice_text(TID, {
+            'code': 'PLAN_UNREADABLE', 'detail': ''})
+        self.assertNotIn('CRLF', plain)
+
     def test_redact(self):
         for text in ('ghp_' + 'a' * 30, 'xoxb-1-2-abc', 'sk-' + 'a' * 24,
                      'AKIA' + 'A' * 16, 'password: "hunter22"',
@@ -1902,6 +1923,36 @@ class Secrets(_Case):
                      'Which secret: API_TOKEN, "rotate"?',
                      'Authorization: Basic or Digest?'):
             self.assertEqual(redact.redact(text), text)
+
+    def test_redact_token_shapes(self):
+        # Made-up values in the shape of a fine-grained GitHub token and of
+        # a three-part web token; each has a pattern of its own.
+        pat = 'github_pat_' + 'a' * 30
+        web = '.'.join(('eyJ' + 'a' * 12, 'b' * 12, 'c' * 12))
+        for token in (pat, web):
+            self.assertEqual(redact.redact(token), redact.MASK)
+            self.assertEqual(redact.redact(f'x {token} y'),
+                             f'x {redact.MASK} y')
+            self.assertEqual(redact.redact_lines(f'x\n{token}\ny'),
+                             (f'x\n{redact.MASK}\ny', 1))
+
+    def test_a_word_after_a_name_is_read_as_a_question(self):
+        # The choice, pinned so that it is seen: one word of one case, of
+        # at most 20 characters, after `token:` or `secret:` reads like
+        # "The token: production or staging?" and is NOT masked. A secret
+        # that is such a word goes on as it is.
+        for text in ('token: swordfish', 'secret: hunter',
+                     'the token: swordfish'):
+            self.assertEqual(redact.redact(text), text)
+        # What ends the question reading: an assignment, a name with
+        # "pass" in it, a longer name of a setting, a digit, 21 characters.
+        for name, value in (('token=', 'swordfish'),
+                            ('password: ', 'swordfish'),
+                            ('my_token: ', 'swordfish'),
+                            ('token: ', 'swordfish1'),
+                            ('token: ', 'a' * 21)):
+            self.assertEqual(redact.redact(name + value),
+                             name + redact.MASK, name + value)
 
     def test_short_values_of_the_environment(self):
         text = 'RUN_STOPPED at step 1 a plan'

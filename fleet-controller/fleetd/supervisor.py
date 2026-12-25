@@ -905,8 +905,18 @@ class InstanceLock:
         finally:
             os.close(fd)
 
-    def acquire(self):
-        """Acquire the exclusive lock. Raises SystemExit if another instance holds it."""
+    #: What the file is called in a refusal, and the mode it is made with.
+    _what = 'pidfile'
+    _mode = 0o644
+
+    def _held_text(self, holder_pid):
+        return (f"fleetd: another instance is already running (pid {holder_pid}). "
+                f"Refusing to start.")
+
+    def take(self):
+        """Open the file and take the exclusive lock, without a wait. ''
+        when this object holds it now; else the line that says why not,
+        and nothing is held. Nothing is written into the file."""
         # An explicit pidfile may still sit in a shared directory, where
         # another local user could pre-plant it (GitHub #624). O_NOFOLLOW
         # refuses a symlink; the fstat check refuses a file that is not ours,
@@ -914,37 +924,37 @@ class InstanceLock:
         # /tmp to one of our files): ftruncate below must only ever touch a
         # file this lock created or owns outright.
         try:
-            self._fd = os.open(self._path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o644)
+            self._fd = os.open(self._path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW,
+                               self._mode)
         except OSError as e:
-            print(f"fleetd: refusing pidfile {self._path} ({e.strerror}; a symlink?)", file=sys.stderr)
-            sys.exit(1)
+            return f"fleetd: refusing {self._what} {self._path} ({e.strerror}; a symlink?)"
         st = os.fstat(self._fd)
         if (not S_ISREG(st.st_mode) or st.st_uid != os.geteuid()
                 or st.st_mode & 0o022 or st.st_nlink != 1):
-            print(
-                f"fleetd: refusing pidfile {self._path} (not a regular file owned by "
-                f"uid {os.geteuid()}, group/other writable, or hard-linked)",
-                file=sys.stderr,
-            )
             os.close(self._fd)
             self._fd = None
-            sys.exit(1)
+            return (
+                f"fleetd: refusing {self._what} {self._path} (not a regular file owned by "
+                f"uid {os.geteuid()}, group/other writable, or hard-linked)")
         try:
             fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            # Another instance holds the lock — report who and exit.
+            # Another instance holds the lock — report who.
             try:
                 holder_pid = (os.pread(self._fd, 32, 0).decode().split('\n')[0].strip()
                               or 'unknown')
             except Exception:
                 holder_pid = 'unknown'
-            print(
-                f"fleetd: another instance is already running (pid {holder_pid}). "
-                f"Refusing to start.",
-                file=sys.stderr,
-            )
             os.close(self._fd)
             self._fd = None
+            return self._held_text(holder_pid)
+        return ''
+
+    def acquire(self):
+        """Acquire the exclusive lock. Raises SystemExit if another instance holds it."""
+        refused = self.take()
+        if refused:
+            print(refused, file=sys.stderr)
             sys.exit(1)
 
         held = self._legacy_holder_alive()
@@ -979,6 +989,27 @@ class InstanceLock:
     @property
     def hold_fd(self):
         return self._fd
+
+
+class StoreLock(InstanceLock):
+    """The lock of the store of a state directory (`store.lock_path`).
+
+    The pidfile's place can be set per start (`--pidfile`, `FLEETD_PIDFILE`,
+    the layout), so a tool that looks for a running fleetd cannot know
+    every place. This lock is at one name beside the store. fleetd takes it
+    after its pidfile and holds it until it stops; `fleetd.clear_holds`
+    holds it while it writes the store. So two fleetds never share one
+    store, and neither of the two writes while the other does. The file is
+    for this user only (0600): a lock can be held by whoever can open it.
+    """
+
+    _what = 'store lock'
+    _mode = 0o600
+
+    def _held_text(self, holder_pid):
+        return (f"fleetd: the store of this state directory is in use "
+                f"(pid {holder_pid}; {self._path}): another fleetd runs on "
+                f"it, or `fleetd.clear_holds` does. Refusing to start.")
 
 
 # ── Child-process table ────────────────────────────────────────────────────
@@ -1039,9 +1070,21 @@ class ChildTable:
         return self._workers.get(tid)
 
     def update_phase(self, tid, phase):
+        """Record the phase the pipeline log shows, for display only.
+
+        `phase` stays the spawn phase: the reap and the kill build the
+        capture file name from it and choose the step's handling by it.
+        """
         entry = self._workers.get(tid)
         if entry:
-            entry['phase'] = phase
+            entry['log_phase'] = phase
+
+    @staticmethod
+    def display_phase(entry):
+        """The phase to show: the log's when a cycle read one, else the
+        spawn phase."""
+        shown = entry.get('log_phase')
+        return entry.get('phase', '') if shown is None else shown
 
     def update_anomalies(self, tid, anomalies):
         entry = self._workers.get(tid)
@@ -1069,7 +1112,7 @@ class ChildTable:
                 'started_at': w['started_at'],
                 'reason': w['reason'],
                 'adopted': w['adopted'],
-                'phase': w['phase'],
+                'phase': self.display_phase(w),
                 'anomalies': w['anomalies'],
                 'session_id': w.get('session_id'),
             }
@@ -5441,6 +5484,11 @@ class Supervisor:
             legacy_path=_old_pidfiles() if self._pidfile_is_default else None,
             version=_fleet_plugin_version(),
         )
+        # The store's own lock, whatever the pidfile is (`StoreLock`).
+        self._store_lock = (
+            StoreLock(_store_mod.lock_path(self._state_dir),
+                      version=_fleet_plugin_version())
+            if FLEET_STORE_ENABLE and _store_mod is not None else None)
         # Version check (installed-root-resolution, PR B). `exit_code` is
         # what `__main__.main` exits with after `run_observe` returns; 0 means
         # an ordinary stop. `_version_drain` stops new queue spawns while
@@ -5602,6 +5650,10 @@ class Supervisor:
         self._reconcile_unanswered = set()
         self._reconcile_again_at = 0.0
         self._reconcile_again_wait = 0
+        # Epic stops that run now (`stop_epic`), and the tickets whose
+        # reap-time reconcile waits for them to end.
+        self._epic_stops_running = 0
+        self._reconcile_after_stop = []
         # Gate hold intake's own cadence (tracker-inbound-approval, Track B
         # Phase B4) — tracked separately from both timers above, same
         # `None`-means-never-run-yet convention.
@@ -5696,8 +5748,23 @@ class Supervisor:
 
     def acquire_lock(self):
         self._lock.acquire()
+        store_lock = getattr(self, '_store_lock', None)
+        if store_lock is None:
+            return
+        try:
+            _store_mod.make_dir(self._state_dir)
+        except OSError:
+            pass    # the refusal below says that the file cannot be made
+        try:
+            store_lock.acquire()
+        except SystemExit:
+            self._lock.release()
+            raise
 
     def release_lock(self):
+        store_lock = getattr(self, '_store_lock', None)
+        if store_lock is not None:
+            store_lock.release()
         self._lock.release()
 
     # ── observe-only scan ───────────────────────────────────────────────────
@@ -5733,6 +5800,11 @@ class Supervisor:
                     reason=entry['reason'],
                     adopted=entry['adopted'],
                 )
+                # The record's start time, not the adoption time: the
+                # ownership check before a kill compares the process with it.
+                if entry.get('started_at'):
+                    self._children.get(entry['tid'])['started_at'] = (
+                        str(entry['started_at']).replace('Z', '+00:00'))
                 adopted_count += 1
 
         if adopted_count > 0:
@@ -11022,7 +11094,9 @@ class Supervisor:
         and writes the stop-file, all under the epic-scoped dispatch lock.
         The subprocess runs OUTSIDE _state_lock (kill escalations take
         grace periods and must not freeze the main loop); only the
-        child-table update below is locked.
+        child-table update below is locked. While it runs the queue pass
+        starts no worker and a reaped worker's reconcile waits: the stop
+        file is written only after the kills.
 
         Returns {'purged': [...], 'killed': [...], 'pinned': [...], 'message': str}.
         """
@@ -11040,14 +11114,20 @@ class Supervisor:
             'fleet_stop_initiative "$FLEET_STOP_EPIC" "$FLEET_STOP_REASON" '
             '"$FLEET_STOP_STATE_DIR"'
         )
-        rc, stdout, stderr = self._bash_dispatch(
-            [bash_cmd, str(dispatch_script)],
-            extra_env={
-                'FLEET_STOP_EPIC': str(epic_id),
-                'FLEET_STOP_REASON': str(reason),
-                'FLEET_STOP_STATE_DIR': str(self._state_dir),
-            },
-        )
+        with self._state_lock:
+            self._epic_stops_running += 1
+        try:
+            rc, stdout, stderr = self._bash_dispatch(
+                [bash_cmd, str(dispatch_script)],
+                extra_env={
+                    'FLEET_STOP_EPIC': str(epic_id),
+                    'FLEET_STOP_REASON': str(reason),
+                    'FLEET_STOP_STATE_DIR': str(self._state_dir),
+                },
+            )
+        finally:
+            with self._state_lock:
+                self._epic_stops_running -= 1
 
         purged, killed, pinned = [], [], []
         # End-anchored: with lazy groups an unanchored search would stop at
@@ -11129,7 +11209,7 @@ class Supervisor:
                     'started_at': child['started_at'],
                     'reason': child['reason'],
                     'adopted': child['adopted'],
-                    'phase': child.get('phase', ''),
+                    'phase': ChildTable.display_phase(child),
                     'anomalies': child.get('anomalies', ''),
                 }
             else:
@@ -11186,6 +11266,16 @@ class Supervisor:
         _spawn_backend.get().poll()
         with self._state_lock:
             non_terminal_tids = self._reap_children_locked()
+            # An epic stop writes its stop file only after its kills: a
+            # worker reaped before that is reconciled once the stop has
+            # ended, when the stop file can pin it.
+            if self._epic_stops_running:
+                self._reconcile_after_stop.extend(non_terminal_tids)
+                non_terminal_tids = []
+            elif self._reconcile_after_stop:
+                non_terminal_tids = (
+                    self._reconcile_after_stop + non_terminal_tids)
+                self._reconcile_after_stop = []
         self._drain_offlock()
         for tid in non_terminal_tids:
             _notify_worker_event(
@@ -11450,6 +11540,10 @@ class Supervisor:
             # deployment file: never blocks.
             return set()
         if self._enforce_busy():
+            return set()
+        if self._epic_stops_running:
+            # The stop file that pins the epic's tickets is not written
+            # yet: nothing starts until the stop has ended.
             return set()
 
         active_count = len(self._children)

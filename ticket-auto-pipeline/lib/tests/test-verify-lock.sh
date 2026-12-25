@@ -594,6 +594,76 @@ test_unknown_owner_not_taken_over() {
 }
 _run "old-format info with no owner is not taken over" test_unknown_owner_not_taken_over
 
+# ticket-verify Step 5 calls verify_lock_release in every run, also one that
+# never took the lock (build-only, --env uat). With its ticket id, another
+# ticket's live lock must stay. Nothing else is a no-op: the same ticket, no
+# id, and a caller whose owner process differs from the recorded one (a
+# second session, VERIFY_LOCK_OWNER_PID set in one call only) still release.
+test_release_for_another_ticket_is_a_noop() {
+  _setup_fixture
+  local owner_a owner_b holder rc=0
+  owner_a=$(_live_owner)
+  owner_b=$(_live_owner)
+  VERIFY_LOCK_OWNER_PID=$owner_a verify_lock_acquire "T-A" >/dev/null 2>&1 || {
+    kill "$owner_a" "$owner_b" 2>/dev/null || true
+    _teardown_fixture
+    return 1
+  }
+  holder=$(_track_holder)
+  VERIFY_LOCK_OWNER_PID=$owner_b verify_lock_release "T-B" >/dev/null 2>&1
+  sleep 1.2
+  verify_lock_held_by "T-A" && kill -0 "$holder" 2>/dev/null || {
+    echo "  ticket B's Step 5 release ended ticket A's holder" >&2
+    rc=1
+  }
+  [ ! -e "${VERIFY_LOCK_FILE}.stop" ] || {
+    echo "  ticket B's release left a stop file for ticket A's holder" >&2
+    rc=1
+  }
+  # The same ticket from another live owner process: released.
+  VERIFY_LOCK_OWNER_PID=$owner_b verify_lock_release "T-A" >/dev/null 2>&1
+  verify_lock_held_by "T-A" && {
+    echo "  the ticket's own release from another owner process did nothing" >&2
+    rc=1
+  }
+  kill "$owner_a" "$owner_b" 2>/dev/null || true
+  _teardown_fixture
+  return "$rc"
+}
+_run "release for another ticket is a no-op, for the same ticket it releases" test_release_for_another_ticket_is_a_noop
+
+test_release_without_an_id_releases_under_any_owner() {
+  _setup_fixture
+  local owner_a owner_b rc=0
+  owner_a=$(_live_owner)
+  owner_b=$(_live_owner)
+  VERIFY_LOCK_OWNER_PID=$owner_a verify_lock_acquire "T-A" >/dev/null 2>&1 || {
+    kill "$owner_a" "$owner_b" 2>/dev/null || true
+    _teardown_fixture
+    return 1
+  }
+  _track_holder >/dev/null
+  VERIFY_LOCK_OWNER_PID=$owner_b verify_lock_release >/dev/null 2>&1
+  verify_lock_held_by "T-A" && {
+    echo "  a release with no ticket id, from another live owner, did nothing" >&2
+    rc=1
+  }
+  kill "$owner_a" "$owner_b" 2>/dev/null || true
+  _teardown_fixture
+  return "$rc"
+}
+_run "release with no ticket id still releases, whatever the owner" test_release_without_an_id_releases_under_any_owner
+
+# The SKILL.md side: Step 5's release names the ticket.
+test_skill_step5_release_names_the_ticket() {
+  local skill="$LIB_DIR/../skills/ticket-verify/SKILL.md"
+  sed -n '/^## Step 5 /,/^### Pass/p' "$skill" | grep -q '^verify_lock_release "{TICKET-ID}"' || {
+    echo "  Step 5 does not pass the ticket id to verify_lock_release" >&2
+    return 1
+  }
+}
+_run "ticket-verify Step 5 releases with its ticket id" test_skill_step5_release_names_the_ticket
+
 test_owner_pid_resolution() {
   local got rc=0
   got=$(VERIFY_LOCK_OWNER_PID=4242 FLEET_WORKER_PID=99 _verify_lock_owner_pid)

@@ -24,7 +24,13 @@
 #          REPO_PATH, else every git repo under REPOS_ROOT (depth <= 3), sorted.
 # gate     (Step 1 + the lock) PRESCAN|freshness-gate|start, prescan-check.sh,
 #          the prescan-gate heartbeat, then skip (fresh) or done (stale |
-#          decayed | missing) with the old messages. --force skips the check:
+#          decayed | missing) with the old messages. A stale answer with
+#          reason diff_not_read (the commit-range diff failed) starts one
+#          refresh per commit: under the lock the commit is recorded as
+#          meta.json's diff_unread_sha, and prescan-check.sh answers fresh
+#          for that commit from then on. A record that cannot be written ->
+#          PRESCAN|freshness-gate|fail and RESULT=failed, no refresh.
+#          --force skips the check:
 #          freshness-gate|done|<slug>: forced — full re-dive. A repo to scan
 #          gets a non-blocking flock probe on
 #          REPOS_ROOT/.ticket-auto/<slug>/.lock (released before exit; an
@@ -119,7 +125,7 @@ _pr_gate() {
   [ $# -eq 0 ] && [ -d "$repo" ] || _pr_usage
   _pr_need_root
   slug=$(_pr_slug "$repo")
-  PRESCAN_STATUS="" PRESCAN_REASON="" CHANGED_FILES=""
+  PRESCAN_STATUS="" PRESCAN_REASON="" CHANGED_FILES="" DIFF_UNREAD_SHA=""
   if [ "$force" = 1 ]; then
     cadence=forced result=scan PRESCAN_STATUS=forced PRESCAN_REASON="--force"
     _pr_log "$slug" PRESCAN freshness-gate done "$slug: forced — full re-dive"
@@ -162,6 +168,20 @@ _pr_gate() {
       _PR_LOCK_FD=""
       _pr_log "$slug" PRESCAN lock skip "$slug: locked by another process"
       result=skipped-locked
+    fi
+  fi
+  # A refresh for a diff that was not read is started once per commit: the
+  # commit goes into meta.json first, and with no record there is no refresh.
+  if [ "$result" = scan ] && [ "$PRESCAN_REASON" != "${PRESCAN_REASON#diff_not_read}" ]; then
+    local meta="$REPOS_ROOT/.ticket-auto/$slug/meta.json"
+    if [[ "$DIFF_UNREAD_SHA" =~ ^[0-9a-f]{7,64}$ ]] &&
+      jq --arg s "$DIFF_UNREAD_SHA" '.diff_unread_sha = $s' "$meta" >"$meta.tmp" 2>/dev/null &&
+      mv "$meta.tmp" "$meta" 2>/dev/null; then
+      :
+    else
+      rm -f "$meta.tmp" 2>/dev/null
+      _pr_log "$slug" PRESCAN freshness-gate fail "$slug: the diff was not read and the commit could not be recorded in meta.json — no refresh started"
+      cadence="" result=failed
     fi
   fi
   printf 'SLUG=%s\nPRESCAN_STATUS=%q\nPRESCAN_REASON=%q\nCADENCE=%s\nRESULT=%s\nCHANGED_FILES=%q\n' \

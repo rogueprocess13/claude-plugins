@@ -36,8 +36,10 @@
 #       value is taken under REPOS_ROOT). Exit 1 with no output when unset.
 #   design-ref.sh init <ticket-dir> [--body F]
 #       Creates <ticket-dir>/artifacts/design-compare/, copies each design
-#       file into it (design-<name>) and writes checklist.tsv with one row per
-#       region and an empty result. An existing checklist is kept (resume).
+#       file into it (design-<name>; design-2-<name> for a second file of that
+#       name) and writes checklist.tsv with one row per region and an empty
+#       result. A row of an existing checklist keeps its result while its
+#       number, region and decision are unchanged (resume).
 #       Prints DESIGN_COMPARE_DIR=, DESIGN_COPY=<file> per copied file,
 #       DESIGN_FILE_MISSING=<path> per file not found under DESIGN_ROOT and
 #       DESIGN_FILE_REFUSED=<path> (<reason>) per path that is not allowed
@@ -47,7 +49,8 @@
 #   design-ref.sh review <ticket-dir> [--from N] [--body F]
 #       One pr-review row (N<TAB>requirement<TAB>status) per `match` region:
 #       ✅ when verify saw it present, ❌ when verify marked it missing or
-#       deviating, ⚠️ when it was never checked (no checklist, or no result).
+#       deviating, ⚠️ when it was never checked (no checklist, no result, or
+#       a result recorded for another region text).
 #       Prints nothing when the body has no Design reference or no `match`
 #       region. Exit 1 when any row is ❌, else 0.
 #
@@ -212,6 +215,16 @@ _dref_args() { # sets DREF_DIR DREF_BODY DREF_FROM DREF_REST from "$@"
 
 _dref_checklist() { printf '%s/artifacts/design-compare/checklist.tsv' "$1"; }
 
+# _dref_row <checklist> <n> <region> [decision] — the checklist line of row
+# <n> when it has a result and is for that region (and decision), else nothing.
+_dref_row() {
+  [ -f "$1" ] || return 0
+  DREF_R="$3" DREF_D="${4:-}" awk -F'\t' -v n="$2" '!/^#/ && $1 == n {
+    if ($2 == ENVIRON["DREF_R"] && $4 != "" && (ENVIRON["DREF_D"] == "" || $3 == ENVIRON["DREF_D"])) print
+    exit
+  }' "$1"
+}
+
 # _dref_refuse <path> <resolved-root> — why the path may not be read, or
 # nothing when it may (it must still resolve inside the root).
 _dref_refuse() {
@@ -239,7 +252,8 @@ _dref_refuse() {
 }
 
 design_ref_init() {
-  local dir="$1" body="$2" root out f src base
+  local dir="$1" body="$2" root out f src base k why cl old n region kind note
+  local -A used=()
   design_ref_parse "$body"
   [ "$DESIGN_REF" = "present" ] || return 1
   out="$dir/artifacts/design-compare"
@@ -266,20 +280,34 @@ design_ref_init() {
       continue
       ;;
     esac
-    base="design-$(basename "$f")"
+    # Two files with one base name get two copies: the second is
+    # design-2-<name>. The same file listed twice is one copy.
+    base="design-$(basename "$f")" k=1
+    while [ -n "${used[$base]:-}" ] && [ "${used[$base]}" != "$src" ]; do
+      k=$((k + 1))
+      base="design-$k-$(basename "$f")"
+    done
+    used[$base]="$src"
     if [ -f "$src" ] && cp -- "$src" "$out/$base" 2>/dev/null; then
       echo "DESIGN_COPY=$out/$base"
     else
       echo "DESIGN_FILE_MISSING=$f"
     fi
   done <<<"$DESIGN_REF_FILES"
-  if [ ! -s "$(_dref_checklist "$dir")" ]; then
-    {
-      printf '# n\tregion\tdecision\tresult\tnote\n'
-      awk -F'\t' 'NF { printf "%s\t%s\t%s\t\t%s\n", $1, $2, $3, $4 }' <<<"$DESIGN_REF_REGIONS"
-    } >"$(_dref_checklist "$dir")"
-  fi
-  echo "DESIGN_CHECKLIST=$(_dref_checklist "$dir")"
+  # One row per region of the body as it is now. A row of an existing
+  # checklist keeps its result and note only when its number, region and
+  # decision are the same, so a result never moves to another region.
+  cl=$(_dref_checklist "$dir")
+  {
+    printf '# n\tregion\tdecision\tresult\tnote\n'
+    while IFS=$'\t' read -r n region kind note; do
+      [ -n "$n" ] || continue
+      old=$(_dref_row "$cl" "$n" "$region" "$kind")
+      [ -n "$old" ] || old="$n"$'\t'"$region"$'\t'"$kind"$'\t\t'"$note"
+      printf '%s\n' "$old"
+    done <<<"$DESIGN_REF_REGIONS"
+  } >"$cl.tmp.$$" && mv "$cl.tmp.$$" "$cl"
+  echo "DESIGN_CHECKLIST=$cl"
   return 0
 }
 
@@ -319,8 +347,7 @@ design_ref_review() {
   cl=$(_dref_checklist "$dir")
   while IFS=$'\t' read -r n region kind _; do
     [ "$kind" = "match" ] || continue
-    result=""
-    [ -f "$cl" ] && result=$(awk -F'\t' -v n="$n" '!/^#/ && $1 == n { print $4; exit }' "$cl")
+    result=$(_dref_row "$cl" "$n" "$region" | cut -f4)
     case "$result" in
     present) st="✅" req="Design: '$region' matches the design" ;;
     missing | deviate)

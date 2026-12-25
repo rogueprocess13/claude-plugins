@@ -459,6 +459,186 @@ else
   fail "epicgen prompt" "not wired"
 fi
 
+# ── 7. the prior's hash map (remap) ───────────────────────────────────────
+echo "--- 7. remap: which units read as unchanged ---"
+RM="${TMP_ROOT}/remap"
+mkdir -p "$RM"
+printf 'DRAFT-a-schema\tCRE-11\n' >"${RM}/map.tsv"
+# _remap <real-file> <draft-file> <mode> — the remap over the two bodies' own
+# hashes, keys sorted.
+_remap() {
+  local rb db rh dh
+  rb=$(cat "$1")
+  db=$(cat "$2")
+  if [ "$3" = units ]; then
+    rh=$(_dor_unit_hashes "$rb")
+    dh=$(_dor_unit_hashes "$db")
+  else
+    rh=$(_dor_section_hashes "$rb")
+    dh=$(_dor_section_hashes "$db")
+  fi
+  _planner_draft_carryover_remap "$1" "$2" "${RM}/map.tsv" "$3" "$rh" "$dh" | jq -cS .
+}
+_hashes() { if [ "$2" = units ]; then _dor_unit_hashes "$(cat "$1")"; else _dor_section_hashes "$(cat "$1")"; fi | jq -cS .; }
+
+# Equal modulo ids: Alpha names the sibling by its draft id and its real id.
+printf '## Alpha\n\nBlocked by DRAFT-a-schema.\n\n## Beta\n\nStored for 30 days.\n' >"${RM}/draft.md"
+printf '## Alpha\n\nBlocked by CRE-11.\n\n## Beta\n\nStored for 90 days.\n' >"${RM}/real.md"
+got=$(_remap "${RM}/real.md" "${RM}/draft.md" sections)
+want=$(jq -cnS --argjson r "$(_hashes "${RM}/real.md" sections)" --argjson d "$(_hashes "${RM}/draft.md" sections)" \
+  '{Alpha: $r.Alpha, Beta: $d.Beta}')
+if [ "$got" = "$want" ] && [ "$(jq -r '.Alpha == .Beta' <<<"$got")" = false ] &&
+  [ "$(_hashes "${RM}/real.md" sections | jq -r .Alpha)" != "$(_hashes "${RM}/draft.md" sections | jq -r .Alpha)" ]; then
+  pass "a section equal modulo ids gets the real hash; an edited one keeps the draft hash"
+else
+  fail "remap modulo ids" "got $got want $want"
+fi
+
+# The match is on text alone: a real section whose text is another draft
+# section's text is paired, whatever its own key held in the draft.
+printf '## Alpha\n\nFirst text.\n\n## Beta\n\nSecond text.\n' >"${RM}/draft.md"
+printf '## Alpha\n\nSecond text.\n\n## Beta\n\nFirst text.\n' >"${RM}/real.md"
+got=$(_remap "${RM}/real.md" "${RM}/draft.md" sections)
+want=$(_hashes "${RM}/real.md" sections)
+if [ "$got" = "$want" ] && [ "$got" != "$(_hashes "${RM}/draft.md" sections)" ]; then
+  pass "swapped section texts: both keys get the real hash (a text match ignores the draft key)"
+else
+  fail "remap swapped" "got $got want $want"
+fi
+
+# Counts differ: two real criteria become one unit once the real id is
+# rewritten to the draft id, so the rewritten body has one record fewer than
+# the real body. Nothing pairs then: every key keeps the draft hash, also
+# the Summary section, whose text is equal modulo ids.
+printf '## Summary\n\nSee DRAFT-a-schema.\n\n## Acceptance Criteria\n\n- [ ] Runs after DRAFT-a-schema\n- [ ] Runs after CRE-11\n' >"${RM}/draft.md"
+printf '## Summary\n\nSee CRE-11.\n\n## Acceptance Criteria\n\n- [ ] Runs after DRAFT-a-schema\n- [ ] Runs after CRE-11\n' >"${RM}/real.md"
+got=$(_remap "${RM}/real.md" "${RM}/draft.md" units)
+want=$(_hashes "${RM}/draft.md" units)
+if [ "$got" = "$want" ] && [ "$(jq 'length' <<<"$got")" = 3 ]; then
+  pass "record counts differ after the rewrite: the result is the draft hashes, no real hash"
+else
+  fail "remap counts differ" "got $got want $want"
+fi
+# Control: with one criterion the counts agree and Summary pairs.
+printf '## Summary\n\nSee DRAFT-a-schema.\n\n## Acceptance Criteria\n\n- [ ] Runs after DRAFT-a-schema\n' >"${RM}/draft.md"
+printf '## Summary\n\nSee CRE-11.\n\n## Acceptance Criteria\n\n- [ ] Runs after CRE-11\n' >"${RM}/real.md"
+got=$(_remap "${RM}/real.md" "${RM}/draft.md" units)
+rkey=$(_hashes "${RM}/real.md" units | jq -r 'keys[] | select(startswith("Acceptance Criteria/ac:"))')
+if [ "$(jq -r --arg k "$rkey" '.[$k]' <<<"$got")" = "$(_hashes "${RM}/real.md" units | jq -r --arg k "$rkey" '.[$k]')" ] &&
+  [ "$(jq -r .Summary <<<"$got")" = "$(_hashes "${RM}/real.md" units | jq -r .Summary)" ] &&
+  [ "$(jq 'length' <<<"$got")" = 3 ]; then
+  pass "control: equal counts pair Summary and the criterion (under its real key) with their real hashes"
+else
+  fail "remap control" "got $got rkey $rkey"
+fi
+
+# ── 8. carry-over branches that do not import ─────────────────────────────
+echo "--- 8. import refused, equivalence unknown, unavailable, pointer ids ---"
+MAP8="${TMP_ROOT}/map8.tsv"
+planner_draft_readiness_token_map "$INIT" >"$MAP8"
+# _fresh_b [<verdict>] — CRE-12 as the scan leaves it before the carry-over
+# (the deterministic result stored, no semantic verdict), its draft verdict
+# current.
+_fresh_b() {
+  _reset_b
+  PLANNER_DRAFT_VERDICT_IMPORT=false planner_refinement_scan "$INIT" >/dev/null
+  rm -f "${PB}/draft-passed"
+  planner_draft_readiness_verdict_write "$INIT" b-api "$hb" "$DOR_SEMANTIC_EVALUATOR" "${1:-ready}"
+}
+_carry_b() { planner_draft_carryover_ticket "$INIT" CRE-12 "$PB" "$MAP8"; }
+_import_lines() { grep -c 'refinement-draft-import' "$LOG"; }
+_last_import() { grep 'refinement-draft-import' "$LOG" | tail -1 | cut -d'|' -f2-; }
+_sem_b() { get_ticket_manifest_field CRE-12 ready | jq -c '.semantic // null' 2>/dev/null | grep . || echo null; }
+
+_fresh_b
+n0=$(_import_lines)
+out=$(_carry_b)
+if [ "$out" = import ] && [ "$(_import_lines)" = $((n0 + 1)) ] && [ "$(_sem_b)" != null ]; then
+  pass "control: the fixture imports"
+else
+  fail "control import" "out=$out last=$(_last_import)"
+fi
+
+# The draft was judged by another evaluator: dor_semantic_import refuses (2).
+_fresh_b
+cp "${ROOT}/b-api/semantic.json" "${TMP_ROOT}/sem-b.json"
+jq -c '.evaluator = "another-evaluator"' "${TMP_ROOT}/sem-b.json" >"${ROOT}/b-api/semantic.json"
+n0=$(_import_lines)
+out=$(_carry_b)
+cp "${TMP_ROOT}/sem-b.json" "${ROOT}/b-api/semantic.json"
+if [ "$out" = draft-passed ] && [ "$(_import_lines)" = $((n0 + 1)) ] &&
+  [ "$(_last_import)" = "META|refinement-draft-import|skip|CRE-12 import-refused:2 draft-passed round=2" ] &&
+  [ -f "${PB}/draft-passed" ] && [ "$(_sem_b)" = null ] &&
+  [ "$(get_ticket_manifest_field CRE-12 ready | jq -r '.lineage.seeded_from')" = draft ]; then
+  pass "import refused (another evaluator): draft-passed scan, reason import-refused:2, no verdict stored"
+else
+  fail "import refused" "out=$out last=$(_last_import) sem=$(_sem_b)"
+fi
+
+# The equivalence check cannot answer (rc 2). The check is replaced by one
+# that returns 2; the carry-over is the real one.
+_fresh_b
+n0=$(_import_lines)
+out=$(
+  planner_draft_readiness_equivalent() { return 2; }
+  _carry_b
+)
+if [ "$out" = draft-passed ] && [ "$(_import_lines)" = $((n0 + 1)) ] &&
+  [ "$(_last_import)" = "META|refinement-draft-import|skip|CRE-12 equivalence-unknown draft-passed round=2" ] &&
+  [ -f "${PB}/draft-passed" ] && [ "$(_sem_b)" = null ]; then
+  pass "equivalence unknown: never an import; draft-passed scan with that reason"
+else
+  fail "equivalence unknown" "out=$out last=$(_last_import) sem=$(_sem_b)"
+fi
+# The same through real input: the draft's body.md is gone, so neither the
+# equivalence check nor the seed can read it.
+_fresh_b
+mv "${ROOT}/b-api/body.md" "${TMP_ROOT}/draft-body-b.md"
+n0=$(_import_lines)
+out=$(_carry_b 2>/dev/null)
+mv "${TMP_ROOT}/draft-body-b.md" "${ROOT}/b-api/body.md"
+if [ "$out" = none ] && [ "$(_import_lines)" = "$n0" ] && [ ! -f "${PB}/draft-passed" ] && [ "$(_sem_b)" = null ]; then
+  pass "draft body.md missing: no import, no seed, no log line (a full scan)"
+else
+  fail "draft body missing" "out=$out last=$(_last_import) sem=$(_sem_b)"
+fi
+
+# An `unavailable` draft verdict carries nothing, and a stale marker goes.
+_fresh_b unavailable
+touch "${PB}/draft-passed"
+n0=$(_import_lines)
+out=$(_carry_b)
+if [ "$(planner_draft_carryover_status "$INIT" b-api)" = unavailable ] && [ "$out" = none ] &&
+  [ "$(_import_lines)" = "$n0" ] && [ ! -f "${PB}/draft-passed" ] && [ "$(_sem_b)" = null ]; then
+  pass "unavailable draft verdict: none, no log line, stale marker removed"
+else
+  fail "unavailable" "status=$(planner_draft_carryover_status "$INIT" b-api) out=$out"
+fi
+
+# DOR_SEMANTIC_BLOCKER_CONTEXT=true: the import gets the body's pointer ids.
+# The pipeline's import is replaced by one that records what it was given.
+_ptr_seen() {
+  (
+    unset DOR_SEMANTIC_POINTER_IDS
+    dor_semantic_import() {
+      printf '%s' "${DOR_SEMANTIC_POINTER_IDS-unset}" >"${TMP_ROOT}/ptr-seen"
+      echo "round=1 demoted=0 dropped=0"
+    }
+    rm -f "${TMP_ROOT}/ptr-seen"
+    DOR_SEMANTIC_BLOCKER_CONTEXT="$1" _carry_b >/dev/null
+    cat "${TMP_ROOT}/ptr-seen" 2>/dev/null
+  )
+}
+_fresh_b
+on=$(_ptr_seen true)
+_fresh_b
+off=$(_ptr_seen false)
+if [ "$on" = "$(planner_refinement_pointer_ids "$INIT" "${PB}/body.md")" ] && [ -n "$on" ] && [ "$off" = unset ]; then
+  pass "blocker context on: the import is given the pointer ids (${on}); off: none"
+else
+  fail "pointer ids" "on=$on off=$off"
+fi
+
 echo ""
 echo "=== ${PASS} passed, ${FAIL} failed ==="
 [ "$FAIL" -eq 0 ]

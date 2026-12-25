@@ -74,7 +74,7 @@ correlate_failures_with_phase() {
   # Build a sorted list of phase boundary line numbers and their phase names
   local boundary_file
   boundary_file="$(mktemp)"
-  grep -n -E '^\d{4}-\d{2}-\d{2}T[^|]+\|(APPRAISE|EXEC|GATE|IMPLEMENT|VERIFY|PR-REVIEW|MAINTENANCE)\|' \
+  grep -n -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[^|]+\|(APPRAISE|EXEC|GATE|IMPLEMENT|VERIFY|PR-REVIEW|MAINTENANCE)\|' \
     "$claude_log" 2>/dev/null |
     cut -d: -f1 |
     while read -r b_ln; do

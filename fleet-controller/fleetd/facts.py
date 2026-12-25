@@ -334,6 +334,11 @@ PR_PASS_BUDGET_SECS = 30.0        # time for all reads of one drain pass
 # A person decision whose judging raises this many times is not judged
 # again: one notice, one log line (round 2 of the slice 4b review).
 JUDGE_TRIES = 5
+# At a worker's reap a head read that failed is made again, this many
+# reads in all, REAP_HEAD_WAIT_SECS apart (the main thread waits at most
+# (REAP_HEAD_TRIES - 1) * REAP_HEAD_WAIT_SECS, and only after a failure).
+REAP_HEAD_TRIES = 3
+REAP_HEAD_WAIT_SECS = 0.05
 # Steps at or before the entry gate: a spawn there checks no plan approval.
 BEFORE_GATE = ('STEP_1', 'STEP_1_5', 'STEP_2', 'STEP_2_2', 'STEP_2_5',
                'STEP_3', 'STEP_3_5')
@@ -2677,6 +2682,16 @@ def several_changes(tid, repos_root, tickets_root=''):
         if len(names) > 1 else '')
 
 
+def notes_line_endings(notes):
+    """A detail for a plan that cannot be read: `enforce.CRLF_NOTES` when
+    the sections of this notes.md cannot be told because its lines end
+    in CRLF, else ''."""
+    if notes is None:
+        return ''
+    found = cid.split_sections(notes)
+    return enforce.CRLF_NOTES if found.error == cid.CRLF_ENDINGS else ''
+
+
 def other_plan(tid, repos_root, tickets_root=''):
     """What else looks like a plan of a ticket whose plan is
     `simple-fix.md`: the first openspec change named for it, as a cleaned
@@ -2743,10 +2758,9 @@ def add_notes_headings(tid, repos_root, tickets_root=''):
     """Append them. Never raises; a ticket without them is asked about once
     more, nothing worse."""
     due = notes_headings_due(read_notes(tid, repos_root, tickets_root))
-    if due:
-        wf.append_line_path(os.path.join(ticket_dir(tid, repos_root,
-                                                    tickets_root),
-                                         cid.NOTES_FILE), due.decode())
+    tdir = ticket_dir(tid, repos_root, tickets_root) if due else None
+    if tdir is not None:
+        wf.append_line_path(os.path.join(tdir, cid.NOTES_FILE), due.decode())
 
 
 def gather(log_lines=None, notes=None, step='', bracket=None, explicit='',
@@ -4092,6 +4106,11 @@ class Recorder:
         self._again = {}     # key of a question asked again -> its first key
         # When the first open found the ledger busy (OPEN_BUSY_FAULT_SECS).
         self._busy_since = None
+        # Dispatches applied before the first read that the blank index
+        # took for the run it knew: tid -> [(generation, jobs queued before
+        # it)], generations rising. Judged again at the first read
+        # (`_rejudge_locked`).
+        self._blind = {}
         self._pending_read = False
         self._fault_told = None
         self._running = {}         # tid -> bool
@@ -4102,6 +4121,7 @@ class Recorder:
         self._lines = {}           # tid -> fleetd-line entries of this run
         self._lines_since = None   # see lines_since
         self._file_problem = None
+        self._file_unwritten = set()  # tickets whose facts file is stale
         self.counts = collections.Counter()
         # Pull-request reads (slice 4a): the reader, the back-off of a pair
         # whose read failed ((tid, epoch, pair) -> (next read at, delay)),
@@ -4129,6 +4149,10 @@ class Recorder:
         self._release_lock = threading.Lock()
         self._reap_seq = {}        # tid -> ledger seq read at the last reap
         self._reap_pending = set()  # reaped while the head could not be read
+        # tid -> the `reap_seq` set at the first good read after such a
+        # reap: whether a decision at or below it was made while the worker
+        # ran is not known (it is not counted, and the notice says why).
+        self._reap_late = {}
         self._unclassified = []    # decisions not yet judged (after a start)
         self._decided = {}         # tid -> {field: True} since the spawn
         # tid -> (decided, between) as they were before the last
@@ -4497,7 +4521,7 @@ class Recorder:
     def _reaped_now(self, tid, generation, pgid):
         if not _TICKET.match(tid or ''):
             return
-        head = self._head_seq()
+        head = self._head_seq(REAP_HEAD_TRIES)
         with self._release_lock:
             self._opened.pop(tid, None)
             if _int_ok(pgid):
@@ -4508,6 +4532,7 @@ class Recorder:
             else:
                 self._reap_seq[tid] = head
                 self._reap_pending.discard(tid)
+                self._reap_late.pop(tid, None)
             during = self._during.pop(tid, [])
         # A change first seen at a reap happened inside the bracket: taken
         # in as the new snapshot, never counted.
@@ -4665,16 +4690,25 @@ class Recorder:
 
     # ── the release step (slice 4b, design D3 "Release", D3a) ──
 
-    def _head_seq(self):
-        """The ledger head's seq now, or None (no head, unreadable)."""
-        try:
-            head, code = lg.read_head(self.root)
-        except Exception:  # noqa: BLE001
-            return None
-        if code is not None or not isinstance(head, dict):
-            return None
-        seq = head.get('seq')
-        return seq if _int_ok(seq) else None
+    def _head_seq(self, tries=1):
+        """The ledger head's seq now, or None (no head, unreadable). With
+        `tries` above 1 a read that failed is made again after
+        REAP_HEAD_WAIT_SECS; an absent head is not (nothing to wait for)."""
+        for attempt in range(tries):
+            if attempt:
+                time.sleep(REAP_HEAD_WAIT_SECS)
+            try:
+                head, code = lg.read_head(self.root)
+            except Exception:  # noqa: BLE001
+                continue
+            if head is None and code is None:
+                return None
+            if code is not None or not isinstance(head, dict):
+                continue
+            seq = head.get('seq')
+            if _int_ok(seq):
+                return seq
+        return None
 
     def release(self, tid=None):
         """The release step: first at every boundary and in every hold
@@ -4743,6 +4777,7 @@ class Recorder:
             if head is not None:
                 for tid in list(self._reap_pending):
                     self._reap_seq[tid] = head
+                    self._reap_late[tid] = head
                     self._reap_pending.discard(tid)
             known = self._known_seq
             # Records only this process appended since the last read: no
@@ -4816,6 +4851,10 @@ class Recorder:
             # A ticket with no reap by this fleetd and none in the ledger:
             # the ledger's highest seq at the first read (revision 10).
             reap_seq = self._reap_seq.get(tid, self._start_head)
+            # The head could not be read at the last reap, and this
+            # decision is not above the first head read after it.
+            unread = (reap_seq is not None and seq <= reap_seq
+                      and self._reap_late.get(tid) == reap_seq)
         with self._lock:
             if seq in self.index.applied.get(tid, set()):
                 return False
@@ -4842,6 +4881,12 @@ class Recorder:
                           '(or before the last reap) resets no class')
                 # One notice (review of #1002, S4).
                 self._notices.append((tid, (
+                    f'control facts: fleetd could not read the ledger when '
+                    f'the last worker of {tid} ended, so it cannot tell '
+                    f'whether a rejection of {tid} was made while that '
+                    'worker ran. It is not counted; the complexity class '
+                    'was not reset. Run the ticket-reject script again if '
+                    'it still applies.') if unread and not running else (
                     f'control facts: a rejection of {tid} made while a '
                     'worker of it ran is not counted; the complexity class '
                     'was not reset. Run the ticket-reject script again '
@@ -4853,7 +4898,8 @@ class Recorder:
                     if seq not in kept:
                         kept.append(seq)
             else:
-                self._during_note(tid, seq, epoch, gen)
+                self._during_note(tid, seq, epoch, gen,
+                                  unread=unread and not running)
             return False
         if answer == ANSWER_REJECT:
             return self._reset_class(tid, VIA_LEDGER, seq, epoch, gen,
@@ -4861,20 +4907,34 @@ class Recorder:
         return self._release_keys(tid, prefixes, VIA_LEDGER, seq, epoch,
                                   gen)
 
-    def _during_note(self, tid, seq, epoch, gen):
+    def _during_note(self, tid, seq, epoch, gen, unread=False):
+        """The note and the one notice of an approval that is not counted.
+        `unread`: not known to be made while a worker ran; the head could
+        not be read at the last reap (the same note, a notice of its
+        own)."""
         with self._lock:
             applied = self.index.applied.setdefault(tid, set())
             if seq in applied:
                 return
             applied.add(seq)
             self.counts['approval_during_run'] += 1
-            self._notices.append((tid, (
-                f'control facts: an approval of {tid} made while a worker '
-                'of it ran does not release a question; '
-                + (f'approve {tid} in the dashboard again after the worker '
-                   'finishes.' if self._managed else
-                   f'run approve.sh {tid} again after the worker '
-                   'finishes.'))))
+            if unread:
+                self._notices.append((tid, (
+                    f'control facts: fleetd could not read the ledger when '
+                    f'the last worker of {tid} ended, so it cannot tell '
+                    f'whether an approval of {tid} was made while that '
+                    'worker ran. The approval releases no question; '
+                    + (f'approve {tid} in the dashboard again.'
+                       if self._managed else
+                       f'run approve.sh {tid} again.'))))
+            else:
+                self._notices.append((tid, (
+                    f'control facts: an approval of {tid} made while a '
+                    'worker of it ran does not release a question; '
+                    + (f'approve {tid} in the dashboard again after the '
+                       'worker finishes.' if self._managed else
+                       f'run approve.sh {tid} again after the worker '
+                       'finishes.'))))
         self._queue_job(Job('note', tid, {
             'topic': TOPIC_APPROVAL_DURING_RUN,
             'ext': {'ticket': tid, 'epoch': epoch, 'generation': gen,
@@ -6138,8 +6198,9 @@ class Recorder:
     def plan_detail(self, tid):
         """Why its plan cannot be read, when that is known, else ''."""
         try:
-            return several_changes(tid, self._repos_root(tid),
-                                   self._tickets_root(tid))
+            root, tickets = self._repos_root(tid), self._tickets_root(tid)
+            return (several_changes(tid, root, tickets)
+                    or notes_line_endings(read_notes(tid, root, tickets)))
         except Exception:  # noqa: BLE001 - only a word for the notice
             return ''
 
@@ -6408,8 +6469,11 @@ class Recorder:
             # (after everything read, in queue order), so a queued
             # `reap-mark` is judged against the queued spawns as a rebuild
             # would (round 2 of the slice 4b review).
+            begins = self._rejudge_locked(index)
             virtual = index.max_seq
-            for job in self._jobs:
+            for at, job in enumerate(self._jobs):
+                for begun in begins.pop(at, ()):
+                    index._epoch(*begun)
                 virtual += 1
                 ext = job.data.get('ext') if job.kind == 'note' else None
                 if job.kind == 'spawn' and _TICKET.match(job.tid or ''):
@@ -6471,6 +6535,10 @@ class Recorder:
                 # by `_record_directive`, which returns before anything is
                 # queued until the ledger's first read (B1-M3), so none can
                 # wait here (slice 6b review round R3, N2).
+            for at in sorted(begins):
+                # A dispatch with nothing queued after it.
+                for begun in begins[at]:
+                    index._epoch(*begun)
             for tid, old in self.index.tickets.items():
                 # An epoch start taken in memory before the read, for an
                 # epoch the ledger holds no record of yet.
@@ -6491,6 +6559,68 @@ class Recorder:
         self._loaded_once = True
         self.state = 'ok'
         self._fault_told = None
+
+    def _rejudge_locked(self, index):
+        """At the first read after a fault before it (caller holds `_lock`,
+        `index` holds the ledger's records and nothing else yet): the
+        epochs counted on the blank index are counted from the ledger's.
+
+        Until the read every ticket began at epoch 0 in memory. Every
+        epoch a queued job, a waiting intent or a waiting directive fetch
+        of a ticket carries gets the ledger's epoch of that ticket added,
+        so the replay lays it over the right run and its record is
+        appended with that run's number. Not managed: a dispatch the blank
+        index took for the run it knew, with a generation above the `done`
+        that ended the ledger's latest run, begins a new epoch (the rule
+        of `_apply_dispatch`): one more for everything queued from that
+        dispatch on. Managed, only a start record begins a run, and none
+        is written before the read.
+
+        Returns {position in `_jobs`: [(tid, epoch)]}: the epochs the
+        replay begins at those positions, also when no queued note names
+        them. Not judged again: the choice of the branch line at such a
+        dispatch (the first epoch's rule was used, see `_observe_branch`),
+        and a pull-request back-off (read again)."""
+        blind, self._blind = self._blind, {}
+        tids = {job.tid for job in self._jobs}
+        tids.update(intent.get('tid') for intent in self._intents)
+        tids.update(task.get('tid') for task in self._directive_tasks)
+        tids.update(blind)
+        shift = {}
+        for tid in tids:
+            known = index.tickets.get(tid) if isinstance(tid, str) else None
+            if known is None:
+                continue
+            at = None
+            if known.terminal_gen is not None:
+                at = next((position for generation, position
+                           in blind.get(tid, ())
+                           if generation > known.terminal_gen), None)
+            if known.epoch or at is not None:
+                shift[tid] = (known.epoch, at)
+
+        def move(tid, holder, position):
+            if (tid in shift and isinstance(holder, dict)
+                    and _int_ok(holder.get('epoch'))
+                    and holder.get('ticket', tid) == tid):
+                base, at = shift[tid]
+                holder['epoch'] += base + (
+                    1 if at is not None and position >= at else 0)
+
+        end = len(self._jobs)
+        for position, job in enumerate(self._jobs):
+            move(job.tid, job.data, position)
+            move(job.tid, job.data.get('ext'), position)
+        for intent in self._intents:
+            # Submitted after the last blind pass applied everything.
+            move(intent.get('tid'), intent.get('ext'), end)
+        for task in self._directive_tasks:
+            move(task.get('tid'), task, end)
+        begins = {}
+        for tid, (base, at) in sorted(shift.items()):
+            if at is not None:
+                begins.setdefault(at, []).append((tid, base + 1))
+        return begins
 
     def _release_state(self, index):
         """At the first read of the ledger (caller holds `_lock`): what the
@@ -6789,6 +6919,14 @@ class Recorder:
                 # terminal record, so it cannot start one (D3a).
                 previous = dict(facts.branch) if facts.branch else None
                 facts = self.index.tickets[tid] = facts.next_epoch()
+            elif (not self._loaded_once and facts.epoch == 0
+                    and facts.terminal_gen is None and _int_ok(generation)):
+                # A fault before the first read: the ledger may hold a
+                # `done` below this generation that the blank index does
+                # not know. Judged again at that read.
+                seen = self._blind.setdefault(tid, [])
+                if not seen or generation > seen[-1][0]:
+                    seen.append((generation, len(self._jobs)))
             self._mark_since(facts)
             self._generation[tid] = generation
             self._active.add(tid)
@@ -7151,6 +7289,8 @@ class Recorder:
             marked = not (facts.class_gate_seen and facts.questions_gate_seen)
             facts.class_gate_seen = True
             facts.questions_gate_seen = True
+            # As `_gate_now` judged this gate, before its own observation.
+            unreleased = facts.open_unreleased() > 0
         self._observe(tid, obs, 'boundary', generation, position,
                       at_gate=True, marked=marked)
         if intent.get('exit') != 0 or self._managed:
@@ -7170,6 +7310,11 @@ class Recorder:
         content = getattr(plan, 'content_id', None) if getattr(
             plan, 'ok', False) else None
         if need == POLICY:
+            if unreleased:
+                # `_gate_now` answered `mismatch` (an open key no person
+                # released holds in every mode): no policy approval here
+                # either, in the facts or in the ledger.
+                return
             with self._lock:
                 facts.approval = (POLICY, content)
             job = Job('plan', tid, {
@@ -7183,9 +7328,12 @@ class Recorder:
             manifest = self._manifest(tid)
         except Exception:  # noqa: BLE001
             manifest = None
-        if (isinstance(manifest, dict)
+        if (isinstance(manifest, dict) and not unreleased
                 and manifest.get('approval_provenance') == HUMAN
                 and manifest.get('approved') is True):
+            # Never for a gate `_gate_now` answered `mismatch` for an open
+            # key: a manifest approval does not pass it, so none is
+            # observed. Otherwise:
             # The gate accepted a person's manifest approval (D5): `human`
             # when the ledger holds the person's terminal decision for this
             # plan, else an `approval-observed` note and `human-observed`.
@@ -9845,6 +9993,14 @@ class Recorder:
                 self.index.intents.add(job.intent)
         return code
 
+    @staticmethod
+    def _note_of(job, data):
+        """The note a job is recorded as, under the job's own intent:
+        `_seen` looks for that one after `LEDGER_OUTCOME_UNKNOWN`."""
+        note = Job('note', job.tid, data)
+        note.intent = job.intent
+        return note
+
     def _append_human(self, job):
         """A person's manifest approval the gate accepted: look for the
         person's terminal decision for this plan (`find_decision` never
@@ -9867,7 +10023,7 @@ class Recorder:
                     facts.approval = (HUMAN, plan_id)
             self._write_file(tid)
             return 'skip'
-        return self._append_note(Job('note', tid, {
+        return self._append_note(self._note_of(job, {
             'topic': TOPIC_APPROVAL_OBSERVED,
             'ext': {'ticket': tid, 'rule': job.data.get('rule'),
                     'plan_id': plan_id,
@@ -9905,7 +10061,7 @@ class Recorder:
         if plan_id is None:
             if job.data.get('check_only'):
                 return 'skip'
-            return self._append_note(Job('note', tid, {
+            return self._append_note(self._note_of(job, {
                 'topic': TOPIC_PLAN_UNREADABLE,
                 'ext': {'ticket': tid, 'rule': rule,
                         'generation': job.data.get('gen')}}))
@@ -9983,11 +10139,22 @@ class Recorder:
             if not self._facts_dir_ok():
                 return
             missing = (self._rev[tid] > 1 and not os.path.lexists(path))
+            # The writer answers with a result; it does not raise.
             try:
-                wf.write_atomic_path(path, text, mode=0o644)
-            except Exception:  # noqa: BLE001
+                problem = None
+                result = wf.write_atomic_path(path, text, mode=0o644)
+                if not result.ok:
+                    problem = str(result.reason)
+            except Exception as exc:  # noqa: BLE001
+                problem = type(exc).__name__
+            if problem is not None:
                 self.counts['file_write_failed'] += 1
+                if tid not in self._file_unwritten:
+                    self._file_unwritten.add(tid)
+                    self._log(f'facts file {path} not written ({problem}); '
+                              'the older file stays')
                 return
+            self._file_unwritten.discard(tid)
         if missing:
             self._queue_job(Job('note', tid, {
                 'topic': TOPIC_FILE_MISSING,
@@ -9995,8 +10162,18 @@ class Recorder:
 
     def _remove_file(self, tid):
         with self._file_lock:
+            self._file_unwritten.discard(tid)
+            path = self._facts_path(tid)
+            # The remover answers with a result too.
             try:
-                if os.path.lexists(self._facts_path(tid)):
-                    wf.remove_path(self._facts_path(tid))
-            except Exception:  # noqa: BLE001
+                problem = None
+                if os.path.lexists(path):
+                    result = wf.remove_path(path)
+                    if not result.ok:
+                        problem = str(result.reason)
+            except Exception as exc:  # noqa: BLE001
+                problem = type(exc).__name__
+            if problem is not None:
                 self.counts['file_remove_failed'] += 1
+                self._log(f'facts file {path} not removed ({problem}); '
+                          'the file stays')

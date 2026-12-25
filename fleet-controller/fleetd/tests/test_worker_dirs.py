@@ -424,6 +424,37 @@ class Planted(_Base):
         self.assertFalse(raised.exception.folder)
         self.assertTrue((self.folder / 'gen5-hook.json').is_dir())
 
+    def test_an_old_copy_of_the_record_that_stays_holds_the_start(self):
+        """fleetd's own copy of an earlier worker's record, at the name
+        of this generation, that cannot be removed: the worker's ingest
+        would give that copy back as this worker's record. Asked to be
+        strict, with two users, that is a name control could not take."""
+        copy = exchange.accepted_path(str(self.control), TID, 5)
+        copy.write_text('{"last_assistant_message": "an older question"}')
+        refused = wf.Result(False, None, wf.ERROR)
+        with mock.patch.object(wf, 'remove_path', return_value=refused):
+            ready, err = self.quiet(lambda: exchange.prepare(
+                str(self.control), TID, 5))
+            self.assertTrue(ready)          # as before: a line, not a stop
+            self.assertIn('hook record copy refused', err)
+            wf._reported.clear()
+            with self.assertRaises(exchange.NotReady) as raised:
+                self.quiet(lambda: exchange.prepare(
+                    str(self.control), TID, 5, strict=True))
+        self.assertEqual(raised.exception.name, copy.name)
+        self.assertFalse(raised.exception.folder)
+        # A copy that is not there, or that goes, holds nothing.
+        self.assertTrue(self.quiet(lambda: exchange.prepare(
+            str(self.control), TID, 5, strict=True))[0])
+        self.assertFalse(copy.exists())
+        self.assertTrue(self.quiet(lambda: exchange.prepare(
+            str(self.control), TID, 5, strict=True))[0])
+        # With no deployment file `strict` changes nothing.
+        wf.zones_close()
+        with mock.patch.object(wf, 'remove_path', return_value=refused):
+            self.assertTrue(self.quiet(lambda: exchange.prepare(
+                str(self.control), TID, 5, strict=True))[0])
+
     def test_a_name_taken_again_at_once_is_given_up_after_three_tries(self):
         self.plant('dir', 'gen5-hook.json')
         calls = []
@@ -1064,6 +1095,30 @@ class Supervisor(_Sup):
                                          cmd_override=['true'])
         self.assertEqual((raised.exception.code, raised.exception.detail),
                          (spawn_hold.EXCHANGE_NAME_TAKEN, 'gen4-hook.json'))
+        # fleetd's own copy of the record, in the control directory: the
+        # same hold, and its notice names that directory.
+        (self.xroot / TID / 'gen4-hook.json').rmdir()
+        copy = exchange.accepted_path(str(self.control), TID, 4)
+        with mock.patch.object(wf, 'remove_path',
+                               return_value=wf.Result(False, None, wf.ERROR)):
+            with self.assertRaises(spawner_client.SpawnerError) as raised:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    sup_mod.spawn_worker(TID, 4, str(self.control),
+                                         cmd_override=['true'])
+        self.assertEqual((raised.exception.code, raised.exception.detail),
+                         (spawn_hold.EXCHANGE_NAME_TAKEN, copy.name))
+        self.assertTrue(copy.name.endswith(spawn_hold.ACCEPTED_COPY_END))
+        said = spawn_hold.notice_text(TID, {
+            'code': raised.exception.code, 'detail': copy.name})
+        self.assertIn(f'`{copy.name}` in its control directory', said)
+        self.assertNotIn('exchange folder', said)
+        self.assertNotIn('another user', said)
+        self.assertIn('tries again', said)
+        said = spawn_hold.notice_text(TID, {
+            'code': spawn_hold.EXCHANGE_NAME_TAKEN,
+            'detail': 'gen4-hook.json'})
+        self.assertIn('`gen4-hook.json` in the exchange folder', said)
+        self.assertIn('another user', said)
         started = len(self.backend.specs)
         os.chmod(self.xroot, 0o755)
         with self.assertRaises(spawner_client.SpawnerError) as raised:

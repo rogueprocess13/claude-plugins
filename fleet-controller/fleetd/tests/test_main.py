@@ -138,7 +138,7 @@ class TestPhaseDispatchGate(unittest.TestCase):
         with mock.patch.object(main_mod, 'script_root_gate',
                                lambda *a: None), \
              mock.patch.object(main_mod, 'control_facts_gate',
-                               lambda *a: None), \
+                               lambda *a, **k: None), \
              mock.patch.object(main_mod, '_run_startup_env_check',
                                lambda *a: order.append('env')), \
              mock.patch.object(main_mod, '_run_phase_dispatch_gate',

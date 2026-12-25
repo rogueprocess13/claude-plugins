@@ -17,6 +17,228 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.230.4 (2026-12-25)
+
+fleet-controller 0.146.4. fleetd's store, plan reads and hook records do what their docs say. No pipeline script changes.
+
+- **One fleetd per state directory.** fleetd holds a lock beside its store (`<state dir>/fleet-state.db.lock`) for as long as it runs. A second fleetd with another pidfile on the same state directory refuses to start. `python3 -m fleetd.clear_holds` takes the same lock: it finds a running fleetd wherever the pidfile is, and no fleetd starts while it writes.
+- **CRLF line endings have a reason of their own.** A `notes.md` with CRLF line endings is still refused, now with the reason `crlf-line-endings`, and the notice of a ticket that waits with `PLAN_UNREADABLE` for it says to save the file with LF line endings.
+- **More hidden marks in a plan file name are refused.** A name that holds a variation selector, a tag character or U+034F is refused (`bad-name`), like the other marks with no width.
+- **Two-user deployment: an old hook record that cannot be removed holds the start.** When fleetd cannot remove its own copy of an earlier hook record for the same generation number, no worker starts and the ticket is held with `EXCHANGE_NAME_TAKEN` (the notice names the control directory) until the copy is gone. Before, the worker started and the older record was read as its own. With one user the start goes on and one stderr line names the copy.
+- **A facts file that is not removed gets a log line.** The line names the file and the reason; the count is as before.
+- **An environment ticket's repo is no longer refused at random.** The repo check of `env-carry.sh` could answer `ENV_REPO_REFUSED` for a listed repo whose environment was not the last branch in its list. The same fault made `test-env-carry.sh` fail now and then in CI.
+## 0.230.3 (2026-12-25) — two unread constants removed
+
+With fleet-controller 0.146.3. No behaviour change. After 0.230.0 nothing
+read `_MERGE_REVIEWED_UNRECORDED` (`lib/branch-resolve.sh`) or fleetd's
+`REVIEWED_UNRECORDED_ACTION` (`orchestration.py`): a log with no reviewed
+commit that counts is always `REVIEWED_COMMIT_UNRECORDED`, back to review.
+Both are gone, and `test-reviewed-commit.sh` no longer checks the bash one.
+The used `allow-growth` line of 0.146.2 in fleetd's `plain-reads.tsv` is
+removed too, as its test asks once the count is on main.
+
+## 0.230.2 (2026-12-25)
+
+fleet-controller 0.146.2. fleetd's control records do what their docs say. All but the last two points change something only with `FLEET_CONTROL_FACTS=true`.
+
+- **A person's approval does not pass an unreleased question.** The gate's branch for a person's approval now also checks that no recorded question is still unreleased.
+- **Restart counts survive the first ledger read.** A start that fleetd noted before it first read the ledger is counted from the ledger's own run at that read.
+- **A new timed pause after an old one ended.** A timed key that arrives at or after the end of an earlier timed pause starts a new pause instead of being ignored.
+- **A pull request head that could not be read.** fleetd tries the head three times when a worker is reaped, and sends one notice of its own for what stays uncounted. The merge rule is unchanged.
+- **Upgrade note: start fleetd with `fleetd-start.sh`.** With `FLEET_CONTROL_FACTS=true`, fleetd refuses a start whose own command line does not name `fleetd/__main__.py` (`CONTROL_FACTS_START_NOT_SEEN`). A `python -m fleetd` start is refused; `fleet-controller/bin/fleetd-start.sh` is not.
+- **`control_git`: the index copy has the time limit.** The private copy of the index that a working-tree read makes is stopped at the wrapper's time limit and counts as not read (exit 125).
+- **`worker-job.sh`: `checkout BRANCH` runs as `checkout BRANCH --`,** so a name that is a tracked file and no branch is never restored from the index.
+
+## 0.230.1 (2026-12-25) — verify: fixes from the December deep review
+
+With fleet-controller 0.146.1 (two doc sections and one test).
+
+Stricter checks (a run that passed before may now stop):
+
+- `uat-pass` is refused (exit 11, `--override` does not pass it) while a
+  pull request the ticket recorded is not known to be merged. A ticket
+  whose pull request waits for a person's merge passes once the merge is
+  observed (fleetd's merge poll, or `merge-poll.sh --observe`). A ticket
+  with no pull request passes as before. A pull request record that
+  cannot be read counts as unknown, not as none.
+- Verify: a ticket with commits in gateway-fe gets a verify worktree
+  when a service list restarts it. A project whose `env-start.sh`
+  ignores `VERIFY_REPO_PATH_GATEWAY_FE` now stops with a gate-stop that
+  names the variable; make the script honour it.
+- A headless verify run with no test user ends in BLOCK.
+- The reset cap of `verify-attempts-reset.sh` is checked and written
+  under one lock, so two resets at once cannot both pass it.
+
+Other fixes:
+
+- A verifier result record that is no JSON object no longer hides the
+  verdicts beside it. A ticked trace step that records FAIL is not a met
+  step in the verdict recompute.
+- A build-only retry runs the named tests on the pushed branch tip.
+- The failure brief appended to a plan no longer moves the verify mode.
+- Verify lock: a run that never took the lock does not release another
+  run's; an interrupted wait stops its own waiter.
+- Design reference: a checklist result stays with its region; two design
+  files with one base name get two copies.
+- Step 1c finds the workspace by the whole ticket id. The reproduce plan
+  template has no password field.
+
+## 0.230.0 (2026-12-25) — a pull request with no reviewed commit is never merged
+
+With fleet-controller 0.146.0. Task 6.8 of merge-at-reviewed-commit: the
+follow-up release that 0.226.0 promised (owner's decision D1, option A).
+
+- A pipeline merge needs the commit the PR review recorded
+  (`META|pr-reviewed`) in every log. A log with no record that counts is
+  `REVIEWED_COMMIT_UNRECORDED` and goes back to the PR review (STEP_4_6,
+  the `rereview` route a moved head already takes), never a merge and
+  never a person. The one-release path is gone: a log with no
+  `META|pr-reviewed` line whose review run a pipeline before 0.226.0 made
+  no longer merges at the live head, and
+  `META|merge-rule|warn|reviewed-commit-unrecorded` is no longer written.
+  An in-flight ticket of that kind costs one more PR review.
+- Step 6a (`pr-review-transition.sh`) asks the reviewed-commit check for
+  every log, so a passing review with no record stays in Review
+  (`merge deferred: REVIEWED_COMMIT_UNRECORDED`).
+- Removed: `_merge_reviewed_none`, `_merge_reviewed_old_run`,
+  `merge_reviewed_warn` and `MERGE_REVIEWED_WARN_LINE` in
+  `lib/branch-resolve.sh`; fleetd's `REVIEWED_WARN_MERGE`,
+  `REVIEWED_WARN_LINE`, `REVIEWED_FIRST_VERSION` and the version reading
+  of `reviewed_records`. The PR review's Step 3 no longer writes the
+  `META|pr-reviewed|info|begin` marker, which only that path read.
+  `_MERGE_REVIEWED_UNRECORDED` and `REVIEWED_UNRECORDED_ACTION` read
+  `rereview`.
+- The merge-rule table's `none-old` row is `rereview`; the pr-merge-gate
+  frozen fixture was recorded again with a review record (its five merging
+  cases lose only the warn line).
+
+## 0.229.5 (2026-12-25) — ticket-planner 0.97.0: fixes from the December deep review
+
+ticket-planner 0.97.0. No pipeline code change.
+
+Stricter checks (a run that passed before may now stop):
+
+- Crosscheck: a family that is not defined, or that fails without a
+  finding, is a blocking finding. Crosscheck runs again when a spec
+  changes after a passed draft readiness run.
+- Spec validation: a required section is a level-2 heading outside a
+  code fence; the Signals block is read from under its `## Signals`
+  heading in every reader and must be a JSON object; a specs directory
+  with no spec file does not pass; a spec that blocks itself is a
+  dependency cycle.
+- The intent gate records the seal's own hash line, records an intent
+  only when the copy the phases read is the gated file, and refuses text
+  after the seal. Plan mode stops on every non-zero exit of the gate and
+  refuses a mistyped intent file path.
+- The planner stops before Review when Specify marked a business outcome
+  as needing a person's decision in a form that cannot be asked. Edit the
+  outcome line and resume.
+- A project gate stop halts the run instead of counting as a failed
+  Epic Gen attempt. The Refinement gate fails when the epic does not
+  list a created ticket. A base branch name the Branch Directive checker
+  refuses is refused at the start.
+
+Other fixes:
+
+- A ticket create whose answer was lost is found again by a marker line
+  in the description (with a stored nonce, never by title) and not sent
+  a second time. Ticket Gen writes a missing ticket manifest when it
+  meets an existing ticket.
+- Citations: checked against every file the path matches, in kt, cs,
+  php, xml, properties and vue files too, and the last line of a file
+  with no final newline is in range.
+- Replan mode runs the replan functions (steps moved to
+  `references/replan.md`), reads the ticket manifest's dispatch stamp
+  and stage, and reads the tickets of a fleet feedback file.
+- A phase that succeeded on its latest attempt is not out of retries; a
+  failed Branch Directive step leaves Epic Gen unfinished on resume; the
+  Regenerate flag is a field line, not any prose; a Readiness value is
+  read on the heading line.
+- The phase lock that nothing took is removed.
+
+## 0.229.4 (2026-12-25) — prescan, wiki, retro and overseer: fixes from the December deep review
+
+Fixes and tests for the prescan, wiki maintenance, retro, guidance and
+overseer scripts. With fleet-controller 0.145.3 (the list of
+names a worker script reads, regenerated).
+
+- Prescan: the gate no longer spawns the prescan agent for a repo whose
+  docs are fresh for the local checkout and stale only against
+  `origin/<branch>`; it logs one `MAINTENANCE|prescan|skip` line. Pull
+  the repo to refresh its docs.
+- Prescan: a commit-range diff that cannot be read is stale once per
+  commit (recorded in `meta.json` as `diff_unread_sha`), then fresh. It
+  used to read as "no source changes".
+- Prescan: a refresh keeps the rows of an existing `INDEX.md`, drops rows
+  of docs that are gone and adds rows for new docs. The Cross-repo row
+  goes under a separator row with spaces too; lines after a managed block
+  with no END line are kept; the done marker names the whole slug; the
+  sweep's JSON lists no repo when every repo is fresh.
+- Wiki maintenance: `--root` may name a tickets root that is not called
+  `tickets`. A lost lock that still commits logs `warn`, not `skip`, and
+  a skip is logged when finalize takes the wiki lock new.
+- Overseer: "Recent (last 24h)" lists what ended in the last 24 hours,
+  shows the recorded implement outcome, and reads the outcome line the
+  pipeline writes.
+- Retro files a failure under its phase by the date of the phase line.
+  The guidance extractor's guardrail allows the commands its skill tells
+  the agent to run.
+- New tests for the wiki lock, the wiki check, ticket-create templates,
+  the env check and the audit comment guard.
+
+## 0.229.3 (2026-12-25) — appraise, audit and readiness checks: fixes from the December deep review
+
+With fleet-controller 0.145.2 (one doc row). Fixes and tests for the
+appraise, exec, audit, critique and readiness scripts.
+
+- The appraise claim no longer moves a ticket that is past Todo back to
+  Todo. A claim that is not fired keeps `flow.sh`'s refusals: the router
+  stops with exit 14 on a cancelled ticket, and a superseded worker is
+  refused.
+- Resume mode gives a phase agent a branch that asks nothing.
+- `ticket-audit`: numbered repro steps, numbered acceptance criteria and
+  action bullets are counted; an empty text argument is empty text, not
+  standard input; two texts with no word are not a match, and the title
+  similarity script prints a score for a title with no word.
+- `ticket-audit-exec`: an item is marked done or failed in its own
+  section only; two structural findings of one ticket each get their
+  comment.
+- The planned body check reads the Layer of a Scope row from the column
+  named Layer, and an Acceptance Criteria heading with only a placeholder
+  under it counts as missing.
+- A complexity score that is neither simple nor complex is a coherence
+  mismatch. A DoR semantic findings list that cannot be built fails the
+  evaluation instead of reading as no findings.
+- `ticket-setup` finds the workspace again for any title and stops on two
+  folders. The critique score label is read in both bold forms.
+- `persona-refresh.sh`: `apply` refuses content that does not open with a
+  frontmatter line; `bump` changes the frontmatter only.
+- New tests for the claim step, the fast-path check, critique status,
+  persona refresh and the audit similarity scripts.
+
+## 0.229.2 (2026-12-24) — fleetd keeps a worker's spawn phase, an adopted worker's start time, and starts nothing during an epic stop
+
+With fleet-controller 0.145.1. No pipeline behaviour changes. First fixes
+from the December deep review (next.md Step 40, lane fa, round 1).
+
+- A detection cycle wrote the pipeline log's phase over a worker's spawn
+  phase. The reap then looked for the wrong capture file, so a
+  whole-ticket worker's cost was lost, and the worker could be handled as
+  a phase worker. The log's phase is now kept beside the spawn phase
+  (`log_phase`, shown through `ChildTable.display_phase`); what the
+  health payload and the worker status show does not change.
+- A worker adopted at start-up got the adoption time as its start time,
+  so the ownership check before a kill could refuse a worker that was
+  older than its window. It now keeps the start time of its run record.
+  Visible: `started_at` on `GET /health` for an adopted worker.
+- An epic stop writes its stop file only after its kills. A worker it
+  killed could be reaped, reconciled and started again before the file
+  existed. While a stop runs, the queue now starts no worker and a reaped
+  worker's reconcile waits until the stop has ended. Visible: a stop that
+  hangs pauses every queue start for up to its 300 second limit.
+- Known limit, as before: with phase dispatch on, the next phase's direct
+  start at the reap is not held back during a stop.
+
 ## 0.229.1 (2026-12-24) — an opt-in for a hold answered by the key's own tracker user
 
 With fleet-controller 0.145.0. No pipeline behaviour changes.

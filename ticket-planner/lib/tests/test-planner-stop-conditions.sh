@@ -356,6 +356,28 @@ else
   fail "fail counts are per-phase" "got '$(planner_phase_fail_count "INIT-RETRY" "Review")'"
 fi
 
+# A phase whose latest attempt succeeded is not out of retries, whatever its
+# earlier fail lines say: SKILL.md step 5 asks before it looks for `done`.
+planner_state_init "INIT-RETRY-DONE" "an idea" >/dev/null
+planner_state_write "INIT-RETRY-DONE" "Appraisal" "appraise" "done" "ok"
+planner_state_write "INIT-RETRY-DONE" "Discovery" "explore" "done" "ok"
+for n in 1 2 3; do
+  planner_state_write "INIT-RETRY-DONE" "Architecture" "design" "start" "try ${n}"
+  planner_state_write "INIT-RETRY-DONE" "Architecture" "design" "fail" "parked"
+done
+if planner_phase_retries_exhausted "INIT-RETRY-DONE" "Architecture"; then
+  pass "three failures with no success exhaust the budget"
+else
+  fail "three failures with no success exhaust the budget" "not exhausted"
+fi
+planner_state_write "INIT-RETRY-DONE" "Architecture" "design" "start" "try 4"
+planner_state_write "INIT-RETRY-DONE" "Architecture" "design" "done" "ok"
+if planner_phase_retries_exhausted "INIT-RETRY-DONE" "Architecture"; then
+  fail "a phase that succeeded on its latest attempt is not exhausted" "exhausted"
+else
+  pass "a phase that succeeded on its latest attempt is not exhausted"
+fi
+
 # ── Test 9: the terminal phase is a phase, not a state ─────────────────────────
 #
 # `planner_position_derive` returning "Completed" means the Completed phase

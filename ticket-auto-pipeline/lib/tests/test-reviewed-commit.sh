@@ -32,17 +32,13 @@ A=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 B=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 
 test_every_fixture_row() {
-  local ok=1 n=0 log repo num want any old got have was
-  while IFS=$'\t' read -r log repo num want any old; do
+  local ok=1 n=0 log repo num want got
+  while IFS=$'\t' read -r log repo num want; do
     case "$log" in "" | "#"*) continue ;; esac
     [ "$repo" != - ] || repo=""
     got=$(reviewed_commit "$FX/$log" "$repo" "$num") || got=-
-    have=yes
-    ! _merge_reviewed_none "$FX/$log" || have=no
-    was=no
-    ! _merge_reviewed_old_run "$FX/$log" || was=yes
-    if [ "$got" != "$want" ] || [ "$have" != "$any" ] || [ "$was" != "$old" ]; then
-      echo "  $log $repo $num: want '$want' ($any, old $old), got '$got' ($have, old $was)" >&2
+    if [ "$got" != "$want" ]; then
+      echo "  $log $repo $num: want '$want', got '$got'" >&2
       ok=0
     fi
     n=$((n + 1))
@@ -60,8 +56,9 @@ test_check_codes() {
     "REVIEWED_HEAD_UNREADABLE:$(merge_reviewed_check "$FX/one-record.log" acme/app 12 "${A^^}" main)" \
     "REVIEWED_COMMIT_UNRECORDED:$(merge_reviewed_check "$FX/before-start.log" acme/app 12 "$A" main)" \
     "REVIEWED_COMMIT_UNRECORDED:$(merge_reviewed_check "$FX/other-pr.log" acme/app 12 "$A" main)" \
-    "warn-merge:$(merge_reviewed_check "$FX/old-run.log" acme/app 12 "$A" main)" \
-    "warn-merge:$(merge_reviewed_check "$FX/version-after-run.log" acme/app 12 "$A" main)" \
+    "REVIEWED_COMMIT_UNRECORDED:$(merge_reviewed_check "$FX/old-run.log" acme/app 12 "$A" main)" \
+    "REVIEWED_COMMIT_UNRECORDED:$(merge_reviewed_check "$FX/version-after-run.log" acme/app 12 "$A" main)" \
+    "REVIEWED_COMMIT_UNRECORDED:$(merge_reviewed_check "$FX/old-open-run.log" acme/app 12 "$A" main)" \
     "REVIEWED_COMMIT_UNRECORDED:$(merge_reviewed_check "$FX/no-line.log" acme/app 12 "$A" main)" \
     "REVIEWED_COMMIT_UNRECORDED:$(merge_reviewed_check "$FX/new-run.log" acme/app 12 "$A" main)" \
     "REVIEWED_COMMIT_UNRECORDED:$(merge_reviewed_check "$FX/begin-marker.log" acme/app 12 "$A" main)" \
@@ -76,20 +73,20 @@ test_check_codes() {
   done
   merge_reviewed_rereview REVIEWED_HEAD_MOVED && merge_reviewed_rereview REVIEWED_BASE_MOVED &&
     merge_reviewed_rereview REVIEWED_COMMIT_UNRECORDED && ! merge_reviewed_rereview REVIEWED_HEAD_UNREADABLE &&
-    ! merge_reviewed_rereview ok && ! merge_reviewed_rereview warn-merge || ok=0
+    ! merge_reviewed_rereview ok || ok=0
   [ "$ok" = 1 ]
 }
 
-# The follow-up release (task 6.8) flips the one value: no line at all is
-# then a re-review too.
-test_strict_value_rereviews_an_old_log() {
-  local got
-  got=$(_MERGE_REVIEWED_UNRECORDED=rereview merge_reviewed_check "$FX/old-run.log" acme/app 12 "$A" main)
-  [ "$got" = REVIEWED_COMMIT_UNRECORDED ]
+# Task 6.8 (0.230.0): no record is a re-review for every log, and the
+# warn merge of the one-release transition is gone.
+test_no_record_never_merges() {
+  ! declare -f merge_reviewed_warn _merge_reviewed_none _merge_reviewed_old_run >/dev/null 2>&1 &&
+    ! grep -q 'warn-merge\|reviewed-commit-unrecorded' "$LIB_DIR/branch-resolve.sh" "$LIB_DIR/auto-merge.sh" \
+      "$LIB_DIR/pr-merge-gate.sh" "$LIB_DIR/pr-set-merge.sh" "$LIB_DIR/pr-review-transition.sh"
 }
 
 # Control facts (D7): fleetd's CONTROL_REVIEWED must say the same commit;
-# none, `stale`, or an old log with no line: back to review, never warn-merge.
+# none, `stale`, or an old log with no line: back to review.
 test_control_fact_is_the_stricter() {
   local ok=1 ws got
   ws=$(mktemp -d)
@@ -116,15 +113,6 @@ test_control_fact_is_the_stricter() {
   [ "$got" = REVIEWED_COMMIT_UNRECORDED ] || ok=0
   rm -rf "$ws"
   [ "$ok" = 1 ]
-}
-
-# Step 3 of the PR review writes the `begin` marker right after the line
-# that starts the review run, so a run whose record step fails is never
-# taken for an old log (D1 option A).
-test_step3_writes_the_begin_marker() {
-  local skill="$LIB_DIR/../skills/ticket-pr-review/SKILL.md"
-  grep -A1 -x 'bash ~/.claude/skills/lib/plog.sh PR-REVIEW find-pr start "Finding PR"' "$skill" |
-    grep -qx 'bash ~/.claude/skills/lib/plog.sh META pr-reviewed info begin'
 }
 
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do _run "$t"; done
