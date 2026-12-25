@@ -143,9 +143,19 @@ Every entity-creating phase (EpicGen, StoryGen, TicketGen) follows a three-step 
 
 1. **Record intent** — `planner_record_intent` writes a JSON file to `.intents/{entity_key}.json` with status `"intent"`. Call BEFORE the Linear API call. Idempotent: if intent already exists, this is a no-op.
 2. **Check existence** — `planner_entity_exists` checks if the intent file has status `"created"`. If so, the entity was already created — skip the API call.
-3. **Mark created** — `planner_entity_mark_created` writes the Linear ID and sets status `"created"`. Call AFTER a successful Linear API call.
+3. **Mark created** — `planner_entity_mark_created` writes the Linear ID and sets status `"created"` (temp file, then rename). Call AFTER a successful Linear API call and check its result: when it fails, the phase writes a `fail` line and stops.
 
-A crash between step 1 and step 3 produces exactly one entity on resume: the intent file exists with status `"intent"`, `planner_entity_exists` returns false, and the phase re-executes the API call. The deterministic entity key prevents duplicates.
+Between steps 1 and 2 Epic Gen and Ticket Gen call `planner_entity_prepare_create`. It gives each create one marker line, `<!-- ticket-planner create nonce=<32 hex> -->`, which the phase appends as the last line of the description. The nonce and the time it was stored (`create_nonce`, `create_nonce_at`) are in the intent file before the create call is sent.
+
+A crash, or a lost answer, between step 1 and step 3 leaves the intent at status `"intent"`, and that status does not say whether the tracker made the issue. So the next run does not create at once. For an open intent that holds a nonce, `planner_entity_prepare_create` reads the team's issues created at or after the stored time (`planner_linear_find_marked_issues`, read-only) and looks for the exact marker line in their descriptions:
+
+| The lookup finds | Result |
+|---|---|
+| one issue with the line | It is adopted: the intent becomes `"created"` with that id, the state log gets `META\|entity-adopt\|info\|<key> <ID>`, and the phase takes its normal "already exists" path (for a ticket: `body.md`, the baseline and `planner_ticketgen_manifest_ensure`). |
+| no issue with the line | Nothing was made. The intent gets a new nonce and the phase creates. |
+| two or more, or no complete answer from the tracker | The phase writes a `fail` line and creates nothing. Run again when the tracker answers; with two marked issues, keep one first. |
+
+A title never adopts an issue, and neither does a marker in an issue created before the nonce was stored (the same rule as the epic cleanup sweep). Limits: an intent written before this version has no nonce and is created as before; when this host's clock is ahead of the tracker's, the issue of a lost answer looks older than its nonce and is not adopted, which is the behaviour before this version (a second issue); the lookup reads every issue the team got since the nonce's time, at most 40 pages of 50. The marker line is why two runs over the same specs give bodies that are byte-identical except for that last line.
 
 ## Contracts
 

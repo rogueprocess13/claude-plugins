@@ -2035,9 +2035,26 @@ if [ -n "\$DECISIONS_EPIC" ]; then
 fi
 
 # Only create when step 2 did not already bind CREATED_EPIC_ID — a re-entering
-# run must not create a second epic.
+# run must not create a second epic. An earlier create whose answer was lost
+# left the intent open: planner_entity_prepare_create looks its marker line up
+# in the tracker and adopts that epic. Never skip it, and never create when it
+# fails.
+if [ -z "\$CREATED_EPIC_ID" ]; then
+  CREATE_MARKER=\$(planner_entity_prepare_create "${initiative_id}" "\$ENTITY_KEY" "\$TEAM_ID") || {
+    planner_state_write "${initiative_id}" "EpicGen" "create" "fail" "an earlier create has no recorded outcome and the tracker gave no single answer — nothing created"
+    exit 1
+  }
+  if planner_entity_exists "${initiative_id}" "\$ENTITY_KEY"; then
+    CREATED_EPIC_ID="\$(planner_entity_get_id "${initiative_id}" "\$ENTITY_KEY")"
+    planner_state_write "${initiative_id}" "EpicGen" "create" "done" "EPIC_ID=\$CREATED_EPIC_ID"
+    echo "EPIC_ID=\$CREATED_EPIC_ID"
+  fi
+fi
 if [ -z "\$CREATED_EPIC_ID" ]; then
   planner_state_write "${initiative_id}" "EpicGen" "create" "start" "Creating Linear epic for initiative"
+  EPIC_DESCRIPTION="\${EPIC_DESCRIPTION}
+
+\${CREATE_MARKER}"
 
   EPIC_RESPONSE=\$(planner_linear_create_issue \\
     "\$TEAM_ID" \\
@@ -2058,7 +2075,10 @@ if [ -z "\$CREATED_EPIC_ID" ]; then
   fi
 
   # Step 4: Mark created
-  planner_entity_mark_created "${initiative_id}" "\$ENTITY_KEY" "\$CREATED_EPIC_ID"
+  planner_entity_mark_created "${initiative_id}" "\$ENTITY_KEY" "\$CREATED_EPIC_ID" || {
+    planner_state_write "${initiative_id}" "EpicGen" "create" "fail" "created \$CREATED_EPIC_ID but its intent file could not be written — the next run adopts it by its marker"
+    exit 1
+  }
   planner_state_write "${initiative_id}" "EpicGen" "create" "done" "EPIC_ID=\$CREATED_EPIC_ID"
   echo "EPIC_ID=\$CREATED_EPIC_ID"
 fi
@@ -2586,7 +2606,20 @@ for ticket_slug in "\${ORDER[@]}"; do
   fi
 
   # 6. Idempotency: record intent, then skip a ticket that already exists.
+  # planner_entity_prepare_create prints the marker line this ticket's
+  # description carries, and first adopts the ticket of an earlier create
+  # whose answer was lost. When it fails, never create.
   planner_record_intent "${initiative_id}" "TicketGen" "ticket" "\$ENTITY_KEY"
+  CREATE_MARKER=\$(planner_entity_prepare_create "${initiative_id}" "\$ENTITY_KEY" "\$TEAM_ID") || {
+    planner_state_write "${initiative_id}" "TicketGen" "create" "fail" "\${ticket_slug}: an earlier create has no recorded outcome and the tracker gave no single answer — not created"
+    n_failed=\$((n_failed + 1))
+    continue
+  }
+  if [ -n "\$CREATE_MARKER" ]; then
+    description="\${description}
+
+\${CREATE_MARKER}"
+  fi
   if planner_entity_exists "${initiative_id}" "\$ENTITY_KEY"; then
     existing_ticket="\$(planner_entity_get_id "${initiative_id}" "\$ENTITY_KEY")"
     echo "Ticket already exists: \${existing_ticket} (idempotent)"
@@ -2639,7 +2672,11 @@ for ticket_slug in "\${ORDER[@]}"; do
     n_failed=\$((n_failed + 1))
     continue
   fi
-  planner_entity_mark_created "${initiative_id}" "\$ENTITY_KEY" "\$CREATED_TICKET_ID"
+  planner_entity_mark_created "${initiative_id}" "\$ENTITY_KEY" "\$CREATED_TICKET_ID" || {
+    planner_state_write "${initiative_id}" "TicketGen" "create" "fail" "created \${CREATED_TICKET_ID} for \${ticket_slug} but its intent file could not be written — the next run adopts it by its marker"
+    n_failed=\$((n_failed + 1))
+    continue
+  }
 
   # 8. Persist the body to the artifact plane (planner-refinement-phase) —
   # Refinement evaluates this file, never a live Linear fetch. A write failure

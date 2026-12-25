@@ -641,10 +641,11 @@ SPECIFY_BULLET='- **Parameters** — a `## Parameters` section directly after Bu
 # and the lines that change inserted (design D15, task 6.2). The Ticket Gen
 # pin moved once since: its manifest step became one bash call
 # (planner_ticketgen_manifest_ensure) and its team, project and milestone
-# values became quoted literals.
+# values became quoted literals. And once more: the create marker step
+# (planner_entity_prepare_create) and the checked planner_entity_mark_created.
 OWN_SPECIFY_PRE_SHA="7cfd5cf7c9b36538867befaf774ca8895f638039aa46e425f1cec505d3f29e89"
 OWN_CONSENSUS_PRE_SHA="565edca03c6edaf7b791e4de973a75345875350631c3aab67b52a3c89df0b703"
-OWN_TICKETGEN_PRE_SHA="40de2d4f0953758d4d142d0ad9a15d3de34a0374eb9844f56ec3b44369932820"
+OWN_TICKETGEN_PRE_SHA="c51b14cfe81923cfa509e5c1bb2e3a50cd60ebf1df2e643ff841474918030dca"
 OWN_SPECIFY_BULLET='7. **## Writes** and **## Reads** — the data the ticket writes and reads, and the side effects it owns or causes (rules below)'
 OWN_SPECIFY_HEADINGS=', `## Writes`, `## Reads`'
 # The prompts as they were before planner-ac-code-precondition, i.e. as

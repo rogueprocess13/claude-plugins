@@ -646,6 +646,7 @@ test-planner:
 	bash ticket-planner/lib/tests/test-planner-transitions.sh
 	bash ticket-planner/lib/tests/test-planner-generation.sh
 	bash ticket-planner/lib/tests/test-planner-ticketgen-manifest.sh
+	bash ticket-planner/lib/tests/test-planner-entity-adopt.sh
 	bash ticket-planner/lib/tests/test-planner-replan.sh
 	bash ticket-planner/lib/tests/test-planner-jq16-empty-input.sh
 	bash ticket-planner/lib/tests/test-planner-integration.sh
