@@ -181,8 +181,10 @@ test_regression_state_empty_manifest_cannot_be_evaluated() {
 
 test_merge_gate_blocks_on_empty_checks_output() {
   mkdir -p gh wt
-  printf '#!/usr/bin/env bash\necho "$*" >>%q\n[ "$1 $2" = "pr view" ] && echo feat\nexit 0\n' \
-    "$PWD/gh.calls" >gh/gh
+  # merge-at-reviewed-commit: the head commit and base read answers, so the
+  # empty checks output is what blocks.
+  printf '#!/usr/bin/env bash\necho "$*" >>%q\ncase "$*" in *headRefOid*) echo %q ;; "pr view"*) echo feat ;; esac\nexit 0\n' \
+    "$PWD/gh.calls" '{"headRefOid":"1111111111111111111111111111111111111111","baseRefName":"main"}' >gh/gh
   chmod +x gh/gh
   (
     cd wt
@@ -192,7 +194,10 @@ test_merge_gate_blocks_on_empty_checks_output() {
     git update-ref refs/remotes/origin/main HEAD
     git update-ref refs/remotes/origin/feat HEAD
   )
-  : >log
+  # The review recorded that head and base, so the reviewed-commit check
+  # passes and the checks read is what decides.
+  printf '%s\n' '2026-10-01T00:00:00Z|PR-REVIEW|find-pr|start|Finding PR' \
+    '2026-10-01T00:00:00Z|META|pr-reviewed|info|acme/app#12 1111111111111111111111111111111111111111 main' >log
   local out rc=0
   out=$(PATH="$PWD/gh:$PATH" AUTONOMY=auto COMPLEXITY=simple REPOS_ROOT="" \
     bash "$LIB_DIR/pr-merge-gate.sh" --log-file "$PWD/log" --repo acme/app --pr 12 \

@@ -8,7 +8,8 @@
 # (GitHub #619). The file is found through ticket-tmp.sh's one resolution rule
 # and sourced only when ticket_tmp_trusted accepts it. A missing file is
 # silent, exactly like the old `2>/dev/null || true`; an untrusted one is
-# warned about on stderr and skipped. Always returns 0, so a `set -e` caller
+# warned about on stderr and skipped. It also defines the per-repo branch
+# lookup of env-branches.sh. Always returns 0, so a `set -e` caller
 # and a fence that ends on this line both survive it.
 
 _ticket_env_tid="${1:-}"
@@ -26,6 +27,12 @@ if [ -n "$_ticket_env_tid" ]; then
   fi
   # shellcheck source=ticket-tmp.sh
   source "$_ticket_env_lib/ticket-tmp.sh" 2>/dev/null || true
+  # The per-repo branch lookup (environment-branches): repo_branch_for_ticket
+  # and repo_base_ref_for_worktree read the env file's BASE_BRANCH,
+  # BRANCH_SOURCE and TICKET_ENV.
+  # shellcheck source=env-branches.sh
+  declare -f repo_branch_for_ticket >/dev/null 2>&1 ||
+    source "$_ticket_env_lib/env-branches.sh" 2>/dev/null || true
   unset _ticket_env_lib
   if declare -f ticket_tmp_path >/dev/null 2>&1; then
     _ticket_env_file=$(ticket_tmp_path "$_ticket_env_tid" env.sh) || _ticket_env_file=""

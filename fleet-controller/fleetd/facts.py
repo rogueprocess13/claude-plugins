@@ -62,6 +62,7 @@ try:
     from . import control_lines as cl
     from . import decisions as dc
     from . import enforce
+    from . import env_branches as eb
     from . import ledger as lg
     from . import risk_versions as rv
     from . import ticket_workspace as tw
@@ -73,6 +74,7 @@ except ImportError:  # run as a plain script
     from fleetd import control_lines as cl
     from fleetd import decisions as dc
     from fleetd import enforce
+    from fleetd import env_branches as eb
     from fleetd import ledger as lg
     from fleetd import risk_versions as rv
     from fleetd import ticket_workspace as tw
@@ -213,8 +215,24 @@ FACT_BRANCH = 'branch'
 # Slice 6a: the epic a child's directive fetch named (`{'epic': id}`). The
 # epic's own fields are in `epic-directive` notes, one record per epic.
 FACT_DIRECTIVE = 'directive'
+# merge-at-reviewed-commit (D7): fleetd's own read of one pull request's head
+# commit and base at the PR-REVIEW boundary, against the log's
+# `META|pr-reviewed` record of that review. `{repo, number, commit, base,
+# state, review}`: `commit` and `base` are the record's as the review's reap
+# found it; `review` is the generation of that review's worker (None when
+# fleetd did not know it). `state` is `unread` (stored at the reap, not read
+# yet), `match` (fleetd's read equalled the record) or `stale` (it did not).
+# Only a later review generation's reap replaces the fact; a read only fills
+# in an `unread` one, and a log record that differs from it is never taken.
+FACT_REVIEWED = 'reviewed'
+REVIEWED_MATCH = 'match'
+REVIEWED_STALE = 'stale'
+REVIEWED_UNREAD = 'unread'
+REVIEWED_STATES = (REVIEWED_MATCH, REVIEWED_STALE, REVIEWED_UNREAD)
+# The step whose reap is the review's end (the ticket-pr-review phase).
+REVIEW_STEP = 'STEP_4_6'
 FACTS = (FACT_MODE, FACT_CLASS, FACT_QUESTIONS, FACT_OUTCOME, FACT_PRS,
-         FACT_BRANCH, FACT_DIRECTIVE)
+         FACT_BRANCH, FACT_DIRECTIVE, FACT_REVIEWED)
 
 # `verified` (slice 4a, revision 10): a pull request fleetd's own GitHub
 # read matched to the `branch` fact. Only a `pull-requests` note may carry
@@ -308,7 +326,8 @@ MERGE_SEEN = re.compile(r'META\|auto-merge\|info\|observed: merged by '
                         r'([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)#([0-9]{1,9})\Z')
 # The helper row (`fleetd/helpers.tsv`) of the read.
 PR_VERIFY_HELPER = 'pr-verify'
-PR_JSON_FIELDS = 'headRefName,baseRefName,state,isCrossRepository'
+PR_JSON_FIELDS = ('headRefName,baseRefName,state,isCrossRepository,'
+                  'headRefOid')
 PR_READS_PER_HOUR = 16            # reads per ticket in any rolling hour
 PR_BACKOFF_PAIRS = 8              # pairs per ticket kept in back-off
 PR_PASS_BUDGET_SECS = 30.0        # time for all reads of one drain pass
@@ -431,6 +450,16 @@ _LABEL = re.compile(r'[A-Za-z0-9 ._-]{1,64}\Z')
 # A branch name as fleetd keeps it: a plain git ref word. Anything else is
 # no record (the stricter side: nothing verifies against it).
 _BRANCH = re.compile(r'[A-Za-z0-9._/+@-]{1,255}\Z')
+# merge-at-reviewed-commit: the shapes of a `META|pr-reviewed` record, the
+# same as orchestration's (`_REVIEWED_*_RE`, `_SHA_RE`) and branch-resolve.sh.
+# A pull request named in a record: `<owner/repo>` and the number, split at
+# the one `\x23` (a hash sign; the literal is phase_dispatch's own).
+_PR_REF = re.compile(r'([^\x23\s]+)\x23([^\x23\s]+)')
+_SHA40 = re.compile(r'[0-9a-f]{40}\Z')
+_REVIEWED_REPO = re.compile(
+    r'[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*\Z')
+_REVIEWED_NUMBER = re.compile(r'[1-9][0-9]{0,8}\Z')
+_REVIEWED_BASE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._/-]*\Z')
 _PR_NUMBER = re.compile(r'#?([0-9]{1,9})\Z')
 
 
@@ -597,6 +626,42 @@ def pr_candidates(lines):
     return found
 
 
+def reviewed_from_lines(lines):
+    """The `META|pr-reviewed` records of the latest review run, as `(repo,
+    number, commit, base)` with `number` an int, in log order
+    (merge-at-reviewed-commit, D3). The run starts at the latest
+    `PR-REVIEW|find-pr|start` line and ends at the first
+    `PR-REVIEW|pr-review|done|` or `fail|` after it; a record has exactly
+    five `|` fields and the message `<owner/repo>#<n> <commit> <base>`.
+    The twin of orchestration's `reviewed_records` (a parity test holds them
+    together); a worker's claim, which only fleetd's own read makes a
+    fact."""
+    records, running, ended = [], False, False
+    for line in lines:
+        parts = line.split('|')
+        if len(parts) >= 4 and parts[1] == 'PR-REVIEW':
+            if parts[2] == 'find-pr' and parts[3] == 'start':
+                records, running, ended = [], True, False
+                continue
+            if parts[2] == 'pr-review' and parts[3] in ('done', 'fail'):
+                ended = ended or running
+                continue
+        if not running or ended or len(parts) != 5 or parts[1:4] != [
+                'META', 'pr-reviewed', 'info']:
+            continue
+        fields = parts[4].split(' ')
+        # `<owner/repo>#<n>` (a pull request, not a position: `_PR_REF`).
+        ref = _PR_REF.fullmatch(fields[0]) if len(fields) == 3 else None
+        if ref is None:
+            continue
+        repo, number = ref.group(1), ref.group(2)
+        commit, base = fields[1], fields[2]
+        if (_REVIEWED_REPO.match(repo) and _REVIEWED_NUMBER.match(number)
+                and _SHA40.match(commit) and _REVIEWED_BASE.match(base)):
+            records.append((repo, int(number), commit, base))
+    return records
+
+
 def branch_record(ticket, base, integration):
     """One branch record `{ticket, base, integration}`, or None when the
     ticket branch is missing, when both the base and the integration branch
@@ -626,6 +691,73 @@ def _branch_line(line):
             fields[key] = value.strip()
     return branch_record(fields.get('ticket'), fields.get('base'),
                          fields.get('integration'))
+
+
+def branch_ext(source, env):
+    """The branch record's `ext` (environment-branches): `{'env',
+    'source'}`, or None when a value is not a plain branch word."""
+    ext = {'env': env or '', 'source': source or ''}
+    for value in ext.values():
+        if not isinstance(value, str) or (value and not _BRANCH.match(value)):
+            return None
+    return ext
+
+
+def _branch_ext_ok(value):
+    if not isinstance(value, dict) or set(value) != {'env', 'source'}:
+        return None
+    return branch_ext(value['source'], value['env'])
+
+
+def _branch_line_ext(line):
+    """The `ext` of one `META|branch-context` line: None for a line that
+    has no `env=` (an older log: its environment and source are unknown)."""
+    parts = line.split('|', 4)
+    if len(parts) < 5 or parts[1:4] != ['META', 'branch-context', 'info']:
+        return None
+    fields = {}
+    for item in parts[4].strip().split(';'):
+        key, sep, value = item.partition('=')
+        if sep and key not in fields:
+            fields[key] = value.strip()
+    if 'env' not in fields:
+        return None
+    return branch_ext(fields.get('source'), fields.get('env'))
+
+
+def branch_lines_ext(lines):
+    """The `ext` of the first and the last `META|branch-context` line, as
+    `branch_lines` reads them."""
+    first = last = None
+    seen = False
+    for line in lines:
+        if '|META|branch-context|' not in line:
+            continue
+        ext = _branch_line_ext(line)
+        if not seen:
+            first, seen = ext, True
+        last = ext
+    return first, last
+
+
+def env_table():
+    """`REPO_ENV_BRANCHES` of fleetd's own environment, parsed."""
+    return eb.parse(os.environ.get('REPO_ENV_BRANCHES', ''))[0]
+
+
+def pr_bases(repo, record, ext=None, table=None):
+    """The bases a pull request of the ticket in `repo` may have, for one
+    branch record: `env_branches.allowed_bases`. With an empty
+    REPO_ENV_BRANCHES that is today's `base` or `integration`. A record
+    with no `ext` (an older log) also allows `base` in an environment
+    repo."""
+    ext = _branch_ext_ok(ext)
+    if table is None:
+        table = env_table()
+    return eb.allowed_bases(repo or '', record.get('base') or '',
+                            record.get('integration') or '',
+                            ext['source'] if ext else None,
+                            ext['env'] if ext else None, table)
 
 
 def branch_lines(lines):
@@ -665,9 +797,11 @@ PR_STATES = ('OPEN', 'MERGED', 'CLOSED')
 
 def read_pr_gh(repo, number, timeout=PR_READ_TIMEOUT):
     """fleetd's own read of one pull request: `gh pr view <n> --repo=<r>
-    --json headRefName,baseRefName,state,isCrossRepository` through the
-    `pr-verify` helper row (`fleetd/helper.py`; an argument list, no
-    shell). Returns `{'head', 'base', 'cross', 'state'}`, or None on any
+    --json headRefName,baseRefName,state,isCrossRepository,headRefOid`
+    through the `pr-verify` helper row (`fleetd/helper.py`; an argument
+    list, no shell). Returns `{'head', 'base', 'cross', 'state', 'oid'}`
+    (`oid` '' unless 40 lowercase hex: merge-at-reviewed-commit), or None on
+    any
     failure (a timeout, a non-zero exit, unreadable output, no head, no
     `isCrossRepository`). `gh` never prompts and never
     starts a pager; its settings folder and host are the operator's
@@ -701,12 +835,14 @@ def read_pr_gh(repo, number, timeout=PR_READ_TIMEOUT):
     if not (isinstance(head, str) and head and isinstance(base, str)
             and isinstance(cross, bool)):
         return None
+    oid = data.get('headRefOid')
     return {'head': head, 'base': base, 'cross': cross,
-            'state': str(data.get('state') or '')}
+            'state': str(data.get('state') or ''),
+            'oid': oid if isinstance(oid, str) and _SHA40.match(oid) else ''}
 
 
 def verify_pr(repo, number, branch, changed=(), read=None,
-              timeout=PR_READ_TIMEOUT, in_bracket=False):
+              timeout=PR_READ_TIMEOUT, in_bracket=False, ext=None):
     """Judge one candidate pull request by fleetd's own GitHub read (slice
     4a, D3 "Verification"). `branch` is the epoch's `branch` record,
     `changed` the records kept in its `branch-changed` notes, `read` the
@@ -715,7 +851,9 @@ def verify_pr(repo, number, branch, changed=(), read=None,
     - `PR_UNVERIFIED`: no `branch` record, or the read failed. The pair
       stays seen; the caller reads it again after a back-off.
     - `verified`: the head is the record's `ticket`, the base is its
-      `base` or `integration`, the pull request is from the same
+      `base` or `integration` (in an environment repo, the repo's own
+      branch for the ticket: `pr_bases`, with the record's `ext`), the
+      pull request is from the same
       repository (not a fork), and it is `OPEN`, or `MERGED` with
       `in_bracket` (the pair was recorded in a STEP_4_5/PR_ITERATE bracket
       of this epoch).
@@ -753,12 +891,14 @@ def verify_pr(repo, number, branch, changed=(), read=None,
     if cross:
         return VerifyResult(PR_UNKNOWN, head, base, state)
 
-    def matches(rec):
-        return head == rec['ticket'] and base in (
-            [b for b in (rec['base'], rec['integration']) if b])
+    table = env_table()
+
+    def matches(rec, rec_ext=None):
+        return head == rec['ticket'] and base in pr_bases(repo, rec, rec_ext,
+                                                          table)
 
     kept = [r for r in (_branch_ok(c) for c in changed) if r is not None]
-    if matches(record):
+    if matches(record, ext):
         if not (state == 'OPEN' or (state == 'MERGED' and in_bracket)):
             return VerifyResult(PR_NOT_OPEN, head, base, state)
         return VerifyResult(PR_VERIFIED, head, base, state)
@@ -2007,6 +2147,20 @@ def _value_ok(fact, value):
                 and _int_ok(value['number']) and value['number'] > 0)
     if fact == FACT_BRANCH:
         return _branch_ok(value) == value
+    if fact == FACT_REVIEWED:
+        return (isinstance(value, dict)
+                and set(value) == {'repo', 'number', 'commit', 'base',
+                                   'state', 'review'}
+                and (value['review'] is None
+                     or (_int_ok(value['review']) and value['review'] > 0))
+                and isinstance(value['repo'], str)
+                and bool(_REVIEWED_REPO.match(value['repo']))
+                and _int_ok(value['number']) and 0 < value['number'] < 10 ** 9
+                and isinstance(value['commit'], str)
+                and bool(_SHA40.match(value['commit']))
+                and isinstance(value['base'], str)
+                and bool(_REVIEWED_BASE.match(value['base']))
+                and value['state'] in REVIEWED_STATES)
     if fact == FACT_DIRECTIVE:
         return (isinstance(value, dict) and set(value) == {'epic'}
                 and isinstance(value['epic'], str)
@@ -2029,6 +2183,13 @@ def fact_ext_ok(ext):
     # Slice 6b-C: a confirmed branch record may name the person's decision.
     if ext.get('source') == SOURCE_CONFIRMED:
         optional = {'decision_seq'}
+    # environment-branches: a branch record may carry the ticket's
+    # environment and branch source (`branch_ext`).
+    if ext.get('fact') == FACT_BRANCH:
+        optional = optional | {'branch_ext'}
+        if 'branch_ext' in ext and _branch_ext_ok(ext['branch_ext']) != ext[
+                'branch_ext']:
+            return False
     # Keys that start with `_` are the ledger writer's own (`_clock_back`).
     if not need <= set(ext) or any(not key.startswith('_')
                                    for key in set(ext) - need - optional):
@@ -2590,7 +2751,7 @@ def add_notes_headings(tid, repos_root, tickets_root=''):
 
 def gather(log_lines=None, notes=None, step='', bracket=None, explicit='',
            preamble_mode='', whole=False, preamble_branch=None,
-           exact=False):
+           exact=False, review_lines=None, preamble_branch_ext=None):
     """What one boundary saw, as an observation dict (only the keys it
     could read). `log_lines` is the whole log, `bracket` the lines of the
     reaped worker's bracket, `notes` notes.md as bytes. `whole` also reads
@@ -2602,13 +2763,21 @@ def gather(log_lines=None, notes=None, step='', bracket=None, explicit='',
     `branch_first` and `branch_last` (the first and last
     `META|branch-context` records) and `branch_preamble` (the preamble's
     `TICKET_BRANCH`, `BASE_BRANCH`, `INTEGRATION_BRANCH`, given as a dict
-    with the keys `ticket`, `base`, `integration`)."""
+    with the keys `ticket`, `base`, `integration`).
+
+    environment-branches: `branch_first_ext`, `branch_last_ext` and
+    `branch_preamble_ext` (`{'env', 'source'}`) go with them when known
+    (`preamble_branch_ext`: the preamble's `TICKET_ENV` and
+    `BRANCH_SOURCE`; a line with no `env=` gives none)."""
     obs = {}
     mode = ''
     if preamble_branch is not None:
         record = _branch_ok(preamble_branch)
         if record is not None:
             obs['branch_preamble'] = record
+            pext = _branch_ext_ok(preamble_branch_ext)
+            if pext is not None:
+                obs['branch_preamble_ext'] = pext
     if log_lines is not None:
         mode = mode_from_lines(log_lines)
         labels = outcome_labels(log_lines)
@@ -2618,10 +2787,15 @@ def gather(log_lines=None, notes=None, step='', bracket=None, explicit='',
         if candidates:
             obs['pr_candidates'] = [list(pair) for pair in candidates]
         first, last = branch_lines(log_lines)
+        first_ext, last_ext = branch_lines_ext(log_lines)
         if first is not None:
             obs['branch_first'] = first
+            if first_ext is not None:
+                obs['branch_first_ext'] = first_ext
         if last is not None:
             obs['branch_last'] = last
+            if last_ext is not None:
+                obs['branch_last_ext'] = last_ext
         if whole:
             # Taken only as a true baseline (no facts in the epoch yet);
             # the recorder drops it otherwise (D3a).
@@ -2632,6 +2806,17 @@ def gather(log_lines=None, notes=None, step='', bracket=None, explicit='',
             prs = pr_pairs(bracket)
             if prs:
                 obs['prs'] = [list(pair) for pair in prs]
+        if step == REVIEW_STEP:
+            # merge-at-reviewed-commit (D7): the reaped review worker's own
+            # records, from its own bracket only (`review_lines`: the lines
+            # after the spawn's offset, given only when the log before them
+            # still has the hash fleetd took at the spawn). An adopted
+            # worker or a log rewritten before the offset gives None, so no
+            # record: always a list, so the recorder knows this review
+            # recorded nothing.
+            found = (reviewed_from_lines(review_lines)
+                     if review_lines is not None else [])
+            obs['reviewed'] = [list(r) for r in found]
     for value in (explicit, preamble_mode):
         if value:
             mode = stricter_mode(mode, _as_mode(value))
@@ -2677,6 +2862,9 @@ class TicketFacts:
         # and the later ones kept from `branch-changed` notes (at most
         # BRANCH_CHANGED_LIMIT; more are counted).
         self.branch = None
+        # environment-branches: the `ext` of the `branch` record
+        # (`{'env', 'source'}`), None when its log line had no `env=`.
+        self.branch_ext = None
         self.branch_changed = []
         self.branch_changed_over = 0
         self.branch_over_keys = set()
@@ -2699,6 +2887,10 @@ class TicketFacts:
         # Pairs a STEP_4_5/PR_ITERATE bracket of this epoch recorded (the
         # seen note's `bracket`): only such a pair may verify when merged.
         self.prs_bracket = set()
+        # merge-at-reviewed-commit (D7): (repo, number) -> {'commit',
+        # 'base', 'state'}, the latest read per pull request (a later
+        # review's replaces it), in the order last recorded.
+        self.reviewed = {}
         self.policy_plan = None    # content id of the latest policy approval
         self.terminal_gen = None   # generation of the epoch's `done`
         self.done_at = ''          # when that was, '' when not known
@@ -3225,6 +3417,14 @@ class FactsIndex:
             if (ext['source'] == SOURCE_VERIFIED
                     and pair not in facts.prs_verified):
                 facts.prs_verified.append(pair)
+        elif fact == FACT_REVIEWED:
+            pair = reviewed_key(value['repo'], value['number'])
+            facts.reviewed.pop(pair, None)
+            facts.reviewed[pair] = {'repo': value['repo'],
+                                    'commit': value['commit'],
+                                    'base': value['base'],
+                                    'state': value['state'],
+                                    'review': value['review']}
         elif fact == FACT_BRANCH:
             # The epoch's first branch record stands; a later one is a
             # `branch-changed` note, never a second fact. Slice 6b-C: a
@@ -3233,6 +3433,7 @@ class FactsIndex:
                 branch_confirmed(facts, value)
             elif facts.branch is None:
                 facts.branch = dict(value)
+                facts.branch_ext = _branch_ext_ok(ext.get('branch_ext'))
 
     def apply_question_release(self, ext):
         """A `question-release` note: its keys are released for the epoch
@@ -3508,7 +3709,8 @@ FILE_NAMES = (
     'CONTROL_APPROVAL', 'CONTROL_APPROVAL_CONTENT_ID', 'CONTROL_OUTCOMES',
     'CONTROL_PRS', 'CONTROL_DIRECTIVE_STATE', 'CONTROL_MERGE_POLICY',
     'CONTROL_UAT_POLICY', 'CONTROL_INTEGRATION_BRANCH',
-    'CONTROL_DIRECTIVE_CONFIRMED', 'CONTROL_DIRECTIVE_EPIC')
+    'CONTROL_DIRECTIVE_CONFIRMED', 'CONTROL_DIRECTIVE_EPIC',
+    'CONTROL_REVIEWED')
 
 
 ENFORCED_LINE = 'CONTROL_ENFORCED=1\n'
@@ -3532,6 +3734,38 @@ def _join_whole(items):
         out.append(item)
         size += extra
     return ','.join(out)
+
+
+def reviewed_key(repo, number):
+    """The one key of a reviewed fact: GitHub's repository names are not
+    case-sensitive, and every consumer compares them so."""
+    return (str(repo).lower(), number)
+
+
+def reviewed_list(reviewed):
+    """`merge_facts`' `reviewed`: `[repo, number, commit, base]` for a
+    read that equalled the record, `[repo, number, 'stale']` otherwise, in
+    record order (orchestration's `control_reviewed_facts` reads it). An
+    `unread` fact is not a match."""
+    out = []
+    for (key, number), entry in reviewed.items():
+        repo = entry.get('repo') or key
+        if entry.get('state') == REVIEWED_MATCH:
+            out.append([repo, number, entry['commit'], entry['base']])
+        else:
+            out.append([repo, number, REVIEWED_STALE])
+    return out
+
+
+def reviewed_items(reviewed):
+    """`CONTROL_REVIEWED`'s items, in record order."""
+    for (key, number), entry in reviewed.items():
+        repo = entry.get('repo') or key
+        if entry.get('state') == REVIEWED_MATCH:
+            yield '%s#%s:%s:%s' % (repo, number, entry['commit'],
+                                   entry['base'])
+        else:
+            yield '%s#%s:stale' % (repo, number)
 
 
 def render(facts=None, state=STATE_OK, rev=0, generation=None,
@@ -3570,6 +3804,11 @@ def render(facts=None, state=STATE_OK, rev=0, generation=None,
             # matched it to the `branch` fact.
             'CONTROL_PRS': _join_whole(f'{repo}:{number}'
                                        for repo, number in facts.prs_verified),
+            # merge-at-reviewed-commit (D7): `<repo>#<n>:<commit>:<base>`
+            # for a read that equalled the review's record, `<repo>#<n>:
+            # stale` for one that did not. A pull request with no read is
+            # not listed (the merge goes back to review).
+            'CONTROL_REVIEWED': _join_whole(reviewed_items(facts.reviewed)),
         })
         # Slice 6a (D8): the epic's recorded directive. Only `verified`
         # (an effective record, slice 6b) lets branch-resolve.sh read the
@@ -5119,6 +5358,8 @@ class Recorder:
                     'prs_seen': list(facts.prs_seen),
                     'prs_verified': list(facts.prs_verified),
                     'pr_settled': dict(facts.pr_settled),
+                    'reviewed': {k: dict(v)
+                                 for k, v in facts.reviewed.items()},
                     'branch': (dict(facts.branch) if facts.branch
                                else None),
                     'branch_changed': [dict(r)
@@ -6707,7 +6948,128 @@ class Recorder:
         self._approval_check(tid, intent.get('obs') or {}, generation, False)
         if verify:
             self._verify_prs(tid, generation, position)
+        if (isinstance(position, str) and _POSITION.match(position)
+                and _STEP_OF.match(position).group(0) == REVIEW_STEP):
+            self._plan_reviewed(tid, generation, position,
+                                obs.get('reviewed'))
         self._plan_directive(tid, generation)
+
+    def _plan_reviewed(self, tid, generation, position, records):
+        """merge-at-reviewed-commit (D7, design E): at the review's reap
+        (after the review worker exited) store each record of that worker's
+        own bracket as an `unread` fact of its review generation, then plan
+        fleetd's read of it. The rule fails closed:
+
+        - Only a later review generation replaces a fact. A reap of the same
+          generation keeps what is stored, so a `stale` holds for it.
+        - A review whose generation fleetd does not know stores its records
+          as `stale`: no provenance, no match.
+        - A fact a new review generation has no record of (none of its own,
+          an adopted worker, a rewritten log) becomes `stale`.
+
+        Keys are `(repo.lower(), number)`; the name as written is kept. The
+        read is counted in the ticket's hourly budget and the per-pass cap;
+        for a read the limits leave out, the merge's own live read fills
+        the fact in (`reviewed_seen`), never a different record."""
+        if not isinstance(records, list):
+            return
+        review = generation if _int_ok(generation) and generation > 0 \
+            else None
+        now = self._clock()
+        jobs = []
+        with self._lock:
+            if tid not in self._active:
+                return
+            facts = self.index.ticket(tid)
+            epoch = facts.epoch
+            seen = set()
+            for item in records:
+                if not (isinstance(item, (list, tuple)) and len(item) == 4):
+                    continue
+                repo, number, commit, base = item
+                if not (isinstance(repo, str) and _REVIEWED_REPO.match(repo)
+                        and _int_ok(number) and 0 < number < 10 ** 9
+                        and isinstance(commit, str) and _SHA40.match(commit)
+                        and isinstance(base, str)
+                        and _REVIEWED_BASE.match(base)):
+                    continue
+                pair = reviewed_key(repo, number)
+                seen.add(pair)
+                entry = facts.reviewed.get(pair)
+                if (entry is not None and review is not None
+                        and entry.get('review') == review):
+                    continue
+                state = REVIEWED_UNREAD if review is not None \
+                    else REVIEWED_STALE
+                stored = {'repo': repo, 'commit': commit, 'base': base,
+                          'state': state, 'review': review}
+                if entry == stored:
+                    continue
+                jobs.append(self._store_reviewed_locked(
+                    tid, facts, epoch, pair, stored, generation, position))
+                if state != REVIEWED_UNREAD or self._pr_read is None:
+                    continue
+                key = (tid, epoch, ('reviewed',) + pair)
+                if key in self._planned:
+                    continue
+                if self._reads[tid] >= PR_READS_PER_CYCLE:
+                    continue
+                window = self._read_times.setdefault(tid,
+                                                     collections.deque())
+                while window and window[0] <= now - 3600:
+                    window.popleft()
+                if len(window) >= PR_READS_PER_HOUR:
+                    continue
+                window.append(now)
+                self._reads[tid] += 1
+                self._planned.add(key)
+                self._read_tasks.append({
+                    'kind': FACT_REVIEWED, 'tid': tid, 'epoch': epoch,
+                    'pair': pair, 'repo': repo, 'commit': commit,
+                    'base': base, 'review': review,
+                    'generation': generation, 'position': position})
+            for pair, entry in list(facts.reviewed.items()):
+                # A fact this review has no record of: not this review's.
+                if pair in seen or entry.get('state') == REVIEWED_STALE:
+                    continue
+                if review is not None and entry.get('review') == review:
+                    continue
+                jobs.append(self._store_reviewed_locked(
+                    tid, facts, epoch, pair,
+                    dict(entry, state=REVIEWED_STALE, review=review),
+                    generation, position))
+        for job in jobs:
+            self._queue_job(job)
+        if jobs:
+            self._write_file(tid)
+
+    def _store_reviewed_locked(self, tid, facts, epoch, pair, stored,
+                               generation, position):
+        """Store one reviewed fact (lock held); its note job."""
+        entry = facts.reviewed.get(pair)
+        before = ({'number': pair[1], **entry} if entry else None)
+        if before is not None:
+            before.setdefault('repo', pair[0])
+        facts.reviewed.pop(pair, None)
+        facts.reviewed[pair] = dict(stored)
+        facts.recorded = True
+        self.counts['reviewed_' + stored['state']] += 1
+        return self._reviewed_job(tid, epoch, pair, stored, before,
+                                  generation, position)
+
+    @staticmethod
+    def _reviewed_job(tid, epoch, pair, stored, before, generation,
+                      position):
+        value = {'repo': stored.get('repo') or pair[0], 'number': pair[1],
+                 'commit': stored['commit'], 'base': stored['base'],
+                 'state': stored['state'], 'review': stored.get('review')}
+        gen = generation if _int_ok(generation) else None
+        return Job('note', tid, {'topic': TOPIC, 'ext': {
+            'ticket': tid, 'fact': FACT_REVIEWED, 'value': value,
+            'from': before, 'source': 'boundary', 'generation': gen,
+            'position': position if isinstance(position, str)
+            and _POSITION.match(position) else None,
+            'epoch': epoch}})
 
     def _approval_check(self, tid, obs, generation, baseline):
         """The approval in the facts, kept in step with the manifest at a
@@ -7102,14 +7464,28 @@ class Recorder:
             if facts.branch is None:
                 pick = (pre or last) if epoch > 0 else (first or pre)
                 if pick is not None:
+                    # environment-branches: the `ext` of the line picked.
+                    if pick is pre:
+                        pick_ext = _branch_ext_ok(
+                            obs.get('branch_preamble_ext'))
+                    elif pick is last:
+                        pick_ext = _branch_ext_ok(obs.get('branch_last_ext'))
+                    else:
+                        pick_ext = _branch_ext_ok(
+                            obs.get('branch_first_ext'))
                     facts.branch = dict(pick)
+                    facts.branch_ext = pick_ext
                     facts.recorded = True
-                    jobs.append(Job('note', tid, {'topic': TOPIC, 'ext': {
+                    note = {
                         **ext_common, 'fact': FACT_BRANCH,
                         'value': dict(pick), 'from': None,
                         'source': ('baseline' if source == 'baseline'
                                    else 'first-sight'),
-                        'position': where}}))
+                        'position': where}
+                    if pick_ext is not None:
+                        note['branch_ext'] = dict(pick_ext)
+                    jobs.append(Job('note', tid, {'topic': TOPIC,
+                                                  'ext': note}))
                     rolled = _branch_ok(previous)
                     if rolled is not None and rolled != facts.branch:
                         job = Job('note', tid, {
@@ -7176,6 +7552,7 @@ class Recorder:
             facts = self.index.ticket(tid)
             epoch = facts.epoch
             branch = dict(facts.branch) if facts.branch else None
+            bext = dict(facts.branch_ext) if facts.branch_ext else None
             changed = [dict(r) for r in facts.branch_changed]
             bracket = set(facts.prs_bracket)
             fresh = (set() if retry_only
@@ -7225,7 +7602,7 @@ class Recorder:
             self._planned.add(key)
             self._read_tasks.append({
                 'tid': tid, 'epoch': epoch, 'pair': pair, 'due': due,
-                'branch': branch, 'changed': changed,
+                'branch': branch, 'changed': changed, 'branch_ext': bext,
                 'bracket': pair in bracket, 'generation': generation,
                 'position': position})
 
@@ -7245,12 +7622,21 @@ class Recorder:
                 results.append((task, None))
                 continue
             repo, number = task['pair']
+            if task.get('kind') == FACT_REVIEWED:
+                try:
+                    found = self._pr_read(repo, number, max(1, min(
+                        PR_READ_TIMEOUT, int(left))))
+                except Exception:  # noqa: BLE001 - a read never stops it
+                    found = None
+                results.append((task, ('read', found)))
+                continue
             try:
                 result = verify_pr(repo, number, task['branch'],
                                    task['changed'], read=self._pr_read,
                                    timeout=max(1, min(PR_READ_TIMEOUT,
                                                       int(left))),
-                                   in_bracket=task['bracket'])
+                                   in_bracket=task['bracket'],
+                                   ext=task.get('branch_ext'))
             except Exception:  # noqa: BLE001 - verify_pr never raises
                 result = VerifyResult(PR_UNVERIFIED, '', '')
             results.append((task, result))
@@ -7264,6 +7650,18 @@ class Recorder:
         now = self._clock()
         for task, result in results:
             tid = task['tid']
+            if task.get('kind') == FACT_REVIEWED:
+                # merge-at-reviewed-commit (D7). A read left over or failed
+                # is the merge's own live read (`reviewed_seen`).
+                self._planned.discard((tid, task['epoch'],
+                                       ('reviewed',) + task['pair']))
+                if result is not None:
+                    self.counts['pr_reads'] += 1
+                    self._settle_reviewed(
+                        tid, task['epoch'], task['pair'], task['commit'],
+                        task['base'], result[1], task['generation'],
+                        task['position'], review=task.get('review'))
+                continue
             key = (tid, task['epoch'], task['pair'])
             self._planned.discard(key)
             if result is None:
@@ -9053,16 +9451,20 @@ class Recorder:
                 directive['parent'] = directive_parent_of(facts)
                 if facts is None:
                     return {'mode': '', 'class': '', 'outcomes': [],
-                            'branch': None, 'prs_verified': [],
+                            'branch': None, 'branch_ext': None,
+                            'prs_verified': [],
                             'pr_settled': {}, 'epoch_since': '',
-                            'directive': directive}
+                            'directive': directive, 'reviewed': []}
                 return {'mode': facts.mode or '', 'class': facts.cls or '',
                         'directive': directive,
                         'outcomes': list(facts.outcomes),
                         'branch': (dict(facts.branch) if facts.branch
                                    else None),
+                        'branch_ext': (dict(facts.branch_ext)
+                                       if facts.branch_ext else None),
                         'prs_verified': list(facts.prs_verified),
                         'pr_settled': dict(facts.pr_settled),
+                        'reviewed': reviewed_list(facts.reviewed),
                         'epoch_since': (facts.since if isinstance(
                             facts.since, str) and _ISO.match(facts.since)
                             else '')}
@@ -9070,6 +9472,88 @@ class Recorder:
             self._log(f'merge facts of {tid} not read '
                       f'({type(exc).__name__}: {exc})')
             return None
+
+    def reviewed_seen(self, tid, repo, number, commit, base, oid,
+                      live_base, inactive_ok=False):
+        """merge-at-reviewed-commit (D7, design E): fleetd's merge read the
+        pull request's head commit `oid` and base `live_base` itself. When
+        the stored `reviewed` fact is `unread` and of the same record
+        `(commit, base)` the log names now, that read fills it in, as the
+        reap's planned read would: `match` or `stale`. Nothing else is
+        written: a fact already read stands, and a log record that differs
+        from the stored one (a line rewritten after the review) is never
+        taken; the merge then finds no match. `inactive_ok`: a retry of a
+        deferred merge after the ticket's run ended (as `verify_for_use`).
+        Returns the stored state when the fact is of this record, else ''.
+        No read, so no budget. Never raises."""
+        try:
+            if not (self._loaded_once and isinstance(repo, str)
+                    and _REVIEWED_REPO.match(repo) and _int_ok(number)
+                    and 0 < number < 10 ** 9 and isinstance(commit, str)
+                    and _SHA40.match(commit) and isinstance(base, str)
+                    and _REVIEWED_BASE.match(base)):
+                return ''
+            with self._lock:
+                facts = self.index.tickets.get(tid)
+                if facts is None or (tid not in self._active
+                                     and not inactive_ok):
+                    return ''
+                entry = facts.reviewed.get(reviewed_key(repo, number))
+                if entry is None or (entry['commit'], entry['base']) != (
+                        commit, base):
+                    return ''
+                if entry['state'] != REVIEWED_UNREAD:
+                    return entry['state']
+                epoch = facts.epoch
+                review = entry.get('review')
+                generation = self._generation.get(tid)
+            return self._settle_reviewed(
+                tid, epoch, reviewed_key(repo, number), commit, base,
+                {'oid': oid, 'base': live_base}, generation, None,
+                review=review, inactive_ok=inactive_ok)
+        except Exception as exc:  # noqa: BLE001
+            self._log(f'reviewed-commit fact for {tid} not recorded '
+                      f'({type(exc).__name__}: {exc})')
+            return ''
+
+    def _settle_reviewed(self, tid, epoch, pair, commit, base, found,
+                         generation, position, review=None,
+                         inactive_ok=False):
+        """Fill in one `unread` reviewed-commit fact from a read (D7):
+        `match` when the read's head commit and base equal the stored
+        record's, `stale` when they do not. Only the stored fact of the same
+        record and review generation is filled in; a fact already read, or
+        replaced by a later review, stands. A failed read (`found` not a
+        dict) records nothing and returns ''. Nothing is recorded for a
+        ticket that is not active or whose epoch changed during the read."""
+        if not isinstance(found, dict):
+            return ''
+        state = (REVIEWED_MATCH if found.get('oid') == commit
+                 and found.get('base') == base else REVIEWED_STALE)
+        with self._lock:
+            active = tid in self._active
+            if not active and not inactive_ok:
+                return ''
+            facts = self.index.ticket(tid)
+            if facts.epoch != epoch:
+                return ''
+            pair = reviewed_key(*pair)
+            entry = facts.reviewed.get(pair)
+            if entry is None or (entry['commit'], entry['base'],
+                                 entry.get('review')) != (commit, base,
+                                                          review):
+                return ''
+            if entry['state'] != REVIEWED_UNREAD:
+                # The first read of a record stands: a `stale` is never
+                # made `match` by a later read.
+                return entry['state']
+            job = self._store_reviewed_locked(
+                tid, facts, epoch, pair, dict(entry, state=state),
+                generation, position)
+        self._queue_job(job)
+        if active:
+            self._write_file(tid)
+        return state
 
     def verify_for_use(self, tid, repo, number, timeout=PR_READ_TIMEOUT,
                        inactive_ok=False):

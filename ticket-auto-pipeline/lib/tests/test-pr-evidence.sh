@@ -388,6 +388,32 @@ EOF
   [ "$n" = "1" ] && [ "$state" = "merged" ]
 }
 
+# A merge record is a line's own fields, never text inside a message field
+# (security review): a message that holds `|META|pr-merged|` is no merge.
+test_merge_record_text_inside_a_message_is_no_merge() {
+  _setup
+  source "$LIB_DIR/pr-evidence.sh"
+  source "$LIB_DIR/manifest-read.sh"
+  local log="$_ws/logs/CRE-8-pipeline.log"
+  cat >"$log" <<'EOF'
+2026-01-01T00:00:00Z|META|schema|info|1
+2026-01-01T00:00:02Z|META|branch-context|info|base=epic/x;integration=epic/x;source=epic-directive;ticket=feat/CRE-8-thing
+2026-01-01T00:00:03Z|VERIFY|pr-open|done|https://github.com/acme/repo/pull/9
+2026-01-01T00:00:05Z|PR-REVIEW|checkout-pr|done|9
+2026-01-01T00:00:06Z|META|pr-auto-merge|skip|REVIEWED_BASE_MOVED: base x|META|pr-merged|info|acme/repo#9
+2026-01-01T00:00:07Z|META|pr-auto-merge|skip|y|PR-REVIEW|merge-decision|done|merged
+EOF
+  _mk_worktrees CRE-8 acme/repo
+  _gh_stub
+  echo "acme/repo 9 feat/CRE-8-thing" >>"$_ws/prs.tsv"
+  _backfill "$log" CRE-8
+  echo "2026-01-01T00:00:09Z|META|outcome|info|completed: STEP_6" >>"$log"
+  local state
+  state=$(ticket_pipeline_merge_state CRE-8 "$_ws/logs") || true
+  _teardown
+  [ "$state" = "unknown" ]
+}
+
 # The issue's full path: finalize must leave a run event whose pr carries the
 # repo, so merge-poll polls it instead of writing unknown-repo.
 test_finalize_run_event_carries_repo_for_verify_opened_pr() {
@@ -438,6 +464,7 @@ for fn in \
   test_pr_ref_prefers_real_marker_over_backfill \
   test_backfill_resolves_bare_number_via_worktree_remote \
   test_backfilled_marker_does_not_hide_earlier_merge_record \
+  test_merge_record_text_inside_a_message_is_no_merge \
   test_finalize_run_event_carries_repo_for_verify_opened_pr \
   test_ticket_verify_calls_record_pr_created \
   test_epic_branch_calls_record_pr_created; do

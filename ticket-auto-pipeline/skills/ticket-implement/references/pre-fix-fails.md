@@ -11,7 +11,7 @@ Run it once the code review is clean, before Step 5, for each repo with a diff.
 2. **Run the check** (it can take as long as two test runs; never in the background):
    ```bash
    bash ~/.claude/skills/lib/pre-fix-fails.sh check {TICKET-ID} --worktree "$WORKTREE_PATH" \
-     --base-ref "${BASE_REF:-origin/$BASE_BRANCH}" --claude-md "$IMPLEMENT_TICKETS_ROOT/CLAUDE.md" \
+     --base-ref "$(repo_base_ref_for_worktree "$WORKTREE_PATH")" --claude-md "$IMPLEMENT_TICKETS_ROOT/CLAUDE.md" \
      --test "<name>" [--test "<name>" ...]
    ```
    It prints one `PRE_FIX_TEST` line per name, then `PRE_FIX_VERDICT=` and `PRE_FIX_REASON=`, and writes the `META|pre-fix-fails` log line itself. Never write that line yourself.

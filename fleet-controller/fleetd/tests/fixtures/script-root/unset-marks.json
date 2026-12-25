@@ -7,6 +7,7 @@
   "home:log-dir.sh",
   "install:fleet-store.sh",
   "home:manifest-read.sh",
+  "home:env-branches.sh",
   "home:linear-api.sh",
   "home:heartbeat.sh",
   "home:config.sh",
@@ -47,6 +48,7 @@
   "home:heartbeat.sh",
   "home:config.sh",
   "home:control-git.sh",
+  "home:env-branches.sh",
   "home:error-handler.sh",
   "home:claude-md-field.sh",
   "home:planned-ticket-check.sh",
@@ -85,6 +87,7 @@
   "home:heartbeat.sh",
   "home:config.sh",
   "home:control-git.sh",
+  "home:env-branches.sh",
   "home:error-handler.sh",
   "home:claude-md-field.sh",
   "home:planned-ticket-check.sh",
@@ -111,6 +114,7 @@
   "install:fleet-log-dir.sh",
   "home:log-dir.sh",
   "home:manifest-read.sh",
+  "home:env-branches.sh",
   "install:fleet-config.sh"
  ],
  "gate-stop notice": [
@@ -118,14 +122,16 @@
   "install:worker-zone.sh",
   "install:fleet-log-dir.sh",
   "home:log-dir.sh",
-  "home:manifest-read.sh"
+  "home:manifest-read.sh",
+  "home:env-branches.sh"
  ],
  "hold notice": [
   "install:fleet-notify.sh",
   "install:worker-zone.sh",
   "install:fleet-log-dir.sh",
   "home:log-dir.sh",
-  "home:manifest-read.sh"
+  "home:manifest-read.sh",
+  "home:env-branches.sh"
  ],
  "merge poll": [
   "home:merge-poll.sh",
@@ -138,12 +144,14 @@
   "home:config.sh",
   "home:control-git.sh",
   "home:log-dir.sh",
+  "home:env-branches.sh",
   "home:error-handler.sh",
   "home:claude-md-field.sh",
   "home:manifest-read.sh",
   "home:autonomy.sh",
   "home:events.sh",
-  "home:fence-check.sh"
+  "home:fence-check.sh",
+  "home:env-tickets.sh"
  ],
  "orphan reconcile": [
   "install:fleet-reconcile.sh",
@@ -165,6 +173,7 @@
   "home:linear-api.sh",
   "home:config.sh",
   "home:control-git.sh",
+  "home:env-branches.sh",
   "home:error-handler.sh",
   "home:claude-md-field.sh",
   "home:planned-ticket-check.sh",
@@ -181,6 +190,7 @@
   "install:fleet-log-dir.sh",
   "home:log-dir.sh",
   "home:manifest-read.sh",
+  "home:env-branches.sh",
   "home:planner-context-extract.sh"
  ],
  "score export": [
@@ -203,13 +213,15 @@
   "install:worker-zone.sh",
   "install:fleet-log-dir.sh",
   "home:log-dir.sh",
-  "home:manifest-read.sh"
+  "home:manifest-read.sh",
+  "home:env-branches.sh"
  ],
  "worker notice": [
   "install:fleet-notify.sh",
   "install:worker-zone.sh",
   "install:fleet-log-dir.sh",
   "home:log-dir.sh",
-  "home:manifest-read.sh"
+  "home:manifest-read.sh",
+  "home:env-branches.sh"
  ]
 }

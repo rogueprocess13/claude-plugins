@@ -13,7 +13,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 unset LOG_FILE TAP_LOG HB_LOG_FILE AUTONOMY MERGE_POLICY UAT_POLICY UAT_URL COMPLEXITY TICKET_DIR
 unset INTEGRATION_BRANCH BASE_BRANCH TICKET_BRANCH REPOS_ROOT FLEET_CONTROL_FACTS FLEET_CONTROL_FACTS_DIR
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 _PSM_RETRY_SLEEP=0
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 _PSM_RETRY_SLEEP=0 AUTO_MERGE_CHECKS_WAIT_SEC=0
 PASS=0
 FAIL=0
 FILTER="${1:-}"
@@ -51,6 +51,8 @@ _setup() {
   : >"$WS/calls"
   : >"$WS/env.sh"
   echo "${_T}0Z|META|branch-context|info|base=main;integration=epic/x;source=default;ticket=feat;uat-policy=per-ticket;merge-policy=" >"$WS/log"
+  # The review run the records of _rec belong to (reviewed_commit).
+  echo "${_T}0Z|PR-REVIEW|find-pr|start|Finding PR" >>"$WS/log"
   cat >"$WS/bin/gh" <<EOF
 #!/usr/bin/env bash
 echo "\$*" >>"$WS/calls"
@@ -63,6 +65,7 @@ esac
 case "\$1 \$2" in
 "pr view")
   case "\$*" in
+  *"headRefOid,baseRefName --jq"*) echo "\$(cat "\$d/sha") \$(cat "\$d/base")" ;;
   *mergeStateStatus*) echo "{\"mergeStateStatus\":\"\$(cat "\$d/mergeable")\",\"headRefOid\":\"\$(cat "\$d/sha")\",\"baseRefName\":\"\$(cat "\$d/base")\"}" ;;
   *) echo "{\"state\":\"\$(cat "\$d/state")\",\"baseRefName\":\"\$(cat "\$d/base")\",\"headRefName\":\"\$(cat "\$d/head")\",\"isCrossRepository\":false}" ;;
   esac
@@ -156,7 +159,7 @@ _stops() {
     _two
     printf '%s\n' "$3" >"$WS/gh/$d/$2"
     _sm
-    [ "$RC" = 3 ] && [ -z "$(_merges)" ] && _reason "$1" || {
+    [ "$RC" = "${_STOPS_RC:-3}" ] && [ -z "$(_merges)" ] && _reason "$1" || {
       echo "  $d $2=$3: rc=$RC $OUT"
       ok=0
     }
@@ -185,7 +188,11 @@ test_a_check_named_like_no_checks_merges_none() {
   _teardown
   [ "$ok" = 1 ]
 }
-test_a_commit_that_was_not_reviewed_merges_none() { _stops 'is not the one that was reviewed' sha "$(printf '%040d' 99)"; }
+# A moved head is exit 6 with its code: the callers review it again
+# (merge-at-reviewed-commit, D4).
+test_a_commit_that_was_not_reviewed_merges_none() {
+  _STOPS_RC=6 _stops 'REVIEWED_HEAD_MOVED: o/.*is not the one that was reviewed' sha "$(printf '%040d' 99)"
+}
 # Reviewed against another base, then pointed at the recorded one: the commit
 # is the same and the diff is not.
 test_a_base_changed_after_the_review_merges_none() {
@@ -193,7 +200,25 @@ test_a_base_changed_after_the_review_merges_none() {
   sed -i 's/\(pr-reviewed|info|o\/api#7 .*\) main$/\1 other/' "$WS/log"
   _sm
   local ok=1
-  [ "$RC" = 3 ] && [ -z "$(_merges)" ] && _reason 'o/api#7: its head commit or base is not' || ok=0
+  [ "$RC" = 6 ] && [ -z "$(_merges)" ] && _reason 'REVIEWED_BASE_MOVED: o/api#7: its base is not' || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+# Only a record of the latest review run counts: a record from a review
+# before the last `find-pr|start` (an earlier cycle) is no record.
+test_a_record_of_an_earlier_review_counts_for_nothing() {
+  _two
+  sed -i '0,/|PR-REVIEW|find-pr|start|/{/|PR-REVIEW|find-pr|start|/d}' "$WS/log"
+  sed -i 's/^\(.*|META|pr-reviewed|info|o\/api#7 .*\)$/\1\n'"${_T}"'1Z|PR-REVIEW|find-pr|start|Finding PR/' "$WS/log"
+  _sm
+  local ok=1
+  [ "$RC" = 6 ] && [ -z "$(_merges)" ] && _reason 'REVIEWED_COMMIT_UNRECORDED: o/api#7' || ok=0
+  # pr-merge-gate.sh and auto-merge.sh send it back to review.
+  _gate
+  [ "$RC" = 3 ] && grep -q '|PR-REVIEW|merge-decision|done|blocked: REVIEWED_COMMIT_UNRECORDED: o/api#7' "$WS/log" &&
+    ! grep -q 'issues/12/comments' "$WS/calls" || ok=0
+  _am
+  [ "$RC" = 5 ] && grep -q '|META|pr-auto-merge|skip|REVIEWED_COMMIT_UNRECORDED: o/api#7.*, not auto-merging$' "$WS/log" || ok=0
   _teardown
   [ "$ok" = 1 ]
 }
@@ -280,16 +305,28 @@ test_control_facts_want_every_one_verified() {
   _two
   local ok=1 prs
   mkdir "$WS/facts"
-  for prs in o/web:12 o/api:7,o/web:12; do
-    printf 'CONTROL_FACTS_V=1\nCONTROL_FACTS_STATE=ok\nCONTROL_PRS=%s\n' "$prs" >"$WS/facts/T-1.facts"
+  # fleetd's reviewed fact (merge-at-reviewed-commit, D7): each pull
+  # request's commit and base as fleetd read them at the review.
+  local both
+  both=$(printf 'o/api#7:%040d:main,o/web#12:%040d:main' 7 12)
+  for prs in o/web:12 no-reviewed o/api:7,o/web:12; do
+    if [ "$prs" = no-reviewed ]; then
+      # Every one verified, but no reviewed fact for o/api#7 (security
+      # review: the set path asks the fact like the other paths).
+      printf 'CONTROL_FACTS_V=1\nCONTROL_FACTS_STATE=ok\nCONTROL_PRS=o/api:7,o/web:12\nCONTROL_REVIEWED=%s\n' \
+        "$(printf 'o/web#12:%040d:main' 12)" >"$WS/facts/T-1.facts"
+    else
+      printf 'CONTROL_FACTS_V=1\nCONTROL_FACTS_STATE=ok\nCONTROL_PRS=%s\nCONTROL_REVIEWED=%s\n' "$prs" "$both" \
+        >"$WS/facts/T-1.facts"
+    fi
     RC=0
     OUT=$(cd "$WS" && _env FLEET_CONTROL_FACTS_DIR="$WS/facts" bash "$LIB_DIR/pr-set-merge.sh" \
       --log-file "$WS/log" --pr o/web:12 T-1 2>/dev/null) || RC=$?
-    if [ "$prs" = o/web:12 ]; then
-      [ "$RC" = 3 ] && [ -z "$(_merges)" ] && _reason 'o/api#7: .*PR_UNVERIFIED' || ok=0
-    else
-      [ "$RC" = 0 ] && [ "$(_merges)" = api7,web12 ] || ok=0
-    fi
+    case "$prs" in
+    o/web:12) [ "$RC" = 3 ] && [ -z "$(_merges)" ] && _reason 'o/api#7: .*PR_UNVERIFIED' || ok=0 ;;
+    no-reviewed) [ "$RC" = 6 ] && [ -z "$(_merges)" ] && _reason 'REVIEWED_HEAD_MOVED: o/api#7' || ok=0 ;;
+    *) [ "$RC" = 0 ] && [ "$(_merges)" = api7,web12 ] || ok=0 ;;
+    esac
   done
   _teardown
   [ "$ok" = 1 ]
@@ -471,7 +508,7 @@ test_the_transition_keeps_the_ticket_in_review() {
     "one epic pr-review-pass-done" "one per-ticket pr-review-pass-done"; do
     # shellcheck disable=SC2086 # three words
     set -- $c
-    if [ "$1" = two ]; then _two; else _setup && _rec web 12 && _review_ok 12; fi
+    if [ "$1" = two ]; then _two; else _setup && _rec web 12 && _pr web 12 OPEN && _review_ok 12; fi
     printf '#!/usr/bin/env bash\necho "$*" >>"%s/flow.calls"\n' "$WS" >"$WS/flow.sh"
     chmod +x "$WS/flow.sh"
     OUT=$(cd "$WS" && _env AUTONOMY=auto UAT_POLICY="$2" FLOW_RUN_FLOW_SH="$WS/flow.sh" \
@@ -482,6 +519,50 @@ test_the_transition_keeps_the_ticket_in_review() {
     }
     _teardown
   done
+  [ "$ok" = 1 ]
+}
+# environment-branches: each pull request's base is its repo's branch for the
+# ticket. web is an environment repo (work branch local), api is not (main).
+_env_two() {
+  _setup
+  echo "${_T}0Z|META|pr-created|info|{\"pr\":7,\"url\":\"https://github.com/o/api/pull/7\",\"repo\":\"o/api\"}" >>"$WS/log"
+  printf '%s1Z|META|pr-reviewed|info|o/api#7 %040d main\n' "$_T" 7 >>"$WS/log"
+  echo "${_T}0Z|META|pr-created|info|{\"pr\":12,\"url\":\"https://github.com/o/web/pull/12\",\"repo\":\"o/web\"}" >>"$WS/log"
+  printf '%s1Z|META|pr-reviewed|info|o/web#12 %040d %s\n' "$_T" 12 "${1:-local}" >>"$WS/log"
+  _pr api 7 OPEN && _pr web 12 OPEN feat "${1:-local}"
+  _review_ok 12
+}
+test_env_repo_merges_into_its_work_branch() {
+  local ok=1
+  _env_two
+  REPO_ENV_BRANCHES=web=local:demo:uat _sm
+  [ "$RC" = 0 ] && [ "$(_merges)" = "api7,web12" ] || ok=0
+  _teardown
+  _env_two
+  REPO_ENV_BRANCHES= _sm
+  [ "$RC" = 3 ] && _reason 'o/web#12: its base is not the base recorded' && [ -z "$(_merges)" ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+test_env_repo_control_mode_prints_each_base() {
+  local ok=1
+  _env_two
+  REPO_ENV_BRANCHES=web=local:demo:uat _sm --control o/web:12,o/api:7
+  [ "$RC" = 0 ] && [ -z "$(_merges)" ] &&
+    [ "$(grep '^SET_PR=' <<<"$OUT")" = "$(printf 'SET_PR=o/api 7 %040d main\nSET_PR=o/web 12 %040d local\n' 7 12)" ] || ok=0
+  _teardown
+  # --env and --source win over the record: an environment ticket for demo.
+  _env_two demo
+  REPO_ENV_BRANCHES=web=local:demo:uat _sm --control o/web:12,o/api:7 --env demo --source default
+  [ "$RC" = 0 ] && grep -q "^SET_PR=o/web 12 $(printf '%040d' 12) demo$" <<<"$OUT" || ok=0
+  REPO_ENV_BRANCHES=web=local:demo:uat _sm --control o/web:12,o/api:7 --env "" --source default
+  [ "$RC" = 3 ] && _reason 'o/web#12: its base is not the base recorded' || ok=0
+  _teardown
+  # A flag ticket: every repo uses the flag's branch.
+  _env_two main
+  REPO_ENV_BRANCHES=web=local:demo:uat _sm --control o/web:12,o/api:7 --source flag
+  [ "$RC" = 0 ] && grep -q "^SET_PR=o/web 12 $(printf '%040d' 12) main$" <<<"$OUT" || ok=0
+  _teardown
   [ "$ok" = 1 ]
 }
 test_usage_is_2() {

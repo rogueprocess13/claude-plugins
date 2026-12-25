@@ -264,7 +264,63 @@ get_open_needs_human_count() {
     }
     f && tolower($0) ~ /^[ \t]*([-*+]|[0-9]+[.)])[ \t]+(\[[ \t]\][ \t]+)?(\*\*[^*]*\*\*[ \t]*)?(\*\*)?\[(needs-human|agent-assumed)\]/ { n++ }
     END { print n + 0 }
-  ' "$notes_view" 2>/dev/null || echo 0
+  ' "$notes_view" 2>/dev/null || {
+    # The reader failed on a notes.md that is there: not a count of 0.
+    echo 0
+    return 1
+  }
+  return 0
+}
+
+# get_open_question_count <ticket-dir> <mode> [log-file] [--log-demoted]
+# The one counter that may leave an `[agent-assumed]` item out
+# (agent-assumed-questions D4, slice B). With <mode> exactly `auto` and
+# lib/assumed-question.sh (beside this file) exiting 0 for
+# `check <ticket-dir> --log-file <log-file>`, it prints the strict count
+# (get_open_needs_human_count) less the items the check finds valid: the
+# open `[needs-human]` items plus every demoted `[agent-assumed]` one. In
+# every other case it prints the strict count: another mode, an empty or
+# unknown one, the check missing, failing, or printing counts that do not
+# add up. <mode> is the ticket's effective mode (autonomy_effective of its
+# log), never the environment. Without a log file the check finds its own
+# log dir, and with none every item is `unreadable`, so demoted.
+# --log-demoted: the check writes one `META|assumption|warn|demoted <key>:
+# <reason>` line per demoted item to the log (once per key and reason).
+# Prints an integer, always. Exit codes: 0 = counted, 1 = notes.md
+# unreadable or the strict reader failed (the caller decides; never read it
+# as 0 when notes.md is there).
+get_open_question_count() {
+  local td="$1" mode="${2:-}" log="${3:-}" flag="${4:-}" strict rc=0 aqdir out tagged valid demoted
+  strict=$(get_open_needs_human_count "$td") || rc=$?
+  if [ "$rc" -ne 0 ] || ! [[ "$strict" =~ ^[0-9]+$ ]]; then
+    echo "${strict:-0}"
+    return 1
+  fi
+  if [ "$mode" != "auto" ] || [ "$strict" -eq 0 ]; then
+    echo "$strict"
+    return 0
+  fi
+  aqdir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || aqdir=""
+  if [ -z "$aqdir" ] || [ ! -f "$aqdir/assumed-question.sh" ]; then
+    echo "$strict"
+    return 0
+  fi
+  local args=(check "$td")
+  [ -z "$log" ] || args+=(--log-file "$log")
+  [ "$flag" != "--log-demoted" ] || [ -z "$log" ] || args+=(--log-demoted)
+  if ! out=$(bash "$aqdir/assumed-question.sh" "${args[@]}" 2>/dev/null); then
+    echo "$strict"
+    return 0
+  fi
+  tagged=$(sed -n 's/^ASSUMED_TAGGED=//p' <<<"$out" | tail -1)
+  valid=$(sed -n 's/^ASSUMED_VALID=//p' <<<"$out" | tail -1)
+  demoted=$(sed -n 's/^ASSUMED_DEMOTED=//p' <<<"$out" | tail -1)
+  if ! [[ "$tagged" =~ ^[0-9]+$ && "$valid" =~ ^[0-9]+$ && "$demoted" =~ ^[0-9]+$ ]] ||
+    [ "$((tagged - valid))" -ne "$demoted" ] || [ "$valid" -gt "$strict" ]; then
+    echo "$strict"
+    return 0
+  fi
+  echo "$((strict - valid))"
   return 0
 }
 

@@ -81,6 +81,7 @@ if ! declare -f _wz_deployment >/dev/null 2>&1; then
     wz_mkdir() { _wz_absent "$1" && mkdir -p "$1"; }
     wz_open() { _WZ_PATH="$2" && _wz_absent "$2" || { _WZ_PATH=/dev/null/refused && return 1; }; }
     wz_close() { _WZ_PATH=""; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
   fi
   unset _wz_dir
 fi
@@ -185,7 +186,21 @@ _pr_gate() {
   fi
 
   local check_sh="${PRESCAN_CHECK_SH:-$_PR_DIR/prescan-check.sh}"
-  local skipping=false repo slug out PRESCAN_STATUS lock_file KV_READ_SEEN=""
+  local skipping=false repo slug out PRESCAN_STATUS lock_file KV_READ_SEEN="" branch
+  # Each repo is checked against its own branch for the ticket
+  # (environment-branches): an environment repo's work branch or the ticket's
+  # environment, else --branch. How the base was chosen and the environment
+  # come from the log's META|branch-context line.
+  local BASE_BRANCH INTEGRATION_BRANCH BRANCH_SOURCE="" TICKET_ENV=""
+  # shellcheck source=env-branches.sh
+  declare -f env_branch_context_load >/dev/null 2>&1 || source "$_PR_DIR/env-branches.sh" 2>/dev/null || true
+  if declare -f env_branch_context_load >/dev/null 2>&1; then
+    env_branches_parse
+    if [ -n "$_pr_log_file" ] && wz_view "$_pr_log_file"; then
+      local ctx_view="$_WZ_PATH"
+      env_branch_context_load "$ctx_view" || true
+    fi
+  fi
   [ -z "$_pr_after" ] || skipping=true
   trap _pr_release EXIT
   for repo in "${repos[@]}"; do
@@ -195,7 +210,11 @@ _pr_gate() {
     fi
     slug=$(basename "$repo" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/-/g')
     PRESCAN_STATUS=""
-    out=$(bash "$check_sh" "$repo" --repos-root "$_pr_repos_root" --branch "$_pr_branch" 2>/dev/null) || true
+    branch="$_pr_branch"
+    if declare -f repo_branch_for_ticket >/dev/null 2>&1; then
+      branch=$(repo_branch_for_ticket "$repo" --base "$_pr_branch") || branch="$_pr_branch"
+    fi
+    out=$(bash "$check_sh" "$repo" --repos-root "$_pr_repos_root" --branch "$branch" 2>/dev/null) || true
     # Read as text, never evaluated: the status is one of four plain words,
     # which prescan-check.sh prints unquoted. Anything else (a quoted form, no
     # line, no reader) falls to "unknown prescan status" below: no spawn.

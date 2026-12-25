@@ -3624,16 +3624,18 @@ Order: the fix programme above replaces the order first proposed here (F first (
 
 ---
 
-## Step 39 — Every pipeline merge is tied to the commit the review read — added 2026-12-24; openspec change `merge-at-reviewed-commit` written 2026-12-24 (slices A–F); owner chose D1 option A; being built (pipeline 0.226.0, fleet 0.142.0)
+## Step 39 — Every pipeline merge is tied to the commit the review read — added 2026-12-24; openspec change `merge-at-reviewed-commit` written 2026-12-24 (slices A–F); owner chose D1 option A; built on branch `feat/merge-at-reviewed-commit` (pipeline 0.226.0, fleet 0.142.0), PR not opened yet
 
 Why: a security review of Step 38 found that, for a pull request in one repository, nothing records which commit the review agent read. Only a ticket with pull requests in several repositories gets `META|pr-reviewed|info|<repo>#<n> <commit> <base>` (`pr-set.sh diff --record`), and `pr-set-merge.sh` then merges only that commit. Every other merge (`auto-merge.sh`, `pr-merge-gate.sh`, fleetd `run_auto_merge`) is tied at most to the live head with green CI. A commit pushed after the review passed is merged unreviewed. This was true before Step 38, and Step 38 widens it to complex epic children. Step 38 documents it as a known limit.
 
-- [ ] The review records the commit it read for a single-repository pull request too: the same `META|pr-reviewed` line, written by bash from the checked-out head (not from agent text), at the point the review agent starts reading the diff.
-- [ ] `auto-merge.sh`, `pr-merge-gate.sh` and fleetd `run_auto_merge` require the live head to equal that commit and pass it to GitHub (`--match-head-commit`, or `sha=` on the REST call). No recorded commit, or a different head, is a skip that names the reason, never a merge. A head that moved after the review goes back to review (a new STEP_4_6), not to a person.
-- [ ] The shared merge-rule table gets rows for a recorded commit, a moved head and no record; bash and fleetd both run them.
+- [x] The review records the commit it read for a single-repository pull request too: the same `META|pr-reviewed` line, written by bash from the checked-out head (not from agent text), at the point the review agent starts reading the diff.
+- [x] `auto-merge.sh`, `pr-merge-gate.sh` and fleetd `run_auto_merge` require the live head to equal that commit and pass it to GitHub (`--match-head-commit`, or `sha=` on the REST call). No recorded commit, or a different head, is a skip that names the reason, never a merge. A head that moved after the review goes back to review (a new STEP_4_6), not to a person.
+- [x] The shared merge-rule table gets rows for a recorded commit, a moved head and no record; bash and fleetd both run them.
 - [x] Decide what an old log with no record does at upgrade (owner, 2026-12-24): **option A**, merge as today with one warning line (`META|merge-rule|warn|reviewed-commit-unrecorded`) for one release. Only a log with no `META|pr-reviewed` line at all takes that path; a log with a record that does not count goes back to review.
-- [ ] Follow-up release (task 6.8): remove the warn-merge path, so no record goes back to review for every log.
-- [ ] Docs: the "Merge, by mode" bullet in the root `CLAUDE.md`, `pipeline-log-format.md`; remove the known-limit lines that Step 38 added to `CHANGELOG.md` and `fleet-controller/CLAUDE.md`.
+- [ ] Follow-up release (task 6.8): set `_MERGE_REVIEWED_UNRECORDED` (`lib/branch-resolve.sh`, and its copy in `lib/auto-merge.sh`) and `REVIEWED_UNRECORDED_ACTION` (`fleetd/orchestration.py`) to `rereview`, change the `reviewed=none` row of `lib/tests/fixtures/merge-rule/table.tsv` to `rereview`, drop the warn line from `pipeline-log-format.md`, minor bumps for both plugins.
+- [x] Control facts (D7): fleetd's own `reviewed` fact, stored at the review's reap from the worker's hashed bracket, must agree with the log.
+- [ ] Owner's live check (tasks 7.1), then archive.
+- [x] Docs: the "Merge, by mode" bullet in the root `CLAUDE.md`, `pipeline-log-format.md`; remove the known-limit lines that Step 38 added to `CHANGELOG.md` and `fleet-controller/CLAUDE.md`.
 
 ---
 
@@ -3657,14 +3659,14 @@ Why: a live 15-ticket epic in `auto` mode stopped after its first two children. 
 
 ---
 
-## Step 37 — In auto mode, a question the ticket already answers does not stop the ticket — added 2026-12-24, openspec change `agent-assumed-questions`; owner decided D7 option A and the cap of 3 on 2026-12-24; slice A being built (pipeline 0.225.0, fleet 0.141.0); slice B lands after Step 39
+## Step 37 — In auto mode, a question the ticket already answers does not stop the ticket — added 2026-12-24, openspec change `agent-assumed-questions`; owner decided D7 option A and the cap of 3 on 2026-12-24; slice A MERGED (#1096, pipeline 0.225.0, fleet 0.141.0); slice B built (pipeline 0.227.0, fleet 0.143.0)
 
 Why: a ticket in a live project held at the entry gate for one question. It was the ticket's only stop. Read literally, an acceptance criterion needed edits outside the ticket's Scope, while the ticket's own Technical Context stated the narrower intent. The agent recommended that reading and the person accepted it unchanged. Today the appraisal has only two tags, `[agent-resolvable]` (a fact) and `[needs-human]` (a judgment call, which always holds). The change adds `[agent-assumed]`: a judgment call whose decision stays in Scope and quotes the ticket's own text. Bash checks it, and in `auto` mode a valid one does not hold the ticket. It is shown in the appraisal comment and the PR body, and verify and PR review use the changed wording. Reviewed by two Sonnet agents (safety, goal fit) before it was written down. Their findings are folded in: strict counters in bash and fleetd from the first slice, an assumption only before IMPLEMENT (`late` rule), quotes from the description only and not from comments, the normalisation of backticks and quote marks, and a deny list on the decision field only.
 
 - [x] Owner decision D7 (2026-12-24): **option A**. A pull request whose acceptance criterion an assumption changed waits for a person's merge.
 - [x] Owner decision (2026-12-24): default cap of 3 assumptions per ticket.
-- [ ] Slice A: the tag, `lib/assumed-question.sh`, where it is shown. Still strict: every `[agent-assumed]` item holds in every mode, in bash and in fleetd (`facts.py`).
-- [ ] Slice B: `auto` mode lets a recorded assumption through. Gate reconcile, verify and PR review follow, plus the merge rule if option A.
+- [x] Slice A (#1096, pipeline 0.225.0, fleet 0.141.0): the tag, `lib/assumed-question.sh`, where it is shown. Still strict: every `[agent-assumed]` item holds in every mode, in bash and in fleetd (`facts.py`).
+- [x] Slice B (pipeline 0.227.0, fleet 0.143.0): `auto` mode lets a recorded assumption through. Gate reconcile, verify and PR review follow, plus the merge rule (option A: `assumption-changed-ac`). Conservative readings: two valid items that change the same criterion are both demoted (`ac-twice`); the merge rule blocks on every open item of notes.md that changes a criterion, recorded or not, valid or not, and on an outbox or notes.md it cannot read. With `FLEET_CONTROL_FACTS` on, fleetd still counts every item (slice C).
 - [ ] Owner's live check (tasks section 4).
 - [ ] Slice C (fleetd's own copy of the check): deferred until control facts are on in production.
 - [ ] Separate follow-up, not in this change: the planner's acceptance-criterion code check should catch a criterion that contradicts the ticket's own Technical Context before the ticket is sent.

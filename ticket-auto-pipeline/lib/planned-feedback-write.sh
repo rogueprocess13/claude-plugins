@@ -404,9 +404,16 @@ _pfw_repo_diff() {
 # cwd is tried when it is a repo holding the branch. Prints `[]` when nothing
 # can be resolved.
 _pfw_files_changed() {
-  local tid="$1" log_file="$2" branch base wt slug list=""
+  local tid="$1" log_file="$2" branch base wt slug list="" src tenv wbase
   branch=$(_pfw_branch_field "$log_file" ticket)
   base=$(_pfw_branch_field "$log_file" base)
+  # Each worktree against its own repo's branch for the ticket
+  # (environment-branches): an environment repo has its own.
+  src=$(_pfw_branch_field "$log_file" source)
+  tenv=$(_pfw_branch_field "$log_file" env)
+  # shellcheck source=env-branches.sh
+  declare -f repo_branch_for_ticket >/dev/null 2>&1 || source "$_PFW_DIR/env-branches.sh" 2>/dev/null || true
+  if declare -f env_branches_parse >/dev/null 2>&1; then env_branches_parse; fi
   if ! _pfw_git_ref_ok "$branch" || ! _pfw_git_ref_ok "$base"; then
     echo "[]"
     return 0
@@ -416,7 +423,12 @@ _pfw_files_changed() {
     for wt in "$REPOS_ROOT"/.ticket-auto/worktrees/"$tid"/*/; do
       [ -d "$wt" ] || continue
       slug=$(basename "$wt")
-      list+=$(_pfw_repo_diff "$wt" "$branch" "$base" | sed "s|^|${slug}/|")$'\n'
+      wbase="$base"
+      if declare -f repo_branch_for_ticket >/dev/null 2>&1; then
+        wbase=$(repo_branch_for_ticket "$slug" --base "$base" --source "$src" --env "$tenv") || wbase="$base"
+        _pfw_git_ref_ok "$wbase" || wbase="$base"
+      fi
+      list+=$(_pfw_repo_diff "$wt" "$branch" "$wbase" | sed "s|^|${slug}/|")$'\n'
     done
   fi
   if [ -z "${list//$'\n'/}" ]; then

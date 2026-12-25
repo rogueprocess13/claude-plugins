@@ -18,6 +18,7 @@ Resolve the conflicts on the branch and re-run `/ticket-pr-review PMG-7`.
 @TS@|PR-REVIEW|merge-decision|start|Merge decision
 @TS@|PR-REVIEW|merge-decision|done|blocked: conflict markers
 ## gh calls
+pr view 12 --repo acme/app --json headRefOid,baseRefName
 pr checks 12 --repo acme/app --json name,state,bucket
 api repos/acme/app/issues/12/comments -f body=⛔ PR #12 contains conflict markers — merge blocked.
 

@@ -1,0 +1,7 @@
+2026-12-24T00:00:01Z|PR-REVIEW|find-pr|start|Finding PR
+2026-12-24T00:00:02Z|META|pr-reviewed|info|acme/app#12 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa main
+2026-12-24T00:00:03Z|PR-REVIEW|pr-review|done|WARN — changes
+2026-12-24T00:00:04Z|PR-ITERATE|push|done|pushed
+2026-12-24T00:00:01Z|PR-REVIEW|find-pr|start|Finding PR
+2026-12-24T00:00:05Z|META|pr-reviewed|info|acme/app#12 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb main
+2026-12-24T00:00:09Z|PR-REVIEW|pr-review|done|OK — Verdict: all requirements addressed

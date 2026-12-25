@@ -2461,7 +2461,18 @@
      "--repo",
      "acme/web",
      "--json",
-     "headRefName,state,baseRefName"
+     "headRefName,state,baseRefName,headRefOid"
+    ],
+    [
+     "pr",
+     "view",
+     "12",
+     "--repo",
+     "acme/web",
+     "--json",
+     "headRefOid,baseRefName",
+     "--jq",
+     ".headRefOid + \" \" + .baseRefName"
     ],
     [
      "pr",
@@ -2470,7 +2481,8 @@
      "--repo",
      "acme/web",
      "--squash",
-     "--auto"
+     "--match-head-commit",
+     "cccccccccccccccccccccccccccccccccccccccc"
     ]
    ],
    [
@@ -2494,7 +2506,18 @@
      "--repo",
      "acme/web",
      "--json",
-     "headRefName,state,baseRefName"
+     "headRefName,state,baseRefName,headRefOid"
+    ],
+    [
+     "pr",
+     "view",
+     "12",
+     "--repo",
+     "acme/web",
+     "--json",
+     "headRefOid,baseRefName",
+     "--jq",
+     ".headRefOid + \" \" + .baseRefName"
     ],
     [
      "pr",
@@ -2503,7 +2526,8 @@
      "--repo",
      "acme/web",
      "--squash",
-     "--auto"
+     "--match-head-commit",
+     "cccccccccccccccccccccccccccccccccccccccc"
     ]
    ],
    [
@@ -2527,7 +2551,18 @@
      "--repo",
      "acme/web",
      "--json",
-     "headRefName,state,baseRefName"
+     "headRefName,state,baseRefName,headRefOid"
+    ],
+    [
+     "pr",
+     "view",
+     "12",
+     "--repo",
+     "acme/web",
+     "--json",
+     "headRefOid,baseRefName",
+     "--jq",
+     ".headRefOid + \" \" + .baseRefName"
     ],
     [
      "pr",
@@ -2536,7 +2571,8 @@
      "--repo",
      "acme/web",
      "--squash",
-     "--auto"
+     "--match-head-commit",
+     "cccccccccccccccccccccccccccccccccccccccc"
     ]
    ],
    [
@@ -2560,7 +2596,18 @@
      "--repo",
      "acme/web",
      "--json",
-     "headRefName,state,baseRefName"
+     "headRefName,state,baseRefName,headRefOid"
+    ],
+    [
+     "pr",
+     "view",
+     "12",
+     "--repo",
+     "acme/web",
+     "--json",
+     "headRefOid,baseRefName",
+     "--jq",
+     ".headRefOid + \" \" + .baseRefName"
     ],
     [
      "pr",
@@ -2569,7 +2616,8 @@
      "--repo",
      "acme/web",
      "--squash",
-     "--auto"
+     "--match-head-commit",
+     "cccccccccccccccccccccccccccccccccccccccc"
     ]
    ],
    [
@@ -2593,7 +2641,18 @@
      "--repo",
      "acme/web",
      "--json",
-     "headRefName,state,baseRefName"
+     "headRefName,state,baseRefName,headRefOid"
+    ],
+    [
+     "pr",
+     "view",
+     "12",
+     "--repo",
+     "acme/web",
+     "--json",
+     "headRefOid,baseRefName",
+     "--jq",
+     ".headRefOid + \" \" + .baseRefName"
     ],
     [
      "pr",
@@ -2602,7 +2661,8 @@
      "--repo",
      "acme/web",
      "--squash",
-     "--auto"
+     "--match-head-commit",
+     "cccccccccccccccccccccccccccccccccccccccc"
     ]
    ],
    [
@@ -2626,7 +2686,18 @@
      "--repo",
      "acme/web",
      "--json",
-     "headRefName,state,baseRefName"
+     "headRefName,state,baseRefName,headRefOid"
+    ],
+    [
+     "pr",
+     "view",
+     "12",
+     "--repo",
+     "acme/web",
+     "--json",
+     "headRefOid,baseRefName",
+     "--jq",
+     ".headRefOid + \" \" + .baseRefName"
     ],
     [
      "pr",
@@ -2635,7 +2706,8 @@
      "--repo",
      "acme/web",
      "--squash",
-     "--auto"
+     "--match-head-commit",
+     "cccccccccccccccccccccccccccccccccccccccc"
     ]
    ],
    [
@@ -2743,7 +2815,18 @@
      "--repo",
      "acme/web",
      "--json",
-     "headRefName,state,baseRefName"
+     "headRefName,state,baseRefName,headRefOid"
+    ],
+    [
+     "pr",
+     "view",
+     "12",
+     "--repo",
+     "acme/web",
+     "--json",
+     "headRefOid,baseRefName",
+     "--jq",
+     ".headRefOid + \" \" + .baseRefName"
     ],
     [
      "pr",
@@ -2752,7 +2835,8 @@
      "--repo",
      "acme/web",
      "--squash",
-     "--auto"
+     "--match-head-commit",
+     "cccccccccccccccccccccccccccccccccccccccc"
     ]
    ],
    [
@@ -2776,7 +2860,18 @@
      "--repo",
      "acme/web",
      "--json",
-     "headRefName,state,baseRefName"
+     "headRefName,state,baseRefName,headRefOid"
+    ],
+    [
+     "pr",
+     "view",
+     "12",
+     "--repo",
+     "acme/web",
+     "--json",
+     "headRefOid,baseRefName",
+     "--jq",
+     ".headRefOid + \" \" + .baseRefName"
     ],
     [
      "pr",
@@ -2785,7 +2880,8 @@
      "--repo",
      "acme/web",
      "--squash",
-     "--auto"
+     "--match-head-commit",
+     "cccccccccccccccccccccccccccccccccccccccc"
     ]
    ],
    [
@@ -2809,7 +2905,18 @@
      "--repo",
      "acme/web",
      "--json",
-     "headRefName,state,baseRefName"
+     "headRefName,state,baseRefName,headRefOid"
+    ],
+    [
+     "pr",
+     "view",
+     "12",
+     "--repo",
+     "acme/web",
+     "--json",
+     "headRefOid,baseRefName",
+     "--jq",
+     ".headRefOid + \" \" + .baseRefName"
     ],
     [
      "pr",
@@ -2818,7 +2925,8 @@
      "--repo",
      "acme/web",
      "--squash",
-     "--auto"
+     "--match-head-commit",
+     "cccccccccccccccccccccccccccccccccccccccc"
     ]
    ],
    [
@@ -2842,7 +2950,18 @@
      "--repo",
      "acme/web",
      "--json",
-     "headRefName,state,baseRefName"
+     "headRefName,state,baseRefName,headRefOid"
+    ],
+    [
+     "pr",
+     "view",
+     "12",
+     "--repo",
+     "acme/web",
+     "--json",
+     "headRefOid,baseRefName",
+     "--jq",
+     ".headRefOid + \" \" + .baseRefName"
     ],
     [
      "pr",
@@ -2851,7 +2970,8 @@
      "--repo",
      "acme/web",
      "--squash",
-     "--auto"
+     "--match-head-commit",
+     "cccccccccccccccccccccccccccccccccccccccc"
     ]
    ],
    [
@@ -2875,7 +2995,18 @@
      "--repo",
      "acme/web",
      "--json",
-     "headRefName,state,baseRefName"
+     "headRefName,state,baseRefName,headRefOid"
+    ],
+    [
+     "pr",
+     "view",
+     "12",
+     "--repo",
+     "acme/web",
+     "--json",
+     "headRefOid,baseRefName",
+     "--jq",
+     ".headRefOid + \" \" + .baseRefName"
     ],
     [
      "pr",
@@ -2884,7 +3015,8 @@
      "--repo",
      "acme/web",
      "--squash",
-     "--auto"
+     "--match-head-commit",
+     "cccccccccccccccccccccccccccccccccccccccc"
     ]
    ],
    [
@@ -2908,7 +3040,18 @@
      "--repo",
      "acme/web",
      "--json",
-     "headRefName,state,baseRefName"
+     "headRefName,state,baseRefName,headRefOid"
+    ],
+    [
+     "pr",
+     "view",
+     "12",
+     "--repo",
+     "acme/web",
+     "--json",
+     "headRefOid,baseRefName",
+     "--jq",
+     ".headRefOid + \" \" + .baseRefName"
     ],
     [
      "pr",
@@ -2917,7 +3060,8 @@
      "--repo",
      "acme/web",
      "--squash",
-     "--auto"
+     "--match-head-commit",
+     "cccccccccccccccccccccccccccccccccccccccc"
     ]
    ],
    [

@@ -527,21 +527,35 @@ _gate_approval_need() {
 }
 
 # _gate_open_human_for_need <complexity> <autonomy> <ticket-dir>
-# The open [needs-human] count to hand to _gate_approval_need. An unreadable
-# count (notes.md missing, the counter missing or failing, not an integer)
-# prints `unreadable` for a complex ticket in auto mode, which
-# _gate_approval_need reads as "needs a person": the count is the only thing
-# between such a ticket and a policy approval. In every other case it prints
-# 0 for an unreadable count, as before auto-mode-no-complexity-hold. A
-# notes.md control is refused (two-user deployment) is `unreadable` for every
-# ticket: a question may be open in it.
+# The open question count to hand to _gate_approval_need: one count per
+# mode, get_open_question_count (notes-parse.sh; agent-assumed-questions D4).
+# In effective mode `auto` it leaves out the `[agent-assumed]` items
+# lib/assumed-question.sh finds valid (the log is $LOG_FILE); in every other
+# mode every such item is open, as a `[needs-human]` one. With
+# _GATE_LOG_DEMOTED=1 (the entry and reapprove gates) each demoted item gets
+# one META|assumption|warn line. <autonomy> is the effective mode.
+# A count that cannot be read (the counter missing or failing, not an
+# integer):
+#   - a complex ticket in auto mode prints `unreadable`, which
+#     _gate_approval_need reads as "needs a person": the count is the only
+#     thing between such a ticket and a policy approval;
+#   - otherwise, with notes.md there, every tagged item anywhere in it is
+#     counted as open (`[needs-human]` or `[agent-assumed]`), never 0;
+#   - with no notes.md, 0, as before auto-mode-no-complexity-hold.
+# A notes.md control is refused (two-user deployment) is `unreadable` for
+# every ticket: a question may be open in it.
 _gate_open_human_for_need() {
-  local complexity="$1" autonomy="$2" td="${3:-.}" n="" rc=0
+  local complexity="$1" autonomy="$2" td="${3:-.}" n="" rc=0 notes_view
   if ! wz_view "$td/notes.md"; then
     echo unreadable
     return 0
   fi
-  if declare -f get_open_needs_human_count >/dev/null 2>&1; then
+  notes_view="$_WZ_PATH"
+  local _flag=""
+  [ "${_GATE_LOG_DEMOTED:-0}" != 1 ] || _flag="--log-demoted"
+  if declare -f get_open_question_count >/dev/null 2>&1; then
+    n=$(get_open_question_count "$td" "$autonomy" "${LOG_FILE:-}" $_flag 2>/dev/null) || rc=$?
+  elif declare -f get_open_needs_human_count >/dev/null 2>&1; then
     n=$(get_open_needs_human_count "$td" 2>/dev/null) || rc=$?
   else
     rc=1
@@ -549,11 +563,49 @@ _gate_open_human_for_need() {
   if [ "$rc" -ne 0 ] || ! [[ "$n" =~ ^[0-9]+$ ]]; then
     if [ "$complexity" = "complex" ] && [ "$autonomy" = "auto" ]; then
       n="unreadable"
+    elif [ -f "$td/notes.md" ]; then
+      # grep -c prints 0 and exits 1 when nothing matches; 2 is an error.
+      n=$(grep -ciE '\[(needs-human|agent-assumed)\]' "$notes_view" 2>/dev/null) || [ "$?" -eq 1 ] || n="unreadable"
+      [[ "$n" =~ ^[0-9]+$ ]] || n="unreadable"
     else
       n=0
     fi
   fi
   echo "$n"
+}
+
+# _gate_record_assumptions <ticket-dir>
+# The entry gate let an auto-mode ticket through (agent-assumed-questions
+# D5, D6): every `[agent-assumed]` item lib/assumed-question.sh finds valid
+# now gets one `assumption-recorded` event (idem `<tid>:assumption:<key>`,
+# so a re-run of the gate adds none) and one
+# `META|assumption|info|<key> ac=<n or -> source=<source>` line. The event is
+# the record the `late` rule, `list --markdown`, `list --ac` and the merge
+# rule read. Runs before IMPLEMENT, since the gate does. Nothing to record,
+# no events lib, or the check failing: nothing written, so such an item is
+# `late` once IMPLEMENT starts and holds the ticket (never looser).
+_gate_record_assumptions() {
+  local td="${1:-.}" out key ac src log_view
+  [ -f "$SCRIPT_DIR/assumed-question.sh" ] || return 0
+  out=$(bash "$SCRIPT_DIR/assumed-question.sh" list --valid "$td" --log-file "$LOG_FILE" 2>/dev/null) || return 0
+  [ -n "$out" ] || return 0
+  while IFS=$'\t' read -r key ac src; do
+    [[ "$key" =~ ^[0-9a-f]{12}$ ]] && [[ "$ac" =~ ^([0123456789]+|-)$ ]] || continue
+    case "$src" in
+    "Technical Context" | Scope | "Acceptance Criteria" | Description | "Planner Context") ;;
+    *) continue ;;
+    esac
+    if declare -f emit_event >/dev/null 2>&1; then
+      emit_event --idem "${TICKET_ID}:assumption:${key}" "$TICKET_ID" assumption-recorded \
+        "$(jq -nc --arg k "$key" --arg a "$ac" --arg s "$src" '{key: $k, ac: $a, source: $s}')" 2>/dev/null || true
+    fi
+    if wz_view "$LOG_FILE" 2>/dev/null && log_view="$_WZ_PATH" &&
+      grep -qF "|META|assumption|info|${key} " "$log_view" 2>/dev/null; then
+      continue
+    fi
+    _plog "$LOG_FILE" "META" "assumption" "info" "${key} ac=${ac} source=${src}"
+  done <<<"$out"
+  return 0
 }
 
 source "$SCRIPT_DIR/planned-ticket-check.sh"
@@ -1621,12 +1673,12 @@ _gate_entry() {
     # open [needs-human] question in notes.md ## Open Questions. A human's
     # approve.sh (manifest approval) is not held here — gate-reconcile
     # (STEP_3_5) decides on the questions after a human approval.
-    local open_human=0
-    if declare -f get_open_needs_human_count >/dev/null 2>&1; then
-      open_human=$(get_open_needs_human_count "$gate_td" 2>/dev/null) || open_human=0
-      [[ "$open_human" =~ ^[0-9]+$ ]] || open_human=0
-      wz_view "$gate_td/notes.md" || open_human=1 # refused: one may be open
-    fi
+    # Through the one per-mode counter (agent-assumed-questions D4): in
+    # semi-auto every [agent-assumed] item is open. A count that cannot be
+    # read, or a refused notes.md, reads as 1 (one may be open).
+    local open_human
+    open_human=$(_gate_open_human_for_need "$complexity" "$autonomy" "$gate_td")
+    [[ "$open_human" =~ ^[0-9]+$ ]] || open_human=1
     local _c5a_need
     _c5a_need=$(_gate_approval_need "$complexity" "$autonomy" "$open_human")
     local _c5a_verdict=""
@@ -1721,13 +1773,15 @@ _gate_entry_auto() {
   local complexity="$1" td="${2:-.}"
   local open_human need human_verdict
 
-  # 1. Open questions first.
-  open_human=$(_gate_open_human_for_need "$complexity" "auto" "$td")
+  # 1. Open questions first. Each demoted [agent-assumed] item gets its
+  # own META|assumption|warn line, so a person sees why the ticket held.
+  open_human=$(_GATE_LOG_DEMOTED=1 _gate_open_human_for_need "$complexity" "auto" "$td")
   need=$(_gate_approval_need "$complexity" "auto" "$open_human")
 
   # 2. A person's approval, bound to the current plan.
   human_verdict=$(_gate_manifest_approved "$TICKET_ID" "Ready" human)
   if [ "$human_verdict" = "pass" ]; then
+    _gate_record_assumptions "$td"
     _plog "$LOG_FILE" "GATE" "gate" "done" "auto-approved ($complexity + auto, human, open_human=$open_human)"
     hb_gate "entry-gate" "ok" "auto-approved on a person's approval" "{\"complexity\":\"$complexity\",\"autonomy\":\"auto\",\"provenance\":\"human\",\"open_human\":\"$open_human\"}"
     _gate_emit_released "human" approval
@@ -1804,7 +1858,9 @@ _gate_entry_auto() {
     fi
   fi
 
-  # 5. Done.
+  # 5. Done. The valid assumptions this pass lets through are recorded
+  # first (D5, D6), before IMPLEMENT can start.
+  _gate_record_assumptions "$td"
   _plog "$LOG_FILE" "GATE" "gate" "done" "auto-approved ($complexity + auto, policy, open_human=$open_human)"
   hb_gate "entry-gate" "ok" "auto-approved" "{\"complexity\":\"$complexity\",\"autonomy\":\"auto\",\"provenance\":\"policy\",\"open_human\":\"$open_human\"}"
   _gate_emit_released "policy" approval
@@ -1860,7 +1916,9 @@ _gate_reapprove() {
     fi
     _ra_cx=$(_get_complexity)
     _ra_au=$(_get_autonomy)
-    _ra_open=$(_gate_open_human_for_need "$_ra_cx" "$_ra_au" "${_ra_td:-.}")
+    # In auto mode an [agent-assumed] item first written after IMPLEMENT
+    # (no assumption-recorded event: `late`) is demoted and holds here.
+    _ra_open=$(_GATE_LOG_DEMOTED=1 _gate_open_human_for_need "$_ra_cx" "$_ra_au" "${_ra_td:-.}")
     _ra_need=$(_gate_approval_need "$_ra_cx" "$_ra_au" "$_ra_open")
     if [ "$_ra_need" = "human" ]; then
       _reapprove_verdict=$(_gate_manifest_approved "$TICKET_ID" "Ready" human)

@@ -482,10 +482,18 @@ class _Env:
         rec.gate(TID, 'entry-gate', 1, generation, 'STEP_2_5',
                  self.obs(list(log)))
 
-    def obs(self, log_lines=(), whole=False, step='', bracket=None):
+    _TRUSTED = object()
+
+    def obs(self, log_lines=(), whole=False, step='', bracket=None,
+            review_lines=_TRUSTED):
+        """`review_lines`: by default the bracket, as fleetd's reap gives
+        it for a bracket whose prefix hash still holds; None for an adopted
+        worker or a rewritten log."""
         notes = f.read_notes(TID, str(self.repos))
+        if review_lines is self._TRUSTED:
+            review_lines = bracket
         return f.gather(list(log_lines), notes, step=step, bracket=bracket,
-                        whole=whole)
+                        whole=whole, review_lines=review_lines)
 
     def records(self):
         found = lg.scan(str(self.ledger_dir))

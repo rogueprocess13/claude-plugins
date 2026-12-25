@@ -42,11 +42,20 @@ for n in $AE_NAMES; do
   if [ -n "\${!n+x}" ]; then printf '%s=%s\n' "\$n" "\${!n}"; else printf '%s unset\n' "\$n"; fi
 done >"$W/gh.env"
 case "\$1 \$2" in
-"pr view") echo "feat/tst-2" ;;
+"pr view")
+  case "\$*" in
+  *--jq*) echo "1111111111111111111111111111111111111111 develop" ;;
+  *headRefOid*) echo '{"headRefName":"feat/tst-2","headRefOid":"1111111111111111111111111111111111111111","baseRefName":"develop"}' ;;
+  *) echo "feat/tst-2" ;;
+  esac
+  ;;
+"pr checks") echo '[]' ;;
 esac
 exit 0
 EOF
 chmod +x "$W/bin/gh"
+# auto-merge.sh reads CI once (merge-at-reviewed-commit's wait is not run).
+export AUTO_MERGE_CHECKS_WAIT_SEC=0
 
 _q() { # spawn-helper.sh's _spawn_env_quote
   local v="$1"
@@ -102,9 +111,13 @@ _log() { # <mode the log records> <outcome labels>
   for l in "${labels[@]}"; do
     [ -z "$l" ] || echo "2026-10-01T00:00:00Z|META|outcome-label|info|$l" >>"$W/log"
   done
+  # The review run recorded the head and base the gh stub answers
+  # (merge-at-reviewed-commit), so a row that merges merges that commit.
   cat >>"$W/log" <<'EOF'
 2026-10-01T00:00:00Z|META|branch-context|info|base=develop;integration=;source=default;ticket=feat/tst-2;uat-policy=per-ticket;merge-policy=
 2026-10-01T00:00:01Z|PR-REVIEW|pr-review|waiting|Agent launched — Review the PR
+2026-10-01T00:00:01Z|PR-REVIEW|find-pr|start|Finding PR
+2026-10-01T00:00:01Z|META|pr-reviewed|info|acme/app#12 1111111111111111111111111111111111111111 develop
 2026-10-01T00:00:01Z|PR-REVIEW|checkout-pr|done|12
 2026-10-01T00:00:02Z|META|phase-route-anchor|info|PR-REVIEW attempt=1
 2026-10-01T00:00:02Z|META|phase-result|info|{"phase":"PR-REVIEW","claimed_verdict":"PASS","parse_status":"ok"}
@@ -173,8 +186,10 @@ _mbr() {
 }
 
 row=0
-while IFS=$'\t' read -r score req logmode outcome want tcase target; do
+while IFS=$'\t' read -r score req logmode outcome want tcase target reviewed; do
   case "$score" in "" | "#"*) continue ;; esac
+  # Column 8 (merge-at-reviewed-commit): the rows the fixture was recorded on.
+  [ "${reviewed:-match}" = match ] || continue
   [ "${tcase:--}" = - ] || continue
   # An epic child (column 7) needs the epic fixture; not an env-file case.
   [ "${target:-base}" = base ] || continue

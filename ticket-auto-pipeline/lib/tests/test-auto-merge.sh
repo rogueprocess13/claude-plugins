@@ -34,15 +34,24 @@ _run() {
 }
 
 _ws=""
+# The head commit the stub answers. auto-merge.sh reads CI once (no wait).
+_OID=1111111111111111111111111111111111111111
+export AUTO_MERGE_CHECKS_WAIT_SEC=0
 _setup() {
   _ws=$(mktemp -d)
   mkdir -p "$_ws/bin"
   : >"$_ws/gh.calls"
   # Default gh: `pr view` prints a ticket head ref, `pr merge` succeeds.
   _stub_gh 'feat/cre-2' 0 0
+  # A review run made by pipeline 0.225.0 (no record: D1 option A's warn
+  # merge, unless a test adds a record or a newer version). Its find-pr
+  # line comes first so that a test's own run, added after the waiting
+  # line, is the latest.
   cat >"$_ws/log" <<'EOF'
+2026-10-01T00:00:00Z|META|version|info|{"ticket_auto":"0.225.0"}
 2026-10-01T00:00:00Z|META|branch-context|info|base=develop;integration=;source=default;ticket=feat/cre-2;uat-policy=per-ticket;merge-policy=
 2026-10-01T00:00:00Z|META|outcome-label|info|Smooth
+2026-10-01T00:00:01Z|PR-REVIEW|find-pr|start|Finding PR
 2026-10-01T00:00:01Z|PR-REVIEW|pr-review|waiting|Agent launched — Review the PR
 2026-10-01T00:00:01Z|PR-REVIEW|checkout-pr|done|12
 2026-10-01T00:00:02Z|META|phase-route-anchor|info|PR-REVIEW attempt=1
@@ -59,7 +68,15 @@ _stub_gh() {
 #!/usr/bin/env bash
 echo "\$*" >>"$_ws/gh.calls"
 case "\$1 \$2" in
-"pr view") [ "$2" = 0 ] || exit "$2"; echo "$1" ;;
+"pr view")
+  [ "$2" = 0 ] || exit "$2"
+  case "\$*" in
+  *headRefName,headRefOid*) echo '{"headRefName":"$1","headRefOid":"$_OID","baseRefName":"develop"}' ;;
+  *headRefOid*) echo '$_OID develop' ;;
+  *) echo "$1" ;;
+  esac
+  ;;
+"pr checks") echo '[]' ;;
 "pr merge") exit "$3" ;;
 esac
 exit 0
@@ -85,6 +102,21 @@ test_happy_path_merges() {
   local ok=1
   [ "$_rc" = 0 ] && _merged && grep -q '^AUTO_MERGE=merged' <<<"$_out" &&
     grep -q '|META|pr-auto-merge|done|12' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# environment-branches Q2 (review finding): an environment ticket whose
+# only mark is TICKET_ENV in the env file (no manifest, no env= in the log)
+# waits for a person.
+test_env_file_ticket_env_skips() {
+  _setup
+  echo 'export TICKET_ENV="demo"' >"$_ws/env.sh"
+  _am
+  local ok=1
+  [ "$_rc" = 3 ] && ! _merged && grep -qx 'AUTO_MERGE=skipped' <<<"$_out" &&
+    grep -q '|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: environment ticket (env=demo) requires human merge$' "$_ws/log" || ok=0
+  ! grep -q '|META|branch-context|.*env=' "$_ws/log" || ok=0
   _teardown
   [ "$ok" = 1 ]
 }
@@ -516,6 +548,13 @@ case "\$1 \$2" in
 "pr view")
   case "\$*" in
   *baseRefName,headRefName*) [ "\$(cat "$_ws/view.json")" != fail ] || exit 1; cat "$_ws/view.json" ;;
+  *headRefOid,baseRefName*)
+    # The fresh read of head and base together (_am_still_bound);
+    # base.now, when present, is a base changed after the review.
+    b=\$(jq -r .baseRefName "$_ws/view.json")
+    [ ! -f "$_ws/base.now" ] || b=\$(cat "$_ws/base.now")
+    echo "$_EPIC_OID \$b"
+    ;;
   *) echo feat/cre-2 ;;
   esac
   ;;
@@ -550,7 +589,7 @@ test_epic_child_hard_merges() {
   [ "$_rc" = 0 ] && _merged &&
     grep -q '|META|merge-rule|info|epic-child: base=epic/x class=complex outcome=Hard$' "$_ws/log" &&
     grep -q '|META|pr-auto-merge|done|12' "$_ws/log" &&
-    [ "$(grep -c '^pr view' "$_ws/gh.calls")" = 1 ] &&
+    [ "$(grep -c '^pr view.*baseRefName,headRefName' "$_ws/gh.calls")" = 1 ] &&
     grep -qx "pr merge 12 --squash --match-head-commit $_EPIC_OID" "$_ws/gh.calls" || ok=0
   _teardown
   [ "$ok" = 1 ]
@@ -619,7 +658,7 @@ test_epic_child_ci_rule() {
   _epic_setup
   _epic_checks 0 '[{"name":"ci","state":"PENDING","bucket":"pending"}]'
   _am_epic
-  [ "$_rc" = 3 ] && ! _merged && grep -q '|META|pr-auto-merge|skip|EPIC_CHECKS_FAILING' "$_ws/log" || {
+  [ "$_rc" = 3 ] && ! _merged && grep -q '|META|pr-auto-merge|skip|CHECKS_PENDING' "$_ws/log" || {
     echo "  ci pending: rc=$_rc" >&2
     ok=0
   }
@@ -628,7 +667,7 @@ test_epic_child_ci_rule() {
   _epic_setup
   _epic_checks 8 '[{"name":"ci","state":"PENDING","bucket":"pending"}]'
   _am_epic
-  [ "$_rc" = 3 ] && ! _merged && grep -q '|META|pr-auto-merge|skip|EPIC_CHECKS_' "$_ws/log" || {
+  [ "$_rc" = 3 ] && ! _merged && grep -q '|META|pr-auto-merge|skip|CHECKS_PENDING' "$_ws/log" || {
     echo "  ci pending rc 8: rc=$_rc" >&2
     ok=0
   }
@@ -682,7 +721,170 @@ test_epic_child_blocked_merge_decision_not_merged() {
   [ "$ok" = 1 ]
 }
 
+# ── The reviewed commit (merge-at-reviewed-commit, D4 and D5) ─────────────
+# _rv_log <commit> — the review run records <commit> on develop.
+_rv_log() {
+  sed -i '/|PR-REVIEW|pr-review|waiting|/a 2026-10-01T00:00:01Z|PR-REVIEW|find-pr|start|Finding PR\n2026-10-01T00:00:01Z|META|pr-reviewed|info|acme/app#12 '"$1"' develop' "$_ws/log"
+}
+test_reviewed_commit_merges_bound_and_never_auto() {
+  _setup
+  _rv_log "$_OID"
+  _am
+  local ok=1
+  [ "$_rc" = 0 ] && grep -qx "pr merge 12 --squash --match-head-commit $_OID" "$_ws/gh.calls" &&
+    ! grep -q -- '--auto' "$_ws/gh.calls" && ! grep -q 'reviewed-commit-unrecorded' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+test_moved_head_is_exit_5_and_no_merge() {
+  _setup
+  _rv_log 2222222222222222222222222222222222222222
+  _am
+  local ok=1
+  [ "$_rc" = 5 ] && ! _merged &&
+    grep -q '|META|pr-auto-merge|skip|REVIEWED_HEAD_MOVED: PR 12 head 111111111111 is not the reviewed commit 222222222222 on develop, not auto-merging$' "$_ws/log" || ok=0
+  _teardown
+  _setup
+  sed -i '/|PR-REVIEW|pr-review|waiting|/a 2026-10-01T00:00:01Z|PR-REVIEW|find-pr|start|Finding PR\n2026-10-01T00:00:01Z|META|pr-reviewed|info|acme/app#12 '"$_OID"' main' "$_ws/log"
+  _am
+  [ "$_rc" = 5 ] && ! _merged && grep -q '|skip|REVIEWED_BASE_MOVED: ' "$_ws/log" || ok=0
+  _teardown
+  # A record of an earlier review run only: no record that counts.
+  _setup
+  sed -i '1i 2026-09-01T00:00:00Z|PR-REVIEW|find-pr|start|Finding PR\n2026-09-01T00:00:00Z|META|pr-reviewed|info|acme/app#12 '"$_OID"' develop\n2026-09-01T00:00:00Z|PR-REVIEW|pr-review|done|WARN — changes' "$_ws/log"
+  _rv_log ""
+  sed -i '/|META|pr-reviewed|info|acme\/app#12  develop$/d' "$_ws/log"
+  _am
+  [ "$_rc" = 5 ] && ! _merged && grep -q '|skip|REVIEWED_COMMIT_UNRECORDED: ' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+# D1 option A: a log with no record at all, whose review run pipeline
+# 0.225.0 made, merges at the live head, bound, with the warn line after the
+# merge.
+test_old_log_merges_with_the_warn_line() {
+  _setup
+  _am
+  local ok=1
+  [ "$_rc" = 0 ] && grep -qx "pr merge 12 --squash --match-head-commit $_OID" "$_ws/gh.calls" &&
+    grep -q '|META|merge-rule|warn|reviewed-commit-unrecorded: merged at the live head$' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+# A review run made by 0.226.0 or later (its META|version line, a
+# version-change to it, or the `begin` marker Step 3 writes), or one whose
+# version cannot be read, with no record: exit 5, back to review, no merge.
+test_new_run_with_no_record_is_exit_5() {
+  local ok=1 edit
+  for edit in \
+    's/"ticket_auto":"0.225.0"/"ticket_auto":"0.226.0"/' \
+    's/"ticket_auto":"0.225.0"/"ticket_auto":null/' \
+    '/|META|version|info|/d' \
+    '/|PR-REVIEW|find-pr|start|/a 2026-10-01T00:00:01Z|META|pr-reviewed|info|begin' \
+    '/|PR-REVIEW|find-pr|start|/i 2026-10-01T00:00:01Z|META|version-change|warn|0.225.0 -> 0.226.0'; do
+    _setup
+    sed -i "$edit" "$_ws/log"
+    _am
+    if ! { [ "$_rc" = 5 ] && ! _merged && grep -q '|skip|REVIEWED_COMMIT_UNRECORDED: ' "$_ws/log" &&
+      ! grep -q 'reviewed-commit-unrecorded' "$_ws/log"; }; then
+      echo "  $edit: rc $_rc" >&2
+      ok=0
+    fi
+    _teardown
+  done
+  [ "$ok" = 1 ]
+}
+# Checks that still run: read again until the wait ends (CHECKS_PENDING);
+# a head that moved during the wait is exit 5; failed checks skip.
+test_checks_wait_and_head_moves() {
+  local ok=1
+  _setup
+  sed -i 's/^"pr checks") echo .\[\]. ;;$/"pr checks") echo '"'"'[{"name":"ci","bucket":"pending"}]'"'"'; exit 8 ;;/' "$_ws/bin/gh"
+  _am
+  [ "$_rc" = 3 ] && ! _merged && grep -q '|skip|CHECKS_PENDING: PR 12 checks are still running after 0s' "$_ws/log" || ok=0
+  _teardown
+  _setup
+  sed -i 's/^"pr checks") echo .\[\]. ;;$/"pr checks") echo '"'"'[{"name":"ci","bucket":"fail"}]'"'"'; exit 1 ;;/' "$_ws/bin/gh"
+  _am
+  [ "$_rc" = 3 ] && ! _merged && grep -q '|skip|CHECKS_FAILING: ' "$_ws/log" || ok=0
+  _teardown
+  # A wait of one step: the head moved meanwhile.
+  _setup
+  sed -i 's/^"pr checks") echo .\[\]. ;;$/"pr checks") echo '"'"'[{"name":"ci","bucket":"pending"}]'"'"' ;;/' "$_ws/bin/gh"
+  sed -i "s/^  \*headRefOid\*) echo '$_OID develop' ;;\$/  *headRefOid*) echo '3333333333333333333333333333333333333333 develop' ;;/" "$_ws/bin/gh"
+  _rc=0
+  _out=$(PATH="$_ws/bin:$PATH" AUTONOMY="" MERGE_POLICY="" INTEGRATION_BRANCH="" COMPLEXITY="" AUTO_MERGE_CHECKS_WAIT_SEC=1 \
+    bash "$AM" --env-file "$_ws/env.sh" --autonomy auto --complexity simple CRE-2 "$_ws/log" 2>/dev/null) || _rc=$?
+  [ "$_rc" = 5 ] && ! _merged && grep -q '|skip|REVIEWED_HEAD_MOVED: PR 12 head 333333333333' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# A base changed after step 5a validated it (security review, TOCTOU): the
+# fresh read right before the merge sees it, exit 5, no merge. An epic
+# child retargeted away from the epic branch the same way.
+test_base_moved_before_merge_is_exit_5() {
+  local ok=1
+  _setup
+  _rv_log "$_OID"
+  sed -i "s/^  \*headRefOid\*) echo '$_OID develop' ;;\$/  *headRefOid*) echo '$_OID main' ;;/" "$_ws/bin/gh"
+  _rc=0
+  _out=$(PATH="$_ws/bin:$PATH" AUTONOMY="" MERGE_POLICY="" INTEGRATION_BRANCH="" COMPLEXITY="" \
+    bash "$AM" --env-file "$_ws/env.sh" --autonomy auto --complexity simple CRE-2 "$_ws/log" 2>/dev/null) || _rc=$?
+  [ "$_rc" = 5 ] && ! _merged &&
+    grep -q '|skip|REVIEWED_BASE_MOVED: PR 12 base main is not the reviewed base develop, not auto-merging$' "$_ws/log" || ok=0
+  _teardown
+  _epic_setup
+  sed -i '/|PR-REVIEW|pr-review|waiting|/a 2026-10-01T00:00:01Z|PR-REVIEW|find-pr|start|Finding PR\n2026-10-01T00:00:01Z|META|pr-reviewed|info|acme/app#12 '"$_EPIC_OID"' epic/x' "$_ws/log"
+  echo main >"$_ws/base.now"
+  _am_epic
+  [ "$_rc" = 5 ] && ! _merged && grep -q '|skip|REVIEWED_BASE_MOVED: PR 12 base main is not the reviewed base epic/x' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# A base name read from GitHub that holds `|` and a newline (security
+# review): no forged field or line reaches the log; the name shows as
+# `(invalid)`, and _am_log itself strips `|`, CR and LF from any message.
+test_github_ref_cannot_forge_a_log_line() {
+  local ok=1 before
+  _setup
+  _rv_log "$_OID"
+  cat >"$_ws/bin/gh" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >>"$_ws/gh.calls"
+case "\$*" in
+*headRefName,headRefOid*) echo '{"headRefName":"feat/cre-2","headRefOid":"$_OID","baseRefName":"develop"}' ;;
+*headRefOid*) printf '%s\n' '$_OID x|META|pr-merged|info|o/app#12' '2026-10-01T00:00:09Z|META|pr-auto-merge|done|12' ;;
+"pr checks"*) echo '[]' ;;
+esac
+exit 0
+EOF
+  chmod +x "$_ws/bin/gh"
+  before=$(wc -l <"$_ws/log")
+  _rc=0
+  _out=$(PATH="$_ws/bin:$PATH" AUTONOMY="" MERGE_POLICY="" INTEGRATION_BRANCH="" COMPLEXITY="" \
+    bash "$AM" --env-file "$_ws/env.sh" --autonomy auto --complexity simple CRE-2 "$_ws/log" 2>/dev/null) || _rc=$?
+  [ "$_rc" = 5 ] && ! _merged && [ "$(wc -l <"$_ws/log")" = $((before + 1)) ] &&
+    tail -1 "$_ws/log" | grep -q '|META|pr-auto-merge|skip|REVIEWED_BASE_MOVED: PR 12 base (invalid) is not the reviewed base develop, not auto-merging$' &&
+    ! grep -q 'pr-merged\|pr-auto-merge|done' "$_ws/log" || ok=0
+  _teardown
+  # _am_log on its own: one line, five fields, whatever the message holds.
+  _setup
+  : >"$_ws/log"
+  (
+    # shellcheck source=../auto-merge.sh
+    source "$AM"
+    _AM_LOG="$_ws/log"
+    _am_log skip $'a|META|pr-merged|info|x\r\nT|META|pr-auto-merge|done|12'
+  ) 2>/dev/null
+  [ "$(wc -l <"$_ws/log")" = 1 ] && [ "$(awk -F'|' '{print NF}' "$_ws/log")" = 5 ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
 _run "happy path merges" test_happy_path_merges
+_run "TICKET_ENV in the env file alone skips the merge (environment ticket)" test_env_file_ticket_env_skips
 _run "semi-auto merges" test_semi_auto_merges
 _run "MERGE_POLICY=manual skips" test_merge_policy_manual_skips
 _run "MERGE_POLICY=on-all-children-done skips" test_merge_policy_on_all_children_done_skips
@@ -725,6 +927,13 @@ _run "epic child: integration and base pull requests never merge" test_epic_inte
 _run "epic child: CI red, pending, unreadable and none" test_epic_child_ci_rule
 _run "epic child: a moved head is not merged" test_epic_child_moved_head_not_merged
 _run "epic child: a blocked merge decision is not merged over" test_epic_child_blocked_merge_decision_not_merged
+_run "reviewed commit: merge bound, never --auto" test_reviewed_commit_merges_bound_and_never_auto
+_run "reviewed commit: moved head, base, earlier record are exit 5" test_moved_head_is_exit_5_and_no_merge
+_run "reviewed commit: an old log merges with the warn line" test_old_log_merges_with_the_warn_line
+_run "reviewed commit: a new run with no record is exit 5" test_new_run_with_no_record_is_exit_5
+_run "checks: pending waits, failing skips, moved head exit 5" test_checks_wait_and_head_moves
+_run "reviewed commit: a base moved before the merge is exit 5" test_base_moved_before_merge_is_exit_5
+_run "a GitHub ref cannot forge a log line" test_github_ref_cannot_forge_a_log_line
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

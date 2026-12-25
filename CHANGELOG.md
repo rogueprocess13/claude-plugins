@@ -17,6 +17,238 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.229.1 (2026-12-24) — an opt-in for a hold answered by the key's own tracker user
+
+With fleet-controller 0.145.0. No pipeline behaviour changes.
+
+- fleetd releases a ticket that waits on a person's answer when a tracker
+  comment quotes the hold id, and it ignores every comment by the owner of
+  `LINEAR_API_KEY`. Where one person uses a personal key, that person's
+  own answer was therefore never heard. New setting
+  `FLEET_HOLD_ACCEPT_KEY_OWNER` (default off; only `true` turns it on):
+  such a comment then releases the hold.
+- fleetd's own hold request quotes the hold id and is posted with the same
+  key. It never counts as an answer (`gate_hold.HOLD_REQUEST_PREFIX`).
+- Limit, stated in `fleet-controller/docs/control-trust-debt.md` section
+  13e: workers run with the same key, so with the setting on a release is
+  not proof that a person wrote the comment. The default is unchanged. A
+  separate tracker user for the pipeline needs no setting.
+
+## 0.229.0 (2026-12-25) — environment tickets: a merge into a work branch is carried to each environment
+
+With fleet-controller 0.144.1 (openspec change `environment-branches`, PR 2;
+it builds on PR 1, the per-repo branch lookup, 0.228.0 and fleet 0.144.0).
+
+- New `lib/env-tickets.sh`. After a source ticket's pull request merges into
+  an environment repo's work branch, it creates one held environment ticket
+  per other branch of the repo's `REPO_ENV_BRANCHES` list, through
+  `create.sh --type chore --kind enabler --parent <source>` (parent link
+  only). Title `<repo>: carry <TID> to <branch>`; body the merged commits read
+  from GitHub, then the branch's note or the fixed line "No note: check the
+  values for this environment.". A note `Applies: no` makes no ticket.
+  Per-ticket lock and state file, a nonce marker for adoption as in the epic
+  cleanup sweep, three tries, one notice on the final failure; never blocks
+  the source. Called by `pr-merge-gate.sh`, `auto-merge.sh`, `merge-poll.sh`
+  after `merge-observed`, and `merge_poll_sweep`. `META|env-tickets` lines go
+  to `runs.jsonl` once the source's run is closed.
+- New `lib/env-carry.sh` and ticket-implement `references/env-carry.md`: an
+  environment ticket refuses any repo but its environment repo, cherry-picks
+  its commits with `-x` onto `origin/<branch>`, skips one already carried,
+  and stops on any conflict (gate-stops `ENV_REPO_REFUSED`,
+  `ENV_CHERRY_PICK_CONFLICT`, `ENV_CARRY_UNREADABLE`).
+- `verify-mode.sh`: an environment ticket is `build-only`
+  (`VERIFY_MODE_OVERRIDE=environment-ticket`); no `env-start.sh`.
+- Merge rule (owner decision Q2): an environment ticket's pull request
+  always waits for a person, in every mode, and no epic Merge Policy loosens
+  it. `merge_env_ticket_reason` in `branch-resolve.sh`, fleetd's
+  `decide_merge` (`MergeInputs.env`); table rows `env-ticket`, `env-empty`, `env-manifest`, `env-unreadable`.
+- `set_ticket_env_carry` in `lib/manifest-write.sh` writes the manifest's
+  `env` and `env_carry`.
+- Two-user deployment (Q1): control creates no environment ticket; one log
+  line and one notice per pull request. Known limit.
+
+## 0.228.0 (2026-12-24) — environment repos: each repo of a ticket gets its own base
+
+With fleet-controller 0.144.0 and ticket-planner 0.96.0 (openspec change
+`environment-branches`, PR 1).
+
+- New `REPO_ENV_BRANCHES=repo=work:env2[:...],...` setting and
+  `lib/env-branches.sh`. A listed repo has no gitflow base: its first
+  branch is the work branch, the others are environment branches.
+  `repo_branch_for_ticket` answers every repo's branch: the `--branch`
+  flag's branch; else, for a listed repo, the ticket's environment when it
+  is in that repo's list, else its work branch; else `BASE_BRANCH`. A
+  malformed entry warns once and is ignored; an empty or unset setting
+  changes nothing. Fixture tables under `lib/tests/fixtures/env-branches/`
+  hold the bash lookup and its Python twin (`fleetd/env_branches.py`)
+  equal.
+- The ticket's environment is resolved once by `resolve_branch_context`:
+  the manifest's `env`, else exactly one `env:<branch>` label (two or
+  more warn and none is used). It is recorded as `env=` at the end of
+  `META|branch-context`, as `TICKET_ENV` (with `BRANCH_SOURCE`) in the
+  ticket's env file and in the preamble and detect-resume result blocks.
+  An older log line reads as no environment.
+- Every place that picked a repo's base now asks the lookup: worktree
+  creation, the pull request base in ticket-verify, the code-review and
+  sanity diffs in ticket-implement, `implement-diff-check.sh` and
+  `plan-base-moved.sh` (new `--base-ref per-repo`), `ai-context-prep.sh`
+  (new `WORKTREE_<i>_BASE_REF`), `verify-env-up.sh`,
+  `planned-feedback-write.sh`, the prescan gate, `pr-set.sh`'s
+  `PR_NOT_RECORDED` check, `pr-set-merge.sh` (new `--env` and `--source`;
+  each pull request is merged into its own repo's branch) and
+  `ticket_pipeline_merge_state`.
+- `epic-branch.sh` makes, syncs and opens no epic branch in a listed repo.
+- Environment notes: a ticket with no environment that changed a listed
+  repo writes `<ticket-dir>/env-notes/<repo>/<branch>.md` for each other
+  branch of that repo, first line `Applies: yes|no`
+  (`skills/ticket-implement/references/env-notes.md`, `lib/env-notes.sh`).
+  `router-step.sh post-spawn IMPLEMENT` checks them and logs
+  `META|gate-warn|info|ENV_NOTE_MISSING — <repo>/<branch>, ...`; it never
+  stops the ticket.
+- ticket-planner 0.96.0: the planner leaves a repo listed in
+  `REPO_ENV_BRANCHES` out of the base-branch detection and out of the
+  check of an explicit `--base-branch`. When only such repos are pinned,
+  the base is the project's `BASE_BRANCH`, else `develop`.
+- fleet-controller 0.144.0: `fleetd/env_branches.py`, the twin of
+  `lib/env-branches.sh`. The control branch fact's ledger note carries
+  `branch_ext {env, source}` (the v1 record is unchanged); `verify_pr`,
+  the live read and the set merge take each pull request's base per repo,
+  and the set merge passes `--env`/`--source` to
+  `pr-set-merge.sh --control`. `requires.tsv` raises the pipeline minimum
+  to 0.228.0. Downgrade limit: a fleetd before 0.144.0 skips a branch note
+  that has `branch_ext`, so that ticket has no branch fact until the older
+  fleetd records one again.
+
+## 0.227.0 (2026-12-24) — in auto mode a valid assumption no longer holds the ticket
+
+With fleet-controller 0.143.0 (openspec change `agent-assumed-questions`,
+slice B; next.md Step 37).
+
+- New `get_open_question_count <ticket-dir> <mode> [log]` in
+  `lib/notes-parse.sh` (design D4). In `auto` mode it is the strict count
+  less the valid `[agent-assumed]` items; in any other mode, and when
+  `assumed-question.sh` fails or its counts disagree, it is the strict
+  count. `get_open_needs_human_count` stays strict, and now prints 0 and
+  returns 1 when it cannot read the section.
+- The entry gate (`_gate_open_human_for_need`, Check 5a, the auto branch and
+  the reapprove gate) uses it. When the counter fails on a notes.md that can
+  be read, every tagged item counts, never 0; a complex `auto` ticket stays
+  `unreadable`. Demoted items are logged as before.
+- The entry gate's `auto` pass, on a policy approval or a person's, records
+  each valid item before IMPLEMENT: the outbox event `assumption-recorded
+  {key, ac, source}` (idem `<tid>:assumption:<key>`, so a re-run adds
+  nothing) and `META|assumption|info|<key> ac=<n or -> source=<source>`.
+  An item not recorded before IMPLEMENT is `late` and holds.
+- New demote reason `ac-twice`: two otherwise valid items that change the
+  same acceptance criterion are both demoted.
+- Gate reconcile: `reconcile-decide.sh` takes `--ticket-dir`, `--log-file`
+  and `--mode` and, in effective `auto` mode, counts only demoted
+  `[agent-assumed]` items; `gate-reconcile-prep.sh` leaves valid ones out of
+  the list and writes `(demoted: <reason>)` under a demoted one.
+  `detect-resume.sh` routes a held `auto` ticket whose only open items are
+  now valid assumptions back to the entry gate (STEP_2_5).
+- ticket-verify uses a changed criterion's new wording in the Verification
+  Plan, marked `(changed by assumption <key>; original: "…")`, and the pull
+  request body gets a section "Assumptions (not approved by a person)" from
+  `list --markdown` (recorded items only). ticket-pr-review checks changed
+  criteria the same way and adds one item: the code follows every recorded
+  assumption.
+- Owner's decision D7, option A: a pull request whose ticket has an
+  acceptance criterion changed by an assumption waits for a person's merge,
+  in every mode and for an epic child too. `merge_blocked_reason` (and so
+  `auto-merge.sh`, `pr-merge-gate.sh`, `pr-review-transition.sh`) and
+  fleetd's `decide_merge` say `assumption-changed-ac: acceptance criteria
+  <n,…> changed by an assumption (not approved by a person) requires human
+  merge`. It reads `assumed-question.sh merge-check`: the outbox's
+  `assumption-recorded` events and every open `[agent-assumed]` item of
+  notes.md (recorded or not, valid or not). An outbox or notes.md that
+  cannot be read blocks too (`the assumptions could not be read`). New rows
+  in `merge-rule/table.tsv`, asked of all three copies.
+- `list --ac` prints a fourth column (the key); new `list --valid` and
+  `merge-check` modes.
+- Hardening from the security review: merge-check refuses (exit 2, so the
+  merge waits for a person) a ticket folder that is ambiguous, a link or
+  has another slug, and a configured root that is missing, not a folder or
+  not searchable; fleetd does the same (`assumed_workspace`). A criterion
+  number is ASCII digits only and kept without leading zeros, so `AC 01`
+  and `AC 1` are one criterion for `ac-twice`, the record and merge-check.
+  `reconcile-decide.sh` no longer parses `[agent-assumed]` items itself: in
+  `auto` mode the checker's own item list decides (every item it does not
+  report `valid` is open), and the strict count stands when the checker
+  fails, a fence is left open, or a tagged line anywhere in notes.md (any
+  bullet marker or indent) has no report of its own. merge-check reads a
+  missing notes.md as "no item" only in a ticket folder it can list and
+  enter, and never after an APPRAISE done line or a recorded assumption;
+  the same holds when no ticket folder is found at all.
+- fleetd: helper row `assumed-merge`; `lib/assumed-question.sh` is in the
+  script root list. `fleet-controller/requires.tsv` raises the pipeline
+  minimum to 0.227.0.
+- Unchanged: `semi-auto` and `manual` hold on every `[agent-assumed]` item,
+  and fleetd's own question reader (`facts.py`, control facts on) still
+  counts every item, so with `FLEET_CONTROL_FACTS` on an `auto` ticket with
+  an assumption still holds (slice C).
+- Known limits: the record and notes.md are worker-written; a merge check
+  with no log, no log dir and no ticket folder has nothing to read and does
+  not block.
+
+## 0.226.0 (2026-12-24) — every pipeline merge is the commit the review saw
+
+With fleet-controller 0.142.0 (openspec change `merge-at-reviewed-commit`,
+next.md Step 39).
+
+- PR review Step 4 records the commit it reads for one pull request too:
+  `pr-set.sh diff --record --pr <owner/repo>:<n> --worktree <path>` prints
+  the diff of that commit and writes `META|pr-reviewed|info|<owner/repo>#<n>
+  <commit> <base>`. Step 4.5's file list and Step 6b's conflict-marker scan
+  use the same commit. There is no fallback to the raw diff.
+- One rule for "the reviewed commit" (`reviewed_commit`, `merge_reviewed_check`
+  in `lib/branch-resolve.sh`; `reviewed_check` in fleetd): the latest review
+  run's record, which must equal the pull request's live head and base.
+  Codes: `REVIEWED_HEAD_MOVED`, `REVIEWED_BASE_MOVED`,
+  `REVIEWED_COMMIT_UNRECORDED`, `REVIEWED_HEAD_UNREADABLE`.
+- Every pipeline merge is bound: `gh pr merge --match-head-commit <commit>`,
+  or `-f sha=` for a set, with the head and base read again right before the
+  call. No merge uses `--auto`: checks are read for the reviewed commit
+  (`AUTO_MERGE_CHECKS_WAIT_SEC`, default 900; `CHECKS_PENDING`,
+  `CHECKS_FAILING`) and the merge is made now. fleetd reads the checks of
+  every pull request.
+- A moved head or base goes back to review, not to a person: `auto-merge.sh`
+  exit 5, `pr-set-merge.sh` exit 6, `pr-merge-gate.sh` `blocked: <code>`.
+  `lib/rereview.sh` writes `META|rereview|info|<owner/repo>#<n> reason=<code>
+  cycle=<k>`, the router and fleetd spawn the STEP_4_6 PR review again, and
+  the merge runs after it. Past `PR_REREVIEW_MAX` (default 2, counted after
+  a person's start point) the ticket gate-stops with `REVIEW_HEAD_UNSTABLE`.
+  `detect-resume.sh` resumes at STEP_4_6 for it. `ITERATION` is unchanged.
+- Step 6a (`pr-review-transition.sh`) defers a merge whose head moved, so
+  such a ticket is never closed before the merge path sees it.
+- Owner's decision D1, option A, for this one release: a log with no
+  `META|pr-reviewed` line at all (a ticket under way at the upgrade) merges
+  at the live head and writes `META|merge-rule|warn|reviewed-commit-unrecorded:
+  merged at the live head`, but only when its latest review run was made by
+  a pipeline before 0.226.0 (the last `META|version` or `META|version-change`
+  line at or before the run's end). Step 3 of the PR review now writes
+  `META|pr-reviewed|info|begin` at the start of the run. A run of 0.226.0 or
+  later, or one whose version cannot be read, with no record is
+  `REVIEWED_COMMIT_UNRECORDED` and goes back to review (push security
+  review: a new review whose record step failed or was skipped never merges
+  at the live head). The next release makes every such log a re-review.
+- With `FLEET_CONTROL_FACTS` on, fleetd records a `reviewed` fact: stored at
+  the review's reap as `unread`, with the review worker's generation, and
+  filled in by fleetd's own read (`match` or `stale`). A log record that
+  differs from the stored one is never taken, and only a later review
+  replaces the fact. The facts file carries `CONTROL_REVIEWED`; no fact or a
+  stale one is `REVIEWED_HEAD_MOVED`. A set's merge requires the checks'
+  answer to name the commit and base each pull request was judged at.
+- Values read from GitHub reach the log only cleaned (no `|`, CR or LF).
+- STEP_6 runs `auto-merge.sh` again without `--set-only` when the latest
+  skip was `CHECKS_PENDING`.
+- `fleet-controller/requires.tsv` raises the pipeline minimum to 0.226.0.
+- Known limits: the record is a log line a worker can write (with control
+  facts on, fleetd's fact must agree); a deferred merge that fleetd retries
+  after the run ended and that finds a moved head is given up and a person
+  is told, with no new review; in a deployment with no fleetd, a pull
+  request whose CI runs longer than the wait is left open for a person.
+
 ## 0.225.0 (2026-12-24) — the `[agent-assumed]` tag and its check (still strict)
 
 With fleet-controller 0.141.0 (openspec change `agent-assumed-questions`,
@@ -80,10 +312,11 @@ With fleet-controller 0.140.0 (openspec change `auto-mode-epic-child-merge`).
   unchanged. The shared merge-rule table gains a `target` column and epic
   rows, which the bash and fleetd tests both run.
 - `fleet-controller/requires.tsv` raises the pipeline minimum to 0.224.0.
-- Known limit: for a pull request in one repository nothing records the
-  commit the review agent read, so the merge is tied to the live head with
-  green CI, not to a commit the review is proven to have seen. Pull requests
-  in several repositories are tied to the reviewed commit as before.
+- Known limit (fixed in 0.226.0): for a pull request in one repository
+  nothing records the commit the review agent read, so the merge is tied to
+  the live head with green CI, not to a commit the review is proven to have
+  seen. Pull requests in several repositories are tied to the reviewed
+  commit as before.
 
 ## 0.223.35 (2026-12-24) — a finished ticket is not queued again
 

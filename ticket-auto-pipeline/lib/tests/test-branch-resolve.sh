@@ -941,9 +941,12 @@ test_merge_blocked_reason_complex_no_log_blocks() {
   [ "$got" = "$_MBR_COMPLEX" ] || return 1
   got=$(AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=complex TICKET_DIR="" REPOS_ROOT="" merge_blocked_reason --log-file "$tmp/none.log" T-605)
   [ "$got" = "$_MBR_COMPLEX" ] || return 1
+  # A directory at the log's name is a log that is there and cannot be
+  # read: the environment-ticket block (environment-branches Q2) stops it
+  # first, before the complexity rule.
   got=$(AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=complex TICKET_DIR="" REPOS_ROOT="" merge_blocked_reason --log-file "$tmp" T-605)
   rm -rf "$tmp"
-  [ "$got" = "$_MBR_COMPLEX" ]
+  [ "$got" = "environment ticket (env=unreadable) requires human merge" ]
 }
 _run "merge_blocked_reason: complex + auto with no readable log blocks the merge" test_merge_blocked_reason_complex_no_log_blocks
 
@@ -1053,8 +1056,11 @@ test_merge_blocked_reason_reads_notes() {
   printf '## Complexity\n**Score:** complex\n' >"$tmp/T-607--x/notes.md"
   a=$(cd "$tmp" && AUTONOMY=auto MERGE_POLICY="" COMPLEXITY="" TICKET_DIR="" REPOS_ROOT="$tmp" merge_blocked_reason T-607)
   printf '## Complexity\n**Score:** simple\n' >"$tmp/T-607--x/notes.md"
-  b=$(cd / && AUTONOMY=auto MERGE_POLICY="" COMPLEXITY="" TICKET_DIR="" REPOS_ROOT="$tmp" merge_blocked_reason T-607)
-  rm -rf "$tmp"
+  # From another folder (not `/`: the assumption check refuses a working
+  # folder it cannot search to two levels, and `/` has unreadable ones).
+  mkdir -p "$tmp.elsewhere"
+  b=$(cd "$tmp.elsewhere" && AUTONOMY=auto MERGE_POLICY="" COMPLEXITY="" TICKET_DIR="" REPOS_ROOT="$tmp" merge_blocked_reason T-607)
+  rm -rf "$tmp" "$tmp.elsewhere"
   [ "$a" = "complex ticket (no merge policy) requires human merge" ] && [ -z "$b" ] || {
     echo "  got '$a' / '$b'" >&2
     return 1

@@ -10,6 +10,7 @@
 #
 # Usage:
 #   reconcile-decide.sh --notes <notes.md> --comments <N> [--new-input <N>]
+#                       [--ticket-dir <dir> --log-file <log> [--mode <mode>]]
 #
 #   --comments   number of unprocessed comments (reconcile-comments.sh)
 #   --new-input  how many of them are new input: a new requirement, a scope
@@ -18,10 +19,16 @@
 #
 # Reads notes.md AFTER the amendment step: the open questions are the
 # unstruck `- [needs-human]` bullets of `## Open Questions` (struck ones read
-# `- ~~[needs-human] …~~` and do not match). New questions raised by the
-# amendment are open bullets too, so they hold. An unstruck
-# `- [agent-assumed]` bullet holds the same way, in every mode
-# (agent-assumed-questions, slice A: no gate lets an assumption through yet).
+# `- ~~[needs-human] …~~` and do not match; a ticked `- [x]` box is answered
+# too). New questions raised by the amendment are open bullets too, so they
+# hold. Every open `[agent-assumed]` item in the file holds the same way
+# (any bullet marker or indent), except in effective mode `auto`
+# (agent-assumed-questions D4, slice B): there lib/assumed-question.sh's own
+# item list decides, and only the items it reports `valid` do not hold.
+# `auto` needs all of: --ticket-dir and --log-file, the log's effective mode
+# `auto` (lib/autonomy.sh; with --mode also that value `auto`), the check
+# exiting 0, no fence left open, and a report for every tagged line this
+# script sees. Anything else: every tagged item is open.
 #
 # Output (KEY=value, always printed — callers eval it):
 #   OPEN_QUESTIONS=<n>
@@ -36,22 +43,25 @@
 # Exit: 0 decided, 2 usage (still prints a hold decision, never fails open).
 
 _rd_error() {
-  echo "reconcile-decide: $1 — holding (usage: --notes <notes.md> --comments <N> [--new-input <N>])" >&2
+  echo "reconcile-decide: $1 — holding (usage: --notes <notes.md> --comments <N> [--new-input <N>] [--ticket-dir <dir>] [--log-file <log>] [--mode <mode>])" >&2
   echo "OPEN_QUESTIONS=0"
   echo "RECONCILE_DECISION=hold"
   echo "HOLD_REASON=reconcile_decide_error"
   exit 2
 }
 
-notes="" comments="" new_input=""
+notes="" comments="" new_input="" td="" log="" mode="" mode_set=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
-  --notes | --comments | --new-input)
+  --notes | --comments | --new-input | --ticket-dir | --log-file | --mode)
     [ "$#" -ge 2 ] || _rd_error "$1 needs a value"
     case "$1" in
     --notes) notes="$2" ;;
     --comments) comments="$2" ;;
     --new-input) new_input="$2" ;;
+    --ticket-dir) td="${2%/}" ;;
+    --log-file) log="$2" ;;
+    --mode) mode="$2" mode_set=1 ;;
     esac
     shift 2
     ;;
@@ -68,12 +78,73 @@ case "$new_input" in *[!0-9]*) _rd_error "--new-input must be a count, got '${ne
 
 open=0
 if [ -n "$notes" ] && [ -f "$notes" ]; then
-  open=$(awk '
-    /^## Open Questions[[:space:]]*$/ { f = 1; next }
-    f && /^## / { exit }
-    f && /^- \[(needs-human|agent-assumed)\]/ { n++ }
-    END { print n + 0 }
-  ' "$notes")
+  # First line: the [needs-human] count of the section and 1 when a code
+  # fence (``` or ~~~) anywhere in the file is not closed. Then every line
+  # anywhere in the file (any section, fenced or not) that carries an open
+  # `[agent-assumed]` tag in the counter's shape: any bullet marker (`-`,
+  # `*`, `+`, `1.`, `1)`), any indent, an optional `[ ]` box or bold lead.
+  # Struck and ticked items do not match: they are answered. Only this list
+  # is ever compared with the checker; it is never parsed for an answer.
+  _rd_counts=$(awk '
+    { sub(/\r$/, "") }
+    /^[ ]*(```|~~~)/ { fence = !fence }
+    /^## Open Questions[[:space:]]*$/ { f = 1 }
+    f && /^## / && !/^## Open Questions[[:space:]]*$/ { f = 0 }
+    f && /^- \[needs-human\]/ { h++ }
+    tolower($0) ~ /^[ \t]*([-*+]|[0-9]+[.)])[ \t]+(\[[ \t]\][ \t]+)?(\*\*[^*]*\*\*[ \t]*)?(\*\*)?\[agent-assumed\]/ { items[++a] = $0 }
+    END { print h + 0, fence + 0; for (i = 1; i <= a; i++) print items[i] }
+  ' "$notes") || _rd_counts="1 1"
+  read -r _rd_human _rd_fence <<<"${_rd_counts%%$'\n'*}"
+  _rd_items=""
+  [[ "$_rd_counts" != *$'\n'* ]] || _rd_items="${_rd_counts#*$'\n'}"
+  [[ "${_rd_human:-}" =~ ^[0-9]+$ ]] || _rd_human=1
+  [ "${_rd_fence:-1}" = 0 ] || _rd_fence=1
+  # The strict count: every tagged line of the scan above.
+  _rd_assumed=0
+  [ -z "$_rd_items" ] || _rd_assumed=$(grep -c '' <<<"$_rd_items")
+  # Auto mode (agent-assumed-questions D4): the checker's own item list is
+  # the only source. Run whenever the ticket dir and log are given, even
+  # with no tagged line here. Every item it reports that is not `valid`
+  # (demoted for any reason, any other status) is open; valid items are
+  # not. The strict count stands when the checker fails, a fence is left
+  # open, or a tagged line of the scan above has no report of its own key
+  # (the 12 hex of the line's sha256; each report used once).
+  _rd_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  _rd_eff=""
+  if [ -n "$td" ] && [ -n "$log" ] && { [ "$mode_set" = 0 ] || [ "$mode" = auto ]; } &&
+    [ -f "$_rd_dir/autonomy.sh" ] && [ -f "$_rd_dir/assumed-question.sh" ]; then
+    _rd_eff=$(bash -c 'source "$1" >/dev/null 2>&1 && autonomy_effective "$2"' _ "$_rd_dir/autonomy.sh" "$log" 2>/dev/null) || _rd_eff=""
+  fi
+  if [ "$_rd_eff" = auto ] && [ "$_rd_fence" = 0 ] &&
+    _rd_out=$(bash "$_rd_dir/assumed-question.sh" check "$td" --log-file "$log" 2>/dev/null); then
+    declare -A _rd_reported=()
+    _rd_open=0 _rd_bad=0
+    while IFS='|' read -r _rd_tag _rd_key _rd_state _; do
+      [ "$_rd_tag" = ASSUMED ] || continue
+      if ! [[ "$_rd_key" =~ ^[0-9a-f]{12}$ ]]; then
+        _rd_bad=1
+        continue
+      fi
+      _rd_reported[$_rd_key]=$((${_rd_reported[$_rd_key]:-0} + 1))
+      [ "$_rd_state" = valid ] || _rd_open=$((_rd_open + 1))
+    done <<<"$_rd_out"
+    if [ -n "$_rd_items" ]; then
+      while IFS= read -r _rd_line; do
+        _rd_key=$(printf '%s' "$_rd_line" | sha256sum | cut -c1-12)
+        if [ "${_rd_reported[$_rd_key]:-0}" -gt 0 ]; then
+          _rd_reported[$_rd_key]=$((${_rd_reported[$_rd_key]} - 1))
+        else
+          _rd_bad=1
+        fi
+      done <<<"$_rd_items"
+    fi
+    if [ "$_rd_bad" = 0 ]; then
+      _rd_assumed="$_rd_open"
+    elif [ "$_rd_open" -gt "$_rd_assumed" ]; then
+      _rd_assumed="$_rd_open"
+    fi
+  fi
+  open=$((_rd_human + _rd_assumed))
 fi
 
 reason=""
