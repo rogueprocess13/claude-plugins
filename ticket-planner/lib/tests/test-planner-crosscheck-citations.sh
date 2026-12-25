@@ -386,6 +386,46 @@ else
 fi
 rm -rf "${APP_DIR}/node_modules"
 
+# ── a path that several repositories share ──────────────────────────────────
+
+echo "--- a citation is checked against every file its path matches ---"
+mkdir -p "${REPOS_ROOT}/aaa-svc/src/shared" "${REPOS_ROOT}/zzz-svc/src/shared"
+printf 'export function shortOne() {}\n' >"${REPOS_ROOT}/aaa-svc/src/shared/util.ts"
+printf '// 1\n// 2\n// 3\n// 4\n// 5\n// 6\n// 7\nexport function longOne() {}\n' >"${REPOS_ROOT}/zzz-svc/src/shared/util.ts"
+MULTI_SPEC="${TMPDIR}/multi-spec.md"
+multi_spec() {
+  printf '## Title\nShared path spec\n\n## Signals\n```json\n{"TargetSymbols": "%s"}\n```\n' "$1" >"$MULTI_SPEC"
+}
+multi_spec "longOne:src/shared/util.ts:8"
+OUT=$(planner_crosscheck_citations_one "$MULTI_SPEC" "$REPOS_ROOT" 2>&1)
+if [ $? -eq 0 ]; then
+  pass "a citation that fits the second file passes"
+else
+  fail "a citation that fits the second file passes" "$OUT"
+fi
+multi_spec "shortOne:src/shared/util.ts:1"
+OUT=$(planner_crosscheck_citations_one "$MULTI_SPEC" "$REPOS_ROOT" 2>&1)
+if [ $? -eq 0 ]; then
+  pass "a citation that fits the first file passes"
+else
+  fail "a citation that fits the first file passes" "$OUT"
+fi
+multi_spec "noSuchName:src/shared/util.ts:1"
+OUT=$(planner_crosscheck_citations_one "$MULTI_SPEC" "$REPOS_ROOT" 2>&1)
+if [ $? -ne 0 ] && [ "$(grep -c "CITATION_" <<<"$OUT")" = 1 ] &&
+  grep -q "CITATION_SYMBOL_MISMATCH.*aaa-svc/src/shared/util.ts.*2 files match 'src/shared/util.ts', none fits" <<<"$OUT"; then
+  pass "a citation that fits no file is one finding, on the first file in sorted order"
+else
+  fail "a citation that fits no file is one finding, on the first file in sorted order" "$OUT"
+fi
+got=$(_planner_crosscheck_resolve_path "$REPOS_ROOT" "src/shared/util.ts")
+if [ "$got" = "${REPOS_ROOT}/aaa-svc/src/shared/util.ts" ]; then
+  pass "the single-path resolver answers the first file in sorted order"
+else
+  fail "the single-path resolver answers the first file in sorted order" "$got"
+fi
+rm -rf "${REPOS_ROOT}/aaa-svc" "${REPOS_ROOT}/zzz-svc"
+
 # ── last line of a file with no final newline ───────────────────────────────
 
 echo "--- the last line of a file with no final newline is in range ---"

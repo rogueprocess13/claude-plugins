@@ -104,8 +104,18 @@ fi
 
 # Resolve a cited relative path under REPOS_ROOT.
 # Usage: _planner_crosscheck_resolve_path <repos_root> <relative_path>
-# Output: absolute path on stdout, or empty if not found.
+# Output: absolute path on stdout, or empty if not found. When several files
+# match, the first in byte order, so the answer does not depend on the order
+# the file system lists them in.
 _planner_crosscheck_resolve_path() {
+  _planner_crosscheck_resolve_paths "$@" | head -1
+}
+
+# Every file a cited relative path matches under REPOS_ROOT, one per line in
+# byte order. Several repositories can hold the same relative path
+# (`src/index.ts`); a citation is checked against each of them.
+# Usage: _planner_crosscheck_resolve_paths <repos_root> <relative_path>
+_planner_crosscheck_resolve_paths() {
   local repos_root="$1" rel_path="$2"
 
   # An array, never a string expanded unquoted: `*/.git/*` would glob against
@@ -149,7 +159,7 @@ _planner_crosscheck_resolve_path() {
 
   local found
   found=$(find "$repos_root" "${prune_args[@]}" -prune -o "${anchored_prune[@]}" \
-    -type f -path "*/${escaped_rel_path}" -print 2>/dev/null | head -1)
+    -type f -path "*/${escaped_rel_path}" -print 2>/dev/null | LC_ALL=C sort)
   if [ -n "$found" ]; then
     echo "$found"
     return 0
@@ -379,8 +389,9 @@ _planner_crosscheck_check_citation() {
     path_part=$(_planner_crosscheck_strip_symbol_annotation "$path_part")
   fi
 
-  resolved=$(_planner_crosscheck_resolve_path "$repos_root" "$path_part")
-  if [ -z "$resolved" ]; then
+  local -a candidates=()
+  mapfile -t candidates < <(_planner_crosscheck_resolve_paths "$repos_root" "$path_part")
+  if [ "${#candidates[@]}" -eq 0 ] || [ -z "${candidates[0]}" ]; then
     [ "$marked_new" -eq 1 ] && return 0
     # Rehearsal F23: the file may exist on a ref Discovery read but did not pin.
     local other_ref=""
@@ -399,6 +410,33 @@ _planner_crosscheck_check_citation() {
   # longer an unresolved-path question, fall through to the normal checks
   # (a stale "(new)" tag on a file the ticket ended up not creating fresh
   # is not this check's concern).
+
+  # The citation passes when one of the files its path matches fits it. When
+  # none does, the finding is the one of the first file in byte order.
+  local finding first_finding=""
+  for resolved in "${candidates[@]}"; do
+    [ -n "$resolved" ] || continue
+    if finding=$(_planner_crosscheck_check_resolved "$resolved" "$spec_file" "$spec_line" "$token" \
+      "$symbol" "$path_part" "$start_line" "$end_line" "$approximate"); then
+      return 0
+    fi
+    [ -n "$first_finding" ] || first_finding="$finding"
+  done
+  if [ "${#candidates[@]}" -gt 1 ]; then
+    first_finding="${first_finding} — ${#candidates[@]} files match '${path_part}', none fits"
+  fi
+  echo "$first_finding"
+  return 1
+}
+
+# The line-range and symbol checks of one citation against one resolved file.
+# Prints a finding line on failure.
+# Usage: _planner_crosscheck_check_resolved <resolved> <spec_file> <spec_line> <token> <symbol> <path_part> <start_line> <end_line> <approximate>
+# Returns: 0 if the file fits the citation, 1 otherwise.
+_planner_crosscheck_check_resolved() {
+  local resolved="$1" spec_file="$2" spec_line="$3" token="$4" symbol="$5"
+  local path_part="$6" start_line="$7" end_line="$8" approximate="$9"
+  local total_lines
 
   # An approximate ("~line") citation is the author's own flag that the line
   # number is unverified — file/symbol existence still matters, but the
