@@ -279,15 +279,14 @@ mark_item_done() {
   echo "mark_item_done: $tid marked [x]"
 }
 
-# mark_item_failed <file> <ticket_id>
-# Marks an in-progress or pending item as failed.
+# mark_item_failed <file> <ticket_id> [needs-info|structural]
+# Marks an in-progress or pending item as failed. An item that is already
+# [x] or [!] keeps its state.
 mark_item_failed() {
   local file="$1"
   local tid="$2"
 
-  sed -i "s/^- \[.\] \($tid \)/- [x] \1/" "$file"
-  # Actually, spec says mark [!] not [x]
-  sed -i "s/^- \[x\] \($tid \)/- [!] \1/" "$file"
+  _tae_mark "$file" "$tid" "${3:-}" "[ >]" "!"
   echo "mark_item_failed: $tid marked [!]"
 }
 
@@ -412,7 +411,7 @@ _tae_cli() {
     ;;
   failed)
     [ $# -eq 2 ] || return 2
-    mark_item_failed "$1" "$2"
+    mark_item_failed "$1" "$2" "$(_tae_phase_kind "$1")"
     ;;
   advance)
     [ $# -eq 2 ] || return 2
