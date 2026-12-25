@@ -766,6 +766,9 @@ fails names the refusal, and a refused call writes nothing.
 | 9 | `compute` can compute the content now | `CONTENT_UNREADABLE` |
 | 10 | that id equals the request's | `CONTENT_CHANGED` |
 
+- **Check 6 is made again after check 10**, with the clock alone: check 9
+  takes time and the record's time is read at the write, so without it a
+  decision could get a time after `expires` and stand for nothing.
 - **Authorisation is first.** A caller who is not authorised gets
   `NOT_AUTHORISED` with no detail for a request in any state and for one
   that does not exist. For an unknown request `authorise` is asked with

@@ -377,6 +377,10 @@ def record_decision(ledger, request_id, answer, operator, channel,
     `CONTENT_CHANGED` writes nothing: the request stays open, and works
     again when the bytes are as they were.
 
+    Check 6 is made a second time after check 10, with the clock alone,
+    because `compute` takes time and the record's time is read at the
+    write: no decision is written with a time after `expires`.
+
     `compute` is a function of no arguments, as for `create_request`.
     """
     if ext is not None and not isinstance(ext, dict):
@@ -415,6 +419,10 @@ def record_decision(ledger, request_id, answer, operator, channel,
             return Outcome(CONTENT_UNREADABLE, detail=refused.detail)
         if found[1] != request['content_id']:
             return Outcome(CONTENT_CHANGED)
+        # Check 6 once more: the record's time is the clock at the write,
+        # and `compute` took time. A record after `expires` is not tied.
+        if _expired(request, ledger.now()):
+            return Outcome(REQUEST_EXPIRED)
         return _from_result(ledger.append_locked('decision', {
             'request': request_id,
             'ticket': request['ticket'],

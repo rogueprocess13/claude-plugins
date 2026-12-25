@@ -1190,6 +1190,28 @@ class Time(Base):
         self.assertIn('ledger-clock-ahead', self.logs[0])
         self.assertIn(lf.format_ts(START + 30 * 24 * HOUR), self.logs[0])
 
+    def test_a_decision_is_never_written_after_the_expiry(self):
+        # The clock moves while the content is read again: the record's
+        # time would be after `expires`, and such a record stands for
+        # nothing.
+        request = self.asked(ttl=HOUR)
+        compute = self.compute()
+
+        def slow():
+            found = compute()
+            self.clock.now = START + HOUR + 1
+            return found
+
+        self.clock.now = START + HOUR - 1
+        before = self.ledger.seq
+        self.refused(self.decide(request, compute=slow), dc.REQUEST_EXPIRED)
+        self.assertEqual(self.ledger.seq, before)
+        # One that ends in time is written, and agrees with its request.
+        self.clock.now = START + HOUR - 1
+        made = self.decide(request)
+        self.assertTrue(made.ok, made.code)
+        self.assertTrue(dc._tied(self.ledger.index, made.record))
+
     def test_the_clock_ahead_line_is_written_once_per_last_record(self):
         for ticket in ('TST-2', 'TST-3', 'TST-4'):
             self.plan(ticket)
