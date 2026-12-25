@@ -320,6 +320,34 @@ class DeadLetterTest(unittest.TestCase):
         self.assertEqual(cursor['seq'], 1)
         self.assertEqual(cursor['attempts'], 0)
 
+    def _drains_until_dead_letter(self, tid, limit=8):
+        """Failed drains of one entry with no `max_attempts` given, as
+        production calls it: how many it took to dead-letter (None: more
+        than `limit`)."""
+        self._always_failing_driver()
+        _write_outbox(self.ws, tid, [('gate-held', {})])
+        log_file = self.ws / f'{tid}-pipeline.log'
+        with mock.patch.object(pusher, '_notify_stalled'):
+            for n in range(1, limit + 1):
+                pusher.drain_ticket(
+                    tid, log_dir=self.ws, lib_dir=TICKET_AUTO_LIB,
+                    driver_dir_override=self.driver_dir, drivers=['linear'],
+                    fleet_lib_dir=str(self.ws), state_dir=str(self.ws))
+                if (log_file.is_file() and 'META|board-dead-letter|warn|seq=1'
+                        in log_file.read_text()):
+                    return n
+        return None
+
+    def test_the_setting_is_the_cap_when_no_cap_is_passed(self):
+        with mock.patch.dict(os.environ, {'FLEET_BOARD_MAX_ATTEMPTS': '2'}):
+            self.assertEqual(self._drains_until_dead_letter('T-DL4'), 2)
+
+    def test_the_cap_is_five_when_the_setting_is_unset(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop('FLEET_BOARD_MAX_ATTEMPTS', None)
+            self.assertEqual(self._drains_until_dead_letter('T-DL5'), 5)
+            self.assertEqual(pusher.DEFAULT_MAX_ATTEMPTS, 5)
+
     def test_success_after_failures_resets_attempts(self):
         script = self.driver_dir / 'linear.sh'
         script.write_text(
