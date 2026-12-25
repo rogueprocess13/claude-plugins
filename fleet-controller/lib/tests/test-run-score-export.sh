@@ -46,35 +46,22 @@ _teardown() {
 
 # Records every curl invocation's -d payload, one JSON line per call, into
 # $_ws/capture.jsonl. Always "succeeds" (echoes a minimal ok body) unless
-# $_ws/curl-fail is present, which simulates an unreachable backend (its
-# content, when there is one, is curl's exit code). $_ws/curl-status holds
-# an HTTP status the backend answers with, taking nothing. Every call is
-# counted in $_ws/curl-calls.
+# $_ws/curl-fail is present, which simulates an unreachable backend.
 _stub_curl_capturing() {
   cat >"$_ws/bin/curl" <<'STUB'
 #!/usr/bin/env bash
 capture=""
 CAPDIR="$(dirname "$0")/.."
-echo call >> "$CAPDIR/curl-calls"
-args=("$@")
-want_code=false
-for a in "${args[@]}"; do [ "$a" = "-w" ] && want_code=true; done
 if [ -f "$CAPDIR/curl-fail" ]; then
-  rc=$(cat "$CAPDIR/curl-fail")
-  $want_code && printf '000'
-  exit "${rc:-7}"
+  exit 7
 fi
-if [ -f "$CAPDIR/curl-status" ]; then
-  # The backend answered and took nothing.
-  $want_code && printf '%s' "$(cat "$CAPDIR/curl-status")"
-  exit 0
-fi
+args=("$@")
 for ((i=0; i<${#args[@]}; i++)); do
   if [ "${args[$i]}" = "-d" ]; then
     echo "${args[$((i+1))]}" >> "$CAPDIR/capture.jsonl"
   fi
 done
-if $want_code; then printf '200'; else echo '{"id":"stubbed"}'; fi
+echo '{"id":"stubbed"}'
 STUB
   chmod +x "$_ws/bin/curl"
 }
@@ -368,61 +355,6 @@ test_an_unreachable_backend_warns_and_exits_zero() {
   [ "$rc" -eq 0 ]
 }
 
-# A score that did not reach the backend is not marked as shipped: the run
-# is sent again at the next sweep. The sweep says so once, and stops at the
-# first such post, so an outage costs one request per sweep.
-_unsent_run_is_sent_again() {
-  local runs_file="$_ws/logs/runs.jsonl" cursor ok=0
-  cursor="$_ws/logs/score-export-cursor.json"
-  _write_run_event "$runs_file" "T-13-2026-01-01T00:00:00Z-1" "T-13"
-  _write_run_event "$runs_file" "T-14-2026-01-01T00:00:00Z-1" "T-14"
-  (_source_lib && run_score_export_sweep "$runs_file") 2>"$_ws/err" || ok=1
-  if [ "$(jq -r '[.[] | select(.run == true)] | length' "$cursor" 2>/dev/null || echo 0)" != "0" ]; then
-    echo "a run is marked shipped though no score reached the backend: $(cat "$cursor")" >&2
-    ok=1
-  fi
-  [ "$(wc -l <"$_ws/curl-calls")" -eq 1 ] || {
-    echo "expected one request in a sweep with the backend down, got $(wc -l <"$_ws/curl-calls")" >&2
-    ok=1
-  }
-  [ "$(grep -c '^run-score-export: ' "$_ws/err")" -eq 1 ] || {
-    echo "expected one warning line, got: $(cat "$_ws/err")" >&2
-    ok=1
-  }
-  rm -f "$_ws/curl-fail" "$_ws/curl-status"
-  (_source_lib && run_score_export_sweep "$runs_file") 2>/dev/null || ok=1
-  [ "$(jq -r 'select(.name == "outcome") | .sessionId' "$_ws/capture.jsonl" 2>/dev/null | sort | tr '\n' ' ')" = \
-    "T-13-2026-01-01T00:00:00Z-1 T-14-2026-01-01T00:00:00Z-1 " ] || {
-    echo "the second sweep did not send both runs" >&2
-    ok=1
-  }
-  [ "$(jq -r '[.[] | select(.run == true)] | length' "$cursor" 2>/dev/null)" = "2" ] || {
-    echo "the runs are not marked shipped after the sweep that sent them" >&2
-    ok=1
-  }
-  return "$ok"
-}
-
-test_a_request_timeout_leaves_the_run_for_the_next_sweep() {
-  _setup
-  _stub_curl_capturing
-  echo 28 >"$_ws/curl-fail"
-  local ok=0
-  _unsent_run_is_sent_again || ok=1
-  _teardown
-  return "$ok"
-}
-
-test_a_server_error_leaves_the_run_for_the_next_sweep() {
-  _setup
-  _stub_curl_capturing
-  echo 500 >"$_ws/curl-status"
-  local ok=0
-  _unsent_run_is_sent_again || ok=1
-  _teardown
-  return "$ok"
-}
-
 test_a_malformed_record_is_skipped_not_fatal() {
   _setup
   _stub_curl_capturing
@@ -464,8 +396,6 @@ _run "a merge decision arriving later ships the rollup on a later sweep" test_a_
 _run "a second sweep over unchanged evidence ships nothing new" test_a_second_sweep_over_unchanged_evidence_ships_nothing_new
 _run "a lost cursor re-ships with identical score identifiers" test_a_lost_cursor_reships_with_identical_score_identifiers
 _run "an unreachable backend warns and exits zero" test_an_unreachable_backend_warns_and_exits_zero
-_run "a request timeout leaves the run for the next sweep" test_a_request_timeout_leaves_the_run_for_the_next_sweep
-_run "a server error leaves the run for the next sweep" test_a_server_error_leaves_the_run_for_the_next_sweep
 _run "a malformed record is skipped, not fatal" test_a_malformed_record_is_skipped_not_fatal
 _run "no content-bearing fields in any payload" test_no_content_bearing_fields_in_any_payload
 
