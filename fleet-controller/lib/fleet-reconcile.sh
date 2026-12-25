@@ -416,11 +416,12 @@ _reconcile_entry() {
 # The restart cap uses the EXISTING fleet_can_restart/_count_restarts/
 # FLEET_MAX_RESTARTS mechanism — orphan restarts and live-reap restarts share
 # one counter and one cap. At the cap, the ticket is dead-lettered with
-# reason `orphaned-after-max-restarts` and not re-enqueued, whatever
-# fleet_can_restart gave as its reason (it tests the auto-restart switch and
-# the flow.sh mutex before the count). A ticket below the cap that is
-# refused for one of those is skipped without dead-lettering — it is not
-# exhausted, just not restartable right now.
+# reason `orphaned-after-max-restarts` and not re-enqueued. A ticket
+# ineligible for another reason (auto-restart disabled, flow.sh mutex held)
+# is skipped without dead-lettering — it is not exhausted, just not
+# restartable right now. A ticket at the cap with auto-restart disabled is
+# still dead-lettered; one whose flow.sh mutex is held is not, at the cap or
+# below it, and is judged again at the next reconcile.
 #
 # `person` (fifth argument, with FLEET_RECONCILE_EPIC only): a person's own
 # dispatch or resume of the epic, passed by fleet_dispatch_initiative when its
@@ -630,7 +631,16 @@ fleet_reconcile_orphans() {
       local restarts max_restarts
       restarts=$(_count_restarts "$log_file") || restarts=0
       max_restarts="${FLEET_MAX_RESTARTS:-2}"
-      if [ "${restarts:-0}" -ge "$max_restarts" ]; then
+      # A held flow.sh lock means a process is working on the ticket: no
+      # dead-letter now, the ticket is judged again at the next reconcile.
+      local flow_busy=0
+      if [[ "$not_restartable_reason" == *"mutex held"* ]]; then
+        flow_busy=1
+      elif declare -f _flow_mutex_held >/dev/null 2>&1 && _flow_mutex_held "$tid" 2>/dev/null; then
+        flow_busy=1
+        not_restartable_reason="${not_restartable_reason}; flow.sh mutex held for ${tid}"
+      fi
+      if [ "$flow_busy" = 0 ] && [ "${restarts:-0}" -ge "$max_restarts" ]; then
         if [ "$dry_run" = "1" ]; then
           echo "[DRY-RUN] would dead-letter ${tid} (restart cap)"
           continue

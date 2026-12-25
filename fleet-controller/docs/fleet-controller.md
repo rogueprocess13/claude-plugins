@@ -432,7 +432,8 @@ detection cycle, fleetd runs `fleet_reconcile_orphans` (bash,
    `fleet_can_restart`/`_count_restarts`/`FLEET_MAX_RESTARTS` mechanism — a
    live-reap restart and an orphan restart are the same event type and share
    one counter. At the cap the ticket is dead-lettered with reason
-   `orphaned-after-max-restarts` instead of looping forever.
+   `orphaned-after-max-restarts` instead of looping forever, unless flow.sh
+   holds the ticket's lock: it is then judged again at the next reconcile.
 
 A reconciliation failure logs and continues — it never blocks daemon startup.
 
