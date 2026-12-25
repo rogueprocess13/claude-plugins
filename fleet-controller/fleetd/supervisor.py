@@ -6364,12 +6364,52 @@ class Supervisor:
         whether their PID is still alive and remove any that have exited.
 
         Acquires _state_lock — mutates the child table and run-registry files.
+
+        An adopted worker that ended over a log that is not terminal gets
+        what a reaped one gets, after the lock is released: the
+        `non-terminal-exit` notice and the scoped reconcile, which decides
+        within the restart cap and the stop pins. No exit code is known for
+        it, so there is no exit record, the exit-127 rule does not apply and
+        the circuit breaker is only read. A ticket under a log hold or a
+        control hold is left as it was, and so is the phase position: the
+        reconcile queues the ticket and the queue pass goes on from there.
         """
         with self._state_lock:
-            self._poll_adopted_workers_locked()
+            non_terminal_tids = self._poll_adopted_workers_locked()
+            # As in _reap_children: an epic stop writes its stop file only
+            # after its kills, so the reconcile waits for the stop's end.
+            if non_terminal_tids and self._epic_stops_running:
+                self._reconcile_after_stop.extend(non_terminal_tids)
+                non_terminal_tids = []
+        for tid in non_terminal_tids:
+            _notify_worker_event(
+                self._fleet_lib_dir, str(self._state_dir), tid,
+                'non-terminal-exit')
+            self.reconcile_orphaned_tickets(scope_tids=[tid])
+
+    def _adopted_exit_owes_reconcile_locked(self, tid):
+        """Whether the exit of the adopted worker of `tid` is to be
+        reconciled: never a sidecar, a held or finished ticket, or with the
+        circuit breaker open. An error reads as no."""
+        try:
+            if tid in (otel_service_id(), observer_service_id()):
+                return False
+            if self._circuit_breaker_tripped:
+                return False
+            if (self._log_hold_reason_locked(tid)
+                    or self._control_held_locked(tid)):
+                return False
+            return not self._ticket_over_locked(tid)
+        except Exception as exc:  # noqa: BLE001 - the poll goes on
+            print(f"fleetd[{os.getpid()}]: adopted worker {tid}: exit not "
+                  f"reconciled ({type(exc).__name__})")
+            return False
 
     def _poll_adopted_workers_locked(self):
+        """Returns the tickets whose adopted worker ended and is to be
+        reconciled (`_adopted_exit_owes_reconcile_locked`)."""
         removed = []
+        non_terminal_tids = []
         for entry in list(self._children._workers.values()):
             if not entry.get('adopted'):
                 continue
@@ -6400,6 +6440,8 @@ class Supervisor:
                 except OSError:
                     pass
                 removed.append(entry['tid'])
+                if self._adopted_exit_owes_reconcile_locked(entry['tid']):
+                    non_terminal_tids.append(entry['tid'])
 
         if removed:
             self._sync_health()
@@ -6407,6 +6449,7 @@ class Supervisor:
                 f"fleetd[{os.getpid()}]: polled {len(removed)} adopted "
                 f"worker(s) now exited: {', '.join(removed)}"
             )
+        return non_terminal_tids
 
     # ── detection cycle ──────────────────────────────────────────────────
 

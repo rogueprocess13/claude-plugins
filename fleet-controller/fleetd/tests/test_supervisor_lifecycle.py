@@ -584,3 +584,70 @@ class ScopedReconcileRetryTest(_StateDirTest):
             self.sup._reconcile_reaped('TST-R1', 3)
         self.assertEqual(json.loads(path.read_text())['action'],
                          'reconcile-attempted')
+
+
+class AdoptedExitRecoveryTest(_StateDirTest):
+    """The exit of an adopted worker over a log that is not terminal gets
+    the notice and the scoped reconcile a reaped worker gets."""
+
+    def setUp(self):
+        super().setUp()
+        self.sup = self._supervisor()
+        self.notices = []
+        self.scopes = []
+        for patcher in (
+                mock.patch.object(
+                    sup_mod, '_notify_worker_event',
+                    side_effect=lambda lib, state, tid, kind, detail='':
+                    self.notices.append((tid, kind))),
+                mock.patch.object(
+                    self.sup, 'reconcile_orphaned_tickets',
+                    side_effect=lambda scope_tids=None:
+                    self.scopes.append(scope_tids)),
+                mock.patch('builtins.print')):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _adopt_exited(self, tid):
+        gone = subprocess.Popen([sys.executable, '-c', 'pass'])
+        gone.wait(timeout=5)
+        (self.state / f'{tid}-run.json').write_text(json.dumps({
+            'tid': tid, 'pid': str(gone.pid), 'generation': 2,
+            'started_at': _iso(), 'reason': 'test'}))
+        self.sup._children.add(tid, gone.pid, 2, adopted=True)
+
+    def _log(self, tid, *lines):
+        (self.state / f'{tid}-pipeline.log').write_text(
+            ''.join(f'{_iso()}|{line}\n' for line in lines))
+
+    def test_a_log_that_is_not_terminal_is_reconciled(self):
+        self._adopt_exited('TST-X1')
+        self._log('TST-X1', 'META|schema|info|1',
+                  'IMPLEMENT|implement|waiting|')
+        self.sup.poll_adopted_workers()
+        self.assertIsNone(self.sup._children.get('TST-X1'))
+        self.assertEqual(self.notices, [('TST-X1', 'non-terminal-exit')])
+        self.assertEqual(self.scopes, [['TST-X1']])
+
+    def test_a_finished_ticket_gets_neither(self):
+        self._adopt_exited('TST-X2')
+        self._log('TST-X2', 'META|schema|info|1',
+                  'META|outcome|info|completed: merged')
+        self.sup.poll_adopted_workers()
+        self.assertIsNone(self.sup._children.get('TST-X2'))
+        self.assertEqual((self.notices, self.scopes), ([], []))
+
+    def test_an_open_circuit_breaker_gets_neither(self):
+        self._adopt_exited('TST-X3')
+        self._log('TST-X3', 'META|schema|info|1')
+        self.sup._circuit_breaker_tripped = True
+        self.sup.poll_adopted_workers()
+        self.assertEqual((self.notices, self.scopes), ([], []))
+
+    def test_during_an_epic_stop_the_reconcile_waits_for_its_end(self):
+        self._adopt_exited('TST-X4')
+        self._log('TST-X4', 'META|schema|info|1')
+        self.sup._epic_stops_running = 1
+        self.sup.poll_adopted_workers()
+        self.assertEqual((self.notices, self.scopes), ([], []))
+        self.assertEqual(self.sup._reconcile_after_stop, ['TST-X4'])
