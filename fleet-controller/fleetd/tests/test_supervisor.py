@@ -7605,5 +7605,47 @@ class MergeDeferMaxAgeBoundaryTest(unittest.TestCase):
                          (False, 0, 1))
 
 
+class ControlHoldForgetSpawnTest(unittest.TestCase):
+    """`Supervisor._control_hold_forget_spawn`: the wrapper the terminal
+    reap and the terminal decision call. `ControlHolds.forget_spawn` itself
+    is tested in test_control_hold.py."""
+
+    TID = 'TST-FS1'
+
+    def _sup(self, holds):
+        from fleetd import supervisor as sup_mod
+
+        sup = sup_mod.Supervisor.__new__(sup_mod.Supervisor)
+        sup._control_holds = holds
+        sup._facts_bracket_lock = mock.MagicMock()
+        return sup
+
+    def test_flag_on_the_position_is_forgotten_once_under_the_lock(self):
+        holds = mock.Mock()
+        sup = self._sup(holds)
+        held = []
+        holds.forget_spawn.side_effect = lambda tid: held.append(
+            (sup._facts_bracket_lock.__enter__.call_count,
+             sup._facts_bracket_lock.__exit__.call_count))
+        self.assertIsNone(sup._control_hold_forget_spawn(self.TID))
+        holds.forget_spawn.assert_called_once_with(self.TID)
+        # Called inside the bracket lock, which is given back after it.
+        self.assertEqual(held, [(1, 0)])
+        self.assertEqual(sup._facts_bracket_lock.__exit__.call_count, 1)
+
+    def test_flag_off_nothing_is_called_and_nothing_is_taken(self):
+        sup = self._sup(None)
+        self.assertIsNone(sup._control_hold_forget_spawn(self.TID))
+        self.assertEqual(sup._facts_bracket_lock.mock_calls, [])
+
+    def test_a_failure_of_forget_spawn_does_not_reach_the_caller(self):
+        holds = mock.Mock()
+        holds.forget_spawn.side_effect = RuntimeError('x')
+        sup = self._sup(holds)
+        self.assertIsNone(sup._control_hold_forget_spawn(self.TID))
+        holds.forget_spawn.assert_called_once_with(self.TID)
+        self.assertEqual(sup._facts_bracket_lock.__exit__.call_count, 1)
+
+
 if __name__ == '__main__':
     unittest.main()
