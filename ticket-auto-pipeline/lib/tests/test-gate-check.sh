@@ -2443,6 +2443,51 @@ test_entry_get_issue_fetch_failure_gate_stops() {
   }
 }
 
+# 42b. "Consecutive" means in a row: a gate result that is not a fetch-failed
+# hold starts the count again; a start line, or such text inside another
+# line's message, does not.
+test_entry_fetch_failures_count_in_a_row() {
+  _setup
+  _scaffold_exec_done "simple" "auto" "simple-fix" "${_ws}/simple-fix.md"
+  get_issue() { return 1; }
+
+  local rc1 rc2 rc3 rc4 rc5 rc6 last
+  _gate_entry >/dev/null 2>&1
+  rc1=$?
+  _gate_entry >/dev/null 2>&1
+  rc2=$?
+  # A gate run that read the ticket and held for another reason.
+  _plog_raw "GATE" "gate" "start" ""
+  _plog_raw "GATE" "gate" "fail" "held: complex ticket"
+  _gate_entry >/dev/null 2>&1
+  rc3=$?
+  last=$(grep '|META|gate-fetch-fail|fail|' "$LOG_FILE" | tail -1)
+  # Not a result line of the gate: the count goes on.
+  _plog_raw "IMPLEMENT" "note" "info" "copied 2026-06-05T10:00:00Z|GATE|gate|done|auto-approved"
+  _gate_entry >/dev/null 2>&1
+  rc4=$?
+  _gate_entry >/dev/null 2>&1
+  rc5=$?
+  # After the stop nothing has read the ticket: still stopped.
+  _gate_entry >/dev/null 2>&1
+  rc6=$?
+
+  _teardown
+  [ "$rc1" -eq 1 ] && [ "$rc2" -eq 1 ] && [ "$rc3" -eq 1 ] || {
+    echo "expected hold, hold, [other hold], hold (1, 1, 1); got ($rc1, $rc2, $rc3)"
+    return 1
+  }
+  case "$last" in *"attempt=1/3 "*) ;; *)
+    echo "expected the count to start again at 1/3, got: $last"
+    return 1
+    ;;
+  esac
+  [ "$rc4" -eq 1 ] && [ "$rc5" -eq 2 ] && [ "$rc6" -eq 2 ] || {
+    echo "expected hold, gate-stop, gate-stop (1, 2, 2) after the reset; got ($rc4, $rc5, $rc6)"
+    return 1
+  }
+}
+
 # 43. get_issue returns unparseable/malformed JSON at Check 2.7 → same
 # hold-then-gate-stop shape, never a jq crash and never treated as "zero
 # labels".
@@ -6141,6 +6186,7 @@ for fn in \
   test_complexity_axes_unparseable_notes_never_change_the_gate \
   test_complexity_axes_missing_parser_or_notes_is_unknown \
   test_entry_get_issue_fetch_failure_gate_stops \
+  test_entry_fetch_failures_count_in_a_row \
   test_entry_get_issue_fetch_failure_holds_before_cap \
   test_entry_fetch_recovery_applies_same_criteria_not_a_pass \
   test_entry_get_issue_malformed_payload_gate_stops \

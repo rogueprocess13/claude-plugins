@@ -836,7 +836,8 @@ _gate_fetch_issue() {
 # own cadence for any held ticket, and detect-resume.sh's GATE_HELD handling
 # already resumes a held ticket once the approved label appears — with zero
 # new code in either. It gate-stops only after GATE_FETCH_MAX_ATTEMPTS (3,
-# matching the verify/PR-iterate/reconcile caps) consecutive failures.
+# matching the verify/PR-iterate/reconcile caps) consecutive failures: a
+# gate result that is not a fetch-failed hold starts the count again.
 #
 # reapprove-gate context still gate-stops immediately, unchanged from
 # before this section. A "held: " line looks identical, in the log's
@@ -862,7 +863,14 @@ _gate_fetch_issue_fail() {
   local prior_attempts attempt log_view
   wz_view "$LOG_FILE" || true
   log_view="$_WZ_PATH"
-  prior_attempts=$(grep -c '|META|gate-fetch-fail|fail|' "$log_view" 2>/dev/null || true)
+  # In a row: only the failures after the gate's last result line that is
+  # not a fetch-failed hold. Such a run read the ticket.
+  local reset_at
+  reset_at=$(grep -n '^[^|]*|GATE|gate|\(done\|fail\)|' "$log_view" 2>/dev/null |
+    grep -v '^[0-9]*:[^|]*|GATE|gate|fail|held: linear fetch failed' |
+    tail -n 1 | cut -d: -f1 || true)
+  prior_attempts=$(tail -n "+$((${reset_at:-0} + 1))" "$log_view" 2>/dev/null |
+    grep -c '|META|gate-fetch-fail|fail|' || true)
   attempt=$((${prior_attempts:-0} + 1))
 
   _plog "$LOG_FILE" "META" "gate-fetch-fail" "fail" "attempt=${attempt}/${max_attempts} ticket=${ticket_id} ${detail}"
