@@ -75,6 +75,18 @@ empty_case "no word in either title (sourced)" "!!!" "???"
 empty_case "two empty titles (sourced)" "" ""
 empty_case "two titles with no Latin letter or digit (sourced)" "Привет мир" "Другой текст"
 
+# Run directly (the way ticket-audit's skill text calls it), a title with no
+# word still prints a score and exits 0.
+direct_case() {
+  local name="$1" a="$2" b="$3" got rc=0
+  got=$(bash "$TS" "$a" "$b" 2>&1 </dev/null) || rc=$?
+  if [ "$rc" -eq 0 ] && [ "$got" = 0 ]; then _ok "$name → 0"; else _ko "$name: got '$got' rc=$rc"; fi
+}
+direct_case "empty title against words (direct)" "" "login page"
+direct_case "words against an empty title (direct)" "login page" ""
+direct_case "only punctuation against words (direct)" "!!! ---" "login page"
+direct_case "no word in either title (direct)" "!!!" "???"
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

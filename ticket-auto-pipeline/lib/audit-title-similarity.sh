@@ -9,9 +9,10 @@
 
 set -eo pipefail
 
-# Tokenize a string: lowercase, strip punctuation, split on whitespace, de-duplicate
+# Tokenize a string: lowercase, strip punctuation, split on whitespace, de-duplicate.
+# No word left is an empty set, not a failure (the script runs under set -e).
 _tokenize() {
-  echo "$1" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9[:space:]]//g' | tr -s '[:space:]' '\n' | sort -u | grep -v '^$'
+  echo "$1" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9[:space:]]//g' | tr -s '[:space:]' '\n' | sort -u | grep -v '^$' || true
 }
 
 audit_title_similarity() {
