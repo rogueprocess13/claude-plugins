@@ -351,6 +351,26 @@ else
   fail "Content-Hash is the last non-empty line" "last line: $LAST_LINE"
 fi
 
+# A body line that reads exactly like the hash placeholder is body text: the
+# seal fills in its own last line only, so the hashed bytes stay as hashed.
+BODY_DOC="$SCRATCH/test-ch-body.md"
+make_doc >"$BODY_DOC"
+printf '\n## Notes\n\nThe seal ends with this line:\n**Content-Hash:**\nand nothing after it.\n' >>"$BODY_DOC"
+seal_doc "$BODY_DOC" 88 ready 1 >/dev/null 2>&1
+run_capturing grill_seal_verify "$BODY_DOC"
+BODY_STATUS=$(printf '%s\n' "$CAPTURED_OUT" | sed -n 's/^GRILL_SEAL_STATUS=//p')
+if [ "$CAPTURED_EXIT" -eq 0 ] && [ "$BODY_STATUS" = "VALID" ]; then
+  pass "a body line '**Content-Hash:**' → the fresh seal verifies VALID"
+else
+  fail "a body line '**Content-Hash:**' → the fresh seal verifies VALID" "exit=$CAPTURED_EXIT, status=$BODY_STATUS"
+fi
+if [ "$(grep -c '^\*\*Content-Hash:\*\*$' "$BODY_DOC")" = "1" ] &&
+  [ "$(grep -c '^\*\*Content-Hash:\*\* sha256:' "$BODY_DOC")" = "1" ]; then
+  pass "a body line '**Content-Hash:**' is left as written"
+else
+  fail "a body line '**Content-Hash:**' is left as written" "$(grep -n 'Content-Hash' "$BODY_DOC")"
+fi
+
 # ── The seal takes its values from result.json (seam-bash-derives slice 4) ────
 echo "=== Seal values come from result.json ==="
 
