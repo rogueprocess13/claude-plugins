@@ -478,7 +478,7 @@ If ticket-setup reported workspace already exists in Step 1:
 2. Fetch the current state from Linear (`get_issue` + `get_comments`, shared preamble § 2).
 3. **Diff comments** — compare Linear's current comments against the Comments section in `context.md`:
    - Count comments in `context.md` (count `**` bold author lines under `## Comments`). If Linear has more, or if any comment body/timestamp differs materially — new activity exists.
-   - **If no new comments:** tell the user current status and last session notes. Ask: "Want to continue where you left off, or re-investigate?" Skip the rest of this section.
+   - **If no new comments:** a phase agent never asks: go to step 8 with reason "no new activity". An interactive run reports status and session notes, offers "continue or re-investigate?", and skips the rest.
    - **If new comments found:** continue to step 4.
 4. **Present new comments** — show the user what's new (author, timestamp, body excerpt).
 5. **Append to notes.md** under a new `### {today's date} — comments update` session log entry:
@@ -506,15 +506,6 @@ If ticket-setup reported workspace already exists in Step 1:
    ```
    Set `Changes detected: yes` if: new comments found, complexity score changed, or artifacts are stale. Otherwise `no`.
 
-9. **Tell the user:**
-   ```
-   ## {TICKET-ID} — re-appraisal
-
-   **Changes detected:** {yes | no}
-   {If yes: list what changed}
-
-   **Complexity:** {unchanged | changed: {old} → {new}}
-   **Artifacts:** {up to date | ⚠️ may be stale — re-run `/ticket-appraise-exec {TICKET-ID}` to regenerate}
-   ```
+9. **Close.** Run Step 4's `appraise-claim.sh` with notes.md's score, then Step 5's `appraise-handoff-check.sh` (exit 1 stops). Report: changes detected (which), complexity unchanged or `{old} → {new}`, artifacts current or stale (re-run `/ticket-appraise-exec {TICKET-ID}`).
 
 10. Do NOT overwrite `context.md`. The comments section there is a snapshot from initial intake. You may append to `notes.md`.
