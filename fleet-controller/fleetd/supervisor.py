@@ -1810,9 +1810,15 @@ class HealthHandler(http.server.BaseHTTPRequestHandler):
         if resume and resume is not True:
             self._send_json(400, {'error': 'resume must be true or false'})
             return
+        # `dry_run` is read the same way: a text or a number is no boolean,
+        # and a caller that sent one gets no dispatch in place of a guess.
+        dry_run = data.get('dry_run', False)
+        if dry_run and dry_run is not True:
+            self._send_json(400, {'error': 'dry_run must be true or false'})
+            return
         result = self.supervisor.dispatch_epic(
             str(data.get('epic_id')),
-            dry_run=bool(data.get('dry_run', False)),
+            dry_run=dry_run is True,
             resume=resume is True,
         )
         self._send_json(200, result)

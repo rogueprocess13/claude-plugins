@@ -1,4 +1,5 @@
-"""Supervisor tests on a worker's life: adoption, kill, reap, exit.
+"""Supervisor tests on a worker's life (adoption, kill, reap, exit) and on
+what the HTTP handlers do with a request body.
 
 `test_supervisor.py` is not to grow; tests of these paths go here. No test
 starts fleetd, and no test signals a process it did not start itself.
@@ -96,6 +97,49 @@ class AdoptedKillOwnershipTest(_StateDirTest):
         self.assertFalse(result.success)
         self.assertIn('escalation withheld', result.error)
         self.assertIsNone(sleeper.poll())
+
+
+class DispatchBodyDryRunTest(_StateDirTest):
+    """POST /dispatch: `dry_run` is a JSON boolean, read as `resume` is."""
+
+    def _dispatch(self, data):
+        sup = Supervisor(state_dir=str(self.state),
+                         pidfile=str(self.state / 'test.pid'))
+        handler = sup_mod.HealthHandler.__new__(sup_mod.HealthHandler)
+        sent = []
+        handler._send_json = lambda code, body: sent.append((code, body))
+        handler._require_epic_id = lambda: data
+        handler.supervisor = sup
+        with mock.patch.object(sup, 'dispatch_epic',
+                               return_value={'queued': []}) as run:
+            handler._handle_dispatch()
+        self.assertEqual(len(sent), 1)
+        return sent[0][0], sent[0][1], run.call_args_list
+
+    def test_a_true_value_that_is_no_boolean_is_refused(self):
+        """README: "`dry_run: true` reports what would be queued". A text
+        or a number is no boolean; nothing is dispatched for it."""
+        for value in ('false', 'true', 1, [0], {'a': 1}):
+            with self.subTest(dry_run=value):
+                status, body, calls = self._dispatch(
+                    {'epic_id': 'INIT-4', 'dry_run': value})
+                self.assertEqual(status, 400)
+                self.assertIn('dry_run', body['error'])
+                self.assertEqual(calls, [])
+
+    def test_a_boolean_or_absent_value_is_passed_on(self):
+        for data, want in (({'dry_run': True}, True),
+                           ({'dry_run': False}, False),
+                           ({'dry_run': None}, False),
+                           ({'dry_run': 0}, False),
+                           ({'dry_run': ''}, False),
+                           ({}, False)):
+            with self.subTest(data=data):
+                status, _body, calls = self._dispatch(
+                    dict(data, epic_id='INIT-4'))
+                self.assertEqual(status, 200)
+                self.assertEqual(calls, [mock.call(
+                    'INIT-4', dry_run=want, resume=False)])
 
 
 if __name__ == '__main__':
