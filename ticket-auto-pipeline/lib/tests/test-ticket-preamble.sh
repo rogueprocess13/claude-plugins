@@ -1108,6 +1108,96 @@ _ssf_try() {
   echo "$rc"
 }
 
+test_session_single_flight_claim_ages_out_at_the_default_ttl() {
+  _sandbox_new
+  local claim="$TICKET_TMP_DIR/ticket-auto-session-sess-906-ctx.txt" ok=0 rc
+  [ "$(_ssf_try sess-906 TEST-PRE-50)" = 0 ] || ok=1
+  # One hour short of the default 1440 minutes: the open run still blocks.
+  touch -d '23 hours ago' "$claim"
+  rc=$(_ssf_try sess-906 TEST-PRE-51)
+  { [ "$rc" = 7 ] && grep -qx 'TICKET_ID=TEST-PRE-50' "$claim" &&
+    [ ! -e "$_SANDBOX/logs/TEST-PRE-51-pipeline.log" ]; } || {
+    ok=1
+    echo "23h: rc=$rc" >&2
+  }
+  # One hour past it: the claim passes to the new ticket, run still open.
+  touch -d '25 hours ago' "$claim"
+  rc=$(_ssf_try sess-906 TEST-PRE-51)
+  { [ "$rc" = 0 ] && grep -qx 'TICKET_ID=TEST-PRE-51' "$claim" &&
+    grep -qx "LOG_FILE=.*TEST-PRE-51-pipeline.log" "$claim"; } || {
+    ok=1
+    echo "25h: rc=$rc claim=$(cat "$claim" 2>&1)" >&2
+  }
+  _sandbox_rm
+  rm -f "$TICKET_TMP_DIR"/ticket-auto-session-*
+  return $ok
+}
+
+test_session_single_flight_honours_a_set_ttl() {
+  _sandbox_new
+  local claim="$TICKET_TMP_DIR/ticket-auto-session-sess-907-ctx.txt" ok=0 rc
+  [ "$(_ssf_try sess-907 TEST-PRE-52)" = 0 ] || ok=1
+  touch -d '5 minutes ago' "$claim"
+  rc=$(_ssf_try sess-907 TEST-PRE-53 TICKET_TMP_TTL_MIN=10)
+  [ "$rc" = 7 ] || {
+    ok=1
+    echo "5 min of 10: rc=$rc" >&2
+  }
+  touch -d '20 minutes ago' "$claim"
+  rc=$(_ssf_try sess-907 TEST-PRE-53 TICKET_TMP_TTL_MIN=10)
+  { [ "$rc" = 0 ] && grep -qx 'TICKET_ID=TEST-PRE-53' "$claim"; } || {
+    ok=1
+    echo "20 min of 10: rc=$rc" >&2
+  }
+  _sandbox_rm
+  rm -f "$TICKET_TMP_DIR"/ticket-auto-session-*
+  return $ok
+}
+
+test_session_single_flight_non_numeric_ttl_is_the_default() {
+  _sandbox_new
+  local claim="$TICKET_TMP_DIR/ticket-auto-session-sess-908-ctx.txt" ok=0 rc
+  [ "$(_ssf_try sess-908 TEST-PRE-54)" = 0 ] || ok=1
+  # Not "no limit" and not "zero": two hours old blocks, two days old passes.
+  touch -d '2 hours ago' "$claim"
+  rc=$(_ssf_try sess-908 TEST-PRE-55 TICKET_TMP_TTL_MIN=abc)
+  [ "$rc" = 7 ] || {
+    ok=1
+    echo "2h, ttl=abc: rc=$rc" >&2
+  }
+  touch -d '2 days ago' "$claim"
+  rc=$(_ssf_try sess-908 TEST-PRE-55 TICKET_TMP_TTL_MIN=abc)
+  { [ "$rc" = 0 ] && grep -qx 'TICKET_ID=TEST-PRE-55' "$claim"; } || {
+    ok=1
+    echo "2d, ttl=abc: rc=$rc" >&2
+  }
+  _sandbox_rm
+  rm -f "$TICKET_TMP_DIR"/ticket-auto-session-*
+  return $ok
+}
+
+test_session_single_flight_run_reopened_after_an_outcome_blocks() {
+  _sandbox_new
+  local log="$_SANDBOX/logs/TEST-PRE-56-pipeline.log" ok=0 rc
+  [ "$(_ssf_try sess-909 TEST-PRE-56)" = 0 ] || ok=1
+  echo '2026-01-01T00:00:00Z|META|outcome|info|held: gate' >>"$log"
+  # The same ticket resumes in the session: run-id, outcome, run-id.
+  [ "$(_ssf_try sess-909 TEST-PRE-56)" = 0 ] || ok=1
+  [ "$(grep -c '|META|run-id|' "$log")" -eq 2 ] && [ "$(grep -c '|META|outcome|' "$log")" -eq 1 ] &&
+    [ "$(grep -n '|META|run-id|' "$log" | tail -1 | cut -d: -f1)" -gt "$(grep -n '|META|outcome|' "$log" | cut -d: -f1)" ] || {
+    ok=1
+    echo "fixture is not run-id, outcome, run-id" >&2
+  }
+  rc=$(_ssf_try sess-909 TEST-PRE-57)
+  { [ "$rc" = 7 ] && [ ! -e "$_SANDBOX/logs/TEST-PRE-57-pipeline.log" ]; } || {
+    ok=1
+    echo "reopened run: rc=$rc" >&2
+  }
+  _sandbox_rm
+  rm -f "$TICKET_TMP_DIR"/ticket-auto-session-*
+  return $ok
+}
+
 test_session_single_flight_missing_log_hands_the_session_on() {
   _sandbox_new
   local claim="$TICKET_TMP_DIR/ticket-auto-session-sess-910-ctx.txt" ok=0 rc
@@ -1238,6 +1328,10 @@ _run "hand run with an open blocker warns and goes on" test_hand_run_with_an_ope
 _run "hand run with every blocker done writes nothing" test_hand_run_with_every_blocker_done_is_silent
 _run "no blocker warning inside fleetd or without NEW_RUN" test_blocker_warning_never_inside_fleetd
 _run "hand run without a manifest writes nothing" test_hand_run_without_a_manifest_is_silent
+_run "one ticket per session: a claim older than the default TTL passes on, a younger one blocks" test_session_single_flight_claim_ages_out_at_the_default_ttl
+_run "one ticket per session: a set TICKET_TMP_TTL_MIN is the limit" test_session_single_flight_honours_a_set_ttl
+_run "one ticket per session: a non-numeric TICKET_TMP_TTL_MIN is the default" test_session_single_flight_non_numeric_ttl_is_the_default
+_run "one ticket per session: a run reopened after an outcome blocks" test_session_single_flight_run_reopened_after_an_outcome_blocks
 _run "one ticket per session: a claim whose log is gone passes on" test_session_single_flight_missing_log_hands_the_session_on
 _run "_ssf_run_open: open, finished, reopened, no run, no log, refused view" test_ssf_run_open_log_states
 _run "one ticket per session: a refused view of the other log blocks" test_session_single_flight_refused_view_blocks
