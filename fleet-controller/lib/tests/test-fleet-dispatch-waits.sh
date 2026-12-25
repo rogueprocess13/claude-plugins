@@ -484,5 +484,70 @@ else
   fail "detect_blocked_by: $sev $sev2"
 fi
 
+# ── 7. fleetd answers GET /health with another HTTP status (rc 106) ──────────
+# fleetd-http.sh: "106  fleetd answered with another HTTP status (the body is
+# still printed)". This pins what the dispatch does with such an answer TODAY
+# (whether an erroring fleetd should be read as "an older fleetd" is the
+# owner's to decide): a JSON object is an answer like any other, so the
+# switch file is not asked; a body that is no JSON object is no answer, so
+# the switch file decides.
+HEALTH_106_ERR='fleetd_http() { echo "{\"error\":\"x\"}"; return 106; }'
+HEALTH_106_NEW='fleetd_http() { echo "{\"status\":\"error\",\"capabilities\":[\"queue-waits\"]}"; return 106; }'
+HEALTH_106_TEXT='fleetd_http() { echo "<html>Internal Server Error</html>"; return 106; }'
+
+# A JSON error body, with a live switch file: skipped as for an older fleetd.
+sleeper
+fresh
+epic E-1 T-2
+child T-2 E-1 T-0
+switch "$WS" "$SLEEPER" "$(start_of "$SLEEPER")"
+dispatch "$HEALTH_106_ERR"
+if [ ! -f "$Q" ] && [ "$(field T-2 dispatch)" != true ] &&
+  grep -q '^  not queued T-2 (blocked; the running fleetd does not hold waiting entries)$' <<<"$OUT" &&
+  grep -q 'answered GET /health without the queue-waits capability' <<<"$OUT" &&
+  ! grep -q 'fleetd-queue-waits.on' <<<"$OUT"; then
+  ok "rc 106 with a JSON object and no capability: skipped, the switch file is not asked"
+else
+  fail "106 error body: $OUT | $(cat "$Q" 2>/dev/null)"
+fi
+
+# A JSON body that names the capability: queued to wait, no switch file needed.
+fresh
+epic E-1 T-2
+child T-2 E-1 T-0
+dispatch "$HEALTH_106_NEW"
+if jq -e '.wait_for_blockers == true' <<<"$(entry T-2)" >/dev/null 2>&1 &&
+  ! grep -q 'fleetd-queue-waits.on' <<<"$OUT"; then
+  ok "rc 106 with the capability in the body: queued to wait"
+else
+  fail "106 capability body: $OUT"
+fi
+
+# A body that is no JSON: no answer. The live switch file says yes ...
+fresh
+epic E-1 T-2
+child T-2 E-1 T-0
+switch "$WS" "$SLEEPER" "$(start_of "$SLEEPER")"
+dispatch "$HEALTH_106_TEXT"
+if jq -e '.wait_for_blockers == true' <<<"$(entry T-2)" >/dev/null 2>&1 &&
+  grep -q 'fleetd-queue-waits.on names the running fleetd' <<<"$OUT"; then
+  ok "rc 106 with a body that is no JSON: the live switch file decides (queued)"
+else
+  fail "106 text body, live switch: $OUT"
+fi
+
+# ... and with no switch file the child is skipped, with the no-answer reason.
+fresh
+epic E-1 T-2
+child T-2 E-1 T-0
+dispatch "$HEALTH_106_TEXT"
+if [ ! -f "$Q" ] && grep -q '^  not queued T-2 ' <<<"$OUT" &&
+  grep -q 'fleetd-queue-waits.on names no running fleetd' <<<"$OUT" &&
+  ! grep -q 'without the queue-waits capability' <<<"$OUT"; then
+  ok "rc 106 with a body that is no JSON, no switch file: skipped as no answer"
+else
+  fail "106 text body, no switch: $OUT"
+fi
+
 echo "=== ${PASS} passed, ${FAIL} failed ==="
 [ "$FAIL" -eq 0 ]
