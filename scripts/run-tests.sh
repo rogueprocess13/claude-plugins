@@ -19,7 +19,10 @@
 #                 everything, `none` keeps nothing. Also TEST_ONLY.
 #                 scripts/select-tests.sh prints it for a PR. The filter
 #                 runs before the shard split, so shards balance the subset,
-#                 and an empty selection exits 0.
+#                 and an empty selection exits 0. A command whose test file
+#                 cannot be read that way (an option after `bash`, a path
+#                 that is no file under the repo root) is never dropped: it
+#                 runs under every LIST, `none` too, and is named on stderr.
 #   --list        print the commands this run would start, in start order,
 #                 and exit without running them
 #   TEST_JOBS     parallel jobs (default: nproc)
@@ -129,22 +132,27 @@ say() { if [ "$LIST" -eq 1 ]; then echo "$1" >&2; else echo "$1"; fi; }
 if [ "$ONLY" != all ]; then
   ALL_N=$(wc -l <"$CMDS.raw")
   python3 - "$CMDS.raw" "$ROOT" "$ONLY" >"$CMDS.only" <<'PY'
-import re, sys
+import os, re, sys
 root, spec = sys.argv[2], sys.argv[3]
+unread = []
 want = [p for p in re.split(r"[\s,]+", spec) if p and p != "none"]
 test_path = re.compile(r"(?:^|\s)(?:bash|python3 -m pytest)\s+(\S+)")
 for line in open(sys.argv[1]):
     cmd = line.rstrip("\n")
     m = test_path.search(cmd)
-    if not m:
-        continue
-    path = m.group(1)
+    path = m.group(1) if m else ""
     if path.startswith(root + "/"):
         path = path[len(root) + 1:]
     while path.startswith("./"):
         path = path[2:]
-    if any(path == w or (w.endswith("/") and path.startswith(w)) for w in want):
+    if not os.path.isfile(os.path.join(root, path)):
+        unread.append(cmd)
         print(cmd)
+    elif any(path == w or (w.endswith("/") and path.startswith(w)) for w in want):
+        print(cmd)
+if unread:
+    print(f"run-tests.sh: --only cannot read the test file of {len(unread)} command(s); they run:", file=sys.stderr)
+    print("\n".join("  " + c for c in unread), file=sys.stderr)
 PY
   mv "$CMDS.only" "$CMDS.raw"
   say "=== run-tests: --only '$ONLY' keeps $(wc -l <"$CMDS.raw") of $ALL_N commands ==="

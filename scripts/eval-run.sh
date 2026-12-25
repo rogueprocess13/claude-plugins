@@ -282,14 +282,17 @@ AFTER="$(fingerprint)"
 [ "$BEFORE" = "$AFTER" ] || REASONS+=("the group's prompt material changed during the run")
 
 # Kept workspaces hold a copy of the plugin and its synced lib; they are only
-# needed for grading. Only this run's own directories are removed.
+# needed for grading. Only this run's own directories are removed: a path
+# that resolves (`..`, links) to anything but a direct child of RUN_TMP stays.
 if [ "${EVAL_KEEP:-}" != 1 ] && [ -s "$R" ]; then
   while IFS= read -r t; do
     k="${t%/out/trace.jsonl}"
     case "$k" in
     "$RUN_TMP"/claude-eval-*)
-      chmod -R u+rwx "$k" 2>/dev/null || true
-      rm -rf "$k"
+      if [ "$(dirname -- "$(realpath -m -- "$k")")" = "$(realpath -m -- "$RUN_TMP")" ]; then
+        chmod -R u+rwx "$k" 2>/dev/null || true
+        rm -rf "$k"
+      fi
       ;;
     esac
   done < <(jq -r '.cases[].arms.with[]?.tracePath // empty' "$R" 2>/dev/null)
