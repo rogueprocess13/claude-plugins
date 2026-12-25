@@ -133,6 +133,8 @@ Schema-Version tolerance ensures forward compatibility: a future version higher 
 
 The `## Branch Directive` block lives **only on the parent epic**. It is never copied into child ticket bodies. This prevents silent desynchronization: if the directive were copied and the epic later edited, every child would carry a stale copy with no arbiter to detect the drift. Children resolve the directive at pipeline start by reading the parent's current description, so an epic edit takes effect immediately.
 
+An edit of **Branch** after work has started splits the epic: children already merged stay on the old branch and later children target the new one, so the integration pull request opens without the earlier work. `ensure_epic_branch` prints one stderr line when the description's branch differs from the one the epic manifest held (`epic-branch: epic <ID> Branch changed from '<old>' to '<new>': ...`) and then refreshes the manifest as before; it does not refuse. With `FLEET_CONTROL_FACTS` on, a looser directive change also holds the epic's children until a person confirms it (`fleet-directive-confirm.sh`).
+
 ## Examples
 
 ### Valid directive (exit 0)

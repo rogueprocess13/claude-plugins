@@ -321,6 +321,14 @@ ensure_epic_branch() {
     _cached_uat=$(get_epic_manifest_field "$epic_id" uat_policy 2>/dev/null)
     _cached_merge=$(get_epic_manifest_field "$epic_id" merge_policy 2>/dev/null)
 
+    # A changed branch name splits the epic: children already merged stay on
+    # the old branch, later ones target the new one. Said once, here, before
+    # the refresh makes the two copies equal again.
+    if [ -n "$_cached_branch" ] && [ -n "${_DIRECTIVE_BRANCH:-}" ] &&
+      [ "$_cached_branch" != "$_DIRECTIVE_BRANCH" ]; then
+      echo "epic-branch: epic $epic_id Branch changed from '$_cached_branch' to '$_DIRECTIVE_BRANCH': work already merged into the old branch is not on the new one" >&2
+    fi
+
     if [ "$_cached_branch" != "${_DIRECTIVE_BRANCH:-}" ] ||
       [ "$_cached_uat" != "$_norm_uat" ] ||
       [ "$_cached_merge" != "${_DIRECTIVE_MERGE_POLICY:-}" ]; then

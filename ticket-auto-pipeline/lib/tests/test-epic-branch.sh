@@ -1563,6 +1563,39 @@ test_ensure_epic_branch_refreshes_on_drift() {
 }
 _run "ensure_epic_branch refreshes the manifest on directive drift" test_ensure_epic_branch_refreshes_on_drift
 
+# An edit of the directive's Branch after work started splits the epic over
+# two branches (children already merged stay on the old one). The refresh
+# still happens; the run says so once, on stderr, with both names.
+test_ensure_epic_branch_warns_when_the_branch_name_changed() {
+  _setup_fixture
+  local repos_root err_first err_same err_changed branch
+  repos_root=$(mktemp -d)
+
+  err_first=$(REPOS_ROOT="$repos_root" MOCK_DESCRIPTION="$MOCK_EPIC_DESC" \
+    ensure_epic_branch "CRE-100" "$FIXTURE_REPO" 2>&1 >/dev/null)
+  err_same=$(REPOS_ROOT="$repos_root" MOCK_DESCRIPTION="$MOCK_EPIC_DESC" \
+    ensure_epic_branch "CRE-100" "$FIXTURE_REPO" 2>&1 >/dev/null)
+  err_changed=$(REPOS_ROOT="$repos_root" MOCK_DESCRIPTION="${MOCK_EPIC_DESC//epic\/test-branch/epic\/test-branch-v2}" \
+    ensure_epic_branch "CRE-100" "$FIXTURE_REPO" 2>&1 >/dev/null)
+  branch=$(REPOS_ROOT="$repos_root" get_epic_manifest_field "CRE-100" branch 2>/dev/null)
+  rm -rf "$repos_root"
+
+  # The first write (nothing cached yet) and a run with no change say nothing.
+  if grep -q "Branch changed" <<<"$err_first$err_same"; then
+    echo "  a first run or an unchanged run warned: $err_first$err_same" >&2
+    return 1
+  fi
+  [ "$(grep -c "epic-branch: epic CRE-100 Branch changed from 'epic/test-branch' to 'epic/test-branch-v2'" <<<"$err_changed")" -eq 1 ] || {
+    echo "  expected one warning that names both branches, got: $err_changed" >&2
+    return 1
+  }
+  [ "$branch" = "epic/test-branch-v2" ] || {
+    echo "  the manifest must still be refreshed, got branch '$branch'" >&2
+    return 1
+  }
+}
+_run "ensure_epic_branch warns once when the directive's branch name changed" test_ensure_epic_branch_warns_when_the_branch_name_changed
+
 test_ensure_epic_branch_no_rewrite_when_no_drift() {
   _setup_fixture
   local repos_root
