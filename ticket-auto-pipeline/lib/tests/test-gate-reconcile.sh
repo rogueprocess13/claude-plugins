@@ -174,7 +174,9 @@ for c in simple openspec missing-openspec; do
   _restore_logs
   nrc=0
   new=$(_new_prep 2>/dev/null) || nrc=$?
-  NEW_LOGS=$(_logs)
+  # The fetch record is new in the script (the next reconcile's boundary);
+  # the pre-extraction steps wrote none.
+  NEW_LOGS=$(_logs | sed '/|GATE|reconcile|info|fetched newest=/d')
   _same "$c: exit code" "$orc" "$nrc"
   _same "$c: printed values" "$(_mask <<<"$old" | sed '/^$/d')" "$(_mask <<<"$new" | sed '/^$/d')"
   _same "$c: pipeline + heartbeat logs" "$OLD_LOGS" "$NEW_LOGS"
@@ -187,6 +189,17 @@ grep -qx 'RECONCILE_N=2' <<<"$out" && _ok "prep: cycle counts distinct numbers" 
 grep -qx -- '- \[needs-human\] Which API version?' <<<"$out" && ! grep -q 'Old one\|agent-resolvable' <<<"$out" &&
   _ok "prep: only unstruck needs-human questions" || _ko "prep: questions: $out"
 grep -q '^- 2026-11-02T10:00:00Z|alice|Use the v2 API\|alice' <<<"$out" && _ok "prep: unprocessed comment listed" || _ko "prep: comments: $out"
+# Every fetch is recorded with the tracker's time of its newest comment, and
+# the next reconcile starts after it only once this cycle has finished.
+[ "$(grep -c '|GATE|reconcile|info|fetched newest=2026-11-02T10:00:00Z$' "$WS/logs/$TID-pipeline.log")" = 1 ] &&
+  _ok "prep: the fetch is recorded with the newest comment's time" || _ko "prep: fetch record: $(cat "$WS/logs/$TID-pipeline.log")"
+out3=$(_new_prep)
+grep -q '|alice|' <<<"$out3" && _ok "prep: an unfinished cycle's comments are shown again" || _ko "prep: unfinished cycle: $out3"
+echo "2026-11-02T11:00:00Z|GATE|reconcile|done|cycle#2 held: unprocessed_comments" >>"$WS/logs/$TID-pipeline.log"
+out3=$(_new_prep)
+grep -qx 'LAST_RECONCILE_AT: 2026-11-02T10:00:00Z' <<<"$out3" && ! grep -q '|alice|' <<<"$out3" &&
+  _ok "prep: a finished cycle's fetch is the next boundary" || _ko "prep: finished cycle: $out3"
+sed -i '$d' "$WS/logs/$TID-pipeline.log"
 # The shapes the reapprove gate's counter reads are shown to the agent too.
 sed -i 's/^## Open Questions$/## Open Questions (3)\n1. [needs-human] Which table?\n- **Q2:** [needs-human] Which tenant?/' "$WS/$TID--fix/notes.md"
 out2=$(_new_prep)

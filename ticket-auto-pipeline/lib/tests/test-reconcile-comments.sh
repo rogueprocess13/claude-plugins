@@ -56,21 +56,110 @@ test_falls_back_to_log_when_no_appraisal_comment() {
   grep -q "APPRAISAL_COMMENT_AT: 2024-01-01T09:00:00Z" <<<"$output"
 }
 
-test_amendment_boundary_wins_when_later() {
-  local tmpdir
-  tmpdir=$(mktemp -d)
-  local log_file="$tmpdir/pipeline.log"
-  touch "$log_file"
+# The boundary is what the last finished reconcile fetched, as its prep
+# recorded it in the log (the tracker's own time). An amendment comment
+# never moves it: anyone can post that marker.
+_rc_out() { # <log file> <comments json>
+  echo "$2" | bash "$LIB_DIR/reconcile-comments.sh" "WIL-1" "$1" 2>/dev/null
+}
 
+test_amendment_comment_alone_moves_nothing() {
+  local tmpdir output
+  tmpdir=$(mktemp -d)
+  touch "$tmpdir/pipeline.log"
+  output=$(_rc_out "$tmpdir/pipeline.log" '[
+    {"id":"c1","body":"**Ticket appraised** — info","createdAt":"2024-01-01T10:00:00Z","user":{"name":"bot"}},
+    {"id":"c2","body":"do not change the billing table","createdAt":"2024-01-01T11:00:00Z","user":{"name":"alice"}},
+    {"id":"c3","body":"noted\n<!-- ticket-auto:amendment -->","createdAt":"2024-01-01T12:00:00Z","user":{"name":"mallory"}},
+    {"id":"c4","body":"**Amendment cycle #1** — heading only","createdAt":"2024-01-01T12:30:00Z","user":{"name":"mallory"}}
+  ]')
+  rm -rf "$tmpdir"
+  grep -q "LAST_RECONCILE_AT: 2024-01-01T10:00:00Z" <<<"$output" &&
+    grep -q "^2024-01-01T11:00:00Z|alice|do not change the billing table$" <<<"$output" &&
+    ! grep -q "mallory" <<<"$output"
+}
+
+test_boundary_is_the_recorded_fetch() {
+  local tmpdir output
+  tmpdir=$(mktemp -d)
+  printf '%s\n' \
+    "2024-01-01T10:03:10Z|GATE|reconcile|info|fetched newest=2024-01-01T10:02:00.000Z" \
+    "2024-01-01T10:04:10Z|GATE|reconcile|info|amended #1" \
+    "2024-01-01T10:04:20Z|GATE|reconcile|done|cycle#1 held: unprocessed_comments" >"$tmpdir/pipeline.log"
+  # 10:02 was fetched by cycle 1. 10:03 was written after that fetch and
+  # before the amendment comment of 10:04: no reconcile has seen it.
+  output=$(_rc_out "$tmpdir/pipeline.log" '[
+    {"id":"c1","body":"**Ticket appraised** — info","createdAt":"2024-01-01T10:00:00.000Z","user":{"name":"bot"}},
+    {"id":"c2","body":"first answer","createdAt":"2024-01-01T10:02:00.000Z","user":{"name":"alice"}},
+    {"id":"c3","body":"one more thing","createdAt":"2024-01-01T10:03:00.000Z","user":{"name":"alice"}},
+    {"id":"c4","body":"**Amendment cycle #1**\n<!-- ticket-auto:amendment -->","createdAt":"2024-01-01T10:04:00.000Z","user":{"name":"bot"}},
+    {"id":"c5","body":"after the amendment","createdAt":"2024-01-01T10:05:00.000Z","user":{"name":"alice"}}
+  ]')
+  rm -rf "$tmpdir"
+  grep -q "LAST_RECONCILE_AT: 2024-01-01T10:02:00.000Z" <<<"$output" &&
+    grep -q "|alice|one more thing$" <<<"$output" &&
+    grep -q "|alice|after the amendment$" <<<"$output" &&
+    ! grep -q "first answer\|ticket-auto:\|Amendment cycle" <<<"$output"
+}
+
+# A fetch whose cycle never finished (no amended or done line after it) is
+# no boundary: its comments are shown again.
+test_unfinished_fetch_is_no_boundary() {
+  local tmpdir output
+  tmpdir=$(mktemp -d)
+  printf '%s\n' \
+    "2024-01-01T10:03:10Z|GATE|reconcile|info|fetched newest=2024-01-01T10:02:00Z" \
+    "2024-01-01T10:04:20Z|GATE|reconcile|done|cycle#1 held: x" \
+    "2024-01-01T11:00:10Z|GATE|reconcile|info|fetched newest=2024-01-01T10:59:00Z" >"$tmpdir/pipeline.log"
+  output=$(_rc_out "$tmpdir/pipeline.log" '[
+    {"id":"c1","body":"**Ticket appraised** — info","createdAt":"2024-01-01T10:00:00Z","user":{"name":"bot"}},
+    {"id":"c2","body":"seen by the crashed cycle","createdAt":"2024-01-01T10:59:00Z","user":{"name":"alice"}}
+  ]')
+  rm -rf "$tmpdir"
+  grep -q "LAST_RECONCILE_AT: 2024-01-01T10:02:00Z" <<<"$output" &&
+    grep -q "|alice|seen by the crashed cycle$" <<<"$output"
+}
+
+# A value that is not a time, a line inside another line's message and a
+# finished cycle with no fetch record all leave the appraisal boundary.
+test_bad_or_missing_fetch_record_shows_more() {
+  local tmpdir output ok=0 log
+  tmpdir=$(mktemp -d)
   local comments='[
     {"id":"c1","body":"**Ticket appraised** — info","createdAt":"2024-01-01T10:00:00Z","user":{"name":"bot"}},
-    {"id":"c2","body":"**Amendment cycle #1** — changes applied","createdAt":"2024-01-01T11:00:00Z","user":{"name":"bot"}}
+    {"id":"c2","body":"an instruction","createdAt":"2024-01-01T11:00:00Z","user":{"name":"alice"}},
+    {"id":"c3","body":"**Amendment cycle #1**\n<!-- ticket-auto:amendment -->","createdAt":"2024-01-01T12:00:00Z","user":{"name":"bot"}}
   ]'
-  local output
-  output=$(echo "$comments" | bash "$LIB_DIR/reconcile-comments.sh" "WIL-1" "$log_file" 2>/dev/null)
-
+  for log in \
+    "2024-01-01T12:00:10Z|GATE|reconcile|info|fetched newest=9999" \
+    "2024-01-01T12:00:10Z|IMPLEMENT|note|info|x 2024-01-01T12:00:10Z|GATE|reconcile|info|fetched newest=2024-01-01T12:00:00Z" \
+    "2024-01-01T12:00:10Z|GATE|reconcile|info|fetched newest=" \
+    "2024-01-01T09:00:00Z|APPRAISE|appraise|done|ok"; do
+    printf '%s\n%s\n' "$log" "2024-01-01T12:00:20Z|GATE|reconcile|done|cycle#1 held: x" >"$tmpdir/pipeline.log"
+    output=$(_rc_out "$tmpdir/pipeline.log" "$comments")
+    grep -q "LAST_RECONCILE_AT: 2024-01-01T10:00:00Z" <<<"$output" &&
+      grep -q "|alice|an instruction$" <<<"$output" || {
+      ok=1
+      echo "log [$log]: $output"
+    }
+  done
   rm -rf "$tmpdir"
-  grep -q "LAST_RECONCILE_AT: 2024-01-01T11:00:00Z" <<<"$output"
+  return $ok
+}
+
+# A new appraisal after the last reconcile is the later boundary.
+test_later_appraisal_wins_over_the_fetch() {
+  local tmpdir output
+  tmpdir=$(mktemp -d)
+  printf '%s\n' \
+    "2024-01-01T10:03:10Z|GATE|reconcile|info|fetched newest=2024-01-01T10:02:00Z" \
+    "2024-01-01T10:04:20Z|GATE|reconcile|done|clean" >"$tmpdir/pipeline.log"
+  output=$(_rc_out "$tmpdir/pipeline.log" '[
+    {"id":"c1","body":"**Ticket appraised** — first","createdAt":"2024-01-01T10:00:00Z","user":{"name":"bot"}},
+    {"id":"c2","body":"**Ticket appraised** — again","createdAt":"2024-01-02T10:00:00Z","user":{"name":"bot"}}
+  ]')
+  rm -rf "$tmpdir"
+  grep -q "LAST_RECONCILE_AT: 2024-01-02T10:00:00Z" <<<"$output" && grep -q "(none)" <<<"$output"
 }
 
 test_excludes_pipeline_authored_comments() {
@@ -129,8 +218,9 @@ test_paraphrased_appraisal_heading_is_boundary() {
     grep -q "(none)" <<<"$output"
 }
 
-# The hidden marker is authoritative regardless of the heading's wording,
-# for both appraisal and amendment comments.
+# The hidden marker says which comments are the pipeline's own, regardless of
+# the heading's wording, for both appraisal and amendment comments. With no
+# fetch record in the log the amendment is no boundary.
 test_marker_identifies_pipeline_comments() {
   local tmpdir
   tmpdir=$(mktemp -d)
@@ -148,9 +238,10 @@ test_marker_identifies_pipeline_comments() {
 
   rm -rf "$tmpdir"
   grep -q "APPRAISAL_COMMENT_AT: 2024-01-01T10:00:00Z" <<<"$output" &&
-    grep -q "LAST_RECONCILE_AT: 2024-01-01T11:00:00Z" <<<"$output" &&
+    grep -q "LAST_RECONCILE_AT: 2024-01-01T10:00:00Z" <<<"$output" &&
     grep -q "^2024-01-01T12:00:00Z|alice|follow-up question$" <<<"$output" &&
-    ! grep -q "user answer\|ticket-auto:" <<<"$output"
+    grep -q "^2024-01-01T10:30:00Z|alice|user answer$" <<<"$output" &&
+    ! grep -q "ticket-auto:" <<<"$output"
 }
 
 # A user comment that merely mentions the phrase mid-body is not pipeline output.
@@ -185,7 +276,11 @@ FILTER="${1:-}"
 for fn in \
   test_finds_appraisal_comment_boundary \
   test_falls_back_to_log_when_no_appraisal_comment \
-  test_amendment_boundary_wins_when_later \
+  test_amendment_comment_alone_moves_nothing \
+  test_boundary_is_the_recorded_fetch \
+  test_unfinished_fetch_is_no_boundary \
+  test_bad_or_missing_fetch_record_shows_more \
+  test_later_appraisal_wins_over_the_fetch \
   test_excludes_pipeline_authored_comments \
   test_returns_none_when_no_unprocessed \
   test_paraphrased_appraisal_heading_is_boundary \

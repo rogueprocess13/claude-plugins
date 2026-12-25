@@ -38,8 +38,9 @@
 #   OPEN_QUESTIONS=<n>
 #   RECONCILE_DECISION=hold | clean-recorded | clean
 #     hold            post the amendment, re-claim, hold
-#     clean-recorded  answers recorded: post the amendment comment (moves the
-#                     reconcile boundary past them) WITHOUT re-claim, then pass
+#     clean-recorded  answers recorded: post the amendment comment (the
+#                     record of them for the people on the ticket) WITHOUT
+#                     re-claim, then pass
 #     clean           nothing to record, pass
 #   HOLD_REASON=unanswered_questions | unprocessed_comments | both joined by +
 #               | reconcile_decide_error (bad or missing arguments; a notes

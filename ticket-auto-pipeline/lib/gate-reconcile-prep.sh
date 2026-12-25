@@ -26,6 +26,9 @@
 #    Normalized, then run through reconcile-comments.sh. With
 #    LINEAR_API_KEY the tracker description is written to
 #    <ticket-dir>/artifacts/tracker-description.md for Step 8.
+#    Every such fetch is recorded: GATE|reconcile|info|fetched newest=<the
+#    tracker's createdAt of the newest comment read, or empty>. That record,
+#    not an amendment comment, is where the next reconcile starts.
 # 6. The unstruck `[needs-human]` and `[agent-assumed]` bullets of notes.md
 #    `## Open Questions` (reconcile-decide.sh --list: the same lines that
 #    script counts). In effective mode `auto` (the log's, lib/autonomy.sh)
@@ -180,6 +183,12 @@ fi
 
 if [ -z "$_gr_file" ]; then
   RECONCILE_OUTPUT=$(bash "$_GR_DIR/reconcile-comments.sh" "$TID" "$TAP_LOG" <<<"$COMMENTS_JSON")
+  # What this fetch read: the tracker's time of its newest comment. The
+  # next reconcile starts after it once this cycle has finished
+  # (reconcile-comments.sh); written after the boundary above was read.
+  _gr_newest=$(jq -r '[.[] | .createdAt | select(type == "string")] | max // ""' <<<"$COMMENTS_JSON" 2>/dev/null) || _gr_newest=""
+  [[ "$_gr_newest" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$ ]] || _gr_newest=""
+  bash "$_GR_DIR/plog.sh" GATE reconcile info "fetched newest=${_gr_newest}"
 fi
 
 # Only unstruck [needs-human] and [agent-assumed] bullets reach the gate;
