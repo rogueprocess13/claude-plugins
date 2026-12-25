@@ -49,7 +49,7 @@ Then, before Step 5 releases the lock, run the helper once for each repository t
 bash ~/.claude/skills/lib/verify-ac-tags.sh run {TICKET-ID} --repo-path "{repo path}" --branch "{branch}" --out "{ticket-dir}/artifacts" --test "{test name 1}" --test "{test name 2}"
 ```
 
-`{repo path}` is the repository under `REPOS_ROOT`, not a worktree: the helper finds or creates the verify worktree itself. `{branch}` is the ticket's branch (as in Step 1.6a3, also in build-only). The run comes last: a test command may rebuild files the running stack serves.
+`{repo path}` is the repository under `REPOS_ROOT`, never a worktree. `{branch}` is the ticket's branch (as in Step 1.6a3). In build-only mode add `--resync` (no Step 1.6 ran). The run comes last: a test command may rebuild files the running stack serves.
 
 Read the output. `UNIT_RUN` says what ran and where the log is. Each `UNIT_TEST` line carries a name, `pass` or `fail`, and the reason:
 
