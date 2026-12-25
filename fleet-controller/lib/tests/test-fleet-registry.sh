@@ -201,6 +201,40 @@ test_fence_generation_lower_blocked() {
 
 # ── Run all tests ──────────────────────────────────────────────────────────────────
 
+# A fence or a caller generation that is not a whole number is refused, as
+# the live rule does (ticket-auto-pipeline/lib/fence-check.sh, exit 10):
+# never "allowed".
+test_fence_malformed_value_is_superseded() {
+  local sd ok=0
+  sd=$(_setup_state_dir)
+  echo '{"fenced_generation":"x"}' >"${sd}/CRE-207-fence"
+  fence_is_superseded "CRE-207" "1" "$sd" || {
+    echo "a fence generation that is not a number was allowed" >&2
+    ok=1
+  }
+  echo 'not json' >"${sd}/CRE-208-fence"
+  fence_is_superseded "CRE-208" "1" "$sd" || {
+    echo "a fence file that does not parse was allowed" >&2
+    ok=1
+  }
+  fence_write "CRE-209" "2" "$sd"
+  fence_is_superseded "CRE-209" "abc" "$sd" || {
+    echo "a caller generation that is not a number was allowed" >&2
+    ok=1
+  }
+  fence_is_superseded "CRE-209" "" "$sd" || {
+    echo "an empty caller generation was allowed" >&2
+    ok=1
+  }
+  # Leading zeros are decimal, as in the live rule.
+  if fence_is_superseded "CRE-209" "09" "$sd"; then
+    echo "generation 09 > fenced 2 should be allowed" >&2
+    ok=1
+  fi
+  rm -rf "$sd"
+  return "$ok"
+}
+
 FILTER="${1:-}"
 
 for fn in \
@@ -216,7 +250,8 @@ for fn in \
   test_fence_current_generation_permitted \
   test_fence_no_fence_unrestricted \
   test_fence_clear \
-  test_fence_generation_lower_blocked; do
+  test_fence_generation_lower_blocked \
+  test_fence_malformed_value_is_superseded; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
 done
