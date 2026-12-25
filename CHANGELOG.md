@@ -19,7 +19,7 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 
 ## 0.230.7 (2026-12-25)
 
-fleet-controller 0.146.7 (version only). The gates, the approval prompt and gate reconcile do what their docs say.
+fleet-controller 0.146.7. The gates, the approval prompt and gate reconcile do what their docs say.
 
 - **A simple ticket whose policy approval cannot be read back is held.** In `semi-auto` mode such a ticket is held with `POLICY_APPROVAL_NOT_RECORDED` and no longer passes the gate.
 - **Gate reconcile holds on every open question shape.** It holds on every shape the reapprove gate counts (numbered, starred, bold label, loose heading), and shows them to the agent.
