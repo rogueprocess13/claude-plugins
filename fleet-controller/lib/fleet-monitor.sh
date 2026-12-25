@@ -131,7 +131,18 @@ _spawn_queue_write() {
     --argjson generation "$((restarts + 1))" \
     '{tid: $tid, reason: $reason, timestamp: $timestamp, restarts: $restarts, generation: $generation}')
 
-  echo "$entry" >>"$queue_file"
+  # Under the queue's own lock: fleetd and _spawn_queue_consume rewrite the
+  # queue by read, then rename, under it, and an append beside that is lost.
+  # The shared writer waits, tries again and dead-letters (exit 1); a ticket
+  # that already has an entry gets no second one.
+  if declare -f _fleet_queue_append >/dev/null 2>&1; then
+    _fleet_queue_append "$entry" "$queue_file" "restart-queue-contention"
+    return
+  fi
+  (
+    flock -w "${FLEET_QUEUE_LOCK_TIMEOUT:-5}" 9 2>/dev/null || exit 1
+    echo "$entry" >>"$queue_file"
+  ) 9>"${queue_file}.lock"
 }
 
 # Request a restart: always written to the spawn queue, which fleetd
@@ -145,7 +156,10 @@ _spawn_restart() {
   local restarts="${3:-0}"
   local workspace="${4:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
 
-  _spawn_queue_write "$tid" "$reason" "$restarts" "$workspace"
+  if ! _spawn_queue_write "$tid" "$reason" "$restarts" "$workspace"; then
+    fl_write "WARN" "queue" "restart of ${tid} not queued: the spawn queue lock stayed busy"
+    return 1
+  fi
   echo "PENDING:spawn tid=${tid} reason=${reason} (queued for fleetd; monitor does not start workers)"
 }
 
@@ -351,7 +365,7 @@ fleet_monitor_cycle() {
           if wz_view "${workspace}/${tid}-pipeline.log" &&
             command grep -q "META|fleet-restart-marker|info|restart-intent" "$_WZ_PATH" 2>/dev/null; then
             fl_write "INFO" "monitor" "Spawning restart for ${tid}"
-            _spawn_restart "$tid" "auto-restart" 0 "$workspace" >&2
+            _spawn_restart "$tid" "auto-restart" 0 "$workspace" >&2 || true
           fi
         fi
       else

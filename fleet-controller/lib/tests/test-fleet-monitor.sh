@@ -191,6 +191,58 @@ test_spawn_queue_multiple_entries() {
   [ "$count" -eq 2 ]
 }
 
+# The restart entry is written under the queue's own lock, as every other
+# writer does: fleetd rewrites the queue by read, then rename, under that
+# lock, and an entry appended beside it is lost. While another process holds
+# the lock nothing is appended; past the retries the entry goes to the
+# dead-letter file and the caller is told.
+test_spawn_queue_write_takes_the_queue_lock() {
+  local tmpdir rc=0 ok=0
+  tmpdir=$(mktemp -d)
+  local queue_file="${tmpdir}/fleet-test-lock-spawn-queue.jsonl"
+  local dead_file="${tmpdir}/fleet-test-lock-spawn-queue-dead-letter.jsonl"
+  # This shell holds the lock for the whole call (a lock belongs to the open
+  # file, so the function's own open of the lock file has to wait).
+  exec 8>"${queue_file}.lock"
+  flock 8
+  (
+    export FLEET_INSTANCE_ID="test-lock" FLEET_STATE_DIR="$tmpdir"
+    export FLEET_QUEUE_LOCK_TIMEOUT=1 FLEET_QUEUE_MAX_RETRIES=1 FLEET_LOG_FILE=/dev/null
+    source "$LIB_DIR/fleet-monitor.sh"
+    _spawn_restart "TEST-42" "auto-restart" 0 "$tmpdir" >"$tmpdir/out" 2>&1
+  ) || rc=$?
+  exec 8>&-
+  [ "$rc" -ne 0 ] || {
+    echo "the restart request reported success with the lock held" >&2
+    ok=1
+  }
+  [ ! -s "$queue_file" ] || {
+    echo "appended with the lock held: $(cat "$queue_file")" >&2
+    ok=1
+  }
+  grep -q '"tid":"TEST-42"' "$dead_file" 2>/dev/null || {
+    echo "no dead-letter entry" >&2
+    ok=1
+  }
+  if grep -q "PENDING:spawn" "$tmpdir/out" 2>/dev/null; then
+    echo "said PENDING for an entry that is not in the queue" >&2
+    ok=1
+  fi
+  # With the lock free the entry lands, once for one ticket.
+  (
+    export FLEET_INSTANCE_ID="test-lock" FLEET_STATE_DIR="$tmpdir"
+    source "$LIB_DIR/fleet-monitor.sh"
+    _spawn_restart "TEST-42" "auto-restart" 0 "$tmpdir" >/dev/null 2>&1
+    _spawn_restart "TEST-42" "auto-restart" 0 "$tmpdir" >/dev/null 2>&1
+  )
+  [ "$(grep -c '"tid":"TEST-42"' "$queue_file" 2>/dev/null)" = "1" ] || {
+    echo "queue with the lock free: $(cat "$queue_file" 2>/dev/null)" >&2
+    ok=1
+  }
+  rm -rf "$tmpdir"
+  return "$ok"
+}
+
 # ── Interactive mode tests ─────────────────────────────────────────────────────
 
 # PO-2: an interactive session used to get only an ACTION:spawn-restart line
@@ -451,6 +503,7 @@ for fn in \
   test_spawn_queue_writes_valid_json \
   test_spawn_queue_has_required_fields \
   test_spawn_queue_multiple_entries \
+  test_spawn_queue_write_takes_the_queue_lock \
   test_interactive_mode_restart_is_queued \
   test_namespaced_stop_file_uses_instance_id \
   test_monitor_loop_exits_on_namespaced_stop_file \
