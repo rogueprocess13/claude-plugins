@@ -813,6 +813,35 @@ class Gate(unittest.TestCase):
                     (again.facts_of(TID)['approval'] or (f.NONE,))[0],
                     f.POLICY)
 
+    def test_a_gate_held_for_an_unreleased_key_observes_no_approval(self):
+        # The same gate with a person's approval in the manifest: the
+        # answer is `mismatch`, so the drain records no `human-observed`
+        # approval and no `approval-observed` note, now or after a restart.
+        for gates in ((2,), (2, 3)):
+            with self.subTest(gates=gates):
+                env = _env(self)
+                rec = _started(env, 'auto')
+                env.manifest = {'stage': 'Approve', 'approved': True,
+                                'approval_provenance': 'human'}
+                for gen in gates:
+                    self.assertEqual(
+                        rec.gate(TID, 'entry-gate', 0, gen, 'STEP_2_5',
+                                 env.obs()),
+                        'mismatch')
+                    rec.drain_once()
+                self.assertEqual(len(_open_keys(rec)), 2)
+                self.assertEqual(rec.facts_of(TID)['approval'],
+                                 (f.NONE, None))
+                self.assertEqual(
+                    env.notes_of(f.TOPIC_APPROVAL_OBSERVED), [])
+                self.assertEqual(env.facts_file()['CONTROL_APPROVAL'],
+                                 'none')
+                again = _recorder(env)
+                again.drain_once()
+                self.assertEqual(
+                    (again.facts_of(TID)['approval'] or (f.NONE,))[0],
+                    f.NONE)
+
     def test_released_keys_leave_today_s_rule(self):
         # Released: today's rule over the open bullets applies again (a
         # person's approval in the manifest passes it).

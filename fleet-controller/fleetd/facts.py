@@ -7190,9 +7190,12 @@ class Recorder:
             manifest = self._manifest(tid)
         except Exception:  # noqa: BLE001
             manifest = None
-        if (isinstance(manifest, dict)
+        if (isinstance(manifest, dict) and not unreleased
                 and manifest.get('approval_provenance') == HUMAN
                 and manifest.get('approved') is True):
+            # Never for a gate `_gate_now` answered `mismatch` for an open
+            # key: a manifest approval does not pass it, so none is
+            # observed. Otherwise:
             # The gate accepted a person's manifest approval (D5): `human`
             # when the ledger holds the person's terminal decision for this
             # plan, else an `approval-observed` note and `human-observed`.

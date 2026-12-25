@@ -1627,7 +1627,9 @@ read and the new records are not all its own appends.
 and `CONTROL_OPEN_KEYS` (the open keys' prefixes, comma-separated). The
 entry gate, the reapprove gate and `gate-check.sh --mode implement` hold on
 a value above 0 in every mode, and a manifest approval does not pass it;
-fleetd's own gate answer is `mismatch` (counted as `gate_unreleased_hold`).
+fleetd's own gate answer is `mismatch` (counted as `gate_unreleased_hold`),
+and for such a gate fleetd records no approval: no policy record, and no
+`human-observed` for a person's approval in the manifest.
 Otherwise today's rule over the open bullets applies. A question a worker
 adds after a person's approval therefore gates; an edit of `notes.md` after
 an approval does not (release is by key, not by plan content).
