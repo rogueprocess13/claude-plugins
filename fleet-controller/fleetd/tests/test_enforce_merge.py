@@ -32,7 +32,9 @@ from fleetd.tests import test_auto_merge_supervisor as am  # noqa: E402
 
 TID = am.TID
 DAY = 86400
-MERGE = 'pr merge 12 --repo acme/web --squash --auto'
+# merge-at-reviewed-commit: bound to the reviewed commit, never --auto.
+MERGE = ('pr merge 12 --repo acme/web --squash --match-head-commit '
+         + '%040d' % 12)
 
 
 def setUpModule():

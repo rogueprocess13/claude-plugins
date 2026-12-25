@@ -226,7 +226,7 @@ The preamble writes the env file into the scratch folder; a worker can write it.
 |---|---|---|
 | `gate-check.sh`, implement mode (the log's name) | yes | `ticket_env_read`, names `TAP_LOG` and `LOG_FILE` |
 | `verify-carry.sh` | yes, inside `router-step.sh` post-spawn for VERIFY | `ticket_env_read`, names `REPOS_ROOT`, `WIKI_ROOT`, `TICKET_ID`, `TAP_LOG` |
-| `auto-merge.sh` | by the manual router; fleetd has its own reader (`orchestration.gather_merge_inputs`) | `ticket_env_read`, the nine names in `_AM_ENV_NAMES` |
+| `auto-merge.sh` | by the manual router; fleetd has its own reader (`orchestration.gather_merge_inputs`) | `ticket_env_read`, the ten names in `_AM_ENV_NAMES` |
 | `ticket-env.sh` | no: it is what a worker sources to read its own file | left |
 | `operator-root.sh` | no: a person at a terminal (`approve.sh`, `reject.sh`, `regression-ack.sh`) | left |
 | `regression-risk.sh` (the `check` command), `gate-reconcile-prep.sh`, `gate-reconcile-finish.sh`, `verify-ac-tags.sh` (two), `ai-context-prep.sh`, `pre-fix-fails.sh` | no: an agent runs each | left, `worker-only` |
@@ -294,9 +294,8 @@ Every row that names `FLEET_CONTROL_FACTS` holds only with the setting on; it is
 
 ## 7. Other open items
 
-- **No head match at merge.** `gh pr merge` is called without `--match-head-commit` (before slice 5 too): a commit pushed between fleetd's live read and GitHub's merge is merged with it.
-  A merge that fleetd retries after a deferral (slice 5 review fixes) can run at STEP_5_5 or later, so it can merge commits that a comment reconcile pushed after the review and that no reviewer saw.
-- **Armed merge.** `gh pr merge --squash --auto` leaves GitHub's auto-merge armed. A later supersede, stop, cancel or `PR_FEEDBACK_EXHAUSTED` does not disarm it.
+- **Head match at merge (closed, fleet 0.142.0, pipeline 0.226.0).** Every pipeline merge is bound to the commit the PR review recorded (`META|pr-reviewed`): `gh pr merge --match-head-commit <commit>`, or `-f sha=` for a set, and the head and base are read once more right before the call. A merge that fleetd retries after a deferral, at STEP_5_5 or later, finds a commit that a comment reconcile pushed after the review and does not merge it: the merge is given up and a person is told (no new review starts from a retry). In the run itself a moved head or base goes back to the PR review (`META|rereview`, at most `PR_REREVIEW_MAX`, then `REVIEW_HEAD_UNSTABLE`). Left open: the record is a log line a worker can write. With `FLEET_CONTROL_FACTS` on, fleetd's own `reviewed` fact (stored at the review's reap, filled in by fleetd's read) must agree with it; with the setting off the log alone decides. For this one release a log with no record at all merges at the live head with `META|merge-rule|warn|reviewed-commit-unrecorded` (owner's decision D1, option A), but only when its latest review run was made by a pipeline before 0.226.0; a newer run (its `META|version` or `META|version-change` line, or the `META|pr-reviewed|info|begin` marker Step 3 writes), or one whose version cannot be read, goes back to review. Open debt: the version and the marker are worker-written lines like the record itself, so a worker that writes an old version line and no marker still gets the warn merge; with `FLEET_CONTROL_FACTS` on there is no warn merge.
+- **Armed merge (closed, same release).** No pipeline merge uses `gh pr merge --auto` any more; checks are read for the reviewed commit and the merge is made now. A merge armed by an older release stays armed on GitHub until it fires or a person disarms it.
 - **Merge before the feedback check.** `run_auto_merge` runs before `pr-feedback-check`, so a person's comment that arrives late is read after the merge call.
 - **Association is not permission.** The feedback check routes on `authorAssociation` (`OWNER`, `MEMBER`, `COLLABORATOR`). A `MEMBER` may have read access only.
 - **Worker merge.** The PR-review worker still holds a merge tool (`mcp__plugin_github_github__merge_pull_request` in `ticket-pr-review-agent`, and `gh` in its Bash). fleetd records `observed: merged by worker` and cannot refuse it. The control-facts merge rule (slice 5, fleet 0.111.0) governs the scripted merge paths only (`pr-merge-gate.sh`, `auto-merge.sh`, `run_auto_merge`): an agent that calls the tool directly is not stopped. Open until Phase 13, when the worker loses the merge credential.
@@ -574,3 +573,11 @@ Limits:
 - `FLEET_SCRIPT_ROOT` is unset.
 
 Until that start-up check exists, nothing on this page is a protection: fleetd and its workers are one Linux user.
+
+### 13e. Who answered a hold (fleet-controller 0.145.0)
+
+A ticket that waits on a person's answer is released by a tracker comment that quotes the hold id. fleetd cannot see who typed a comment; it sees only the tracker user. By default it ignores every comment by the owner of `LINEAR_API_KEY`, because fleetd and every worker post with that key.
+
+- Default (`FLEET_HOLD_ACCEPT_KEY_OWNER` unset): a release needs a comment by another tracker user. A deployment where the person and the key are the same tracker user gets no release by comment; give the pipeline its own tracker user.
+- `FLEET_HOLD_ACCEPT_KEY_OWNER=true`: a comment by the key's owner counts, unless it is fleetd's own request. A worker can post such a comment, so the release is not proof of a person's act. The release detail says `key owner`. This is an opt-in for a deployment that accepts the limit, not a second safe mode.
+- Not solved by either: a real proof that a person answered. That needs an answer path a worker cannot use (the dashboard of a managed fleetd is one; `approve.sh`'s terminal check is another model).

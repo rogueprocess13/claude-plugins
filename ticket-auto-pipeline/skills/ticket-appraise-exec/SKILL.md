@@ -376,7 +376,7 @@ Post a comment via the Linear access strategy (bash `save_comment` when `LINEAR_
 {If any Open Questions bullet is tagged `[needs-human]`, append this line directly after the Open Questions block:}
 ⚠️ Answer the `[needs-human]` question(s) above in a comment before approving, or gate-reconcile holds it again.
 {If the assumptions command below prints anything, append this block; else omit it:}
-**Assumptions made** (the agent's own decisions, each quoting the ticket; in this release they still hold the ticket until a person answers them):
+**Assumptions made** (the pipeline goes on with these in `auto` mode; reject the pull request if one is wrong. A changed criterion waits for a person's merge):
 {the command's output, verbatim}
 
 **Next step:**

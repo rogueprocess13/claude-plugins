@@ -1434,9 +1434,15 @@ _auto_held() {
     "$tmpdir/repos/.ticket-auto/initiatives/INIT-1/tickets/$tid/planner" "$tmpdir/$tid--test"
   echo "INIT-1" >"$tmpdir/repos/.ticket-auto/initiatives/_index/${tid}.initiative"
   printf '# Fix\n- [ ] change it\n' >"$tmpdir/$tid--test/simple-fix.md"
+  cp "$SCRIPT_DIR/fixtures/assumed/context.md" "$tmpdir/$tid--test/context.md"
   {
     printf '# Notes\n\n## Complexity\n**Score:** complex\n\n'
-    [ -z "$question" ] || printf '## Open Questions\n- [needs-human] which tenant owns the table?\n\n'
+    case "$question" in
+    "") ;;
+    assumed) printf '## Open Questions\n%s\n\n' "$_AH_ASSUMED" ;;
+    assumed-bad) printf '## Open Questions\n%s\n\n' "${_AH_ASSUMED/change the footer component only/relax the permission check}" ;;
+    *) printf '## Open Questions\n- [needs-human] which tenant owns the table?\n\n' ;;
+    esac
     printf '## Session Log\n'
   } >"$tmpdir/$tid--test/notes.md"
   [ "$prov" = "none" ] || extra="{\"approved\":true,\"approval_provenance\":\"$prov\"}"
@@ -1548,6 +1554,16 @@ test_auto_plan_changed_hold_routes_to_entry_gate() {
   _ah_expect STEP_2_5 "auto, PLAN_CHANGED hold, unbound approval" auto human unbound plan-changed || return 1
   # A person approved the plan as it stands: their release, as before.
   _ah_expect STEP_3_5 "auto, PLAN_CHANGED hold, then a valid approval" auto human bound plan-changed
+}
+
+# agent-assumed-questions (slice B): an open-question hold whose only items
+# are [agent-assumed] ones the check now finds valid goes back to the entry
+# gate; a demoted item, a [needs-human] one, or another mode stays held.
+_AH_ASSUMED='- [agent-assumed] Which footer file? **Decision:** change the footer component only. **Basis:** "The lantern panel footer component and its test." (Scope). **AC change:** none'
+test_auto_open_question_hold_with_valid_assumption_routes_to_entry_gate() {
+  _ah_expect STEP_2_5 "auto, open-question hold, the item now valid" auto none bound question assumed || return 1
+  _ah_expect GATE_STILL_HELD "auto, open-question hold, the item demoted" auto none bound question assumed-bad || return 1
+  _ah_expect GATE_STILL_HELD "semi-auto, open-question hold, the item valid" semi-auto none bound question assumed
 }
 
 test_auto_open_question_and_other_holds_stay_held() {
@@ -2078,6 +2094,7 @@ for fn in \
   test_autonomy_is_the_strictest_line \
   test_auto_complex_hold_routes_to_entry_gate \
   test_auto_plan_changed_hold_routes_to_entry_gate \
+  test_auto_open_question_hold_with_valid_assumption_routes_to_entry_gate \
   test_auto_open_question_and_other_holds_stay_held \
   test_semi_auto_and_manual_complex_hold_stays_held \
   test_auto_later_hold_is_not_hidden_by_earlier_pass \

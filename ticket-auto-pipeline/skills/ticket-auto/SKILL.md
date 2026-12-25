@@ -113,7 +113,7 @@ exit <exit-code>
 
 `pipeline-finalize.sh` handles: postmortem analysis (fail-soft, timeout 60s), outcome derivation from log evidence (not exit code alone), and tail-check idempotency (F10: only skips if outcome IS the last log line — prevents stale outcomes from crash-resume blocking fresh writes).
 
-**Covered exit paths:** gate-stop, gate-held, VERIFY_EXHAUSTED, PR_FEEDBACK_EXHAUSTED, router-error, STEP_6 completion. Fleet-killed pipelines use the fleet-side trigger (`fleet-controller/lib/fleet-intervene.sh`).
+**Covered exit paths:** gate-stop, gate-held, VERIFY_EXHAUSTED, PR_FEEDBACK_EXHAUSTED, REVIEW_HEAD_UNSTABLE, router-error, STEP_6 completion. Fleet-killed pipelines use the fleet-side trigger (`fleet-controller/lib/fleet-intervene.sh`).
 
 ### :rotating_light: CRITICAL — Agent isolation requirement
 
@@ -230,8 +230,7 @@ Parse the `DETECT_RESUME_RESULT` block and set all routing variables:
 bash ~/.claude/skills/lib/plog.sh --log-file "{LOG_FILE}" META recovery info "Resuming from {RESUME_STEP}"
 ```
 
-**Before the recovery log entry, rehydrate the branch env vars from `detect-resume.sh` output** — on a crash-recovery the router does not re-run `resolve_branch_context`. The branch decisions were written to `META|branch-context` by the Step 0.1 preamble and are now in the `DETECT_RESUME_RESULT` block as `BASE_BRANCH`, `INTEGRATION_BRANCH`, `BRANCH_SOURCE`,
-`UAT_POLICY`, `MERGE_POLICY`. Write them back to the env file so sub-agents see branch vars even on resume — `AUTONOMY` is rehydrated too, from the same `DETECT_RESUME_RESULT` block (it comes from `META|autonomy|info|`, not branch-context, but needs the same resume-time re-export or a resumed pipeline's `ticket-pr-review` spawn would merge unconditionally):
+**Before the recovery log entry, rehydrate the branch env vars from `detect-resume.sh` output** — on a crash-recovery the router does not re-run `resolve_branch_context`. The Step 0.1 preamble wrote them to `META|branch-context`; they are in the `DETECT_RESUME_RESULT` block (the branch fields, `UAT_POLICY`, `MERGE_POLICY`, `TICKET_ENV`). Write them back to the env file so sub-agents see branch vars even on resume — `AUTONOMY` is rehydrated too, from the same `DETECT_RESUME_RESULT` block (it comes from `META|autonomy|info|`, not branch-context, but needs the same resume-time re-export or a resumed pipeline's `ticket-pr-review` spawn would merge unconditionally):
 
 ```bash
 if [ -n "{BASE_BRANCH}" ] || [ -n "{TICKET_BRANCH}" ]; then
@@ -252,16 +251,15 @@ if [ -n "{BASE_BRANCH}" ] || [ -n "{TICKET_BRANCH}" ]; then
     FROM_PLANNED="{FROM_PLANNED}" \
     BASE_BRANCH="{BASE_BRANCH}" \
     INTEGRATION_BRANCH="{INTEGRATION_BRANCH}" \
-    TICKET_BRANCH="{TICKET_BRANCH}" \
+    TICKET_BRANCH="{TICKET_BRANCH}" BRANCH_SOURCE="{BRANCH_SOURCE}" TICKET_ENV="{TICKET_ENV}" \
     UAT_POLICY="{UAT_POLICY}" \
     AUTONOMY="{AUTONOMY}" \
     MERGE_POLICY="{MERGE_POLICY}"
 fi
 ```
 
-The guard `[ -n "{BASE_BRANCH}" ] || [ -n "{TICKET_BRANCH}" ]` skips this on
-legacy logs that predate branch-context. `spawn_write_env` is idempotent — the
-env file is regenerated with the same values.
+The guard skips legacy logs that predate branch-context. `spawn_write_env` is
+idempotent — the env file is regenerated with the same values.
 
 ---
 
@@ -665,9 +663,25 @@ header — do not re-derive any part of it here. Exit 0 merged, 3 skipped, 4 `gh
 all three continue to STEP_5. An unmerged PR is a human's to look at, never a reason to fail a
 finished ticket. `{COMPLEXITY}` comes from `DETECT_RESUME_RESULT`.
 
+Exit 5: the pull request is not at the commit the review saw (a push or a base change after it).
+`rereview.sh mark` writes `META|rereview|info|<owner/repo>#<n> reason=<code> cycle=<k>`; then
+spawn the STEP_4_6 PR review again (no pr-iterate, no implement) and, after its terminal entry
+and a passing verdict, run this block again. Past `PR_REREVIEW_MAX` (default 2) re-reviews it
+writes `META|gate-stop|fail|REVIEW_HEAD_UNSTABLE` instead and the run stops.
+
 ```bash
+AM_RC=0
 bash "${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/auto-merge.sh" \
-  --complexity "{COMPLEXITY}" "{TICKET_ID}" "{LOG_FILE}" || true
+  --complexity "{COMPLEXITY}" "{TICKET_ID}" "{LOG_FILE}" || AM_RC=$?
+if [ "$AM_RC" -eq 5 ]; then
+  RR_RC=0
+  bash ~/.claude/skills/lib/rereview.sh mark "{TICKET_ID}" --log-file "{LOG_FILE}" || RR_RC=$?
+  if [ "$RR_RC" -eq 2 ]; then
+    bash ~/.claude/skills/lib/pipeline-finalize.sh "{TICKET_ID}" 1 "{LOG_FILE}" || true
+    exit 1
+  fi
+  # RR_RC 0: go back to STEP_4_6 (PR review). Any other: continue to STEP_5.
+fi
 ```
 
 ### STEP_5 — Document + Wiki Maintenance
@@ -731,9 +745,11 @@ spawn_agent_post TICKET_ID={TICKET-ID} RESULT=done MSG="cycle#$(({PR_FEEDBACK_CY
 
 ### STEP_6 — Report
 
-Merge what is left of a multi-repo ticket (#1075; nothing for any other), then the retro auto-trigger check (bash only):
+Merge what is left of a multi-repo ticket (#1075), or a single pull request whose checks were still running at the merge (its latest skip is `CHECKS_PENDING`), then the retro auto-trigger check (bash only). An exit 5 here leaves the pull request for a person:
 ```bash
-bash ~/.claude/skills/lib/auto-merge.sh --set-only --complexity "{COMPLEXITY}" "{TICKET_ID}" "{LOG_FILE}" || true
+AM_ONLY=--set-only
+grep '|META|pr-auto-merge|skip|' "{LOG_FILE}" | tail -1 | grep -q '|skip|CHECKS_PENDING:' && AM_ONLY=
+bash ~/.claude/skills/lib/auto-merge.sh $AM_ONLY --complexity "{COMPLEXITY}" "{TICKET_ID}" "{LOG_FILE}" || true
 bash ~/.claude/skills/lib/router-step.sh retro-check --log-file "{LOG_FILE}" --hb-log-file "{HB_LOG_FILE}"
 ```
 

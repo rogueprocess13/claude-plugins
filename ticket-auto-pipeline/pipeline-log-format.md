@@ -177,6 +177,9 @@ ticket has no epic directive at all, which is a different signal from an epic ex
 declaring `manual`. `ticket-pr-review` Step 6b reads `merge-policy` (alongside the pipeline's
 `autonomy`) to decide whether it may merge a passing PR directly.
 
+`env` (pipeline 0.228.0) is last: the ticket's environment branch (manifest `env`, else one
+`env:<branch>` label), empty for most tickets. An older line without it reads as empty.
+
 ### UAT policy decision entry
 
 Written at the UAT-vs-Done routing decision (`ticket-pr-review` Step 6a), and by
@@ -248,6 +251,43 @@ echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|mode-change|warn|auto (was semi-auto)"
 The mode is the strictest `META|autonomy` line (`lib/autonomy.sh`; none is `manual`). A
 stricter new mode also appends `META|autonomy|info|<new>` after `mode-change`.
 
+### Reviewed commit entries (merge-at-reviewed-commit)
+
+PR review Step 4 (`pr-set.sh diff --record`) writes one record per pull request it read, from
+git and GitHub, never from agent text:
+
+```bash
+echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|pr-reviewed|info|acme/app#12 <40-hex commit> develop" >> "$LOG_FILE"
+```
+
+A review run starts at the latest `PR-REVIEW|find-pr|start` line and ends at the first
+`PR-REVIEW|pr-review|done|` or `fail|` after it; the last record of a pull request in that run
+counts. Every pipeline merge is bound to that commit, and one that is not at it skips with
+`META|pr-auto-merge|skip|<code>: …` (`pr-merge-gate.sh`: `PR-REVIEW|merge-decision|done|blocked:
+<code>`): `REVIEWED_HEAD_MOVED`, `REVIEWED_BASE_MOVED` and `REVIEWED_COMMIT_UNRECORDED` (no
+record of the latest review run for it) go back to review; `REVIEWED_HEAD_UNREADABLE` is a
+plain skip. Checks read for that commit: `CHECKS_PENDING` (still running after
+`AUTO_MERGE_CHECKS_WAIT_SEC`), `CHECKS_FAILING`, `CHECKS_UNREADABLE`.
+
+Before the PR review runs again, the router (`lib/rereview.sh mark`) or fleetd writes:
+
+```bash
+echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|rereview|info|acme/app#12 reason=REVIEWED_HEAD_MOVED cycle=1" >> "$LOG_FILE"
+```
+
+`cycle` counts these lines after a person's start point. Past `PR_REREVIEW_MAX` (default 2) the
+ticket stops with `META|gate-stop|fail|REVIEW_HEAD_UNSTABLE: <pr> moved off its reviewed commit
+after <n> re-reviews (<code>)`. `ITERATION` does not count a re-review.
+
+Step 3 also writes `META|pr-reviewed|info|begin` (not a record). For this one release (owner's
+decision D1, option A) a log with no `META|pr-reviewed` line at all, whose review run a pipeline
+before 0.226.0 made (the last `META|version` or `version-change` line at or before the run's end;
+none or unreadable counts as new), merges at the live head and says so:
+
+```bash
+echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|merge-rule|warn|reviewed-commit-unrecorded: merged at the live head" >> "$LOG_FILE"
+```
+
 ### Blockers and starts (dispatch-faults-everywhere)
 
 - `META|blockers|warn|open: <ids>`: a hand run (`NEW_RUN=true`, not a fleetd worker) of a ticket
@@ -288,6 +328,8 @@ Gate-warn codes:
 - `RETURN_INCOMPLETE` — `- [ ]` boxes left in tasks.md or simple-fix.md's
   `## Completion Checklist` (`return-completeness-check.sh`). In enforce mode a `gate-stop`
   triggering `IMPLEMENT_RETRY` (max 2).
+- `ENV_NOTE_MISSING` — `info`: a changed environment repo lacks a valid
+  `env-notes/<repo>/<branch>.md` (`lib/env-notes.sh`).
 - `COMPLETION_CHECKLIST_MISSING` — simple-fix.md has no `## Completion Checklist`.
   Treated as `error` (exit 2); needs re-appraisal.
 - `AC_DRIFT_AT_GATE`/`_AT_VERIFY`/`AC_DRIFT_UNKNOWN` — tracker vs `context.md` ACs (`lib/ac-drift.sh`).
@@ -602,6 +644,10 @@ severity (`none`, `invalid` or one of the four words) and `effective` is the one
 text. `META|review-notes|warn|notes.md not updated` means `review-notes.sh write` failed; the
 review went on.
 
+### Environment tickets (environment-branches)
+
+`lib/env-tickets.sh` writes `META|env-tickets|done|<owner/repo>#<n> <repo>:<branch>=<TID>|skipped,...` once per merged pull request into a work branch, `skip|...` (note `Applies: no`, another base, two-user control) and `fail|<repo>:<branch> attempt=<k>/3|final: <why>`; after `META|outcome` they go to `runs.jsonl` (`kind:"env-tickets"`). An environment ticket logs `env=<branch>` in `META|branch-context` and `IMPLEMENT|env-carry|done|<repo> picked=<n> skipped=<m>` (`env-carry.sh`).
+
 ### runs.jsonl — post-outcome evidence channel (Branch B, Commercial Evidence MVP)
 
 `META|outcome` stays the pipeline log's contractual last line (both terminal
@@ -613,7 +659,7 @@ truth, human approval, cost (Branch C) — is recorded instead in
 pipeline logs. Nothing in this capability ever appends to the pipeline log
 past `META|outcome`.
 
-Four event kinds, one writer each, folded by consumers on `tid`/`run_id`:
+Five event kinds, one writer each, folded by consumers on `tid`/`run_id`:
 
 ```bash
 # run — lib/run-summary.sh's run_summary_json, appended once per run by
@@ -629,6 +675,8 @@ Four event kinds, one writer each, folded by consumers on `tid`/`run_id`:
 # approval (approved_plan, else last_approval) or LINEAR_API_KEY is set.
 # human_actions/comment_words: null without a key or on a failed fetch.
 {"kind":"human","tid":"CRE-40","run_id":"CRE-40-2026-09-05T18:00:00Z-4821","approved_by":"Jane","approved_at":"2026-09-05T17:55:00Z","approval_provenance":"human","approval_state":"cleared","human_actions":2,"comment_words":37,"observed_at":"2026-09-05T18:10:01Z"}
+
+# env-tickets — lib/env-tickets.sh: {kind, tid, line: "META|env-tickets|…", at}.
 
 # cost — Branch C (fleet-controller), not written by this branch.
 ```
@@ -953,11 +1001,13 @@ echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|assumption|info|No archived-record gui
 Questions item that `lib/assumed-question.sh check --log-demoted` demotes
 (agent-assumed-questions D4), written once per key and reason. `<key>` is 12 hex,
 `<reason>` one of `shape`, `unreadable`, `source`, `quote-short`, `denied-topic`,
-`ac-unknown`, `quote-not-found`, `late`, `over-cap`. A demoted item counts as an open
-question. Readers tell the two forms apart by the status: `warn` lines are this
-machine shape; `info` lines are the free-text note above. A later release adds
-`META|assumption|info|<key> ac=<n or -> source=<source>` at the entry gate pass that
-records a valid item.
+`ac-unknown`, `quote-not-found`, `ac-twice`, `late`, `over-cap`. A demoted item counts
+as an open question.
+
+`META|assumption|info|<key> ac=<n or -> source=<source>` — written once per valid
+item by the entry gate pass in `auto` mode that records it (0.227.0), with the outbox
+event `assumption-recorded` `{key, ac, source}` (idem `<tid>:assumption:<key>`). Readers
+tell this shape from the free-text note above by its first word: 12 hex.
 
 ### ADR-gate entries (adr-governance-gate)
 
@@ -1072,6 +1122,9 @@ echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|gate-stop|fail|<CODE>" >> "$LOG_FILE"
 | Code | Meaning |
 |------|---------|
 | `EXEC_NO_ARTIFACT` | Exec phase produced no artifact file (Phase 2) |
+| `ENV_REPO_REFUSED` | An environment ticket would change a repo other than its environment repo (`env-carry.sh repo-check`) |
+| `ENV_CHERRY_PICK_CONFLICT` | `env-carry.sh apply`: a carried commit conflicts; aborted, a person resolves it |
+| `ENV_CARRY_UNREADABLE` | `env-carry.sh apply`: no readable `env_carry` or no environment |
 | `COMPLEXITY_ARTIFACT_MISMATCH` | Complexity label and artifact type disagree (Phase 2) |
 | `CRITIQUE_NOT_RUN` | Check 2.5: `APPRAISE\|critique\|start` logged but notes.md has no `## Readiness Critique` (the critique died) |
 | `LINEAR_FETCH_FAILED` | Entry-gate `get_issue` failed or returned an unparseable payload. Reached only after `GATE_FETCH_MAX_ATTEMPTS` (default 3) consecutive holds (see "Gate fetch-attempt entries"); earlier attempts hold. `_gate_reapprove` still gate-stops on the first failure, never conflated with `APPROVAL_REVOKED` |

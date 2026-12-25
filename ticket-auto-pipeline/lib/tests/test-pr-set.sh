@@ -52,7 +52,7 @@ _setup() {
 #!/usr/bin/env bash
 echo "\$*" >>"$WS/calls"
 case "\$1 \$2" in
-"pr view") cat "$WS/gh/\${5/\//_}_\$3" ;;
+"pr view") f="$WS/gh/\${5/\//_}_\$3"; [ ! -e "\$f.after" ] || [ ! -e "$WS/viewed" ] || f="\$f.after"; : >"$WS/viewed"; case "\$*" in *--jq*) jq -r '.headRefOid + " " + .baseRefName' "\$f" ;; *) cat "\$f" ;; esac ;;
 "pr diff") echo "gh diff of \$5#\$3" ;;
 "api "*) [ ! -e "$WS/gh/no-comment" ] || ! grep -q "\$2" "$WS/gh/no-comment" ;;
 *) exit 1 ;;
@@ -212,6 +212,100 @@ test_the_review_records_the_commits_it_read() {
   [ "$RC" = 0 ] && grep -q "|o/api#7 $sha develop\$" "$WS/log" || ok=0
   _teardown
   [ "$ok" = 1 ]
+}
+# ── One pull request (merge-at-reviewed-commit, design D2) ─────────────────
+# _one [state] [cross] [head] [oid] — a ticket with one worktree (o/app) and
+# no set; GitHub's answer for o/app#5.
+_one() {
+  _setup
+  _wt app
+  local sha
+  sha=$(git -C "$WS/root/.ticket-auto/worktrees/T-1/app" rev-parse feat/x)
+  printf '{"state":"%s","baseRefName":"develop","headRefName":"%s","headRefOid":"%s","isCrossRepository":%s}\n' \
+    "${1:-OPEN}" "${3:-feat/x}" "${4:-$sha}" "${2:-false}" >"$WS/gh/o_app_5"
+  ONE_SHA="$sha"
+  ONE_WT="$WS/root/.ticket-auto/worktrees/T-1/app"
+}
+test_one_pull_request_records_the_commit_it_prints() {
+  _one
+  local ok=1
+  _ps diff --record --pr o/app:5 --worktree "$ONE_WT"
+  [ "$RC" = 0 ] && [ "$(head -1 <<<"$OUT")" = "=== o/app#5 $ONE_SHA develop ===" ] &&
+    grep -q '^+change in app' <<<"$OUT" &&
+    [ "$(grep -c '|META|pr-reviewed|' "$WS/log")" = 1 ] &&
+    grep -q "|META|pr-reviewed|info|o/app#5 $ONE_SHA develop\$" "$WS/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+test_one_pull_request_refusals_write_no_record() {
+  local ok=1 c
+  for c in fork closed head; do
+    case "$c" in
+    fork) _one OPEN true ;;
+    closed) _one CLOSED ;;
+    head) _one OPEN false feat/other ;;
+    esac
+    _ps diff --record --pr o/app:5 --worktree "$ONE_WT"
+    [ "$RC" = 1 ] && ! grep -q pr-reviewed "$WS/log" || {
+      echo "  $c: rc $RC" >&2
+      ok=0
+    }
+    _teardown
+  done
+  [ "$ok" = 1 ]
+}
+test_one_pull_request_head_moved_during_the_read() {
+  local ok=1
+  # GitHub's head is not the fetched ref, also after one more read.
+  _one OPEN false feat/x "$(printf '%040d' 7)"
+  _ps diff --record --pr o/app:5 --worktree "$ONE_WT"
+  [ "$RC" = 1 ] && grep -q 'the head moved during the review; read the diff again' "$WS/err" &&
+    ! grep -q pr-reviewed "$WS/log" || ok=0
+  _teardown
+  # The second read agrees with the fetched ref: recorded.
+  _one OPEN false feat/x "$(printf '%040d' 7)"
+  sed "s/$(printf '%040d' 7)/$ONE_SHA/" "$WS/gh/o_app_5" >"$WS/gh/o_app_5.after"
+  _ps diff --record --pr o/app:5 --worktree "$ONE_WT"
+  [ "$RC" = 0 ] && grep -q "|o/app#5 $ONE_SHA develop\$" "$WS/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+test_one_pull_request_without_a_worktree_reads_github_before_and_after() {
+  local ok=1 sha
+  _one
+  _ps diff --record --pr o/app:5
+  [ "$RC" = 0 ] && grep -q '^gh diff of o/app#5' <<<"$OUT" && grep -q "|o/app#5 $ONE_SHA develop\$" "$WS/log" || ok=0
+  _teardown
+  _one
+  sha=$(printf '%040d' 8)
+  sed "s/$ONE_SHA/$sha/" "$WS/gh/o_app_5" >"$WS/gh/o_app_5.after"
+  _ps diff --record --pr o/app:5
+  [ "$RC" = 1 ] && grep -q 'the head moved during the review' "$WS/err" && ! grep -q pr-reviewed "$WS/log" || ok=0
+  _teardown
+  # A worktree whose branches cannot be fetched takes the same path.
+  _one
+  echo 1 >"$WS/fetch-rc"
+  _ps diff --record --pr o/app:5 --worktree "$ONE_WT"
+  [ "$RC" = 0 ] && grep -q '^gh diff of o/app#5' <<<"$OUT" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+test_one_pull_request_append_failure_exits_1() {
+  local ok=1
+  _one
+  chmod 444 "$WS/log"
+  _ps diff --record --pr o/app:5 --worktree "$ONE_WT"
+  [ "$RC" = 1 ] && grep -q 'the reviewed commit was not recorded' "$WS/err" || ok=0
+  chmod 644 "$WS/log"
+  _teardown
+  [ "$ok" = 1 ]
+}
+test_one_pull_request_bad_pair_is_usage() {
+  _one
+  _ps diff --record --pr 'o/app#5'
+  local rc="$RC"
+  _teardown
+  [ "$rc" = 2 ]
 }
 test_usage_is_2() {
   _setup

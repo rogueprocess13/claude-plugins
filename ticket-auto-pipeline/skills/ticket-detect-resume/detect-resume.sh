@@ -254,6 +254,41 @@ if [ -s "$LOG_VIEW" ] && declare -f plan_review_state >/dev/null 2>&1; then
   PLAN_REVIEW=$(plan_review_state "$LOG_FILE" 2>/dev/null || echo off)
 fi
 
+# _rereview_due <LOG> — merge-at-reviewed-commit (design D6): whether the
+# PR review runs again. True when the latest `META|pr-auto-merge|skip|` line
+# after the last passing PR-review terminal has a re-review code
+# (REVIEWED_HEAD_MOVED, REVIEWED_BASE_MOVED, REVIEWED_COMMIT_UNRECORDED) and
+# either a `META|rereview` marker follows that terminal already or fewer than
+# PR_REREVIEW_MAX (default 2) markers are in the counted lines. The same rule
+# as lib/rereview.sh `check`. The counted lines are those after the start
+# point when start-point.sh is loaded, else the whole log (more counted,
+# never fewer). Never fails.
+_rereview_due() {
+  local log_view="$1" max="${PR_REREVIEW_MAX:-2}" start=0 got
+  [[ "$max" =~ ^[0-9]{1,4}$ ]] || max=2
+  if [ -n "${FLEET_START_POINT:-}" ] && declare -f start_point_line >/dev/null 2>&1; then
+    start=$(start_point_line "$TICKET_ID" "$LOG_FILE" 2>/dev/null) || start=0
+    [[ "$start" =~ ^[0-9]+$ ]] || start=0
+  fi
+  got=$(awk -F'|' -v start="$start" -v max="$max" '
+    { sub(/\r$/, "") }
+    $2 == "PR-REVIEW" && $3 == "pr-review" && $4 == "done" {
+      ok = (substr($5, 1, 2) == "OK"); code = 0; marked = 0
+    }
+    $2 == "META" && $3 == "pr-auto-merge" && $4 == "skip" && ok {
+      c = $5; sub(/:.*/, "", c)
+      code = (c == "REVIEWED_HEAD_MOVED" || c == "REVIEWED_BASE_MOVED" ||
+              c == "REVIEWED_COMMIT_UNRECORDED")
+    }
+    $2 == "META" && $3 == "rereview" && $4 == "info" {
+      if (ok) marked = 1
+      if (NR > start) count++
+    }
+    END { print ((code && (marked || count + 0 < max + 0)) ? "due" : "no") }
+  ' "$log_view" 2>/dev/null) || got=no
+  [ "$got" = due ]
+}
+
 # _reapprove_since_review <LOG> — the reapprove gate's latest result after
 # the last PR-review terminal: `held` (GATE|reapprove|fail|held: …),
 # `passed` (GATE|reapprove|done|) or `none`. Never fails (set -e/pipefail).
@@ -355,6 +390,21 @@ _last_entry_hold_text() {
   return 0
 }
 
+# _dr_assumed_only_valid — rc 0 when notes.md holds at least one open
+# question and the auto-mode count (get_open_question_count, notes-parse.sh)
+# is 0: every one is a valid `[agent-assumed]` item (only those are taken
+# off the strict count). Any read that fails: rc 1 (the ticket stays held).
+_dr_assumed_only_valid() {
+  local td strict n
+  declare -f get_open_question_count >/dev/null 2>&1 || return 1
+  td=$(resolve_ticket_dir "$TICKET_ID" "." 2>/dev/null) || return 1
+  [ -n "$td" ] && [ -f "$td/notes.md" ] || return 1
+  strict=$(get_open_needs_human_count "$td" 2>/dev/null) || return 1
+  [[ "$strict" =~ ^[1-9][0-9]*$ ]] || return 1
+  n=$(get_open_question_count "$td" auto "$LOG_FILE" 2>/dev/null) || return 1
+  [ "$n" = 0 ]
+}
+
 if [ ! -s "$LOG_VIEW" ]; then
   RESUME_STEP="STEP_1"
 else
@@ -425,6 +475,12 @@ else
     # route to STEP_4_6 (re-review; a still-WARN verdict then enters the
     # pr-iterate sub-loop, bounded by the ITERATION counter below) instead of
     # skipping straight to Document + merge on an unresolved WARN (#407).
+    RESUME_STEP="STEP_4_6"
+  elif grep -q '^[^|]*|PR-REVIEW|pr-review|done|' "$LOG_VIEW" &&
+    _rereview_due "$LOG_VIEW"; then
+    # merge-at-reviewed-commit (D6): the merge found the pull request off
+    # its reviewed commit; the PR review runs again (no pr-iterate, no
+    # implement), and the merge after it.
     RESUME_STEP="STEP_4_6"
   elif grep -q '^[^|]*|PR-REVIEW|pr-review|done|' "$LOG_VIEW"; then
     # PR status check: closed without a merge → STEP_6, open with human
@@ -889,6 +945,13 @@ if [ "$RESUME_STEP" = "GATE_HELD" ]; then
         _dr_hold_text=$(_last_entry_hold_text "$LOG_VIEW")
         case "$_dr_hold_text" in
         "held: complex ticket" | "held: PLAN_CHANGED_SINCE_APPROVAL"*) _DR_AUTO_ROUTE="STEP_2_5" ;;
+        "held: open [needs-human] question(s) ("[0-9]*)
+          # agent-assumed-questions (slice B): every question left is an
+          # [agent-assumed] item the check now finds valid (a hold from
+          # before 0.227.0, or an item a person mended). The entry gate
+          # decides again; this only routes there.
+          ! _dr_assumed_only_valid || _DR_AUTO_ROUTE="STEP_2_5"
+          ;;
         esac
       fi
     fi
@@ -897,7 +960,7 @@ if [ "$RESUME_STEP" = "GATE_HELD" ]; then
       hb_gate "resume-point" "ok" "reapprove gate was held; in auto mode it passed when run again — resuming at STEP_4 (re-implement)"
     elif [ "$_DR_AUTO_ROUTE" = "STEP_2_5" ]; then
       RESUME_STEP="STEP_2_5"
-      hb_gate "resume-point" "ok" "entry gate was held for complexity or a changed plan; auto mode — resuming at STEP_2_5 (entry gate)"
+      hb_gate "resume-point" "ok" "entry gate was held for complexity, a changed plan or assumptions that are now valid; auto mode — resuming at STEP_2_5 (entry gate)"
     else
       RESUME_STEP="GATE_STILL_HELD"
       if [ "$GATE_HELD_APPROVED_RC" -ne 0 ]; then
@@ -1086,6 +1149,7 @@ INTEGRATION_BRANCH=""
 BRANCH_SOURCE=""
 UAT_POLICY=""
 MERGE_POLICY=""
+TICKET_ENV=""
 TICKET_TITLE=""
 VERIFY_ATTEMPTS=0
 VERIFY_LAST=""
@@ -1104,6 +1168,8 @@ if [ -s "$LOG_VIEW" ]; then
     BRANCH_SOURCE=$(echo "$_branch_ctx" | sed -n 's/.*source=\([^;]*\).*/\1/p')
     UAT_POLICY=$(echo "$_branch_ctx" | sed -n 's/.*uat-policy=\([^;]*\).*/\1/p')
     MERGE_POLICY=$(echo "$_branch_ctx" | sed -n 's/.*merge-policy=\([^;]*\).*/\1/p')
+    # environment-branches: an older line has no env= and reads as empty.
+    TICKET_ENV=$(echo "$_branch_ctx" | sed -n 's/.*;env=\([^;]*\).*/\1/p')
   fi
 fi
 
@@ -1276,5 +1342,6 @@ DETECT_RESUME_RESULT
   RECONCILE_CYCLE:    ${RECONCILE_CYCLE}
   PR_FEEDBACK_CYCLE:  ${PR_FEEDBACK_CYCLE}
   PLAN_REVIEW:        ${PLAN_REVIEW}
+  TICKET_ENV:         ${TICKET_ENV:-}
 END_DETECT_RESUME_RESULT
 EOF

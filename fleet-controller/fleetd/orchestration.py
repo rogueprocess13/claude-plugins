@@ -47,6 +47,7 @@ from collections import namedtuple
 from pathlib import Path
 
 from fleetd import control_lines as _control_lines
+from fleetd import env_branches as _env_branches
 from fleetd import helper as _helper
 from fleetd import phase_dispatch
 from fleetd import router_step as _router_step
@@ -603,8 +604,9 @@ MergeInputs = namedtuple(
     'MergeInputs',
     'tid log_file requested mode merge_policy integration_branch complexity '
     'complex_allowed outcome review_terminal route_verdict route_source '
-    'pr_raw ticket_branch repo live sources control epic',
-    defaults=(None, None))
+    'pr_raw ticket_branch repo live sources control epic reviewed assumed '
+    'env',
+    defaults=(None, None, None, (), ''))
 MergeInputs.__doc__ = """Everything the merge rule reads, gathered once.
 
 `sources` names where each value came from (`ctx`, `env-file`, `notes`,
@@ -619,6 +621,18 @@ design D9) it is fleetd's own record for the ticket: `{'loaded', 'branch',
 the stricter of control and today's source, `ticket_branch` is the control
 `branch` record's (never `META|branch-context`), and the merge needs the
 pull request in the control set (`control_pr_check`).
+
+`assumed` (agent-assumed-questions D7, option A) is the acceptance
+criteria an assumption changed, as `assumed_ac_changed` read them: a tuple
+of criterion numbers as text (`?` for one that could not be read), `()`
+for none, None when the outbox or the ticket's notes could not be read. Anything but
+`()` is a person's merge (`ASSUMED_CHANGED_AC_PREFIX`).
+
+`env` (environment-branches, owner decision Q2) is the ticket's environment
+(`_recorded_env`: the env file's TICKET_ENV, the manifest's `env` /
+`env_carry`, the log's `env=`), '' for a ticket with none, None when the
+manifest or the log is there and cannot be read. Not '' is a person's
+merge, in every mode (`ENV_TICKET_REASON`).
 
 `epic` (auto-mode-epic-child-merge, design D5) is None for a ticket the
 epic-child rule cannot apply to. Else `{'branch', 'unavailable', 'class',
@@ -635,6 +649,12 @@ MERGE_LIVE = 'live'
 
 # Skip codes this rule adds to the ones `auto-merge.sh` writes.
 MERGE_INPUT_MISSING = 'MERGE_INPUT_MISSING'
+# agent-assumed-questions D7 (option A): the reason's first word, as
+# merge_assumption_reason (lib/branch-resolve.sh) writes it.
+ASSUMED_CHANGED_AC_PREFIX = 'assumption-changed-ac:'
+# environment-branches (owner decision Q2): the reason text of
+# merge_env_ticket_reason (lib/branch-resolve.sh), word for word.
+ENV_TICKET_REASON = 'environment ticket (env={env}) requires human merge'
 MERGE_NOT_ELIGIBLE = 'NOT_ELIGIBLE'
 PR_REVIEW_NOT_OK = 'PR_REVIEW_NOT_OK'
 
@@ -832,6 +852,110 @@ def log_pr_pair(log_file, env, lib_dir=None):
         return None
 
 
+_ASSUMED_LINE_RE = re.compile(r'ASSUMED_AC_CHANGED=((?:[0-9?]+(?:,[0-9?]+)*)?)')
+_ASSUMED_TID_RE = re.compile(r'[A-Za-z0-9][-A-Za-z0-9_]*')
+
+
+def assumed_ac_changed(tid, log_file, workspace, lib, env, cwd=None,
+                       timeout=30):
+    """`assumed-question.sh merge-check` (agent-assumed-questions D7,
+    option A): the acceptance criteria an assumption changed, read from the
+    outbox beside the log and from the ticket's notes, as the bash merge
+    rule reads them (`merge_assumption_reason`). A tuple of criterion
+    numbers as text, `?` for one that could not be read; `()` for none;
+    None when the script is missing, fails (exit 2: the outbox or the notes
+    could not be read) or answers anything but its one line. Never
+    raises."""
+    if not tid or not _ASSUMED_TID_RE.fullmatch(tid):
+        return None
+    script = Path(lib) / 'assumed-question.sh'
+    if not script.is_file():
+        return None
+    args = ['bash', str(script), 'merge-check']
+    if log_file:
+        args += ['--log-file', str(log_file)]
+    if workspace:
+        args += ['--ticket-dir', str(workspace)]
+    args.append(tid)
+    options = {'capture_output': True, 'text': True, 'timeout': timeout,
+               'env': env}
+    if cwd and Path(cwd).is_dir():
+        options['cwd'] = str(cwd)
+    try:
+        proc = _helper.run_helper('assumed-merge', args, **options)
+    except (subprocess.SubprocessError, OSError):
+        return None
+    lines = [line for line in (proc.stdout or '').splitlines() if line]
+    if proc.returncode != 0 or len(lines) != 1:
+        return None
+    match = _ASSUMED_LINE_RE.fullmatch(lines[0])
+    if match is None:
+        return None
+    return tuple(match.group(1).split(',')) if match.group(1) else ()
+
+
+def assumed_workspace(tid, roots):
+    """(folder, refused) for `assumed_ac_changed`, by the rule of bash
+    `_aq_merge_ticket_dir`: every name `{tid}--*` (any case) that is a
+    folder or a link, one or two levels under each root (links never
+    entered; one path found from two roots counts once). None: (None,
+    False). Exactly one real folder named `{tid}--[a-z0-9-]+`: (it, False).
+    Anything else (several names, a link, another slug, a configured root
+    that is missing, not a folder or cannot be read, a bad id): (None,
+    True). Only an empty root ('') is skipped."""
+    if not tid or not _ASSUMED_TID_RE.fullmatch(tid):
+        return None, True
+    prefix = f'{tid.lower()}--'  # the id is ASCII (_ASSUMED_TID_RE)
+    found = []
+
+    def scan(folder, depth):
+        with os.scandir(folder) as it:
+            entries = sorted(it, key=lambda e: e.name)
+        for entry in entries:
+            link = entry.is_symlink()
+            real_dir = not link and entry.is_dir(follow_symlinks=False)
+            # Matched broadly (any case folding); the answer must be ASCII.
+            if (link or real_dir) and \
+                    entry.name.casefold().startswith(prefix):
+                if entry.path not in found:
+                    found.append(entry.path)
+            if real_dir and depth < 2:
+                scan(entry.path, depth + 1)
+
+    try:
+        for root in roots:
+            # Only an empty (unconfigured) root is skipped: a configured one
+            # that is missing, not a folder or cannot be read is refused.
+            if not root:
+                continue
+            if not os.path.isdir(root) or not os.access(root, os.X_OK):
+                return None, True
+            scan(os.path.realpath(root), 1)
+    except OSError:
+        return None, True
+    if not found:
+        return None, False
+    if len(found) != 1:
+        return None, True
+    path = found[0]
+    name = os.path.basename(path)
+    if os.path.islink(path) or not os.path.isdir(path) or \
+            not name.isascii() or not name.lower().startswith(prefix) or \
+            not re.fullmatch(r'[A-Za-z0-9-]+', name[len(prefix):]):
+        return None, True
+    return path, False
+
+
+def assumed_reason(assumed):
+    """The reason text of the block, word for word the bash rule's."""
+    if assumed is None:
+        return (f'{ASSUMED_CHANGED_AC_PREFIX} the assumptions could not be '
+                f'read requires human merge')
+    return (f'{ASSUMED_CHANGED_AC_PREFIX} acceptance criteria '
+            f'{",".join(assumed)} changed by an assumption (not approved by '
+            f'a person) requires human merge')
+
+
 def gather_merge_inputs(ctx, lib_dir=None):
     """Read every input of the merge rule (design D6). The only function of
     the merge that reads the pipeline log, the worker's env file and notes.
@@ -914,6 +1038,14 @@ def gather_merge_inputs(ctx, lib_dir=None):
     repo_status, repo = _pr_repo(log_file, pr_raw, lib, env)
     sources['repo'] = {'one': 'log', 'ambiguous': 'ambiguous'}.get(
         repo_status, 'missing')
+    reviewed = reviewed_records(log_file)
+    repos_root = ctx.get('REPOS_ROOT') or env.get('REPOS_ROOT') or ''
+    workspace, refused = assumed_workspace(
+        tid, (ctx.get('tickets_root') or '', repos_root))
+    # An ambiguous or refused folder is never "no folder": blocked.
+    assumed = None if refused else assumed_ac_changed(
+        tid, log_file, workspace, lib, env, cwd=repos_root or None)
+    sources['assumed'] = 'script' if assumed is not None else 'unreadable'
     epic = epic_child_inputs(
         tid, log_file, requested, mode, complexity, ticket_branch, control,
         ctx.get('REPOS_ROOT') or env.get('REPOS_ROOT') or '', lib, env)
@@ -927,7 +1059,9 @@ def gather_merge_inputs(ctx, lib_dir=None):
         outcome=outcome, review_terminal=_review_terminal(log_file, tid),
         route_verdict=verdict, route_source=route_source, pr_raw=pr_raw,
         ticket_branch=ticket_branch, repo=repo, live=None, sources=sources,
-        control=control, epic=epic)
+        control=control, epic=epic, reviewed=reviewed, assumed=assumed,
+        env=_recorded_env(log_file, ctx.get('REPOS_ROOT') or '', tid,
+                          str(file_env.get('TICKET_ENV') or '').strip()))
 
 
 # ── The epic-child rule (auto-mode-epic-child-merge, design D1 and D5) ──────
@@ -955,6 +1089,9 @@ EPIC_DIRECTIVE_NOT_VERIFIED = 'control-directive-not-verified'
 # Checks of the epic child's head commit that keep the merge waiting
 # (a deferral the supervisor retries) or stop it.
 EPIC_CHECKS_FAILED = 'EPIC_CHECKS_FAILED'
+# The same for a pull request that is not an epic child
+# (merge-at-reviewed-commit, D5: CI is read for every pull request).
+CHECKS_FAILING = 'CHECKS_FAILING'
 EPIC_MERGE_BLOCKED = 'EPIC_MERGE_BLOCKED'
 
 
@@ -1251,14 +1388,84 @@ def _control_merge_inputs(recorder, tid, requested, mode, complexity,
     if verified:
         value = facts['directive'].get('integration')
         dintegration = value if isinstance(value, str) else ''
+    bext = facts.get('branch_ext')
     return (mode, complexity, complex_allowed, outcome, ticket_branch,
             {'loaded': True, 'branch': ticket_branch,
              'integration': str(branch.get('integration') or ''),
              'base': str(branch.get('base') or ''),
+             # environment-branches: `{'env', 'source'}` or None (an older
+             # log: both unknown).
+             'branch_ext': (dict(bext) if isinstance(bext, dict)
+                            and set(bext) == {'env', 'source'} else None),
              'epoch_since': since if isinstance(since, str) else '',
              'directive_verified': verified, 'merge_policy': merge_policy,
              'directive_confirmed': confirmed,
-             'directive_integration': dintegration})
+             'directive_integration': dintegration,
+             'reviewed': control_reviewed_facts(facts.get('reviewed'))})
+
+
+def control_reviewed_seen(ctx, inputs):
+    """merge-at-reviewed-commit (D7), flag on: the pull request's reviewed
+    fact once `inputs.live` holds fleetd's own read of its head commit and
+    base. When the fact is not of the review's record yet (the read the
+    review's reap planned has not landed, or the limits left it out),
+    fleetd's live read is that read: the recorder's `reviewed_seen` records
+    `match` or `stale` for the record, and `inputs.control['reviewed']` is
+    taken again. A fact already of the record stands (a first `stale` is
+    never made `match`). A recorder without the hook (an older one, a test
+    stub) changes nothing. Never raises."""
+    if inputs.control is None or not isinstance(inputs.reviewed, dict):
+        return inputs
+    recorder = ctx.get('control_facts')
+    seen = getattr(recorder, 'reviewed_seen', None)
+    live = inputs.live or {}
+    record = None
+    if _REVIEWED_NUMBER_RE.fullmatch(str(inputs.pr_raw or '')):
+        record = _reviewed_pick(inputs.reviewed, inputs.repo, inputs.pr_raw)
+    if (seen is None or record is None or not inputs.repo
+            or not _SHA_RE.fullmatch(str(live.get('oid') or ''))
+            or not _REVIEWED_NUMBER_RE_STRICT.fullmatch(str(inputs.pr_raw))):
+        return inputs
+    if control_reviewed(inputs.control, inputs.repo, inputs.pr_raw) == record:
+        return inputs
+    try:
+        seen(inputs.tid, inputs.repo, int(inputs.pr_raw), record[0],
+             record[1], str(live.get('oid')), str(live.get('base') or ''),
+             inactive_ok=bool(ctx.get('merge_retry')))
+        facts = recorder.merge_facts(inputs.tid)
+    except Exception:  # noqa: BLE001 - no fact: back to review
+        return inputs
+    if not isinstance(facts, dict):
+        return inputs
+    control = dict(inputs.control)
+    control['reviewed'] = control_reviewed_facts(facts.get('reviewed'))
+    return inputs._replace(control=control)
+
+
+def control_reviewed_facts(value):
+    """`merge_facts`' `reviewed` (merge-at-reviewed-commit, D7: fleetd's
+    own read of each pull request's head commit and base at the PR-REVIEW
+    boundary) as `control['reviewed']`: a list of `(repo, number, (commit,
+    base))` or `(repo, number, 'stale')`, in record order. An entry of
+    another shape is left out, so it never counts as a match."""
+    out = []
+    for item in value if isinstance(value, (list, tuple)) else ():
+        if not isinstance(item, (list, tuple)) or len(item) not in (3, 4):
+            continue
+        repo, number = item[0], item[1]
+        if not (isinstance(repo, str) and _REVIEWED_REPO_RE.fullmatch(repo)
+                and _REVIEWED_NUMBER_RE.fullmatch(str(number))):
+            continue
+        if len(item) == 3:
+            if item[2] == 'stale':
+                out.append((repo, str(number), 'stale'))
+            continue
+        commit, base = item[2], item[3]
+        if (isinstance(commit, str) and _SHA_RE.fullmatch(commit)
+                and isinstance(base, str)
+                and _REVIEWED_BASE_RE.fullmatch(base)):
+            out.append((repo, str(number), (commit, base)))
+    return out
 
 
 # The Merge Policy values fleetd's facts may carry (facts.MERGE_POLICIES
@@ -1444,14 +1651,33 @@ def decide_merge(inputs):
     integration pull request is one whose head is the epic branch; a ticket
     pull request that only targets it merges as usual.
 
+    An acceptance criterion an assumption changed (`inputs.assumed`, D7 of
+    agent-assumed-questions) is a person's merge, right after the mode and
+    before the epic-child rule.
+
     An epic child in `auto` mode (auto-mode-epic-child-merge, D5): while
     `inputs.live` is None the Merge Policy, class and outcome skips wait;
     with the live read `epic_child_allowed` says whether they apply at all.
+
+    Last, an open pull request merges only at the commit its passing review
+    recorded (merge-at-reviewed-commit, `reviewed_check`): a re-review code
+    (`REVIEWED_REREVIEW_CODES`) or REVIEWED_HEAD_UNREADABLE is a skip.
     """
     if not inputs.requested:
         return _skip(MERGE_INPUT_MISSING, 'autonomy')
     if inputs.mode not in AUTO_MERGE_MODES:
         return _skip(MERGE_NOT_ELIGIBLE, f'autonomy={inputs.mode or "unset"}')
+    # agent-assumed-questions D7 (option A), before the epic-child rule as
+    # in `merge_blocked_reason`: a criterion an assumption changed, or one
+    # that could not be read, is a person's merge.
+    if inputs.assumed is None or inputs.assumed:
+        return _skip('MERGE_AUTHORIZATION', assumed_reason(inputs.assumed))
+    # environment-branches (owner decision Q2), right after it as in
+    # `merge_blocked_reason`: an environment ticket waits for a person in
+    # every mode, and no epic rule or Merge Policy loosens it.
+    if inputs.env is None or inputs.env:
+        return _skip('MERGE_AUTHORIZATION', ENV_TICKET_REASON.format(
+            env='unreadable' if inputs.env is None else inputs.env))
     deferred = epic_candidate(inputs) and (
         inputs.live is None or epic_child_allowed(inputs))
     if not deferred:
@@ -1518,7 +1744,39 @@ def decide_merge(inputs):
         return MergeDecision(MERGE_OBSERVED, '', f'PR {inputs.pr_raw}')
     if state == 'CLOSED':
         return _skip('PR_CLOSED', f'PR {inputs.pr_raw} is closed')
+    # merge-at-reviewed-commit (D4): only the commit the passing review
+    # recorded, on the base it recorded. A re-review code is a skip the
+    # route sends back to the PR review (REVIEWED_REREVIEW_CODES).
+    reviewed = reviewed_check(inputs)
+    if reviewed == REVIEWED_HEAD_UNREADABLE:
+        return _skip(reviewed, f'could not read PR {inputs.pr_raw} head '
+                               f'commit')
+    if reviewed in REVIEWED_REREVIEW_CODES:
+        return _skip(reviewed, _reviewed_reason(inputs, reviewed))
     return MergeDecision(MERGE, '', f'PR {inputs.pr_raw}')
+
+
+def _reviewed_reason(inputs, code):
+    """What differs, as `auto-merge.sh` step 5a words it (fixed text, a
+    commit and branch names that passed their checks): `PR <n> head <12>
+    is not the reviewed commit <12> on <base>`, `PR <n> base <b> is not
+    the reviewed base <b>`, `PR <n> head <12> is not the commit fleetd
+    read after the review` (the record is the live pair, fleetd's own
+    fact differs) or `PR <n>: no commit recorded by the latest review`."""
+    live = inputs.live or {}
+    record = _reviewed_pick(inputs.reviewed, inputs.repo, inputs.pr_raw)
+    if code == REVIEWED_COMMIT_UNRECORDED or record is None:
+        return (f'PR {inputs.pr_raw}: no commit recorded by the latest '
+                f'review')
+    head = _sha_text(live.get('oid') or '')
+    if code == REVIEWED_BASE_MOVED:
+        return (f'PR {inputs.pr_raw} base {_ref_text(live.get("base"))} is '
+                f'not the reviewed base {_ref_text(record[1])}')
+    if record == (live.get('oid'), live.get('base')):
+        return (f'PR {inputs.pr_raw} head {head} is not the commit fleetd '
+                f'read after the review')
+    return (f'PR {inputs.pr_raw} head {head} is not the reviewed commit '
+            f'{record[0][:12]} on {_ref_text(record[1])}')
 
 
 def _policy_class_outcome_skip(inputs):
@@ -1540,18 +1798,40 @@ def _policy_class_outcome_skip(inputs):
     return None
 
 
+def env_table():
+    """`REPO_ENV_BRANCHES` of fleetd's own environment, parsed
+    (environment-branches)."""
+    return _env_branches.parse(os.environ.get('REPO_ENV_BRANCHES', ''))[0]
+
+
+def control_bases(repo, control, table=None):
+    """The bases a pull request of the ticket in `repo` may have, by the
+    control branch record (environment-branches): today's base or
+    integration branch, or, in an environment repo, the repo's own branch
+    for the ticket. Sorted."""
+    control = control or {}
+    ext = control.get('branch_ext')
+    if not (isinstance(ext, dict) and set(ext) == {'env', 'source'}):
+        ext = None
+    return sorted(_env_branches.allowed_bases(
+        repo or '', str(control.get('base') or ''),
+        str(control.get('integration') or ''),
+        ext['source'] if ext else None, ext['env'] if ext else None,
+        env_table() if table is None else table))
+
+
 def _control_live_skip(inputs):
     """FLEET_CONTROL_FACTS on (slice 5 review, S1): the live read must
     show a pull request from the ticket's own repository whose base is the
-    control branch record's base or integration branch. A value the read
-    did not give is a skip, never a merge."""
+    control branch record's base or integration branch (in an environment
+    repo: `control_bases`). A value the read did not give is a skip, never
+    a merge."""
     if inputs.live.get('cross') is not False:
         return _skip(PR_UNKNOWN,
                      f'PR {inputs.pr_raw} is from another repository, or '
                      f'that could not be read')
     control = inputs.control or {}
-    bases = [b for b in (control.get('base'), control.get('integration'))
-             if b]
+    bases = control_bases(inputs.repo, control)
     base = inputs.live.get('base') or ''
     if not bases or base not in bases:
         return _skip(PR_BASE_MISMATCH,
@@ -1590,27 +1870,27 @@ def _pr_name(inputs):
 
 
 # The fields the live read always asks for (auto-mode-epic-child-merge, D5:
-# the base too), and the extra ones with FLEET_CONTROL_FACTS on.
-_LIVE_FIELDS = 'headRefName,state,baseRefName'
+# the base too; merge-at-reviewed-commit: the head commit too), and the
+# extra ones with FLEET_CONTROL_FACTS on.
+_LIVE_FIELDS = 'headRefName,state,baseRefName,headRefOid'
 _CONTROL_LIVE_FIELDS = 'isCrossRepository,mergedAt'
 
 
 def read_pr_live(inputs, ctx, timeout=120):
-    """The pull request's head ref, state and base (`head`, `state`,
-    `base`), read from GitHub now. With FLEET_CONTROL_FACTS on
-    (`inputs.control` set) also whether it is from another repository and
-    when it was merged: `cross` (None when not a boolean) and `merged_at`.
-    For an epic child (`epic_candidate`) also `cross`, its head commit
-    (`oid`) and, once base and head fit the rule, the repository's default
-    branch (`default`, '' when it could not be read)."""
+    """The pull request's head ref, state, base and head commit (`head`,
+    `state`, `base`, `oid`; `oid` '' when it is not a string), read from
+    GitHub now. With FLEET_CONTROL_FACTS on (`inputs.control` set) also
+    whether it is from another repository and when it was merged: `cross`
+    (None when not a boolean) and `merged_at`. For an epic child
+    (`epic_candidate`) also `cross` and, once base and head fit the rule,
+    the repository's default branch (`default`, '' when it could not be
+    read)."""
     fields = _LIVE_FIELDS
     if inputs.control is not None:
         fields += ',' + _CONTROL_LIVE_FIELDS
     epic = epic_candidate(inputs)
-    if epic:
-        if 'isCrossRepository' not in fields:
-            fields += ',isCrossRepository'
-        fields += ',headRefOid'
+    if epic and 'isCrossRepository' not in fields:
+        fields += ',isCrossRepository'
     env = _item_env(ctx, {'kind': 'auto_merge'})
     out = _gh(['pr', 'view', inputs.pr_raw] + _repo_args(inputs)
               + ['--json', fields], timeout, env)
@@ -1623,14 +1903,14 @@ def read_pr_live(inputs, ctx, timeout=120):
     live = {'head': str(data.get('headRefName') or ''),
             'state': str(data.get('state') or ''),
             'base': str(data.get('baseRefName') or '')}
+    oid = data.get('headRefOid')
+    live['oid'] = oid if isinstance(oid, str) else ''
     if inputs.control is not None or epic:
         cross = data.get('isCrossRepository')
         live['cross'] = cross if isinstance(cross, bool) else None
     if inputs.control is not None:
         live['merged_at'] = str(data.get('mergedAt') or '')
     if epic:
-        oid = data.get('headRefOid')
-        live['oid'] = oid if isinstance(oid, str) else ''
         branch = inputs.epic['branch']
         live['default'] = ''
         if (live['base'] == branch and live['head']
@@ -1710,6 +1990,190 @@ def epic_checks(inputs, ctx, timeout=120):
     if all(b == 'pending' for b in bad):
         return MERGE_SET_OPEN, 'its checks are still running; the merge waits'
     return EPIC_CHECKS_FAILED, 'its checks did not pass; no merge'
+
+
+# ── The reviewed commit (merge-at-reviewed-commit, design D3, D4) ──────────
+# The Python twin of `reviewed_commit` and `merge_reviewed_check`
+# (lib/branch-resolve.sh); `tests/test_reviewed_commit_parity.py` runs both
+# readers on `lib/tests/fixtures/reviewed-commit/`. Every pipeline merge is of
+# the commit the passing review recorded as `META|pr-reviewed|info|<owner/
+# repo>#<n> <commit> <base>` (written by `pr-set.sh diff --record`).
+REVIEWED_OK = 'ok'
+REVIEWED_WARN_MERGE = 'warn-merge'
+REVIEWED_HEAD_MOVED = 'REVIEWED_HEAD_MOVED'
+REVIEWED_BASE_MOVED = 'REVIEWED_BASE_MOVED'
+REVIEWED_COMMIT_UNRECORDED = 'REVIEWED_COMMIT_UNRECORDED'
+REVIEWED_HEAD_UNREADABLE = 'REVIEWED_HEAD_UNREADABLE'
+#: The codes that send the ticket back to a new PR review (design D6),
+#: never to a person.
+REVIEWED_REREVIEW_CODES = (REVIEWED_HEAD_MOVED, REVIEWED_BASE_MOVED,
+                           REVIEWED_COMMIT_UNRECORDED)
+#: What no record means (design D1, decided 2026-12-24: option A).
+#: `warn-merge` for this one release: a log with no `META|pr-reviewed` line
+#: at all merges at the live head with `REVIEWED_WARN_LINE`. The follow-up
+#: release sets `rereview`. Only a review run that an older pipeline made
+#: (`reviewed_records`' `old`) gets it; a new run with no record is
+#: REVIEWED_COMMIT_UNRECORDED. The bash twin is `_MERGE_REVIEWED_UNRECORDED`.
+REVIEWED_UNRECORDED_ACTION = REVIEWED_WARN_MERGE
+REVIEWED_WARN_LINE = ('|META|merge-rule|warn|reviewed-commit-unrecorded: '
+                      'merged at the live head')
+_REVIEWED_REPO_RE = re.compile(
+    r'[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*\Z')
+# A pull request named in a record: `<owner/repo>` and the number, split at
+# the one `\x23` (a hash sign; the literal is phase_dispatch's own).
+_PR_REF = re.compile(r'([^\x23\s]+)\x23([^\x23\s]+)')
+_REVIEWED_NUMBER_RE = re.compile(r'[0-9]+\Z')
+# A number fleetd's recorder keeps (no leading zero: `012` is not PR 12).
+_REVIEWED_NUMBER_RE_STRICT = re.compile(r'[1-9][0-9]{0,8}\Z')
+_REVIEWED_BASE_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._/-]*\Z')
+
+
+#: The first pipeline version that records the reviewed commit. A review
+#: run made by an older one is the only kind D1 option A merges with the warn
+#: line; the bash twin is `_MERGE_REVIEWED_FIRST_VERSION`.
+REVIEWED_FIRST_VERSION = (0, 226, 0)
+_VERSION_JSON_RE = re.compile(r'"ticket_auto":"([0-9]+\.[0-9]+\.[0-9]+)"')
+_VERSION_CHANGE_RE = re.compile(r'[^ ]+ -> ([0-9]+\.[0-9]+\.[0-9]+)')
+
+
+def _version_of_line(parts):
+    """`(True, 'X.Y.Z' or '')` for a version line, else `(False, '')`."""
+    if len(parts) >= 4 and parts[1:4] == ['META', 'version', 'info']:
+        found = _VERSION_JSON_RE.search('|'.join(parts[4:]))
+        return True, found.group(1) if found else ''
+    if len(parts) >= 4 and parts[1:4] == ['META', 'version-change', 'warn']:
+        found = (_VERSION_CHANGE_RE.fullmatch(parts[4])
+                 if len(parts) == 5 else None)
+        return True, found.group(1) if found else ''
+    return False, ''
+
+
+def reviewed_records(log_file):
+    """The records of the latest review run, `{'records': [(repo, number,
+    commit, base), ...], 'none': <no META|pr-reviewed line at all>, 'old':
+    <the run was provably made by a pipeline before REVIEWED_FIRST_VERSION>}`,
+    or None when the log cannot be read (through `worker_file`).
+
+    The run's version is that of the last `META|version|info|` line (its
+    `"ticket_auto":"X.Y.Z"`) or `META|version-change|warn|<a> -> X.Y.Z` line
+    at or before the run's end; no run, no such line or one whose version
+    cannot be read is not old (fail closed). The bash twin is
+    `_merge_reviewed_old_run`.
+
+    The run starts at the latest `PR-REVIEW|find-pr|start` line and ends at
+    the first `PR-REVIEW|pr-review|done|` or `fail|` terminal after it; a
+    record counts only inside it. A record has exactly five `|` fields and
+    the message `<owner/repo>#<n> <commit> <base>` (single spaces, a plain
+    repository, digits, 40 lowercase hex, one plain branch word)."""
+    text = _log_text(log_file)
+    if text is None:
+        return None
+    records, running, ended, seen = [], False, False, False
+    current, run_version = '', ''
+    for line in text.split('\n'):
+        parts = line.split('|')
+        is_version, version = _version_of_line(parts)
+        if is_version:
+            current = version
+            continue
+        if len(parts) >= 4 and parts[1] == 'PR-REVIEW':
+            if parts[2] == 'find-pr' and parts[3] == 'start':
+                records, running, ended = [], True, False
+                continue
+            if parts[2] == 'pr-review' and parts[3] in ('done', 'fail'):
+                if running and not ended:
+                    ended, run_version = True, current
+                continue
+        if len(parts) >= 3 and parts[1] == 'META' and parts[2] == 'pr-reviewed':
+            seen = True
+        if not running or ended or len(parts) != 5 or parts[1:4] != [
+                'META', 'pr-reviewed', 'info']:
+            continue
+        fields = parts[4].split(' ')
+        # `<owner/repo>#<n>` (a pull request, not a position: `_PR_REF`).
+        ref = _PR_REF.fullmatch(fields[0]) if len(fields) == 3 else None
+        if ref is None:
+            continue
+        repo, number = ref.group(1), ref.group(2)
+        commit, base = fields[1], fields[2]
+        if not (_REVIEWED_REPO_RE.fullmatch(repo)
+                and _REVIEWED_NUMBER_RE.fullmatch(number)
+                and _SHA_RE.fullmatch(commit)
+                and _REVIEWED_BASE_RE.fullmatch(base)):
+            continue
+        records.append((repo, number, commit, base))
+    version = run_version if ended else current
+    old = bool(running and version and tuple(
+        int(x) for x in version.split('.')) < REVIEWED_FIRST_VERSION)
+    return {'records': records, 'none': not seen, 'old': old}
+
+
+def _reviewed_pick(reviewed, repo, number):
+    """`(commit, base)` of the last record for the pair, or None. An empty
+    `repo` (the log names none for the pull request) matches any."""
+    if not reviewed:
+        return None
+    want = (repo or '').lower()
+    found = None
+    for r, n, commit, base in reviewed.get('records') or ():
+        if n == str(number) and (not want or r.lower() == want):
+            found = (commit, base)
+    return found
+
+
+def reviewed_commit(log_file, repo, number):
+    """`(commit, base)` of the record that counts for the pull request, or
+    None. The bash twin is `reviewed_commit` (lib/branch-resolve.sh)."""
+    if not _REVIEWED_NUMBER_RE.fullmatch(str(number or '')):
+        return None
+    return _reviewed_pick(reviewed_records(log_file), repo, number)
+
+
+def reviewed_check(inputs):
+    """The code of `merge_reviewed_check` for `inputs` once `inputs.live`
+    is filled (its `oid` and `base`): `ok`, `warn-merge` (no record, no
+    `META|pr-reviewed` line at all and a latest review run made by a
+    pipeline before 0.226.0, D1 option A, flag off only),
+    REVIEWED_HEAD_MOVED, REVIEWED_BASE_MOVED, REVIEWED_COMMIT_UNRECORDED or
+    REVIEWED_HEAD_UNREADABLE. With FLEET_CONTROL_FACTS on (`inputs.control`
+    set, design D7) fleetd's own `reviewed` fact must equal the live pair
+    too; none or `stale` is REVIEWED_HEAD_MOVED. Pure."""
+    live = inputs.live or {}
+    head = live.get('oid') or ''
+    base = live.get('base') or ''
+    if not _SHA_RE.fullmatch(head):
+        return REVIEWED_HEAD_UNREADABLE
+    record = None
+    if _REVIEWED_NUMBER_RE.fullmatch(str(inputs.pr_raw or '')):
+        record = _reviewed_pick(inputs.reviewed, inputs.repo, inputs.pr_raw)
+    if record is None:
+        if (REVIEWED_UNRECORDED_ACTION == REVIEWED_WARN_MERGE
+                and inputs.control is None and inputs.reviewed is not None
+                and inputs.reviewed.get('none')
+                and inputs.reviewed.get('old')):
+            return REVIEWED_WARN_MERGE
+        return REVIEWED_COMMIT_UNRECORDED
+    if record[0] != head:
+        return REVIEWED_HEAD_MOVED
+    if record[1] != base:
+        return REVIEWED_BASE_MOVED
+    if inputs.control is not None and control_reviewed(
+            inputs.control, inputs.repo, inputs.pr_raw) != (head, base):
+        return REVIEWED_HEAD_MOVED
+    return REVIEWED_OK
+
+
+def control_reviewed(control, repo, number):
+    """fleetd's `reviewed` fact for the pull request (design D7): `(commit,
+    base)`, 'stale', or None. `control['reviewed']` is a list of `(repo,
+    number, value)` in record order, the last one for the pair wins; an
+    empty `repo` matches any, as `_merge_cf_reviewed` reads it."""
+    want = (repo or '').lower()
+    found = None
+    for r, n, value in (control or {}).get('reviewed') or ():
+        if str(n) == str(number) and (not want or str(r).lower() == want):
+            found = value
+    return found
 
 
 def superseded_reason(ctx):
@@ -1805,21 +2269,27 @@ def _judge_live(ctx, inputs, decision, timeout):
                                    f'{PR_CONTROL_REASONS.get(code, code)}')
         elif found is not None and str(
                 found.get('state') or '').upper() != 'MERGED' and (
-                    not epic_candidate(inputs)):
+                    not epic_candidate(inputs)) and _SHA_RE.fullmatch(
+                        str(found.get('oid') or '')):
             # An epic child is read live below: the rule also needs its
             # head commit and the repository's default branch.
             # The read carries head, base, cross and state; a merged pull
-            # request is read again below for its merge time (S2).
+            # request is read again below for its merge time (S2). With no
+            # head commit in it (merge-at-reviewed-commit) it is read live
+            # below as well.
             cross = found.get('cross')
             inputs = inputs._replace(live={
                 'head': str(found.get('head') or ''),
                 'state': str(found.get('state') or ''),
                 'base': str(found.get('base') or ''),
+                'oid': str(found.get('oid') or ''),
                 'cross': cross if isinstance(cross, bool) else None,
                 'merged_at': ''})
+            inputs = control_reviewed_seen(ctx, inputs)
             decision = decide_merge(inputs)
     if decision.action == MERGE_LIVE:
         inputs = inputs._replace(live=read_pr_live(inputs, ctx, timeout))
+        inputs = control_reviewed_seen(ctx, inputs)
         decision = decide_merge(inputs)
     return decision, inputs
 
@@ -1828,7 +2298,16 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
     """Merge a passing pull request when the merge rule says so.
 
     Three parts (design D6): `gather_merge_inputs` reads, `decide_merge`
-    decides, and this runs `gh pr merge <n> --repo <r> --squash --auto`.
+    decides, and this runs `gh pr merge <n> --repo <r> --squash
+    --match-head-commit <reviewed commit>`, never `--auto`
+    (merge-at-reviewed-commit, D5): CI for that commit is read first
+    (`epic_checks`, for every pull request: MERGE_SET_OPEN while checks run,
+    a deferral the supervisor retries; CHECKS_FAILING, EPIC_CHECKS_FAILED
+    for an epic child, when one failed), and the head commit and base are
+    read together once more right before the call (`_still_bound`). A
+    re-review code (`REVIEWED_REREVIEW_CODES`) is the skip's code, which the
+    route sends back to the PR review. `warn-merge` (D1 option A, this
+    release only) writes `REVIEWED_WARN_LINE` after the merge.
     Every skip is written to the log as `META|pr-auto-merge|skip|<CODE>:
     <reason>`. A pull request that is merged already is
     `META|auto-merge|info|observed: merged by worker` and counts as done. A
@@ -1885,11 +2364,23 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
         decision = _skip(EPIC_MERGE_BLOCKED,
                          f'the PR review merge decision for {inputs.pr_raw} '
                          f'is blocked or unreadable')
-    if decision.action == MERGE and epic_ok:
-        # The epic-child rule merges only a commit whose CI passed.
+    if decision.action == MERGE:
+        # Only a commit whose CI passed is merged (the epic-child rule's
+        # check, now every pull request's: merge-at-reviewed-commit, D5).
         code, why = epic_checks(inputs, ctx, timeout)
+        if code == EPIC_CHECKS_FAILED and not epic_ok:
+            code = CHECKS_FAILING
         if code:
             decision = _skip(code, f'PR {inputs.pr_raw} {why}')
+    if decision.action == MERGE and not _SHA_RE.fullmatch(
+            str((inputs.live or {}).get('oid') or '')):
+        # Never a merge that is not bound to a commit.
+        decision = _skip(REVIEWED_HEAD_UNREADABLE,
+                         f'PR {inputs.pr_raw} head commit could not be read')
+    if decision.action == MERGE:
+        moved = _still_bound(inputs, ctx, timeout)
+        if moved is not None:
+            decision = moved
     if decision.action == MERGE_SKIP:
         _control_pr_contradiction(ctx, inputs, decision)
         return _merge_skipped(ctx, decision, log_file, inputs.tid)
@@ -1906,21 +2397,22 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
                           f'{_one_line(stale)}, not merging {inputs.pr_raw}',
                 note=_control_lines.MERGE_ATTEMPT, tid=inputs.tid, **noted)
         return StepResult('auto_merge', SUPERSEDED, stale, False, None)
-    # Under the epic-child rule the merge is bound to the commit judged:
-    # GitHub refuses it when the head moved since the live read.
-    # No `--auto` there: CI was read green for that commit, so the call
-    # merges now or fails, and the lines below follow a real merge.
-    match = (['--match-head-commit', inputs.live['oid']] if epic_ok
-             else ['--auto'])
+    # The merge is bound to the reviewed commit: GitHub refuses it when the
+    # head moved since the read. Never `--auto`: CI was read green for that
+    # commit, so the call merges now or fails, and the lines below follow
+    # a real merge.
     merged = _gh(['pr', 'merge', inputs.pr_raw] + _repo_args(inputs)
-                 + ['--squash'] + match, timeout,
-                 _item_env(ctx, {'kind': 'auto_merge'}))
+                 + ['--squash', '--match-head-commit', inputs.live['oid']],
+                 timeout, _item_env(ctx, {'kind': 'auto_merge'}))
     if merged is None:
         _append(log_file, f'|META|pr-auto-merge|warn|gh pr merge '
                           f'{inputs.pr_raw} failed',
                 note=_control_lines.MERGE_ATTEMPT, tid=inputs.tid, **noted)
         return StepResult('auto_merge', FAILED,
                           f'gh pr merge {inputs.pr_raw} failed', False, None)
+    if reviewed_check(inputs) == REVIEWED_WARN_MERGE:
+        # D1 option A (this release only): a log with no record.
+        _append(log_file, REVIEWED_WARN_LINE)
     if epic_ok:
         _epic_info(log_file, inputs)
     _append(log_file, f'|META|pr-auto-merge|done|{inputs.pr_raw}',
@@ -1937,6 +2429,29 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
                     note=_control_lines.MERGE_ATTEMPT, tid=inputs.tid,
                     **noted)
     return StepResult('auto_merge', OK, f'merged {inputs.pr_raw}', False, 0)
+
+
+def _still_bound(inputs, ctx, timeout):
+    """One fresh read of the head commit and the base together, right
+    before the merge call (as `auto-merge.sh` `_am_still_bound`): None when
+    both are still those `decide_merge` judged, else the skip,
+    REVIEWED_HEAD_MOVED or REVIEWED_BASE_MOVED (an unreadable answer is
+    REVIEWED_HEAD_MOVED). `--match-head-commit` binds the head only."""
+    live = inputs.live or {}
+    now = _gh(['pr', 'view', inputs.pr_raw] + _repo_args(inputs)
+              + ['--json', 'headRefOid,baseRefName', '--jq',
+                 '.headRefOid + " " + .baseRefName'],
+              timeout, _item_env(ctx, {'kind': 'auto_merge'})) or ''
+    oid, _, base = now.partition(' ')
+    if oid != live.get('oid'):
+        return _skip(REVIEWED_HEAD_MOVED,
+                     f'PR {inputs.pr_raw} head {_sha_text(oid)} is not the '
+                     f'reviewed commit {_sha_text(live.get("oid") or "")}')
+    if base != live.get('base'):
+        return _skip(REVIEWED_BASE_MOVED,
+                     f'PR {inputs.pr_raw} base {_ref_text(base)} is not '
+                     f'the reviewed base {_ref_text(live.get("base") or "")}')
+    return None
 
 
 def _epic_warn(ctx, inputs):
@@ -1990,6 +2505,11 @@ def _merge_set(ctx, inputs, pairs, lib, timeout):
         return left(f'{_pr_name(inputs)} is not one of the ticket\'s '
                     f'recorded pull requests')
     to_merge, bases, epic_votes, warned = [], set(), set(), False
+    table = env_table()
+    # The head commit and base each pull request was judged at
+    # (merge-at-reviewed-commit): the checks' answer must name the same,
+    # and the merge is bound to it.
+    judged = {}
     for (repo, number), name in zip(pairs, names):
         one = inputs._replace(repo=repo, pr_raw=number, live=None)
         decision, one = _judge_live(ctx, one, decide_merge(one), timeout)
@@ -2003,25 +2523,48 @@ def _merge_set(ctx, inputs, pairs, lib, timeout):
                 epic_votes.add(allowed)
         if decision.action == MERGE_SKIP:
             _control_pr_contradiction(ctx, one, decision)
-            if decision.code in MERGE_DEFER_CODES:
+            if decision.code in MERGE_DEFER_CODES + REVIEWED_REREVIEW_CODES:
                 return left(f'{repo}: {decision.reason}', decision.code)
             return left(f'{repo}: {decision.code}: {decision.reason}')
         if decision.action == MERGE:
             to_merge.append(name)
-            # '' with the flag off: the live base is not read there.
-            bases.add((one.live or {}).get('base') or '')
+            # '' with the flag off: the live base is not read there. An
+            # environment repo's pull request goes into its own branch
+            # (environment-branches), so only the other repos must agree.
+            if _env_branches.repo_slug(repo) not in table:
+                bases.add((one.live or {}).get('base') or '')
+            judged[name.lower()] = (str((one.live or {}).get('oid') or ''),
+                                    str((one.live or {}).get('base') or ''))
     if len(bases) > 1:
         return left('its open pull requests have different bases')
     if len(epic_votes) > 1:
         return left('its open pull requests are not all epic children '
                     'into the epic branch')
     if to_merge:
-        checked, reason = _check_set(ctx, inputs, pairs, lib,
-                                     ''.join(bases))
+        checked, reason, code = _check_set(ctx, inputs, pairs, lib,
+                                           ''.join(bases))
         if not reason and ['%s#%s' % c[:2] for c in checked] != to_merge:
             reason = 'the open pull requests changed during the checks'
+        if code:
+            # pr-set-merge.sh exit 6: one of them is not at its reviewed
+            # commit; the set goes back to review.
+            return left(reason, code)
         if reason:
             return left(reason)
+        for repo, number, sha, base in checked:
+            # Between the judgement and the checks a head or base moved:
+            # back to review, never a merge of what was not judged.
+            want = judged.get(('%s#%s' % (repo, number)).lower())
+            if want is None or not _SHA_RE.fullmatch(want[0]) \
+                    or sha != want[0]:
+                return left(f'{repo}: PR {number} head {_sha_text(sha)} is '
+                            f'not the commit judged '
+                            f'{_sha_text(want[0] if want else "")}',
+                            REVIEWED_HEAD_MOVED)
+            if want[1] and base != want[1]:
+                return left(f'{repo}: PR {number} base {_ref_text(base)} is '
+                            f'not the base judged {_ref_text(want[1])}',
+                            REVIEWED_BASE_MOVED)
         merged = [n for n in names if n not in to_merge]
         for index, (repo, number, sha, base) in enumerate(checked):
             name = to_merge[index]
@@ -2037,7 +2580,10 @@ def _merge_set(ctx, inputs, pairs, lib, timeout):
                         **noted)
                 return StepResult('auto_merge', SUPERSEDED, stale, False,
                                   None)
-            why = _merge_checked(ctx, repo, number, sha, base, timeout)
+            # Bound to the commit judged (equal to the checks' answer above).
+            why = _merge_checked(ctx, repo, number,
+                                 judged[('%s#%s' % (repo, number)).lower()][0], base,
+                                 timeout)
             if why:
                 return left(f'{why}; merged: {", ".join(merged) or "none"}; '
                             f'not merged: {rest}')
@@ -2062,33 +2608,47 @@ def _merge_set(ctx, inputs, pairs, lib, timeout):
 
 def _check_set(ctx, inputs, pairs, lib, base):
     """Run `pr-set-merge.sh --control`, which merges nothing:
-    `([(repo, number, head commit, base), ...], '')` for the open pull requests when
-    all can be merged, else `([], why)` in the script's own words (fixed
-    text and `owner/repo#N`)."""
+    `([(repo, number, head commit, base), ...], '', '')` for the open pull
+    requests when all can be merged, else `([], why, code)` in the script's
+    own words (fixed text and `owner/repo#N`). `code` is the re-review code
+    of the script's exit 6 (a pull request not at its reviewed commit), with
+    `why` the rest of its reason; else ''."""
     script = lib / 'pr-set-merge.sh'
     if not script.is_file():
-        return [], 'pr-set-merge.sh is not installed (an older pipeline)'
+        return [], 'pr-set-merge.sh is not installed (an older pipeline)', ''
     args = ['bash', str(script), '--log-file', str(inputs.log_file),
             '--pr', f'{inputs.repo}:{inputs.pr_raw}',
             '--head', inputs.ticket_branch,
             '--control', ','.join(f'{r}:{n}' for r, n in pairs)]
     if base:
         args += ['--base', base]
+    # environment-branches: the script gives each repo its own expected
+    # base from the record's environment and branch source.
+    ext = (inputs.control or {}).get('branch_ext')
+    if isinstance(ext, dict) and set(ext) == {'env', 'source'}:
+        args += ['--env', str(ext['env'] or ''),
+                 '--source', str(ext['source'] or '')]
     try:
         proc = _helper.run_helper(
             'pr-set-merge', args + [inputs.tid], capture_output=True,
             text=True, timeout=MERGE_SET_TIMEOUT,
             env=_item_env(ctx, {'kind': 'auto_merge'}))
     except (subprocess.TimeoutExpired, OSError) as exc:
-        return [], f'pr-set-merge.sh did not finish ({type(exc).__name__})'
+        return [], (f'pr-set-merge.sh did not finish '
+                    f'({type(exc).__name__})'), ''
     out = proc.stdout or ''
     found = dict(re.findall(r'^(SET_RE[A-Z]+)=(.*)$', out, re.M))
     if proc.returncode == 0 and found.get('SET_RESULT') in ('merged',
                                                             'already'):
         return re.findall(r'^SET_PR=(\S+) (\d+) ([0-9a-f]{40}) (\S+)$',
-                          out, re.M), ''
-    return [], (found.get('SET_REASON') or
-                f'pr-set-merge.sh gave no answer (exit {proc.returncode})')
+                          out, re.M), '', ''
+    reason = (found.get('SET_REASON') or
+              f'pr-set-merge.sh gave no answer (exit {proc.returncode})')
+    code, sep, rest = reason.partition(': ')
+    if proc.returncode == 6 and sep and code in REVIEWED_REREVIEW_CODES:
+        return [], rest, code
+    return [], reason, ''
+
 
 
 def _merge_checked(ctx, repo, number, sha, base, timeout):
@@ -2147,7 +2707,106 @@ def _control_pr_contradiction(ctx, inputs, decision):
 
 
 def _one_line(text):
-    return str(text).replace('|', '/').replace('\n', ' ')
+    return str(text).replace('|', '/').replace('\r', ' ').replace('\n', ' ')
+
+
+def _ref_text(value):
+    """A branch name read from GitHub as a log line shows it: the value
+    when it is a plain ref name, `(invalid)` otherwise, `(unread)` when
+    empty (as `auto-merge.sh` `_am_ref`)."""
+    if not value:
+        return '(unread)'
+    return value if _REVIEWED_BASE_RE.fullmatch(value) else '(invalid)'
+
+
+def _sha_text(value):
+    """The first 12 characters of a commit read from GitHub, or
+    `(invalid)` (as `auto-merge.sh` `_am_sha12`)."""
+    return value[:12] if _SHA_RE.fullmatch(value or '') else '(invalid)'
+
+
+_ENV_CHARS_RE = re.compile(r'[^A-Za-z0-9._/-]')
+_TICKET_ID_RE = re.compile(r'^_?[A-Za-z0-9][-A-Za-z0-9]*$')
+_ENV_MANIFEST_LIMIT = 4 * 1024 * 1024
+_ENV_UNSET = ('', 'null', '""', '{}')
+
+
+def _manifest_env(repos_root, tid):
+    """The ticket manifest's environment for the merge rule: its `env`, else
+    'carry' for a non-empty `env_carry`, else ''; None when a manifest that
+    is there cannot be read (`get_ticket_manifest_field` exit 2 or 3 with a
+    store). No REPOS_ROOT or an id that is not a ticket id: no store, ''.
+    No index entry or no manifest: ''. As `merge_env_ticket_reason`."""
+    if not repos_root or not isinstance(tid, str) or \
+            not _TICKET_ID_RE.match(tid):
+        return ''
+    base = Path(repos_root) / '.ticket-auto' / 'initiatives'
+    try:
+        idx = worker_file.read_text_path(
+            str(base / '_index' / f'{tid}.initiative'))
+    except Exception:  # noqa: BLE001 - not known
+        return None
+    if not idx.ok:
+        return '' if idx.reason == worker_file.ABSENT else None
+    lines = (idx.data or '').splitlines()
+    init = ''.join(lines[0].split()) if lines else ''
+    if not init:
+        return ''
+    if not _TICKET_ID_RE.match(init):
+        return None
+    try:
+        res = worker_file.read_json_path(
+            str(base / init / 'tickets' / tid / 'planner' / 'manifest.json'),
+            limit=_ENV_MANIFEST_LIMIT)
+    except Exception:  # noqa: BLE001
+        return None
+    if not res.ok:
+        return '' if res.reason == worker_file.ABSENT else None
+    for field in ('env', 'env_carry'):
+        if field not in res.data:
+            continue
+        value = res.data[field]
+        text = value if isinstance(value, str) else json.dumps(
+            value, separators=(',', ':'))
+        if text in _ENV_UNSET:
+            continue
+        return text if field == 'env' else 'carry'
+    return ''
+
+
+def _recorded_env(log_file, repos_root='', tid='', ticket_env=''):
+    """The environment of the merge rule's environment-ticket block
+    (environment-branches, owner decision Q2), the copy of
+    `merge_env_ticket_reason`: TICKET_ENV (the env file), else the ticket
+    manifest's `env` / `env_carry`, else the `env=` field of the log's last
+    `META|branch-context` line. '' for a ticket with none whose files read
+    cleanly (no manifest, no log, no line and no field are all ''). None
+    when the manifest or a log that is there cannot be read."""
+    env = ticket_env or ''
+    if not env:
+        env = _manifest_env(repos_root, tid)
+        if env is None:
+            return None
+    if not env and log_file:
+        read = worker_file.log_lines_path(log_file)
+        if not read.ok:
+            if read.reason != worker_file.ABSENT:
+                return None
+        else:
+            ctx_line = ''
+            for line in reversed(read.data):
+                if '|META|branch-context|info|' in line:
+                    parts = line.split('|')
+                    ctx_line = '|'.join(parts[4:]).strip() \
+                        if len(parts) > 4 else ''
+                    break
+            for field in ctx_line.split(';'):
+                key, sep, value = field.partition('=')
+                if sep and key == 'env':
+                    env = value
+    if not env:
+        return ''
+    return _ENV_CHARS_RE.sub('', env) or 'invalid'
 
 
 def _recorded_ticket_branch(log_file):

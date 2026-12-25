@@ -7,8 +7,8 @@
 # Usage: pipeline-postmortem.sh {TICKET_ID} --exit-code {CODE}
 #
 # Called by the router's EXIT trap on every exit path (gate-stop,
-# VERIFY_EXHAUSTED, PR_FEEDBACK_EXHAUSTED, PR_REVIEW_EXHAUSTED, router-error,
-# STEP_6).
+# VERIFY_EXHAUSTED, PR_FEEDBACK_EXHAUSTED, PR_REVIEW_EXHAUSTED,
+# REVIEW_HEAD_UNSTABLE, router-error, STEP_6).
 # Also called by fleet-controller on fleet-kill (opt-in).
 #
 # Exit code: always 0 (fail-soft — analysis failures never block the trap).
@@ -361,9 +361,9 @@ _pm_map_severity() {
     EXEC_NO_ARTIFACT | APPROVAL_REVOKED | BRANCH_DIRECTIVE_INVALID)
       _base=0
       ;; # P0 — structural failures
-    VERIFY_EXHAUSTED | PR_FEEDBACK_EXHAUSTED | PR_REVIEW_EXHAUSTED)
+    VERIFY_EXHAUSTED | PR_FEEDBACK_EXHAUSTED | PR_REVIEW_EXHAUSTED | REVIEW_HEAD_UNSTABLE*)
       _base=1
-      ;; # P1 — retry exhaustion
+      ;; # P1 — retry exhaustion (REVIEW_HEAD_UNSTABLE: the re-review cap)
     *)
       _base=1
       ;; # P1 — other gate-stops

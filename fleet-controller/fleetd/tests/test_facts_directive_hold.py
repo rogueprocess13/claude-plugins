@@ -1399,12 +1399,19 @@ class RecorderLimit(_B1):
 
 # ── slice 6b-B2: the merge skip and health ─────────────────────────────────
 
+_OID = 'e' * 40
+
+
 class _GhCalls:
     def __init__(self):
         self.calls = []
 
     def __call__(self, args, timeout, env=None):
         self.calls.append(list(args))
+        if args[:2] == ['pr', 'view'] and '--jq' in args:
+            # merge-at-reviewed-commit: the head and base read right
+            # before the merge (the commit `read` below answers).
+            return f'{_OID} main'
         return ''
 
 
@@ -1438,7 +1445,10 @@ class Merge(_B1):
                 mock.patch.object(orchestration, 'decide_merge',
                                   lambda inputs: decision), \
                 mock.patch.object(orchestration, 'read_pr_live',
-                                  lambda *a, **k: {}), \
+                                  lambda *a, **k: {'oid': _OID,
+                                                   'base': 'main'}), \
+                mock.patch.object(orchestration, 'epic_checks',
+                                  lambda *_a, **_kw: ('', '')), \
                 mock.patch.object(orchestration, '_gh', gh):
             result = orchestration.run_auto_merge({'kind': 'auto_merge'},
                                                   ctx)
@@ -1474,7 +1484,8 @@ class Merge(_B1):
         self.assertIsNone(self.rec.directive_pending_of(EPIC))
         result, gh = self.merge()
         self.assertEqual(result.status, orchestration.OK)
-        self.assertEqual([c[:2] for c in gh.calls], [['pr', 'merge']])
+        self.assertEqual([c[:2] for c in gh.calls if '--jq' not in c],
+                         [['pr', 'merge']])
 
     def test_a_merge_the_worker_made_is_still_observed(self):
         # Only fleetd's own merge call is skipped: a pull request merged
@@ -1525,11 +1536,13 @@ class Merge(_B1):
         def read(*a, **k):
             if during_read is not None:
                 during_read()
-            return {'head': 'b', 'state': 'OPEN'}
+            return {'head': 'b', 'state': 'OPEN', 'oid': _OID, 'base': 'main'}
         with mock.patch.object(orchestration, 'gather_merge_inputs',
                                lambda c, lib_dir=None: self._inputs(RTID)), \
                 mock.patch.object(orchestration, 'decide_merge', decide), \
                 mock.patch.object(orchestration, 'read_pr_live', read), \
+                mock.patch.object(orchestration, 'epic_checks',
+                                  lambda *_a, **_kw: ('', '')), \
                 mock.patch.object(orchestration, '_gh', gh):
             result = orchestration.run_auto_merge({'kind': 'auto_merge'},
                                                   ctx)
@@ -1547,7 +1560,8 @@ class Merge(_B1):
     def test_flag_off_the_second_look_changes_nothing(self):
         result, gh = self._merge_after_live_read({'tid': RTID})
         self.assertEqual(result.status, orchestration.OK)
-        self.assertEqual([c[:2] for c in gh.calls], [['pr', 'merge']])
+        self.assertEqual([c[:2] for c in gh.calls if '--jq' not in c],
+                         [['pr', 'merge']])
 
     def test_flag_off_or_an_old_recorder_skips_nothing(self):
         self.assertEqual(orchestration.directive_merge_skip({'tid': RTID}),

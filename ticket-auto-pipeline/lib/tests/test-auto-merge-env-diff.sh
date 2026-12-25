@@ -45,14 +45,24 @@ unset LOG_FILE TAP_LOG HB_LOG_FILE AUTONOMY MERGE_POLICY INTEGRATION_BRANCH COMP
 
 TOP=$(mktemp -d)
 trap 'rm -rf "$TOP"' EXIT
+export AUTO_MERGE_CHECKS_WAIT_SEC=0
 
 # ── old against new over the merge-rule table ────────────────────────────────
+# merge-at-reviewed-commit (pipeline 0.226.0) changed auto-merge.sh's gh
+# calls, not what it reads from the env file: the one head read became the
+# head, its commit and its base, and CI is read before the merge. _recorded
+# applies exactly that to the recorded file; every other line (exit code,
+# output, log lines, what gh saw, merge_blocked_reason) is compared as it
+# was recorded.
+_recorded() {
+  sed -E 's/^(am\|[^|]*\|[^|]*\|gh\|)pr view 12 --json headRefName --jq \.headRefName$/\1pr view 12 --json headRefName,headRefOid,baseRefName\n\1pr checks 12 --json name,state,bucket/' "$FIXTURE"
+}
 test_same_as_sourcing_the_file() {
   local out="$TOP/new.txt"
   bash "$CASES" "$LIB_DIR" new >"$out" 2>"$out.err" || return 1
-  cmp -s "$out" "$FIXTURE" || {
+  cmp -s "$out" <(_recorded) || {
     echo "  differs from the recorded old behaviour (first lines):"
-    diff "$FIXTURE" "$out" | head -8 | sed 's/^/    /'
+    diff <(_recorded) "$out" | head -8 | sed 's/^/    /'
     return 1
   }
 }
@@ -181,6 +191,9 @@ test_bytes_that_are_not_utf8_do_not_change_the_decision() {
   for loc in C $u; do
     _setup
     printf 'export UAT_URL="http://uat.example/\xff\xfe"\nexport REPOS_ROOT="%s/r\xc3"\n' "$_ws" >>"$_ws/env.sh"
+    # The root must exist: a configured REPOS_ROOT that is missing blocks
+    # the merge (assumed-question.sh merge-check, 0.227.0).
+    mkdir -p "$(printf '%s/r\xc3' "$_ws")"
     LC_ALL="$loc" _am
     _would_merge || {
       echo "  $loc: rc=$_rc out=$_out"
@@ -233,9 +246,16 @@ _setup() {
   cat >"$_ws/bin/gh" <<EOF
 #!/usr/bin/env bash
 echo "\$*" >>"$_ws/gh.calls"
-printf '%s|%s|%s\n' "\${BE_TEST_CMD-unset}" "\${TICKET_ID-unset}" "\${TICKET_BRANCH-unset}" >"$_ws/gh.env"
+printf '%s|%s|%s\n' "\${BE_TEST_CMD-unset}" "\${WORKTREE_ROOT-unset}" "\${TICKET_BRANCH-unset}" >"$_ws/gh.env"
 case "\$1 \$2" in
-"pr view") echo "feat/tst-2" ;;
+"pr view")
+  case "\$*" in
+  *--jq*) echo "1111111111111111111111111111111111111111 develop" ;;
+  *headRefOid*) echo '{"headRefName":"feat/tst-2","headRefOid":"1111111111111111111111111111111111111111","baseRefName":"develop"}' ;;
+  *) echo "feat/tst-2" ;;
+  esac
+  ;;
+"pr checks") echo '[]' ;;
 esac
 exit 0
 EOF
@@ -244,6 +264,8 @@ EOF
 2026-10-01T00:00:00Z|META|branch-context|info|base=develop;integration=;source=default;ticket=feat/tst-2;uat-policy=per-ticket;merge-policy=
 2026-10-01T00:00:00Z|META|outcome-label|info|Smooth
 2026-10-01T00:00:01Z|PR-REVIEW|pr-review|waiting|Agent launched — Review the PR
+2026-10-01T00:00:01Z|PR-REVIEW|find-pr|start|Finding PR
+2026-10-01T00:00:01Z|META|pr-reviewed|info|acme/app#12 1111111111111111111111111111111111111111 develop
 2026-10-01T00:00:01Z|PR-REVIEW|checkout-pr|done|12
 2026-10-01T00:00:02Z|META|phase-route-anchor|info|PR-REVIEW attempt=1
 2026-10-01T00:00:02Z|META|phase-result|info|{"phase":"PR-REVIEW","claimed_verdict":"PASS","parse_status":"ok"}
@@ -285,7 +307,8 @@ test_nothing_in_the_file_runs() {
 
 test_unlisted_name_is_not_exported() {
   _setup
-  printf 'export BE_TEST_CMD="mvn test"\nexport TICKET_ID="TST-9"\n' >>"$_ws/env.sh"
+  # TICKET_ID is listed since 0.227.0 (plog.sh, through assumed-question.sh).
+  printf 'export BE_TEST_CMD="mvn test"\nexport WORKTREE_ROOT="/w"\n' >>"$_ws/env.sh"
   _am
   _would_merge && [ "$(cat "$_ws/gh.env")" = "unset|unset|feat/tst-2" ]
 }

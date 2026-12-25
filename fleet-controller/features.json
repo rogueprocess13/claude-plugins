@@ -145,6 +145,22 @@
       "docs": "fleet-controller/CLAUDE.md#configuration"
     },
     {
+      "name": "FLEET_HOLD_ACCEPT_KEY_OWNER",
+      "plugin": "fleet-controller",
+      "default": "false",
+      "on_value": "true",
+      "category": "intentional-off",
+      "summary": "A tracker comment by the owner of LINEAR_API_KEY that quotes the hold id releases a ticket that waits on a person's answer.",
+      "requires": [
+        {
+          "env": "LINEAR_API_KEY"
+        }
+      ],
+      "recommend": "off",
+      "why": "Workers run with the same key, so with this on a comment that releases a hold is not proof that a person wrote it. Off, fleetd ignores every comment by the key's owner, which is the safe rule but means a person who answers with the key's own tracker user is never heard. Turn it on only where one person uses a personal key and accepts that limit; a separate tracker user for the pipeline needs no setting. fleetd's own hold request never counts as an answer.",
+      "docs": "fleet-controller/CLAUDE.md#configuration"
+    },
+    {
       "name": "FLEET_EPIC_WALKTHROUGH_NOTIFY",
       "plugin": "fleet-controller",
       "default": "true",

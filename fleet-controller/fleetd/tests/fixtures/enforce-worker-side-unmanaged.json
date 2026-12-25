@@ -48,6 +48,7 @@
 "CONTROL_OUTCOMES": "",
 "CONTROL_POSITION": "STEP_2",
 "CONTROL_PRS": "",
+"CONTROL_REVIEWED": "",
 "CONTROL_UAT_POLICY": "",
 "CONTROL_WORKER_RUNNING": "1"
 },
@@ -77,6 +78,7 @@
 "CONTROL_OUTCOMES": "",
 "CONTROL_POSITION": "STEP_4",
 "CONTROL_PRS": "",
+"CONTROL_REVIEWED": "",
 "CONTROL_UAT_POLICY": "",
 "CONTROL_WORKER_RUNNING": "1"
 },
@@ -109,6 +111,7 @@
 "CONTROL_OUTCOMES": "",
 "CONTROL_POSITION": "STEP_4_5",
 "CONTROL_PRS": "",
+"CONTROL_REVIEWED": "",
 "CONTROL_UAT_POLICY": "",
 "CONTROL_WORKER_RUNNING": "1"
 },
@@ -278,8 +281,8 @@
 ],
 "notify": "SLACK TST-1\n:lock: *TST-1* is waiting on you\nReason: r\nBlocks: b\nQuestions:\n1) Which?\n\nAnswer in a comment on the Linear ticket.\nSLACK TST-1\n:rotating_light: *TST-1* has been waiting on you for Nh \u2014 still unanswered\nReason: r\nBlocks: b\nQuestions:\n1) Which?\n\nAnswer in a comment on the Linear ticket.\nA person must acknowledge the regression risk before implementation can start. Review the `## \u26a0\ufe0f Regression Risk` section of the ticket's notes.md, then in your own terminal, from the tickets root, run:\n`bash ~/.claude/skills/lib/regression-ack.sh TST-1`\nand type back the risk id it asks for. Then resume with `fleet-dispatch.sh <EPIC> --resume`.\nThe regression risk could not be recorded in the ticket manifest: fix the manifest file first (permissions, disk).\nA person must acknowledge the regression risk before implementation can start. Review the `## \u26a0\ufe0f Regression Risk` section of the ticket's notes.md, then in your own terminal, from the tickets root, run:\n`bash ~/.claude/skills/lib/regression-ack.sh TST-1`\nand type back the risk id it asks for. Then resume with `fleet-dispatch.sh <EPIC> --resume`.\nResume with `fleet-dispatch.sh <EPIC> --resume` once the underlying condition is fixed.\nResume with `fleet-dispatch.sh <EPIC> --resume` once the underlying condition is fixed.\nSLACK TST-1\n:raised_hand: *TST-1* needs your approval\nA reason.\n\nApprove in your own terminal, from the tickets root:\n`bash ~/.claude/skills/ticket-approve/approve.sh TST-1`\nThen re-dispatch the epic.\nCOMMENT TST-1\n\u26a0\ufe0f **Pipeline stopped \u2014 regression risk needs a person's acknowledgement**\n\n**Why:** The plan touches code an earlier fix touched, and no person has acknowledged that regression risk.\n\nReview the `## \u26a0\ufe0f Regression Risk` section of the ticket's notes.md. Then, in your own terminal, from the tickets root, run:\n\n```\nbash ~/.claude/skills/lib/regression-ack.sh TST-1\n```\n\nand type back the risk id it asks for. Then resume the ticket with `fleet-dispatch.sh <EPIC> --resume`.\nCOMMENT TST-1\n\u26a0\ufe0f **Pipeline stopped \u2014 regression risk needs a person's acknowledgement**\n\n**Why:** The regression risk could not be recorded in the ticket manifest. Fix the manifest file first (permissions, disk).\n\nReview the `## \u26a0\ufe0f Regression Risk` section of the ticket's notes.md. Then, in your own terminal, from the tickets root, run:\n\n```\nbash ~/.claude/skills/lib/regression-ack.sh TST-1\n```\n\nand type back the risk id it asks for. Then resume the ticket with `fleet-dispatch.sh <EPIC> --resume`.\n",
 "render": [
-"CONTROL_FACTS_V=1\nCONTROL_FACTS_STATE=ok\nCONTROL_FACTS_REV=0\nCONTROL_FACTS_GEN=\nCONTROL_MODE=\nCONTROL_CLASS=\nCONTROL_OPEN_UNRELEASED=\nCONTROL_OPEN_KEYS=\nCONTROL_POSITION=\nCONTROL_WORKER_RUNNING=0\nCONTROL_APPROVAL=none\nCONTROL_APPROVAL_CONTENT_ID=\nCONTROL_OUTCOMES=\nCONTROL_PRS=\nCONTROL_DIRECTIVE_STATE=none\nCONTROL_MERGE_POLICY=\nCONTROL_UAT_POLICY=\nCONTROL_INTEGRATION_BRANCH=\nCONTROL_DIRECTIVE_CONFIRMED=0\nCONTROL_DIRECTIVE_EPIC=\n",
-"CONTROL_FACTS_V=1\nCONTROL_FACTS_STATE=ok\nCONTROL_FACTS_REV=3\nCONTROL_FACTS_GEN=2\nCONTROL_MODE=\nCONTROL_CLASS=\nCONTROL_OPEN_UNRELEASED=0\nCONTROL_OPEN_KEYS=\nCONTROL_POSITION=STEP_4\nCONTROL_WORKER_RUNNING=1\nCONTROL_APPROVAL=none\nCONTROL_APPROVAL_CONTENT_ID=\nCONTROL_OUTCOMES=\nCONTROL_PRS=\nCONTROL_DIRECTIVE_STATE=none\nCONTROL_MERGE_POLICY=\nCONTROL_UAT_POLICY=\nCONTROL_INTEGRATION_BRANCH=\nCONTROL_DIRECTIVE_CONFIRMED=0\nCONTROL_DIRECTIVE_EPIC=\n"
+"CONTROL_FACTS_V=1\nCONTROL_FACTS_STATE=ok\nCONTROL_FACTS_REV=0\nCONTROL_FACTS_GEN=\nCONTROL_MODE=\nCONTROL_CLASS=\nCONTROL_OPEN_UNRELEASED=\nCONTROL_OPEN_KEYS=\nCONTROL_POSITION=\nCONTROL_WORKER_RUNNING=0\nCONTROL_APPROVAL=none\nCONTROL_APPROVAL_CONTENT_ID=\nCONTROL_OUTCOMES=\nCONTROL_PRS=\nCONTROL_DIRECTIVE_STATE=none\nCONTROL_MERGE_POLICY=\nCONTROL_UAT_POLICY=\nCONTROL_INTEGRATION_BRANCH=\nCONTROL_DIRECTIVE_CONFIRMED=0\nCONTROL_DIRECTIVE_EPIC=\nCONTROL_REVIEWED=\n",
+"CONTROL_FACTS_V=1\nCONTROL_FACTS_STATE=ok\nCONTROL_FACTS_REV=3\nCONTROL_FACTS_GEN=2\nCONTROL_MODE=\nCONTROL_CLASS=\nCONTROL_OPEN_UNRELEASED=0\nCONTROL_OPEN_KEYS=\nCONTROL_POSITION=STEP_4\nCONTROL_WORKER_RUNNING=1\nCONTROL_APPROVAL=none\nCONTROL_APPROVAL_CONTENT_ID=\nCONTROL_OUTCOMES=\nCONTROL_PRS=\nCONTROL_DIRECTIVE_STATE=none\nCONTROL_MERGE_POLICY=\nCONTROL_UAT_POLICY=\nCONTROL_INTEGRATION_BRANCH=\nCONTROL_DIRECTIVE_CONFIRMED=0\nCONTROL_DIRECTIVE_EPIC=\nCONTROL_REVIEWED=\n"
 ],
 "two-user": "the same"
 }

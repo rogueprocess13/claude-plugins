@@ -47,6 +47,13 @@
 #   META|uat-decision|info|trigger=<trigger>; merge deferred: pull requests in several repositories
 #   META|uat-decision|info|trigger=<trigger>; merge deferred: epic child into <epic branch>
 #                                         (auto-mode-epic-child-merge, D3)
+#   META|uat-decision|info|trigger=<trigger>; merge deferred: <code>
+#                                         (merge-at-reviewed-commit: the head
+#                                         or base is not the reviewed one;
+#                                         <code> REVIEWED_HEAD_MOVED,
+#                                         REVIEWED_BASE_MOVED,
+#                                         REVIEWED_COMMIT_UNRECORDED or
+#                                         REVIEWED_HEAD_UNREADABLE)
 # merge_epic_child_check may also write META|merge-rule|warn|epic-child-unavailable: <reason>.
 # flow-run.sh writes its own failure records (META|flow-error, or
 # META|gate-stop|fail|VERDICT_GATE_BLOCKED on exit 11).
@@ -93,6 +100,31 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$_prt_tid" ] || _prt_usage
 case "$_prt_verdict" in pass | gaps) ;; *) _prt_usage ;; esac
+
+# _prt_reviewed <log> [<owner/repo>:<n>] <TID> — merge_reviewed_check for
+# the pair (the given one, else the log's last checkout-pr number, any
+# repository) against one read of GitHub's head commit and base.
+_prt_reviewed() {
+  local log="$1" pair="$2" tid="$3" repo="" n="" live="" oid="" base=""
+  if [ -n "$pair" ]; then
+    repo="${pair%:*}" n="${pair##*:}"
+  elif _merge_log_readable "$log"; then
+    n=$(grep '^[^|]*|PR-REVIEW|checkout-pr|done|' "$_WZ_PATH" 2>/dev/null | tail -1 |
+      awk -F'|' '{print $5}' | sed -E 's/^[[:space:]]*#?//; s/[[:space:]]+$//') || n=""
+  fi
+  if [[ "$n" =~ ^[0-9]+$ ]]; then
+    if [ -n "$repo" ]; then
+      live=$(timeout 20 gh pr view "$n" --repo "$repo" --json headRefOid,baseRefName \
+        --jq '"\(.headRefOid) \(.baseRefName)"' 2>/dev/null) || live=""
+    else
+      live=$(timeout 20 gh pr view "$n" --json headRefOid,baseRefName \
+        --jq '"\(.headRefOid) \(.baseRefName)"' 2>/dev/null) || live=""
+    fi
+    oid="${live%% *}" base="${live#* }"
+    [ "$live" != "$oid" ] || base=""
+  fi
+  merge_reviewed_check "$log" "$repo" "$n" "$oid" "$base" "$tid"
+}
 
 _prt_plog() {
   if [ -n "$_prt_log_file" ]; then
@@ -157,6 +189,22 @@ else
     _prt_set=$(ticket_pipeline_pr_refs "$_prt_log_file") || _prt_set=unreadable
     [ -z "$_prt_set" ] || _prt_pending=(--merge-deferred)
   fi
+  # The reviewed commit (merge-at-reviewed-commit, design 2.4): a pull
+  # request whose head or base is no longer the one the review recorded is
+  # never closed before the merge path sees it. Only for a log with a
+  # META|pr-reviewed line, or with control facts on: an old log with none is
+  # `warn-merge` (D1 option A, this release), as in Step 6b, and needs no
+  # GitHub read. `ok` and `warn-merge` change nothing; any other code defers.
+  _prt_rv=""
+  if [ -z "$_prt_reason$_prt_deferred$_prt_epic_deferred$_prt_set" ] && [ -n "$_prt_log_file" ] &&
+    declare -f merge_reviewed_check >/dev/null 2>&1 &&
+    { [ -n "${FLEET_CONTROL_FACTS_DIR:-}" ] || ! _merge_reviewed_none "$_prt_log_file"; }; then
+    _prt_rv=$(_prt_reviewed "$_prt_log_file" "$_prt_pr" "$_prt_tid")
+    case "$_prt_rv" in
+    ok | warn-merge) _prt_rv="" ;;
+    *) _prt_pending=(--merge-deferred) ;;
+    esac
+  fi
 
   _prt_trigger=$(uat_decide_trigger --policy "$_prt_policy" "${_prt_pending[@]}")
 
@@ -171,6 +219,8 @@ else
     _prt_plog META uat-decision info "trigger=${_prt_trigger}; merge deferred: epic child into ${_prt_epic_deferred}"
   elif [ -n "$_prt_set" ]; then
     _prt_plog META uat-decision info "trigger=${_prt_trigger}; merge deferred: pull requests in several repositories"
+  elif [ -n "$_prt_rv" ]; then
+    _prt_plog META uat-decision info "trigger=${_prt_trigger}; merge deferred: ${_prt_rv}"
   fi
 fi
 

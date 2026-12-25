@@ -387,7 +387,7 @@ Rules for expansion:
 - "Only X may be added" → one criterion confirming X is present AND one confirming non-permitted types are absent (if testable)
 - Vague phrases like "works correctly" or "is enabled" → replace with the specific observable: element label, disabled/enabled state, visible/absent element
 
-Write out the expanded criteria as a numbered list before proceeding to the plan template. This list becomes the pass criteria verbatim.
+Write out the expanded criteria as a numbered list before proceeding to the plan template. This list becomes the pass criteria verbatim. Each line `n<TAB>new<TAB>original<TAB>key` of `bash ~/.claude/skills/lib/assumed-question.sh list --ac "{ticket-dir}" --log-file "{LOG_FILE}"` replaces criterion n: expand `new`, marking its items `(changed by assumption {key}; original: "{original}")`.
 
 ### 2c — Write the plan
 
@@ -637,7 +637,7 @@ source ~/.claude/skills/lib/verifier-result.sh && verify_record_verdict "{VERIFY
 Verification passed on localhost — the implementation is confirmed working. Now open the PR:
 
 1. Take the branch, repo and worktree from `notes.md`'s `pre-implementation checkpoint` line.
-2. For each affected repo, check if a PR already exists for this branch, then open one against `$BASE_BRANCH`:
+2. For each affected repo, check if a PR already exists for this branch, else open one:
    ```bash
    source ~/.claude/skills/lib/ticket-env.sh {TICKET_ID}
    # checkpoint or path formula
@@ -648,11 +648,12 @@ Verification passed on localhost — the implementation is confirmed working. No
    fi
    existing_pr=$(cd "$WORKTREE_PATH" && gh pr list --head {branch-name} --json url --jq '.[0].url' 2>/dev/null)
    _pr_newly_created=false
+   _assumed=$(bash ~/.claude/skills/lib/assumed-question.sh list --markdown "{ticket-dir}" --log-file "{LOG_FILE}" 2>/dev/null) || _assumed=""
    if [ -n "$existing_pr" ]; then
      echo "PR already exists: $existing_pr"
      _pr_url="$existing_pr"
    else
-     _pr_url=$(cd "$WORKTREE_PATH" && gh pr create --base "${BASE_BRANCH:-develop}" --head {branch-name} \
+     _pr_url=$(cd "$WORKTREE_PATH" && gh pr create --base "$(repo_branch_for_ticket "$WORKTREE_PATH")" --head {branch-name} \
        --title "{type}({TICKET-ID}): {description}" \
        --body "$(cat <<'EOF'
    ## Summary
@@ -661,6 +662,7 @@ Verification passed on localhost — the implementation is confirmed working. No
    ## Test plan
    - [x] ticket-verify --env local PASS ({N}/{N} criteria)
    EOF
+   [ -z "$_assumed" ] || printf '\n## Assumptions (not approved by a person)\n\n%s\n' "$_assumed"
      )")
      _pr_newly_created=true
    fi
@@ -676,21 +678,13 @@ Verification passed on localhost — the implementation is confirmed working. No
    ```
 3. Capture the PR URL(s). Run the block above once per affected repo — each PR needs its own
    `record_pr_created` call (a `META|pr-created` line per PR).
-4. **If `--from-auto` is present: skip this item entirely** and go to item 5. ticket-auto's
-   router owns `implement-complete` in that mode (STEP_4 fires it after every IMPLEMENT), so the
-   ticket is already in `Review`. A second call logs `ILLEGAL_TRANSITION … from Review` and
-   emits a duplicate `implement-completed` event (#415).
-
-   **Standalone runs only (no `--from-auto`):** delegate to the flow executor. `implement-complete`
-   carries no `verdict_gate` (it only opens code review — it is not a Done/UAT-reaching trigger),
-   so no exit-11 branch applies here:
+4. **If `--from-auto` is present: skip this item** and go to item 5: router STEP_4 fires
+   `implement-complete`, and a second call is an `ILLEGAL_TRANSITION` (#415).
+   **Standalone runs only:** run the flow executor (no `verdict_gate`, so no exit 11; a failure
+   is logged and non-fatal: continue). It moves state → `Review` and clears `approved`:
    ```bash
-   bash ~/.claude/skills/lib/flow-run.sh --log-file "{LOG_FILE}" {TICKET-ID} implement-complete
-   _rc=$?
-   # flow-run.sh has already logged any non-zero exit (META|flow-error + heartbeat).
-   # implement-complete carries no verdict_gate, so exit 11 cannot occur; a failure is non-fatal — continue.
+   bash ~/.claude/skills/lib/flow-run.sh --log-file "{LOG_FILE}" {TICKET-ID} implement-complete || true
    ```
-   This moves state → `Review` and clears the manifest `approved` fact.
 
 5. Append to `notes.md`:
    ```markdown

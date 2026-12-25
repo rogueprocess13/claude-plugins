@@ -293,10 +293,45 @@ branch_cf_uat_policy() {
 
 # ── Public API ──────────────────────────────────────────────────────────────
 
+# _branch_ticket_env <TICKET_ID> <labels json>
+# The ticket's environment (environment-branches, contract section 4): the
+# ticket manifest's `env` field, else exactly one distinct tracker label
+# `env:<b>`. A value that is no branch name, or is in no repo's
+# REPO_ENV_BRANCHES list, is ignored with a warning. A refused manifest reads
+# as no field. Prints the environment or nothing; rc 0.
+_branch_ticket_env() {
+  local tid="$1" labels_json="${2:-[]}" env="" rc=0
+  if declare -f get_ticket_manifest_field >/dev/null 2>&1; then
+    env=$(get_ticket_manifest_field "$tid" env 2>/dev/null) || rc=$?
+    [ "$rc" -eq 0 ] || env=""
+    [ "$env" = null ] && env=""
+  fi
+  if [ -z "$env" ]; then
+    local -a found=()
+    mapfile -t found < <(jq -r '(if type == "array" then . else [] end)[]
+        | (if type == "object" then (.name // "") else tostring end)
+        | select(startswith("env:")) | .[4:]' <<<"$labels_json" 2>/dev/null | LC_ALL=C sort -u)
+    if [ "${#found[@]}" -gt 1 ]; then
+      echo "branch-resolve: WARN $tid has more than one env: label; ignored" >&2
+      return 0
+    fi
+    env="${found[0]:-}"
+  fi
+  [ -n "$env" ] || return 0
+  if ! _validate_branch_name "$env" || ! declare -f env_branch_known >/dev/null 2>&1 ||
+    ! env_branch_known "$env"; then
+    echo "branch-resolve: WARN environment '$env' of $tid is in no repo's REPO_ENV_BRANCHES list; ignored" >&2
+    return 0
+  fi
+  printf '%s\n' "$env"
+}
+
 # resolve_branch_context <TICKET_ID> [--branch <override>] [--title <title>] [--parent-json <json>]
+#                        [--labels-json <json>]
 # Resolves branch decisions for a ticket. Emits BRANCH_CONTEXT_RESULT block.
 # When --title and --parent-json are provided, skips the get_issue API call
-# (test mode). On directive validation failure, emits BRANCH_DIRECTIVE_INVALID
+# (test mode); --labels-json gives the issue's labels then (an array of names
+# or of {name} objects). On directive validation failure, emits BRANCH_DIRECTIVE_INVALID
 # marker and exits non-zero.
 resolve_branch_context() {
   local ticket_id="$1"
@@ -305,9 +340,14 @@ resolve_branch_context() {
   local branch_override=""
   local inline_title=""
   local inline_parent_json=""
+  local labels_json="[]"
 
   while [ $# -gt 0 ]; do
     case "$1" in
+    --labels-json)
+      labels_json="$2"
+      shift 2
+      ;;
     --branch)
       branch_override="$2"
       shift 2
@@ -354,6 +394,7 @@ resolve_branch_context() {
     parent_id=$(echo "$issue_json" | jq -r '.parent.id // ""')
     parent_identifier=$(echo "$issue_json" | jq -r '.parent.identifier // ""')
     parent_description=$(echo "$issue_json" | jq -r '.parent.description // ""')
+    labels_json=$(echo "$issue_json" | jq -c '[.labels.nodes[]?.name // empty]' 2>/dev/null) || labels_json="[]"
   else
     # Extract parent info from inline JSON
     if [ -n "$inline_parent_json" ]; then
@@ -475,6 +516,12 @@ resolve_branch_context() {
     uat_policy=$(_branch_cf_uat "$uat_policy")
   fi
 
+  # The ticket's environment, resolved once here and recorded by the preamble
+  # (env= on META|branch-context, TICKET_ENV in the env file).
+  env_branches_parse || true
+  local ticket_env
+  ticket_env=$(_branch_ticket_env "$ticket_id" "$labels_json")
+
   # ── Emit result block ─────────────────────────────────────────────────────
   cat <<EOF
 BRANCH_CONTEXT_RESULT
@@ -485,6 +532,7 @@ BRANCH_CONTEXT_RESULT
   BRANCH_SOURCE:        ${branch_source}
   UAT_POLICY:           ${uat_policy}
   MERGE_POLICY:         ${merge_policy}
+  TICKET_ENV:           ${ticket_env}
 END_BRANCH_CONTEXT_RESULT
 EOF
 
@@ -610,6 +658,13 @@ resolve_merge_policy() {
 # from the log's gets the same reason. That reason is
 # $MERGE_PR_UNVERIFIED_REASON (merge_reason_pr_unverified). Unset: no change.
 #
+# Assumptions (agent-assumed-questions D7, option A): right after the mode
+# test, merge_assumption_reason. An acceptance criterion an assumption
+# changed (recorded in the outbox, or an open `[agent-assumed]` item of
+# notes.md that changes one), or an outbox or notes.md that cannot be read,
+# is `assumption-changed-ac: … requires human merge`, in every mode and
+# for an epic child too.
+#
 # Epic children (auto-mode-epic-child-merge, design D2): right after the
 # mode test, merge_epic_child_check decides whether the pull request(s) are
 # a child's into its epic branch in `auto` mode. Then Merge Policy,
@@ -653,12 +708,21 @@ merge_blocked_reason() {
   # confirmed it; before that the stricter of it and today's.
   merge_policy=$(_branch_cf_merge "$merge_policy")
 
+  # agent-assumed-questions D7 (option A): asked before the epic-child
+  # rule, so a changed criterion waits for a person in an epic too.
+  local assumed_reason
+  assumed_reason=$(merge_assumption_reason "$ticket_id" "$log_file")
+  # environment-branches (owner decision Q2): an environment ticket's pull
+  # request always waits for a person, in every mode; no epic rule or
+  # Merge Policy loosens it.
+  local env_reason
+  env_reason=$(merge_env_ticket_reason "$ticket_id" "$log_file")
   if [ -n "$autonomy" ] && [ "$autonomy" != "auto" ] && [ "$autonomy" != "semi-auto" ]; then
     echo "pipeline autonomy=${autonomy} requires human merge"
-  # Slot for agent-assumed-questions (Step 37) design D7 option A: a block
-  # for an assumption that changed an acceptance criterion goes HERE, before
-  # the epic-child rule, so a changed criterion still waits for a person in
-  # an epic.
+  elif [ -n "$assumed_reason" ]; then
+    echo "$assumed_reason"
+  elif [ -n "$env_reason" ]; then
+    echo "$env_reason"
   elif merge_epic_child_check "$ticket_id" "$log_file" "$pr_pair"; then
     # auto-mode-epic-child-merge (D2): a child's pull request into its epic
     # branch, in auto mode. Merge Policy, complexity and outcome are not
@@ -699,6 +763,119 @@ merge_blocked_reason() {
   return 0
 }
 
+# merge_env_ticket_reason <TID> [LOG] — the merge rule's block for an
+# environment ticket (environment-branches, owner decision Q2). Prints
+#   environment ticket (env=<b>) requires human merge
+# when any of these is set: TICKET_ENV (the env file), the ticket manifest's
+# `env` or `env_carry`, the `env=` field of the log's last
+# META|branch-context line. Prints
+#   environment ticket (env=unreadable) requires human merge
+# when a source that is there cannot be read: the manifest read exits 2
+# (refused, malformed JSON, a link or not a regular file), or the log is
+# there and refused by wz_view, is not a regular file or cannot be read.
+# "Not there" is not "cannot be read": no manifest (exit 1), no log file, a
+# log with no branch-context line, and a line with no `env` field all read
+# as "no environment" (REPOS_ROOT unset or the id not a ticket id: there is
+# no store; with one, an index naming no valid initiative, exit 3, blocks),
+# so a ticket that never had one, whose files read
+# cleanly, passes. fleetd's copy is orchestration.merge_env_reason; table
+# rows env-ticket, env-empty, env-manifest and env-unreadable hold the two
+# equal. Known limit: with one Linux user a worker can edit both sources.
+merge_env_ticket_reason() {
+  local tid="${1:-}" log="${2:-}" env="${TICKET_ENV:-}" v rc line field fields=()
+  # A manifest store is asked when there is one: REPOS_ROOT resolves and the
+  # id is a ticket id. Then only "no manifest" (exit 1) is not a block; an
+  # index naming no valid initiative (exit 3) is a malformed file.
+  local store=0
+  if [ -z "$env" ] && [ -n "$tid" ] && [[ "$tid" =~ ^_?[A-Za-z0-9][-A-Za-z0-9]*$ ]] &&
+    [ -n "${REPOS_ROOT:-}" ]; then
+    store=1
+    declare -f get_ticket_manifest_field >/dev/null 2>&1 || env=unreadable
+  fi
+  if [ -z "$env" ] && [ "$store" = 1 ]; then
+    # The reader takes a link at the manifest or its index for "no manifest"
+    # with one user; here it is a file that cannot be trusted, as in fleetd.
+    local p
+    for p in "$REPOS_ROOT/.ticket-auto/initiatives/_index/$tid.initiative" \
+      "$(get_ticket_manifest_path "$tid" 2>/dev/null)"; do
+      [ -n "$p" ] || continue
+      if [ -L "$p" ] || { [ -e "$p" ] && [ ! -f "$p" ]; }; then env=unreadable; fi
+    done
+  fi
+  if [ -z "$env" ] && [ "$store" = 1 ]; then
+    for field in env env_carry; do
+      rc=0
+      v=$(get_ticket_manifest_field "$tid" "$field" 2>/dev/null) || rc=$?
+      if [ "$rc" != 0 ] && [ "$rc" != 1 ]; then
+        env=unreadable
+        break
+      fi
+      [ "$rc" = 0 ] || v=""
+      case "$v" in "" | null | '""' | '{}') continue ;; esac
+      if [ "$field" = env ]; then env="$v"; else env=carry; fi
+      break
+    done
+  fi
+  if [ -z "$env" ] && [ -n "$log" ] && { [ -e "$log" ] || [ -L "$log" ]; }; then
+    if [ -L "$log" ] || [ ! -f "$log" ] || ! wz_view "$log" || [ ! -r "$_WZ_PATH" ]; then
+      env=unreadable
+    else
+      line=$(grep '|META|branch-context|info|' "$_WZ_PATH" 2>/dev/null | tail -n 1 | cut -d'|' -f5-)
+      IFS=';' read -ra fields <<<"$line"
+      for field in "${fields[@]}"; do
+        case "$field" in env=*) env="${field#env=}" ;; esac
+      done
+    fi
+  elif [ -z "$env" ] && [ -n "$log" ] && wz_on && ! wz_view "$log"; then
+    # Two-user: a folder above the log hides whether it is there.
+    env=unreadable
+  fi
+  if [ -n "$env" ]; then
+    # Only the characters of a branch name are shown; a value with none of
+    # them still blocks.
+    v="${env//[!A-Za-z0-9._\/-]/}"
+    echo "environment ticket (env=${v:-invalid}) requires human merge"
+  fi
+  return 0
+}
+
+# merge_assumption_reason <TID> [LOG] — the merge rule's block for an
+# acceptance criterion an `[agent-assumed]` item changed
+# (agent-assumed-questions D7, option A): the pull request waits for a
+# person's merge. Asks `assumed-question.sh merge-check` (beside this file),
+# which reads the outbox next to LOG (else the anchored log dir) and the
+# ticket's notes.md (TICKET_DIR when it holds one, else the one
+# `<TID>--<slug>` folder under the current folder or REPOS_ROOT). Prints
+# nothing when no criterion changed; else one reason, which ends in
+# `requires human merge`:
+#   assumption-changed-ac: acceptance criteria <n,…> changed by an assumption (not approved by a person) requires human merge
+#   assumption-changed-ac: the assumptions could not be read requires human merge
+# The second also when the script is missing (an older synced lib) or its
+# answer is not the one line it prints. Never fails. Known limit: with no
+# log, no log dir and no ticket folder there is nothing to read, and the
+# answer is empty.
+MERGE_ASSUMED_PREFIX="assumption-changed-ac:"
+merge_assumption_reason() {
+  local tid="${1:-}" log="${2:-}" out rc=0 list args=()
+  [ -n "$tid" ] || return 0
+  if [ ! -f "$_BR_LIB_DIR/assumed-question.sh" ]; then
+    echo "$MERGE_ASSUMED_PREFIX the assumptions could not be read requires human merge"
+    return 0
+  fi
+  [ -z "$log" ] || args+=(--log-file "$log")
+  [ -z "${TICKET_DIR:-}" ] || [ ! -f "${TICKET_DIR}/notes.md" ] || args+=(--ticket-dir "$TICKET_DIR")
+  out=$(bash "$_BR_LIB_DIR/assumed-question.sh" merge-check "${args[@]}" "$tid" 2>/dev/null) || rc=$?
+  if [ "$rc" -ne 0 ] || [[ "$out" != ASSUMED_AC_CHANGED=* ]] || [ "$(grep -c . <<<"$out")" -ne 1 ]; then
+    echo "$MERGE_ASSUMED_PREFIX the assumptions could not be read requires human merge"
+    return 0
+  fi
+  list="${out#ASSUMED_AC_CHANGED=}"
+  [ -n "$list" ] || return 0
+  [[ "$list" =~ ^[0-9?]+(,[0-9?]+)*$ ]] || list="?"
+  echo "$MERGE_ASSUMED_PREFIX acceptance criteria ${list} changed by an assumption (not approved by a person) requires human merge"
+  return 0
+}
+
 # ── Control facts in the merge rule (control-recorded-facts, slice 5, D9) ──
 # With FLEET_CONTROL_FACTS=true fleetd sets FLEET_CONTROL_FACTS_DIR and keeps
 # one facts file per active ticket (lib/control-facts.sh). Each input of the
@@ -724,6 +901,7 @@ _MERGE_CF_MODE=""
 _MERGE_CF_CLASS=""
 _MERGE_CF_BAD=""
 _MERGE_CF_PRS=""
+_MERGE_CF_REVIEWED=""
 _MERGE_CF_TOLD=""
 
 # _merge_cf_load <TID> [LOG] — sets _MERGE_CF (off | ok | unavailable) and
@@ -731,7 +909,7 @@ _MERGE_CF_TOLD=""
 # (<tid>-pipeline.log), as autonomy.sh reads it.
 _merge_cf_load() {
   local tid="${1:-}" log="${2:-}" base lib
-  _MERGE_CF="off" _MERGE_CF_MODE="" _MERGE_CF_CLASS="" _MERGE_CF_BAD="" _MERGE_CF_PRS=""
+  _MERGE_CF="off" _MERGE_CF_MODE="" _MERGE_CF_CLASS="" _MERGE_CF_BAD="" _MERGE_CF_PRS="" _MERGE_CF_REVIEWED=""
   _branch_cf_clear
   [ -n "${FLEET_CONTROL_FACTS_DIR:-}" ] || return 0
   # From here on a failure leaves "unavailable": no pull request verified.
@@ -762,6 +940,8 @@ _merge_cf_load() {
   _MERGE_CF_CLASS="${CONTROL_CLASS:-}"
   _MERGE_CF_BAD="$(control_facts_outcome_bad)"
   _MERGE_CF_PRS="${CONTROL_PRS:-}"
+  # merge-at-reviewed-commit (D7): what fleetd read at the review's end.
+  _MERGE_CF_REVIEWED="${CONTROL_REVIEWED:-}"
   # Slice 6b-D: the epic's directive from the same read (_BR_CF_*).
   _branch_cf_take "$tid" || true
 }
@@ -1057,6 +1237,208 @@ merge_checks_read() {
     MERGE_CHECKS=blocking
   fi
   return 0
+}
+
+# ── The reviewed commit (merge-at-reviewed-commit, design D3 and D4) ────────
+# Every pipeline merge is of the commit the passing review recorded:
+# `META|pr-reviewed|info|<owner/repo>#<n> <commit> <base>`, which bash writes
+# (pr-set.sh diff --record) when it prints the diff the review agent reads.
+#
+# reviewed_commit <log> <owner/repo|""> <n> — prints `<commit> <base>` of
+#   the record that counts, or nothing (rc 1). The review run starts at the
+#   latest `PR-REVIEW|find-pr|start` line and ends at the first
+#   `PR-REVIEW|pr-review|done|` or `fail|` terminal after it; only a record
+#   inside that run counts (so Step 6b, before the terminal, and a caller
+#   after it read the same record, and a record from an earlier review
+#   cycle never counts). The repository is compared without case (an empty
+#   one, a log that names no repository for the pull request, matches any);
+#   the number is digits only and compared as written; the commit is 40
+#   lowercase hex; the base is one plain branch word; the line has exactly
+#   five `|` fields. The last record for the pair wins. The twin is
+#   fleetd's orchestration.reviewed_commit; test_reviewed_commit_parity.py
+#   runs both on lib/tests/fixtures/reviewed-commit/.
+#
+# merge_reviewed_check <log> <owner/repo|""> <n> <live head> <live base> [<tid>] —
+#   echoes one code (<tid>: the ticket whose facts are read, else the one
+#   the log's name says):
+#     ok                          a record counts and equals the live pair
+#     REVIEWED_HEAD_MOVED         a record counts and the live head differs
+#     REVIEWED_BASE_MOVED         the same head, another live base
+#     REVIEWED_COMMIT_UNRECORDED  no record counts
+#     REVIEWED_HEAD_UNREADABLE    the live head is not 40 hex
+#     warn-merge                  the transition (design D1 option A): no
+#                                 record counts, the log has no
+#                                 META|pr-reviewed line at all (not even
+#                                 the `begin` marker Step 3 writes) and its
+#                                 latest review run was provably made by a
+#                                 pipeline before 0.226.0
+#                                 (_merge_reviewed_old_run). The caller
+#                                 merges at the live head and writes
+#                                 META|merge-rule|warn|reviewed-commit-unrecorded:
+#                                 merged at the live head (merge_reviewed_warn)
+#   With control facts (FLEET_CONTROL_FACTS_DIR set; design D7) the
+#   stricter of both: fleetd's CONTROL_REVIEWED entry for the pull request
+#   must also equal the live pair. No entry, a `stale` one, or facts that
+#   cannot be read: REVIEWED_HEAD_MOVED (never warn-merge). Returns 0.
+#   The twin is fleetd's orchestration.reviewed_check.
+#
+# _MERGE_REVIEWED_UNRECORDED: `warn-merge` for this one release (D1 option
+# A, decided 2026-12-24); the follow-up release sets it to `rereview`, and
+# then no record is REVIEWED_COMMIT_UNRECORDED for every log. Its fleetd
+# twin is orchestration.REVIEWED_UNRECORDED_ACTION.
+_MERGE_REVIEWED_UNRECORDED=warn-merge
+MERGE_REVIEWED_WARN_LINE="reviewed-commit-unrecorded: merged at the live head"
+
+reviewed_commit() {
+  local log="${1:-}" repo="${2:-}" n="${3:-}"
+  [[ "$n" =~ ^[0-9]+$ ]] || return 1
+  _merge_log_readable "$log" || return 1
+  awk -F'|' -v want="${repo,,}" -v n="$n" '
+    $2 == "PR-REVIEW" && $3 == "find-pr" && $4 == "start" { run = 1; ended = 0; rec = ""; next }
+    $2 == "PR-REVIEW" && $3 == "pr-review" && ($4 == "done" || $4 == "fail") { if (run) ended = 1; next }
+    run && !ended && NF == 5 && $2 == "META" && $3 == "pr-reviewed" && $4 == "info" {
+      if (split($5, f, " ") != 3 || $5 != f[1] " " f[2] " " f[3]) next
+      k = index(f[1], "#")
+      if (k == 0) next
+      r = substr(f[1], 1, k - 1); num = substr(f[1], k + 1)
+      if (r !~ /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/) next
+      if (num !~ /^[0-9]+$/ || num != n) next
+      if (want != "" && tolower(r) != want) next
+      if (length(f[2]) != 40 || f[2] !~ /^[0-9a-f]+$/) next
+      if (f[3] !~ /^[A-Za-z0-9][A-Za-z0-9._\/-]*$/) next
+      rec = f[2] " " f[3]
+    }
+    END { if (rec == "") exit 1; print rec }' "$_WZ_PATH" 2>/dev/null
+}
+
+# _merge_reviewed_none <log> — rc 0 when the log can be read and has no
+# META|pr-reviewed line at all (an old log, D1).
+_merge_reviewed_none() {
+  _merge_log_readable "${1:-}" || return 1
+  ! awk -F'|' '$2 == "META" && $3 == "pr-reviewed" { found = 1; exit } END { exit !found }' "$_WZ_PATH" 2>/dev/null
+}
+
+# _merge_reviewed_old_run <log> — rc 0 when the latest review run of the
+# log was provably made by a pipeline before 0.226.0, the first that records
+# the reviewed commit (D1 option A applies to such runs only). The run's
+# version is the last `META|version|info|` line (its `"ticket_auto":"X.Y.Z"`)
+# or `META|version-change|warn|<a> -> X.Y.Z` line at or before the run's end
+# (the first PR-REVIEW|pr-review|done| or fail| after the latest
+# PR-REVIEW|find-pr|start; the log's end while the run is open). No run, no
+# version line, or a last line whose version cannot be read: rc 1 (counts as
+# new, fail closed). The twin is fleetd's orchestration.reviewed_records.
+_MERGE_REVIEWED_FIRST_VERSION="0 226 0"
+_merge_reviewed_old_run() {
+  _merge_log_readable "${1:-}" || return 1
+  awk -F'|' -v first="$_MERGE_REVIEWED_FIRST_VERSION" '
+    function vers(s, t) {
+      if (s == "") return ""
+      if (s !~ /^[0-9]+[.][0-9]+[.][0-9]+$/) return ""
+      return s
+    }
+    $2 == "META" && $3 == "version" && $4 == "info" {
+      t = $0; sub(/^[^|]*[|][^|]*[|][^|]*[|][^|]*[|]/, "", t)
+      cur = ""
+      if (match(t, /"ticket_auto":"[0-9]+[.][0-9]+[.][0-9]+"/))
+        cur = substr(t, RSTART + 15, RLENGTH - 16)
+      next
+    }
+    $2 == "META" && $3 == "version-change" && $4 == "warn" {
+      cur = ""
+      if (NF == 5 && match($5, / -> [0-9]+[.][0-9]+[.][0-9]+$/) && $5 ~ /^[^ ]+ -> [^ ]+$/)
+        cur = substr($5, RSTART + 4)
+      next
+    }
+    $2 == "PR-REVIEW" && $3 == "find-pr" && $4 == "start" { run = 1; ended = 0; next }
+    $2 == "PR-REVIEW" && $3 == "pr-review" && ($4 == "done" || $4 == "fail") {
+      if (run && !ended) { ended = 1; runver = cur }
+      next
+    }
+    END {
+      if (!run) exit 1
+      v = ended ? runver : cur
+      if (vers(v) == "") exit 1
+      split(v, a, "."); split(first, b, " ")
+      for (i = 1; i <= 3; i++) {
+        if (a[i] + 0 < b[i] + 0) exit 0
+        if (a[i] + 0 > b[i] + 0) exit 1
+      }
+      exit 1
+    }' "$_WZ_PATH" 2>/dev/null
+}
+
+# _merge_cf_reviewed <owner/repo|""> <n> — prints `<commit> <base>` of
+# fleetd's CONTROL_REVIEWED entry for the pull request (after
+# _merge_cf_load), `stale`, or nothing. Entries are comma-separated
+# `<owner/repo>#<n>:<commit>:<base>` or `<owner/repo>#<n>:stale`.
+_merge_cf_reviewed() {
+  local repo="${1,,}" n="${2:-}" e r rest found=""
+  [ "$_MERGE_CF" = ok ] || return 0
+  while IFS= read -r e; do
+    [ -n "$e" ] || continue
+    r="${e%%#*}"
+    rest="${e#*#}"
+    [ "${rest%%:*}" = "$n" ] || continue
+    [ -z "$repo" ] || [ "${r,,}" = "$repo" ] || continue
+    rest="${rest#*:}"
+    case "$rest" in
+    stale) found=stale ;;
+    *:*) found="${rest%%:*} ${rest#*:}" ;;
+    esac
+  done < <(tr ',' '\n' <<<"${_MERGE_CF_REVIEWED:-}")
+  printf '%s' "$found"
+}
+
+merge_reviewed_check() {
+  local log="${1:-}" repo="${2:-}" n="${3:-}" head="${4:-}" base="${5:-}" tid="${6:-}" rec cf
+  if ! [[ "$head" =~ ^[0-9a-f]{40}$ ]]; then
+    echo REVIEWED_HEAD_UNREADABLE
+    return 0
+  fi
+  if ! rec=$(reviewed_commit "$log" "$repo" "$n"); then
+    if [ "$_MERGE_REVIEWED_UNRECORDED" = warn-merge ] && [ -z "${FLEET_CONTROL_FACTS_DIR:-}" ] &&
+      _merge_reviewed_none "$log" && _merge_reviewed_old_run "$log"; then
+      echo warn-merge
+    else
+      echo REVIEWED_COMMIT_UNRECORDED
+    fi
+    return 0
+  fi
+  if [ "${rec%% *}" != "$head" ]; then
+    echo REVIEWED_HEAD_MOVED
+    return 0
+  fi
+  if [ "${rec#* }" != "$base" ]; then
+    echo REVIEWED_BASE_MOVED
+    return 0
+  fi
+  # Control facts (D7): fleetd's own read at the PR-REVIEW boundary must
+  # say the same commit. Missing, stale or unreadable: back to review.
+  if [ -n "${FLEET_CONTROL_FACTS_DIR:-}" ]; then
+    _merge_cf_load "$tid" "$log"
+    cf=$(_merge_cf_reviewed "$repo" "$n")
+    if [ "$cf" != "$head $base" ]; then
+      echo REVIEWED_HEAD_MOVED
+      return 0
+    fi
+  fi
+  echo ok
+}
+
+# merge_reviewed_rereview <code> — rc 0 when the code sends the ticket back
+# to a new PR review (design D6), never to a person.
+merge_reviewed_rereview() {
+  case "${1:-}" in
+  REVIEWED_HEAD_MOVED | REVIEWED_BASE_MOVED | REVIEWED_COMMIT_UNRECORDED) return 0 ;;
+  esac
+  return 1
+}
+
+# merge_reviewed_warn <log> — the transition's warn line (D1 option A).
+merge_reviewed_warn() {
+  [ -n "${1:-}" ] || return 0
+  declare -f wz_append >/dev/null 2>&1 || return 0
+  wz_append "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|merge-rule|warn|$MERGE_REVIEWED_WARN_LINE" 2>/dev/null || true
 }
 
 # _mec_default_read <repo> — sets _MEC_DEFAULT (cached in this shell).
