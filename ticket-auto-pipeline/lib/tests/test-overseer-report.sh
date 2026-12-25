@@ -143,6 +143,80 @@ else
   pass "a finished or held ticket is not Active"
 fi
 
+echo "=== the log's outcome and the session trace's ==="
+# auto-session.md has its own Outcome line. The log's outcome wins; the
+# trace's is used only when the log has none.
+_session() { # <id> [outcome]
+  mkdir -p "$WS/tickets/$1--some-slug"
+  {
+    echo "# auto session — $1"
+    echo ""
+    echo "**Date:** ${YDAY}"
+    [ -z "${2:-}" ] || echo "**Outcome:** $2"
+    echo ""
+    echo "- [x] Step 1: Appraise — simple"
+  } >"$WS/tickets/$1--some-slug/auto-session.md"
+}
+_run_log() { # <id> <hh> [outcome] — one run yesterday, with or without an outcome line
+  {
+    echo "${YDAY}T$2:00:00Z|META|schema|info|1"
+    echo "${YDAY}T$2:00:00Z|META|run-id|info|$1-${YDAY}T$2:00:00Z-1"
+    echo "${YDAY}T$2:00:02Z|APPRAISE|appraise|start|x"
+    echo "${YDAY}T$2:05:00Z|APPRAISE|appraise|done|x"
+    [ -z "${3:-}" ] || echo "${YDAY}T$2:06:00Z|META|outcome|info|$3"
+  } >"$WS/logs/$1-pipeline.log"
+}
+# T-7: the log says held, the trace says complete.
+_run_log T-7 16 "held: gate"
+_session T-7 "complete"
+# T-8: the log says completed, the trace has no Outcome line.
+_run_log T-8 17 "completed: STEP_6"
+_session T-8
+# T-9: the log has no outcome, the trace has one.
+_run_log T-9 18
+_session T-9 "stopped: VERIFY_EXHAUSTED"
+# T-10: an empty log file, the trace has an outcome.
+: >"$WS/logs/T-10-pipeline.log"
+_session T-10 "stopped: exit 3"
+# T-11: no log file at all, the trace says complete.
+_session T-11 "complete"
+
+out="$(python3 "$REPORT" standup --date "$REF" --workspace "$WS")"
+done_sec="$(section "$out" "### Completed")"
+held_sec="$(section "$out" "### Stopped / Held")"
+block_sec="$(section "$out" "## Blockers")"
+
+got="$(grep -A1 '^- \*\*T-7\*\*' <<<"$held_sec" | grep 'Reason:' || true)"
+if [ "$got" = "  - Reason: held: gate" ] && ! grep -q '\*\*T-7\*\*' <<<"$done_sec"; then
+  pass "T-7: the log's outcome wins over the trace's"
+else
+  fail "T-7: the log's outcome wins over the trace's" "held: '$got'; completed: $(grep -c 'T-7' <<<"$done_sec")"
+fi
+if grep -q '\*\*T-8\*\*' <<<"$done_sec" && ! grep -q '\*\*T-8\*\*' <<<"$held_sec$block_sec"; then
+  pass "T-8: a trace with no outcome leaves the log's outcome"
+else
+  fail "T-8: a trace with no outcome leaves the log's outcome" "$(grep 'T-8' <<<"$out" | head -3)"
+fi
+got="$(grep -A1 '^- \*\*T-9\*\*' <<<"$held_sec" | grep 'Reason:' || true)"
+if [ "$got" = "  - Reason: stopped: VERIFY_EXHAUSTED" ]; then
+  pass "T-9: a log with no outcome takes the trace's"
+else
+  fail "T-9: a log with no outcome takes the trace's" "'$got'"
+fi
+got="$(grep -A1 '^- \*\*T-10\*\*' <<<"$block_sec" | grep 'Status:' || true)"
+if [ "$got" = "  - Status: stopped: exit 3" ]; then
+  pass "T-10: an empty log file, the ticket is known from its trace"
+else
+  fail "T-10: an empty log file, the ticket is known from its trace" "'$got'"
+fi
+# A ticket known only from its trace has no start time, so it is in no dated
+# section; it must not stop the report or show as active.
+if grep -q '^## Blockers$' <<<"$out" && ! grep -q 'T-11' <<<"$out"; then
+  pass "T-11: a trace with no log is in no dated section"
+else
+  fail "T-11: a trace with no log is in no dated section" "$(grep 'T-11' <<<"$out" | head -3)"
+fi
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
