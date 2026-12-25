@@ -1188,6 +1188,7 @@ _fleet_dispatch_initiative_locked() {
     else
       echo "  ERROR: failed to enqueue ${_w_tid} — dead-lettering" >&2
       echo "  dead-lettered ${_w_tid} → ${queue_file%.jsonl}-dead-letter.jsonl" >&2
+      dead_letter_count=$((dead_letter_count + 1))
     fi
   done <<<"$waiting_list"
 
@@ -1286,6 +1287,7 @@ _fleet_dispatch_initiative_locked() {
       # must be manually replayed or the dispatch re-run.
       echo "  ERROR: failed to enqueue ${child_id} — dead-lettering" >&2
       echo "  dead-lettered ${child_id} → ${queue_file%.jsonl}-dead-letter.jsonl" >&2
+      dead_letter_count=$((dead_letter_count + 1))
       continue
     fi
     slots=$((slots + 1))

@@ -3719,6 +3719,30 @@ test_dispatch_decision_identical_with_and_without_score() {
 }
 _run "dispatch_decision_identical_with_and_without_score" test_dispatch_decision_identical_with_and_without_score
 
+# A child whose queue append ends in the dead-letter file is counted in the
+# summary line, which POST /dispatch returns as its message.
+test_dispatch_summary_counts_dead_lettered_child() {
+  local ws repos_root last
+  ws=$(_setup_workspace)
+  repos_root=$(mktemp -d)
+  last=$(bash -c "
+    FLEET_INSTANCE_ID=test-dlcount REPOS_ROOT='$repos_root'
+    source '$LIB_DIR/fleet-dispatch.sh'
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child)
+    _seed_epic '$repos_root' INIT-42 true CRE-101
+    _seed_child '$repos_root' CRE-101 INIT-42 false
+    _fleet_queue_append() { return 1; }
+    fleet_dispatch_initiative 'INIT-42' '$ws' 2>/dev/null | tail -1
+  " 2>/dev/null || true)
+  rm -rf "$repos_root" "$ws"
+  case "$last" in
+  *"dead-lettered 1 |"*"enqueued 0 ticket(s) for INIT-42") return 0 ;;
+  esac
+  echo "summary: $last" >&2
+  return 1
+}
+_run "dispatch_summary_counts_dead_lettered_child" test_dispatch_summary_counts_dead_lettered_child
+
 echo ""
 echo "=== Results ==="
 echo "PASS: $PASS | FAIL: $FAIL"
