@@ -17,6 +17,36 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.229.3 (2026-12-25) — appraise, audit and readiness checks: fixes from the December deep review
+
+With fleet-controller 0.145.2 (one doc row). Fixes and tests for the
+appraise, exec, audit, critique and readiness scripts.
+
+- The appraise claim no longer moves a ticket that is past Todo back to
+  Todo. A claim that is not fired keeps `flow.sh`'s refusals: the router
+  stops with exit 14 on a cancelled ticket, and a superseded worker is
+  refused.
+- Resume mode gives a phase agent a branch that asks nothing.
+- `ticket-audit`: numbered repro steps, numbered acceptance criteria and
+  action bullets are counted; an empty text argument is empty text, not
+  standard input; two texts with no word are not a match, and the title
+  similarity script prints a score for a title with no word.
+- `ticket-audit-exec`: an item is marked done or failed in its own
+  section only; two structural findings of one ticket each get their
+  comment.
+- The planned body check reads the Layer of a Scope row from the column
+  named Layer, and an Acceptance Criteria heading with only a placeholder
+  under it counts as missing.
+- A complexity score that is neither simple nor complex is a coherence
+  mismatch. A DoR semantic findings list that cannot be built fails the
+  evaluation instead of reading as no findings.
+- `ticket-setup` finds the workspace again for any title and stops on two
+  folders. The critique score label is read in both bold forms.
+- `persona-refresh.sh`: `apply` refuses content that does not open with a
+  frontmatter line; `bump` changes the frontmatter only.
+- New tests for the claim step, the fast-path check, critique status,
+  persona refresh and the audit similarity scripts.
+
 ## 0.229.2 (2026-12-24) — fleetd keeps a worker's spawn phase, an adopted worker's start time, and starts nothing during an epic stop
 
 With fleet-controller 0.145.1. No pipeline behaviour changes. First fixes

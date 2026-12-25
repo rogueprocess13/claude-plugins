@@ -15,6 +15,11 @@
 # uncommitted new ADR) this check is skipped, not failed — there is no prior
 # accepted revision to compare against yet.
 #
+# The three history checks (transition, new-ADRs-are-proposed, immutability)
+# compare the working tree with the last commit. On a clean checkout, as in
+# CI, the two are the same and these checks report nothing: a change to an
+# Accepted ADR that is already committed is not found.
+#
 # Sources lib/adr-store.sh for frontmatter/section extraction — one parser,
 # not two, matching how verdict-recompute.sh reuses phase-result-parse.sh.
 #

@@ -71,6 +71,10 @@ slugify() {
 }
 
 TITLE_SLUG=$(slugify "$TITLE")
+# A title with no ASCII letter or digit gives no slug, and a folder named
+# "<ID>--" is one resolve_ticket_dir never finds again: use the slug of the
+# default title instead.
+[ -n "$TITLE_SLUG" ] || TITLE_SLUG="untitled"
 DIR_NAME="${TICKET_ID}--${TITLE_SLUG}"
 
 # ── Check existing / create ─────────────────────────────────────────────
@@ -78,7 +82,18 @@ DIR_NAME="${TICKET_ID}--${TITLE_SLUG}"
 source "$LIB_DIR/ticket-dir.sh"
 # Existence probe: "not found" is the normal answer for a new ticket, so keep it
 # out of the Claude log (error_return would write a META|error|fail line there).
-EXISTING_DIR=$(CLAUDE_LOG_FILE= resolve_ticket_dir "$TICKET_ID" "." 2>/dev/null || true)
+# Several folders for one ticket (rc 2) is not "not found": creating the
+# workspace then would write over the notes of one of them.
+_resolve_rc=0
+_resolve_err=$(mktemp)
+EXISTING_DIR=$(CLAUDE_LOG_FILE= resolve_ticket_dir "$TICKET_ID" "." 2>"$_resolve_err") || _resolve_rc=$?
+if [ "$_resolve_rc" -eq 2 ]; then
+  cat "$_resolve_err" >&2
+  rm -f "$_resolve_err"
+  echo "ticket-setup: keep one workspace folder for $TICKET_ID, then run again" >&2
+  exit 2
+fi
+rm -f "$_resolve_err"
 
 if [ -n "$EXISTING_DIR" ]; then
   # Already exists — report and stop

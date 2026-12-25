@@ -16,10 +16,15 @@
 # Exit: 0 if above threshold, 1 if below
 #
 # Usage:
-#   source audit-overlap-check.sh "$ac_text_a" "$ac_text_b"
+#   source audit-overlap-check.sh
+#   audit_overlap_check "$ac_text_a" "$ac_text_b"
 #   if [ "$OVERLAP_THRESHOLD" = "above" ]; then ...
 
-set -eo pipefail
+# Only when run directly: a sourcing shell keeps its own options, so a pair
+# below the threshold (return 1) does not end it (see audit-ac-testability.sh).
+if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
+  set -eo pipefail
+fi
 
 # Tokenize text for Jaccard: lowercase, strip punctuation, split, dedup, filter short words
 _tokenize_ac() {
@@ -53,13 +58,8 @@ audit_overlap_check() {
   set_a=$(_tokenize_ac "$ac_a")
   set_b=$(_tokenize_ac "$ac_b")
 
-  if [ -z "$set_a" ] && [ -z "$set_b" ]; then
-    echo "OVERLAP_SCORE=100"
-    echo 'OVERLAP_THRESHOLD="above"'
-    echo 'OVERLAP_SHARED_TERMS=""'
-    return 0
-  fi
-
+  # A side with no term has nothing to compare: 0 and below, also when
+  # neither side has one.
   if [ -z "$set_a" ] || [ -z "$set_b" ]; then
     echo "OVERLAP_SCORE=0"
     echo 'OVERLAP_THRESHOLD="below"'

@@ -31,7 +31,7 @@ Pass the flags through (`--file <path>` skips the selection sort; `--dry-run` is
 bash ~/.claude/skills/lib/ticket-audit-exec.sh run {FLAGS}
 ```
 
-It prints `DRY_RUN`, `AUDIT_DIR`, `TARGET_FILE` (the given file, else the most recent recommendation file), `PHASE`, `SOURCE_ID`, `PENDING_NEEDS_INFO`, `PENDING_STRUCTURAL`, then one `ITEM=<needs-info|structural>|<state>|<ticket_id>|<detail>|<detail_clean>|<all_ticket_ids>` line per pending or resumed item. Exit 1: no file resolved — show the error and stop. Each later call below is the same script (`lib/ticket-audit-exec.sh` header), so no step relies on functions sourced in an earlier shell.
+It prints `DRY_RUN`, `AUDIT_DIR`, `TARGET_FILE` (the given file, else the most recent recommendation file), `PHASE`, `SOURCE_ID`, `PENDING_NEEDS_INFO`, `PENDING_STRUCTURAL`, then one `ITEM=<needs-info|structural>|<state>|<ticket_id>|<detail>|<detail_clean>|<all_ticket_ids>|<key>` line per pending or resumed item. Exit 1: no file resolved — show the error and stop. Each later call below is the same script (`lib/ticket-audit-exec.sh` header), so no step relies on functions sourced in an earlier shell.
 
 ---
 
@@ -126,22 +126,22 @@ If PENDING_STRUCTURAL is 0:
 
 ### 5c: Process each structural item
 
-For each `ITEM=structural|…` line, run 4c step 1 with kind `structural` (`bash ~/.claude/skills/lib/ticket-audit-exec.sh start "{TARGET_FILE}" {TICKET_ID} "{SOURCE_ID}" structural`), then:
+For each `ITEM=structural|…` line, run 4c step 1 with kind `structural` and the item's `{KEY}` (`bash ~/.claude/skills/lib/ticket-audit-exec.sh start "{TARGET_FILE}" {TICKET_ID} "{SOURCE_ID}" structural {KEY}`), then:
 
 3. **Compose and post comment**: Extract the finding type from the detail (first colon-delimited segment, e.g., "merge candidate", "split candidate", "duplicate", "drift", "goal misalignment"). Use `detail_clean` (stripped of the finding type prefix) to avoid redundancy.
 
-   **Multi-ticket findings** (merge candidates, duplicates): When `all_ticket_ids` contains more than one ticket ID, post the comment on EVERY affected ticket. For example, if `all_ticket_ids` is "WIL-78 WIL-79", post on both WIL-78 AND WIL-79.
+   **Multi-ticket findings** (merge candidates, duplicates): when `all_ticket_ids` holds more than one ticket ID, post the comment on EVERY one.
 
    Compose the comment body:
    ```
    Audit recommendation: {finding_type}
    {detail_clean — the finding description without the redundant type prefix}
-   Source: {SOURCE_ID}:{TICKET_ID}:structural
+   Source: {SOURCE_ID}:{TICKET_ID}:structural:{KEY}
    ```
 
-   Post via the MCP Linear comment tool. Post on the primary ticket AND on each sibling ticket from `all_ticket_ids`. Guard each sibling separately: `bash ~/.claude/skills/lib/audit-comment-guard.sh {SIBLING} "{SOURCE_ID}:{TICKET_ID}:structural"` (exit 0 = already posted, skip it).
+   Post via the MCP Linear comment tool. Post on the primary ticket AND on each sibling ticket from `all_ticket_ids`. Guard each sibling separately: `bash ~/.claude/skills/lib/audit-comment-guard.sh {SIBLING} "{SOURCE_ID}:{TICKET_ID}:structural:{KEY}"` (exit 0 = already posted, skip it).
 
-   On success (all posts): `bash ~/.claude/skills/lib/ticket-audit-exec.sh done "{TARGET_FILE}" {TICKET_ID}`, and add the number of tickets commented on to the comment count. On failure (any post fails): `bash ~/.claude/skills/lib/ticket-audit-exec.sh failed "{TARGET_FILE}" {TICKET_ID}`, and record "{TICKET_ID}: comment post failed on {sibling} — {error}" in the failure list.
+   On success (all posts): `bash ~/.claude/skills/lib/ticket-audit-exec.sh done "{TARGET_FILE}" {TICKET_ID} {KEY}`, and add the number of tickets commented on to the comment count. On failure (any post): `bash ~/.claude/skills/lib/ticket-audit-exec.sh failed "{TARGET_FILE}" {TICKET_ID} {KEY}`, and record "{TICKET_ID}: comment post failed on {sibling} — {error}" in the failure list.
 
 ### 5d: Advance phase to structural-done
 
