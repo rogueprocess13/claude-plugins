@@ -183,6 +183,14 @@ done
 out=$(printf '1. It should work properly\n' | bash "$AR_LIB_DIR/audit-ac-testability.sh" || true)
 grep -qx 'VAGUE_AC_COUNT=1' <<<"$out" && _ok "testability: text on stdin is read when no argument is given" || _ko "testability: stdin: $out"
 
+# Sourcing the overlap lib leaves the caller's shell options alone, so a loop
+# over pairs goes on after a pair below the threshold (return 1).
+out=$(bash -c 'source "$1"; audit_overlap_check "alpha beta gamma" "delta epsilon zeta" >/dev/null; echo after; audit_overlap_check "alpha beta gamma" "alpha beta gamma" | head -1' _ "$AR_LIB_DIR/audit-overlap-check.sh" 2>&1 || true)
+_same "overlap: sourced, a pair below the threshold does not end the shell" $'after\nOVERLAP_SCORE=100' "$out"
+rc=0
+out=$(bash "$AR_LIB_DIR/audit-overlap-check.sh" "alpha beta gamma" "delta epsilon zeta") || rc=$?
+grep -qx 'OVERLAP_SCORE=0' <<<"$out" && [ "$rc" = 1 ] && _ok "overlap: run directly, below the threshold exits 1" || _ko "overlap: direct rc=$rc: $out"
+
 rc=0
 echo '[]' >"$WS/bad.json"
 bash "$ARC" --ticket-json "$WS/bad.json" >/dev/null 2>&1 || rc=$?
