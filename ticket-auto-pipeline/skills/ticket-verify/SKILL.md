@@ -126,13 +126,13 @@ If `--user` was provided, use it. If `--password` was provided, use it. Otherwis
 ### 1c — Load local workspace
 
 ```bash
-find "$TICKETS_ROOT" -type d -name "{TICKET-ID}*"
+bash ~/.claude/skills/lib/ticket-dir.sh ticket-dir {TICKET-ID} "$TICKETS_ROOT"
 ```
 
 If found, read:
-- `context.md` — extra reproduction detail; an appraisal-time snapshot (of `body.md` for `planned` tickets). Pipe the Step 1b description into `bash ~/.claude/skills/lib/ac-drift.sh {ticket-dir} --tag VERIFY --log-file "$TAP_LOG"`: on exit 1 (AC drift) number the plan from the Linear list (#604).
-- `notes.md` — the fix summary and UAT notes from implement
-- `artifacts/` — playwright scripts, test plans or snapshots from implement
+- `context.md` — more reproduction detail; an appraisal-time snapshot (of `body.md` for `planned` tickets). Pipe Step 1b's description into `bash ~/.claude/skills/lib/ac-drift.sh {ticket-dir} --tag VERIFY --log-file "$TAP_LOG"`: on exit 1 (AC drift) number the plan from the Linear list (#604).
+- `notes.md` — implement's fix summary, UAT notes
+- `artifacts/` — playwright scripts, test plans, snapshots
 
 If not found, continue — the Linear description alone is sufficient.
 
@@ -311,7 +311,7 @@ Use this priority chain (stop at first match):
 
 **If no test user is found:**
 
-- **If `--from-auto`**: abort with FAIL. Do not launch the browser. Post a Linear comment:
+- **If `--from-auto`**: stop with `VERDICT: BLOCK`. Do not launch the browser. Post a Linear comment:
   ```
   ⚠️ Cannot verify: no test user found. Resolution chain exhausted — no user in --user flag, notes.md, context.md, ticket description, or test-users.json catalog. Add a test user to the ticket (e.g. "**User:** user@example.com") or provide --user.
   ```
@@ -319,12 +319,12 @@ Use this priority chain (stop at first match):
   ```bash
   bash ~/.claude/skills/lib/plog.sh VERIFY pre-flight fail "No test user found"
   ```
-  This is a SKIP exit that does not route through Step 5/6/7 — if Step 1.6a3 acquired the verify lock (browser/live-backend modes), release it explicitly before exiting:
+  This exit does not route through Step 5/6/7 — if Step 1.6a3 acquired the verify lock, release it first:
   ```bash
   source "$HOME/.claude/skills/lib/verify-lock.sh" 2>/dev/null || true
-  verify_lock_release
+  verify_lock_release "{TICKET-ID}"
   ```
-  Exit with SKIP (no failure — the ticket needs human input).
+  End with the PHASE_RESULT block (§ 6): `VERDICT: BLOCK`, `UNADDRESSED: no test user found`.
 
 - **If interactive** (no `--from-auto`): prompt the user: "No test user found. Which user should I log in as? (provide --user <email>)"
 
@@ -587,11 +587,11 @@ Moved to `references/live-backend.md` (run each live check, checkpoint each pass
 
 ## Step 5 — Evaluate pass/fail
 
-If this run started the stack (Step 1.6b), stop it: `kill -TERM -- -"$(cat <its pgid file>)"`, log `VERIFY|stack-stop|done|pgid=<n>`. Then release the verify lock, before evaluating, so the next queued verify run can start (a no-op when the lock was never acquired: `--env uat`, `--no-env-start`, `VERIFY_MODE=build-only`):
+If this run started the stack (Step 1.6b), stop it: `kill -TERM -- -"$(cat <its pgid file>)"`, log `VERIFY|stack-stop|done|pgid=<n>`. Then release the verify lock before evaluating, so the next queued run can start (a no-op if this run never took it: `--env uat`, `--no-env-start`, `VERIFY_MODE=build-only`):
 
 ```bash
 source "$HOME/.claude/skills/lib/verify-lock.sh" 2>/dev/null || true
-verify_lock_release; bash ~/.claude/skills/lib/playwright-scrub.sh || true
+verify_lock_release "{TICKET-ID}"; bash ~/.claude/skills/lib/playwright-scrub.sh || true
 ```
 
 ### Pass
@@ -708,9 +708,9 @@ bash ~/.claude/skills/lib/flow-run.sh --log-file "{LOG_FILE}" {TICKET-ID} uat-pa
 _rc=$?
 if [ "$_rc" -eq 11 ]; then
   # Gate-blocked: this run passed, but another verifier's FAIL/BLOCK is still the latest
-  # on record. Not a verification failure: post no PASS comment, emit no PASS result (it
-  # would read as a real Done). A person fixes the other verifier's failure or re-runs
-  # `/ticket-flow {TICKET-ID} uat-pass --override <reason>`. flow-run.sh already wrote
+  # on record, or the ticket's pull request is not merged (flow.sh's stderr says which and
+  # what a person does). Not a verification failure: post no PASS comment, emit no PASS
+  # result (it would read as a real Done). flow-run.sh already wrote
   # META|gate-stop|fail|VERDICT_GATE_BLOCKED + heartbeat.
   echo "uat-pass gate-blocked for {TICKET-ID}"
 fi

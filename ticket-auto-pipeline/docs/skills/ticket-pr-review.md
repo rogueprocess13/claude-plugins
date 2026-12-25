@@ -135,7 +135,7 @@ A "human merge" is any of: autonomy `manual`, an epic `Merge Policy`, or a ticke
 |------------|-------------|---------|--------|
 | `epic` | No | `pr-review-pass-done` | `Done` |
 | `epic` | Yes | `pr-review-pass-merge-pending` | Stays in `Review`; `merge-poll.sh` moves it to `Done` when it sees the merge |
-| `per-ticket` (default) | Yes, or a UAT target is set | `pr-review-pass-uat` | `UAT`; with a human merge, a person merges and fires `uat-pass` |
+| `per-ticket` (default) | Yes, or a UAT target is set | `pr-review-pass-uat` | `UAT`; with a human merge, a person merges and fires `uat-pass` (refused with exit 11 while the pull request is not recorded as merged) |
 | `per-ticket` (default) | No, and no UAT target | `pr-review-pass-done` | `Done` |
 
 Exit `11` (the script prints `GATE_BLOCKED=true`) means the verdict gate refused the transition: another verifier's FAIL or BLOCK is still the latest. The merge is then skipped and the phase result is `BLOCK`.
