@@ -307,19 +307,57 @@ _flow_fenced() {
 }
 
 test_fenced_out_generation_refused() {
-  local t rc=0 rc2=0
+  local t rc=0
   t=$(_mk)
   _seed "$t" "$TID" Ready
   echo '{"fenced_generation": 3}' >"$t/state/$TID-fence"
-  FLEET_GENERATION=3 FLEET_WORKER_PID=$$ _flow_fenced "$t" "$TID" cancel --reason "stale worker" >/dev/null 2>&1 || rc=$?
-  env -u FLEET_GENERATION FLEET_WORKER_PID=$$ bash -c "$(declare -f _flow_fenced); FLOW_SH='$FLOW_SH' LIB_DIR='$LIB_DIR' _flow_fenced '$t' '$TID' cancel --reason 'no token'" >/dev/null 2>&1 || rc2=$?
+  env -u FLEET_WORKER_PID FLEET_GENERATION=3 bash -c "$(declare -f _flow_fenced); FLOW_SH='$FLOW_SH' LIB_DIR='$LIB_DIR' _flow_fenced '$t' '$TID' cancel --reason 'stale generation'" >/dev/null 2>&1 || rc=$?
   local stage ev
   stage=$(jq -r '.stage' "$(_manifest "$t" "$TID")")
   ev=$(_events "$t" "$TID")
   rm -rf "$t"
-  [ "$rc" -eq 10 ] && [ "$rc2" -eq 9 ] && [ "$stage" = "Ready" ] && [ "$ev" = "0" ]
+  [ "$rc" -eq 10 ] && [ "$stage" = "Ready" ] && [ "$ev" = "0" ]
 }
 
+# A fleetd worker (FLEET_WORKER_PID set) is refused with exit 15, whatever
+# its generation, by flow.sh and by the actuator, with nothing written.
+test_fleet_worker_refused() {
+  local t rc=0 rc2=0 rc3=0 rc4=0
+  t=$(_mk)
+  _seed "$t" "$TID" Ready
+  _seed "$t" TEST-8 Ready
+  echo '{"fenced_generation": 3}' >"$t/state/$TID-fence"
+  FLEET_GENERATION=4 FLEET_WORKER_PID=$$ _flow_fenced "$t" "$TID" cancel --reason "current worker" >/dev/null 2>&1 || rc=$?
+  env -u FLEET_GENERATION FLEET_WORKER_PID=$$ bash -c "$(declare -f _flow_fenced); FLOW_SH='$FLOW_SH' LIB_DIR='$LIB_DIR' _flow_fenced '$t' '$TID' cancel --reason 'no token'" >/dev/null 2>&1 || rc2=$?
+  FLEET_WORKER_PID=$$ _flow_fenced "$t" "$TID" cancel --reason "dry" --dry-run >/dev/null 2>&1 || rc3=$?
+  # The actuator, for a ticket with a manifest and for one with none.
+  env -u LOG_FILE -u TAP_LOG -u FLEET_GENERATION -u CLAUDE_CODE_SESSION_ID FLEET_WORKER_PID=$$ \
+    FLEET_FENCE_ENFORCE=false FLEET_BOARD_DRIVERS=none CLAUDE_SKILLS_LIB="$LIB_DIR" \
+    TICKET_FLOW_LOCK_DIR="$t/logs" REPOS_ROOT="$t/repos" FLEET_PIPELINE_LOG_DIR="$t/logs" \
+    FLEET_STATE_DIR="$t/state" TICKET_CANCEL_PGREP=false FLOW_SH="$FLOW_SH" \
+    bash "$CANCEL_SH" TEST-8 --reason "worker" >/dev/null 2>&1 || rc4=$?
+  local rc5=0
+  env -u LOG_FILE -u TAP_LOG -u FLEET_GENERATION -u CLAUDE_CODE_SESSION_ID FLEET_WORKER_PID=$$ \
+    FLEET_FENCE_ENFORCE=false FLEET_BOARD_DRIVERS=none CLAUDE_SKILLS_LIB="$LIB_DIR" \
+    TICKET_FLOW_LOCK_DIR="$t/logs" REPOS_ROOT="$t/repos" FLEET_PIPELINE_LOG_DIR="$t/logs" \
+    FLEET_STATE_DIR="$t/state" TICKET_CANCEL_PGREP=false FLOW_SH="$FLOW_SH" \
+    bash "$CANCEL_SH" TEST-9 --reason "worker" >/dev/null 2>&1 || rc5=$?
+  local s1 s2 ev logs adhoc=0
+  s1=$(jq -r '.stage' "$(_manifest "$t" "$TID")")
+  s2=$(jq -r '.stage' "$(_manifest "$t" TEST-8)")
+  ev=$(($(_events "$t" "$TID") + $(_events "$t" TEST-8)))
+  logs=$(find "$t/logs" -name '*-pipeline.log' | wc -l | tr -d ' ')
+  [ -e "$t/repos/.ticket-auto/initiatives/_adhoc" ] && adhoc=1
+  rm -rf "$t"
+  [ "$rc" -eq 15 ] && [ "$rc2" -eq 15 ] && [ "$rc3" -eq 15 ] && [ "$rc4" -eq 15 ] && [ "$rc5" -eq 15 ] &&
+    [ "$s1" = "Ready" ] && [ "$s2" = "Ready" ] && [ "$ev" = "0" ] && [ "$logs" = "0" ] && [ "$adhoc" = "0" ] || {
+    echo "rc=$rc rc2=$rc2 rc3=$rc3 rc4=$rc4 rc5=$rc5 s1=$s1 s2=$s2 ev=$ev logs=$logs adhoc=$adhoc" >&2
+    return 1
+  }
+}
+
+# A caller with the current generation and no worker pid, and a person at a
+# terminal (neither), can cancel a fenced ticket.
 test_current_generation_and_operator_allowed() {
   local t rc=0 rc2=0
   t=$(_mk)
@@ -327,7 +365,7 @@ test_current_generation_and_operator_allowed() {
   _seed "$t" TEST-8 Ready
   echo '{"fenced_generation": 3}' >"$t/state/$TID-fence"
   echo '{"fenced_generation": 3}' >"$t/state/TEST-8-fence"
-  FLEET_GENERATION=4 FLEET_WORKER_PID=$$ _flow_fenced "$t" "$TID" cancel --reason "current worker" >/dev/null 2>&1 || rc=$?
+  env -u FLEET_WORKER_PID FLEET_GENERATION=4 bash -c "$(declare -f _flow_fenced); FLOW_SH='$FLOW_SH' LIB_DIR='$LIB_DIR' _flow_fenced '$t' '$TID' cancel --reason 'current generation'" >/dev/null 2>&1 || rc=$?
   # A person at a terminal: no generation, no worker pid — not fenced.
   env -u FLEET_GENERATION -u FLEET_WORKER_PID bash -c "$(declare -f _flow_fenced); FLOW_SH='$FLOW_SH' LIB_DIR='$LIB_DIR' _flow_fenced '$t' TEST-8 cancel --reason 'operator'" >/dev/null 2>&1 || rc2=$?
   local s1 s2 gen
@@ -555,7 +593,8 @@ _run "flow.sh repeat: state unchanged, rev and event advance" test_flow_repeat_k
 _run "ticket-cancel repeat is a no-op" test_actuator_repeat_is_a_noop
 _run "ticket-cancel repeat completes a missing log record" test_actuator_repeat_completes_a_missing_log_record
 _run "a fenced-out generation cannot cancel" test_fenced_out_generation_refused
-_run "the current generation and an operator can cancel a fenced ticket" test_current_generation_and_operator_allowed
+_run "a fleetd worker cannot cancel: exit 15 from flow.sh and from the actuator" test_fleet_worker_refused
+_run "the current generation without a worker pid, and an operator, can cancel a fenced ticket" test_current_generation_and_operator_allowed
 _run "ticket-cancel writes META|cancel then META|outcome, outcome last" test_actuator_writes_log_record_outcome_last
 _run "ticket-cancel starts a log for a ticket that never ran" test_actuator_creates_log_for_never_run_ticket
 _run "ticket-cancel usage, Done and epic refusals write nothing" test_actuator_usage_and_refusals

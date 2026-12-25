@@ -28,10 +28,15 @@
 # event, and the log record is written only if the first run did not get
 # that far.
 #
+# Who may run it: a person, in a terminal or through /ticket-cancel in their
+# own session. A fleetd worker (FLEET_WORKER_PID set) is refused with exit 15
+# before anything is read or written, and flow.sh refuses the trigger the
+# same way. An accident guard, not a protection, with one Linux user.
+#
 # Exit codes: 0 cancelled or already cancelled, 1 usage, 2 flow.sh not found,
 #   3 manifest not addressable, 5 refused (Done, or an epic), 6 a worker is
-#   alive, any other code is flow.sh's own (9/10 fence, 13 no REPOS_ROOT,
-#   42 lock busy).
+#   alive, 15 run by a fleetd worker, any other code is flow.sh's own (9/10
+#   fence, 13 no REPOS_ROOT, 42 lock busy).
 #
 # -u (nounset) intentionally omitted: Claude Code shell snapshots inject
 # ZSH_VERSION references that trigger false-positive "unbound variable"
@@ -106,6 +111,11 @@ REASON="$(printf '%s' "$REASON" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
 if [ -z "$REASON" ]; then
   echo "ticket-cancel: --reason is required — say why the ticket is retired" >&2
   usage
+fi
+
+if [ -n "${FLEET_WORKER_PID:-}" ]; then
+  echo "ticket-cancel: refusing to cancel $TICKET_ID in a fleetd-worker context (FLEET_WORKER_PID set). Retiring a ticket is a person's decision; nothing was changed." >&2
+  exit 15
 fi
 
 # ── Resolve flow.sh (same pattern as ticket-approve / ticket-reject) ────────

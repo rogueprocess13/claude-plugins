@@ -70,6 +70,7 @@
 #        log, which already ends with the ticket's outcome line.
 #   15   a person-only trigger (human-reject, or human-approve / pr-iterate
 #        with provenance human) without a person at an interactive terminal.
+#        Also `cancel` from a fleetd worker (FLEET_WORKER_PID set).
 #        Not transient: an agent never retries it; a person runs
 #        ticket-approve/approve.sh or ticket-reject/reject.sh.
 #        Also --override from a fleetd worker (FLEET_WORKER_PID or a

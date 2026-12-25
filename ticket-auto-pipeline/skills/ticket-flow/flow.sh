@@ -62,6 +62,7 @@ usage() {
   echo "Usage: $0 <TICKET-ID> <TRIGGER> [--generation N] [--state-dir DIR] [--data key=value ...] [--reason TEXT] [--dry-run] [--override REASON] [--provenance human|policy]" >&2
   echo "" >&2
   echo "  --reason TEXT   Same as --data reason=TEXT (required by the cancel trigger)" >&2
+  echo "      cancel is a person's command: refused (exit 15) for a fleetd worker (FLEET_WORKER_PID set)." >&2
   echo "  --generation N   Caller's generation token (default: \$FLEET_GENERATION, which fleetd sets for every worker)" >&2
   echo "  --state-dir DIR   Fleet state directory for fence marker lookup" >&2
   echo "  --override REASON   Force a verdict-gated trigger past a trailing FAIL/BLOCK verifier-result" >&2
@@ -297,6 +298,18 @@ if [ -z "$def" ]; then
   echo "Valid triggers:" >&2
   jq -r '.triggers | keys[]' "$SM" | sed 's/^/  /' >&2
   exit 3
+fi
+
+# ── cancel is not a worker's trigger ────────────────────────────────────────
+# Retiring a ticket is a person's command (/ticket-cancel, cancel.sh), and no
+# pipeline phase fires it. A fleetd worker (FLEET_WORKER_PID set) is refused
+# with exit 15, whatever its generation: before the lock and any write, in a
+# dry run too, with no log line. Cancelling an epic's cleanup ticket releases
+# the epic, so a worker's cancel would be a release nobody gave. An accident
+# guard while fleetd and its workers are one Linux user.
+if [ "$TRIGGER" = "cancel" ] && [ -n "${FLEET_WORKER_PID:-}" ]; then
+  echo "flow.sh: 'cancel' not applied for ${TICKET_ID} — retiring a ticket is a person's decision and is refused in a fleetd-worker context (FLEET_WORKER_PID set). A person runs /ticket-cancel ${TICKET_ID} --reason \"<why>\"." >&2
+  exit 15
 fi
 
 # ── Required --data keys (GitHub #770) ──────────────────────────────────────
