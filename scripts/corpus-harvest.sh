@@ -28,7 +28,9 @@
 #
 # Exit: 0 written; 1 a source file is missing; 2 usage. A source directory
 # that is missing or holds no spec, and a source that cannot be read, count as
-# missing: each ends the run with `corpus-harvest: missing <path>`, before the
+# missing, and so do a draft-readiness directory or draft directory that cannot
+# be read and an iteration 04 draft-readiness directory with no body.md: each
+# ends the run with `corpus-harvest: missing <path>`, before the
 # closing line. What was written up to then stays in <raw-out-dir>.
 set -uo pipefail
 
@@ -77,7 +79,7 @@ reduce_spec() {
 
 # run <id> <state-log> [<specs-dir>]
 run() {
-  local log="$2" specs="${3:-}" d="$OUT/$1-run" f
+  local log="$2" specs="${3:-}" d="$OUT/$1-run" f n=0
   [ -f "$R/$log" ] || missing "$R/$log"
   mkdir -p "$d"
   take "$R/$log" "$d/state.log"
@@ -89,15 +91,20 @@ run() {
     [ "$(basename "$f")" = INDEX.md ] && continue
     [ -r "$f" ] || missing "$f" "cannot be read"
     reduce_spec "$f" "$d/specs/$(basename "$f")"
+    n=$((n + 1))
   done
+  [ "$n" -gt 0 ] || missing "$R/$specs" "holds no spec"
 }
 
 # draft <id> <draft-readiness-dir>
 draft() {
   local src="$R/$2" d="$OUT/$1-draft" s f
   [ -d "$src" ] || missing "$src"
+  [ -r "$src" ] && [ -x "$src" ] || missing "$src" "cannot be read"
   for s in "$src"/*/; do
+    [ -d "$s" ] || continue
     s=$(basename "$s")
+    [ -r "$src/$s" ] && [ -x "$src/$s" ] || missing "$src/$s" "cannot be read"
     ls "$src/$s"/*-result.txt >/dev/null 2>&1 || continue
     mkdir -p "$d/$s"
     for f in scan-result.txt audit-result.txt dor-result.json; do
@@ -113,11 +120,16 @@ run s03 iter-03/state.log
 run s04 iter-04/state.log
 # Iteration 04 kept no spec directory: its draft directories name the specs.
 [ -d "$R/iter-04/draft-readiness" ] || missing "$R/iter-04/draft-readiness"
+[ -r "$R/iter-04/draft-readiness" ] && [ -x "$R/iter-04/draft-readiness" ] ||
+  missing "$R/iter-04/draft-readiness" "cannot be read"
 mkdir -p "$OUT/s04-run/specs"
+n04=0
 for s in "$R"/iter-04/draft-readiness/*/; do
   [ -f "$s/body.md" ] || continue
   printf '# %s\n' "$(basename "$s")" >"$OUT/s04-run/specs/$(basename "$s").md"
+  n04=$((n04 + 1))
 done
+[ "$n04" -gt 0 ] || missing "$R/iter-04/draft-readiness" "holds no draft with a body.md"
 run s05 iter-05/state.log iter-05/specs-final
 run s05b iter-05b/state.log iter-05b/specs-final
 run s06 iter-06/state.log iter-06/specs-final

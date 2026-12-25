@@ -16,7 +16,7 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 HARVEST="$ROOT/scripts/corpus-harvest.sh"
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
+trap 'chmod -R u+rwX "$TMP" 2>/dev/null; rm -rf "$TMP"' EXIT
 
 PASS=0
 FAIL=0
@@ -252,10 +252,22 @@ no_drafts_04() { rm -r "$1/iter-04/draft-readiness"; }
 log_unreadable() { chmod 000 "$1/iter-05/state.log"; }
 spec_unreadable() { chmod 000 "$1/iter-05/specs-final/spec-05.md"; }
 result_unreadable() { chmod 000 "$1/iter-05/draft-readiness/draft-05/scan-result.txt"; }
+drafts_unreadable() { chmod 000 "$1/iter-05/draft-readiness"; }
+draft_unreadable() { chmod 000 "$1/iter-05/draft-readiness/draft-05"; }
+drafts_04_unreadable() { chmod 000 "$1/iter-04/draft-readiness"; }
+index_only() {
+  rm "$1"/iter-05/specs-final/*.md
+  echo index >"$1/iter-05/specs-final/INDEX.md"
+}
+no_bodies_04() { find "$1/iter-04/draft-readiness" -name body.md -delete; }
+empty_drafts_04() {
+  rm -r "$1/iter-04/draft-readiness"
+  mkdir "$1/iter-04/draft-readiness"
+}
 # broken <name> <function that breaks the tree> <pattern>
 broken() {
   local name="$1" r="$TMP/r-broken" o="$TMP/out-broken" out rc
-  [ -d "$r" ] && chmod -R u+rw "$r"
+  [ -d "$r" ] && chmod -R u+rwX "$r"
   rm -rf "$r" "$o"
   tree "$r"
   "$2" "$r"
@@ -267,13 +279,19 @@ broken() {
 }
 broken "a missing spec directory is exit 1" no_specs 'corpus-harvest: missing .*iter-05/specs-final'
 broken "a spec directory with no spec is exit 1" empty_specs 'corpus-harvest: missing .*iter-05/specs-final/\*\.md'
+broken "a spec directory with only INDEX.md is exit 1" index_only 'corpus-harvest: missing .*iter-05/specs-final \(holds no spec\)'
+broken "iteration 04 drafts with no body.md are exit 1" no_bodies_04 'corpus-harvest: missing .*iter-04/draft-readiness \(holds no draft'
+broken "an empty draft-readiness directory of iteration 04 is exit 1" empty_drafts_04 'corpus-harvest: missing .*iter-04/draft-readiness \(holds no draft'
 broken "a missing draft-readiness directory is exit 1" no_drafts 'corpus-harvest: missing .*iter-05/draft-readiness'
 broken "a missing draft-readiness directory of iteration 04 is exit 1" no_drafts_04 'corpus-harvest: missing .*iter-04/draft-readiness'
 if [ "$(id -u)" != 0 ]; then
   broken "a state log that cannot be read is exit 1" log_unreadable 'corpus-harvest: missing .*iter-05/state.log'
   broken "a spec that cannot be read is exit 1" spec_unreadable 'corpus-harvest: missing .*iter-05/specs-final/spec-05.md'
   broken "a draft result that cannot be read is exit 1" result_unreadable 'corpus-harvest: missing .*draft-05/scan-result.txt'
-  chmod -R u+rw "$TMP/r-broken"
+  broken "a draft-readiness directory that cannot be read is exit 1" drafts_unreadable 'corpus-harvest: missing .*iter-05/draft-readiness \(cannot be read\)'
+  broken "a draft directory that cannot be read is exit 1" draft_unreadable 'corpus-harvest: missing .*iter-05/draft-readiness/draft-05 \(cannot be read\)'
+  broken "a draft-readiness directory of iteration 04 that cannot be read is exit 1" drafts_04_unreadable 'corpus-harvest: missing .*iter-04/draft-readiness \(cannot be read\)'
+  chmod -R u+rwX "$TMP/r-broken"
 fi
 
 echo ""
