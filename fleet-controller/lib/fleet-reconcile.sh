@@ -86,12 +86,13 @@ _fleet_tid_live() {
 # when a run starts after a closed one). A gate-stop of an earlier run that
 # a person resumed is history. Python twin: `_log_parked_for_person`
 # (fleetd/supervisor.py); fleetd/tests/test_terminal_trailing_lines.py asks
-# both.
+# both. `grep -a`: a log with a byte that is not text (a torn write) is
+# still read line by line; without it grep prints no line number at all.
 _fleet_gate_stop_in_current_run() {
   local log_view="$1" last_stop last_run
-  last_stop=$(command grep -n '|META|gate-stop|fail|' "$log_view" 2>/dev/null | tail -1 | cut -d: -f1 || true)
+  last_stop=$(command grep -an '|META|gate-stop|fail|' "$log_view" 2>/dev/null | tail -1 | cut -d: -f1 || true)
   [ -n "$last_stop" ] || return 1
-  last_run=$(command grep -n '|META|run-id|info|' "$log_view" 2>/dev/null | tail -1 | cut -d: -f1 || true)
+  last_run=$(command grep -an '|META|run-id|info|' "$log_view" 2>/dev/null | tail -1 | cut -d: -f1 || true)
   [ -z "$last_run" ] || [ "$last_stop" -gt "$last_run" ]
 }
 

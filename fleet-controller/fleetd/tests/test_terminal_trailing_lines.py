@@ -117,6 +117,22 @@ CASES = [
         f'{T}|META|gate-stop|fail|ZERO_AC',
         f'{T}|APPRAISE|appraise|fail|x',
     ], 'gate-stopped', False),
+    # A torn write or a cut message leaves a byte that is not text on the
+    # gate-stop line, or elsewhere in the log: the line still counts.
+    ('gate-stop of the current run with a NUL byte on its line', RUN + [
+        f'{T}|META|outcome|info|stopped: exit 1',
+    ] + RUN + [f'{T}|META|gate-stop|fail|ZERO_AC \x00\x00 cut'.encode()],
+     'gate-stopped', False),
+    ('gate-stop of the current run with a cut UTF-8 character, then killed',
+     RUN + [DONE] + RUN + [
+         f'{T}|META|gate-stop|fail|ZERO_AC — caf'.encode() + b'\xc3',
+         f'{T}|META|outcome|info|stopped: fleet-kill (SIGTERM)',
+     ], 'gate-stopped', False),
+    ('old gate-stop, a NUL byte in the later run that crashed', RUN + [
+        f'{T}|META|gate-stop|fail|ZERO_AC',
+        f'{T}|META|outcome|info|stopped: gate-stop ZERO_AC',
+    ] + RUN + [f'{T}|IMPLEMENT|implement|start|a\x00b'.encode()],
+     'incomplete', False),
     ('outcome before a tail window of bookkeeping',
      RUN + [DONE] + [f'{T}|META|tokens|info|in={i} out={i}'
                      for i in range(20000)], 'done', True),
@@ -151,8 +167,12 @@ class TrailingLinesAfterOutcome(unittest.TestCase):
     def test_cases(self):
         for name, lines, bash_state, py_terminal in CASES:
             with self.subTest(name):
-                self.log.write_text('\n'.join(lines) + '\n')
-                self.assertEqual(self._bash(), bash_state)
+                self.log.write_bytes(b''.join(
+                    (ln if isinstance(ln, bytes) else ln.encode()) + b'\n'
+                    for ln in lines))
+                for locale in ('C', 'C.UTF-8'):
+                    self.env['LC_ALL'] = locale
+                    self.assertEqual(self._bash(), bash_state, locale)
                 self.assertEqual(
                     sup._log_reached_terminal(str(self.dir), TID),
                     py_terminal)

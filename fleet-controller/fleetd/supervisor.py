@@ -4994,10 +4994,11 @@ def _log_reached_terminal(state_dir, tid):
       1. a `stopped: gate-stop <CODE>` outcome message — pipeline-finalize.sh
          writes this on essentially every gate-stop exit, so it, not route 3,
          is what fires for real traffic;
-      2. a `stopped: fleet-kill` outcome over a log that also carries a
-         gate-stop marker (gate-stopped first, killed after);
-      3. a bare `|META|gate-stop|fail|` marker with no outcome line at all —
-         the process died before finalize could run.
+      2. a `stopped: fleet-kill` outcome over a log whose current run (the
+         lines from the last `META|run-id` on) also carries a gate-stop
+         marker (gate-stopped first, killed after);
+      3. a bare `|META|gate-stop|fail|` marker in the current run with no
+         outcome line at all — the process died before finalize could run.
     Treating any of them as terminal here would make the consume path drop
     the `campaign-resume` queue entry that a scoped reconcile just wrote,
     silently defeating campaign resume at the last step. Only a true `done`
