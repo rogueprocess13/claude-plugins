@@ -1827,8 +1827,9 @@ normalised class value.
 **The pause.** A pause ends at the first pass at least
 `FLEET_CONTROL_HOLD_PAUSE_SECS` (default 300, 1 to 86400) after it was
 set. A new key during a pause starts the timer again, but never past twice
-the setting from when the pause was set. No person is needed: the ticket
-goes on by itself with fleetd's facts.
+the setting from when the pause was set. A new key at or after the pause's
+end, before a pass released the ticket, starts a new pause. No person is
+needed: the ticket goes on by itself with fleetd's facts.
 
 | Pause | Bound | Person needed |
 |---|---|---|
