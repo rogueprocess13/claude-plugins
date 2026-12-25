@@ -298,6 +298,16 @@ _assert "a finding in a file that is not code does not break the report" python3
 _assert "second run: the facts file names the file the last review did not open" grep -A4 '^## Not opened in the last review' "$WORK/out2/facts/ua.md" | grep -qF 'lib/long.sh'
 _assert "second run: the facts file lists what is already known" _has "$WORK/out2/facts/ua.md" "[open, P2]"
 _assert "ledger: one row per finding, not two" [ "$(grep -c 'lib/a.sh:3' "$WORK/state/ledger.tsv")" -eq 1 ]
+# A row a verifier called a documented limit is not under "Already known": it
+# is listed apart, with the date of that verdict, and may be reported again.
+python3 "$DRLIB" --root "$R" facts --unit ub --state "$WORK/state" --out "$WORK/facts-ub.md"
+kl_date="$(awk -F'\t' '$4 == "known-limit" && $6 == "ub" { print $3 }' "$WORK/state/ledger.tsv" | head -1)"
+_assert "ledger: unit ub has a known-limit row with a date" [ -n "$kl_date" ]
+_assert "facts: a known-limit row is not under 'Already known'" bash -c '! sed -n "/^## Already known/,/^## Called a documented limit/p" "$1" | grep -q "lib/b.sh"' _ "$WORK/facts-ub.md"
+_assert "facts: it is listed apart, with the date of the verdict" bash -c 'sed -n "/^## Called a documented limit/,\$p" "$1" | grep -qF -- "- [$2, " && sed -n "/^## Called a documented limit/,\$p" "$1" | grep -q "lib/b.sh"' _ "$WORK/facts-ub.md" "$kl_date"
+_assert "facts: the reviewer may report it again when no document states it" _has "$WORK/facts-ub.md" "Report one again if you cannot find the document that states it"
+_assert "facts: a unit with no such row says so" bash -c 'sed -n "/^## Called a documented limit/,\$p" "$1" | grep -qx "None."' _ "$WORK/out2/facts/ua.md"
+_assert "report: a person is asked to confirm each known limit" bash -c 'sed -n "/^## Known limits/,/^## Not run/p" "$1" | grep -q "Confirm each"' _ "$WORK/out/README.md"
 
 # ── Case 7: failures of the agent itself ────────────────────────────────────
 : >"$STUB_LOG"
