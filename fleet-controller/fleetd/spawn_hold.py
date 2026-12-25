@@ -28,7 +28,8 @@ queue. fleetd writes the rows to `<control root>/fleetd-spawn-hold.json`
 read back at start only when it is in the control directory: anywhere else a
 worker could write it to keep a notice quiet.
 
-Stdlib, `worker_file`, `spawner_client`, `enforce` and `redact` only. Not
+Stdlib, `worker_file`, `spawner_client`, `enforce`, `redact` and one name
+of `control_state` only. Not
 thread-safe: the supervisor calls it under its lock.
 """
 
@@ -38,7 +39,7 @@ import re
 import sys
 import time
 
-from fleetd import enforce, spawner_client, worker_file
+from fleetd import control_state, enforce, spawner_client, worker_file
 from fleetd.redact import redact
 
 #: Seconds before the second, the third and every later try.
@@ -119,6 +120,11 @@ def _check_taken(raw, now):
 EXCHANGE_NAME_TAKEN = 'EXCHANGE_NAME_TAKEN'
 SCRATCH_NAME_TAKEN = 'SCRATCH_NAME_TAKEN'
 NAME_TAKEN = (EXCHANGE_NAME_TAKEN, SCRATCH_NAME_TAKEN)
+#: How the detail of `EXCHANGE_NAME_TAKEN` ends when the name is not in the
+#: exchange folder but fleetd's own copy of a hook record in its control
+#: directory, which `exchange.prepare` could not remove (the name
+#: `control_state` gives the kind `hook-accepted`).
+ACCEPTED_COPY_END = control_state.ACCEPTED_COPY_END
 #: The ticket's exchange folder could not be made or does not have its
 #: owner, group and mode. The detail is `worker_file`'s reason.
 EXCHANGE_NOT_READY = 'EXCHANGE_NOT_READY'
@@ -319,6 +325,16 @@ def notice_text(tid, row):
                 f'docs/control-trust-debt.md, 10 (b)). fleetd tries again '
                 f'after 1, 5, then every 15 minutes; the hold clears by '
                 f'itself when a worker starts.')
+    if (row['code'] == EXCHANGE_NAME_TAKEN
+            and row['detail'].endswith(ACCEPTED_COPY_END)):
+        return (f':warning: {tid} is held: fleetd cannot use the name '
+                f'`{row["detail"]}` in its control directory. Its copy of '
+                f'an earlier worker\'s record is at that name and could '
+                f'not be removed, and the next worker\'s record would be '
+                f'read from it. Remove it there by hand. The step keeps '
+                f'its place and fleetd tries again after 1, 5, then every '
+                f'15 minutes; the hold clears by itself when a worker '
+                f'starts.')
     if row['code'] in NAME_TAKEN:
         folder = ('exchange folder' if row['code'] == EXCHANGE_NAME_TAKEN
                   else 'scratch directory')

@@ -110,7 +110,9 @@ def _clean(record):
 
 class NotReady(OSError):
     """A two-user deployment's exchange folder is not ready for a worker:
-    `name` is the folder or the file in it that control could not take."""
+    `name` is the folder or the file in it that control could not take, or
+    the name of control's own copy of a hook record that it could not
+    remove (`accepted_path`)."""
 
     def __init__(self, name, reason, folder=False):
         super().__init__(f'exchange folder not ready: {name} ({reason})')
@@ -129,7 +131,9 @@ def prepare(state_dir, tid, generation, environ=None, strict=False):
     line, and the worker starts without it. With `strict`, and only in a
     two-user deployment, it raises `NotReady` instead: there the worker has
     no other place for its hook record and ledger, and a name control could
-    not take must hold the ticket, not pass for done.
+    not take must hold the ticket, not pass for done. fleetd's own copy of
+    an earlier record for this generation, in the control directory, is
+    such a name too: left there, it would be read as this worker's record.
     """
     try:
         return _prepare(state_dir, tid, generation, environ, strict)
@@ -177,11 +181,14 @@ def _prepare(state_dir, tid, generation, environ, strict=False):
         # fleetd's copy from an earlier worker of the same generation number
         # (a state directory that lost its generation count) is not this
         # worker's either. A copy that stays is given to this worker's
-        # ingest as its own record, so it is never left without a line.
+        # ingest as its own record, so it is never left without a line,
+        # and with `strict` it is a name control could not take, like the
+        # ones above: the ticket is held and the start is tried again.
         target = accepted_path(state_dir, tid, generation, environ)
         gone = worker_file.remove_path(target)
         if not gone.ok and gone.reason != worker_file.ABSENT:
             worker_file.report('hook record copy', target, gone.reason)
+            refused = refused or (Path(target).name, gone.reason)
     except (control_state.ControlStateError, KeyError, OSError) as exc:
         worker_file.report('exchange directory', repr(tid),
                            type(exc).__name__)
