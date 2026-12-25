@@ -18,9 +18,9 @@
 #      (rc N) — commit skipped, and go to the release. 0 with a status other
 #      than `reacquired` -> the lock was lost and is taken new, so its
 #      baseline already lists this run's edits: step 4 still runs (it commits
-#      the --include files only), then wiki-commit|skip|WIKI_ROOT lock not
+#      the --include files only), then wiki-commit|warn|WIKI_ROOT lock not
 #      re-acquired (taken new: <status>) — edits made before this step are
-#      not committed.
+#      not committed. The status is warn, not skip: step 4 ran.
 #   3. adr-check.sh, only when R has a decisions/ store (no store, nothing to
 #      check — the same skip wiki-verify.sh makes): ACCEPTED_ADR_MODIFIED ->
 #      wiki-commit|fail|… commit refused, lock released, exit 1 (no integrity
@@ -250,7 +250,7 @@ else
     case "$_acq_st:$_wcommit_rc" in
     acquired:[06] | stale-broken:[06])
       echo "WARNING: WIKI_ROOT lock was not held by $_WF_TID before this step (taken new: $_acq_st) — earlier edits are not committed" >&2
-      _wf_plog wiki-commit skip "WIKI_ROOT lock not re-acquired (taken new: $_acq_st) — edits made before this step are not committed"
+      _wf_plog wiki-commit warn "WIKI_ROOT lock not re-acquired (taken new: $_acq_st) — edits made before this step are not committed"
       ;;
     esac
     case "$_wcommit_rc" in
