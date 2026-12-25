@@ -1,6 +1,6 @@
 SCRIPTS := $(shell find . -name "*.sh" -not -path "./.git/*")
 
-.PHONY: test test-serial test-lib test-fleetd test-flow lint fmt-check fmt test-grill test-planner-intent-gate check-generated check-test-registration check-skill-size skill-baseline print-test-targets test-durations eval-render eval eval-accept check-evals deep-review deep-review-list
+.PHONY: test test-serial test-lib test-fleetd test-flow lint fmt-check fmt test-grill test-planner-intent-gate check-generated check-test-registration check-skill-size skill-baseline print-test-targets test-durations eval-render eval eval-accept check-evals deep-review deep-review-list deep-review-map
 
 TEST_TARGETS := test-lib test-fleetd test-planner test-flow test-grill test-planner-intent-gate
 
@@ -90,6 +90,12 @@ deep-review:
 
 deep-review-list:
 	@bash scripts/deep-review/deep-review.sh --list $(ARGS)
+
+# Fetch the newest coverage map that CI built (which test runs which line),
+# for the review's mutation sample. Build a new one first with
+# `gh workflow run coverage-map.yml`; it runs the whole suite, so never locally.
+deep-review-map:
+	@bash scripts/deep-review/coverage-map.sh --fetch $(ARGS)
 
 check-evals:
 	@bash scripts/check-eval-stamp.sh
@@ -347,6 +353,7 @@ test-lib:
 	bash scripts/tests/test-check-grep-q-pipe.sh
 	bash scripts/tests/test-drift-report.sh
 	bash scripts/tests/test-deep-review.sh
+	bash scripts/tests/test-coverage-map.sh
 	bash scripts/tests/test-corpus-scrub.sh
 	bash scripts/tests/test-eval-render.sh
 	bash scripts/tests/test-eval-grade.sh

@@ -16,13 +16,17 @@ Usage: mutate.py --root DIR --sandbox DIR --unit U --out FILE
                  [--wrap CMD]      a command to run each test under (capped.sh)
 
 Appends to --out: unit, file, line, operator, original, mutated, tests,
-result, seconds. Result is survived | killed | timeout. A file whose tests
+result, seconds. Result is survived | killed | timeout | uncovered. A file whose tests
 fail before any change is recorded once with result baseline-fail, and a
 file with no usable test with no-test. First the (at most 3) tests that are
 most about the file run: its name in the test's name, then the number of
 times the test mentions it. A change that passes those meets up to 4 more
 tests that name the file, the ones that name the changed function first;
-only then is it `survived`. Tests slower than 180 s are left out. A line that
+only then is it `survived`. Tests slower than 180 s are left out.
+With --map (a coverage map built in CI, see coverage-map.sh) and a file that
+has not changed since the map was built, the tests are instead the up to 7
+quickest that really run the changed line, and a line that no test runs is
+recorded as `uncovered` without running anything. A line that
 stands word for word in three or more code files is not changed: such a copy
 is held equal by a test of its own, which names none of the files.
 """
@@ -40,6 +44,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import covmap  # noqa: E402
 import drlib  # noqa: E402
 
 # (pattern, replacement): the first pattern that matches a line is used.
@@ -235,6 +240,7 @@ def main():
     ap.add_argument("--per-file", type=int, default=3)
     ap.add_argument("--budget", type=float, default=480)
     ap.add_argument("--wrap", default="")
+    ap.add_argument("--map", default="")
     args = ap.parse_args()
     root, sandbox = os.path.abspath(args.root), os.path.abspath(args.sandbox)
     if not os.path.isdir(sandbox) or os.path.samefile(root, sandbox):
@@ -267,9 +273,73 @@ def main():
         with open(args.out, "a", encoding="utf-8") as fh:  # at once: an interrupted unit keeps its rows
             fh.write("\t".join(rows[-1]) + "\n")
 
+    map_commit, cov = covmap.load(args.map)
+    if args.map and not cov:
+        print("mutate: no usable coverage map at %s; tests are picked by file name" % args.map, file=sys.stderr)
+
+    def unchanged_since_map(path):
+        if not map_commit:
+            return False
+        return subprocess.run(["git", "-C", root, "diff", "--quiet", map_commit, "HEAD", "--", path], capture_output=True, check=False).returncode == 0
+
+    def passes_unchanged(test):
+        if test not in baseline_ok:
+            baseline_ok[test] = run_test(sandbox, test, max(90, 4 * secs.get(test, DEFAULT_SECONDS)), wrap, env) is True
+        return baseline_ok[test]
+
+    def with_map(path):
+        """Each change meets the tests that run its line, by the map."""
+        target = os.path.join(sandbox, path)
+        original = drlib.read(target)
+        lines = original.split("\n")
+        cands = candidates(path, lines, *drlib.slice_range(root, args.unit, path), copied)
+        rng.shuffle(cands)
+
+        def covering(line_no):
+            tests = [t for t in cov[path].get(line_no, ()) if t in texts and secs.get(t, DEFAULT_SECONDS) <= SLOW_TEST]
+            return sorted(tests, key=lambda t: (secs.get(t, DEFAULT_SECONDS), t))[:7]
+
+        cands.sort(key=lambda c: not covering(c[0]))  # covered lines first, the shuffle kept within each half
+        made = bare = 0
+        for line_no, op, mutated in cands:
+            if made >= args.per_file or time.time() - started > args.budget:
+                break
+            tests = covering(line_no)
+            if not tests:
+                if bare == 0:  # one per file: it is a finding, more of them are noise
+                    record(path, line_no, op, lines[line_no - 1], mutated, [], "uncovered", 0)
+                bare += 1
+                continue
+            tests = [t for t in tests if passes_unchanged(t)]
+            if not tests:
+                continue
+            patched = list(lines)
+            patched[line_no - 1] = mutated
+            try:
+                with open(target, "w", encoding="utf-8") as fh:
+                    fh.write("\n".join(patched))
+                if not parses(target):
+                    continue
+                t0, result, ran = time.time(), "survived", []
+                for test in tests:
+                    ran.append(test)
+                    passed = run_test(sandbox, test, max(90, 4 * secs.get(test, DEFAULT_SECONDS)), wrap, env)
+                    if passed is not True:
+                        result = "timeout" if passed is None else "killed"
+                        break
+                record(path, line_no, op, lines[line_no - 1], mutated, ran, result, time.time() - t0)
+                made += 1
+            finally:
+                with open(target, "w", encoding="utf-8") as fh:
+                    fh.write(original)
+
     for path in code:
         if done_files >= args.files or time.time() - started > args.budget:
             break
+        if path in cov and unchanged_since_map(path):
+            with_map(path)
+            done_files += 1
+            continue
         # The tests most about this file first: its name in the test's name, then
         # how often the test mentions it. A test that only names the file in
         # passing would let every change "survive" and prove nothing.
@@ -344,7 +414,7 @@ def main():
                 with open(target, "w", encoding="utf-8") as fh:
                     fh.write(original)
         done_files += 1
-    tally = {k: sum(r[7] == k for r in rows) for k in ("survived", "killed", "timeout", "no-test", "baseline-fail")}
+    tally = {k: sum(r[7] == k for r in rows) for k in ("survived", "killed", "timeout", "uncovered", "no-test", "baseline-fail")}
     print("%s: %s" % (args.unit, " ".join("%s=%d" % kv for kv in tally.items())))
 
 
