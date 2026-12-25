@@ -26,7 +26,7 @@ def rows():
     The eighth column, `reviewed` (merge-at-reviewed-commit, D8), is what
     the review recorded against what GitHub answers (`match` when left
     out); `want` may then read `rereview` (no merge, the code sends the
-    ticket back to review) or `yes-warn` (a merge plus `REVIEWED_WARN_LINE`).
+    ticket back to review).
 
     The seventh column, `target` (auto-mode-epic-child-merge), is `base` or
     `epic` (`base` when left out). `want` may read `deferred` on an `epic`
@@ -55,8 +55,8 @@ def fleetd_want(want):
 
 
 def merges(want):
-    """True when the row's merge call is made (`yes`, `yes-warn`)."""
-    return fleetd_want(want) in ('yes', 'yes-warn')
+    """True when the row's merge call is made (`yes`)."""
+    return fleetd_want(want) == 'yes'
 
 
 def oid(number):
@@ -261,8 +261,8 @@ def agent_lines(case='', reviewed='match', target='base'):
            'other-pr': f'{repo}#13 {SHA} {base}',
            'head-unreadable': f'{repo}#12 {SHA} {base}'}.get(reviewed)
     lines = []
-    # The version of the pipeline that ran the review (D1 option A: only a
-    # run made before 0.226.0 with no record merges with the warn line).
+    # The version of the pipeline that ran the review: since task 6.8 an
+    # old run (0.225.4) with no record goes back to review as a new one does.
     version = {'none-old': '0.225.4', 'none-new': '0.226.0'}.get(reviewed)
     if version:
         lines.append(f'{TS}0Z|META|version|info|{{"ticket_auto":"{version}"}}')

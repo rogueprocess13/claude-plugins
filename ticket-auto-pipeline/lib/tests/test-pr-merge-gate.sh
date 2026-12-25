@@ -647,22 +647,18 @@ _bp_reviewed() {
   esac
 }
 # _bp_reviewed_asserts <want> <reviewed> <oid> — what a row of both paths
-# left: the merge is bound; the warn line only on `yes-warn`; a re-review is
+# left: the merge is bound; never the old warn line; a re-review is
 # Step 6b's `blocked: <code>` with no comment and auto-merge.sh's skip.
 _bp_reviewed_asserts() {
   local want="$1" reviewed="$2" oid="$3" ok=1
   case "$want" in
-  yes | yes-warn | deferred) ;;
+  yes | deferred) ;;
   *) ! grep -qE -- '^(api repos/[^ ]*/merge|pr merge)' "$_ws/gh.calls" || ok=0 ;;
   esac
-  if [ "$want" = yes ] || [ "$want" = yes-warn ]; then
+  if [ "$want" = yes ]; then
     _bp_merge_bound "$oid" || ok=0
   fi
-  if [ "$want" = yes-warn ]; then
-    grep -q '|META|merge-rule|warn|reviewed-commit-unrecorded: merged at the live head$' "$_ws/log" || ok=0
-  elif grep -q 'reviewed-commit-unrecorded' "$_ws/log"; then
-    ok=0
-  fi
+  ! grep -q 'reviewed-commit-unrecorded' "$_ws/log" || ok=0
   if [ "$want" = rereview ]; then
     grep -qE '\|PR-REVIEW\|merge-decision\|done\|blocked: REVIEWED_(HEAD_MOVED|BASE_MOVED|COMMIT_UNRECORDED)$' "$_ws/log" &&
       grep -qE '\|META\|pr-auto-merge\|skip\|REVIEWED_' "$_ws/am.log" && ! _comment_posted || ok=0
@@ -778,7 +774,7 @@ test_merge_rule_table_both_bash_paths() {
     else
       exp="3 3"
       case "$want" in
-      yes | yes-warn) exp="0 0" ;;
+      yes) exp="0 0" ;;
       rereview) exp="5 3" ;;
       esac
       _bp_reviewed_asserts "$want" "$reviewed" "$_OID" || ok=0
@@ -1036,61 +1032,58 @@ test_epic_merge_tied_to_checked_head() {
 
 # _old_run_log [version] — a log whose one review run that pipeline version
 # made (default 0.225.0, before the record existed) and that has no record.
+# Since task 6.8 (0.230.0) it never merges, whatever the version.
 _old_run_log() {
   printf '%s\n' "2026-10-01T00:00:00Z|META|version|info|{\"ticket_auto\":\"${1:-0.225.0}\"}" \
     '2026-10-01T00:00:01Z|PR-REVIEW|find-pr|start|Finding PR' >"$_ws/log"
 }
 
-# --reviewed-commit (Step 4's commit) that is not the live head blocks for
-# `warn-merge` too (security review): an old log with no record never merges
-# a head other than the one the agent read. The same commit merges, bound.
-test_warn_merge_checks_the_given_commit() {
+# --reviewed-commit (Step 4's commit) that is not the live head blocks
+# (security review): a head other than the one the agent read is never
+# merged. The same commit merges, bound.
+test_merge_checks_the_given_commit() {
   local ok=1
   _setup
-  _old_run_log
   _pmg --reviewed-commit 9999999999999999999999999999999999999999
   [ "$_rc" = 3 ] && ! _merge_called && ! _comment_posted &&
     grep -q '|PR-REVIEW|merge-decision|done|blocked: REVIEWED_HEAD_MOVED$' "$_ws/log" || ok=0
   _teardown
   _setup
-  _old_run_log
   _pmg --reviewed-commit "$_OID"
   [ "$_rc" = 0 ] && grep -q "/merge -X PUT -f merge_method=squash -f sha=$_OID\$" "$_ws/gh.calls" || ok=0
   _teardown
   [ "$ok" = 1 ]
 }
 
-# The conflict scan reads the commit the merge is tied to, for `warn-merge`
-# too: markers in that commit block, whatever --reviewed-commit was.
+# The conflict scan reads the commit the merge is tied to: markers in that
+# commit block, whatever --reviewed-commit was.
 test_scan_reads_the_bound_commit() {
   local ok=1
   _setup conflict
-  _old_run_log
   _pmg
   [ "$_rc" = 3 ] && ! _merge_called && grep -q 'merge-decision|done|blocked: conflict markers' "$_ws/log" || ok=0
   _teardown
   [ "$ok" = 1 ]
 }
 
-# Every merge is tied to a commit (merge-at-reviewed-commit, D4): here a
-# log with no record (D1 option A), so the live head, and the warn line.
+# Every merge is tied to a commit (merge-at-reviewed-commit, D4): the
+# recorded one, which is the live head; no warn line (task 6.8).
 test_base_merge_is_tied_to_the_head() {
   local ok=1
   _setup
-  _old_run_log
   _pmg
   [ "$_rc" = 0 ] && grep -q "/merge -X PUT -f merge_method=squash -f sha=$_OID\$" "$_ws/gh.calls" &&
-    grep -q '|META|merge-rule|warn|reviewed-commit-unrecorded: merged at the live head$' "$_ws/log" || ok=0
+    ! grep -q 'reviewed-commit-unrecorded' "$_ws/log" || ok=0
   _teardown
   [ "$ok" = 1 ]
 }
 
-# The same log from a review run of 0.226.0 or later (or one whose version
-# cannot be read) is no old log: its record step failed or was skipped, so
-# Step 6b blocks with REVIEWED_COMMIT_UNRECORDED and the review runs again.
-test_new_run_with_no_record_blocks() {
+# A log with no record, from a review run of any version (one before
+# 0.226.0 too, since task 6.8, or one whose version cannot be read): Step 6b
+# blocks with REVIEWED_COMMIT_UNRECORDED and the review runs again.
+test_no_record_blocks_for_every_version() {
   local ok=1 v
-  for v in 0.226.0 1.0.0 0.226 x; do
+  for v in 0.225.0 0.225.4 0.226.0 1.0.0 0.226 x; do
     _setup
     _old_run_log "$v"
     _pmg

@@ -42,11 +42,15 @@ unset FLEET_CONTROL_FACTS FLEET_CONTROL_FACTS_DIR
 
 _ws=""
 # The head every default gh stub answers (merge-at-reviewed-commit): no test
-# reaches the real gh.
+# reaches the real gh. The default log's review run recorded it, so a
+# passing review is not deferred for want of a record (task 6.8: a log
+# with no record always defers).
 _RV_LIVE=7777777777777777777777777777777777777777
 _setup() {
   _ws=$(mktemp -d)
-  : >"$_ws/log"
+  printf '%s\n' '2026-10-01T00:00:00Z|PR-REVIEW|find-pr|start|Finding PR' \
+    "2026-10-01T00:00:00Z|META|pr-reviewed|info|acme/app#12 $_RV_LIVE main" \
+    '2026-10-01T00:00:00Z|PR-REVIEW|checkout-pr|done|12' >"$_ws/log"
   : >"$_ws/flow.calls"
   mkdir -p "$_ws/bin"
   cat >"$_ws/bin/gh" <<EOF
@@ -217,7 +221,7 @@ test_complex_auto_smooth_log_from_environment() {
   _setup
   _mlog auto Smooth
   local ok=1 rc=0
-  (cd "$_ws" && env FLOW_RUN_FLOW_SH="$_ws/flow.sh" UAT_POLICY=per-ticket AUTONOMY=auto \
+  (cd "$_ws" && env PATH="$_ws/bin:$PATH" FLOW_RUN_FLOW_SH="$_ws/flow.sh" UAT_POLICY=per-ticket AUTONOMY=auto \
     COMPLEXITY=complex TAP_LOG="$_ws/log" bash "$PRT" --verdict pass TEST-7 >/dev/null 2>&1) || rc=$?
   [ "$rc" = 0 ] && _flow_once pr-review-pass-done || ok=0
   _teardown
@@ -226,7 +230,7 @@ test_complex_auto_smooth_log_from_environment() {
 
 test_complex_mode_not_auto_is_merge_pending() {
   local ok=1
-  # The log records no mode (the empty log _setup makes).
+  # The log records no mode (_setup's log has only a review run).
   _setup
   _mlog "" Smooth
   _prt UAT_POLICY=per-ticket AUTONOMY=auto COMPLEXITY=complex -- --verdict pass
@@ -569,15 +573,16 @@ test_moved_head_is_merge_deferred() {
   [ "$ok" = 1 ]
 }
 
-# An old log (no META|pr-reviewed line at all, D1 option A): as before, and
-# no GitHub read for it.
-test_old_log_is_unchanged_and_reads_nothing() {
+# An old log (no META|pr-reviewed line at all): since task 6.8 (0.230.0)
+# it stays in Review like any log with no record, never Done.
+test_old_log_with_no_record_is_merge_deferred() {
   local ok=1
   _setup
   _rv_child "$_RV_LIVE" main
   sed -i '/|META|pr-reviewed|/d' "$_ws/log"
   _rv_prt
-  [ "$_rc" = 0 ] && _flow_once pr-review-pass-done && [ ! -s "$_ws/gh.calls" ] || ok=0
+  [ "$_rc" = 0 ] && _flow_once pr-review-pass-merge-pending &&
+    grep -q '|META|uat-decision|info|trigger=pr-review-pass-merge-pending; merge deferred: REVIEWED_COMMIT_UNRECORDED$' "$_ws/log" || ok=0
   _teardown
   [ "$ok" = 1 ]
 }

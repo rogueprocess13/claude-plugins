@@ -2,40 +2,39 @@
 # commit (bash reviewed_commit in lib/branch-resolve.sh, fleetd's
 # orchestration.reviewed_commit) for each fixture log here, asked by
 # lib/tests/test-reviewed-commit.sh and fleetd/tests/test_reviewed_commit_parity.py.
-# Columns: log, repository asked (- = none given), number, the answer
-# (<commit> <base>, or - for no record that counts), and whether the log has
-# any META|pr-reviewed line at all (yes|no; D1's transition reads it), and
-# whether the latest review run was provably made by a pipeline before
-# 0.226.0 (yes|no; its last META|version or META|version-change line at
-# or before the run's end; no run or an unreadable version is no).
-one-record.log	acme/app	12	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa main	yes	no
-one-record.log	-	12	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa main	yes	no
-one-record.log	acme/other	12	-	yes	no
-two-cycles.log	acme/app	12	bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb main	yes	no
-after-terminal.log	acme/app	12	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa main	yes	no
-before-start.log	acme/app	12	-	yes	no
-other-pr.log	acme/app	12	-	yes	no
-other-pr.log	acme/app	13	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa main	yes	no
-upper-case-repo.log	acme/app	12	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa main	yes	no
-upper-case-repo.log	ACME/APP	12	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa main	yes	no
-bad-hex.log	acme/app	12	-	yes	no
-bad-base.log	acme/app	12	-	yes	no
-last-wins.log	acme/app	12	cccccccccccccccccccccccccccccccccccccccc epic/demo	yes	no
-bad-shape.log	acme/app	12	-	yes	no
-two-repos.log	acme/api	12	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa main	yes	no
-two-repos.log	acme/web	12	bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb main	yes	no
-two-repos.log	-	12	bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb main	yes	no
-no-line.log	acme/app	12	-	no	no
-no-start.log	acme/app	12	-	yes	no
-fail-terminal.log	acme/app	12	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa main	yes	no
-inside-review.log	acme/app	12	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa main	yes	no
-leading-zero.log	acme/app	12	-	yes	no
-leading-zero.log	acme/app	012	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa main	yes	no
-old-run.log	acme/app	12	-	no	yes
-new-run.log	acme/app	12	-	no	no
-begin-marker.log	acme/app	12	-	yes	yes
-version-change-new.log	acme/app	12	-	no	no
-version-after-run.log	acme/app	12	-	no	yes
-version-unreadable.log	acme/app	12	-	no	no
-old-open-run.log	acme/app	12	-	no	yes
-old-no-run.log	acme/app	12	-	no	no
+# Columns: log, repository asked (- = none given), number, and the answer
+# (<commit> <base>, or - for no record that counts). The logs named old-*,
+# new-*, version-* and begin-marker are the old D1 transition's cases (a
+# review run of a pipeline before 0.226.0); since 0.230.0 they have no
+# record, like any other log without one, and go back to review.
+one-record.log	acme/app	12	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa main
+one-record.log	-	12	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa main
+one-record.log	acme/other	12	-
+two-cycles.log	acme/app	12	bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb main
+after-terminal.log	acme/app	12	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa main
+before-start.log	acme/app	12	-
+other-pr.log	acme/app	12	-
+other-pr.log	acme/app	13	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa main
+upper-case-repo.log	acme/app	12	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa main
+upper-case-repo.log	ACME/APP	12	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa main
+bad-hex.log	acme/app	12	-
+bad-base.log	acme/app	12	-
+last-wins.log	acme/app	12	cccccccccccccccccccccccccccccccccccccccc epic/demo
+bad-shape.log	acme/app	12	-
+two-repos.log	acme/api	12	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa main
+two-repos.log	acme/web	12	bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb main
+two-repos.log	-	12	bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb main
+no-line.log	acme/app	12	-
+no-start.log	acme/app	12	-
+fail-terminal.log	acme/app	12	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa main
+inside-review.log	acme/app	12	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa main
+leading-zero.log	acme/app	12	-
+leading-zero.log	acme/app	012	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa main
+old-run.log	acme/app	12	-
+new-run.log	acme/app	12	-
+begin-marker.log	acme/app	12	-
+version-change-new.log	acme/app	12	-
+version-after-run.log	acme/app	12	-
+version-unreadable.log	acme/app	12	-
+old-open-run.log	acme/app	12	-
+old-no-run.log	acme/app	12	-
