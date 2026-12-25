@@ -319,6 +319,7 @@ UNPROCESSED_COMMENTS:
 
 - [ ] do it
 ["Approve",false,null]
+@TS@|GATE|reconcile|info|fetched newest=@TS@
 == finish amend rc=0
 PLAN=./TST-1--thing/simple-fix.md
 AMEND=appended
