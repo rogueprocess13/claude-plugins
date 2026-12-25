@@ -367,6 +367,32 @@ else
   fail "emitting round 2 keeps round 1's answered record" "$(jq -c . "$W/state.json")"
 fi
 
+echo "=== a fold cut short ==="
+
+# The fold stops after assessment.json is written and before state.json
+# records the file (a kill, a full disk). The same file sent again finishes
+# the fold; it does not add its answers a second time.
+new_work cut
+grill_hold_emit "$W" 1 3 >/dev/null
+answers "$SCRATCH/cut.json" 1 client "r1-q1=finance analysts" "r1-q2=under a minute"
+(
+  _grill_write_json() {
+    case "$1" in */state.json) return 1 ;; esac
+    printf '%s\n' "$2" | jq . >"$1"
+  }
+  grill_answers_fold "$W" "$SCRATCH/cut.json" >/dev/null 2>&1
+)
+rc_cut=$?
+out=$(grill_answers_fold "$W" "$SCRATCH/cut.json" 2>&1)
+rc=$?
+if [ "$rc_cut" -ne 0 ] && [ "$rc" -eq 0 ] && [[ "$out" == *"GRILL_ANSWERS_FOLDED round=1"* ]] &&
+  [ "$(jq -r '[.resolved[].answer] | join("|")' "$W/assessment.json")" = "finance analysts|under a minute" ] &&
+  [ "$(jq -r .status "$W/state.json")" = "answers-folded" ]; then
+  pass "the same file after a cut fold: each answer is in resolved[] once"
+else
+  fail "the same file after a cut fold: each answer is in resolved[] once" "rc_cut=$rc_cut rc=$rc resolved=$(jq -c '[.resolved[].answer]' "$W/assessment.json")"
+fi
+
 echo ""
 echo "=== Results ==="
 echo "${PASS}/$((PASS + FAIL)) passed"

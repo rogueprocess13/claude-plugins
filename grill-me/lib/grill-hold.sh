@@ -509,9 +509,12 @@ grill_answers_fold() {
       return 1
     }
     # resolved[] is what grill-render.sh reads ({question, dimension, why,
-    # round, answer}); the attribution rides along beside it.
+    # round, answer}); the attribution rides along beside it. A record that
+    # is already there, field for field, is from a fold of this file that
+    # stopped before state.json was written: it is not added again.
     _grill_write_json "$assessment" \
-      "$(jq -c --argjson recs "$records" '.resolved = ((.resolved // []) + ($recs | map(del(.id))))' "$assessment")" || return 1
+      "$(jq -c --argjson recs "$records" '(.resolved // []) as $old
+        | .resolved = $old + ($recs | map(del(.id) | select(. as $r | $old | any(. == $r) | not)))' "$assessment")" || return 1
     state=$(printf '%s' "$state" | jq -c --arg r "$round" --arg sha "$sha" \
       '.answered[$r] = $sha | .status = "answers-folded"')
   fi
