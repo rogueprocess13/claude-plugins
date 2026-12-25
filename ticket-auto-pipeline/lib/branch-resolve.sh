@@ -629,14 +629,16 @@ resolve_merge_policy() {
 # AUTONOMY/MERGE_POLICY come from the agent env file (pipeline runs). A
 # standalone invocation has neither — MERGE_POLICY is then resolved from the
 # ticket's epic directive so a human-driven review still honours it; AUTONOMY
-# has no standalone meaning and stays empty.
+# is then empty, and the mode judged is the one the log records, if any.
 #
 # The pipeline log (auto-mode-no-complexity-hold, design D6) is --log-file,
 # else $TAP_LOG. AUTONOMY in the env file is the mode the run asked for, not
-# the effective one, so when AUTONOMY is set and the log records a mode, the
-# mode judged here is the stricter of AUTONOMY and `autonomy_effective <log>`
-# (lib/autonomy.sh): a log that says `manual` blocks the merge whatever the
-# variable says. A log can tighten the mode and never loosen it.
+# the effective one, so when the log records a mode, the mode judged here is
+# the stricter of AUTONOMY and `autonomy_effective <log>` (lib/autonomy.sh;
+# with an empty AUTONOMY, the log's): a log that says `manual` blocks the
+# merge whatever the variable says, also when it says nothing. A log can
+# tighten the mode and never loosen it: the complex-ticket exception still
+# needs AUTONOMY itself to be `auto`.
 #
 # Complexity (GitHub #903): after AUTONOMY and MERGE_POLICY the ticket must
 # resolve to `simple` (_merge_ticket_complexity) for an agent to merge its
@@ -1600,21 +1602,24 @@ _merge_log_readable() {
 }
 
 # merge_autonomy_mode <AUTONOMY> <LOG> [TID]
-# Prints the mode the merge rules judge. An empty AUTONOMY stays empty (a
-# standalone review has no mode), unless fleetd's facts record one (below). A set AUTONOMY is replaced by the log's
-# effective mode only when the log records a mode and that mode is stricter.
+# Prints the mode the merge rules judge. When the log records a mode, a set
+# AUTONOMY is replaced by the log's effective mode only when that mode is
+# stricter, and an empty AUTONOMY (a standalone review asked for no mode)
+# by the log's effective mode: a ticket whose log says `manual` is not
+# merged by a review that was started with no mode.
 # With no readable log, no recorded mode or no autonomy.sh, AUTONOMY is
-# printed as given — the behaviour before the log was read at all.
+# printed as given (an empty one stays empty), unless fleetd's facts record
+# a mode (below).
 # With control facts (slice 5) fleetd's CONTROL_MODE for TID (else the
 # ticket the log names) replaces the result when it is stricter, also when
 # AUTONOMY is empty.
 merge_autonomy_mode() {
   local mode="${1:-}" log="${2:-}" eff
-  if [ -n "$mode" ] && _merge_log_readable "$log" &&
+  if _merge_log_readable "$log" &&
     declare -f autonomy_effective >/dev/null 2>&1 &&
     autonomy_recorded "$log"; then
     eff=$(autonomy_effective "$log")
-    if autonomy_stricter "$eff" "$mode"; then
+    if [ -z "$mode" ] || autonomy_stricter "$eff" "$mode"; then
       mode="$eff"
     fi
   fi

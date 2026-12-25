@@ -20,7 +20,8 @@
 #      the same merge-authorization rule ticket-pr-review Step 6b applies:
 #      AUTONOMY other than auto/semi-auto, or any epic MERGE_POLICY, requires
 #      a human merge. AUTONOMY must additionally be auto or semi-auto here —
-#      an unset AUTONOMY never auto-merges from the router. The log is passed
+#      an unset AUTONOMY never auto-merges from the router (whatever mode
+#      the log records). The log is passed
 #      to it, so a log that records a stricter mode than AUTONOMY wins
 #      (AUTONOMY in the env file is the requested mode, not the effective one).
 #      An acceptance criterion an assumption changed, or assumptions that

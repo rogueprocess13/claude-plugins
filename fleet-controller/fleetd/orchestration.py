@@ -540,6 +540,11 @@ def merge_autonomy_mode(autonomy, log_file, lib_dir=None, env=None):
     for, not the effective one. When it is set and the log records a mode,
     the stricter of the two is returned. With no readable log or no recorded
     mode it is returned as given.
+
+    An empty `autonomy` is returned as given too. The bash copy judges the
+    log's mode then (a standalone review can merge with no mode asked for);
+    here `decide_merge` never merges on an empty requested mode, so the
+    answer is the same: no merge.
     """
     text = _log_text(log_file)
     if not autonomy or text is None or not _AUTONOMY_LINE_RE.search(text):

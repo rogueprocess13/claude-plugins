@@ -209,8 +209,10 @@ def head_lines(logmode, outcome, case='', target='base'):
     lines = []
     if logmode:
         lines.append(f'{TS}0Z|META|autonomy|info|{logmode}')
-    # `A>B` in the table: label A, then label B.
+    # `A>B` in the table: label A, then label B; `\r` (two characters)
+    # is a carriage return.
     for label in filter(None, outcome.split('>')):
+        label = label.replace('\\r', '\r')
         lines.append(f'{TS}0Z|META|outcome-label|info|{label}')
     env = ENV_FIELD.get(case, '')
     if target == 'epic':

@@ -19,7 +19,8 @@
 #      (`Smooth` only) is not asked here: this step merges a simple ticket whatever its
 #      outcome label.
 #      AUTONOMY / MERGE_POLICY come from the caller's environment (source the
-#      ticket env file first); an empty AUTONOMY does not block (unchanged).
+#      ticket env file first); an empty AUTONOMY does not block by itself,
+#      but the mode a readable log records then does (`manual`).
 #      The ticket must also be `simple` (#903): a complex ticket, or one whose
 #      complexity notes.md / $COMPLEXITY cannot tell, is left for a human —
 #      the rule auto-merge.sh applies, so the two merge paths agree on the
