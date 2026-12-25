@@ -17,6 +17,18 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.230.6 (2026-12-25)
+
+fleet-controller 0.146.6. The router, its stops and the run record do what their docs say.
+
+- **A run that stops with an exit code is not finished.** A run that stops with an exit code and no gate-stop of its own is recorded as `stopped: exit <n>`, no longer with the gate-stop code of an earlier run. fleet reads such a ticket as not finished: it is not dropped from the queue as done, its dependents are not released, and a person's dispatch can start it again.
+- **A stop at state detection closes its run.** A `/ticket-auto` run that stops at state detection (still held, schema mismatch, `REPOS_ROOT` not resolved, PR review limit reached) closes its run with `held: gate` or `stopped: gate-stop <code>`, and the three gate-stops get their `META|gate-stop|fail` line first. Before, the run stayed open and the next run saw an open run. A held ticket that is run again by hand gets one `held: gate` outcome per run.
+- **A resume after a review that ended BLOCK reviews again.** It no longer goes on to the document step. A closed pull request goes to the report step. After 3 such reviews in a row the run stops with `PR_REVIEW_EXHAUSTED` and no review is started, in the manual router and in fleetd (counted since the person's last start). A person merges or closes the pull request, or starts the ticket again through fleet, to get past it.
+- **The PR review loop stops at the third WARN.** The manual router stops the loop when the third review in a row ends WARN, as fleetd and the dispatch table do; the old text could be read as one review more.
+- **The completeness check counts every task box.** A task box at any indent, with `-`, `*`, `+` or a number, is counted, and `[X]` reads as ticked. A plan with an open indented or `*` box that passed before is now incomplete.
+- **`phase_elapsed_ms` is the sum of a phase's spawns.** The run record no longer holds only the last spawn's time.
+- **Two heartbeat lines are new in a healthy manual run.** The router's gate step writes them; nothing reads them for a decision.
+
 ## 0.230.5 (2026-12-25)
 
 fleet-controller 0.146.5. The pull request review, its comments and epic branches do what their docs say.

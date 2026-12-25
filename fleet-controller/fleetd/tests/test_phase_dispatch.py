@@ -1264,6 +1264,133 @@ class TestDetectResumeBlockParsing(unittest.TestCase):
         self.assertEqual(parse_detect_resume_block(text)['BRANCH'], '')
 
 
+_REVIEW_HEAD = [
+    '2026-01-01T00:00:00Z|META|schema|info|1',
+    '2026-01-01T00:00:01Z|IMPLEMENT|implement|done|Smooth',
+    '2026-01-01T00:00:02Z|VERIFY|verify|done|PASS',
+]
+_BLOCK = '2026-01-01T00:01:00Z|PR-REVIEW|pr-review|done|BLOCK — a finding'
+_STOPPED = '2026-01-01T00:01:01Z|META|outcome|info|stopped: gate-stop '
+# name, lines after the head, reviews in a row that ended BLOCK (None: the
+# rule does not apply), detect-resume.sh's RESUME_STEP with no `gh` answer.
+REVIEW_BLOCK_CASES = [
+    ('no review yet', [], None, 'STEP_4_6'),
+    ('one', [_BLOCK, _STOPPED], 1, 'STEP_4_6'),
+    ('two', [_BLOCK, _STOPPED] * 2, 2, 'STEP_4_6'),
+    ('three', [_BLOCK, _STOPPED] * 3, 3, 'PR_REVIEW_EXHAUSTED'),
+    ('four', [_BLOCK, _STOPPED] * 4, 4, 'PR_REVIEW_EXHAUSTED'),
+    ('a warn between',
+     [_BLOCK] * 3 + ['2026-01-01T00:02:00Z|PR-REVIEW|pr-review|done|WARN — x',
+                     _BLOCK], 1, 'STEP_4_6'),
+    ('passed after', [_BLOCK] * 3 + [
+        '2026-01-01T00:02:00Z|PR-REVIEW|pr-review|done|OK — fine'],
+     None, 'STEP_5'),
+    ('a merge record after', [_BLOCK] * 3 + [
+        '2026-01-01T00:02:00Z|META|pr-merged|info|by a person'],
+     None, 'STEP_5'),
+    ('a manual merge after', [_BLOCK, _STOPPED,
+                              '2026-01-01T00:02:00Z|META|manual-merge|info|#4'],
+     None, 'STEP_5'),
+    ('a merge decision after', [
+        _BLOCK, '2026-01-01T00:02:00Z|PR-REVIEW|merge-decision|done|merged'],
+     None, 'STEP_5'),
+    ('left out of the merge is no merge', [
+        _BLOCK, '2026-01-01T00:02:00Z|META|manual-merge|info|not-needed #4'],
+     1, 'STEP_4_6'),
+    ('text in a message is no record', [
+        _BLOCK, '2026-01-01T00:02:00Z|META|note|info|x|META|pr-merged|info|y'],
+     1, 'STEP_4_6'),
+]
+
+
+class TestReviewBlocksAtResume(unittest.TestCase):
+    """A PR review that ended BLOCK is reviewed again at resume, up to the
+    review limit; `detect-resume.sh` and fleetd hold the same rule."""
+
+    def setUp(self):
+        self.table = DispatchTable.load(TABLE_PATH)
+        self.loop = self.table.loop('STEP_4_6')
+
+    def test_the_count(self):
+        for name, tail, want, _step in REVIEW_BLOCK_CASES:
+            with self.subTest(name):
+                self.assertEqual(
+                    phase_dispatch.review_blocks(_REVIEW_HEAD + tail), want)
+
+    def test_the_count_starts_at_a_persons_start(self):
+        lines = _REVIEW_HEAD + [_BLOCK, _STOPPED] * 3
+        self.assertEqual(phase_dispatch.review_blocks(lines, len(lines)), 0)
+        self.assertEqual(
+            phase_dispatch.review_blocks(lines + [_BLOCK], len(lines)), 1)
+        # Not BLOCK at the end: the rule does not apply, wherever the start.
+        self.assertIsNone(phase_dispatch.review_blocks(
+            lines + ['2026-01-01T00:02:00Z|PR-REVIEW|pr-review|done|OK'],
+            len(lines)))
+
+    def test_the_limit_is_the_loops_and_the_stop_names_its_code(self):
+        limit = self.loop['max_iterations']
+        self.assertIsNone(phase_dispatch.route_review_resume(self.table, None))
+        self.assertIsNone(
+            phase_dispatch.route_review_resume(self.table, limit - 1))
+        stop = phase_dispatch.route_review_resume(self.table, limit)
+        self.assertEqual(stop.kind, NEXT_TERMINAL)
+        self.assertEqual(stop.exit_code, 1)
+        self.assertEqual(stop.gate_stop_code, self.loop['gate_stop_code'])
+        self.assertFalse(stop.already_logged)
+
+    def test_the_scripts_stop_is_the_review_step(self):
+        code = self.loop['gate_stop_code']
+        self.assertEqual(
+            phase_dispatch.adopted_step(self.table, code), 'STEP_4_6')
+        for step in ('STEP_4_6', 'STEP_5', 'done', 'GATE_HELD', ''):
+            self.assertEqual(
+                phase_dispatch.adopted_step(self.table, step), step)
+
+    def test_the_script_gives_the_same_answer(self):
+        """`detect-resume.sh` over the same logs, with a `gh` that is not
+        signed in (the pull request's state is not read)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'bin').mkdir()
+            (root / 'home').mkdir()
+            stub = root / 'bin' / 'gh'
+            stub.write_text('#!/usr/bin/env bash\nexit 1\n')
+            stub.chmod(0o755)
+            env = {k: v for k, v in os.environ.items()
+                   if not k.startswith('FLEET_')}
+            env.update({
+                'CLAUDE_SKILLS_LIB': str(TICKET_AUTO_LIB),
+                'PATH': f"{root / 'bin'}:{env.get('PATH', os.defpath)}",
+                'HOME': str(root / 'home'),
+            })
+            limit = self.loop['max_iterations']
+            for i, (name, tail, want, step) in enumerate(REVIEW_BLOCK_CASES):
+                with self.subTest(name):
+                    tid = f'CRE-{4400 + i}'
+                    work = root / str(i)
+                    (work / 'logs').mkdir(parents=True)
+                    (work / 'logs' / f'{tid}-pipeline.log').write_text(
+                        '\n'.join(_REVIEW_HEAD + tail) + '\n')
+                    done = subprocess.run(
+                        ['bash', str(DETECT_RESUME_SCRIPT), tid],
+                        capture_output=True, text=True, timeout=120,
+                        cwd=str(work), env=env)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    got = parse_detect_resume_block(done.stdout)['RESUME_STEP']
+                    self.assertEqual(got, step)
+                    # fleetd's own answer for the same log.
+                    stop = phase_dispatch.route_review_resume(
+                        self.table, want)
+                    if want is None:
+                        continue
+                    self.assertEqual(
+                        phase_dispatch.adopted_step(self.table, got),
+                        'STEP_4_6')
+                    self.assertEqual(stop is not None, want >= limit)
+                    self.assertEqual(
+                        got == self.loop['gate_stop_code'], stop is not None)
+
+
 class TestAdoptPositionAgainstTheRealScript(unittest.TestCase):
     """`detect-resume.sh` is invoked at most once per ticket (D7) — these run
     the shipped script for real rather than a hand-written fixture, so a

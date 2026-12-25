@@ -11,6 +11,7 @@
 #   router-step.sh inspector-done <PHASE> <TICKET-ID> [--result-file P] [--log-file F]
 #   router-step.sh retro-check --log-file F [--hb-log-file H] [--no-drift-log]
 #   router-step.sh pr-feedback-check <TICKET-ID> --log-file F
+#   router-step.sh resume-stop <RESUME_STEP> <TICKET-ID> --log-file F
 #
 # Every option value that is still an unfilled `{PLACEHOLDER}` reads as empty.
 # --result-file defaults to ./logs/<TICKET-ID>-agent-return.txt, the file the
@@ -107,11 +108,29 @@
 # item open. The check is pr_feedback_check
 # (lib/pr-feedback-check.sh), which detect-resume.sh calls too.
 #
+# resume-stop — the router's stop after state detection (Step 0.7), for the
+# four RESUME_STEP values that are no step: the preamble has opened a run by
+# then, and this closes it. It runs pipeline-finalize.sh with exit code 1 and
+# the outcome named here (the script's outcome override), so the run is never
+# recorded as completed and never left open:
+#   GATE_STILL_HELD        held: gate
+#   SCHEMA_MISMATCH        stopped: gate-stop SCHEMA_MISMATCH
+#   REPOS_ROOT_UNRESOLVED  stopped: gate-stop REPOS_ROOT_UNRESOLVED
+#   PR_REVIEW_EXHAUSTED    stopped: gate-stop PR_REVIEW_EXHAUSTED (the PR
+#                          reviews in a row that ended BLOCK reached the
+#                          review limit; no review is started)
+# For the three gate-stop values it first writes META|gate-stop|fail|<value>,
+# so the run record has the stop's failure class (review_failure for
+# PR_REVIEW_EXHAUSTED) and fleet sends its gate-stop notice.
+# Prints RESUME_STOP_OUTCOME=<outcome> and exits 1. Any other value is a usage
+# error (exit 2) and nothing is written.
+#
 # No subcommand changes a log step name, a phase name or the grammar
-# detect-resume.sh parses, and none writes META|outcome.
+# detect-resume.sh parses, and only resume-stop writes META|outcome (through
+# pipeline-finalize.sh).
 #
 # Exit codes: 0 done (every advisory failure is swallowed, as the prose
-# swallowed it); 2 usage.
+# swallowed it); 1 resume-stop, always (the router stops); 2 usage.
 #
 # -u (nounset) intentionally omitted: Claude Code shell snapshots inject
 # ZSH_VERSION references that trigger false-positive "unbound variable"
@@ -159,7 +178,7 @@ _RS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RS_DESIGNED_FALLBACKS="worktree-env impact-data"
 
 _rs_usage() {
-  sed -n '4,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  sed -n '4,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
 
@@ -217,8 +236,19 @@ _rs_cmd="${1:-}"
 [ -n "$_rs_cmd" ] || _rs_usage
 shift
 
-_rs_phase="" _rs_tid=""
+_rs_phase="" _rs_tid="" _rs_stop_outcome=""
 case "$_rs_cmd" in
+resume-stop)
+  [ $# -ge 2 ] || _rs_usage
+  case "$1" in
+  GATE_STILL_HELD) _rs_stop_outcome="held: gate" ;;
+  SCHEMA_MISMATCH | REPOS_ROOT_UNRESOLVED | PR_REVIEW_EXHAUSTED) _rs_stop_outcome="stopped: gate-stop $1" ;;
+  *) _rs_usage ;;
+  esac
+  _rs_tid="$2"
+  shift 2
+  case "$_rs_tid" in "" | -* | "{"*"}") _rs_usage ;; esac
+  ;;
 post-spawn | inspector | inspector-done)
   [ $# -ge 2 ] || _rs_usage
   _rs_phase="$1" _rs_tid="$2"
@@ -598,7 +628,22 @@ _rs_pr_feedback_check() {
   pr_feedback_check "$_rs_log_file"
 }
 
+# ── resume-stop ───────────────────────────────────────────────────────────────
+_rs_resume_stop() {
+  [ -n "$_rs_log_file" ] || _rs_usage
+  echo "RESUME_STOP_OUTCOME=$_rs_stop_outcome"
+  # A gate-stop has its line in the log before the run is closed: the run
+  # record's failure class and fleet's gate-stop notice read that line, not
+  # the outcome.
+  case "$_rs_stop_outcome" in
+  "stopped: gate-stop "*) _rs_plog META gate-stop fail "${_rs_stop_outcome#stopped: gate-stop }" ;;
+  esac
+  bash "$_RS_DIR/pipeline-finalize.sh" "$_rs_tid" 1 "$_rs_log_file" "$_rs_stop_outcome" || true
+  exit 1
+}
+
 case "$_rs_cmd" in
+resume-stop) _rs_resume_stop ;;
 pr-feedback-check) _rs_pr_feedback_check ;;
 post-spawn) _rs_post_spawn ;;
 inspector) _rs_inspector ;;

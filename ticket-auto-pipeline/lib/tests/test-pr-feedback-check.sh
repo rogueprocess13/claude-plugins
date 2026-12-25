@@ -622,6 +622,147 @@ test_multi_repo_a_repository_that_is_no_owner_repo_is_never_asked() {
   return $ok
 }
 
+# ── a review that ended BLOCK, at resume ────────────────────────────────────
+
+# _blocked_ws <case> <n> [line...] — the workspace of <case>, its passed
+# review replaced by <n> reviews that ended BLOCK, then the given lines.
+_blocked_ws() {
+  local c="$1" n="$2" i line
+  shift 2
+  _ws "$c"
+  sed -i '/|PR-REVIEW|pr-review|done|OK/d' "$LOG"
+  for ((i = 0; i < n; i++)); do
+    echo "2026-11-10T10:0$((i + 4)):00Z|PR-REVIEW|pr-review|done|BLOCK — a blocking finding" >>"$LOG"
+    echo "2026-11-10T10:0$((i + 4)):30Z|META|outcome|info|stopped: gate-stop " >>"$LOG"
+  done
+  for line in "$@"; do echo "$line" >>"$LOG"; done
+}
+_resume_step() {
+  cd "$WS" && HOME="$WS/home" TICKET_TMP_DIR="$WS/scratch" CLAUDE_SKILLS_LIB="$PFC_LIB_DIR" \
+    PATH="$(_path)" bash "$DETECT_SH" "$TID" 2>/dev/null | sed -n 's/^ *RESUME_STEP: *//p' | tail -1
+}
+_blocked_is() { # <want> <case> <n> [line...]
+  local want="$1" got ok=0
+  shift
+  _blocked_ws "$@"
+  got=$(_resume_step)
+  [ "$got" = "$want" ] || { echo "  $*: $got, want $want" >&2 && ok=1; }
+  _ws_rm
+  return $ok
+}
+
+test_a_blocked_review_is_reviewed_again() {
+  local ok=0
+  _blocked_is STEP_4_6 none 1 || ok=1
+  _blocked_is STEP_4_6 none 2 || ok=1
+  # A later run's own lines change nothing.
+  _blocked_is STEP_4_6 none 1 \
+    "2026-11-10T11:00:00Z|META|run-id|info|r2" \
+    "2026-11-10T11:00:01Z|META|gate-stop|fail|SOMETHING" || ok=1
+  return $ok
+}
+# The pull request's state is not known: reviewed again, never documented.
+test_a_blocked_review_with_no_state_is_reviewed_again() {
+  local ok=0 c
+  for c in no-gh no-auth view-fails; do
+    _blocked_is STEP_4_6 "$c" 1 || ok=1
+  done
+  _blocked_ws none 1
+  sed -i '/checkout-pr/d' "$LOG"
+  [ "$(_resume_step)" = STEP_4_6 ] || ok=1
+  _ws_rm
+  return $ok
+}
+test_a_blocked_review_of_a_merged_pull_request_is_documented() {
+  local ok=0
+  _blocked_is STEP_5 merged 1 || ok=1
+  _blocked_is STEP_5 merged 3 || ok=1
+  return $ok
+}
+test_a_blocked_review_of_a_closed_pull_request_goes_to_the_report_step() {
+  _blocked_is STEP_6 closed 1
+}
+# A merge the log records after the review: as before this rule.
+test_a_merge_record_after_a_blocked_review_is_documented() {
+  local ok=0
+  _blocked_is STEP_5 none 1 "2026-11-10T11:00:00Z|META|pr-merged|info|merged by a person" || ok=1
+  _blocked_is STEP_5 none 1 "2026-11-10T11:00:00Z|META|manual-merge|info|#12 merged" || ok=1
+  _blocked_is STEP_5 none 1 "2026-11-10T11:00:00Z|PR-REVIEW|merge-decision|done|merged" || ok=1
+  # Not a merge record: a pull request left out of the merge.
+  _blocked_is STEP_4_6 none 1 "2026-11-10T11:00:00Z|META|manual-merge|info|not-needed #12" || ok=1
+  return $ok
+}
+test_a_review_that_passed_after_a_blocked_one_is_documented() {
+  _blocked_is STEP_5 none 2 "2026-11-10T11:00:00Z|PR-REVIEW|pr-review|done|OK — Verdict: fine"
+}
+# The review limit: no review is started past it.
+test_blocked_reviews_at_the_limit_stop() {
+  local ok=0 cap
+  cap=$(jq -r '.steps[] | select(.step_id == "STEP_4_6") | .loop.max_iterations' \
+    "$PFC_LIB_DIR/../skills/ticket-flow/dispatch-table.json")
+  [ "$cap" = 3 ] || ok=1
+  _blocked_is STEP_4_6 none "$((cap - 1))" || ok=1
+  _blocked_is PR_REVIEW_EXHAUSTED none "$cap" || ok=1
+  _blocked_is PR_REVIEW_EXHAUSTED no-gh "$((cap + 1))" || ok=1
+  # Only the reviews in a row at the end count.
+  _blocked_ws none "$cap"
+  {
+    echo "2026-11-10T11:00:00Z|PR-REVIEW|pr-review|done|WARN — gaps"
+    echo "2026-11-10T11:00:01Z|PR-REVIEW|pr-review|done|BLOCK — again"
+  } >>"$LOG"
+  [ "$(_resume_step)" = STEP_4_6 ] || ok=1
+  _ws_rm
+  return $ok
+}
+# The state check of a blocked review reads no comment and writes no notice.
+test_the_state_check_reads_no_comment() {
+  _blocked_ws human 1
+  local ok=0
+  [ "$(_resume_step)" = STEP_4_6 ] || ok=1
+  grep -q '^pr view 12 --json state' "$WS/gh.calls" || ok=1
+  ! grep -q 'comments' "$WS/gh.calls" || ok=1
+  [ "$(_notices)" -eq 0 ] || ok=1
+  _ws_rm
+  return $ok
+}
+_state_word() {
+  cd "$WS" && HOME="$WS/home" TICKET_TMP_DIR="$WS/scratch" PATH="$(_path)" bash -c '
+    source "$1/pr-feedback-check.sh" && pr_review_state "$2"' _ "$PFC_LIB_DIR" "$LOG" 2>/dev/null
+}
+test_the_state_words() {
+  local ok=0 c want
+  for c in merged:MERGED closed:CLOSED none:OPEN human:OPEN view-fails:UNKNOWN no-gh:UNKNOWN no-auth:UNKNOWN; do
+    want="${c#*:}"
+    _ws "${c%%:*}"
+    [ "$(_state_word)" = "$want" ] || { echo "  $c: $(_state_word)" >&2 && ok=1; }
+    _ws_rm
+  done
+  _ws view-fails
+  _state_word >/dev/null
+  grep -q '|META|pr-feedback-check|warn|gh pr view failed — state not read$' "$LOG" || ok=1
+  ! grep -q 'falling back to STEP_5' "$LOG" || ok=1
+  _ws_rm
+  return $ok
+}
+test_multi_repo_state_words() {
+  local ok=0 row got
+  for row in "merged merged MERGED" "merged closed MERGED" "closed closed CLOSED" "merged none OPEN" \
+    "human closed OPEN"; do
+    # shellcheck disable=SC2086 # three words
+    set -- $row
+    _set_ws "$1" "$2"
+    got=$(_state_word)
+    [ "$got" = "$3" ] || { echo "  $row: $got" >&2 && ok=1; }
+    [ "$(_notices)" -eq 0 ] || ok=1
+    _ws_rm
+  done
+  # One that cannot be read: not known, whatever the others say.
+  _set_ws_view_fails merged merged 7
+  [ "$(_state_word)" = UNKNOWN ] || ok=1
+  _ws_rm
+  return $ok
+}
+
 TESTS=(
   test_multi_repo_is_finished_only_when_all_are_closed
   test_multi_repo_one_unverified_is_unavailable
@@ -662,6 +803,16 @@ TESTS=(
   test_control_lib_absent_is_unavailable
   test_multi_repo_a_failed_view_is_never_closed
   test_multi_repo_a_repository_that_is_no_owner_repo_is_never_asked
+  test_a_blocked_review_is_reviewed_again
+  test_a_blocked_review_with_no_state_is_reviewed_again
+  test_a_blocked_review_of_a_merged_pull_request_is_documented
+  test_a_blocked_review_of_a_closed_pull_request_goes_to_the_report_step
+  test_a_merge_record_after_a_blocked_review_is_documented
+  test_a_review_that_passed_after_a_blocked_one_is_documented
+  test_blocked_reviews_at_the_limit_stop
+  test_the_state_check_reads_no_comment
+  test_the_state_words
+  test_multi_repo_state_words
 )
 
 for t in "${TESTS[@]}"; do

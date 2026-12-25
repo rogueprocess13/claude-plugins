@@ -3,6 +3,7 @@
 # or did a person comment on it?
 #
 # Usage (sourced):  pr_feedback_check <LOG_FILE>
+#                   pr_review_state <LOG_FILE>
 # CLI:              router-step.sh pr-feedback-check <TICKET-ID> --log-file F
 #
 # The one copy of the check `detect-resume.sh` makes for a log whose last
@@ -68,6 +69,20 @@
 # without their text:
 #   META|pr-feedback-check|info|ignored <n> comment(s) whose author is not OWNER, MEMBER or COLLABORATOR
 # Nothing else is written. Always returns 0.
+#
+# pr_review_state <LOG_FILE> — for a review that did not pass
+# (detect-resume.sh, a last PR review that ended BLOCK): the state of the same
+# pull request, found by the same rules, as one word on stdout:
+#   MERGED | CLOSED | OPEN   what GitHub answered. Several pull requests:
+#                            OPEN when one is open, CLOSED when every one is
+#                            closed without a merge, else MERGED
+#   UNKNOWN                  not read (no `gh`, a failed call, no recorded
+#                            number or repository, not in fleetd's verified
+#                            set). Never read as merged or closed
+#   REFUSED                  the log is not one control reads
+# It reads no comment and writes no notice. Its warn lines end in
+# "state not read" where the check above says "falling back to STEP_5".
+# Always returns 0.
 #
 # -u and -e intentionally omitted (sourceable lib; repo convention).
 
@@ -181,15 +196,30 @@ _pfc_control_listed() {
   control_facts_pr_listed "$repo" "$pr"
 }
 
+pr_review_state() {
+  local out
+  out=$(pr_feedback_check "$1" state) || out=""
+  out="${out##*NEXT=}"
+  case "$out" in
+  STATE:MERGED | STATE:CLOSED | STATE:OPEN) echo "${out#STATE:}" ;;
+  REFUSED) echo "REFUSED" ;;
+  *) echo "UNKNOWN" ;;
+  esac
+  return 0
+}
+
+# The second argument is pr_review_state's (`state`): the answer of a pull
+# request that was read is then NEXT=STATE:<word>, and no comment is read.
 pr_feedback_check() {
-  local log="$1" pr="" ref="" refs="" repo=""
+  local log="$1" mode="${2:-}" pr="" ref="" refs="" repo="" fb="falling back to STEP_5"
+  [ "$mode" != state ] || fb="state not read"
   if ! wz_view "$log"; then
     echo "NEXT=REFUSED"
     return 0
   fi
   pr=$(grep '^[^|]*|PR-REVIEW|checkout-pr|done|' "$_WZ_PATH" 2>/dev/null | tail -1 | awk -F'|' '{print $5}' || true)
   if ! command -v gh >/dev/null 2>&1 || ! GH_PROMPT_DISABLED=1 GH_PAGER=cat gh auth status >/dev/null 2>&1; then
-    _pfc_warn "$log" "gh unavailable — falling back to STEP_5"
+    _pfc_warn "$log" "gh unavailable — $fb"
     echo "NEXT=STEP_5"
     return 0
   fi
@@ -201,7 +231,7 @@ pr_feedback_check() {
     refs=$(ticket_pipeline_pr_refs "$log" 2>/dev/null) || refs=""
   fi
   if [ -n "$refs" ]; then
-    _pfc_set "$log" "$refs"
+    _pfc_set "$log" "$refs" "$mode"
     return 0
   fi
   if [ -z "$pr" ]; then
@@ -212,7 +242,7 @@ pr_feedback_check() {
   # optional leading # and surrounding blanks tolerated, as in auto-merge.sh).
   pr=$(printf '%s' "$pr" | sed -E 's/^[[:space:]]*#?//; s/[[:space:]]+$//')
   if ! [[ "$pr" =~ ^[0-9]+$ ]]; then
-    _pfc_warn "$log" "recorded PR number is not a number — falling back to STEP_5"
+    _pfc_warn "$log" "recorded PR number is not a number — $fb"
     echo "NEXT=STEP_5"
     return 0
   fi
@@ -223,14 +253,14 @@ pr_feedback_check() {
     case "${ref%%$'\t'*}" in
     one) repo="${ref#*$'\t'}" ;;
     ambiguous)
-      _pfc_warn "$log" "repository of PR $pr not recorded — falling back to STEP_5"
+      _pfc_warn "$log" "repository of PR $pr not recorded — $fb"
       echo "NEXT=STEP_5"
       return 0
       ;;
     esac
   fi
   local next
-  next=$(_pfc_one "$log" "$pr" "$repo")
+  next=$(_pfc_one "$log" "$pr" "$repo" "$mode")
   case "$next" in
   NEXT=NOTICE:*)
     ref=$(_pfc_where "$repo" "$pr")
@@ -242,17 +272,25 @@ pr_feedback_check() {
   return 0
 }
 
-# _pfc_set <LOG> <refs> — the one NEXT= line of a multi-repo ticket.
+# _pfc_set <LOG> <refs> [state] — the one NEXT= line of a multi-repo ticket.
 _pfc_set() {
-  local log="$1" n r next all_closed=true result=STEP_5 told=""
+  local log="$1" mode="${3:-}" n r next all_closed=true result=STEP_5 told="" open="" unknown=""
+  local fb="falling back to STEP_5"
+  [ "$mode" != state ] || fb="state not read"
   while IFS=$'\t' read -r _ n r; do
     if ! [[ "$r" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
-      _pfc_warn "$log" "a recorded repository is not a plain owner/repo — falling back to STEP_5"
+      _pfc_warn "$log" "a recorded repository is not a plain owner/repo — $fb"
       echo "NEXT=STEP_5"
       return 0
     fi
-    next=$(_pfc_one "$log" "$n" "$r" </dev/null) || next=""
+    next=$(_pfc_one "$log" "$n" "$r" "$mode" </dev/null) || next=""
     case "$next" in
+    NEXT=STATE:CLOSED) ;;
+    NEXT=STATE:MERGED) all_closed=false ;;
+    NEXT=STATE:OPEN)
+      all_closed=false
+      open=1
+      ;;
     NEXT=UNAVAILABLE)
       echo "$next"
       return 0
@@ -263,20 +301,39 @@ _pfc_set() {
       all_closed=false
       ;;
     NEXT=STEP_6) ;;
-    *) all_closed=false ;;
+    *)
+      all_closed=false
+      unknown=1
+      ;;
     esac
   done <<<"$2"
+  if [ "$mode" = state ]; then
+    if [ -n "$unknown" ]; then
+      echo "NEXT=STEP_5"
+    elif [ -n "$open" ]; then
+      echo "NEXT=STATE:OPEN"
+    elif [ "$all_closed" = true ]; then
+      echo "NEXT=STATE:CLOSED"
+    else
+      echo "NEXT=STATE:MERGED"
+    fi
+    return 0
+  fi
   [ "$all_closed" = false ] || result=STEP_6
   [ -z "$told" ] || echo "NOTICE=$told"
   echo "NEXT=$result"
 }
 
-# _pfc_one <LOG> <PR> <REPO or empty> — the NEXT= line for one pull request.
+# _pfc_one <LOG> <PR> <REPO or empty> [state] — the NEXT= line for one pull
+# request. With `state`: NEXT=STATE:<MERGED|CLOSED|OPEN> for a pull request
+# that was read, and no comment is read.
 # NEXT=NOTICE:<comment time> is for the two callers above only: an open pull
 # request with a person's new comment, which they turn into the notice and
 # NEXT=STEP_5.
 _pfc_one() {
   local log="$1" pr="$2" state="" bot="" comments="" counts="" trusted="" ignored="" newest="" repo_args=()
+  local fb="falling back to STEP_5"
+  [ "${4:-}" != state ] || fb="state not read"
   [ -z "${3:-}" ] || repo_args=(--repo "$3")
 
   # FLEET_CONTROL_FACTS on (control-recorded-facts slice 5, D9): a pull
@@ -289,8 +346,15 @@ _pfc_one() {
   fi
   state=$(GH_PROMPT_DISABLED=1 GH_PAGER=cat gh pr view "$pr" "${repo_args[@]}" --json state --jq '.state' 2>/dev/null) || state=""
   if [ -z "$state" ]; then
-    _pfc_warn "$log" "gh pr view failed — falling back to STEP_5"
+    _pfc_warn "$log" "gh pr view failed — $fb"
     echo "NEXT=STEP_5"
+    return 0
+  fi
+  if [ "${4:-}" = state ]; then
+    case "$state" in
+    MERGED | CLOSED | OPEN) echo "NEXT=STATE:$state" ;;
+    *) echo "NEXT=STEP_5" ;;
+    esac
     return 0
   fi
   if [ "$state" = "MERGED" ]; then

@@ -44,7 +44,6 @@ every sub-agent sources (`lib/ticket-env.sh`), then the `META|autonomy` /
 writes `META|record|info|on`); the one remaining token is the ticket id.
 
 ```bash
-export PATH="$HOME/.claude/skills/lib:$PATH"  # makes bare hb-wrap.sh calls resolve (script is executable)
 source ~/.claude/skills/lib/capture-transcript.sh
 source ~/.claude/skills/lib/phase-inspector.sh
 _pre_rc=0
@@ -204,10 +203,10 @@ bash ~/.claude/skills/lib/router-step.sh inspector-done {P} {TICKET_ID} || true
 
 ## Step 0.7 — State detection (direct bash invocation)
 
-Resolve the `detect-resume.sh` path dynamically and invoke directly as bash — no Claude agent spawn. This replaces the old pattern of calling the `ticket-detect-resume` skill:
+Resolve `detect-resume.sh` and run it as bash, no agent spawn:
 
 ```bash
-# Resolve detect-resume.sh: synced copy, else the installed (else newest cached) version (#468)
+# synced copy, else the installed (else newest cached) version (#468)
 source ~/.claude/skills/lib/plugin-cache.sh
 DETECT_SH="$HOME/.claude/skills/ticket-detect-resume/detect-resume.sh"
 [ -f "$DETECT_SH" ] || DETECT_SH=$(tap_cache_find ticket-auto-pipeline skills/ticket-detect-resume/detect-resume.sh)
@@ -223,14 +222,14 @@ DETECT_OUTPUT=$(bash "$DETECT_SH" "{TICKET_ID}")
 Parse the `DETECT_RESUME_RESULT` block and set all routing variables:
 `{RESUME_STEP}`, `{APPRAISE_FROM}`, `{REPRODUCE_FROM}`, `{EXEC_FROM}`, `{IMPLEMENT_FROM}`, `{MAINTENANCE_FROM}`, `{DOCUMENT_FROM}`, `{VERIFY_FROM}`, `{VERIFY_CHECKPOINT}`, `{PR_REVIEW_FROM}`, `{PR_ITERATE_FROM}`, `{TICKET_DIR}`, `{COMPLEXITY}`, `{AUTONOMY}`, `{ARTIFACT_TYPE}`, `{BRANCH}`, `{BASE_BRANCH}`, `{INTEGRATION_BRANCH}`, `{BRANCH_SOURCE}`, `{MERGE_POLICY}`, `{TICKET_TITLE}`, `{VERIFY_ATTEMPTS}`, `{VERIFY_LAST}`, `{ITERATION}`, `{RECONCILE_CYCLE}`, `{PR_FEEDBACK_CYCLE}`, `{PLAN_REVIEW}`.
 
-**Stop on these `RESUME_STEP` values:** `SCHEMA_MISMATCH` (report log vs expected versions); `GATE_STILL_HELD` (held: a person runs `bash ~/.claude/skills/ticket-approve/approve.sh {TICKET_ID}` in a terminal); `REPOS_ROOT_UNRESOLVED` (report its stderr: approval unknown).
+**Stop on these `RESUME_STEP` values:** `SCHEMA_MISMATCH` (report log vs expected versions); `GATE_STILL_HELD` (held: a person runs `bash ~/.claude/skills/ticket-approve/approve.sh {TICKET_ID}` in a terminal); `REPOS_ROOT_UNRESOLVED` (report its stderr: approval unknown); `PR_REVIEW_EXHAUSTED` (review limit). First close the run: `bash ~/.claude/skills/lib/router-step.sh resume-stop {RESUME_STEP} {TICKET_ID} --log-file "{LOG_FILE}"`.
 
 **If recovering (`RESUME_STEP ≠ STEP_1`):**
 ```bash
 bash ~/.claude/skills/lib/plog.sh --log-file "{LOG_FILE}" META recovery info "Resuming from {RESUME_STEP}"
 ```
 
-**Before the recovery log entry, rehydrate the branch env vars from `detect-resume.sh` output** — on a crash-recovery the router does not re-run `resolve_branch_context`. The Step 0.1 preamble wrote them to `META|branch-context`; they are in the `DETECT_RESUME_RESULT` block (the branch fields, `UAT_POLICY`, `MERGE_POLICY`, `TICKET_ENV`). Write them back to the env file so sub-agents see branch vars even on resume — `AUTONOMY` is rehydrated too, from the same `DETECT_RESUME_RESULT` block (it comes from `META|autonomy|info|`, not branch-context, but needs the same resume-time re-export or a resumed pipeline's `ticket-pr-review` spawn would merge unconditionally):
+**Before the recovery log entry, rehydrate the branch env vars from `detect-resume.sh` output** — on a crash-recovery the router does not re-run `resolve_branch_context`. The Step 0.1 preamble wrote them to `META|branch-context`; they are in the `DETECT_RESUME_RESULT` block (the branch fields, `UAT_POLICY`, `MERGE_POLICY`, `TICKET_ENV`). Write them back to the env file so sub-agents see them on resume — `AUTONOMY` is rehydrated too, from the same `DETECT_RESUME_RESULT` block (it comes from `META|autonomy|info|`, not branch-context, but needs the same re-export, or a resumed `ticket-pr-review` spawn would merge unconditionally):
 
 ```bash
 if [ -n "{BASE_BRANCH}" ] || [ -n "{TICKET_BRANCH}" ]; then
@@ -359,10 +358,10 @@ if [ $_pre_rc -eq 2 ]; then
 fi
 ```
 
-**Then, before the agent spawn, claim the ticket** so Linear shows that work has started. Complexity defaults to `simple`; the appraise agent corrects it in Step 4. The script fires `appraise-start` only with no stage yet, at `Backlog` or at `Todo`; at a later stage it prints `CLAIMED=skipped`, logs one `META|flow-warn` line, and the stage stays.
+**Then, before the agent spawn, claim the ticket.** Complexity defaults to `simple`; the appraise agent corrects it in Step 4. The script fires `appraise-start` only with no stage yet, at `Backlog` or at `Todo`; at a later stage it prints `CLAIMED=skipped`, logs one `META|flow-warn` line, and the stage stays.
 
 ```bash
-bash ~/.claude/skills/lib/appraise-claim.sh --log-file "{LOG_FILE}" "{TICKET-ID}" --router 2>&1
+HB_LOG_FILE="{HB_LOG_FILE}" bash ~/.claude/skills/lib/appraise-claim.sh --log-file "{LOG_FILE}" "{TICKET-ID}" --router 2>&1
 _rc=$?
 if [ $_rc -ne 0 ]; then
   # flow-run.sh already wrote META|flow-error (or the exit-11 gate-stop) and the retry heartbeat.
@@ -411,7 +410,7 @@ bash "$_gate_sh" "{TICKET_ID}" "{LOG_FILE}" "{HB_LOG_FILE}" --mode entry
 _gate_rc=$?
 
 if [ $_gate_rc -eq 0 ]; then
-  hb-wrap.sh gate "phase-transition" "ok" "GATE → IMPLEMENT"
+  HB_LOG_FILE="{HB_LOG_FILE}" ~/.claude/skills/lib/hb-wrap.sh gate "phase-transition" "ok" "GATE → IMPLEMENT"
 elif [ $_gate_rc -eq 1 ]; then
   bash ~/.claude/skills/lib/hold-question.sh router "{TICKET_ID}" "{LOG_FILE}" || echo "Gate held for {TICKET_ID}. Answer the Open Questions first, then run: bash ~/.claude/skills/ticket-approve/approve.sh {TICKET_ID}"
   bash ~/.claude/skills/lib/plog.sh --log-file "{LOG_FILE}" META gate-held info "held"
@@ -615,14 +614,14 @@ NEXT_PHASE=PR-REVIEW
 ```
 
 **After PR review completes**, write the terminal entry with post-spawn's `ROUTE_VERDICT` —
-`ITERATION` counts on it, so it must never be skipped:
+`ITERATION` counts on it; never skip it:
 
 ```bash
 cat > ./logs/{TICKET-ID}-agent-return.txt <<'AGENT_RETURN_EOF'
 <the pr-review agent's return text, verbatim>
 AGENT_RETURN_EOF
 
-# PR-REVIEW iterates, so --attempt is mandatory (a second cycle must not overwrite the first capture).
+# PR-REVIEW iterates, so --attempt is mandatory (a second cycle must not overwrite the first).
 bash ~/.claude/skills/lib/router-step.sh post-spawn PR-REVIEW {TICKET_ID} --log-file "{LOG_FILE}" --attempt $(({ITERATION} + 1))
 
 # ROUTE_VERDICT as post-spawn printed it (OK | WARN | BLOCK), never the emoji
@@ -636,10 +635,11 @@ spawn_agent_post TICKET_ID={TICKET-ID} RESULT=done VERDICT={ROUTE_VERDICT} MSG="
 Then evaluate verdict:
 
 ```bash
-# ROUTE_VERDICT=OK → proceed to STEP_5 (Document + Wiki)
-# ROUTE_VERDICT=WARN AND ITERATION < 3 → spawn pr-iterate (Review→Ready, policy approval in manifest, no label) → gate-check.sh --mode reapprove (exit 1 held: META gate-held, print approve.sh, stop; 2 gate-stop) → implement → outcome-check → implement-complete → verify → loop back to pr-review
+# ROUTE_VERDICT=OK → proceed to STEP_5
+# ROUTE_VERDICT=WARN AND ITERATION < 3 → spawn pr-iterate (Review→Ready, policy approval in manifest, no label) → gate-check.sh --mode reapprove (exit 1 held: META gate-held, print approve.sh, stop; 2 gate-stop) → implement → outcome-check → implement-complete → verify → pr-review
 # ROUTE_VERDICT=BLOCK → gate-stop
-# ITERATION >= 3 → gate-stop with code PR_REVIEW_EXHAUSTED (matching the VERIFY_EXHAUSTED cap convention)
+# ROUTE_VERDICT=WARN AND ITERATION >= 3 → gate-stop PR_REVIEW_EXHAUSTED
+# ITERATION: re-run detect-resume.sh after spawn_agent_post; read it from that run.
 ```
 
 **PR iteration loop:**
@@ -729,8 +729,8 @@ It prints `NEEDS_RETRO=true|false`, `DRIFT` and `RETRO_REASONS`. Any one of five
 
 ```bash
 # After STEP_5: the document agents still need the worktree.
-if [ -n "${WORKTREE_ROOT:-}" ] && [ -f "$HOME/.claude/skills/lib/worktree.sh" ]; then
-  source "$HOME/.claude/skills/lib/worktree.sh"
+source ~/.claude/skills/lib/ticket-env.sh {TICKET_ID}
+if [ -n "${REPOS_ROOT:-}" ] && source ~/.claude/skills/lib/worktree.sh; then
   release_worktree "{TICKET_ID}" || \
     bash ~/.claude/skills/lib/plog.sh --log-file "{LOG_FILE}" META worktree-release warn "release_worktree failed for {TICKET_ID}"
 fi
