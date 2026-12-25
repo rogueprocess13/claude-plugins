@@ -25,6 +25,12 @@
 #                   downgrade is followed. No record, a recorded folder that is
 #                   gone, or a hook that writes no stamp: `unknown`, nothing is
 #                   done.
+#   two users       on a host with a deployment file (plugin-root.sh) the
+#                   recorded folder must also be one plugin_root answers with:
+#                   under ~/.claude/plugins, and its plugin.json passes the
+#                   caller's rule. So must the hook and hooks/sync-contract.sh,
+#                   the one file it loads. Otherwise `unknown`, and no hook
+#                   runs. The files the hook copies are not judged.
 #   torn record     a file that does not parse is read again, 3 reads over
 #                   about 300 ms. Still unreadable (or no jq): `unknown`.
 #   stamp           root outside the plugin cache (a development checkout
@@ -98,7 +104,7 @@ _lsc_read_records() {
 # _LSC_SV (stamp version), _LSC_IV (installed version), _LSC_IROOT, _LSC_HOOK.
 _lsc_plugin_state() {
   _LSC_S=unknown _LSC_SV="" _LSC_IV="" _LSC_IROOT="" _LSC_HOOK=""
-  local plugin="$1" p v path rel stamp sroot="" fields=""
+  local plugin="$1" p v path rel stamp sroot="" fields="" contract=""
   while IFS=$'\037' read -r p v path; do
     if [ "$p" = "$plugin" ]; then
       _LSC_IV="$v" _LSC_IROOT="$path"
@@ -109,6 +115,22 @@ _lsc_plugin_state() {
   rel=$(_lsc_hook_rel "$plugin") || return 0
   [ -d "$_LSC_IROOT" ] || return 0
   [ -f "$_LSC_IROOT/$rel" ] || return 0
+  # Two Linux users: a hook runs only from a folder plugin_root would answer
+  # with (plugin-root.sh, step 3), and the hook and the one file it loads
+  # pass the caller's rule for a file it reads. With no deployment file
+  # nothing is judged.
+  if declare -f _plugin_root_role >/dev/null 2>&1; then
+    _plugin_root_role
+    if [ "$_PLUGIN_ROOT_ROLE" != none ]; then
+      _plugin_root_under "$_LSC_IROOT" "$HOME/.claude/plugins" || return 0
+      _plugin_root_answer "$_LSC_IROOT" 2>/dev/null || return 0
+      _plugin_root_use "$_LSC_IROOT/$rel" 2>/dev/null || return 0
+      contract="$_LSC_IROOT/hooks/sync-contract.sh"
+      if [ -e "$contract" ] || [ -L "$contract" ]; then
+        _plugin_root_use "$contract" 2>/dev/null || return 0
+      fi
+    fi
+  fi
   # A hook from before the sync contract writes no stamp: nothing to compare,
   # and running it at every entry point would never settle.
   grep -q 'sync_contract_finish' "$_LSC_IROOT/$rel" 2>/dev/null || return 0
