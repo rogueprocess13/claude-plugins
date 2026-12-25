@@ -390,11 +390,27 @@ if ! declare -f env_repo_listed >/dev/null 2>&1 &&
 fi
 
 # A base-branch name safe to interpolate into a prompt as a literal and into
-# a Branch Directive: git ref characters only, no leading '-', no '..'.
+# a Branch Directive. The rule is the directive checker's (BRANCH_NAME_RE in
+# ticket-auto-pipeline/lib/branch-directive-check.sh; branch-directive-schema.md,
+# "Branch Name Rules"): lowercase, at most 99 characters, no '..', no
+# trailing '/'. A directive with another base gate-stops every child ticket,
+# so such a name is refused here, before any ticket exists.
 # Usage: planner_base_branch_name_valid <name>
 planner_base_branch_name_valid() {
   local name="$1"
   [ -n "$name" ] || return 1
+  [[ "$name" =~ ^[a-z0-9][a-z0-9._/-]{0,98}$ ]] || return 1
+  case "$name" in *..* | */ | *.lock) return 1 ;; esac
+  return 0
+}
+
+# A name git accepts and the directive does not (an uppercase letter, or over
+# 99 characters): a real branch that cannot be an epic's base. Detection
+# stops on one; it never falls back to another branch in its place.
+_planner_base_branch_git_only() {
+  local name="$1"
+  [ -n "$name" ] || return 1
+  planner_base_branch_name_valid "$name" && return 1
   [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || return 1
   case "$name" in *..* | */ | *.lock) return 1 ;; esac
   return 0
@@ -437,6 +453,7 @@ _planner_base_branch_detect() {
     echo "$head"
     return 0
   fi
+  _planner_base_branch_git_only "$head" && return 0
   local b
   for b in main master; do
     if _planner_base_branch_exists "$dir" "$b"; then
@@ -465,7 +482,9 @@ _planner_base_branch_detect() {
 #   BASE_BRANCH_AMBIGUOUS   pinned repos resolve to different branches
 #   BASE_BRANCH_UNRESOLVED  a pinned repo resolves to nothing, has no live
 #                           checkout, or lacks the explicit base
-#   BASE_BRANCH_INVALID     the explicit base is not a usable branch name
+#   BASE_BRANCH_INVALID     the explicit base is not a usable branch name,
+#                           or no base is explicit and the project's
+#                           BASE_BRANCH is a git name the directive refuses
 #
 # Usage: planner_base_branch_resolve <initiative_id>
 # Output (stdout): the branch. rc 0 on success, 1 on failure.
@@ -481,6 +500,12 @@ planner_base_branch_resolve() {
   if [ -n "$explicit" ] && ! planner_base_branch_name_valid "$explicit"; then
     _planner_base_branch_fail "$initiative_id" BASE_BRANCH_INVALID \
       "base-branch '${explicit}' is not a valid branch name — rerun with --base-branch <name>"
+    return 1
+  fi
+
+  if [ -z "$explicit" ] && _planner_base_branch_git_only "${BASE_BRANCH:-}"; then
+    _planner_base_branch_fail "$initiative_id" BASE_BRANCH_INVALID \
+      "the project's BASE_BRANCH '${BASE_BRANCH}' cannot be a Branch Directive base (lowercase letters, digits and . _ / -, at most 99 characters) — rerun with --base-branch <name>"
     return 1
   fi
 

@@ -724,6 +724,63 @@ planner_linear_get_issue() {
   planner_linear_graphql "$payload"
 }
 
+# The issues of a team that carry one marker line (the create path's
+# re-entry, planner_entity_prepare_create). Read-only: one `issues` query per
+# page of 50, for the team and for `createdAt` at or after <since>.
+#
+# An issue is printed only when one whole line of its description (CR
+# dropped) is exactly <marker_line> and its `createdAt`, to the second, is at
+# or after <since>. A title is never looked at. Nothing is printed unless
+# every page was read: a failed call, an answer of another shape, a next page
+# with no cursor, or more than 40 pages is rc 1 with no output, so a caller
+# never takes a partial list for "none".
+#
+# Usage: planner_linear_find_marked_issues <team_id> <since: YYYY-MM-DDTHH:MM:SSZ> <marker_line>
+# Output: one issue identifier per line, in the tracker's order. rc 0 or 1.
+planner_linear_find_marked_issues() {
+  local team_id="$1" since="$2" marker="$3"
+  local query payload resp page after="" pages=0 out="" found
+  if [ -z "$team_id" ] || [ -z "$marker" ] ||
+    ! [[ "$since" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+    echo "planner-linear-api: marked-issue lookup needs a team id, a UTC time and a marker line" >&2
+    return 1
+  fi
+  query='query MarkedIssues($filter: IssueFilter, $after: String) { issues(filter: $filter, first: 50, after: $after) { nodes { identifier createdAt description } pageInfo { hasNextPage endCursor } } }'
+  while true; do
+    pages=$((pages + 1))
+    if [ "$pages" -gt 40 ]; then
+      echo "planner-linear-api: marked-issue lookup stopped after 40 pages" >&2
+      return 1
+    fi
+    payload=$(jq -nc --arg query "$query" --arg team "$team_id" --arg since "$since" --arg after "$after" \
+      '{query: $query, variables: {filter: {team: {id: {eq: $team}}, createdAt: {gte: $since}},
+        after: (if $after == "" then null else $after end)}}') || return 1
+    resp=$(planner_linear_graphql "$payload" 2>/dev/null) || return 1
+    page=$(jq -c '.data.issues
+      | select(type == "object" and (.nodes | type) == "array" and (.pageInfo | type) == "object")' \
+      <<<"$resp" 2>/dev/null) || return 1
+    [ -n "$page" ] || return 1
+    found=$(jq -r --arg m "$marker" --arg since "$since" '
+      .nodes[]
+      | select(type == "object")
+      | select((.identifier | type) == "string" and (.createdAt | type) == "string")
+      | select((.createdAt | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?Z$"))
+               and ((.createdAt[0:19] + "Z") >= $since))
+      | select((.description // "" | strings | gsub("\r"; "") | split("\n") | index($m)) != null)
+      | .identifier' <<<"$page" 2>/dev/null) || return 1
+    if [ -n "$found" ]; then
+      out+="${found}"$'\n'
+    fi
+    if [ "$(jq -r '.pageInfo.hasNextPage == true' <<<"$page")" != "true" ]; then
+      break
+    fi
+    after=$(jq -r '.pageInfo.endCursor // "" | strings' <<<"$page" 2>/dev/null) || after=""
+    [ -n "$after" ] || return 1
+  done
+  printf '%s' "$out"
+  return 0
+}
+
 # Replace an issue's description (issue #498). Epic Gen step 5c uses it to write
 # the Branch Directive-appended description back to the epic — the call the
 # phase prompt used to leave as a "... Linear API update call ..." placeholder.

@@ -15,7 +15,6 @@
 # describer is plain bash over files, unit-testable with fixture logs.
 #
 # Reasons, in the order they are checked:
-#   RUNNING                 a phase holds the live phase lock
 #   COMPLETED               planner_position_derive returns empty
 #   ADR_GATE                Architecture parked on a blocking ADR verdict
 #   SPECIFY_DECISION        position Review with an open NEEDS_HUMAN_DECISION
@@ -145,16 +144,6 @@ _planner_stop_terminal() {
   jq -nc --arg reason "$1" --arg detail "${2:-}" \
     '{reason: $reason, terminal: true}
      + (if $detail == "" then {} else {detail: $detail} end)'
-}
-
-# Is a phase holding the live phase lock right now?
-_planner_stop_locked() {
-  local log lock pid
-  log=$(planner_state_log "$1") || return 1
-  lock="${log}.phase-lock"
-  [ -f "$lock" ] || return 1
-  pid=$(cat "$lock" 2>/dev/null)
-  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
 }
 
 # Latest non-META line for <phase>: "<step>|<status>|<msg>".
@@ -318,8 +307,11 @@ _planner_stop_param_previous() {
 # scanned. Read-only: the scans, never the gate (which writes the tripwire).
 _planner_stop_specify_questions() {
   local init="$1" open params qs="[]" q oid h8 lno dq line
-  local key kind name sugg pq text prev used hint
+  local key kind name sugg pq text prev used hint unasked=""
   open=$(planner_specify_decisions_open "$init") || return 1
+  if declare -f planner_specify_decisions_unasked >/dev/null 2>&1; then
+    unasked=$(planner_specify_decisions_unasked "$init") || return 1
+  fi
   params=""
   if declare -f planner_params_scan >/dev/null 2>&1; then
     params=$(planner_params_scan "$init") || return 1
@@ -358,6 +350,18 @@ _planner_stop_specify_questions() {
         "$(_planner_stop_excerpt "$text" "$_PLANNER_STOP_DECISION_MAX")")
       qs=$(jq -nc --argjson a "$qs" --argjson q "$q" '$a + [$q]')
     done <<<"$params"
+  fi
+  # An outcome the agent marked as needing a person in a form the scan
+  # refuses (planner_specify_decisions_unasked): one `note` question that
+  # names the line and the exact form. No text of the line is quoted; the
+  # stop ends when the line is edited, not when the note is answered.
+  if [ -n "$unasked" ]; then
+    while IFS=$'\t' read -r oid lno; do
+      [ -n "$oid" ] || continue
+      q=$(_planner_stop_question "unasked-${oid}-L${lno}" "note" \
+        "proposal.md line ${lno} marks business outcome ${oid} as needing a person's decision, in a form the planner cannot ask. Edit that line so that it starts exactly with **Outcome:** NEEDS_HUMAN_DECISION — <question> (nothing before it: no list mark, quote mark or code span), or replace it with the decided outcome. Then answer resolved.")
+      qs=$(jq -nc --argjson a "$qs" --argjson q "$q" '$a + [$q]')
+    done <<<"$unasked"
   fi
   printf '%s\n' "$qs"
 }
@@ -600,11 +604,6 @@ planner_stop_describe_json() {
     return 1
   fi
 
-  if _planner_stop_locked "$init"; then
-    _planner_stop_terminal RUNNING "a phase holds the phase lock"
-    return 0
-  fi
-
   pos=$(planner_position_derive "$init")
   if [ -z "$pos" ]; then
     local unev
@@ -784,11 +783,22 @@ planner_stop_describe_json() {
 
   # ── project gate ───────────────────────────────────────────────────────
   if [ "$pos" = "EpicGen" ]; then
-    local last candidate
+    local last candidate=""
+    declare -f planner_project_gate_held >/dev/null 2>&1 ||
+      source "${_PLANNER_STOP_DESCRIBE_DIR}/planner-project-gate.sh"
+    # The gate's own line (planner_project_gate_held), or the phase fail line
+    # the gate wrote before it had one.
+    candidate=$(planner_project_gate_held "$init") || candidate=""
     last=$(_planner_stop_last_phase_line "$log" "EpicGen")
-    case "$last" in
-    "project|fail|"*"matches this initiative"*)
-      candidate=$(printf '%s' "$last" | sed -n "s/.*team project '\(.*\)' matches this initiative.*/\1/p")
+    # An answer already on record (--project, --no-project) ends the question.
+    if [ -n "$(planner_config_get "$init" "linear-project")" ] ||
+      [ "$(planner_config_get "$init" "no-project")" = "true" ]; then
+      last=""
+    fi
+    case "${candidate:+held}|${last}" in
+    "held|"* | "|project|fail|"*"matches this initiative"*)
+      [ -n "$candidate" ] ||
+        candidate=$(printf '%s' "$last" | sed -n "s/.*team project '\(.*\)' matches this initiative.*/\1/p")
       if [ -n "$candidate" ]; then
         q=$(_planner_stop_question "project" "flag:project" \
           "Epic Gen stopped: no Linear project is set, but the team project '${candidate}' matches this initiative. File the epic and its tickets under it? Answer with a project name or id, or __none__ for no project." \
