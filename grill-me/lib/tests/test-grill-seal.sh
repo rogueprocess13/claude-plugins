@@ -272,6 +272,51 @@ else
   fail "trailing newlines after hash" "orig=$orig_exit, with_trailing=$trail_exit"
 fi
 
+# Lines of spaces and tabs after the hash line are trailing whitespace too.
+printf '  \t\n \n' >>"$TRAIL_DOC"
+run_capturing grill_seal_verify "$TRAIL_DOC"
+if [ "$CAPTURED_EXIT" -eq 0 ]; then
+  pass "blank lines of spaces and tabs after hash don't break validation"
+else
+  fail "blank lines of spaces and tabs after hash" "exit=$CAPTURED_EXIT"
+fi
+
+# ── Text after the Content-Hash line → exit 4 MISMATCH ───────────────────────
+# The hash line must be the last non-empty line: text after it is outside the
+# hashed bytes, so a file that carries any is not the file that was sealed.
+echo "=== Text after the hash line ==="
+
+for case_name in section one-line after-blank-lines; do
+  AFTER_DOC="$SCRATCH/test-after-${case_name}.md"
+  make_doc >"$AFTER_DOC"
+  seal_doc "$AFTER_DOC" 88 ready 1 >/dev/null 2>&1
+  case "$case_name" in
+  section) printf '\n## Objective\nextra\n' >>"$AFTER_DOC" ;;
+  one-line) printf '\nExtra requirement' >>"$AFTER_DOC" ;;
+  after-blank-lines) printf '\n\n\n  \n## Open Gaps\n\nadded\n' >>"$AFTER_DOC" ;;
+  esac
+  run_capturing grill_seal_verify "$AFTER_DOC"
+  AFTER_STATUS=$(echo "$CAPTURED_OUT" | grep "^GRILL_SEAL_STATUS=" | cut -d= -f2)
+  if [ "$CAPTURED_EXIT" -eq 4 ] && [ "$AFTER_STATUS" = "MISMATCH" ]; then
+    pass "text after the hash line (${case_name}) → exit 4 MISMATCH"
+  else
+    fail "text after the hash line (${case_name}) → exit 4 MISMATCH" "exit=$CAPTURED_EXIT, status=$AFTER_STATUS"
+  fi
+  if grep -q '^GRILL_RECOMMENDATION=' <<<"$CAPTURED_OUT"; then
+    fail "text after the hash line (${case_name}) prints no verdict" "$CAPTURED_OUT"
+  else
+    pass "text after the hash line (${case_name}) prints no verdict"
+  fi
+done
+
+# The pre-0.7.0 fixture ends at its hash line and still verifies.
+run_capturing grill_seal_verify "$TEST_DIR/fixtures/sealed-intent-v0.6.0.md"
+if [ "$CAPTURED_EXIT" -eq 0 ]; then
+  pass "a seal made before this check still verifies"
+else
+  fail "a seal made before this check still verifies" "exit=$CAPTURED_EXIT"
+fi
+
 # ── Malformed hash value → exit 3 NO_SEAL ────────────────────────────────────
 echo "=== Malformed hash ==="
 
@@ -304,6 +349,26 @@ if grep -q '^\*\*Content-Hash:\*\*' <<<"$LAST_LINE"; then
   pass "Content-Hash is the last non-empty line"
 else
   fail "Content-Hash is the last non-empty line" "last line: $LAST_LINE"
+fi
+
+# A body line that reads exactly like the hash placeholder is body text: the
+# seal fills in its own last line only, so the hashed bytes stay as hashed.
+BODY_DOC="$SCRATCH/test-ch-body.md"
+make_doc >"$BODY_DOC"
+printf '\n## Notes\n\nThe seal ends with this line:\n**Content-Hash:**\nand nothing after it.\n' >>"$BODY_DOC"
+seal_doc "$BODY_DOC" 88 ready 1 >/dev/null 2>&1
+run_capturing grill_seal_verify "$BODY_DOC"
+BODY_STATUS=$(printf '%s\n' "$CAPTURED_OUT" | sed -n 's/^GRILL_SEAL_STATUS=//p')
+if [ "$CAPTURED_EXIT" -eq 0 ] && [ "$BODY_STATUS" = "VALID" ]; then
+  pass "a body line '**Content-Hash:**' → the fresh seal verifies VALID"
+else
+  fail "a body line '**Content-Hash:**' → the fresh seal verifies VALID" "exit=$CAPTURED_EXIT, status=$BODY_STATUS"
+fi
+if [ "$(grep -c '^\*\*Content-Hash:\*\*$' "$BODY_DOC")" = "1" ] &&
+  [ "$(grep -c '^\*\*Content-Hash:\*\* sha256:' "$BODY_DOC")" = "1" ]; then
+  pass "a body line '**Content-Hash:**' is left as written"
+else
+  fail "a body line '**Content-Hash:**' is left as written" "$(grep -n 'Content-Hash' "$BODY_DOC")"
 fi
 
 # ── The seal takes its values from result.json (seam-bash-derives slice 4) ────
