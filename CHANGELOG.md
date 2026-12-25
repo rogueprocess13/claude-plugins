@@ -24,6 +24,8 @@ read `_MERGE_REVIEWED_UNRECORDED` (`lib/branch-resolve.sh`) or fleetd's
 `REVIEWED_UNRECORDED_ACTION` (`orchestration.py`): a log with no reviewed
 commit that counts is always `REVIEWED_COMMIT_UNRECORDED`, back to review.
 Both are gone, and `test-reviewed-commit.sh` no longer checks the bash one.
+The used `allow-growth` line of 0.146.2 in fleetd's `plain-reads.tsv` is
+removed too, as its test asks once the count is on main.
 
 ## 0.230.2 (2026-12-25)
 
