@@ -477,6 +477,25 @@ _run "AC: no heading, the bold label still counts" _ac_label
 _run_check "empty Acceptance Criteria section is reported missing" 1 "Acceptance Criteria" \
   "TEST-AC" "chore" "$(_ac_body 'TBD\n')" "true"
 
+# ── The Layer column is the one its header names ───────────────────────────
+_layer2_body() { printf '## Acceptance Criteria\n- [ ] The page shows the total\n## Scope\n\n| Service | Layer | Area |\n| ------- | ----- | ---- |\n| gateway | %s | page |\n' "$1"; }
+_layers2_eq() { [ "$(_scope_layers "$(_layer2_body "$1")")" = "$2 " ]; }
+_run "Layer second: FE is read from the Layer column" _layers2_eq FE FE
+_run "Layer second: Frontend folds to FE" _layers2_eq Frontend FE
+_run "Layer second: BE is read from the Layer column" _layers2_eq BE BE
+_layer2_not_backend_only() { ! _scope_is_backend_only "$(_layer2_body FE)"; }
+_run "Layer second: an FE row is not backend-only" _layer2_not_backend_only
+_run_check "Layer second: a feature with an FE row needs a Test User" 1 "Test User" \
+  "TEST-L2" "feature" "$(_layer2_body FE)" "true"
+_layers_last() { [ "$(_scope_layers $'## Scope\n| Service | Area | layer |\n| -- | -- | -- |\n| gateway | page | UI |\n| core | api | BE |')" = "BE FE " ]; }
+_run "Layer last, lower case header: both rows are read" _layers_last
+_layers_no_header() { [ "$(_scope_layers $'## Scope\n| FE | gateway | page |\n| BE | core | api |')" = "BE FE " ]; }
+_run "no Layer header: the first column is read, as before" _layers_no_header
+_layers_two_tables() { [ "$(_scope_layers $'| Service | Layer |\n| -- | -- |\n| gateway | FE |\n\ntext\n\n| BE | core |')" = "BE FE " ]; }
+_run "a later table without a Layer header starts at the first column again" _layers_two_tables
+_layers_short_row() { [ -z "$(_scope_layers $'## Scope\n| Service | Area | Layer |\n| -- | -- | -- |\n| gateway | page |')" ]; }
+_run "a row with no cell in the Layer column gives no layer" _layers_short_row
+
 # Cleanup
 rm -rf "$REPOS_ROOT/.ticket-auto"
 
