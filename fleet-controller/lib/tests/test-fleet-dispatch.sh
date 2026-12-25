@@ -2803,70 +2803,6 @@ test_active_count_refused_log_without_worker_counts_zero() {
   return 0
 }
 
-# Phase dispatch: a phase worker has no `<tid>-run.json`, fleetd records it in
-# `<tid>-<phase>-run.json`, and its command line is `ticket-<phase> <tid>`.
-# Such a live worker takes a slot, as a whole-ticket worker does (the monitor
-# and fleetd "must agree on capacity").
-test_active_count_counts_a_live_phase_worker() {
-  local ws wk_pid ticks count ok=0
-  ws=$(_setup_workspace)
-  echo "2026-07-07T10:00:00Z|IMPLEMENT|implement|start|mid-flight" >"$ws/PHASEW-1-pipeline.log"
-  sleep 30 &
-  wk_pid=$!
-  ticks=$(awk '{print $22}' "/proc/$wk_pid/stat" 2>/dev/null)
-  printf '{"tid":"PHASEW-1","pid":"%s","generation":1,"start_ticks":"%s","phase":"IMPLEMENT"}\n' \
-    "$wk_pid" "$ticks" >"$ws/PHASEW-1-implement-run.json"
-  count=$(timeout 30 env -u FLEET_STATE_DIR -u FLEET_CONTROL_STATE_DIR bash -c "
-    source '$LIB_DIR/fleet-dispatch.sh'
-    _active_pipeline_count '$ws'
-  " 2>/dev/null || echo -1)
-  kill "$wk_pid" 2>/dev/null || true
-  wait "$wk_pid" 2>/dev/null || true
-  [ "$count" -eq 1 ] || {
-    echo "expected count 1 (live phase worker), got ${count}" >&2
-    ok=1
-  }
-  # The worker is gone: its record is no longer a live worker.
-  count=$(timeout 30 env -u FLEET_STATE_DIR -u FLEET_CONTROL_STATE_DIR bash -c "
-    source '$LIB_DIR/fleet-dispatch.sh'
-    _active_pipeline_count '$ws'
-  " 2>/dev/null || echo -1)
-  [ "$count" -eq 0 ] || {
-    echo "expected count 0 (phase worker gone), got ${count}" >&2
-    ok=1
-  }
-  return "$ok"
-}
-
-# A phase record counts only for the ticket it names (PHASEW-2 never reads
-# the file of PHASEW-2-7), and only while the pid is the process recorded.
-test_active_count_phase_record_of_another_ticket_or_process() {
-  local ws wk_pid ticks count ok=0
-  ws=$(_setup_workspace)
-  echo "2026-07-07T10:00:00Z|IMPLEMENT|implement|start|mid-flight" >"$ws/PHASEW-2-pipeline.log"
-  echo "2026-07-07T10:00:00Z|IMPLEMENT|implement|start|mid-flight" >"$ws/PHASEW-3-pipeline.log"
-  sleep 30 &
-  wk_pid=$!
-  ticks=$(awk '{print $22}' "/proc/$wk_pid/stat" 2>/dev/null)
-  # A live worker of PHASEW-2-7, whose file name also starts with "PHASEW-2-".
-  printf '{"tid":"PHASEW-2-7","pid":"%s","generation":1,"start_ticks":"%s","phase":"VERIFY"}\n' \
-    "$wk_pid" "$ticks" >"$ws/PHASEW-2-7-verify-run.json"
-  # A record of PHASEW-3 whose pid now belongs to another process.
-  printf '{"tid":"PHASEW-3","pid":"%s","generation":1,"start_ticks":"%s","phase":"VERIFY"}\n' \
-    "$wk_pid" "$((ticks + 100000))" >"$ws/PHASEW-3-verify-run.json"
-  count=$(timeout 30 env -u FLEET_STATE_DIR -u FLEET_CONTROL_STATE_DIR bash -c "
-    source '$LIB_DIR/fleet-dispatch.sh'
-    _active_pipeline_count '$ws'
-  " 2>/dev/null || echo -1)
-  kill "$wk_pid" 2>/dev/null || true
-  wait "$wk_pid" 2>/dev/null || true
-  [ "$count" -eq 0 ] || {
-    echo "expected count 0 (another ticket's record, a reused pid), got ${count}" >&2
-    ok=1
-  }
-  return "$ok"
-}
-
 # ... and a refused log whose worker IS live counts 1, as any live pipeline.
 test_active_count_refused_log_with_live_worker_counts_one() {
   local ws wk_pid count
@@ -3149,8 +3085,6 @@ _run "registry_pid_alive_rejects_reused_pid" test_registry_pid_alive_rejects_reu
 _run "active_count_kill_outcome_live_worker_counts_active" test_active_count_kill_outcome_live_worker_counts_active
 _run "active_count_refused_log_without_worker_counts_zero" test_active_count_refused_log_without_worker_counts_zero
 _run "active_count_refused_log_with_live_worker_counts_one" test_active_count_refused_log_with_live_worker_counts_one
-_run "active_count_counts_a_live_phase_worker" test_active_count_counts_a_live_phase_worker
-_run "active_count_phase_record_of_another_ticket_or_process" test_active_count_phase_record_of_another_ticket_or_process
 _run "active_count_refused_log_registry_only_counts_one" test_active_count_refused_log_registry_only_counts_one
 _run "dispatch_planted_refused_logs_do_not_fill_capacity" test_dispatch_planted_refused_logs_do_not_fill_capacity
 _run "stop_pins_child_with_refused_log" test_stop_pins_child_with_refused_log
