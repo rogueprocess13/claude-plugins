@@ -1294,7 +1294,10 @@ def verify(root):
 
 
 def show(root, ticket, type_, scheme, content_id):
-    """(exit code, stdout lines, stderr lines, cooperative) for `show`."""
+    """(exit code, stdout lines, stderr lines, cooperative) for `show`.
+
+    The record is `Index.latest_decision`'s: not `decisions.find_decision`,
+    so it is not said to stand."""
     reader = open_reader(root)
     if reader.fault:
         return 3, [], [_fault_line(reader.fault, reader.where,
