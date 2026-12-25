@@ -178,6 +178,10 @@ turning phase dispatch off as well. With it on, under phase-level dispatch:
   with source `post-spawn` and writes `META|verify-post-spawn|warn|STEP_4_5
   post-spawn <failed: …|left no record after its anchor>`
   (`_verify_post_spawn_gate`); a result that already fails is left as it is.
+  fleetd then writes the attempt as `VERIFY|verify|fail|FAIL — post-spawn …`
+  (the line the manual router writes when post-spawn gives it no route), so
+  `VERIFY_ATTEMPTS` counts it and a post-spawn that keeps failing ends in
+  `VERIFY_EXHAUSTED`; when that line cannot be written the run ends at once.
   IMPLEMENT's result does not
   change its transition (`next_step` advances it to VERIFY either way), and a
   PR-REVIEW with no verdict was already a terminal "pr-review blocked".

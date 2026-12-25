@@ -234,6 +234,63 @@ class PostSpawnAndInspectorWiringTest(_Base):
         self.assertIn('|META|verify-post-spawn|warn|STEP_4_5 post-spawn '
                       'failed: timeout', self.log_file.read_text())
 
+    def test_a_post_spawn_that_keeps_failing_ends_at_the_verify_cap(self):
+        """Every round the worker records a PASS of its own and post-spawn
+        fails. Each round is a counted attempt, so the cap ends the run."""
+        failed = router_step.PostSpawn(False, '', 'timeout')
+        cap = int((self._table().loop('STEP_4_5') or {})['max_iterations'])
+        sup = self._sup()
+        went = []
+        stops = []
+        for _ in range(cap + 2):
+            offset = len(self.log_file.read_text().splitlines())
+            with open(self.log_file, 'a') as fh:
+                fh.write('2026-11-11T09:59:00Z|IMPLEMENT|implement|done|x\n'
+                         + self._ANCHOR + _phase_result_line('VERIFY', 'PASS')
+                         + '2026-11-11T10:00:00Z|VERIFY|verify|done|PASS\n')
+            with mock.patch.object(router_step, 'post_spawn',
+                                   return_value=failed), \
+                    mock.patch.object(router_step, 'inspector',
+                                      return_value=_SKIP), \
+                    mock.patch.object(
+                        sup_mod._orchestration_mod, 'finalize_terminal',
+                        side_effect=lambda *a, **k: stops.append(a) or []), \
+                    mock.patch.object(sup, 'spawn_phase') as spawn_phase:
+                sup._advance_phase_dispatch_locked(
+                    'T-1', self._entry('STEP_4_5', 'VERIFY',
+                                       log_line_offset=offset), 0, 'exit')
+            if not spawn_phase.called:
+                break
+            went.append(spawn_phase.call_args[0][1])
+        self.assertEqual(went, ['STEP_4'] * (cap - 1))
+        self.assertEqual(len(stops), 1, stops)
+        log = self.log_file.read_text()
+        self.assertEqual(log.count('|VERIFY|verify|fail|FAIL'), cap)
+        self.assertIn('VERIFY_EXHAUSTED', log + repr(stops))
+
+    def test_a_failed_attempt_that_cannot_be_logged_ends_the_run(self):
+        failed = router_step.PostSpawn(False, '', 'timeout')
+        self.log_file.write_text(
+            self._ANCHOR + _phase_result_line('VERIFY', 'PASS'))
+        sup = self._sup()
+        stops = []
+        with mock.patch.object(router_step, 'post_spawn',
+                               return_value=failed), \
+                mock.patch.object(router_step, 'inspector',
+                                  return_value=_SKIP), \
+                mock.patch.object(
+                    phase_mod, 'phase_terminal_write',
+                    side_effect=phase_mod.TerminalWriteError('x')), \
+                mock.patch.object(
+                    sup_mod._orchestration_mod, 'finalize_terminal',
+                    side_effect=lambda *a, **k: stops.append(a) or []), \
+                mock.patch('sys.stderr'), \
+                mock.patch.object(sup, 'spawn_phase') as spawn_phase:
+            sup._advance_phase_dispatch_locked(
+                'T-1', self._entry('STEP_4_5', 'VERIFY'), 0, 'exit')
+        spawn_phase.assert_not_called()
+        self.assertEqual(len(stops), 1, stops)
+
     def test_a_verify_with_no_record_after_the_anchor_is_a_failed_attempt(self):
         done = router_step.PostSpawn(True, '', '')
         self.assertEqual(

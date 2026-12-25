@@ -13377,8 +13377,23 @@ class Supervisor:
         # anchor and record from this reap.
         result = self._review_post_spawn_gate(tid, step_id, post, result,
                                               log_file, bracket_lines)
-        result = self._verify_post_spawn_gate(tid, step_id, post, result,
-                                              log_file, bracket_lines)
+        gated = self._verify_post_spawn_gate(
+            tid, step_id, post, result, log_file, bracket_lines,
+            hb_log_file=hb_log_file, env_file=env_file, table=table)
+        if gated is not result:
+            # The failed attempt must be in the log, or the verify cap
+            # never sees it and the retry has no end.
+            result = gated
+            all_lines = _read_lines()
+            counters = self._loop_counters(tid, all_lines, log_file)
+            bracket_lines = _bracket_lines(log_file, offset, all_lines)
+            if not _phase_mod.verify_bracket_failed(bracket_lines):
+                self._act_on_next_step_locked(
+                    tid, _phase_mod._terminal(
+                        1, '', 'VERIFY terminal line not written'),
+                    table, log_file, hb_log_file, env_file, reason,
+                    counters, step_from=step_id)
+                return
 
         if step_id in _phase_mod.REVIEW_TERMINAL_STEPS:
             # fleetd writes these two terminals itself; the merge check and
@@ -13708,7 +13723,8 @@ class Supervisor:
         return _phase_mod.PhaseOutcome('fail', '', 'post-spawn', detail)
 
     def _verify_post_spawn_gate(self, tid, step_id, post, result, log_file,
-                                bracket_lines=()):
+                                bracket_lines=(), hb_log_file='',
+                                env_file='', table=None):
         """A VERIFY whose post-spawn did not complete at this reap is a
         failed attempt, never a pass. Only `router-step.sh post-spawn` writes
         the route anchor and the `META|phase-result` record after the worker
@@ -13718,7 +13734,12 @@ class Supervisor:
         cap, as for any failed VERIFY. A result that already fails stays as
         classified (a BLOCK with its hold record still holds), and so does a
         reap that ran no post-spawn at all (`FLEET_ROUTER_STEP_SHELL` off,
-        which phase dispatch refuses at startup)."""
+        which phase dispatch refuses at startup).
+
+        The attempt is written to the log as `VERIFY|verify|fail|FAIL — …`,
+        the line the manual router's `spawn_agent_post` writes when
+        post-spawn gives it no route, so `VERIFY_ATTEMPTS` counts it. The
+        caller ends the run when that line is not in the log afterwards."""
         if (step_id != 'STEP_4_5' or post is None
                 or result.result != 'done'):
             return result
@@ -13740,7 +13761,22 @@ class Supervisor:
                 log_file, '|META|verify-post-spawn|warn|' + text)
         except Exception:
             pass
-        return _phase_mod.PhaseOutcome('fail', '', 'post-spawn', detail)
+        outcome = _phase_mod.PhaseOutcome('fail', 'FAIL', 'post-spawn',
+                                          detail)
+        try:
+            spawn = ((table or {}).get(step_id) or {}).get('spawn') or {}
+            ctx = self._post_dispatch_ctx(
+                tid, {'log_file': log_file, 'hb_log_file': hb_log_file,
+                      'env_file': env_file})
+            _phase_mod.phase_terminal_write(
+                spawn.get('phase') or 'VERIFY', spawn.get('step') or 'verify',
+                outcome, log_file, hb_log_file=hb_log_file, env=ctx['env'])
+            _note_terminal(tid, spawn.get('phase') or 'VERIFY',
+                           spawn.get('step') or 'verify', outcome)
+        except Exception as exc:
+            print(f'fleetd[{os.getpid()}]: verify terminal not written for '
+                  f'{tid}/{step_id}: {exc}', file=sys.stderr)
+        return outcome
 
     def _post_dispatch_ctx(self, tid, record):
         """The explicit `ctx` of a record's items: the ticket's own values

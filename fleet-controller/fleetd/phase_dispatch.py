@@ -2652,6 +2652,18 @@ def review_record_after_anchor(phase, log_lines):
     return anchor >= 0 and record > anchor
 
 
+def verify_bracket_failed(log_lines):
+    """True when the last `VERIFY|verify` terminal line (`done` or `fail`)
+    in `log_lines` is a `fail`. Pure."""
+    last = ''
+    for line in log_lines:
+        fields = line.split('|', 4)
+        if len(fields) >= 4 and fields[1] == 'VERIFY' \
+                and fields[2] == 'verify' and fields[3] in ('done', 'fail'):
+            last = fields[3]
+    return last == 'fail'
+
+
 def review_terminal_outcome(step_id, result, exit_code, counters):
     """`(result, outcome)` for a finished STEP_4_6 or STEP_5_5: the
     classification the transition uses and the outcome its terminal line is
