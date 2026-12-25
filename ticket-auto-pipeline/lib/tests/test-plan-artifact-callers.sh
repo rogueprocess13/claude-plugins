@@ -118,11 +118,9 @@ test_skills_have_no_substring_plan_lookup() {
 
 # Lint: a workspace lookup by id prefix (`find … -name "{TICKET-ID}*"`) also
 # returns WIL-42--x for WIL-4. The whole-id rule is `ticket-dir.sh ticket-dir`.
-# ticket-verify/SKILL.md still has one such line and is not checked here.
 test_skills_have_no_prefix_workspace_lookup() {
   local hits f
-  hits=$(grep -rnE -e '-name "\{TICKET-ID\}\*"' "$SKILLS_DIR" --include=SKILL.md |
-    grep -v '/ticket-verify/SKILL.md:' || true)
+  hits=$(grep -rnE -e '-name "\{TICKET-ID\}\*"' "$SKILLS_DIR" --include=SKILL.md || true)
   if [ -n "$hits" ]; then
     echo "$hits" >&2
     return 1

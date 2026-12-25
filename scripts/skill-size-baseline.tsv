@@ -19,8 +19,8 @@ ticket-auto-pipeline/agents/ticket-qa-agent.md	3282	45
 # allow-growth: verify-qa-persona — one line telling the verify agent to plan as the Step 1g QA persona while the verdict stays on the acceptance criteria (0.122.0)
 # allow-growth: browser_tabs and browser_close grants for second-tab and fresh-context criteria (#825, +63 bytes, 0.153.0)
 ticket-auto-pipeline/agents/ticket-verify-agent.md	3024	12
-ticket-auto-pipeline/lib/skill-preamble-auto.md	17538	341
-ticket-auto-pipeline/lib/skill-preamble.md	11417	269
+ticket-auto-pipeline/lib/skill-preamble-auto.md	17528	341
+ticket-auto-pipeline/lib/skill-preamble.md	11402	269
 # allow-growth: verify-qa-persona — changelog entry for the qa-engineer used-by correction and the --phase verify selection (0.122.0)
 ticket-auto-pipeline/personas/CHANGELOG.md	3621	71
 # allow-growth: verify-qa-persona — selection tables document --phase verify, --verify-mode and the verify overlay rule (0.122.0)
@@ -77,7 +77,7 @@ ticket-auto-pipeline/skills/ticket-audit/SKILL.md	14719	301
 # exception: router floor ~22-26 KB (spawn bracketing, Agent-tool instruction, dispatch table, verdict rules)
 # allow-growth: #865 — STEP_4_5 env-blocked branch: an env stop halts for a person, never re-implements (+350 bytes, 0.178.0)
 # allow-growth: merge-at-reviewed-commit — the Auto-merge logic exit-5 route to a new PR review (rereview.sh) and the STEP_6 rerun for CHECKS_PENDING (+1,097 bytes, 0.226.0)
-ticket-auto-pipeline/skills/ticket-auto/SKILL.md	42037	745
+ticket-auto-pipeline/skills/ticket-auto/SKILL.md	41953	745
 ticket-auto-pipeline/skills/ticket-batch-appraise/SKILL.md	4821	134
 ticket-auto-pipeline/skills/ticket-batch-verify/SKILL.md	9381	207
 ticket-auto-pipeline/skills/ticket-cancel/SKILL.md	2076	30
