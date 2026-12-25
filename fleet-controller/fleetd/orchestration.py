@@ -488,6 +488,23 @@ def _last_log_msg(log_file, needle):
     return ''
 
 
+def _last_outcome_label(log_file):
+    """The latest `META|outcome-label|info|` message as `auto-merge.sh`
+    reads it (`_am_last_msg`): a line ends at a newline and nowhere else,
+    and the message is not trimmed. `Smooth` with a blank, a tab or a CR
+    around it is not `Smooth` there, so it is not `Smooth` here.
+    """
+    if not log_file:
+        return ''
+    read = worker_file.log_text_path(log_file, newline='')
+    if not read.ok:
+        return ''
+    for line in reversed(read.data.split('\n')):
+        if '|META|outcome-label|info|' in line:
+            return '|'.join(line.split('|')[4:])
+    return ''
+
+
 def _autonomy_rank(mode):
     return _AUTONOMY_RANK.get(mode, 2)
 
@@ -992,7 +1009,7 @@ def gather_merge_inputs(ctx, lib_dir=None):
     mode = merge_autonomy_mode(requested, log_file, lib, env=env)
     complex_allowed = (complexity == 'complex' and merge_complex_allowed(
         requested, log_file, lib, env=env))
-    outcome = _last_log_msg(log_file, '|META|outcome-label|info|')
+    outcome = _last_outcome_label(log_file)
     sources['outcome'] = 'log' if outcome else 'missing'
     pr_raw = _last_log_msg(log_file, '|PR-REVIEW|checkout-pr|done|')
     sources['pr_number'] = 'log' if pr_raw else 'missing'

@@ -1254,6 +1254,77 @@ class TestComplexMergeOutcomeLabels(unittest.TestCase):
             self.assertEqual(orchestration.merge_outcome_label(log), 'Smooth')
 
 
+class TestOutcomeLabelIsReadAsBashReadsIt(unittest.TestCase):
+    """The merge rule's outcome label is the message as written: a label
+    with a blank, a tab or a CR around it is not `Smooth`, in fleetd as in
+    `auto-merge.sh` (`_am_last_msg`, compared with `Smooth` byte for byte).
+    Each log is read by both and the two answers must be equal."""
+
+    NEEDLE = '|META|outcome-label|info|'
+    # (the bytes after the needle up to the line's newline, Smooth or not)
+    CASES = (
+        (b'Smooth', True),
+        (b'Smooth ', False),
+        (b' Smooth', False),
+        (b'Smooth\t', False),
+        (b'Smooth\r', False),             # a CRLF line end
+        (b'Smooth\x0cx', False),          # a form feed is no line end
+        (b'Smooth\xe2\x80\xa8x', False),  # nor is U+2028
+        (b'Smooth\rx', False),            # nor a bare CR
+        (b'Smooth|x', False),
+        (b'Rough', False),
+        (b'', False),
+    )
+
+    def _bash(self, log):
+        proc = subprocess.run(
+            ['bash', '-c', 'source "$1" && out=$(_am_last_msg "$2" "$3") '
+             '&& printf %s "$out"', 'bash',
+             str(TICKET_AUTO_LIB / 'auto-merge.sh'), str(log), self.NEEDLE],
+            capture_output=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc.stdout
+
+    def _inputs(self, tmp, log):
+        with mock.patch.object(orchestration, 'assumed_ac_changed'):
+            return orchestration.gather_merge_inputs(
+                {'tid': 'TEST-7', 'LOG_FILE': str(log), 'REPOS_ROOT': tmp,
+                 'autonomy': 'auto', 'complexity': 'simple',
+                 'integration_branch': '', 'merge_policy': ''},
+                lib_dir=TICKET_AUTO_LIB)
+
+    def test_the_label_is_the_message_as_written(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / 'TEST-7-pipeline.log'
+            for label, smooth in self.CASES:
+                with self.subTest(label=label):
+                    log.write_bytes(
+                        b'2026-10-01T00:00:00Z|META|autonomy|info|auto\n'
+                        b'2026-10-01T00:00:01Z|META|outcome-label|info|'
+                        + label + b'\n'
+                        b'2026-10-01T00:00:02Z|PR-REVIEW|checkout-pr|done|'
+                        b'#12\n')
+                    bash = self._bash(log)
+                    self.assertEqual(bash, label)
+                    inputs = self._inputs(tmp, log)
+                    self.assertEqual(inputs.outcome.encode(), bash)
+                    self.assertEqual(inputs.outcome == orchestration.SMOOTH,
+                                     smooth)
+                    skip = orchestration._policy_class_outcome_skip(inputs)
+                    if smooth:
+                        self.assertIsNone(skip)
+                    else:
+                        self.assertEqual(skip.action, 'skip')
+
+    def test_a_last_line_with_no_newline_is_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / 'TEST-7-pipeline.log'
+            log.write_bytes(b'a|META|outcome-label|info|Rough\n'
+                            b'b|META|outcome-label|info|Smooth')
+            self.assertEqual(self._bash(log), b'Smooth')
+            self.assertEqual(self._inputs(tmp, log).outcome, 'Smooth')
+
+
 class TestLastLogMsg(unittest.TestCase):
 
     def test_a_message_containing_a_pipe_is_not_truncated(self):
