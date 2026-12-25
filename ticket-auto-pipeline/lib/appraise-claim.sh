@@ -4,6 +4,7 @@
 #
 # Usage:
 #   appraise-claim.sh [--log-file F] <TICKET-ID> --complexity simple|complex
+#   appraise-claim.sh [--log-file F] <TICKET-ID> --router
 #
 # Why this exists: Step 4 used to fire `appraise-start` unconditionally. Under
 # /ticket-auto the router has already fired it before the appraise agent was
@@ -13,10 +14,16 @@
 # here, at the second caller.
 #
 #   1. Claim. The ticket is already claimed when its manifest stage is `Todo`
-#      — the stage `appraise-start` itself sets. Only otherwise (standalone
-#      /ticket-appraise: no stage yet, Backlog, ...) does this fire
+#      — the stage `appraise-start` itself sets. Only with no stage yet or at
+#      `Backlog` (standalone /ticket-appraise) does this fire
 #      `flow-run.sh <TID> appraise-start --data complexity=<C>`. A flow
 #      failure is logged by flow-run.sh and is non-fatal, as before.
+#      At any other stage (Approve, Ready, Review, UAT, Done, Canceled, an
+#      unknown word) nothing is fired: the trigger starts at Backlog or Todo
+#      (workflow.json `from`), flow.sh only warns on another stage, and a
+#      re-appraisal must not move a ticket back to Todo. It prints
+#      `CLAIMED=skipped` and writes one
+#      `META|flow-warn|warn|appraise-start not fired: ...` line.
 #   2. Score. Always emits `complexity-scored {complexity}` to the outbox.
 #      This is the authoritative complexity: `appraise-started.complexity` is
 #      only what was known at claim time. Idempotency key
@@ -24,20 +31,31 @@
 #      transition counter: re-running Step 4 inside one appraisal is a no-op,
 #      a corrected score or a later re-appraisal (rev has moved) emits again.
 #
-# Prints CLAIMED=fired|already|failed and SCORED=emitted|failed.
-# Exit codes: 0 done (flow / emit failures are non-fatal), 2 usage.
+# --router is the router's claim before the appraise agent is spawned
+# (ticket-auto STEP_1, dispatch-table.json STEP_1 pre_dispatch), under the
+# same stage rule: with no stage, at Backlog or at Todo it fires
+# `appraise-start --data complexity=simple` and writes
+# `META|ticket-claimed|info|<TID> claimed → Todo` (and the heartbeat gate
+# record of that name); at any other stage it
+# skips with the same warn line. No score is emitted. It prints only
+# `CLAIMED=fired|skipped|failed`, and a failed trigger is the exit code
+# (flow-run.sh's), so the router stops as it did.
+#
+# Prints CLAIMED=fired|already|skipped|failed and SCORED=emitted|failed.
+# Exit codes: 0 done (flow / emit failures are non-fatal), 2 usage; with
+# --router also flow-run.sh's code when the trigger failed.
 #
 # -u (nounset) intentionally omitted (repo convention, see verifier-result.sh).
 
 _AC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 _ac_usage() {
-  echo "Usage: appraise-claim.sh [--log-file F] <TICKET-ID> --complexity simple|complex" >&2
+  echo "Usage: appraise-claim.sh [--log-file F] <TICKET-ID> --complexity simple|complex | --router" >&2
   return 2
 }
 
 _ac_main() {
-  local tid="" complexity="" log="${LOG_FILE:-${TAP_LOG:-}}"
+  local tid="" complexity="" router=0 log="${LOG_FILE:-${TAP_LOG:-}}"
   while [ $# -gt 0 ]; do
     case "$1" in
     --log-file | --complexity)
@@ -51,6 +69,10 @@ _ac_main() {
       esac
       shift 2
       ;;
+    --router)
+      router=1
+      shift
+      ;;
     -*) return 2 ;;
     *)
       [ -z "$tid" ] || return 2
@@ -60,6 +82,10 @@ _ac_main() {
     esac
   done
   [[ "$tid" =~ ^[A-Z]+-[0-9]+$ ]] || return 2
+  if [ "$router" -eq 1 ]; then
+    [ -z "$complexity" ] || return 2
+    complexity="simple"
+  fi
   case "$complexity" in simple | complex) ;; *) return 2 ;; esac
 
   declare -f get_ticket_manifest_field >/dev/null 2>&1 ||
@@ -70,16 +96,38 @@ _ac_main() {
     stage=$(get_ticket_manifest_field "$tid" stage 2>/dev/null) || stage=""
   fi
 
-  local claimed="already"
-  if [ "$stage" != "Todo" ]; then
+  # The stages appraise-start may start at: none yet, Backlog, and for the
+  # router Todo (a second appraisal is claimed again; Step 4 reads Todo as
+  # "the router claimed it").
+  local claimed="already" fire=0 flow_rc=0
+  case "$stage" in
+  "" | Backlog) fire=1 ;;
+  Todo) fire=$router ;;
+  *) claimed="skipped" ;;
+  esac
+  if [ "$fire" -eq 1 ]; then
     claimed="fired"
     if [ -n "$log" ]; then
       bash "$_AC_DIR/flow-run.sh" --log-file "$log" "$tid" appraise-start \
-        --data "complexity=$complexity" >/dev/null || claimed="failed"
+        --data "complexity=$complexity" >/dev/null || flow_rc=$?
     else
       bash "$_AC_DIR/flow-run.sh" "$tid" appraise-start \
-        --data "complexity=$complexity" >/dev/null || claimed="failed"
+        --data "complexity=$complexity" >/dev/null || flow_rc=$?
     fi
+    [ "$flow_rc" -eq 0 ] || claimed="failed"
+  fi
+  if [ "$claimed" = "skipped" ] && [ -n "$log" ]; then
+    bash "$_AC_DIR/plog.sh" --log-file "$log" META flow-warn warn \
+      "appraise-start not fired: $tid is at stage ${stage//[^A-Za-z0-9_-]/?}, not Backlog or Todo" || true
+  fi
+
+  if [ "$router" -eq 1 ]; then
+    if [ "$claimed" = "fired" ] && [ -n "$log" ]; then
+      bash "$_AC_DIR/plog.sh" --log-file "$log" META ticket-claimed info "$tid claimed → Todo" || true
+      bash "$_AC_DIR/hb-wrap.sh" gate "ticket-claimed" "ok" "ticket claimed — Todo + claimed label + assigned" || true
+    fi
+    echo "CLAIMED=$claimed"
+    return "$flow_rc"
   fi
 
   local rev="" rev_rc=0

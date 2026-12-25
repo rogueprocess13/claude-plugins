@@ -429,7 +429,7 @@ Claim the ticket if the router has not, and record the score (one script; safe t
 bash ~/.claude/skills/lib/appraise-claim.sh --log-file "{LOG_FILE}" {TICKET-ID} --complexity {simple|complex}
 ```
 
-It fires `appraise-start` only when the ticket is not in `Todo` yet (standalone run), then emits `complexity-scored`.
+It fires `appraise-start` only with no stage yet or at `Backlog` (standalone run), then emits `complexity-scored`.
 
 ---
 

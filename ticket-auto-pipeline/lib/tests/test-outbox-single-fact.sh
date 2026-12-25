@@ -61,7 +61,10 @@ _flow_person() { _run python3 "$HUMAN_PTY_DIR/pty_run.py" x bash "$FLOW_SH_REAL"
 _approve() { (cd "$_root" && _run python3 "$HUMAN_PTY_DIR/pty_run.py" "$TID" bash "$APPROVE_SH" "$TID" 2>&1); }
 _claim() { _run bash "$CLAIM_SH" "$TID" --complexity "$1" 2>&1; }
 # The router's pre-spawn claim (dispatch-table.json STEP_1 pre_dispatch).
-_router_claim() { _flow appraise-start --data complexity=simple; }
+_router_claim() { _run bash "$CLAIM_SH" "$TID" --router 2>&1; }
+_log_count() { # <fixed text> → number of pipeline-log lines that hold it
+  grep -cF -- "$1" "$_root/logs/${TID}-pipeline.log" 2>/dev/null || true
+}
 
 _count() { # <event> → number of outbox records
   local f="$_root/logs/${TID}-outbox.jsonl"
@@ -79,7 +82,7 @@ _field() { # <manifest field>
 
 test_router_appraisal_emits_one_appraise_started() {
   _setup
-  _router_claim
+  _router_claim >/dev/null
   local out
   out=$(_claim complex)
   local started scored complexity
@@ -115,7 +118,7 @@ test_standalone_appraisal_claims_once() {
 
 test_step4_rerun_is_one_score() {
   _setup
-  _router_claim
+  _router_claim >/dev/null
   _claim complex >/dev/null
   _claim complex >/dev/null
   local started scored
@@ -130,14 +133,14 @@ test_step4_rerun_is_one_score() {
 # Guard: legitimate repeats still emit.
 test_corrected_score_and_reappraisal_emit_again() {
   _setup
-  _router_claim
+  _router_claim >/dev/null
   _claim simple >/dev/null
   _claim complex >/dev/null # the score was corrected: a new fact
   local after_correction
   after_correction=$(_count complexity-scored)
   _flow appraise-complete
   _flow_person human-reject # back to Todo for re-appraisal
-  _router_claim             # the router claims the second appraisal
+  _router_claim >/dev/null  # the router claims the second appraisal
   _claim complex >/dev/null
   local started scored
   started=$(_count appraise-started)
@@ -146,6 +149,106 @@ test_corrected_score_and_reappraisal_emit_again() {
   [ "$after_correction" = "2" ] && [ "$started" = "2" ] && [ "$scored" = "3" ] &&
     _pass "corrected score and a re-appraisal after reject each emit their own record" ||
     _fail "legit repeats (after_correction=$after_correction appraise-started=$started complexity-scored=$scored)"
+}
+
+# A ticket past Todo is not claimed again: appraise-start starts at Backlog or
+# Todo (workflow.json), and flow.sh itself only warns on another stage.
+test_step4_past_todo_keeps_the_stage() {
+  _setup
+  _router_claim >/dev/null
+  _flow appraise-complete # Approve
+  local out1 stage1 out2 stage2 started scored warns
+  out1=$(_claim complex)
+  stage1=$(_field stage)
+  _flow implement-complete
+  _flow merge-observed # Done
+  out2=$(_claim simple)
+  stage2=$(_field stage)
+  started=$(_count appraise-started)
+  scored=$(_count complexity-scored)
+  warns=$(_log_count '|META|flow-warn|warn|appraise-start not fired')
+  _teardown
+  if [ "$stage1" = "Approve" ] && [ "$stage2" = "Done" ] && [ "$started" = "1" ] && [ "$scored" = "2" ] &&
+    [ "$warns" = "2" ] && grep -q '^CLAIMED=skipped$' <<<"$out1" && grep -q '^SCORED=emitted$' <<<"$out1" &&
+    grep -q '^CLAIMED=skipped$' <<<"$out2"; then
+    _pass "Step 4 at Approve and at Done: stage kept, no appraise-started, score recorded, one warn line each"
+  else
+    _fail "Step 4 past Todo (stage=$stage1/$stage2 appraise-started=$started complexity-scored=$scored warns=$warns out=$out1 $out2)"
+  fi
+}
+
+test_router_claim_rule() {
+  _setup
+  local out1 out2 out3 rc3=0 stage1 stage3 started scored claimed warns
+  out1=$(_router_claim)
+  stage1=$(_field stage)
+  out2=$(_router_claim) # at Todo: a second appraisal is claimed again
+  _flow appraise-complete
+  _flow implement-complete # Review
+  out3=$(_router_claim) || rc3=$?
+  stage3=$(_field stage)
+  started=$(_count appraise-started)
+  scored=$(_count complexity-scored)
+  claimed=$(_log_count '|META|ticket-claimed|info|')
+  warns=$(_log_count '|META|flow-warn|warn|appraise-start not fired')
+  _teardown
+  if [ "$stage1" = "Todo" ] && [ "$stage3" = "Review" ] && [ "$rc3" -eq 0 ] && [ "$started" = "2" ] &&
+    [ "$scored" = "0" ] && [ "$claimed" = "2" ] && [ "$warns" = "1" ] &&
+    [ "$out1" = "CLAIMED=fired" ] && [ "$out2" = "CLAIMED=fired" ] && [ "$out3" = "CLAIMED=skipped" ]; then
+    _pass "router claim: fires from no stage and from Todo, skips at Review with the stage kept"
+  else
+    _fail "router claim (stage=$stage1/$stage3 rc=$rc3 appraise-started=$started scored=$scored claimed=$claimed warns=$warns out=$out1/$out2/$out3)"
+  fi
+}
+
+# The router stops when its claim fails: the script passes flow-run's code on.
+test_router_claim_failure_is_the_exit_code() {
+  _setup
+  printf '#!/usr/bin/env bash\nexit 3\n' >"$_root/flow-stub.sh"
+  local out rc=0 rc2=0 claimed
+  out=$(_run env FLOW_RUN_FLOW_SH="$_root/flow-stub.sh" bash "$CLAIM_SH" "$TID" --router 2>/dev/null) || rc=$?
+  _run bash "$CLAIM_SH" "$TID" --router --complexity simple >/dev/null 2>&1 || rc2=$?
+  claimed=$(_log_count '|META|ticket-claimed|info|')
+  _teardown
+  [ "$rc" -eq 3 ] && [ "$out" = "CLAIMED=failed" ] && [ "$rc2" -eq 2 ] && [ "$claimed" = "0" ] &&
+    _pass "router claim: a failed trigger is exit 3 and no claimed line; --router with --complexity is usage" ||
+    _fail "router claim failure (rc=$rc out=$out rc2=$rc2 claimed=$claimed)"
+}
+
+# One rule in three places: workflow.json (the trigger's from list), the
+# router's claim in dispatch-table.json (only_from) and appraise-claim.sh.
+test_claim_rule_table() {
+  local wf="$PLUGIN_DIR/skills/ticket-flow/workflow.json" dt="$PLUGIN_DIR/skills/ticket-flow/dispatch-table.json"
+  local item want_from only bad="" s before after out mf want
+  item=$(jq -c '.steps[] | select(.step_id == "STEP_1") | .pre_dispatch[] | select(.trigger == "appraise-start")' "$dt")
+  want_from=$(jq -c '[""] + .triggers["appraise-start"].from' "$wf")
+  only=$(jq -c '.only_from' <<<"$item")
+  [ "$only" = "$want_from" ] || bad="$bad only_from=$only want=$want_from;"
+  # fleetd runs no stage rule: an item with only_from stays with the worker.
+  [ "$(jq -r '.fleetd' <<<"$item")" = "in-phase" ] || bad="$bad fleetd-executor;"
+  for s in "" Backlog Todo Approve Ready Review UAT Done Canceled Bogus; do
+    _setup
+    _router_claim >/dev/null
+    mf=$(echo "$_root"/repos/.ticket-auto/initiatives/*/tickets/"$TID"/planner/manifest.json)
+    jq --arg s "$s" 'if $s == "" then del(.stage) else .stage = $s end' "$mf" >"$mf.new" && mv "$mf.new" "$mf"
+    before=$(_count appraise-started)
+    out=$(_router_claim) || true
+    after=$(_count appraise-started)
+    want=skipped
+    jq -e --arg s "$s" 'index($s) != null' <<<"$only" >/dev/null && want=fired
+    [ "$out" = "CLAIMED=$want" ] || bad="$bad router@${s:-none}=$out;"
+    if [ "$want" = fired ]; then [ "$after" = "$((before + 1))" ] || bad="$bad router@${s:-none} wrote $((after - before));"; else
+      [ "$after" = "$before" ] && [ "$(_field stage)" = "$s" ] || bad="$bad router@$s moved;"
+    fi
+    # Step 4: the same list, less Todo (already claimed by the router).
+    jq --arg s "$s" 'if $s == "" then del(.stage) else .stage = $s end' "$mf" >"$mf.new" && mv "$mf.new" "$mf"
+    out=$(_claim simple | grep '^CLAIMED=')
+    case "$s" in Todo) want=already ;; esac
+    [ "$out" = "CLAIMED=$want" ] || bad="$bad step4@${s:-none}=$out;"
+    _teardown
+  done
+  [ -z "$bad" ] && _pass "claim rule: workflow from list, the table's only_from and both modes of the script agree" ||
+    _fail "claim rule table:$bad"
 }
 
 test_claim_usage_errors() {
@@ -201,7 +304,7 @@ test_claim_refused_manifest_scores_nothing() {
 # ── human-approved ───────────────────────────────────────────────────────────
 
 _to_gate() {
-  _router_claim
+  _router_claim >/dev/null
   _flow appraise-complete
 }
 
@@ -295,6 +398,10 @@ test_router_appraisal_emits_one_appraise_started
 test_standalone_appraisal_claims_once
 test_step4_rerun_is_one_score
 test_corrected_score_and_reappraisal_emit_again
+test_step4_past_todo_keeps_the_stage
+test_router_claim_rule
+test_router_claim_failure_is_the_exit_code
+test_claim_rule_table
 test_claim_usage_errors
 test_claim_failed_flow_still_scores
 test_claim_refused_manifest_scores_nothing
