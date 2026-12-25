@@ -406,8 +406,9 @@ planner_decisions_owner_line() {
 #              cannot); for Consensus, bash writes the canonical
 #              CITED_ARTIFACT questions into consensus.md and records the
 #              finding dispositions in phase-results/consensus.json
-#              (_planner_dispatch_consensus_facts, slice 2); then the adr
-#              gate. `pre` repeats both before Review and Crosscheck
+#              (_planner_dispatch_consensus_facts, slice 2); for EpicGen,
+#              a stop of the project gate that still stands halts
+#              (planner_project_gate_held); then the adr gate. `pre` repeats both before Review and Crosscheck
 #              respectively, so a router that died in between still writes them
 #   stop       step 6: --until or the create gate stops the run after <phase>
 # Returns: 0 proceed (nothing printed but a gate's own output), 3 halted (the
@@ -560,6 +561,16 @@ planner_dispatch_gate() {
     fi
     if [ "$phase" = "Consensus" ]; then
       _planner_dispatch_consensus_facts "$initiative_id" loud || return 1
+    fi
+    if [ "$phase" = "EpicGen" ]; then
+      # Epic Gen's project gate stopped the agent: a person names the project
+      # or opts out, so the loop halts here instead of retrying the phase.
+      _source_if_missing planner_project_gate_held "${_PLANNER_ROUTER_LIB_DIR}/planner-project-gate.sh"
+      local project_candidate
+      if project_candidate=$(planner_project_gate_held "$initiative_id"); then
+        planner_project_gate_halt_report "$initiative_id" "$project_candidate"
+        return 3
+      fi
     fi
     planner_dispatch_gate adr "$initiative_id" "$phase" "$state_dir"
     return

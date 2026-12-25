@@ -679,8 +679,8 @@ For each phase to run:
 4. **Wait for the agent** to complete. The agent writes state log entries itself.
 
 4a. **Post-agent gate.** Before step 5's retry check: after Specify bash records its
-    spec list; a blocking ADR verdict needs a human to accept the ADR out of band,
-    so it halts instead of consuming the retry budget (a no-op for other phases):
+    spec list; a blocking ADR verdict or Epic Gen's project gate needs a person,
+    so it halts instead of consuming the retry budget:
 
     ```bash
     planner_dispatch_gate post "$INITIATIVE_ID" "$PHASE" "$STATE_DIR" || exit $(($? == 3 ? 0 : 1))

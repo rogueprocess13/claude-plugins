@@ -779,11 +779,22 @@ planner_stop_describe_json() {
 
   # ── project gate ───────────────────────────────────────────────────────
   if [ "$pos" = "EpicGen" ]; then
-    local last candidate
+    local last candidate=""
+    declare -f planner_project_gate_held >/dev/null 2>&1 ||
+      source "${_PLANNER_STOP_DESCRIBE_DIR}/planner-project-gate.sh"
+    # The gate's own line (planner_project_gate_held), or the phase fail line
+    # the gate wrote before it had one.
+    candidate=$(planner_project_gate_held "$init") || candidate=""
     last=$(_planner_stop_last_phase_line "$log" "EpicGen")
-    case "$last" in
-    "project|fail|"*"matches this initiative"*)
-      candidate=$(printf '%s' "$last" | sed -n "s/.*team project '\(.*\)' matches this initiative.*/\1/p")
+    # An answer already on record (--project, --no-project) ends the question.
+    if [ -n "$(planner_config_get "$init" "linear-project")" ] ||
+      [ "$(planner_config_get "$init" "no-project")" = "true" ]; then
+      last=""
+    fi
+    case "${candidate:+held}|${last}" in
+    "held|"* | "|project|fail|"*"matches this initiative"*)
+      [ -n "$candidate" ] ||
+        candidate=$(printf '%s' "$last" | sed -n "s/.*team project '\(.*\)' matches this initiative.*/\1/p")
       if [ -n "$candidate" ]; then
         q=$(_planner_stop_question "project" "flag:project" \
           "Epic Gen stopped: no Linear project is set, but the team project '${candidate}' matches this initiative. File the epic and its tickets under it? Answer with a project name or id, or __none__ for no project." \

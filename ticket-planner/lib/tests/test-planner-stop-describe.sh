@@ -167,6 +167,22 @@ if [ "$(echo "$m" | jq -r '.questions[0].binding + " " + (.questions[0].options 
 else
   fail "PROJECT_GATE: options are the candidate plus __none__" "$m"
 fi
+planner_config_set "$INIT" "no-project" "true"
+if [ "$(reason_of "$INIT")" != "PROJECT_GATE" ]; then
+  pass "PROJECT_GATE: an answered gate is no longer asked"
+else
+  fail "PROJECT_GATE: an answered gate is no longer asked" "$(reason_of "$INIT")"
+fi
+# A log written before the gate had a line of its own still describes.
+fresh_root shape-project-old
+halt_fixture_init project-gate "$INIT" >/dev/null
+planner_state_write "$INIT" "EpicGen" "project" "fail" \
+  "no project configured but team project 'Ledgerly' matches this initiative — confirm with --project 'Ledgerly' or opt out with --no-project"
+if [ "$(reason_of "$INIT")" = "PROJECT_GATE" ]; then
+  pass "PROJECT_GATE: the earlier fail line still describes"
+else
+  fail "PROJECT_GATE: the earlier fail line still describes" "$(reason_of "$INIT")"
+fi
 
 fresh_root shape-refinement
 halt_fixture_init refinement "$INIT" >/dev/null
