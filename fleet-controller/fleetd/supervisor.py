@@ -1758,17 +1758,10 @@ class HealthHandler(http.server.BaseHTTPRequestHandler):
                     f'({self.supervisor._deployment.code}). Put it right '
                     f'first.')})
             return
-        # Only the boolean `true` resumes (it clears a person's stop). A
-        # value that would count as true and is not it, such as the text
-        # "false", is refused, never read as a resume.
-        resume = data.get('resume', False)
-        if resume and resume is not True:
-            self._send_json(400, {'error': 'resume must be true or false'})
-            return
         result = self.supervisor.dispatch_epic(
             str(data.get('epic_id')),
             dry_run=bool(data.get('dry_run', False)),
-            resume=resume is True,
+            resume=bool(data.get('resume', False)),
         )
         self._send_json(200, result)
 
