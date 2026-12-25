@@ -248,6 +248,41 @@ class TestListenArgument(unittest.TestCase):
         kwargs = sup_cls.call_args.kwargs if sup_cls.called else None
         return code, err.getvalue(), ran, kwargs
 
+    def test_a_command_line_main_cannot_read_is_refused(self):
+        """A value option with no value, the `--name=value` form and an
+        argument fleetd does not know: one stderr line, exit 1, before any
+        gate and before the supervisor. fleetd never starts on another
+        port, folder or socket than the one that was asked for."""
+        cases = [['fleetd', name] for name in main_mod.VALUE_OPTIONS]
+        cases += [['fleetd', '--state-dir', '/x', name]
+                  for name in main_mod.VALUE_OPTIONS]
+        cases += [['fleetd', '--listen=unix:/x/s'], ['fleetd', '--port=21002'],
+                  ['fleetd', '--no-such-flag'], ['fleetd', 'stray'],
+                  ['fleetd', '--port', '--state-dir', '/x']]
+        self.assertEqual(sorted(main_mod.VALUE_OPTIONS),
+                         ['--bind', '--listen', '--pidfile', '--port',
+                          '--state-dir'])
+        for argv in cases:
+            with self.subTest(argv=argv):
+                code, err, ran, kwargs = self._main(argv)
+                self.assertEqual(code, 1)
+                self.assertIn('fleetd does not start', err)
+                self.assertEqual(err.count('\n'), 1, err)
+                self.assertEqual(ran, [])
+                self.assertIsNone(kwargs)
+
+    def test_every_value_option_reaches_the_supervisor(self):
+        code, err, ran, kwargs = self._main(
+            ['fleetd', '--port', '21002', '--state-dir', '/x/state',
+             '--pidfile', '/x/p.pid', '--bind', '127.0.0.1',
+             '--listen', 'tcp'])
+        self.assertIsNone(code)
+        self.assertEqual(err, '')
+        self.assertEqual(
+            (kwargs['port'], kwargs['state_dir'], kwargs['pidfile'],
+             kwargs['bind'], kwargs['listen']),
+            (21002, '/x/state', '/x/p.pid', '127.0.0.1', 'tcp'))
+
     def test_a_socket_value_reaches_the_supervisor(self):
         for value in ('unix:/x/s', 'tcp'):
             with self.subTest(value=value):
