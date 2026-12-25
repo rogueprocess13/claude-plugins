@@ -157,7 +157,8 @@ LOG_PATH=""
 [ -z "$LOG_DIR" ] || LOG_PATH="$LOG_DIR/${TICKET_ID}-pipeline.log"
 
 # ── Live worker check ───────────────────────────────────────────────────────
-# fleetd's run registry (<state dir>/<TID>-run.json) names the worker pid; a
+# fleetd's run registry (<state dir>/<TID>-run.json, and with phase dispatch
+# <TID>-<phase>-run.json) names the worker pid; a
 # headless router shows up in the process list as "ticket-auto <TID>". With
 # two Linux users and for a process that is not the worker's, the spawner is
 # asked first: it knows the phase workers too, and `kill -0` fails for
@@ -176,13 +177,15 @@ _tc_worker_alive() {
   fi
   for dir in "${FLEET_STATE_DIR:-}" "$LOG_DIR"; do
     [ -n "$dir" ] || continue
-    run_file="$dir/${TICKET_ID}-run.json"
-    [ -f "$run_file" ] || continue
-    pid=$(jq -r '.pid // empty' "$run_file" 2>/dev/null) || pid=""
-    if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$pid" 2>/dev/null; then
-      echo "pid $pid ($run_file)"
-      return 0
-    fi
+    # The second name is a phase worker's record (<TID>-<phase>-run.json).
+    for run_file in "$dir/${TICKET_ID}-run.json" "$dir/${TICKET_ID}"-*-run.json; do
+      [ -f "$run_file" ] || continue
+      pid=$(jq -r '.pid // empty' "$run_file" 2>/dev/null) || pid=""
+      if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$pid" 2>/dev/null; then
+        echo "pid $pid ($run_file)"
+        return 0
+      fi
+    done
   done
   if [ "${TICKET_CANCEL_PGREP-}" != "false" ] && command -v pgrep >/dev/null 2>&1; then
     pid=$(pgrep -f "ticket-auto ${TICKET_ID}([^0-9]|\$)" 2>/dev/null | head -1) || pid=""

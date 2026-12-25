@@ -431,6 +431,31 @@ test_actuator_refuses_under_a_live_worker() {
     [ "$rc2" -eq 0 ] && [ "$stage2" = "Canceled" ] && [ "$alive" = "1" ]
 }
 
+test_actuator_refuses_under_a_live_phase_worker() {
+  # Phase dispatch: fleetd's record is <TID>-<phase>-run.json, pid as text.
+  # A ticket whose id only starts the same (<TID>0) is another ticket.
+  local t rc=0 rc2=0 other="${TID}0"
+  t=$(_mk)
+  _seed "$t" "$TID" Ready
+  _seed "$t" "$other" Ready
+  sleep 300 &
+  local wpid=$!
+  jq -n --arg p "$wpid" '{pid: $p, generation: 2, phase: "IMPLEMENT"}' >"$t/state/$TID-implement-run.json"
+  _cancel "$t" "$TID" --reason "obsolete" >/dev/null 2>&1 || rc=$?
+  local stage1 ev1
+  stage1=$(jq -r '.stage' "$(_manifest "$t" "$TID")")
+  ev1=$(_events "$t" "$TID")
+  mv "$t/state/$TID-implement-run.json" "$t/state/$other-implement-run.json"
+  _cancel "$t" "$TID" --reason "obsolete" >/dev/null 2>&1 || rc2=$?
+  local stage2
+  stage2=$(jq -r '.stage' "$(_manifest "$t" "$TID")")
+  kill "$wpid" 2>/dev/null || true
+  wait "$wpid" 2>/dev/null || true
+  rm -rf "$t"
+  [ "$rc" -eq 6 ] && [ "$stage1" = "Ready" ] && [ "$ev1" = "0" ] &&
+    [ "$rc2" -eq 0 ] && [ "$stage2" = "Canceled" ]
+}
+
 test_actuator_ignores_a_dead_registry_pid() {
   local t rc=0
   t=$(_mk)
@@ -535,6 +560,7 @@ _run "ticket-cancel writes META|cancel then META|outcome, outcome last" test_act
 _run "ticket-cancel starts a log for a ticket that never ran" test_actuator_creates_log_for_never_run_ticket
 _run "ticket-cancel usage, Done and epic refusals write nothing" test_actuator_usage_and_refusals
 _run "ticket-cancel refuses under a live worker; --force cancels without killing it" test_actuator_refuses_under_a_live_worker
+_run "ticket-cancel refuses under a live phase worker (<TID>-<phase>-run.json)" test_actuator_refuses_under_a_live_phase_worker
 _run "ticket-cancel ignores a dead registry pid" test_actuator_ignores_a_dead_registry_pid
 _run "a cancelled blocker does not release its dependents" test_cancelled_blocker_does_not_release_dependents
 _run "Linear preflight accepts the cancelled column by name or by state type" test_preflight_accepts_cancelled_column_by_name_or_type
