@@ -61,6 +61,29 @@ for shape in '["x"]' '"str"' '7'; do
   fi
 done
 
+# Required sections (the header: "every spec file has required sections").
+# A spec that lacks one of the four fails, and the message names that section
+# and no other.
+for section in "## Title" "## Description" "## Labels" "## Signals"; do
+  write_spec nosec "$GOOD"
+  grep -vxF "$section" "${WORK}/nosec.md" >"${WORK}/nosec.tmp" && mv "${WORK}/nosec.tmp" "${WORK}/nosec.md"
+  out=$(planner_spec_validate_one "${WORK}/nosec.md" 2>&1)
+  rc=$?
+  if [ "$rc" -eq 1 ] && [ "$(grep -c "missing section" <<<"$out")" -eq 1 ] &&
+    grep -qF "nosec.md — missing section: ${section}" <<<"$out"; then
+    pass "a spec with no '${section}' heading fails and names it"
+  else
+    fail "a spec with no '${section}' heading fails and names it" "rc=${rc} out=${out}"
+  fi
+done
+out=$(planner_spec_validate_one "${WORK}/no-such-spec.md" 2>&1)
+rc=$?
+if [ "$rc" -eq 1 ] && grep -qF "spec file not found: ${WORK}/no-such-spec.md" <<<"$out"; then
+  pass "a spec file that does not exist fails"
+else
+  fail "a spec file that does not exist fails" "rc=${rc} out=${out}"
+fi
+
 # planner_spec_validate_all: a specs directory with nothing to validate is
 # not a pass (the header: it validates that every spec file is well formed).
 export REPOS_ROOT="${WORK}/repos"
