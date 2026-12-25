@@ -222,7 +222,7 @@ Then execute them:
 /fleet-controller dispatch INIT-42   # queue the planned tickets
 ```
 
-Queued tickets run only under fleetd with spawning on (`FLEETD_SPAWN_ENABLED=1 python -m fleet-controller.fleetd --state-dir <workspace>/logs`, see the [fleet-controller README](fleet-controller/README.md#fleetd--the-supervisor-daemon)). `/fleet-controller monitor` detects and intervenes, but it does not start workers.
+Queued tickets run only under fleetd with spawning on (`FLEETD_SPAWN_ENABLED=1 bash fleet-controller/bin/fleetd-start.sh --state-dir <workspace>/logs`, see the [fleet-controller README](fleet-controller/README.md#fleetd--the-supervisor-daemon)). `/fleet-controller monitor` detects and intervenes, but it does not start workers.
 
 Details: [ticket-planner README](ticket-planner/README.md) · [fleet-controller README](fleet-controller/README.md).
 
