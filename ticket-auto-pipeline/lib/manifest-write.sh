@@ -893,9 +893,11 @@ _manifest_write_transition() {
   if content=$(_manifest_jq -c --arg s "$stage" --argjson flags "$sorted_flags" \
     --argjson rev "$next_rev" --argjson pending "$pending" \
     "$stage_filter"' | .flags = $flags | .rev = $rev | '"$pending_filter" \
-    "$manifest_path"); then
+    "$manifest_path") && [ -n "$content" ]; then
     _manifest_atomic_write "$manifest_path" "$content" || rc=$?
   else
+    # Also a manifest file with no JSON in it (zero bytes after a crash): jq
+    # prints nothing for it and exits 0. Nothing is written back.
     rc=1
   fi
   _manifest_unlock
