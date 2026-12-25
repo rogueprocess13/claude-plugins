@@ -11,6 +11,9 @@
 # Usage:
 #   reconcile-decide.sh --notes <notes.md> --comments <N> [--new-input <N>]
 #                       [--ticket-dir <dir> --log-file <log> [--mode <mode>]]
+#   reconcile-decide.sh --list <notes.md>
+#       the open `[needs-human]` and `[agent-assumed]` lines of the section,
+#       one per line (gate-reconcile-prep.sh shows them to the agent)
 #
 #   --comments   number of unprocessed comments (reconcile-comments.sh)
 #   --new-input  how many of them are new input: a new requirement, a scope
@@ -18,7 +21,8 @@
 #                Empty or omitted means all of them (the safe direction).
 #
 # Reads notes.md AFTER the amendment step: the open questions are the
-# unstruck `- [needs-human]` bullets of `## Open Questions` (struck ones read
+# unstruck `[needs-human]` bullets of `## Open Questions`, in every shape the
+# reapprove gate's counter reads (_rd_scan below; struck ones read
 # `- ~~[needs-human] …~~` and do not match; a ticked `- [x]` box is answered
 # too). New questions raised by the amendment are open bullets too, so they
 # hold. Every open `[agent-assumed]` item in the file holds the same way
@@ -42,6 +46,49 @@
 #                 file that is not given or not there is one)
 #
 # Exit: 0 decided, 2 usage (still prints a hold decision, never fails open).
+
+# _rd_scan <list: 0|1> <notes.md> — the one reader of the open questions.
+# A `[needs-human]` line of the section counts when either rule finds it:
+#   - the reapprove gate's counter (get_open_needs_human_count,
+#     notes-parse.sh): a `## Open Questions` heading in any case, with a
+#     trailing colon or count; any bullet marker (`-`, `*`, `+`, `1.`, `1)`),
+#     any indent, an optional `[ ]` box or bold lead; not inside a code fence;
+#   - the exact `## Open Questions` heading and a `- [needs-human]` bullet,
+#     fenced or not.
+# So reconcile never counts fewer than the gate, which holds on the same
+# notes right after it. list=0 prints the count line and the tagged
+# `[agent-assumed]` lines (see below); list=1 prints the open lines of the
+# section, both tags, as they stand.
+_rd_scan() {
+  awk -v list="$1" '
+    { sub(/\r$/, "") }
+    { isf = ($0 ~ /^[ ]*(```|~~~)/); if (isf) fence = !fence }
+    /^## Open Questions[[:space:]]*$/ { fo = 1 }
+    fo && /^## / && !/^## Open Questions[[:space:]]*$/ { fo = 0 }
+    !isf && !fence && /^##[ \t]/ && !/^###/ {
+      t = tolower($0); sub(/^##[ \t]+/, "", t); sub(/[ \t:]+$/, "", t)
+      fn = (t ~ /^open questions([^a-z].*)?$/)
+    }
+    {
+      low = tolower($0); tol = (fn && !isf && !fence)
+      hum = (fo && $0 ~ /^- \[needs-human\]/) || (tol && low ~ /^[ \t]*([-*+]|[0-9]+[.)])[ \t]+(\[[ \t]\][ \t]+)?(\*\*[^*]*\*\*[ \t]*)?(\*\*)?\[needs-human\]/)
+      asm = (low ~ /^[ \t]*([-*+]|[0-9]+[.)])[ \t]+(\[[ \t]\][ \t]+)?(\*\*[^*]*\*\*[ \t]*)?(\*\*)?\[agent-assumed\]/)
+    }
+    list && (hum || (asm && (tol || fo))) { print; next }
+    list { next }
+    hum { h++ }
+    asm { items[++a] = $0 }
+    END { if (!list) { print h + 0, fence + 0; for (i = 1; i <= a; i++) print items[i] } }
+  ' "$2"
+}
+
+# --list <notes.md>: the open question lines of the section, for
+# gate-reconcile-prep.sh. Exit 0; 2 when the file is not there.
+if [ "${1:-}" = "--list" ]; then
+  [ "$#" -eq 2 ] && [ -f "$2" ] && [ -r "$2" ] || exit 2
+  _rd_scan 1 "$2"
+  exit 0
+fi
 
 _rd_error() {
   echo "reconcile-decide: $1 — holding (usage: --notes <notes.md> --comments <N> [--new-input <N>] [--ticket-dir <dir>] [--log-file <log>] [--mode <mode>])" >&2
@@ -82,22 +129,14 @@ case "$new_input" in *[!0-9]*) _rd_error "--new-input must be a count, got '${ne
 
 open=0
 if [ -n "$notes" ] && [ -f "$notes" ]; then
-  # First line: the [needs-human] count of the section and 1 when a code
-  # fence (``` or ~~~) anywhere in the file is not closed. Then every line
+  # First line: the [needs-human] count of the section (_rd_scan) and 1 when
+  # a code fence (``` or ~~~) anywhere in the file is not closed. Then every line
   # anywhere in the file (any section, fenced or not) that carries an open
   # `[agent-assumed]` tag in the counter's shape: any bullet marker (`-`,
   # `*`, `+`, `1.`, `1)`), any indent, an optional `[ ]` box or bold lead.
   # Struck and ticked items do not match: they are answered. Only this list
   # is ever compared with the checker; it is never parsed for an answer.
-  _rd_counts=$(awk '
-    { sub(/\r$/, "") }
-    /^[ ]*(```|~~~)/ { fence = !fence }
-    /^## Open Questions[[:space:]]*$/ { f = 1 }
-    f && /^## / && !/^## Open Questions[[:space:]]*$/ { f = 0 }
-    f && /^- \[needs-human\]/ { h++ }
-    tolower($0) ~ /^[ \t]*([-*+]|[0-9]+[.)])[ \t]+(\[[ \t]\][ \t]+)?(\*\*[^*]*\*\*[ \t]*)?(\*\*)?\[agent-assumed\]/ { items[++a] = $0 }
-    END { print h + 0, fence + 0; for (i = 1; i <= a; i++) print items[i] }
-  ' "$notes") || _rd_counts="1 1"
+  _rd_counts=$(_rd_scan 0 "$notes") || _rd_counts="1 1"
   read -r _rd_human _rd_fence <<<"${_rd_counts%%$'\n'*}"
   _rd_items=""
   [[ "$_rd_counts" != *$'\n'* ]] || _rd_items="${_rd_counts#*$'\n'}"

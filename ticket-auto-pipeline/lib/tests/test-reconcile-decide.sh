@@ -54,6 +54,52 @@ _check "new question after amendment -> hold unanswered_questions" \
   "OPEN_QUESTIONS=1 RECONCILE_DECISION=hold HOLD_REASON=unanswered_questions" \
   "$(_decide --notes "$TMP/open.md" --comments 1 --new-input 0)"
 
+# The reapprove gate counts open questions with get_open_needs_human_count
+# (notes-parse.sh). Reconcile must see the same lines: a question it does not
+# count is never shown to the agent, and the gate then holds on it for good.
+cat >"$TMP/loose.md" <<'EOF'
+## Open Questions (4)
+- **Q1:** [needs-human] Which tenant?
+1. [needs-human] Which table?
+* [needs-human] Which region?
+  - [needs-human] Which currency?
+- ~~[needs-human] Answered~~ yes
+```
+- [needs-human] inside a fence
+```
+
+## Session Log
+- [needs-human] not in the section
+EOF
+_check "loose bullet shapes and a counted heading -> all four hold" \
+  "OPEN_QUESTIONS=4 RECONCILE_DECISION=hold HOLD_REASON=unanswered_questions" \
+  "$(_decide --notes "$TMP/loose.md" --comments 0)"
+_check "--list prints the same four lines" \
+  "- **Q1:** [needs-human] Which tenant?|1. [needs-human] Which table?|* [needs-human] Which region?|  - [needs-human] Which currency?" \
+  "$(bash "$DECIDE" --list "$TMP/loose.md" 2>/dev/null | paste -sd'|' -)"
+
+# Parity over the shared table: for every row the tolerant counter, the
+# reconcile count and the listed lines agree. A row with a code fence is the
+# one exception: reconcile still counts a fenced `- [needs-human]` bullet
+# under the exact heading, as it always did, so there it may count more and
+# never fewer.
+_parity_bad="" _parity_n=0
+while IFS=$'\t' read -r _p_notes _; do
+  _parity_n=$((_parity_n + 1))
+  [ "$_parity_n" -gt 1 ] && [ -n "$_p_notes" ] || continue
+  mkdir -p "$TMP/parity"
+  printf '%b' "$_p_notes" >"$TMP/parity/notes.md"
+  _p_want=$(bash -c 'source "$1" >/dev/null 2>&1; get_open_needs_human_count "$2"' _ "$LIB_DIR/notes-parse.sh" "$TMP/parity")
+  _p_got=$(bash "$DECIDE" --notes "$TMP/parity/notes.md" --comments 0 2>/dev/null | sed -n 's/^OPEN_QUESTIONS=//p')
+  _p_list=$(bash "$DECIDE" --list "$TMP/parity/notes.md" 2>/dev/null | grep -c '' || true)
+  case "$_p_notes" in
+  *'```'* | *'~~~'*) [ "$_p_got" = "$_p_list" ] && [ "$_p_got" -ge "$_p_want" ] && continue ;;
+  esac
+  [ "$_p_want" = "$_p_got" ] && [ "$_p_want" = "$_p_list" ] ||
+    _parity_bad="${_parity_bad} line${_parity_n}:counter=${_p_want},decide=${_p_got},list=${_p_list}"
+done <"$SCRIPT_DIR/fixtures/questions/cases.tsv"
+_check "parity with get_open_needs_human_count over fixtures/questions/cases.tsv ($_parity_n lines)" "" "$_parity_bad"
+
 cat >"$TMP/assumed.md" <<'EOF'
 ## Open Questions
 - ~~[agent-assumed] Answered by a person~~ yes

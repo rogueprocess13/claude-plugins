@@ -26,8 +26,9 @@
 #    Normalized, then run through reconcile-comments.sh. With
 #    LINEAR_API_KEY the tracker description is written to
 #    <ticket-dir>/artifacts/tracker-description.md for Step 8.
-# 6. The unstruck `- [needs-human]` and `- [agent-assumed]` bullets of notes.md
-#    `## Open Questions`. In effective mode `auto` (the log's, lib/autonomy.sh)
+# 6. The unstruck `[needs-human]` and `[agent-assumed]` bullets of notes.md
+#    `## Open Questions` (reconcile-decide.sh --list: the same lines that
+#    script counts). In effective mode `auto` (the log's, lib/autonomy.sh)
 #    an `[agent-assumed]` bullet lib/assumed-question.sh finds valid is no
 #    question and is left out; each other one is followed by an indented
 #    line `  (demoted: <reason>)` (agent-assumed-questions D4). The check
@@ -181,19 +182,17 @@ if [ -z "$_gr_file" ]; then
   RECONCILE_OUTPUT=$(bash "$_GR_DIR/reconcile-comments.sh" "$TID" "$TAP_LOG" <<<"$COMMENTS_JSON")
 fi
 
-RAW_SECTION=$(sed -n '/^## Open Questions/,/^## /p' "$NOTES_PATH" 2>/dev/null)
-if grep -q '^## ' <<<"$RAW_SECTION"; then
-  RAW_SECTION=$(sed '/^## Open Questions$/!{/^## /q}' <<<"$RAW_SECTION")
-fi
 # Only unstruck [needs-human] and [agent-assumed] bullets reach the gate;
 # [agent-resolvable] ones are closed by ticket-appraise Step 3.5 with a
 # verified path:line citation. Outside `auto` mode an [agent-assumed] bullet
-# holds like a [needs-human] one, so a person answers it.
-OPEN_QUESTIONS_LIST=$(grep -E '^- \[(needs-human|agent-assumed)\]' <<<"$RAW_SECTION" || true)
+# holds like a [needs-human] one, so a person answers it. The lines are the
+# ones reconcile-decide.sh counts (its --list), in every bullet shape the
+# reapprove gate's counter reads.
+OPEN_QUESTIONS_LIST=$(bash "$_GR_DIR/reconcile-decide.sh" --list "$NOTES_PATH" 2>/dev/null || true)
 # Auto mode (agent-assumed-questions D4, slice B): a valid [agent-assumed]
 # bullet is no question; a demoted one is listed with its reason.
 _gr_eff=""
-if grep -q '^- \[agent-assumed\]' <<<"$OPEN_QUESTIONS_LIST" && [ -f "$_GR_DIR/autonomy.sh" ]; then
+if grep -qi '\[agent-assumed\]' <<<"$OPEN_QUESTIONS_LIST" && [ -f "$_GR_DIR/autonomy.sh" ]; then
   _gr_eff=$(bash -c 'source "$1" >/dev/null 2>&1 && autonomy_effective "$2"' _ "$_GR_DIR/autonomy.sh" "$TAP_LOG" 2>/dev/null) || _gr_eff=""
 fi
 if [ "$_gr_eff" = auto ] &&
@@ -202,8 +201,8 @@ if [ "$_gr_eff" = auto ] &&
   while IFS= read -r _gr_line; do
     [ -n "$_gr_line" ] || continue
     _gr_list="${_gr_list}${_gr_line}"$'\n'
-    case "$_gr_line" in
-    "- [agent-assumed]"*)
+    case "${_gr_line,,}" in
+    *"[agent-assumed]"*)
       _gr_key=$(printf '%s' "$_gr_line" | sha256sum | cut -c1-12)
       _gr_state=$(grep -m1 "^ASSUMED|${_gr_key}|" <<<"$_gr_check" | cut -d'|' -f3-) || _gr_state=""
       case "$_gr_state" in

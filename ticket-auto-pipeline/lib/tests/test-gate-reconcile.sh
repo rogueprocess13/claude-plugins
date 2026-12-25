@@ -187,6 +187,12 @@ grep -qx 'RECONCILE_N=2' <<<"$out" && _ok "prep: cycle counts distinct numbers" 
 grep -qx -- '- \[needs-human\] Which API version?' <<<"$out" && ! grep -q 'Old one\|agent-resolvable' <<<"$out" &&
   _ok "prep: only unstruck needs-human questions" || _ko "prep: questions: $out"
 grep -q '^- 2026-11-02T10:00:00Z|alice|Use the v2 API\|alice' <<<"$out" && _ok "prep: unprocessed comment listed" || _ko "prep: comments: $out"
+# The shapes the reapprove gate's counter reads are shown to the agent too.
+sed -i 's/^## Open Questions$/## Open Questions (3)\n1. [needs-human] Which table?\n- **Q2:** [needs-human] Which tenant?/' "$WS/$TID--fix/notes.md"
+out2=$(_new_prep)
+grep -qx -- '1\. \[needs-human\] Which table?' <<<"$out2" && grep -qx -- '- \*\*Q2:\*\* \[needs-human\] Which tenant?' <<<"$out2" &&
+  grep -qx -- '- \[needs-human\] Which API version?' <<<"$out2" && ! grep -q 'Old one\|agent-resolvable' <<<"$out2" &&
+  _ok "prep: numbered and labelled needs-human questions are listed" || _ko "prep: loose shapes: $out2"
 head -1 "$WS/logs/$TID-heartbeat.log" | grep -q '|META|schema|info|' && _ok "prep: heartbeat log initialised" || _ko "prep: hb_init"
 rc=0
 err=$(cd "$WS" && bash "$GR_LIB_DIR/gate-reconcile-prep.sh" "$TID" 2>&1 >/dev/null) || rc=$?
