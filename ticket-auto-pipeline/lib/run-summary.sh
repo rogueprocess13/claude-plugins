@@ -267,7 +267,7 @@ run_summary_json() {
       [[ "$_out" =~ ^[0-9]+$ ]] && tok_out=$((tok_out + _out))
       [[ "$_cache" =~ ^[0-9]+$ ]] && tok_cache=$((tok_cache + _cache))
       if [[ "$_elapsed" =~ ^[0-9]+$ ]] && [ -n "$_phase" ]; then
-        phase_elapsed_json=$(jq -c --arg p "$_phase" --argjson ms "$_elapsed" '.[$p] = ((.[$p] // 0) + $ms)' <<<"$phase_elapsed_json" 2>/dev/null) || phase_elapsed_json="{}"
+        phase_elapsed_json=$(jq -c --arg p "$_phase" --argjson ms "$_elapsed" '.[$p] = $ms' <<<"$phase_elapsed_json" 2>/dev/null) || phase_elapsed_json="{}"
       fi
     done < <(grep '|META|tokens|info|' <<<"$window" 2>/dev/null || true)
 

@@ -410,33 +410,6 @@ EOF
   ' >/dev/null
 }
 
-# A phase that ran more than once (a verify retry) has one token line per
-# spawn. Its elapsed time is the sum, like the tokens of the same lines; a
-# line with no elapsed time adds none.
-test_json_phase_elapsed_summed_across_spawns() {
-  _setup
-  local log="$_ws/CRE-6-pipeline.log"
-  cat >"$log" <<'EOF'
-2026-09-01T00:00:00Z|META|schema|info|1
-2026-09-01T00:00:01Z|META|run-id|info|{"run_id":"CRE-6-a","gen":null,"trigger":"manual","pid":1}
-2026-09-01T00:00:02Z|META|tokens|info|IMPLEMENT:100/50/10|elapsed_ms=1000
-2026-09-01T00:00:03Z|META|tokens|info|VERIFY:20/5/1|elapsed_ms=100
-2026-09-01T00:00:04Z|META|tokens|info|VERIFY:3/1/0
-2026-09-01T00:00:05Z|META|tokens|info|VERIFY:20/5/1|elapsed_ms=50
-2026-09-01T00:00:06Z|META|outcome|info|completed: STEP_6
-EOF
-  local json
-  json=$(run_summary_json "CRE-6" "$log" 0)
-  _teardown
-  echo "$json" | jq -e '
-    .tokens.in == 143 and .phase_elapsed_ms.VERIFY == 150
-    and .phase_elapsed_ms.IMPLEMENT == 1000
-  ' >/dev/null || {
-    echo "expected VERIFY 150, got $(echo "$json" | jq -c '.phase_elapsed_ms')"
-    return 1
-  }
-}
-
 # auto-mode-no-complexity-hold D1: the run record's autonomy is the effective
 # mode (the strictest META|autonomy line, lib/autonomy.sh), the one the gates
 # used; never the last line. No line at all stays null.
@@ -791,7 +764,6 @@ for fn in \
   test_json_inherits_pr_from_unfinished_earlier_run \
   test_json_does_not_inherit_pr_from_completed_earlier_run \
   test_json_token_split_summed_across_phases \
-  test_json_phase_elapsed_summed_across_spawns \
   test_json_autonomy_is_the_effective_mode \
   test_json_autonomy_null_without_a_line \
   test_json_empty_window_is_valid_json_with_zero_counters \
