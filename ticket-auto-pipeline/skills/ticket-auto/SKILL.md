@@ -614,14 +614,14 @@ NEXT_PHASE=PR-REVIEW
 ```
 
 **After PR review completes**, write the terminal entry with post-spawn's `ROUTE_VERDICT` —
-`ITERATION` counts on it, so it must never be skipped:
+`ITERATION` counts on it; never skip it:
 
 ```bash
 cat > ./logs/{TICKET-ID}-agent-return.txt <<'AGENT_RETURN_EOF'
 <the pr-review agent's return text, verbatim>
 AGENT_RETURN_EOF
 
-# PR-REVIEW iterates, so --attempt is mandatory (a second cycle must not overwrite the first capture).
+# PR-REVIEW iterates, so --attempt is mandatory (a second cycle must not overwrite the first).
 bash ~/.claude/skills/lib/router-step.sh post-spawn PR-REVIEW {TICKET_ID} --log-file "{LOG_FILE}" --attempt $(({ITERATION} + 1))
 
 # ROUTE_VERDICT as post-spawn printed it (OK | WARN | BLOCK), never the emoji
@@ -635,10 +635,11 @@ spawn_agent_post TICKET_ID={TICKET-ID} RESULT=done VERDICT={ROUTE_VERDICT} MSG="
 Then evaluate verdict:
 
 ```bash
-# ROUTE_VERDICT=OK → proceed to STEP_5 (Document + Wiki)
-# ROUTE_VERDICT=WARN AND ITERATION < 3 → spawn pr-iterate (Review→Ready, policy approval in manifest, no label) → gate-check.sh --mode reapprove (exit 1 held: META gate-held, print approve.sh, stop; 2 gate-stop) → implement → outcome-check → implement-complete → verify → loop back to pr-review
+# ROUTE_VERDICT=OK → proceed to STEP_5
+# ROUTE_VERDICT=WARN AND ITERATION < 3 → spawn pr-iterate (Review→Ready, policy approval in manifest, no label) → gate-check.sh --mode reapprove (exit 1 held: META gate-held, print approve.sh, stop; 2 gate-stop) → implement → outcome-check → implement-complete → verify → pr-review
 # ROUTE_VERDICT=BLOCK → gate-stop
-# ITERATION >= 3 → gate-stop with code PR_REVIEW_EXHAUSTED (matching the VERIFY_EXHAUSTED cap convention)
+# ROUTE_VERDICT=WARN AND ITERATION >= 3 → gate-stop PR_REVIEW_EXHAUSTED
+# ITERATION: re-run detect-resume.sh after spawn_agent_post; read it from that run.
 ```
 
 **PR iteration loop:**
