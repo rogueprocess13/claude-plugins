@@ -190,7 +190,7 @@ OBSERVE (0) → WARN (1) → KILL (2) → KILL+RESTART (3)
 - **OBSERVE** — record only
 - **WARN** — surface on the dashboard, nothing destructive
 - **KILL** — verified escalation: stop-file → grace → `SIGTERM` → grace → `SIGKILL` → re-verify. The pipeline log is finalized **only after the PID is confirmed gone**, then a generation fence marker blocks any superseded zombie from mutating Linear.
-- **KILL+RESTART** — kill, then spawn a fresh `/ticket-auto {ID} --auto` (the autonomy flag is `FLEET_WORKER_AUTONOMY`, default `auto`; a ticket whose log records a stricter mode keeps that stricter mode, and a restart never loosens it). Enabled unless `FLEET_AUTO_RESTART=false`, and restart count below `FLEET_MAX_RESTARTS`.
+- **KILL+RESTART** — kill, then spawn a fresh `/ticket-auto {ID} --auto` (the autonomy flag is `FLEET_WORKER_AUTONOMY`, default `auto`; a ticket whose log records a stricter mode keeps that stricter mode, and a restart never loosens it). Enabled unless `FLEET_AUTO_RESTART=false`, and restart count below `FLEET_MAX_RESTARTS`; at that count the worker is killed and no new one is started.
 
 ## fleetd — the supervisor daemon
 

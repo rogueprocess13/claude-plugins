@@ -647,9 +647,10 @@ _planner_tds_consumer_services() {
 # crosscheck libs, so it is not sourced from here). rc 1 when unparseable.
 _planner_tds_signals() {
   tr -d '\r' <"$1" 2>/dev/null | awk '
+    past { next }
     /^(```|~~~)/ && !sec { fence = !fence; next }
     !fence && /^## / { h = tolower($0); sub(/^## +/, "", h); sub(/[[:space:]]+$/, "", h); sec = (h == "signals"); next }
-    sec && /^(```|~~~)/ { if (inb) exit; inb = 1; next }
+    sec && /^(```|~~~)/ { if (inb) { past = 1; next }; inb = 1; next }
     sec && inb { print }' | jq -ce 'select(type == "object")' 2>/dev/null
 }
 

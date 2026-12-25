@@ -78,7 +78,7 @@ fi
 # the epic branch precondition in installed deployments.
 if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
   # The script root only. A file missing there is said once and not looked
-  # for elsewhere (dispatch then warns that epic-branch.sh is not sourceable).
+  # for elsewhere (dispatch then stops an epic whose manifest names a branch).
   if ! declare -f ensure_epic_branch >/dev/null 2>&1; then
     if _TAP_LIB=$(fleet_script_root_lib planned-ticket-check.sh branch-directive-check.sh epic-branch.sh); then
       source "$_TAP_LIB/planned-ticket-check.sh"
@@ -214,6 +214,21 @@ _fleet_stop_worker_alive() {
   [ -n "$2" ] && [ "$2" != "0" ] && kill -0 "$2" 2>/dev/null
 }
 
+# _fleet_stop_run_matches <epic> <tid> <run reason> <child set> <fallback 0|1>
+# Whether fleet_stop_initiative stops the worker of this run file: its reason
+# names the epic, or the tracker named its ticket as a child of the epic. The
+# fallback child list (tracker not reachable) is every log in the workspace,
+# so it never selects a worker.
+_fleet_stop_run_matches() {
+  if grep -qE "(planned-dispatch|campaign-resume) from ${1}( |$)" <<<"$3"; then
+    return 0
+  fi
+  if [ "$5" = "0" ] && [ -n "$4" ] && grep -qxF -- "$2" <<<"$4"; then
+    return 0
+  fi
+  return 1
+}
+
 # Count LIVE pipelines only: a pipeline log without an outcome line whose
 # worker is pgrep-live or run-registry-alive. A dead log with no live worker
 # must not consume a FLEET_MAX_CONCURRENT slot — counting every no-outcome
@@ -329,10 +344,21 @@ _fleet_repos_under_root() {
   local root="${1:-${EPIC_REPO_PATH:-${REPOS_ROOT:-.}}}"
   local depth_limit="${FLEET_EPIC_REPOS_DEPTH:-3}"
 
+  # Only the top folder of a work tree is a repo, and such a folder always
+  # has a `.git` entry (a directory, or a file for a linked work tree or a
+  # submodule). A folder without one costs no git process: a plain folder
+  # inside a repository is not a repo of its own, and the walk goes through
+  # it on file tests alone, so a clone under it is still found. A folder with
+  # the entry costs one call, which answers both questions: not bare (a
+  # `.git` that is itself a bare repository is refused, the call fails), and
+  # this folder is the top (a `.git` that is no repository makes git answer
+  # for a folder above, which is refused).
   _fleet_is_worktree_repo() {
-    local d="$1"
-    { [ -d "$d/.git" ] || control_git "$d" rev-parse --git-dir >/dev/null 2>&1; } &&
-      [ "$(control_git "$d" rev-parse --is-bare-repository 2>/dev/null)" = "false" ]
+    local d="$1" out here
+    [ -e "$d/.git" ] || return 1
+    out=$(control_git "$d" rev-parse --is-bare-repository --show-toplevel 2>/dev/null) || return 1
+    here=$(cd "$d" 2>/dev/null && pwd -P) || return 1
+    [ "$out" = "false"$'\n'"$here" ]
   }
 
   if [ -n "${FLEET_EPIC_REPOS:-}" ]; then
@@ -831,7 +857,19 @@ _fleet_dispatch_initiative_locked() {
   # repository under REPOS_ROOT. Only meaningful when the epic carries a
   # Branch Directive; no-op otherwise (ensure_epic_branch exits 0 for that).
   if ! declare -f ensure_epic_branch >/dev/null 2>&1; then
-    echo "fleet_dispatch: WARNING: epic-branch.sh not sourceable — epic branch precondition skipped (children may enqueue against an uncreated branch)" >&2
+    # Fail closed when the epic's manifest names a branch (or cannot say):
+    # children would be queued against a branch nobody ensured. An epic
+    # with no Branch Directive has an empty branch field and nothing to
+    # ensure. Same output shape as below.
+    local _eb_branch="" _eb_branch_rc=0
+    _eb_branch=$(get_epic_manifest_field "$initiative_id" branch 2>/dev/null) || _eb_branch_rc=$?
+    if [ "$_eb_branch_rc" -ne 0 ] || { [ -n "$_eb_branch" ] && [ "$_eb_branch" != "null" ]; }; then
+      local _eb_missing="EPIC_BRANCH_UNAVAILABLE: initiative ${initiative_id} — lib/epic-branch.sh of ticket-auto-pipeline was not loaded, so the epic branch '${_eb_branch:-unreadable}' was not ensured, skipping dispatch"
+      echo "$_eb_missing"
+      echo "$_eb_missing" >&2
+      return 0
+    fi
+    echo "fleet_dispatch: WARNING: epic-branch.sh not sourceable — epic branch precondition skipped (the epic's manifest names no branch)" >&2
   elif [ "${_FLEET_CONTROL_GIT_MISSING:-0}" = "1" ]; then
     # Fail closed: without the wrapper no repository is found, and the branch
     # precondition would be skipped in silence. Same output shape as
@@ -1188,6 +1226,7 @@ _fleet_dispatch_initiative_locked() {
     else
       echo "  ERROR: failed to enqueue ${_w_tid} — dead-lettering" >&2
       echo "  dead-lettered ${_w_tid} → ${queue_file%.jsonl}-dead-letter.jsonl" >&2
+      dead_letter_count=$((dead_letter_count + 1))
     fi
   done <<<"$waiting_list"
 
@@ -1286,6 +1325,7 @@ _fleet_dispatch_initiative_locked() {
       # must be manually replayed or the dispatch re-run.
       echo "  ERROR: failed to enqueue ${child_id} — dead-lettering" >&2
       echo "  dead-lettered ${child_id} → ${queue_file%.jsonl}-dead-letter.jsonl" >&2
+      dead_letter_count=$((dead_letter_count + 1))
       continue
     fi
     slots=$((slots + 1))
@@ -1466,14 +1506,41 @@ _fleet_stop_initiative_locked() {
     rm -f "$purged_tmp"
   fi
 
-  # 2. Kill running workers whose run-registry reason names this epic, via
-  # fleet_kill_pipeline's verified escalation. `killed` carries ONLY tids
+  # 2. Kill running workers whose run-registry reason names this epic, or
+  # whose ticket the tracker named as a child (a child started by the orphan
+  # reconcile or by a person has another reason), via
+  # fleet_kill_pipeline's verified escalation. The fallback child list names
+  # other epics' tickets too, so with it only the reason counts. `killed` carries ONLY tids
   # verified dead; every other tid for this epic — survivors of a refused or
   # unverified kill, and workers already dead — lands in `pinned` so the
   # stop-file union pins them regardless. Reconciliation must never
   # resurrect a ticket of a stopped epic.
   local killed="[]" killed_list="" pinned="[]" pinned_list=""
   local run_file run_data run_tid run_reason run_pid
+  # Pin first: the stop-file names every ticket of the kill loop before the
+  # first kill, so a fleetd cycle that sees a worker die inside this stop
+  # finds the pin. Step 3 writes the file again with the full list.
+  local pre_list="" pre_existing="[]" pre_tickets
+  for run_file in "${state_dir}"/*-run.json; do
+    [ -f "$run_file" ] || continue
+    run_data=$(cat "$run_file" 2>/dev/null || true)
+    run_tid=$(echo "$run_data" | jq -r '.tid // empty' 2>/dev/null)
+    run_reason=$(echo "$run_data" | jq -r '.reason // empty' 2>/dev/null)
+    [ -z "$run_tid" ] && continue
+    if _fleet_stop_run_matches "$epic_id" "$run_tid" "$run_reason" "$child_set" "$children_fallback"; then
+      pre_list="${pre_list}${run_tid}"$'\n'
+    fi
+  done
+  if [ -n "$pre_list" ]; then
+    if _fleet_is_stopped "$workspace" "$epic_id"; then
+      pre_existing=$(jq -c '.tickets // []' "$(_fleet_epic_stop_file "$workspace" "$epic_id")" 2>/dev/null || echo "[]")
+    fi
+    pre_tickets=$(printf '%s' "$pre_list" | jq -R -s -c --argjson p "$purged" --argjson e "$pre_existing" \
+      '($p + $e + (split("\n") | map(select(length > 0)))) | unique' 2>/dev/null || echo "")
+    if [ -n "$pre_tickets" ]; then
+      _fleet_stop_write "$workspace" "$epic_id" "$pre_tickets" "$reason"
+    fi
+  fi
   for run_file in "${state_dir}"/*-run.json; do
     [ -f "$run_file" ] || continue
     run_data=$(cat "$run_file" 2>/dev/null || true)
@@ -1482,7 +1549,7 @@ _fleet_stop_initiative_locked() {
     run_reason=$(echo "$run_data" | jq -r '.reason // empty' 2>/dev/null)
     run_pid=$(echo "$run_data" | jq -r '.pid // empty' 2>/dev/null)
     [ -z "$run_tid" ] && continue
-    if grep -qE "(planned-dispatch|campaign-resume) from ${epic_id}( |$)" <<<"$run_reason"; then
+    if _fleet_stop_run_matches "$epic_id" "$run_tid" "$run_reason" "$child_set" "$children_fallback"; then
       # Dead worker: nothing to kill, but pin it anyway — a FIRST stop must
       # record it, or restart reconciliation resurrects the ticket.
       if ! _fleet_stop_worker_alive "$run_tid" "$run_pid"; then
@@ -1598,11 +1665,16 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   fi
   INITIATIVE_ID="${1:-}"
   WORKSPACE="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
+  # --resume may follow the workspace; the other words are not a person's.
+  _DISPATCH_RESUME=""
+  for _dispatch_arg in "${@:3}"; do
+    [ "$_dispatch_arg" != "--resume" ] || _DISPATCH_RESUME=1
+  done
   # Run as a script from a person's own shell: a person's command. An agent
   # session or a fleetd worker (human_terminal_agent_context) gets no mark.
   if fleet_not_agent; then
-    fleet_dispatch_initiative "$INITIATIVE_ID" "$WORKSPACE" --by-person
+    fleet_dispatch_initiative "$INITIATIVE_ID" "$WORKSPACE" ${_DISPATCH_RESUME:+--resume} --by-person
   else
-    fleet_dispatch_initiative "$INITIATIVE_ID" "$WORKSPACE"
+    fleet_dispatch_initiative "$INITIATIVE_ID" "$WORKSPACE" ${_DISPATCH_RESUME:+--resume}
   fi
 fi

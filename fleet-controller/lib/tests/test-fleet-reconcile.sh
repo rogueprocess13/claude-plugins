@@ -578,6 +578,51 @@ test_auto_restart_disabled_skipped_with_reason() {
   return 0
 }
 
+# At the cap while flow.sh holds the ticket's lock: a process is working on
+# the ticket, so it is not dead-lettered now and is judged again next time.
+# With auto-restart off a ticket at the cap is still dead-lettered.
+test_at_cap_with_the_flow_lock_held_is_not_dead_lettered() {
+  local ws
+  ws=$(_setup_workspace)
+  _reconcile_env "$ws"
+  FLEET_MAX_RESTARTS=2
+  local queue_file dead_letter_file out
+  queue_file=$(_reconcile_queue_file "$ws")
+  dead_letter_file="${queue_file%.jsonl}-dead-letter.jsonl"
+  rm -f "$queue_file" "$dead_letter_file"
+
+  local tid log_file
+  for tid in CRE-61 CRE-62; do
+    log_file="${ws}/${tid}-pipeline.log"
+    _plog_line "$log_file" "APPRAISE" "appraise" "start" "investigating"
+    _plog_line "$log_file" "META" "fleet-restart" "info" "restart stall-kill"
+    _plog_line "$log_file" "META" "fleet-restart" "info" "restart zombie-kill"
+  done
+
+  out=$(
+    _flow_mutex_held() { [ "$1" = "CRE-61" ]; }
+    FLEET_RECONCILE_TIDS="CRE-61" fleet_reconcile_orphans "$ws" "$queue_file" "" 2>&1
+    FLEET_AUTO_RESTART=false FLEET_RECONCILE_TIDS="CRE-61" fleet_reconcile_orphans "$ws" "$queue_file" "" 2>&1
+    FLEET_AUTO_RESTART=false FLEET_RECONCILE_TIDS="CRE-62" fleet_reconcile_orphans "$ws" "$queue_file" "" 2>&1
+  )
+
+  if grep -q '"tid":"CRE-61"' "$dead_letter_file" 2>/dev/null ||
+    grep -q '|META|dead-letter|' "${ws}/CRE-61-pipeline.log"; then
+    echo "dead-lettered behind the flow lock: $out" >&2
+    return 1
+  fi
+  [ "$(grep -c 'CRE-61 — not restartable now (.*), left alone' <<<"$out")" = "2" ] || {
+    echo "expected two left-alone lines for CRE-61, got: $out" >&2
+    return 1
+  }
+  grep -q '"tid":"CRE-62"' "$dead_letter_file" 2>/dev/null &&
+    grep -q '|META|dead-letter|warn|reason=orphaned-after-max-restarts' "${ws}/CRE-62-pipeline.log" || {
+    echo "auto-restart off, at the cap, not dead-lettered: $out" >&2
+    return 1
+  }
+  return 0
+}
+
 test_at_cap_dead_lettered_not_reenqueued() {
   local ws
   ws=$(_setup_workspace)
@@ -1376,6 +1421,7 @@ _run "live worker process skipped" test_live_worker_process_skipped
 _run "auto-restart default enabled" test_auto_restart_default_enabled
 _run "auto-restart disabled skipped with reason" test_auto_restart_disabled_skipped_with_reason
 _run "at cap dead-lettered not re-enqueued" test_at_cap_dead_lettered_not_reenqueued
+_run "at the cap with the flow lock held is not dead-lettered" test_at_cap_with_the_flow_lock_held_is_not_dead_lettered
 _run "dead-letter reason: EXEC silent exit signature" test_dead_letter_reason_exec_silent_exit_signature
 _run "dead-letter reason: generic crash not relabeled" test_dead_letter_reason_generic_crash_not_relabeled
 _run "dead-letter reason: closed EXEC step not relabeled" test_dead_letter_reason_completed_exec_step_not_relabeled

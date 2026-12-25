@@ -467,6 +467,94 @@ for fn in \
   _run "$fn" "$fn"
 done
 
+# ── The stand-in for a missing or too old worker-zone.sh ───────────────────────
+# fleet-dashboard.sh defines `_wz_absent` and `wz_view` itself when no worker-zone.sh
+# with `_wz_deployment` is beside it: "the plain commands stand in; with a
+# deployment file they refuse". The file is sourced through a link in a
+# folder that holds nothing else (or an older worker-zone.sh): every fleet
+# script carries the same generated loader and the last one sourced wins, so
+# only alone is it this file's copy that answers. The stand-in reads
+# the fixed path /etc/fleet-controller/deployment.json, so the probe's own
+# `[` sends a test of that one path to a scratch file; every other test is
+# the builtin. Nothing under /etc is read or written. HOME is a scratch folder
+# with no synced scripts, and no ticket-auto-pipeline checkout is beside the
+# link, so no later `source` finds a whole worker-zone.sh either.
+_wz_fallback_probe() { # <old|none>: prints one line per case
+  local d rc=0
+  d=$(mktemp -d)
+  mkdir "$d/lib" "$d/home"
+  ln -s "$LIB_DIR/fleet-dashboard.sh" "$d/lib/"
+  if [ "$1" = old ]; then
+    printf '%s\n' 'wz_view() { _WZ_PATH="old:$1"; }' >"$d/lib/worker-zone.sh"
+  fi
+  cat >"$d/probe.sh" <<'PROBE'
+dep="$1/deployment.json"
+function [ {
+  if builtin [ "${2:-}" = /etc/fleet-controller/deployment.json ]; then
+    builtin [ "$1" "$dep" ]
+  else
+    builtin [ "$@"
+  fi
+}
+source "$1/lib/$2" >/dev/null 2>&1
+set +e
+if declare -f _wz_deployment >/dev/null 2>&1; then echo "loaded=real"; else echo "loaded=stand-in"; fi
+one() {
+  local rc=0
+  _WZ_PATH=unset
+  wz_view /some/X 2>"$1/err" || rc=$?
+  echo "$2: rc=$rc path=$_WZ_PATH err=$(cat "$1/err")"
+}
+one "$1" absent
+wz_on; echo "on: rc=$?"
+: >"$dep"
+one "$1" file
+wz_on; echo "on: rc=$?"
+rm -f "$dep"
+ln -s /nonexistent/deployment.json "$dep"
+one "$1" link
+PROBE
+  env -u CLAUDE_SKILLS_LIB -u FLEET_SCRIPT_ROOT HOME="$d/home" TICKET_LIB_SYNC_CHECK=off \
+    bash "$d/probe.sh" "$d" fleet-dashboard.sh 2>&1 || rc=$?
+  echo "probe rc=$rc"
+  rm -rf "$d"
+}
+
+_wz_fallback_expect() {
+  cat <<'WANT'
+loaded=stand-in
+absent: rc=0 path=/some/X err=
+on: rc=1
+file: rc=1 path=/dev/null/refused err=worker-zone.sh is missing or too old in a two-user deployment; refused: /some/X
+on: rc=0
+link: rc=1 path=/dev/null/refused err=worker-zone.sh is missing or too old in a two-user deployment; refused: /some/X
+probe rc=0
+WANT
+}
+
+test_wz_fallback_refuses_only_with_a_deployment_file() {
+  local got
+  got=$(_wz_fallback_probe none)
+  [ "$got" = "$(_wz_fallback_expect)" ] || {
+    echo "no worker-zone.sh: $got" >&2
+    return 1
+  }
+}
+
+test_wz_fallback_replaces_an_older_worker_zone() {
+  local got
+  got=$(_wz_fallback_probe old)
+  [ "$got" = "$(_wz_fallback_expect)" ] || {
+    echo "older worker-zone.sh: $got" >&2
+    return 1
+  }
+}
+for fn in test_wz_fallback_refuses_only_with_a_deployment_file \
+  test_wz_fallback_replaces_an_older_worker_zone; do
+  [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
+  _run "$fn" "$fn"
+done
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ] || exit 1

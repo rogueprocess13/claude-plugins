@@ -7200,6 +7200,32 @@ class ScoreExportSweepTest(unittest.TestCase):
                         side_effect=subprocess.TimeoutExpired(cmd='x', timeout=60)):
             sup._score_export_sweep()  # must not raise
 
+    def test_what_the_script_says_on_stderr_is_printed(self):
+        """A score that was not sent is named in fleetd's own log."""
+        import contextlib
+        import io
+        from unittest import mock
+
+        sup = self._make_supervisor()
+        said = (b'run-score-export: run scores of R-1 not sent (HTTP 503), '
+                b'try 1 of 3\n\n' + b'\n'.join(
+                    b'run-score-export: line %d' % i for i in range(40)))
+        for stderr, lines in ((said, 20), (b'', 0), (None, 0),
+                              (b'\xff\xfe not text\n', 1)):
+            done = subprocess.CompletedProcess([], 0, b'', stderr)
+            out = io.StringIO()
+            with mock.patch.object(Path, 'is_file', return_value=True), \
+                 mock.patch('subprocess.run', return_value=done), \
+                 contextlib.redirect_stderr(out):
+                sup._score_export_sweep()  # must not raise
+            printed = [ln for ln in out.getvalue().splitlines()
+                       if 'score export: ' in ln]
+            self.assertEqual(len(printed), lines, out.getvalue())
+            if stderr is said:
+                self.assertIn('score export: run-score-export: run scores '
+                              'of R-1 not sent (HTTP 503), try 1 of 3',
+                              printed[0])
+
     def test_the_real_script_runs_cleanly_with_no_credentials(self):
         """Not a mock — the actual shipped script, actual subprocess, no
         FLEET_SCORE_EXPORT_ENABLE/credentials set. Proves the no-credentials

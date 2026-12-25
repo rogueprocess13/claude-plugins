@@ -403,7 +403,8 @@ for q in d.get('questions', []):
 # ARTIFACT, ADVERSARIAL_BLOCKED, *_EXHAUSTED, BRANCH_DIRECTIVE_INVALID, and
 # every other of the ~14 gate-stop codes alike — stops cleanly and waits for
 # a human, exactly like a human-hold does. `fleet-detect.sh`'s
-# `detect_phase_failures` classifies every one of them severity 1 (see
+# `detect_phase_failures` classifies every one of them severity 1 but
+# `PR_REVIEW_VERDICT_UNPARSEABLE`, which is retryable and severity 3 (see
 # CLAUDE.md's severity table), and `fleet-monitor.sh`'s intervention loop
 # only acts at severity >= 2 — so, unlike a hold (which gets an explicit
 # notify carve-out despite its own severity being hard-capped at 1, see

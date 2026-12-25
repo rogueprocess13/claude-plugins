@@ -89,7 +89,7 @@ Epic-scoped stop: purge that epic's spawn-queue entries, escalate-kill its runni
 
 - Single implementation in `fleet_dispatch_initiative`'s sibling `fleet_stop_initiative` (fleet-dispatch.sh) — `POST /stop` shells out to the same function
 - Kills via `fleet_kill_pipeline`'s verified escalation (stop-files → grace → SIGTERM → SIGKILL, PID-reuse guard)
-- **Purges by reason AND by child**: queue entries matching `planned-dispatch from {epic}` or `campaign-resume from {epic}` (or whose tid is one of the epic's Linear-resolved children) are purged; the same alternation matches running workers for the kill
+- **Purges by reason AND by child**: queue entries matching `planned-dispatch from {epic}` or `campaign-resume from {epic}` (or whose tid is one of the epic's Linear-resolved children) are purged; the same rule kills workers (child: tracker list only)
 - **Pins every child that could otherwise resume**: the stop-file's `tickets` array includes purged entries, killed workers, AND every child whose pipeline log classifies incomplete — a stop with an empty queue and no live workers still pins its mid-flight children (a failed children query degrades with a warning, never aborts the stop)
 - The stop-file pins stopped tickets against fleetd's startup reconciliation
 - Only an explicit resume (`dispatch --resume` or `POST /dispatch {"resume": true}`) clears it

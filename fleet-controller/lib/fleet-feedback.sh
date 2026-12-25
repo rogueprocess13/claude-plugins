@@ -217,7 +217,7 @@ fleet_aggregate_feedback() {
     # entry — a gate-stopped ticket never reaches implement, so it never
     # writes one, and is the exact case this scan exists to surface.
     local gate_stop_lines gate_stop_n verify_notuser_n
-    gate_stop_lines=$(command grep '|META|gate-stop|fail|TICKET_NOT_READY' "$log_view" 2>/dev/null || true)
+    gate_stop_lines=$(command grep -a '|META|gate-stop|fail|TICKET_NOT_READY' "$log_view" 2>/dev/null || true)
     gate_stop_n=$(printf '%s\n' "$gate_stop_lines" | grep -c . 2>/dev/null || true)
     [ -z "$gate_stop_n" ] && gate_stop_n=0
     verify_notuser_n=$(command grep -c '|VERIFY|pre-flight|fail|No test user found' "$log_view" 2>/dev/null || true)
@@ -250,7 +250,11 @@ fleet_aggregate_feedback() {
       local codes_json="{}"
       if [ "$gate_stop_n" -gt 0 ]; then
         local all_codes
-        all_codes=$(printf '%s\n' "$gate_stop_lines" | sed 's/.*TICKET_NOT_READY — //' | tr ',' '\n' | sed '/^$/d')
+        # A line with no " — " (no script writes it) has no code list: it
+        # counts under `unknown`, the writer's own word for a stop with no
+        # codes, never with the log line as its key. LC_ALL=C: `.*` then
+        # also takes a byte that is not text.
+        all_codes=$(printf '%s\n' "$gate_stop_lines" | LC_ALL=C sed '/TICKET_NOT_READY — /!s/.*/unknown/; s/.*TICKET_NOT_READY — //' | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; /^$/d')
         codes_json=$(printf '%s\n' "$all_codes" | jq -Rsc '
           split("\n") | map(select(length > 0))
           | reduce .[] as $c ({}; .[$c] = ((.[$c] // 0) + 1))
@@ -389,6 +393,8 @@ fleet_aggregate_feedback() {
 
     local exploration_insufficient_ratio=0
     [ "$ticket_count" -gt 0 ] 2>/dev/null && exploration_insufficient_ratio=$(echo "scale=2; $exploration_insufficient_count / $ticket_count" | bc 2>/dev/null || echo "0")
+    # bc prints a value below 1 as ".50", which is not a JSON number.
+    case "$exploration_insufficient_ratio" in .*) exploration_insufficient_ratio="0${exploration_insufficient_ratio}" ;; esac
 
     # readiness-feedback-loop: present on every written file, empty object
     # (not an absent key) when this initiative has no readiness-gap signal.

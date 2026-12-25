@@ -12,9 +12,9 @@ Four installable plugins. Install only what you need — they work standalone an
 
 | Plugin | Version | What it does |
 |--------|---------|--------------|
-| [`ticket-auto-pipeline`](ticket-auto-pipeline/README.md) | 0.230.9 | **The core.** Takes a Linear ticket and appraises, implements, verifies, and merges it with zero user input. 20+ slash commands, state-machine flow control, deterministic safety gates. |
-| [`ticket-planner`](ticket-planner/README.md) | 0.97.2 | **Upstream of the core.** Turns a one-sentence business idea into dependency-ordered, ready-to-execute tickets across 11 planning phases. Supports grill-me validated intent files as optional pre-flight gate. |
-| [`fleet-controller`](fleet-controller/README.md) | 0.146.9 | **Above the core.** Dispatches planned tickets, monitors every running pipeline via 19 detection engines, kills and restarts stuck runs, feeds results back to the planner. Bash-only. |
+| [`ticket-auto-pipeline`](ticket-auto-pipeline/README.md) | 0.230.10 | **The core.** Takes a Linear ticket and appraises, implements, verifies, and merges it with zero user input. 20+ slash commands, state-machine flow control, deterministic safety gates. |
+| [`ticket-planner`](ticket-planner/README.md) | 0.97.3 | **Upstream of the core.** Turns a one-sentence business idea into dependency-ordered, ready-to-execute tickets across 11 planning phases. Supports grill-me validated intent files as optional pre-flight gate. |
+| [`fleet-controller`](fleet-controller/README.md) | 0.146.10 | **Above the core.** Dispatches planned tickets, monitors every running pipeline via 19 detection engines, kills and restarts stuck runs, feeds results back to the planner. Bash-only. |
 | [`grill-me`](grill-me/README.md) | 0.9.1 | **Before the core.** Pre-work readiness gate — assesses ideas against profile-driven dimensions, asks ranked clarification questions, and produces tamper-evident sealed Validated Business Intent documents. |
 
 ---
@@ -222,7 +222,7 @@ Then execute them:
 /fleet-controller dispatch INIT-42   # queue the planned tickets
 ```
 
-Queued tickets run only under fleetd with spawning on (`FLEETD_SPAWN_ENABLED=1 python -m fleet-controller.fleetd --state-dir <workspace>/logs`, see the [fleet-controller README](fleet-controller/README.md#fleetd--the-supervisor-daemon)). `/fleet-controller monitor` detects and intervenes, but it does not start workers.
+Queued tickets run only under fleetd with spawning on (`FLEETD_SPAWN_ENABLED=1 bash fleet-controller/bin/fleetd-start.sh --state-dir <workspace>/logs`, see the [fleet-controller README](fleet-controller/README.md#fleetd--the-supervisor-daemon)). `/fleet-controller monitor` detects and intervenes, but it does not start workers.
 
 Details: [ticket-planner README](ticket-planner/README.md) · [fleet-controller README](fleet-controller/README.md).
 
