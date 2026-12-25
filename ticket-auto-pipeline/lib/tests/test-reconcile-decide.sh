@@ -189,6 +189,37 @@ _check "missing --comments -> hold reconcile_decide_error" \
 bash "$DECIDE" --notes "$TMP/answered.md" >/dev/null 2>&1
 _check "missing --comments still exits 2" "2" "$?"
 
+# A notes file that is not given, not there or not a file is a bad argument: the open questions are not known, so the decision is hold, never
+# "0 open questions".
+_check "notes file not there -> hold reconcile_decide_error" \
+  "OPEN_QUESTIONS=0 RECONCILE_DECISION=hold HOLD_REASON=reconcile_decide_error" \
+  "$(_decide --notes "$TMP/no-such-notes.md" --comments 0)"
+
+bash "$DECIDE" --notes "$TMP/no-such-notes.md" --comments 0 >/dev/null 2>&1
+_check "notes file not there exits 2" "2" "$?"
+
+_check "no --notes -> hold reconcile_decide_error" \
+  "OPEN_QUESTIONS=0 RECONCILE_DECISION=hold HOLD_REASON=reconcile_decide_error" \
+  "$(_decide --comments 0)"
+
+_check "notes file not there, answer-only comment -> hold, not clean-recorded" \
+  "OPEN_QUESTIONS=0 RECONCILE_DECISION=hold HOLD_REASON=reconcile_decide_error" \
+  "$(_decide --notes "$TMP/no-such-notes.md" --comments 1 --new-input 0)"
+
+mkdir -p "$TMP/notes-dir.md"
+_check "--notes names a folder -> hold reconcile_decide_error" \
+  "OPEN_QUESTIONS=0 RECONCILE_DECISION=hold HOLD_REASON=reconcile_decide_error" \
+  "$(_decide --notes "$TMP/notes-dir.md" --comments 0)"
+
+if [ "$(id -u)" -ne 0 ]; then
+  cp "$TMP/open.md" "$TMP/locked.md"
+  chmod 000 "$TMP/locked.md"
+  _check "notes file not readable -> hold (the count is never 0)" \
+    "OPEN_QUESTIONS=1 RECONCILE_DECISION=hold HOLD_REASON=unanswered_questions" \
+    "$(_decide --notes "$TMP/locked.md" --comments 0)"
+  chmod 600 "$TMP/locked.md"
+fi
+
 if grep -q 'adds behaviour, a field, a role or an AC is new-input' "$SKILL"; then
   _check "SKILL.md: an answer that adds scope is new-input" ok ok
 else

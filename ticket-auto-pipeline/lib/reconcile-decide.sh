@@ -38,7 +38,8 @@
 #                     reconcile boundary past them) WITHOUT re-claim, then pass
 #     clean           nothing to record, pass
 #   HOLD_REASON=unanswered_questions | unprocessed_comments | both joined by +
-#               | reconcile_decide_error (bad or missing arguments)
+#               | reconcile_decide_error (bad or missing arguments; a notes
+#                 file that is not given or not there is one)
 #
 # Exit: 0 decided, 2 usage (still prints a hold decision, never fails open).
 
@@ -75,6 +76,9 @@ case "$new_input" in *[!0-9]*) _rd_error "--new-input must be a count, got '${ne
 # A new-input count above the total means the total is wrong, not the
 # new-input count: raise the total (never lower the new-input count).
 [ "$new_input" -le "$comments" ] || comments="$new_input"
+# No notes file: the open questions are not known, and that is never 0.
+[ -n "$notes" ] || _rd_error "--notes is missing"
+[ -f "$notes" ] || _rd_error "--notes '${notes}' is not a file"
 
 open=0
 if [ -n "$notes" ] && [ -f "$notes" ]; then
