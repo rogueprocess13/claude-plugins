@@ -272,8 +272,11 @@ class StartBook:
                 self._since = _now_iso(self._now())
                 self._rows = {}
             else:
+                # The file is gone: it holds nothing, so the next
+                # `keep_since` writes `since` again.
                 self._rows = {}
                 self._seen = None
+                self._kept = False
             return
         got = worker_file.read_json_path(self.path, _FILE_LIMIT)
         data = got.data if got.ok else None

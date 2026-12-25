@@ -363,6 +363,20 @@ class Book(unittest.TestCase):
         self.assertEqual(json.loads(self.path.read_text())['rows'], {})
         self.assertIsNone(book.row_of(TID))
 
+    def test_a_removed_file_is_written_again_with_the_same_since(self):
+        book = self.book()
+        self.assertTrue(book.keep_since())
+        since = json.loads(self.path.read_text())['since']
+        self.path.unlink()
+        self.clock[0] += 600
+        self.assertIsNone(book.row_of(TID))     # reads again: no file
+        self.assertFalse(book.kept)
+        self.assertTrue(book.keep_since())
+        self.assertEqual(json.loads(self.path.read_text()),
+                         {'version': 1, 'since': since, 'rows': {}})
+        # A fleetd that starts now reads that `since`, not its own clock.
+        self.assertEqual(self.book().since(), since)
+
     def test_read_again_only_when_it_changed(self):
         book = self.book()
         book.record_start(TID, 1, TS, None, 3)
