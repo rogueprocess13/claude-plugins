@@ -864,10 +864,12 @@ When an initiative carries the `Regenerate` flag (set to `true` in the Planner C
 
 1. Reads aggregated feedback JSONs from `{initiative_dir}/feedback/`.
 2. Computes confidence drift from predicted vs actual outcomes.
-3. Regenerates tickets still in `Backlog` and not present in the spawn queue.
+3. Regenerates tickets still in `Backlog` and not dispatched. `planner_replan_eligible_tickets` reads this from each created ticket's local manifest: `dispatch` is not `true` and `stage` is absent or `Backlog`. A ticket whose manifest cannot be read is left unchanged.
 4. Dispatched, in-progress, and completed tickets are left unchanged and reported as such.
 5. Validates the regenerated dependency set remains acyclic.
 6. Aggregates each feedback file's `summary.readiness_gaps` (`planner_readiness_gaps_compute`) into a `META|replan-readiness-gaps` entry. Report-only: it surfaces gate-stop and no-test-user patterns from fleet-controller's readiness-gap scan, and never feeds confidence adjustment, ticket selection or dependency validation.
+
+Replan mode is run by the skill's agent from the steps in SKILL.md. No script calls `planner_drift_compute` or `planner_replan_eligible_tickets`; the agent runs them, or does their work by hand.
 
 **Regenerate is an explicit flag, not a default.** Reading feedback on every re-plan would make planner output depend on execution history in ways that are hard to reason about. Requiring the flag makes feedback ingestion a deliberate act with a visible trigger.
 

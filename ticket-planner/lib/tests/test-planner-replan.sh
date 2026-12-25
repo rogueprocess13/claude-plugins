@@ -164,13 +164,29 @@ else
   fail "no intent files → eligible empty" "got $eligible"
 fi
 
+# The fixtures below are written by the real writers: the planner's
+# write_ticket_manifest at ticket creation, fleet's stamp_ticket_dispatch at
+# dispatch and flow.sh's set_ticket_stage at a transition (all in
+# ticket-auto-pipeline/lib/manifest-write.sh). After `--create` a ticket's
+# manifest is under its epic's folder, here CRE-900.
+source "${LIB_DIR}/planner-plugin-cache.sh"
+# shellcheck source=/dev/null
+source "$(planner_pipeline_lib_path manifest-write.sh)"
+export REPOS_ROOT
+
+# _created_ticket <INIT> <TID> [no-manifest]: the intent file of a created
+# ticket and, unless told otherwise, its manifest as the planner writes it.
+_created_ticket() {
+  local dir="${TMPDIR}/.ticket-auto/initiatives/${1}/.intents"
+  mkdir -p "$dir"
+  printf '{"entity_key":"ticket-%s","entity_type":"ticket","phase":"TicketGen","status":"created","linear_id":"%s"}\n' \
+    "$2" "$2" >"${dir}/ticket-${2}.json"
+  [ "${3:-}" = "no-manifest" ] || write_ticket_manifest "$2" "CRE-900" "feature" '[]' >/dev/null
+}
+
 echo "--- 2b: undispatched backlog tickets are eligible ---"
 init_dir="${TMPDIR}/.ticket-auto/initiatives/INIT-SCOPE"
-mkdir -p "${init_dir}/.intents"
-# Create an intent for a created-but-undispatched ticket
-cat >"${init_dir}/.intents/ticket-CRE-10.json" <<'EOF'
-{"entity_key":"ticket-CRE-10","entity_type":"ticket","phase":"TicketGen","status":"created","linear_id":"CRE-10"}
-EOF
+_created_ticket "INIT-SCOPE" "CRE-10"
 
 eligible=$(planner_replan_eligible_tickets "INIT-SCOPE")
 if echo "$eligible" | jq -e 'length == 1' >/dev/null 2>&1; then
@@ -179,18 +195,12 @@ else
   fail "undispatched created ticket → eligible" "got $eligible"
 fi
 
-echo "--- 2c: dispatched ticket (in spawn queue) is excluded ---"
-# Simulate a ticket in the spawn queue
-spawn_dir="${TMPDIR}/.ticket-auto/spawn-queue"
-mkdir -p "$spawn_dir"
-echo '{"tid":"CRE-11","generation":1}' >"${spawn_dir}/queue.jsonl"
-
-cat >"${init_dir}/.intents/ticket-CRE-11.json" <<'EOF'
-{"entity_key":"ticket-CRE-11","entity_type":"ticket","phase":"TicketGen","status":"created","linear_id":"CRE-11"}
-EOF
+echo "--- 2c: dispatched ticket (dispatch stamp in its manifest) is excluded ---"
+_created_ticket "INIT-SCOPE" "CRE-11"
+stamp_ticket_dispatch "CRE-11"
 
 eligible=$(planner_replan_eligible_tickets "INIT-SCOPE")
-# CRE-11 should be excluded (in spawn queue), only CRE-10 remains
+# CRE-11 should be excluded (dispatched), only CRE-10 remains
 if echo "$eligible" | jq -e 'length == 1' >/dev/null 2>&1; then
   if echo "$eligible" | jq -e '.[0] == "ticket-CRE-10"' >/dev/null 2>&1; then
     pass "dispatched ticket CRE-11 excluded → only CRE-10 eligible"
@@ -201,17 +211,13 @@ else
   fail "dispatched ticket excluded → 1 remaining" "got count=$(echo "$eligible" | jq length)"
 fi
 
-echo "--- 2d: in-progress ticket (has pipeline dir) is excluded ---"
-# Simulate a ticket with an active pipeline directory
-pipeline_dir="${TMPDIR}/.ticket-auto/pipelines/CRE-12--test-feature"
-mkdir -p "$pipeline_dir"
-
-cat >"${init_dir}/.intents/ticket-CRE-12.json" <<'EOF'
-{"entity_key":"ticket-CRE-12","entity_type":"ticket","phase":"TicketGen","status":"created","linear_id":"CRE-12"}
-EOF
+echo "--- 2d: in-progress ticket (manifest stage past Backlog) is excluded ---"
+# A ticket a person started by hand: never dispatched, stage moved on.
+_created_ticket "INIT-SCOPE" "CRE-12"
+set_ticket_stage "CRE-12" "In Progress"
 
 eligible=$(planner_replan_eligible_tickets "INIT-SCOPE")
-# CRE-11 (dispatched) and CRE-12 (pipeline) excluded, only CRE-10 remains
+# CRE-11 (dispatched) and CRE-12 (in progress) excluded, only CRE-10 remains
 if echo "$eligible" | jq -e 'length == 1' >/dev/null 2>&1; then
   if echo "$eligible" | jq -e '.[0] == "ticket-CRE-10"' >/dev/null 2>&1; then
     pass "in-progress ticket CRE-12 excluded → only CRE-10 eligible"
@@ -237,27 +243,75 @@ fi
 
 echo "--- 2f: all tickets in-flight → eligible is empty ---"
 planner_state_init "INIT-ALL-FLIGHT" "all in flight"
-init_dir="${TMPDIR}/.ticket-auto/initiatives/INIT-ALL-FLIGHT"
-mkdir -p "${init_dir}/.intents"
-
-# All tickets are either dispatched or in progress
 for i in 20 21 22; do
-  cat >"${init_dir}/.intents/ticket-CRE-${i}.json" <<EOF
-{"entity_key":"ticket-CRE-${i}","entity_type":"ticket","phase":"TicketGen","status":"created","linear_id":"CRE-${i}"}
-EOF
+  _created_ticket "INIT-ALL-FLIGHT" "CRE-${i}"
 done
-# CRE-20: in pipeline (in progress)
-mkdir -p "${TMPDIR}/.ticket-auto/pipelines/CRE-20--feature-a"
-# CRE-21: in spawn queue (dispatched)
-echo '{"tid":"CRE-21","generation":1}' >>"${spawn_dir}/queue.jsonl"
-# CRE-22: also in spawn queue
-echo '{"tid":"CRE-22","generation":1}' >>"${spawn_dir}/queue.jsonl"
+# CRE-20: merged and Done, dispatched long ago
+stamp_ticket_dispatch "CRE-20"
+set_ticket_stage "CRE-20" "Done"
+# CRE-21: dispatched, not started yet
+stamp_ticket_dispatch "CRE-21"
+# CRE-22: in review
+set_ticket_stage "CRE-22" "Review"
 
 eligible=$(planner_replan_eligible_tickets "INIT-ALL-FLIGHT")
 if [ "$eligible" = "[]" ]; then
   pass "all tickets in-flight → eligible is empty"
 else
   fail "all tickets in-flight → eligible empty" "got $eligible"
+fi
+
+echo "--- 2g: a ticket id that is the start of a dispatched one stays eligible ---"
+planner_state_init "INIT-PREFIX" "id prefix"
+_created_ticket "INIT-PREFIX" "CRE-1"
+set_ticket_stage "CRE-1" "Backlog"
+_created_ticket "INIT-PREFIX" "CRE-19"
+stamp_ticket_dispatch "CRE-19"
+
+eligible=$(planner_replan_eligible_tickets "INIT-PREFIX")
+if [ "$(echo "$eligible" | jq -c .)" = '["ticket-CRE-1"]' ]; then
+  pass "CRE-19 dispatched, CRE-1 in Backlog → only CRE-1 eligible"
+else
+  fail "CRE-19 dispatched, CRE-1 in Backlog" "got $eligible"
+fi
+
+echo "--- 2h: a created ticket with no readable manifest is not eligible ---"
+# Nothing shows that it is still in Backlog and not dispatched.
+planner_state_init "INIT-NOMANIFEST" "no manifest"
+_created_ticket "INIT-NOMANIFEST" "CRE-40" no-manifest
+_created_ticket "INIT-NOMANIFEST" "CRE-41"
+printf '{not json' >"$(get_ticket_manifest_path "CRE-41")"
+
+eligible=$(planner_replan_eligible_tickets "INIT-NOMANIFEST" 2>/dev/null)
+if [ "$eligible" = "[]" ]; then
+  pass "no manifest and a malformed manifest → not eligible"
+else
+  fail "no manifest and a malformed manifest → not eligible" "got $eligible"
+fi
+
+echo "--- 2i: the manifest reader is loaded by the function itself ---"
+# A caller that sourced planner-replan.sh alone, as the header allows.
+eligible=$(
+  unset -f get_ticket_manifest_field planner_pipeline_lib_path
+  planner_replan_eligible_tickets "INIT-PREFIX"
+)
+if [ "$(echo "$eligible" | jq -c .)" = '["ticket-CRE-1"]' ]; then
+  pass "reader not loaded yet → loaded, same answer"
+else
+  fail "reader not loaded yet → loaded, same answer" "got $eligible"
+fi
+
+echo "--- 2j: no manifest reader installed → nothing is eligible, exit 1 ---"
+rc=0
+eligible=$(
+  unset -f get_ticket_manifest_field
+  planner_pipeline_lib_path() { return 1; }
+  planner_replan_eligible_tickets "INIT-PREFIX" 2>/dev/null
+) || rc=$?
+if [ "$eligible" = "[]" ] && [ "$rc" -eq 1 ]; then
+  pass "no reader → [] and exit 1"
+else
+  fail "no reader → [] and exit 1" "got rc=$rc $eligible"
 fi
 
 # ═══════════════════════════════════════════════════════════════════════════════

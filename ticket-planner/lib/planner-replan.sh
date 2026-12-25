@@ -320,8 +320,15 @@ planner_readiness_gaps_summarize() {
 # Only undispatched Backlog tickets are eligible — dispatched, in-progress,
 # and completed tickets are left unchanged.
 #
+# "Dispatched" and "past Backlog" are read from the ticket's local manifest
+# (ticket-auto-pipeline's manifest-read.sh): `dispatch` is stamped true at
+# dispatch and never reverts, and `stage` is absent or Backlog until the
+# ticket's first transition. A created ticket whose manifest cannot be read is
+# not known to be in Backlog, so it is not eligible.
+#
 # Usage: planner_replan_eligible_tickets <initiative_id>
-# Returns: JSON array of eligible ticket entity keys.
+# Returns: JSON array of eligible ticket entity keys. 1, with `[]`, when the
+# manifest reader is not installed.
 planner_replan_eligible_tickets() {
   local initiative_id="$1"
   local intents_dir
@@ -330,6 +337,16 @@ planner_replan_eligible_tickets() {
   if [ ! -d "$intents_dir" ]; then
     echo "[]"
     return 0
+  fi
+
+  local reader=""
+  _source_if_missing "planner_pipeline_lib_path" "${_PLANNER_REPLAN_LIB_DIR}/planner-plugin-cache.sh" || true
+  reader=$(planner_pipeline_lib_path manifest-read.sh 2>/dev/null) || reader=""
+  _source_if_missing "get_ticket_manifest_field" "$reader" || true
+  if ! declare -f get_ticket_manifest_field >/dev/null 2>&1; then
+    echo "planner-replan: manifest-read.sh not found (install ticket-auto-pipeline): no ticket is eligible" >&2
+    echo "[]"
+    return 1
   fi
 
   # List all ticket intent files that are in "created" status
@@ -346,23 +363,13 @@ planner_replan_eligible_tickets() {
       continue
     fi
 
-    # Check if this ticket is already dispatched (in spawn queue)
-    # The spawn queue lives under fleet-controller's state dir
-    local spawn_dir="${REPOS_ROOT:-${HOME}/repos}/.ticket-auto/spawn-queue"
-    if [ -d "$spawn_dir" ]; then
-      if grep -qr "$linear_id" "$spawn_dir" 2>/dev/null; then
-        continue # Already dispatched — skip
-      fi
-    fi
-
-    # Check if the ticket has moved past Backlog via pipeline log
-    # Look for pipeline log files matching this ticket ID
-    local pipeline_dir="${REPOS_ROOT:-${HOME}/repos}/.ticket-auto/pipelines"
-    if [ -d "$pipeline_dir" ]; then
-      if find "$pipeline_dir" -name "${linear_id}--*" -type d 2>/dev/null | grep -q .; then
-        continue # Has a pipeline directory — in progress or completed
-      fi
-    fi
+    # Dispatched, in progress or done: the manifest says so. A read that
+    # fails (no manifest, malformed, refused) leaves the ticket alone.
+    local dispatch stage
+    dispatch=$(get_ticket_manifest_field "$linear_id" dispatch 2>/dev/null) || continue
+    stage=$(get_ticket_manifest_field "$linear_id" stage 2>/dev/null) || continue
+    [ "$dispatch" != "true" ] || continue
+    [ -z "$stage" ] || [ "$stage" = "Backlog" ] || continue
 
     # This ticket is eligible
     echo "$entity_key"
