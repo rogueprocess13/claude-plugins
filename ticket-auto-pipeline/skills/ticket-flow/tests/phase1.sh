@@ -1164,6 +1164,44 @@ test_flow_approval_clear_failure_applies_nothing() {
   [ "$bad" -eq 0 ]
 }
 
+# The clear worked and the transition write then failed: the trigger is
+# refused as before (exit 1), and the log says the approval is gone and must
+# be given again. Without a cleared approval that second line is not written.
+test_flow_transition_failure_after_clear_is_logged() {
+  local tmpdir manifest log rc approved had n bad=0
+  for had in yes no; do
+    tmpdir=$(mktemp -d)
+    mkdir -p "$tmpdir/logs" "$tmpdir/lib"
+    _flow_seed_manifest "$tmpdir/repos" WIL-99
+    manifest=$(_flow_manifest_path "$tmpdir/repos" WIL-99)
+    _flow_set_manifest_field "$manifest" '.stage = "Ready"'
+    [ "$had" = no ] || _flow_set_manifest_field "$manifest" '.approved = true | .approval_provenance = "human"'
+    ln -s "$PLUGIN_DIR/skills" "$tmpdir/skills"
+    local f
+    for f in "$PLUGIN_DIR"/lib/*; do
+      ln -s "$f" "$tmpdir/lib/$(basename "$f")"
+    done
+    rm -f "$tmpdir/lib/manifest-write.sh"
+    printf 'source "%s/lib/manifest-write.sh"\nset_ticket_transition() { return 1; }\n' "$PLUGIN_DIR" \
+      >"$tmpdir/lib/manifest-write.sh"
+    log="$tmpdir/logs/WIL-99-pipeline.log"
+    rc=0
+    env -u FLEET_WORKER_PID -u FLEET_GENERATION FLEET_FENCE_ENFORCE=false FLEET_BOARD_DRIVERS=none \
+      CLAUDE_SKILLS_LIB="$tmpdir/lib" LOG_FILE="$log" TICKET_FLOW_LOCK_DIR="$tmpdir/logs" \
+      REPOS_ROOT="$tmpdir/repos" FLEET_PIPELINE_LOG_DIR="$tmpdir/logs" \
+      "$FLOW_SH" WIL-99 re-claim >/dev/null 2>&1 || rc=$?
+    approved=$(jq -r '.approved // empty' "$manifest" 2>/dev/null)
+    n=$(grep -c '|META|flow-warn|warn|APPROVAL_CLEARED_NOT_APPLIED trigger=re-claim ' "$log" 2>/dev/null) || n=0
+    if [ "$rc" -ne 1 ] || [ -n "$approved" ] || ! grep -q 'MANIFEST_WRITE_FAILED' "$log" 2>/dev/null ||
+      { [ "$had" = yes ] && [ "$n" != 1 ]; } || { [ "$had" = no ] && [ "$n" != 0 ]; }; then
+      echo "approval=$had: rc=$rc approved=$approved cleared-lines=$n"
+      bad=1
+    fi
+    rm -rf "$tmpdir"
+  done
+  [ "$bad" -eq 0 ]
+}
+
 # An approval that could not be written is no approval: the transition
 # stands (the gates hold an unapproved ticket) and the log says so.
 test_flow_approval_write_failure_is_logged() {
@@ -2570,6 +2608,7 @@ for fn in \
   test_state_machine_single_source \
   test_flow_verdict_gate_blocks_trailing_fail \
   test_flow_approval_clear_failure_applies_nothing \
+  test_flow_transition_failure_after_clear_is_logged \
   test_flow_approval_write_failure_is_logged \
   test_flow_verdict_gate_override_bypasses \
   test_flow_override_refused_in_a_fleet_worker \

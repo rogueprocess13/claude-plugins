@@ -271,7 +271,10 @@ _ensure_manifest() {
 # approval BEFORE the transition is written, and a clear that fails refuses
 # the trigger: exit 1, `META|flow-refused|fail|APPROVAL_CLEAR_FAILED`, the
 # stage, flags, rev and outbox untouched. A caller reads exit 1 as "nothing
-# applied" and may retry. Cleared first, a crash between the two writes
+# applied" and may retry. When the clear works and the transition write
+# then fails (exit 1, MANIFEST_WRITE_FAILED), the approval stays cleared and
+# `META|flow-warn|warn|APPROVAL_CLEARED_NOT_APPLIED` says it must be given
+# again. Cleared first, a crash between the two writes
 # leaves a ticket with no approval, which the gates hold; cleared second, it
 # left a moved ticket that still read approved.
 #   cancel (GitHub #770): a retired ticket carries no approval.
@@ -286,9 +289,16 @@ _clear_approval_first() {
   esac
   ! $IS_EPIC || return 0
   declare -f set_ticket_approval >/dev/null 2>&1 || return 0
+  # Was there an approval to lose? Read before the clear, for the log line
+  # of a transition write that fails after it (below).
+  if declare -f get_ticket_manifest_field >/dev/null 2>&1 &&
+    [ "$(get_ticket_manifest_field "$TICKET_ID" approved 2>/dev/null || true)" = "true" ]; then
+    _APPROVAL_WAS_CLEARED=true
+  fi
   local _rc=0
   set_ticket_approval "$TICKET_ID" false 2>/dev/null || _rc=$?
   [ "$_rc" -ne 0 ] || return 0
+  _APPROVAL_WAS_CLEARED=false
   echo "flow.sh: the approval of ${TICKET_ID} could not be cleared (rc ${_rc}); '${TRIGGER}' not applied" >&2
   _log "META|flow-refused|fail|APPROVAL_CLEAR_FAILED trigger=${TRIGGER} rc=${_rc} — the approval is cleared before the transition, nothing applied"
   exit 1
@@ -964,6 +974,7 @@ if [ -n "$_EVENT_NAME" ]; then
   _PENDING_EVENT_JSON=$(jq -nc --arg e "$_EVENT_NAME" --argjson d "$_EVENT_DATA" '{event: $e, data: $d}')
 fi
 
+_APPROVAL_WAS_CLEARED=false
 _clear_approval_first
 
 # A failed write used to abort here under set -e with no message (GitHub
@@ -973,6 +984,12 @@ _manifest_set_transition "$NEW_STAGE" "$NEW_FLAGS_JSON" "$_PENDING_EVENT_JSON" |
 if [ "$_set_rc" -ne 0 ]; then
   echo "flow.sh: manifest write failed for ${TICKET_ID} (rc ${_set_rc}); '${TRIGGER}' not applied" >&2
   _log "META|flow-refused|fail|MANIFEST_WRITE_FAILED trigger=${TRIGGER} rc=${_set_rc}"
+  if $_APPROVAL_WAS_CLEARED; then
+    # The clear came first and stands: the ticket is where it was, without
+    # its approval. Never the other way round.
+    echo "flow.sh: the approval of ${TICKET_ID} was cleared before that write and is not restored; it must be given again" >&2
+    _log "META|flow-warn|warn|APPROVAL_CLEARED_NOT_APPLIED trigger=${TRIGGER} — the approval was cleared, the transition was not written; the approval must be given again"
+  fi
   exit 1
 fi
 # The rev set_*_transition computed and wrote under the manifest lock. Every
