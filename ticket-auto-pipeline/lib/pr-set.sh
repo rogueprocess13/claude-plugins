@@ -153,13 +153,22 @@ _ps_view="$_WZ_PATH"
 _ps_recorded=$(grep '|META|pr-created|info|' "$_ps_view" 2>/dev/null | _mr_field5 |
   jq -Rr 'fromjson? | objects | .repo // empty | strings | ascii_downcase' 2>/dev/null | sort -u) || _ps_recorded=""
 if [ -n "$_ps_recorded" ] && [ -n "$_ps_wts" ]; then
-  _ps_base=$(grep '|META|branch-context|info|' "$_ps_view" 2>/dev/null | tail -1 | _mr_field5 |
-    tr ';' '\n' | sed -n 's/^base=//p' | head -1) || _ps_base=""
+  _ps_bctx=$(grep '|META|branch-context|info|' "$_ps_view" 2>/dev/null | tail -1 | _mr_field5 |
+    tr ';' '\n') || _ps_bctx=""
+  _ps_base=$(sed -n 's/^base=//p' <<<"$_ps_bctx" | head -1)
   _ps_base="${_ps_base:-${BASE_BRANCH:-develop}}"
+  _ps_src=$(sed -n 's/^source=//p' <<<"$_ps_bctx" | head -1)
+  _ps_env=$(sed -n 's/^env=//p' <<<"$_ps_bctx" | head -1)
+  # Each repo against its own branch for the ticket (environment-branches).
+  # shellcheck source=env-branches.sh
+  declare -f repo_branch_for_ticket >/dev/null 2>&1 || source "$_PS_DIR/env-branches.sh"
+  env_branches_parse
   while IFS=$'\t' read -r _ps_r _ps_w; do
     ! grep -qxF -- "${_ps_r,,}" <<<"$_ps_recorded" || continue
-    _ps_n=$(git -C "$_ps_w" rev-list --count "refs/remotes/origin/$_ps_base..HEAD" 2>/dev/null) || {
-      echo "pr-set: $_ps_r: cannot compare with origin/$_ps_base; its changes are not checked" >&2
+    _ps_rb=$(repo_branch_for_ticket "$_ps_w" --base "$_ps_base" --source "$_ps_src" --env "$_ps_env") ||
+      _ps_rb="$_ps_base"
+    _ps_n=$(git -C "$_ps_w" rev-list --count "refs/remotes/origin/$_ps_rb..HEAD" 2>/dev/null) || {
+      echo "pr-set: $_ps_r: cannot compare with origin/$_ps_rb; its changes are not checked" >&2
       continue
     }
     [ "$_ps_n" -eq 0 ] || _ps_die "PR_NOT_RECORDED: $_ps_r has $_ps_n commit(s) for $_ps_tid and no recorded pull request. Open it and record it (pr-evidence.sh record), then review again."

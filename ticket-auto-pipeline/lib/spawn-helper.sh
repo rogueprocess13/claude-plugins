@@ -499,6 +499,8 @@ spawn_write_env() {
   local BASE_BRANCH=""
   local INTEGRATION_BRANCH=""
   local TICKET_BRANCH=""
+  local BRANCH_SOURCE=""
+  local TICKET_ENV=""
   local UAT_POLICY=""
   local AUTONOMY=""
   local MERGE_POLICY=""
@@ -526,6 +528,8 @@ spawn_write_env() {
     BASE_BRANCH=*) BASE_BRANCH="${arg#BASE_BRANCH=}" ;;
     INTEGRATION_BRANCH=*) INTEGRATION_BRANCH="${arg#INTEGRATION_BRANCH=}" ;;
     TICKET_BRANCH=*) TICKET_BRANCH="${arg#TICKET_BRANCH=}" ;;
+    BRANCH_SOURCE=*) BRANCH_SOURCE="${arg#BRANCH_SOURCE=}" ;;
+    TICKET_ENV=*) TICKET_ENV="${arg#TICKET_ENV=}" ;;
     UAT_POLICY=*) UAT_POLICY="${arg#UAT_POLICY=}" ;;
     AUTONOMY=*) AUTONOMY="${arg#AUTONOMY=}" ;;
     MERGE_POLICY=*) MERGE_POLICY="${arg#MERGE_POLICY=}" ;;
@@ -631,6 +635,12 @@ spawn_write_env() {
     _spawn_env_line BASE_REF "origin/$BASE_BRANCH"
     _spawn_env_line INTEGRATION_BRANCH "$INTEGRATION_BRANCH"
     _spawn_env_line TICKET_BRANCH "$TICKET_BRANCH"
+    # How the base was chosen and the ticket's environment
+    # (environment-branches): repo_branch_for_ticket reads both, so an
+    # environment repo gets its own branch. REPO_ENV_BRANCHES itself is not
+    # written here: every reader takes it from its own environment.
+    _spawn_env_line BRANCH_SOURCE "$BRANCH_SOURCE"
+    _spawn_env_line TICKET_ENV "$TICKET_ENV"
     _spawn_env_line UAT_POLICY "${UAT_POLICY:-per-ticket}"
     _spawn_env_line AUTONOMY "$AUTONOMY"
     _spawn_env_line MERGE_POLICY "$MERGE_POLICY"

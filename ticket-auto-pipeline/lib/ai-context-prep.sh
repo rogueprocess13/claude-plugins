@@ -26,6 +26,8 @@
 # With more than one worktree, WORKTREE_PATH/BRANCH are those of the first
 # usable one, and after the correction lines come:
 #   WORKTREE_COUNT=<n>  WORKTREE_<i>_PATH=<w>  WORKTREE_<i>_BRANCH=<b>
+#   WORKTREE_<i>_BASE_REF=<ref>  (an environment repo has its own base,
+#   REPO_ENV_BRANCHES; BASE_REF above is the first worktree's)
 #   WORKTREE_UNRESOLVED=<w>  one per listed worktree that is missing or does
 #                            not have the branch (also a line on stderr)
 #   === REPO <i>/<n>: <w> ===  then GIT LOG and GIT DIFF, for each usable one
@@ -107,11 +109,25 @@ if [ -n "$_wt" ] && [ -z "$_br" ]; then
   _br=$(git -C "$_wt" branch --show-current 2>/dev/null) || _br=""
 fi
 _base_ref="${BASE_REF:-origin/${BASE_BRANCH:-develop}}"
+# _ap_ref <worktree> — the worktree's base ref: an environment repo
+# (REPO_ENV_BRANCHES, lib/env-branches.sh) has its own branch, every other
+# repo the ticket's base ref above.
+# shellcheck source=env-branches.sh
+declare -f repo_base_ref_for_worktree >/dev/null 2>&1 || source "$_AP_DIR/env-branches.sh" 2>/dev/null || true
+if declare -f env_branches_parse >/dev/null 2>&1; then env_branches_parse; fi
+_ap_ref() {
+  if declare -f env_repo_listed >/dev/null 2>&1 && env_repo_listed "$(basename "$1")"; then
+    repo_base_ref_for_worktree "$1" && return 0
+  fi
+  echo "$_base_ref"
+}
+_base_ref_1="$_base_ref"
+[ -z "$_wt" ] || _base_ref_1=$(_ap_ref "$_wt")
 
 echo "CORRECTION_COUNT=${CORRECTION_COUNT:-0}"
 printf 'WORKTREE_PATH=%q\n' "$_wt"
 printf 'BRANCH=%q\n' "$_br"
-printf 'BASE_REF=%q\n' "$_base_ref"
+printf 'BASE_REF=%q\n' "$_base_ref_1"
 # The reasons behind an openspec plan are in its design.md only.
 _plan=$(bash "$_AP_DIR/ticket-dir.sh" plan --plain "$_tid" --ticket-dir "$_td" \
   --log-file "${TAP_LOG:-${LOG_FILE:-}}" 2>/dev/null) || _plan=""
@@ -125,6 +141,7 @@ if [ "${#_wts[@]}" -gt 1 ]; then
   for _i in "${!_ok_wt[@]}"; do
     printf 'WORKTREE_%d_PATH=%q\n' "$((_i + 1))" "${_ok_wt[$_i]}"
     printf 'WORKTREE_%d_BRANCH=%q\n' "$((_i + 1))" "${_ok_br[$_i]}"
+    printf 'WORKTREE_%d_BASE_REF=%q\n' "$((_i + 1))" "$(_ap_ref "${_ok_wt[$_i]}")"
   done
   for _w in "${_bad[@]}"; do printf 'WORKTREE_UNRESOLVED=%q\n' "$_w"; done
 fi
@@ -137,8 +154,9 @@ fi
 # _ap_base <worktree> <branch> — the base ref, or the first parent of the
 # merge commit that brought the branch into it.
 _ap_base() {
-  local m
-  if git -C "$1" merge-base --is-ancestor "$2" "$_base_ref" 2>/dev/null; then
+  local m bref
+  bref=$(_ap_ref "$1")
+  if git -C "$1" merge-base --is-ancestor "$2" "$bref" 2>/dev/null; then
     while read -r m; do
       git -C "$1" merge-base --is-ancestor "$2" "$m" 2>/dev/null || continue
       # The oldest merge that holds the branch. When its first parent holds
@@ -148,15 +166,16 @@ _ap_base() {
         return 0
       }
       break
-    done < <(git -C "$1" rev-list --first-parent --merges --reverse "$2..$_base_ref" 2>/dev/null)
+    done < <(git -C "$1" rev-list --first-parent --merges --reverse "$2..$bref" 2>/dev/null)
   fi
-  echo "$_base_ref"
+  echo "$bref"
 }
 
 # _ap_changes <worktree> <branch>
 _ap_changes() {
-  local base
-  git -C "$1" fetch origin "${BASE_BRANCH:-develop}" --quiet 2>/dev/null || true
+  local base ref
+  ref=$(_ap_ref "$1")
+  git -C "$1" fetch origin "${ref#origin/}" --quiet 2>/dev/null || true
   base=$(_ap_base "$1" "$2")
   echo "=== GIT LOG ==="
   git -C "$1" log "$base..$2" --oneline
