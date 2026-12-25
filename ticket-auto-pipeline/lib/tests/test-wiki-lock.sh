@@ -617,6 +617,119 @@ test_skill_acquires_before_bootstrap_and_commits_scoped() {
     ! grep -qE 'git -C "\$_WF_ROOT" add -A' "$fsh"
 }
 
+# ── the stale limit, at its boundary ────────────────────────────────────────
+
+# _lock_at <now> <acquire args...>: acquire with the clock fixed at <now>
+# (only the clock is replaced; the functions are the file's own, sourced).
+_lock_at() {
+  local _fixed_now="${1}"
+  shift
+  _RC=0
+  _OUT=$(
+    # shellcheck source=/dev/null
+    source "$LOCK"
+    _wiki_lock_now() { echo "$_fixed_now"; }
+    WIKI_LOCK_WAIT_SECS=0 wiki_lock_acquire "$@" 2>&1
+  ) || _RC=$?
+}
+
+_held_by() { # <owner file text, or - for no owner file>
+  mkdir "$_wiki/.git/wiki-maintenance.lock.d"
+  [ "${1}" = "-" ] || printf '%s\n' "${1}" >"$_wiki/.git/wiki-maintenance.lock.d/owner"
+}
+
+# "A holder that crashed is detected by age (WIKI_LOCK_STALE_SECS since the
+# owner last acquired or refreshed)": a lock exactly that old is still held.
+test_stale_limit_exact_age_is_busy() {
+  _setup
+  local ok=1
+  _held_by "T-1 999900"
+  WIKI_LOCK_STALE_SECS=100 _lock_at 1000000 --wiki-root "$_wiki" --ticket T-2 --log-file "$_log"
+  [ "$_RC" -eq 3 ] || ok=0
+  grep -q '^WIKI_LOCK_STATUS=busy$' <<<"$_OUT" || ok=0
+  grep -q '^WIKI_LOCK_HOLDER=T-1$' <<<"$_OUT" || ok=0
+  grep -q '^T-1 999900$' "$_wiki/.git/wiki-maintenance.lock.d/owner" || ok=0
+  grep -q 'META|wiki-contention|warn|WIKI_ROOT lock held by T-1 (age 100s)' "$_log" || ok=0
+  ! grep -q 'broke stale' "$_log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_stale_limit_one_second_past_is_broken() {
+  _setup
+  local ok=1
+  _held_by "T-1 999899"
+  WIKI_LOCK_STALE_SECS=100 _lock_at 1000000 --wiki-root "$_wiki" --ticket T-2 --log-file "$_log"
+  [ "$_RC" -eq 0 ] || ok=0
+  grep -q '^WIKI_LOCK_STATUS=stale-broken$' <<<"$_OUT" || ok=0
+  grep -q '^WIKI_LOCK_PREVIOUS_HOLDER=T-1$' <<<"$_OUT" || ok=0
+  grep -q '^T-2 1000000$' "$_wiki/.git/wiki-maintenance.lock.d/owner" || ok=0
+  grep -q 'META|wiki-lock|warn|broke stale WIKI_ROOT lock held by T-1' "$_log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# A young lock is busy, far inside the limit (the other side of "-gt").
+test_stale_limit_young_lock_is_busy() {
+  _setup
+  local ok=1
+  _held_by "T-1 999999"
+  WIKI_LOCK_STALE_SECS=100 _lock_at 1000000 --wiki-root "$_wiki" --ticket T-2
+  [ "$_RC" -eq 3 ] || ok=0
+  grep -q '^T-1 999999$' "$_wiki/.git/wiki-maintenance.lock.d/owner" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# "A directory with no owner file yet (mid-acquire, or a crash between mkdir
+# and the owner write) is aged by the directory's own mtime": a lock folder
+# made just now, with no owner file or an empty one, is held, not broken.
+test_no_owner_file_is_aged_by_the_folder() {
+  _setup
+  local ok=1 d="$_wiki/.git/wiki-maintenance.lock.d"
+  _held_by -
+  WIKI_LOCK_WAIT_SECS=0 WIKI_LOCK_STALE_SECS=3600 _lock acquire --wiki-root "$_wiki" --ticket T-2
+  [ "$_RC" -eq 3 ] || ok=0
+  grep -q '^WIKI_LOCK_HOLDER=?$' <<<"$_OUT" || ok=0
+  [ -d "$d" ] && [ ! -e "$d/owner" ] || ok=0
+  : >"$d/owner"
+  WIKI_LOCK_WAIT_SECS=0 WIKI_LOCK_STALE_SECS=3600 _lock acquire --wiki-root "$_wiki" --ticket T-2
+  [ "$_RC" -eq 3 ] || ok=0
+  [ ! -s "$d/owner" ] || ok=0
+  # The same folder, old: broken as stale.
+  touch -d '2 hours ago' "$d"
+  WIKI_LOCK_WAIT_SECS=0 WIKI_LOCK_STALE_SECS=3600 _lock acquire --wiki-root "$_wiki" --ticket T-2
+  [ "$_RC" -eq 0 ] || ok=0
+  grep -q '^WIKI_LOCK_STATUS=stale-broken$' <<<"$_OUT" || ok=0
+  grep -q '^T-2 [0-9]*$' "$d/owner" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# Pins today's behaviour, which no doc states: an owner file whose time is not
+# a number has time 0, so the lock is broken as stale at once, also when its
+# folder is new. It changes if the owner decides such a lock is aged by its
+# folder like a lock with no owner file.
+test_owner_time_not_a_number_is_broken_at_once() {
+  _setup
+  local ok=1 text
+  for text in "T-1 soon" "garbage" "T-1 12x4"; do
+    rm -rf "$_wiki/.git/wiki-maintenance.lock.d"
+    _held_by "$text"
+    WIKI_LOCK_WAIT_SECS=0 WIKI_LOCK_STALE_SECS=3600 _lock acquire --wiki-root "$_wiki" --ticket T-2
+    [ "$_RC" -eq 0 ] || ok=0
+    grep -q '^WIKI_LOCK_STATUS=stale-broken$' <<<"$_OUT" || ok=0
+    grep -q '^T-2 [0-9]*$' "$_wiki/.git/wiki-maintenance.lock.d/owner" || ok=0
+  done
+  # The same ticket's own lock with such a time is a refresh, not a break.
+  rm -rf "$_wiki/.git/wiki-maintenance.lock.d"
+  _held_by "T-2 soon"
+  WIKI_LOCK_WAIT_SECS=0 _lock acquire --wiki-root "$_wiki" --ticket T-2
+  grep -q '^WIKI_LOCK_STATUS=reacquired$' <<<"$_OUT" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
 # ── run ──────────────────────────────────────────────────────────────────────
 
 FILTER="${1:-}"
@@ -638,7 +751,10 @@ for t in test_acquire_fresh test_second_ticket_waits_and_logs_once \
   test_exclude_normalizes_dot_slash_and_case test_dotdot_path_refused \
   test_exclude_staged_check_refuses_commit test_norm_unit \
   test_skill_has_no_unscoped_add test_skill_acquires_before_bootstrap_and_commits_scoped \
-  test_planted_fsmonitor_and_hook_never_run; do
+  test_planted_fsmonitor_and_hook_never_run \
+  test_stale_limit_exact_age_is_busy test_stale_limit_one_second_past_is_broken \
+  test_stale_limit_young_lock_is_busy test_no_owner_file_is_aged_by_the_folder \
+  test_owner_time_not_a_number_is_broken_at_once; do
   if [ -n "$FILTER" ] && [[ "$t" != *"$FILTER"* ]]; then continue; fi
   _run "$t" "$t"
 done

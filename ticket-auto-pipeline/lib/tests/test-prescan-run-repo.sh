@@ -135,6 +135,55 @@ export STUB_STATUS_app_one=weird
 out=$(bash "$PRR" gate "$WS/repos/App_One")
 grep -qx 'RESULT=failed' <<<"$out" && _ok "gate: unknown status is a failure" || _ko "gate unknown: $out"
 
+echo "=== gate: a diff that cannot be read starts one refresh per commit ==="
+# The real prescan-check.sh on a repository whose commit-range diff fails
+# (the scanned commit's tree object is gone). Nothing is scanned here: the
+# gate only answers. The first gate answers scan and records the commit in
+# meta.json; with no scan result at all, the second gate at the same commit
+# answers skipped-fresh, so a diff that never reads costs one refresh, not
+# one per run.
+_ws_rm
+_ws_new
+unset PRESCAN_CHECK_SH
+ud_repo="$WS/repos/App_One"
+echo "// src" >"$ud_repo/main.ts"
+git -C "$ud_repo" add main.ts
+git -C "$ud_repo" commit -q -m src
+ud_first=$(git -C "$ud_repo" rev-parse HEAD)
+ud_tree=$(git -C "$ud_repo" rev-parse "$ud_first^{tree}")
+echo "x" >"$ud_repo/notes.txt"
+git -C "$ud_repo" add notes.txt
+git -C "$ud_repo" commit -q -m notes
+ud_head=$(git -C "$ud_repo" rev-parse HEAD)
+ud_dir="$WS/repos/.ticket-auto/app-one"
+mkdir -p "$ud_dir/docs/services"
+for f in overview.md processes.md INDEX.md security-surfaces.md services/s.md; do echo "# d" >"$ud_dir/docs/$f"; done
+ud_now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+printf '{"schema_version":"1","last_scanned_sha":"%s","last_scanned_at":"%s","last_full_dive_sha":"%s","last_full_dive_ts":"%s"}\n' \
+  "$ud_first" "$ud_now" "$ud_first" "$ud_now" >"$ud_dir/meta.json"
+rm -f "$ud_repo/.git/objects/${ud_tree:0:2}/${ud_tree:2}"
+out=$(bash "$PRR" gate "$ud_repo")
+grep -qx 'RESULT=scan' <<<"$out" && grep -qx 'PRESCAN_REASON=diff_not_read' <<<"$out" && grep -qx 'CADENCE=stale' <<<"$out" &&
+  _ok "unread diff: the first gate answers scan" || _ko "unread diff, first gate: $out"
+_same "unread diff: the commit is recorded in meta.json" "$ud_head" "$(jq -r '.diff_unread_sha' "$ud_dir/meta.json")"
+_same "unread diff: the other meta.json fields are kept" "$ud_first" "$(jq -r '.last_scanned_sha' "$ud_dir/meta.json")"
+out=$(bash "$PRR" gate "$ud_repo")
+grep -qx 'RESULT=skipped-fresh' <<<"$out" && grep -qx 'PRESCAN_REASON=diff_not_read_refresh_tried' <<<"$out" &&
+  _ok "unread diff: the second gate at the same commit does not scan" || _ko "unread diff, second gate: $out"
+# The record cannot be written: no refresh is started (it could not be bounded).
+jq 'del(.diff_unread_sha)' "$ud_dir/meta.json" >"$ud_dir/meta.new" && mv "$ud_dir/meta.new" "$ud_dir/meta.json"
+if [ "$(id -u)" != 0 ]; then
+  chmod 555 "$ud_dir"
+  out=$(bash "$PRR" gate "$ud_repo" 2>/dev/null)
+  chmod 755 "$ud_dir"
+  grep -qx 'RESULT=failed' <<<"$out" && [ "$(jq -r '.diff_unread_sha // "none"' "$ud_dir/meta.json")" = none ] &&
+    grep -q '|PRESCAN|freshness-gate|fail|app-one: the diff was not read and the commit could not be recorded in meta.json — no refresh started$' "$HOME/.claude/logs/prescan-app-one.log" &&
+    _ok "unread diff: no record, no scan" || _ko "unread diff, record refused: $out"
+fi
+_ws_rm
+_ws_new
+export STUB_STATUS_app_one=stale
+
 echo "=== gate: the lock ==="
 export STUB_STATUS_app_one=stale
 lock="$WS/repos/.ticket-auto/app-one/.lock"
