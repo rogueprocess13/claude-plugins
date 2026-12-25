@@ -11819,7 +11819,11 @@ class Supervisor:
             # yet: nothing starts until the stop has ended.
             return set()
 
-        active_count = len(self._children)
+        # Workers only: the exporter and the observer are in the child
+        # table too and take no slot (as in _version_exit_blocker).
+        sidecars = {otel_service_id(), observer_service_id()}
+        active_count = sum(
+            1 for w in self._children if w['tid'] not in sidecars)
         slots = self._max_concurrent - active_count
         if slots <= 0:
             return set()

@@ -651,3 +651,51 @@ class AdoptedExitRecoveryTest(_StateDirTest):
         self.sup.poll_adopted_workers()
         self.assertEqual((self.notices, self.scopes), ([], []))
         self.assertEqual(self.sup._reconcile_after_stop, ['TST-X4'])
+
+
+class QueueSlotsCountWorkersTest(_StateDirTest):
+    """The queue pass counts workers against FLEET_MAX_CONCURRENT. The
+    exporter and the observer, which fleetd also keeps in its child table,
+    take no slot."""
+
+    def _queue(self, tid):
+        path = self.state / f'fleet-{sup_mod.FLEET_INSTANCE_ID}-spawn-queue.jsonl'
+        with open(path, 'a') as f:
+            f.write(json.dumps({
+                'tid': tid, 'generation': 1, 'reason': 'test',
+                'dispatch_type': 'initial', 'timestamp': _iso()}) + '\n')
+
+    def _consume(self, sup):
+        """The ids the queue pass started a worker for. A started worker is
+        this test's own short process."""
+        with mock.patch('builtins.print'):
+            consumed = sup._consume_queue(
+                cmd_override=[sys.executable, '-c', 'pass'])
+        for tid in consumed:
+            pid = sup._children.get(tid)['pid']
+            try:
+                os.waitpid(pid, 0)
+            except OSError:
+                pass
+        return consumed
+
+    def test_a_sidecar_takes_no_slot(self):
+        sup = Supervisor(state_dir=str(self.state),
+                         pidfile=str(self.state / 'test.pid'),
+                         spawn_enabled=True, max_concurrent=1)
+        sup.acquire_lock()
+        self.addCleanup(sup.release_lock)
+        sup._children.add(sup_mod.otel_service_id(), 999998, 1)
+        sup._children.add(sup_mod.observer_service_id(), 999997, 1)
+        self._queue('TST-Q1')
+        self.assertEqual(self._consume(sup), {'TST-Q1'})
+
+    def test_a_worker_takes_its_slot(self):
+        sup = Supervisor(state_dir=str(self.state),
+                         pidfile=str(self.state / 'test.pid'),
+                         spawn_enabled=True, max_concurrent=1)
+        sup.acquire_lock()
+        self.addCleanup(sup.release_lock)
+        sup._children.add('TST-Q0', 999998, 1)
+        self._queue('TST-Q1')
+        self.assertEqual(self._consume(sup), set())
