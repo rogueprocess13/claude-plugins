@@ -414,3 +414,72 @@ class LeaderlessGroupSignalTest(unittest.TestCase):
             self.assertFalse(spawn_backend.SpawnBackend()
                              .signal_leaderless_group(4242, signal.SIGKILL))
         killpg.assert_not_called()
+
+
+class UnreadableStopFileTest(_StateDirTest):
+    """A stop file that cannot be read pins nothing, as before, and is
+    said once: one stderr line and one notice per file."""
+
+    def setUp(self):
+        super().setUp()
+        sup_mod._stop_unreadable_reset()
+        self.addCleanup(sup_mod._stop_unreadable_reset)
+
+    def _pins(self):
+        with mock.patch('sys.stderr') as err:
+            pins = sup_mod._collect_stop_pins(str(self.state))
+        said = ''.join(c.args[0] for c in err.write.call_args_list)
+        return pins, said
+
+    def test_the_pins_of_readable_files_are_unchanged(self):
+        (self.state / 'stop-E-1.json').write_text(
+            json.dumps({'tickets': ['TST-1', 'TST-2']}))
+        (self.state / 'stop-E-2.json').write_text('')
+        (self.state / 'stop-E-3.json').write_text('{"tickets": ["TST-')
+        (self.state / 'stop-E-4.json').write_text('["TST-9"]')
+        pins, said = self._pins()
+        self.assertEqual(pins, {'TST-1': 'E-1', 'TST-2': 'E-1'})
+        for name in ('stop-E-2.json', 'stop-E-3.json', 'stop-E-4.json'):
+            self.assertEqual(said.count(name), 1, said)
+        self.assertNotIn('stop-E-1.json', said)
+
+    def test_one_line_and_one_notice_per_file(self):
+        (self.state / 'stop-E-2.json').write_text('')
+        self._pins()
+        _, said = self._pins()
+        self.assertEqual(said, '')
+        sup = self._supervisor()
+        with mock.patch.object(sup, '_notify_control',
+                               return_value=True) as notify:
+            sup.stop_file_notices()
+            sup.stop_file_notices()
+        self.assertEqual(notify.call_count, 1)
+        self.assertIn('stop-E-2.json', notify.call_args.args[1])
+
+    def test_a_notice_that_was_not_sent_is_tried_again(self):
+        (self.state / 'stop-E-2.json').write_text('')
+        self._pins()
+        sup = self._supervisor()
+        with mock.patch.object(sup, '_notify_control',
+                               side_effect=[False, True]) as notify:
+            sup.stop_file_notices()
+            sup.stop_file_notices()
+            sup.stop_file_notices()
+        self.assertEqual(notify.call_count, 2)
+
+    def test_a_file_that_breaks_again_is_said_again(self):
+        path = self.state / 'stop-E-2.json'
+        path.write_text('')
+        self._pins()
+        path.write_text(json.dumps({'tickets': ['TST-1']}))
+        pins, said = self._pins()
+        self.assertEqual((pins, said), ({'TST-1': 'E-2'}, ''))
+        path.write_text('{')
+        _, said = self._pins()
+        self.assertEqual(said.count('stop-E-2.json'), 1)
+
+    def test_a_name_with_other_characters_is_not_printed(self):
+        (self.state / 'stop-a\nb|c.json').write_text('')
+        _, said = self._pins()
+        self.assertEqual(said.count('\n'), 1)
+        self.assertNotIn('|', said)

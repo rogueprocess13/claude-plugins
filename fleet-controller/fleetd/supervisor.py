@@ -4957,20 +4957,82 @@ def _collect_stop_pinned_tids(state_dir):
     return set(_collect_stop_pins(state_dir))
 
 
+# Stop files that could not be read: path -> why, said once each on stderr,
+# and the ones still to be named in a notice (`Supervisor.stop_file_notices`).
+# In memory only: after a restart a file still unreadable is said again.
+_STOP_UNREADABLE_LOCK = threading.Lock()
+_STOP_UNREADABLE_SAID = {}
+_STOP_UNREADABLE_PENDING = {}
+_STOP_FILE_NAME_RE = re.compile(r'^stop-[A-Za-z0-9_.-]{1,80}\.json$')
+
+
+def _stop_unreadable_reset():
+    with _STOP_UNREADABLE_LOCK:
+        _STOP_UNREADABLE_SAID.clear()
+        _STOP_UNREADABLE_PENDING.clear()
+
+
+def _stop_unreadable_note(state_dir, seen):
+    """Say each newly unreadable stop file of `seen` (path -> why, the
+    answer of one pass over `state_dir`) once and queue its notice; forget
+    the files of that directory the pass read, or no longer found."""
+    folder = str(Path(state_dir))
+    with _STOP_UNREADABLE_LOCK:
+        for path in list(_STOP_UNREADABLE_SAID):
+            if path not in seen and str(Path(path).parent) == folder:
+                del _STOP_UNREADABLE_SAID[path]
+                _STOP_UNREADABLE_PENDING.pop(path, None)
+        for path, why in seen.items():
+            if path in _STOP_UNREADABLE_SAID:
+                continue
+            _STOP_UNREADABLE_SAID[path] = why
+            _STOP_UNREADABLE_PENDING[path] = why
+            print(f'fleetd: stop file {_stop_file_label(path)} cannot be '
+                  f'read ({why}); it holds back no ticket',
+                  file=sys.stderr)
+
+
+def _stop_file_label(path):
+    name = Path(path).name
+    return name if _STOP_FILE_NAME_RE.match(name) else 'stop-?.json'
+
+
 def _collect_stop_pins(state_dir):
-    """The same as ticket id -> the epic that is stopped."""
+    """The same as ticket id -> the epic that is stopped.
+
+    A stop file that cannot be read (empty, not JSON, not an object, not
+    readable) pins nothing. It is said once on stderr and named in one
+    notice (`_stop_unreadable_note`), so a person's stop that holds back
+    nothing does not go unseen."""
     pinned = {}
+    unreadable = {}
     state = Path(state_dir)
     try:
         for stop_file in sorted(state.glob('stop-*.json')):
             try:
-                data = json.loads(stop_file.read_text())
-            except (json.JSONDecodeError, OSError):
+                text = stop_file.read_text()
+                data = json.loads(text)
+            except OSError:
+                unreadable[str(stop_file)] = 'not readable'
                 continue
-            for tid in data.get('tickets', []):
-                if isinstance(tid, str) and tid:
-                    pinned.setdefault(tid, stop_file.stem[len('stop-'):])
+            except ValueError:
+                unreadable[str(stop_file)] = (
+                    'not JSON' if text.strip() else 'empty')
+                continue
+            if not isinstance(data, dict):
+                unreadable[str(stop_file)] = 'not an object'
+                continue
+            try:
+                for tid in data.get('tickets', []):
+                    if isinstance(tid, str) and tid:
+                        pinned.setdefault(tid, stop_file.stem[len('stop-'):])
+            except TypeError:
+                unreadable[str(stop_file)] = 'no ticket list'
     except OSError:
+        return pinned
+    try:
+        _stop_unreadable_note(state_dir, unreadable)
+    except Exception:  # noqa: BLE001 - a note never changes the pins
         pass
     return pinned
 
@@ -10128,6 +10190,24 @@ class Supervisor:
             return ''
         finally:
             self._state_lock.release()
+
+    def stop_file_notices(self):
+        """One notice per stop file that could not be read (see
+        `_collect_stop_pins`). Called with no lock held, once per cycle. A
+        notice the notifier did not run for is tried again next cycle."""
+        with _STOP_UNREADABLE_LOCK:
+            pending = dict(_STOP_UNREADABLE_PENDING)
+        for path, why in sorted(pending.items()):
+            label = _stop_file_label(path)
+            sent = self._notify_control('fleetd-stop-file', (
+                f'fleetd cannot read the stop file {label} ({why}). It '
+                f'holds back no ticket. Stop the epic again to write the '
+                f'file anew, or remove the file.'))
+            if sent is False:
+                continue
+            with _STOP_UNREADABLE_LOCK:
+                if _STOP_UNREADABLE_PENDING.get(path) == why:
+                    del _STOP_UNREADABLE_PENDING[path]
 
     def _notify_control(self, thread, text):
         """One Slack message of fleetd's own, in the thread of `thread` (a
@@ -16938,6 +17018,7 @@ class Supervisor:
             # Initial cycle: shared scripts first, then detect state.
             self.lib_sync_cycle()
             self.run_detection_cycle()
+            self.stop_file_notices()
             # The first of the two reads the version check needs.
             leave = self.version_check_cycle() == 'exit'
 
@@ -17062,6 +17143,7 @@ class Supervisor:
                 # 5. Shared scripts at the installed version, then detection.
                 self.lib_sync_cycle()
                 self.run_detection_cycle()
+                self.stop_file_notices()
                 # Control-facts notices, outside the lock (flag on only).
                 self.control_facts_notices()
 

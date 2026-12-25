@@ -2267,6 +2267,37 @@ test_stop_file_inert_to_other_epics() {
   return 0
 }
 
+# A stop file is replaced whole or not at all: a write that fails keeps the
+# file that was there, and no partly written file gets the stop file's name.
+test_stop_write_keeps_earlier_file_on_failure() {
+  local ws before after rc=0
+  ws=$(_setup_workspace)
+  bash -c "
+    source '$LIB_DIR/fleet-dispatch.sh'
+    _fleet_stop_write '$ws' 'INIT-42' '[\"CRE-101\"]' 'first'
+  " >/dev/null 2>&1 || return 1
+  before=$(jq -c '.tickets' "$ws/stop-INIT-42.json") || return 1
+  [ "$before" = '["CRE-101"]' ] || return 1
+  bash -c "
+    source '$LIB_DIR/fleet-dispatch.sh'
+    _fleet_stop_write '$ws' 'INIT-42' 'not json' 'second'
+  " >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] || {
+    echo "a failed write returned 0" >&2
+    return 1
+  }
+  after=$(jq -c '.tickets' "$ws/stop-INIT-42.json" 2>/dev/null) || after="unreadable"
+  [ "$after" = "$before" ] || {
+    echo "stop file after a failed write: $after" >&2
+    return 1
+  }
+  [ "$(find "$ws" -maxdepth 1 -name 'stop-INIT-42.json*' | wc -l)" -eq 1 ] || {
+    echo "a temporary file was left behind" >&2
+    return 1
+  }
+  return 0
+}
+
 test_stop_initiative_purges_and_writes_stop_file() {
   local ws
   ws=$(_setup_workspace)
@@ -2948,6 +2979,7 @@ test_active_count_refused_log_registry_only_counts_one() {
 _run "stop_purges_campaign_resume_and_child_tid_entries" test_stop_purges_campaign_resume_and_child_tid_entries
 _run "stop_children_query_failure_degrades" test_stop_children_query_failure_degrades
 _run "stop_purge_flock_failure_aborts" test_stop_purge_flock_failure_aborts
+_run "stop_write_keeps_earlier_file_on_failure" test_stop_write_keeps_earlier_file_on_failure
 _run "stop_purge_keeps_entry_appended_at_lock_time" test_stop_purge_keeps_entry_appended_at_lock_time
 _run "stop_kill_refused_pins_not_killed" test_stop_kill_refused_pins_not_killed
 _run "stop_unverified_survivor_pinned_not_killed" test_stop_unverified_survivor_pinned_not_killed
