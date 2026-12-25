@@ -608,6 +608,16 @@ new=$(bash "$WF_LIB_DIR/ai-context-find.sh" --root "$WS/t/tickets" | sort)
 new=$(bash "$WF_LIB_DIR/ai-context-find.sh" --root "$WS/t" --days 365 | sort | sed "s|$WS|\$WS|g" | tr '\n' ' ')
 [ "$new" = "\$WS/t/tickets/A-1--x/ai-context.md \$WS/t/tickets/A-2--y/ai-context.md " ] &&
   _ok "find: --root and --days" || _ko "find: --root/--days gave $new"
+# A tickets root with another name: its ticket folders are searched, one
+# level deep, and old files still drop out.
+mkdir -p "$WS/board/A-1--x" "$WS/board/A-2--y" "$WS/board/A-3--z/artifacts/deep"
+: >"$WS/board/A-1--x/ai-context.md"
+: >"$WS/board/A-2--y/ai-context.md"
+: >"$WS/board/A-3--z/artifacts/deep/ai-context.md"
+touch -d '200 days ago' "$WS/board/A-2--y/ai-context.md"
+new=$(cd "$WS/board" && bash "$WF_LIB_DIR/ai-context-find.sh" | sort)
+[ "$new" = "$WS/board/A-1--x/ai-context.md" ] &&
+  _ok "find: a tickets root not named tickets" || _ko "find: root named board gave '$new'"
 rc=0
 bash "$WF_LIB_DIR/ai-context-find.sh" --root "$WS/missing" >/dev/null 2>&1 || rc=$?
 [ "$rc" = 1 ] && _ok "find: a find error exits 1, never an empty success" || _ko "find error exit $rc"

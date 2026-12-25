@@ -6,7 +6,9 @@
 #   ai-context-find.sh [--root DIR] [--days N]
 #
 # Prints one absolute `*/tickets/*/ai-context.md` path per line under DIR
-# (default ., the tickets root or its parent), newer than N days (default 90). The cutoff is an absolute ISO-8601 date,
+# (default ., the tickets root or its parent), newer than N days (default 90).
+# A DIR with no `tickets` folder in or above it is a tickets root with
+# another name: `DIR/<folder>/ai-context.md` is listed. The cutoff is an absolute ISO-8601 date,
 # never GNU find's relative "90 days ago" form: `find` is `bfs` on some hosts
 # and bfs rejects relative timestamps outright, which once made this step
 # silently return nothing on every run (2026-09-10 retro).
@@ -51,6 +53,15 @@ fi
 _root=$_abs
 _rc=0
 find "$_root" -path "*/tickets/*/ai-context.md" -newermt "$_cutoff" || _rc=$?
+# A tickets root with another name has no `tickets` segment to match: when
+# DIR is not under one and holds none, its own ticket folders are searched.
+case "$_root" in
+*/tickets | */tickets/*) ;;
+*)
+  [ -d "$_root/tickets" ] ||
+    find "$_root" -mindepth 2 -maxdepth 2 -name ai-context.md -newermt "$_cutoff" || _rc=$?
+  ;;
+esac
 if [ "$_rc" -ne 0 ]; then
   echo "ai-context-find: find failed (rc $_rc) — the list above is not complete" >&2
   exit 1
