@@ -288,6 +288,10 @@ itself failed.
 | `ROUTES` | the running server is on a Unix socket, belongs to this fleetd, and each route of the decision interface is there and refuses a call without the token |
 | `SPAWNER` | workers start through the spawner, and it answers |
 
+Limit of `GUARD` and `JUDGE`: "call them" and "asks it" are a read of the
+function's code for the name. A function that names the guard or the judge
+and does not call it before the start passes.
+
 It is a check against a build or a start with a part missing, not against
 somebody who changes fleetd's code.
 
