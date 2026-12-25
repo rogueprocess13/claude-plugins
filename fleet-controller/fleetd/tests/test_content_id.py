@@ -21,6 +21,7 @@ import io
 import inspect
 import os
 import random
+import re
 import shutil
 import stat
 import sys
@@ -175,7 +176,8 @@ class PlanNames(Tree):
                   '\u180e', '\u200b', '\u200c', '\u200d', '\u200e',
                   '\u200f', '\u2028', '\u2029', '\u202a', '\u202e',
                   '\u2060', '\u2066', '\u2069', '\u206f', '\ufeff',
-                  '\ufff9']
+                  '\ufff9', '\u034f', '\ufe00', '\ufe0f', '\U000e0000',
+                  '\U000e0041', '\U000e007f', '\U000e0100', '\U000e01ef']
         for mark in hidden:
             with self.subTest(mark=hex(ord(mark))):
                 made = self.put(self.change, f'spec{mark}s.md', b'x\n')
@@ -183,6 +185,42 @@ class PlanNames(Tree):
                 os.unlink(made)
         os.mkdir(os.path.join(self.change, 'dir\u202e'))
         self.unreadable(self.openspec(), 'plan file: bad-name')
+
+    def test_the_doc_lists_the_hidden_characters_the_code_refuses(self):
+        """`docs/decision-ledger.md` names the refused code points one by
+        one, and says which marks with no width are still read. Both
+        halves are held to the code here."""
+        doc = (Path(__file__).resolve().parents[2] / 'docs'
+               / 'decision-ledger.md').read_text(encoding='utf-8')
+        doc = ' '.join(doc.split())
+        self.assertIn('`bad-name`', doc)
+        listed = doc.split('this fixed list:', 1)
+        self.assertEqual(len(listed), 2, 'the doc has no fixed list')
+        listed = listed[1].split('(`bad-name`', 1)[0]
+        named = set(range(0x80, 0xa0)) | {0xad}   # "C1", "a soft hyphen"
+        for first, last in re.findall(
+                r'U\+([0-9A-F]{4,6})(?: to U\+([0-9A-F]{4,6}))?', listed):
+            named |= set(range(int(first, 16), int(last or first, 16) + 1))
+        refused = {code for code in range(0x80, 0x110000)
+                   if not 0xd800 <= code <= 0xdfff
+                   and cid._NAME_HIDDEN.search(chr(code))}
+        self.assertEqual(sorted(named), sorted(refused))
+        # What the doc says is read: no width, and not on the list.
+        accepted = doc.split('is not on the list and is read:', 1)
+        self.assertEqual(len(accepted), 2, 'the doc names no accepted mark')
+        accepted = accepted[1].split('.', 1)[0]
+        marks = []
+        for first, last in re.findall(
+                r'U\+([0-9A-F]{4,6})(?: to U\+([0-9A-F]{4,6}))?', accepted):
+            marks += [int(first, 16), int(last or first, 16)]
+        self.assertIn(0x115f, marks)
+        self.assertIn(0x3164, marks)
+        for code in marks:
+            self.assertNotIn(code, refused)
+            made = self.put(self.change, f'spec{chr(code)}s.md', b'x\n')
+            found = self.openspec()
+            self.assertTrue(found.ok, (hex(code), found.detail))
+            os.unlink(made)
 
     def test_a_name_that_is_plain_text_in_another_script_is_read(self):
         for name in ('\u00e9t\u00e9.md', '\u8a2d\u8a08.md', 'a b.md',
@@ -437,11 +475,14 @@ class Sections(unittest.TestCase):
                 found = cid.split_sections(data)
                 self.assertFalse(found.ok)
                 self.assertEqual(found.error, error)
-        for data in (b'## A\r\n', b'## \n', b'##  \t\n', b'## A\x1bB\n',
+        for data in (b'## \r\n', b'## \n', b'##  \t\n', b'## A\x1bB\n',
                      b'## A\x7f\n'):
             with self.subTest(data=data):
                 self.assertEqual(cid.split_sections(data).error,
                                  'heading-not-text')
+        found = cid.split_sections(b'## A\r\n')
+        self.assertEqual((found.ok, found.error),
+                         (False, 'crlf-line-endings'))
 
     def test_a_heading_after_an_open_fence_is_refused(self):
         self.assertEqual(cid.split_sections(b'```\n## A\n').error,
@@ -821,7 +862,20 @@ class PlanNotes(Tree):
     def test_crlf_line_endings(self):
         # Stated in docs/decision-ledger.md, "Line endings".
         self.put(self.ticket_dir, 'notes.md', NOTES.replace(b'\n', b'\r\n'))
-        self.unreadable(self.simple(), 'heading-not-text')
+        self.unreadable(self.simple(), 'crlf-line-endings')
+        self.unreadable(self.openspec(), 'crlf-line-endings')
+        # Only a name that is text but for the one carriage return at its
+        # end has the reason of its own.
+        for data, error in ((b'## A\r\n', 'crlf-line-endings'),
+                            (b'## A \t\r\n', 'crlf-line-endings'),
+                            (b'## A\r \n', 'crlf-line-endings'),
+                            (b'## \r\n', 'heading-not-text'),
+                            (b'## A\rB\r\n', 'heading-not-text'),
+                            (b'## A\r\r\n', 'heading-not-text'),
+                            (b'## \xff\r\n', 'heading-not-text'),
+                            (b'## A\x01\r\n', 'heading-not-text')):
+            with self.subTest(data=data):
+                self.assertEqual(cid.split_sections(data).error, error)
         data = b'## Completion Checklist\r\n- [x] a\r\n'
         self.assertEqual(cid.simple_fix_checklist_exception(data),
                          (data, False))
@@ -860,7 +914,8 @@ class PlanNotes(Tree):
         cases = {
             'duplicate-heading': NOTES + b'\n## Complexity\n\nsimple\n',
             'fenced-heading': NOTES + b'\n```\n## Open Questions\n\nNone\n```\n',
-            'heading-not-text': NOTES + b'\n## A\r\n',
+            'heading-not-text': NOTES + b'\n## A\x01\n',
+            'crlf-line-endings': NOTES + b'\n## A\r\n',
         }
         for error, notes in cases.items():
             with self.subTest(error=error):

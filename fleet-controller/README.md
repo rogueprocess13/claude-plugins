@@ -215,7 +215,7 @@ Health API: `bash ~/.claude/skills/lib/fleetd-http.sh GET /health` (TCP `127.0.0
 | Spawn instructions printed, unconsumed | Forks `claude` directly |
 | No health endpoint | `GET /health` |
 
-Single-instance enforced via `fcntl.flock` on a pidfile (default `/tmp/ticket-auto-<euid>/fleetd.pid`, the private per-user scratch dir, or `<FLEET_CONTROL_STATE_DIR>/fleetd.pid` when that setting is set; override with `FLEETD_PIDFILE` or `--pidfile`). On restart it verifies surviving PIDs against `/proc/<pid>/stat` start time before adopting them, so a recycled PID can't be mistaken for a live worker.
+Single-instance enforced via `fcntl.flock` on a pidfile (default `/tmp/ticket-auto-<euid>/fleetd.pid`, the private per-user scratch dir, or `<FLEET_CONTROL_STATE_DIR>/fleetd.pid` when that setting is set; override with `FLEETD_PIDFILE` or `--pidfile`), and on a lock beside the store (`<state dir>/fleet-state.db.lock`), so two fleetds with different pidfiles never run on one state directory. On restart it verifies surviving PIDs against `/proc/<pid>/stat` start time before adopting them, so a recycled PID can't be mistaken for a live worker.
 
 ## Control and exchange directories
 
