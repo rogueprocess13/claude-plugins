@@ -3106,9 +3106,13 @@ def next_step(table, step_id, result, counters, log_lines=(), is_bug=False,
                 and _gate_reconcile_held(log_lines, strict=True)):
             # A worker that failed and left no reconcile line did not
             # finish the step; detect-resume.sh reaches STEP_4 only on a
-            # gate pass or a clean reconcile line. A clean exit with no
-            # line still advances while control facts are off.
-            return _hold('gate', 'gate reconcile failed with no result line')
+            # gate pass or a clean reconcile line. The run ends and a
+            # person starts it again: a hold here would be released by the
+            # next gate probe (the approval stands) and started again with
+            # no cycle counted, so nothing would end it. A clean exit with
+            # no line still advances while control facts are off.
+            return _terminal(
+                1, '', 'gate reconcile failed with no result line')
         return _advance('STEP_4', 'gate reconcile clean')
 
     if step_id == 'STEP_4':
