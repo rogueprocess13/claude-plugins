@@ -1865,6 +1865,79 @@ _run "epic_branch_children_done: a cancelled cleanup ticket still blocks its dep
 # test-manifest-read.sh/test-fleet-detect-new.sh) asserted retired behavior
 # and are removed rather than adapted.
 
+# A missing epic manifest is "not ready", by the guard on the first line of
+# epic_branch_children_done and not only because an absent manifest happens
+# to read as zero children.
+test_children_done_no_manifest_is_not_ready() {
+  local repos_root log_dir rc=0 rc_reader=0
+  repos_root=$(mktemp -d)
+  log_dir=$(mktemp -d)
+  echo "2026-01-01T00:00:00Z|META|outcome|info|completed: STEP_6" >"$log_dir/CRE-1-pipeline.log"
+
+  # (a) Nothing on disk for the epic.
+  REPOS_ROOT="$repos_root" FLEET_PIPELINE_LOG_DIR="$log_dir" \
+    epic_branch_children_done "CRE-100" 2>/dev/null || rc=$?
+
+  # (b) The same, with a field reader that answers for an epic that has no
+  # manifest (the reader is the stand-in; the existence check is the real
+  # one). The guard alone must say "not ready".
+  rc_reader=$(
+    get_epic_manifest_field() {
+      case "$2" in
+      children) echo '["CRE-1"]' ;;
+      *) return 0 ;;
+      esac
+    }
+    r=0
+    REPOS_ROOT="$repos_root" FLEET_PIPELINE_LOG_DIR="$log_dir" \
+      epic_branch_children_done "CRE-100" 2>/dev/null || r=$?
+    echo "$r"
+  )
+  rm -rf "$repos_root" "$log_dir"
+
+  [ "$rc" -eq 1 ] || {
+    echo "  expected exit 1 for an epic with no manifest, got $rc" >&2
+    return 1
+  }
+  [ "$rc_reader" -eq 1 ] || {
+    echo "  expected exit 1 from the manifest guard itself, got $rc_reader" >&2
+    return 1
+  }
+}
+_run "epic_branch_children_done: an epic with no manifest is not ready" test_children_done_no_manifest_is_not_ready
+
+# With no way to ask whether the manifest exists (manifest-read.sh not
+# loaded, or an older one), the answer is "not ready", even for an epic whose
+# manifest lists only finished children.
+test_children_done_without_the_existence_check_is_not_ready() {
+  local repos_root log_dir rc_with=0 rc_without=0
+  repos_root=$(mktemp -d)
+  log_dir=$(mktemp -d)
+  REPOS_ROOT="$repos_root" write_epic_manifest "CRE-100" "epic/x" "epic" "manual" '["CRE-1"]' >/dev/null
+  echo "2026-01-01T00:00:00Z|META|outcome|info|completed: STEP_6" >"$log_dir/CRE-1-pipeline.log"
+
+  REPOS_ROOT="$repos_root" FLEET_PIPELINE_LOG_DIR="$log_dir" \
+    epic_branch_children_done "CRE-100" 2>/dev/null || rc_with=$?
+  rc_without=$(
+    unset -f epic_manifest_exists
+    r=0
+    REPOS_ROOT="$repos_root" FLEET_PIPELINE_LOG_DIR="$log_dir" \
+      epic_branch_children_done "CRE-100" 2>/dev/null || r=$?
+    echo "$r"
+  )
+  rm -rf "$repos_root" "$log_dir"
+
+  [ "$rc_with" -eq 0 ] || {
+    echo "  fixture: expected the epic ready with the check loaded, got $rc_with" >&2
+    return 1
+  }
+  [ "$rc_without" -eq 1 ] || {
+    echo "  expected exit 1 with epic_manifest_exists undefined, got $rc_without" >&2
+    return 1
+  }
+}
+_run "epic_branch_children_done: no existence check loaded is not ready" test_children_done_without_the_existence_check_is_not_ready
+
 # ── Cleanup mock gh dirs ─────────────────────────────────────────────────────
 # The fixture cleanup is done via mktemp (system cleans /tmp eventually).
 # Mock gh dirs are in FIXTURE_DIR or MOCK_GH_DIR which are under /tmp.
