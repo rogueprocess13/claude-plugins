@@ -215,12 +215,16 @@ planner_drift_compute() {
   fi
 
   echo "$feedback_json" | jq '
-    # Flatten if nested: each feedback file may contain multiple tickets
-    [ .[] | if type == "array" then .[] else . end | select(.confidence_predicted != null) ] as $entries |
+    # Flatten: a feedback file as fleet-feedback.sh writes it is one object
+    # whose per-ticket entries are under .tickets (named by source_tid); a
+    # bare array of entries and a bare entry are read too.
+    [ .[]
+      | if type == "array" then .[] elif (type == "object" and (.tickets | type) == "array") then .tickets[] else . end
+      | select(type == "object" and .confidence_predicted != null) ] as $entries |
 
     # Per-ticket drift
     ($entries | map({
-      ticket_id: (.ticket_id // "unknown"),
+      ticket_id: (.ticket_id // .source_tid // "unknown"),
       confidence_predicted: .confidence_predicted,
       confidence_actual: .confidence_actual,
       drift: (.confidence_actual - .confidence_predicted),
@@ -230,7 +234,7 @@ planner_drift_compute() {
     })) as $per_ticket |
 
     # Aggregate
-    ($per_ticket | map(.drift) | select(length > 0)) as $drifts |
+    ($per_ticket | map(.drift)) as $drifts |
 
     {
       per_ticket: $per_ticket,

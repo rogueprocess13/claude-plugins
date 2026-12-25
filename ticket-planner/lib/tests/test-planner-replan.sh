@@ -348,6 +348,53 @@ else
   fail "tickets without confidence_predicted filtered" "got count=$per_ticket_count"
 fi
 
+echo "--- 3h: feedback files as fleet-feedback.sh writes them ---"
+# One object per file: {initiative_id, rundate, tickets: [...], summary}. Each
+# tickets entry is the pipeline's planner-feedback payload plus source_tid and
+# source_iso; it has no ticket_id field.
+planner_state_init "INIT-FLEETFB" "fleet feedback shape"
+init_dir="${TMPDIR}/.ticket-auto/initiatives/INIT-FLEETFB"
+mkdir -p "${init_dir}/feedback"
+_fleet_feedback_file() {
+  jq -n --arg rundate "$1" --argjson tickets "$2" '{
+    initiative_id: "INIT-FLEETFB", rundate: $rundate, tickets: $tickets,
+    summary: {total_tickets: ($tickets | length), avg_confidence_actual: 0.4, drift_count: ($tickets | length),
+      services_touched: [], readiness_gaps: {gate_stop_count: 0, gate_stop_codes: {}, verify_no_test_user_count: 0, affected_tickets: []}}
+  }'
+}
+_fleet_feedback_file "2026-01-01" '[
+  {"confidence_predicted":0.9,"confidence_actual":0.4,"outcome":"Rough","corrections_count":3,"files_changed":4,"services_touched":["api"],"decision_drift":"significant","source_tid":"CRE-31","source_iso":"2026-01-01T10:00:00Z"},
+  {"confidence_predicted":0.9,"confidence_actual":0.4,"outcome":"Hard","corrections_count":2,"files_changed":2,"services_touched":[],"decision_drift":"significant","source_tid":"CRE-32","source_iso":"2026-01-01T11:00:00Z"}
+]' >"${init_dir}/feedback/2026-01-01.json"
+_fleet_feedback_file "2026-01-02" '[
+  {"confidence_predicted":0.9,"confidence_actual":0.4,"outcome":"Rough","corrections_count":1,"files_changed":1,"services_touched":[],"decision_drift":"significant","source_tid":"CRE-33","source_iso":"2026-01-02T10:00:00Z"}
+]' >"${init_dir}/feedback/2026-01-02.json"
+
+drift=$(planner_drift_compute "$(planner_feedback_read_all "INIT-FLEETFB")")
+if echo "$drift" | jq -e '.aggregate.drift_count == 3 and .aggregate.systematic_overconfidence == true' >/dev/null 2>&1; then
+  pass "fleet feedback files → every tickets entry counted, systematic_overconfidence = true"
+else
+  fail "fleet feedback files → drift counted" "got $(echo "$drift" | jq -c '.aggregate')"
+fi
+
+echo "--- 3i: a fleet tickets entry is named by its source_tid ---"
+ids=$(echo "$drift" | jq -c '[.per_ticket[].ticket_id] | sort')
+if [ "$ids" = '["CRE-31","CRE-32","CRE-33"]' ]; then
+  pass "per_ticket ids come from source_tid"
+else
+  fail "per_ticket ids come from source_tid" "got $ids"
+fi
+
+echo "--- 3j: a fleet feedback file with no tickets → a zero aggregate, not empty output ---"
+# fleet-feedback.sh writes such a file for an initiative that has readiness
+# gaps and no planner-feedback entry.
+drift=$(planner_drift_compute "[$(_fleet_feedback_file "2026-01-03" '[]')]")
+if echo "$drift" | jq -e '.per_ticket == [] and .aggregate.drift_count == 0 and .aggregate.systematic_overconfidence == false' >/dev/null 2>&1; then
+  pass "no tickets entries → per_ticket [] and drift_count 0"
+else
+  fail "no tickets entries → zero aggregate" "got '${drift}'"
+fi
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # 4. Absent vs unreadable feedback distinction
 # ═══════════════════════════════════════════════════════════════════════════════
