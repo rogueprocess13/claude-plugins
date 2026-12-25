@@ -132,6 +132,15 @@ _pmg_finish() {
       "epic-child: base=${_pmg_epic} class=${MERGE_EPIC_CHILD_CLASS:-unknown} outcome=${MERGE_EPIC_CHILD_OUTCOME:-unknown}" || true
   fi
   _pmg_log "$status" "$msg"
+  # environment-branches D5: the held environment tickets of a merge into
+  # an environment repo's work branch. Bounded, never blocks the merge's
+  # result; a set merge (several repositories) passes no --pr.
+  if [ "$result" = merged ] && [ -n "$_pmg_log_file" ] && [ -f "$_PMG_DIR/env-tickets.sh" ]; then
+    local _pmg_env_args=()
+    [ "${_pmg_set_rc:-5}" = 0 ] || _pmg_env_args=(--pr "${_pmg_repo}#${_pmg_pr}")
+    timeout 120 bash "$_PMG_DIR/env-tickets.sh" run "$_pmg_tid" --log-file "$_pmg_log_file" \
+      "${_pmg_env_args[@]}" >&2 </dev/null || true
+  fi
   echo "MERGE_RESULT=$result"
   echo "MERGE_REASON=$reason"
   if [ -n "$message" ]; then
