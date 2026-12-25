@@ -254,6 +254,28 @@ test_query_by_component() {
   [ "$_RC" -eq 0 ] && grep -q "ADR-0001" <<<"$_OUT" && ! grep -q "ADR-0002" <<<"$_OUT"
 }
 
+# ── test: `exists` with a missing argument is an error, not an answer ───────
+# Usage: exists --wiki-root <p> <source-id>. Without either one the command
+# says so on stderr, exits 1 and prints no ADR_STORE_EXISTS line.
+test_exists_missing_argument() {
+  _setup
+  _body
+  _write "Do X" "foo" --ticket "T-1"
+  local out err rc ok=0
+  set +e
+  out=$(bash "$STORE" exists --wiki-root "$_wiki" 2>"$_ws/err")
+  rc=$?
+  err=$(cat "$_ws/err")
+  [ "$rc" -eq 1 ] && grep -q "required" <<<"$err" && ! grep -q "ADR_STORE_EXISTS=" <<<"$out" || ok=1
+  out=$(bash "$STORE" exists T-1 2>"$_ws/err")
+  rc=$?
+  err=$(cat "$_ws/err")
+  [ "$rc" -eq 1 ] && grep -q "required" <<<"$err" && ! grep -q "ADR_STORE_EXISTS=" <<<"$out" || ok=1
+  _teardown
+  return "$ok" # errexit stays off here: _run turns it on again
+
+}
+
 # ── run ──────────────────────────────────────────────────────────────────────
 
 FILTER="${1:-}"
@@ -262,7 +284,7 @@ for t in test_first_adr_numbering test_gap_tolerant_numbering test_exists_true \
   test_index_reflects_status_change test_concurrent_write_race \
   test_accept_refused_in_agent_context test_invalid_transition_rejected \
   test_auto_supersede_on_accept test_query_by_component \
-  test_unlock_keeps_caller_stderr; do
+  test_unlock_keeps_caller_stderr test_exists_missing_argument; do
   if [ -n "$FILTER" ] && [[ "$t" != *"$FILTER"* ]]; then continue; fi
   _run "$t" "$t"
 done
