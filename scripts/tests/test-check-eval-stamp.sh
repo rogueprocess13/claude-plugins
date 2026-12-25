@@ -238,6 +238,63 @@ for i in 1 2 3 4 5 6; do sed -i "${i}s/\$/ (edit)/" "$AGENT"; done
 out=$(accept --reason "six lines")
 check "more than 5 changed lines is refused" 3 $? "$out" "6 lines changed.*$RUNCMD"
 restore
+
+echo "=== eval-accept: the changed-line count at its limit ==="
+# The limit is 5 lines since the evaluated version, over all owned files; per
+# file the larger of lines added and lines removed (eval-accept.sh header).
+# refused <name> <pattern> — exit 3 with the pattern, and the stamp untouched.
+refused() {
+  local name="$1" pat="$2" out rc
+  cp "$STAMPF" "$TMP/stamp-before"
+  out=$(accept --reason "$name")
+  rc=$?
+  check "$name" 3 "$rc" "$out" "$pat"
+  cmp -s "$TMP/stamp-before" "$STAMPF" && ok "$name: the stamp is not changed" || bad "$name: a refused accept changed the stamp"
+  restore
+}
+# accepted <name> <lines> — exit 0, the count in the message and in the stamp.
+accepted() {
+  local name="$1" n="$2" out rc
+  out=$(accept --reason "$name")
+  rc=$?
+  check "$name" 0 "$rc" "$out" "accepted $n changed line\(s\).*accept 1 of 2"
+  [ "$(grep -c $'^accept\t' "$STAMPF")" = 1 ] && grep -qE $'^accept\t[0-9-]+\tlines='"$n"$'\t' "$STAMPF" &&
+    ok "$name: one accept row with lines=$n" || bad "$name: accept rows: $(grep $'^accept\t' "$STAMPF")"
+  out=$(gate)
+  check "$name: the gate takes it" 0 $? "$out" "$n line\(s\)"
+  restore
+}
+for i in 1 2 3 4 5; do sed -i "${i}s/\$/ (edit)/" "$AGENT"; done
+accepted "exactly 5 replaced lines are accepted, each counted once" 5
+for i in 1 2 3 4 5; do echo "added line $i" >>"$AGENT"; done
+accepted "exactly 5 added lines are accepted" 5
+for i in 1 2 3 4 5 6; do echo "added line $i" >>"$AGENT"; done
+refused "6 added lines are refused" "6 lines changed.*at most 5.*$RUNCMD"
+sed -i '$d' "$AGENT" && sed -i '$d' "$AGENT" && sed -i '$d' "$AGENT" && sed -i '$d' "$AGENT" && sed -i '$d' "$AGENT"
+accepted "exactly 5 removed lines are accepted" 5
+for i in 1 2 3 4 5 6; do sed -i '$d' "$AGENT"; done
+refused "6 removed lines are refused" "6 lines changed.*at most 5.*$RUNCMD"
+# 3 lines replaced by 1: 1 added, 3 removed, counted as 3 (the larger), not 4.
+sed -i -e '2s/.*/one line where three were/' -e '3,4d' "$AGENT"
+accepted "3 lines replaced by 1 count as 3" 3
+# 1 line replaced by 6: 6 added, 1 removed, counted as 6.
+sed -i '2s/.*/a\nb\nc\nd\ne\nf/' "$AGENT"
+refused "1 line replaced by 6 counts as 6 and is refused" "6 lines changed"
+for i in 1 2 3; do sed -i "${i}s/\$/ (edit)/" "$AGENT"; done
+for i in 1 2; do sed -i "${i}s/\$/ (edit)/" "$TMPL"; done
+accepted "3 lines in one owned file and 2 in another are accepted as 5" 5
+for i in 1 2 3; do sed -i "${i}s/\$/ (edit)/" "$AGENT"; done
+for i in 1 2 3; do sed -i "${i}s/\$/ (edit)/" "$TMPL"; done
+refused "3 lines in one owned file and 3 in another are refused as 6" "6 lines changed"
+# The count is against the evaluated version, not the last accepted one: 3
+# lines accepted, then 3 more, is 6.
+for i in 1 2 3; do sed -i "${i}s/\$/ (edit)/" "$AGENT"; done
+out=$(accept --reason "first three")
+check "3 lines are accepted" 0 $? "$out" 'accepted 3 changed line\(s\)'
+for i in 4 5 6; do sed -i "${i}s/\$/ (edit)/" "$AGENT"; done
+refused "3 more lines after an accept of 3 are refused as 6" "6 lines changed"
+drop "$AGENT"
+refused "an owned file that is gone is refused" "$RUNCMD"
 sed -i '$s/$/ (typo fixed)/' "$AGENT"
 echo "- [ ] one more criterion" >>"$GD/$C25/fixtures/body.md"
 out=$(accept --reason "typo")
