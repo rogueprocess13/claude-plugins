@@ -322,6 +322,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-pre-fix-fails.sh
 	bash ticket-auto-pipeline/lib/tests/test-playwright-scrub.sh
 	bash ticket-auto-pipeline/lib/tests/test-secret-file.sh
+	bash ticket-auto-pipeline/lib/tests/test-secret-patterns.sh
 	bash ticket-auto-pipeline/lib/tests/test-critique-status.sh
 	bash ticket-auto-pipeline/lib/tests/test-critique-no-post.sh
 	bash scripts/tests/test-e2e-preflight.sh
