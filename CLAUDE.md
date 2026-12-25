@@ -203,6 +203,8 @@ Exit 0 PASS/PARTIAL, 1 FAIL, 2 usage. Test: `scripts/tests/test-e2e-preflight.sh
 - **Cost and load.** Deep lenses use `DEEP_REVIEW_MODEL_DEEP` (opus), qa and verify `DEEP_REVIEW_MODEL_FAST` (sonnet); each run has a budget cap and the whole output folder has one (`DEEP_REVIEW_TOTAL_CAP_USD`, default 200): a run reserves its budget in `cost.tsv` before it starts, so parallel agents cannot pass the cap together. The dollars are each agent's own estimate at API prices: on a subscription login nothing is billed and the cap guards the usage allowance, and with an API key or cloud provider in the environment the driver refuses unless `DEEP_REVIEW_ALLOW_API_BILLING` is set. One opus review of a unit is about $4.50, so a full pass of 74 reviews and their verifiers needs a cap near $400. Agents are read-only, 4 at once by default. The mutation tests run with a scratch `HOME` and temp folder beside their checkout; set `DEEP_REVIEW_WRAP` to a CPU-capping wrapper for them (default `nice -n 19`).
 - **Limits.** The quote check proves a line exists, not that the claim is true. The verifier reads code and runs nothing. A surviving mutant passed at most seven tests, not the suite: a test that was not run may catch it, and it can be an equivalent change. A reviewer reads part of its unit: a script records the files each agent opens with Read, the report gives files opened against files in scope per unit and names the files nobody opened, and `deep-reviews/unread.tsv` tells the next review of the unit to read those first. What was not read was not reviewed. Read the code before acting on a finding.
 
+Fixing what a review found: `scripts/deep-review/fix-guide.md` says what an agent decides itself, what goes to the owner (see "What only the owner decides") and how a reviewer closes a fix.
+
 Test: `scripts/tests/test-deep-review.sh` (stub `claude`, no model call).
 
 ## Human-cost evidence
@@ -233,6 +235,19 @@ A reviewer agent's prompt can be edited with every bash test still green and the
 - **Pre-PR hook.** `.claude/settings.json` registers `scripts/hooks/eval-stamp-guard.sh` (PreToolUse) for Bash and the GitHub MCP create-pull-request tool. It denies opening a pull request (`gh pr create`) while the gate fails for that checkout, with the gate's message. It never starts an eval, runs only the gate script beside it, ignores other repositories, and fails open on any error or a 10 s timeout. `EVAL_STAMP_GUARD=off` in the session environment disables it.
 - **A new agent** needs a line in a group's `owns.txt` or in `scripts/eval-unowned.tsv`, or the gate fails with `UNOWNED`.
 - **Threat model.** A drift guard, not a security control. The stamp digest catches a hand edit and a bad merge, not someone who recomputes it; the hook stops a habit, not `git push` plus the web UI. CI running the same gate is the real check.
+
+## What only the owner decides
+
+The owner sets direction and boundaries. Agents decide ordinary technical questions themselves and record the reason; the owner audits afterwards. An agent (a pipeline phase, a fixing or reviewing agent, a session working in this repository) stops for the owner only for:
+
+- a change that makes a person's approval, a hold release or a merge easier to get without a person. A tracker or pull request comment is never an approval and never starts work by itself; only a person's act at a terminal (`approve.sh`, a start or resume command) or an auto-mode policy approval does;
+- a destructive or irreversible act;
+- spending on per-token billing, or any other outside cost;
+- removing a product feature, or a new default for a setting that live deployments have on;
+- a new human gate. A gate that fires on a complexity or risk score is never added;
+- a significant architecture change with competing long-term consequences, or a choice that cannot be made safely from the code and docs.
+
+Everything else is the agent's: a bug fix, a test, a fix that makes a check stricter toward a documented rule, aligning a bash and a Python copy of one rule, removing code with no caller, a setting that is off by default, a maintainer tool. Each question gets one class: AUTO-ACCEPT, AUTO-REJECT, DEFER (with its trigger) or OWNER REQUIRED. A file another change owns, a size limit or a shrink-only skill file is coordination between agents, never an owner question. Decisions are recorded (handoff, commit, changelog line for a visible change) so they can be audited and reversed; each lands as a commit that reverts alone. Standing rules and the three review verdicts (accept, redo with conditions, drop): `scripts/deep-review/fix-guide.md`.
 
 ## Commit conventions
 
