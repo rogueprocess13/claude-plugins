@@ -767,9 +767,11 @@ def _is_gate_fetch_failure_hold(lines):
 
 
 def gate_fetch_hold_max_attempts():
-    """`FLEET_GATE_FETCH_MAX_ATTEMPTS` — cap on consecutive reconcile probes
-    that may find the same tracker-read-failure-policy hold still failing
-    before this reconciler gate-stops it itself. Mirrors
+    """`FLEET_GATE_FETCH_MAX_ATTEMPTS` — cap on the failed probes of one
+    hold: how many reconcile probes may find the same
+    tracker-read-failure-policy hold still failing before this reconciler
+    gate-stops it itself. The count is per hold and is not reset by a probe
+    in between that read the tracker (`note_fetch_probe`). Mirrors
     `GATE_FETCH_MAX_ATTEMPTS` (gate-check.sh's own default of 3 for the
     router's direct/resumed dispatch), but is a separate counter enforced
     over a separate mechanism — this one covers the reconcile-probe path,
