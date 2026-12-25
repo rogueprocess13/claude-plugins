@@ -157,7 +157,7 @@ _ec_lib_sync_rows() {
   while IFS='|' read -r _ plugin state rec inst; do
     case "$state" in
     ok) printf 'ok|%s %s|\n' "$plugin" "${rec:-unknown}" ;;
-    stale) printf 'warn|%s %s|stale: %s is installed — start a new session, or run the pipeline once: it re-syncs itself (in a two-user deployment only the worker's own session or run does that)\n' "$plugin" "${rec:-unknown}" "$inst" ;;
+    stale) printf 'warn|%s %s|stale: %s is installed — start a new session, or run the pipeline once: it re-syncs itself (in a two-user deployment only a session or run of the worker user does that)\n' "$plugin" "${rec:-unknown}" "$inst" ;;
     esac
   done < <(sed -n '/^LIB_SYNC|/p' <<<"$out")
   return 0
