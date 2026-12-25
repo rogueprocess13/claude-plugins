@@ -429,7 +429,19 @@ merge_poll_close_merged() {
     # the directory RUNS_FILE lives in (same reason as the pr-merged emit).
     env -u LOG_FILE -u TAP_LOG FLEET_PIPELINE_LOG_DIR="$workspace" \
       bash "$flow_run" "$tid" merge-observed >/dev/null 2>&1 || true
+    # environment-branches D5: a person's merge, seen here, makes the held
+    # environment tickets (lib/env-tickets.sh). Bounded; never blocks.
+    _merge_poll_env_tickets run "$tid" --log-file "$workspace/${tid}-pipeline.log"
   done <<<"$tids"
+  return 0
+}
+
+# _merge_poll_env_tickets <env-tickets.sh arguments> — env-tickets.sh beside
+# this file, bounded by 30 s (fleetd's helper bound is 60 s for the whole
+# sweep), stdout to stderr, result ignored. Nothing when it is not there.
+_merge_poll_env_tickets() {
+  [ -f "$_MP_LIB_DIR/env-tickets.sh" ] || return 0
+  timeout 30 bash "$_MP_LIB_DIR/env-tickets.sh" "$@" >&2 </dev/null || true
   return 0
 }
 
@@ -446,6 +458,13 @@ merge_poll_sweep() {
   # Under the control rules fleetd names every pull request to read itself.
   _merge_poll_control || _merge_poll_observe_others "$@" || true
   merge_poll_close_merged "$@" || true
+  # environment-branches D5: fleetd's own merge, and every retry of a
+  # failed environment ticket, are picked up here (one sweep later).
+  if [ -n "${2:-}" ]; then
+    _merge_poll_env_tickets run "$2" --log-file "$(dirname "$1")/${2}-pipeline.log"
+  else
+    _merge_poll_env_tickets sweep --log-dir "$(dirname "$1")"
+  fi
   return 0
 }
 

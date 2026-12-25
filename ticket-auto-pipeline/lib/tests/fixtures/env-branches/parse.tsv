@@ -1,0 +1,25 @@
+# value	normalised table or -	warning count   ("-" value is empty; repos lower case and sorted)
+-	-	0
+cloud-config=local:demo:uat	cloud-config=local:demo:uat	0
+cloud-config=local:demo:uat:prod,platform=local:demo:uat:prod	cloud-config=local:demo:uat:prod,platform=local:demo:uat:prod	0
+platform=local:demo,cloud-config=local:uat	cloud-config=local:uat,platform=local:demo	0
+ , ,cloud-config=local:demo,,	cloud-config=local:demo	0
+cloud-config	-	1
+=local:demo	-	1
+cloud config=local:demo	-	1
+-repo=local:demo	-	1
+cloud-config=local	-	1
+cloud-config=	-	1
+cloud-config=a:b:c:d:e:f:g:h:i	-	1
+cloud-config=a:b:c:d:e:f:g:h	cloud-config=a:b:c:d:e:f:g:h	0
+cloud-config=local:de..mo	-	1
+cloud-config=local:demo/	-	1
+cloud-config=local:a//b	-	1
+cloud-config=local:demo.lock	-	1
+cloud-config=local:-demo	-	1
+cloud-config=local:	-	1
+cloud-config=local::demo	-	1
+cloud-config=local:demo:local	-	1
+cloud-config=local:demo,Cloud-Config=uat:prod	cloud-config=local:demo	1
+cloud-config=local,platform=local:demo	platform=local:demo	1
+a=x:y,b,c=x,d=x:x,e=release/1:hotfix/2	a=x:y,e=release/1:hotfix/2	3

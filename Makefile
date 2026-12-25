@@ -1,6 +1,6 @@
 SCRIPTS := $(shell find . -name "*.sh" -not -path "./.git/*")
 
-.PHONY: test test-serial test-lib test-fleetd test-flow lint fmt-check fmt test-grill test-planner-intent-gate check-generated check-test-registration check-skill-size skill-baseline print-test-targets test-durations eval-render eval eval-accept check-evals
+.PHONY: test test-serial test-lib test-fleetd test-flow lint fmt-check fmt test-grill test-planner-intent-gate check-generated check-test-registration check-skill-size skill-baseline print-test-targets test-durations eval-render eval eval-accept check-evals deep-review deep-review-list
 
 TEST_TARGETS := test-lib test-fleetd test-planner test-flow test-grill test-planner-intent-gate
 
@@ -81,6 +81,16 @@ eval-accept:
 # Model-free: is every eval group's prompt material what its last real run
 # (`make eval`) tested, and is every agent owned by a group or listed in
 # scripts/eval-unowned.tsv? See scripts/check-eval-stamp.sh for the codes.
+# The monthly deep review (scripts/deep-review/deep-review.sh): a person runs it
+# by hand, it calls a real model and it is never part of `make test` or CI.
+# ARGS passes options through, e.g. make deep-review ARGS="--full" or
+# ARGS="--only u02 --resume".
+deep-review:
+	@bash scripts/deep-review/deep-review.sh $(ARGS)
+
+deep-review-list:
+	@bash scripts/deep-review/deep-review.sh --list $(ARGS)
+
 check-evals:
 	@bash scripts/check-eval-stamp.sh
 
@@ -148,6 +158,8 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-review-notes.sh
 	bash ticket-auto-pipeline/lib/tests/test-epic-review-notes.sh
 	bash ticket-auto-pipeline/lib/tests/test-epic-cleanup-sweep.sh
+	bash ticket-auto-pipeline/lib/tests/test-env-tickets.sh
+	bash ticket-auto-pipeline/lib/tests/test-env-carry.sh
 	bash ticket-auto-pipeline/lib/tests/test-plan-append-review.sh
 	bash ticket-auto-pipeline/lib/tests/test-router-step.sh
 	bash ticket-auto-pipeline/lib/tests/test-pr-feedback-check.sh
@@ -244,6 +256,7 @@ test-lib:
 	bash fleet-controller/lib/tests/test-fleet-dispatch.sh
 	bash fleet-controller/lib/tests/test-fleet-start.sh
 	bash fleet-controller/lib/tests/test-fleet-dispatch-waits.sh
+	bash fleet-controller/lib/tests/test-fleet-dispatch-env-repos.sh
 	bash fleet-controller/lib/tests/test-fleet-reconcile.sh
 	bash fleet-controller/lib/tests/test-fleet-feedback.sh
 	bash fleet-controller/lib/tests/test-fleet-jq16-empty-input.sh
@@ -332,6 +345,7 @@ test-lib:
 	bash scripts/tests/test-ci-nightly-issue.sh
 	bash scripts/tests/test-check-grep-q-pipe.sh
 	bash scripts/tests/test-drift-report.sh
+	bash scripts/tests/test-deep-review.sh
 	bash scripts/tests/test-corpus-scrub.sh
 	bash scripts/tests/test-eval-render.sh
 	bash scripts/tests/test-eval-grade.sh
@@ -404,6 +418,10 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-branch-directive-check.sh
 	bash ticket-auto-pipeline/lib/tests/test-directive-fetch.sh
 	bash ticket-auto-pipeline/lib/tests/test-branch-resolve.sh
+	bash ticket-auto-pipeline/lib/tests/test-env-branches.sh
+	bash ticket-auto-pipeline/lib/tests/test-env-branch-context.sh
+	bash ticket-auto-pipeline/lib/tests/test-env-branches-mixed.sh
+	bash ticket-auto-pipeline/lib/tests/test-env-notes.sh
 	bash ticket-auto-pipeline/lib/tests/test-branch-resolve-control.sh
 	bash ticket-auto-pipeline/lib/tests/test-worktree.sh
 	bash ticket-auto-pipeline/lib/tests/test-epic-branch.sh
@@ -523,6 +541,8 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_detection_scan_env.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_lib_sync_cycle.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_plugin_root_parity.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_env_branches_parity.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_env_branches_sites.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_home.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_two_user_pipeline.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_json_shapes.py -v

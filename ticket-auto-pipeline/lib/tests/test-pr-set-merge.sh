@@ -521,6 +521,50 @@ test_the_transition_keeps_the_ticket_in_review() {
   done
   [ "$ok" = 1 ]
 }
+# environment-branches: each pull request's base is its repo's branch for the
+# ticket. web is an environment repo (work branch local), api is not (main).
+_env_two() {
+  _setup
+  echo "${_T}0Z|META|pr-created|info|{\"pr\":7,\"url\":\"https://github.com/o/api/pull/7\",\"repo\":\"o/api\"}" >>"$WS/log"
+  printf '%s1Z|META|pr-reviewed|info|o/api#7 %040d main\n' "$_T" 7 >>"$WS/log"
+  echo "${_T}0Z|META|pr-created|info|{\"pr\":12,\"url\":\"https://github.com/o/web/pull/12\",\"repo\":\"o/web\"}" >>"$WS/log"
+  printf '%s1Z|META|pr-reviewed|info|o/web#12 %040d %s\n' "$_T" 12 "${1:-local}" >>"$WS/log"
+  _pr api 7 OPEN && _pr web 12 OPEN feat "${1:-local}"
+  _review_ok 12
+}
+test_env_repo_merges_into_its_work_branch() {
+  local ok=1
+  _env_two
+  REPO_ENV_BRANCHES=web=local:demo:uat _sm
+  [ "$RC" = 0 ] && [ "$(_merges)" = "api7,web12" ] || ok=0
+  _teardown
+  _env_two
+  REPO_ENV_BRANCHES= _sm
+  [ "$RC" = 3 ] && _reason 'o/web#12: its base is not the base recorded' && [ -z "$(_merges)" ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+test_env_repo_control_mode_prints_each_base() {
+  local ok=1
+  _env_two
+  REPO_ENV_BRANCHES=web=local:demo:uat _sm --control o/web:12,o/api:7
+  [ "$RC" = 0 ] && [ -z "$(_merges)" ] &&
+    [ "$(grep '^SET_PR=' <<<"$OUT")" = "$(printf 'SET_PR=o/api 7 %040d main\nSET_PR=o/web 12 %040d local\n' 7 12)" ] || ok=0
+  _teardown
+  # --env and --source win over the record: an environment ticket for demo.
+  _env_two demo
+  REPO_ENV_BRANCHES=web=local:demo:uat _sm --control o/web:12,o/api:7 --env demo --source default
+  [ "$RC" = 0 ] && grep -q "^SET_PR=o/web 12 $(printf '%040d' 12) demo$" <<<"$OUT" || ok=0
+  REPO_ENV_BRANCHES=web=local:demo:uat _sm --control o/web:12,o/api:7 --env "" --source default
+  [ "$RC" = 3 ] && _reason 'o/web#12: its base is not the base recorded' || ok=0
+  _teardown
+  # A flag ticket: every repo uses the flag's branch.
+  _env_two main
+  REPO_ENV_BRANCHES=web=local:demo:uat _sm --control o/web:12,o/api:7 --source flag
+  [ "$RC" = 0 ] && grep -q "^SET_PR=o/web 12 $(printf '%040d' 12) main$" <<<"$OUT" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
 test_usage_is_2() {
   _setup
   local ok=1
