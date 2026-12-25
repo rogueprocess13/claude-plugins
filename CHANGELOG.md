@@ -17,6 +17,22 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.230.10 (2026-12-26)
+
+fleet-controller 0.146.10. Stop, restart, reconcile and the score export do what their docs say.
+
+- **An epic stop stops every child's worker.** A worker of a child in the epic manifest is stopped whatever started it (by hand, by a restart). A child known only from the tracker list is stopped by its run reason, as before.
+- **The restart cap.** The monitor kills a severity-3 worker that is at the restart cap instead of leaving it running. No other refusal leads to a kill.
+- **No second worker beside a live one.** With one user too, a restart whose kill is not confirmed (exit 1, 2 or 3) restarts nothing, queues nothing and does not count against the cap.
+- **A gate-stop belongs to its run.** A gate-stop of an earlier run no longer holds a later run that crashed or was killed: the reconcile takes that run up. The detectors read the current run only, and a finished or held run with bookkeeping lines after its outcome no longer reads as running.
+- **The reconcile and the `flow.sh` lock.** A ticket at the restart cap is not dead-lettered while its `flow.sh` lock is held.
+- **`PR_REVIEW_VERDICT_UNPARSEABLE` with detail text** is restarted like the bare code.
+- **Dispatch needs `epic-branch.sh` for an epic branch.** When the epic names a branch, or its manifest cannot be read, and the pipeline's `epic-branch.sh` is not loaded, dispatch stops with `EPIC_BRANCH_UNAVAILABLE`. An epic with no branch goes on.
+- **Dispatch options and messages.** `fleet-dispatch.sh <EPIC> <workspace> --resume` keeps `--resume`. The last line of a dispatch counts a child whose queue entry was dead-lettered. The monitor writes its restart entry under the queue lock, and a dry run queues nothing.
+- **Score export.** A post that did not get through (no connection, a gateway error, 401, 403, 407, 408 or 429) is no longer recorded as sent: it is tried again for three sweeps, then given up with a line. A refused record is logged and skipped. fleetd prints these lines. The key and the record are no longer in the process arguments.
+- **Feedback.** A `TICKET_NOT_READY` gate-stop line with no code list counts under `unknown` in `gate_stop_codes`. The feedback file is written whole with `jq` before 1.7.
+- **Post-mortem issues.** With `POSTMORTEM_FILE_ISSUES=true` an issue is filed by signal type. Its body holds no ticket id, run id, log path or raw log line, and a gate-stop word only when it has the shape of a code.
+
 ## 0.230.9 (2026-12-26)
 
 fleet-controller 0.146.9, ticket-planner 0.97.2, grill-me 0.9.1. The shared-scripts check with two users, and grill-me's seal and answer rounds.
