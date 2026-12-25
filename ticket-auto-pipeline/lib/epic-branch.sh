@@ -315,11 +315,20 @@ ensure_epic_branch() {
   local base="$_DIRECTIVE_BASE"
 
   # Fetch origin to get latest refs
-  control_git_legacy -C "$repo_path" fetch origin 2>/dev/null || true
+  local _fetched=true _have_local=false _ahead
+  control_git_legacy -C "$repo_path" fetch origin 2>/dev/null || _fetched=false
 
   # Already exists?
   if _branch_exists "$repo_path" "$branch"; then
-    return 0
+    # A run stopped between the `branch` and the end of the push below leaves
+    # a local ref that origin never got. Only that state goes on to the push:
+    # the fetch worked, origin has no such branch, and the local ref holds no
+    # commit beyond origin's base. Anything else is "exists", as before.
+    [ "$_fetched" = true ] || return 0
+    ! control_git "$repo_path" rev-parse --verify "origin/$branch" >/dev/null 2>&1 || return 0
+    _ahead=$(control_git "$repo_path" rev-list --count "origin/$base..$branch" 2>/dev/null) || return 0
+    [ "$_ahead" = 0 ] || return 0
+    _have_local=true
   fi
 
   # Create and push
@@ -331,7 +340,8 @@ ensure_epic_branch() {
   # Create the branch as a plain ref — no checkout. The shared clone may be
   # used concurrently by other processes; branch creation must never move
   # its checked-out HEAD or touch its working tree.
-  if ! control_git_legacy -C "$repo_path" branch "$branch" "origin/$base" >/dev/null 2>&1; then
+  if [ "$_have_local" != true ] &&
+    ! control_git_legacy -C "$repo_path" branch "$branch" "origin/$base" >/dev/null 2>&1; then
     echo "epic-branch: failed to create branch '$branch' from '$base'" >&2
     return 1
   fi

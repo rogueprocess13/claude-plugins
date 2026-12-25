@@ -263,6 +263,88 @@ test_push_failure_cleans_local_ref() {
 }
 _run "push failure cleans local ref, retry succeeds" test_push_failure_cleans_local_ref
 
+# A helper stopped between the local `git branch` and the end of the push
+# (fleetd stops the dispatch helper at its time limit) runs no clean-up: the
+# local ref stays and origin has no branch. The next run must push it.
+test_stopped_push_is_pushed_by_the_next_run() {
+  _setup_fixture
+
+  # The stop: the process is killed inside the push, so nothing after it
+  # runs (the push is read in a command substitution, hence the kill of the
+  # subshell that runs ensure_epic_branch, not an exit).
+  (
+    _victim=$BASHPID
+    control_git_legacy() {
+      case " $* " in *" push "*)
+        kill -KILL "$_victim"
+        sleep 5
+        ;;
+      esac
+      command git "$@"
+    }
+    ensure_epic_branch "CRE-100" "$FIXTURE_REPO" >/dev/null 2>&1
+  ) || true
+  git -C "$FIXTURE_REPO" rev-parse --verify "epic/test-branch" >/dev/null 2>&1 || {
+    echo "  fixture: the stopped run left no local ref" >&2
+    return 1
+  }
+  git -C "$ORIGIN_REPO" rev-parse --verify "epic/test-branch" >/dev/null 2>&1 && {
+    echo "  fixture: the stopped run reached origin" >&2
+    return 1
+  }
+
+  ensure_epic_branch "CRE-100" "$FIXTURE_REPO" >/dev/null 2>&1 || {
+    echo "  second run failed" >&2
+    return 1
+  }
+  git -C "$ORIGIN_REPO" rev-parse --verify "epic/test-branch" >/dev/null 2>&1 || {
+    echo "  the epic branch is still not on origin after the second run" >&2
+    return 1
+  }
+  return 0
+}
+_run "a run stopped inside the push is pushed by the next run" test_stopped_push_is_pushed_by_the_next_run
+
+# What stays as it was: a local-only branch that holds commits of its own is
+# somebody's work and is not pushed, and with a failed fetch nothing is known
+# about origin, so the local ref is taken as "exists".
+test_local_only_branch_left_alone() {
+  _setup_fixture
+
+  git -C "$FIXTURE_REPO" branch "epic/test-branch" main
+  _commit_on_epic_branch "$FIXTURE_REPO" || return 1
+  ensure_epic_branch "CRE-100" "$FIXTURE_REPO" >/dev/null 2>&1 || {
+    echo "  a local branch with commits made ensure fail" >&2
+    return 1
+  }
+  git -C "$ORIGIN_REPO" rev-parse --verify "epic/test-branch" >/dev/null 2>&1 && {
+    echo "  a local branch with commits of its own was pushed" >&2
+    return 1
+  }
+
+  _setup_fixture
+  git -C "$FIXTURE_REPO" branch "epic/test-branch" main
+  git -C "$FIXTURE_REPO" remote set-url origin "$FIXTURE_DIR/nonexistent-remote.git"
+  ensure_epic_branch "CRE-100" "$FIXTURE_REPO" >/dev/null 2>&1 || {
+    echo "  a failed fetch with a local ref made ensure fail" >&2
+    return 1
+  }
+  git -C "$FIXTURE_REPO" rev-parse --verify "epic/test-branch" >/dev/null 2>&1 || {
+    echo "  the local ref was removed after a failed fetch" >&2
+    return 1
+  }
+
+  _setup_fixture
+  git -C "$FIXTURE_REPO" branch "epic/test-branch" main
+  FLEET_DRY_RUN=true ensure_epic_branch "CRE-100" "$FIXTURE_REPO" >/dev/null 2>&1 || return 1
+  git -C "$ORIGIN_REPO" rev-parse --verify "epic/test-branch" >/dev/null 2>&1 && {
+    echo "  a dry run pushed" >&2
+    return 1
+  }
+  return 0
+}
+_run "a local-only branch with commits, a failed fetch, a dry run: no push" test_local_only_branch_left_alone
+
 # ── 2.3c: Pre-push hook handling for zero-commit ref creation (GH #381) ──────
 # The epic branch is created as a plain ref at origin/<base> — zero new
 # commits — so a repo-local pre-push hook has no code to check; it runs its
