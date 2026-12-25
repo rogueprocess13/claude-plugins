@@ -61,7 +61,7 @@ _flow_person() { _run python3 "$HUMAN_PTY_DIR/pty_run.py" x bash "$FLOW_SH_REAL"
 _approve() { (cd "$_root" && _run python3 "$HUMAN_PTY_DIR/pty_run.py" "$TID" bash "$APPROVE_SH" "$TID" 2>&1); }
 _claim() { _run bash "$CLAIM_SH" "$TID" --complexity "$1" 2>&1; }
 # The router's pre-spawn claim (dispatch-table.json STEP_1 pre_dispatch).
-_router_claim() { _run bash "$CLAIM_SH" "$TID" --router 2>&1; }
+_router_claim() { _run bash "$CLAIM_SH" "$TID" --router 2>/dev/null; }
 _log_count() { # <fixed text> → number of pipeline-log lines that hold it
   grep -cF -- "$1" "$_root/logs/${TID}-pipeline.log" 2>/dev/null || true
 }
@@ -236,6 +236,8 @@ test_claim_rule_table() {
     after=$(_count appraise-started)
     want=skipped
     jq -e --arg s "$s" 'index($s) != null' <<<"$only" >/dev/null && want=fired
+    # A tombstone stage is refused, as flow.sh refuses it (exit 14).
+    jq -e --arg s "$s" '.tombstone_stages | index($s) != null' "$wf" >/dev/null && want=failed
     [ "$out" = "CLAIMED=$want" ] || bad="$bad router@${s:-none}=$out;"
     if [ "$want" = fired ]; then [ "$after" = "$((before + 1))" ] || bad="$bad router@${s:-none} wrote $((after - before));"; else
       [ "$after" = "$before" ] && [ "$(_field stage)" = "$s" ] || bad="$bad router@$s moved;"
@@ -249,6 +251,78 @@ test_claim_rule_table() {
   done
   [ -z "$bad" ] && _pass "claim rule: workflow from list, the table's only_from and both modes of the script agree" ||
     _fail "claim rule table:$bad"
+}
+
+_set_stage() { # <stage> — the manifest's stage, set by hand
+  local mf
+  mf=$(echo "$_root"/repos/.ticket-auto/initiatives/*/tickets/"$TID"/planner/manifest.json)
+  jq --arg s "$1" '.stage = $s' "$mf" >"$mf.new" && mv "$mf.new" "$mf"
+}
+
+# A cancelled ticket takes no claim: exit 14 for the router, as flow.sh gives
+# it, and nothing is written (its log already ends with its outcome).
+test_claim_at_tombstone_writes_nothing() {
+  _setup
+  _router_claim >/dev/null
+  _set_stage Canceled
+  local log="$_root/logs/${TID}-pipeline.log" before after out1 rc1=0 out2 rc2=0 ev_before ev_after
+  before=$(cksum <"$log")
+  ev_before=$(wc -l <"$_root/logs/${TID}-outbox.jsonl")
+  out1=$(_router_claim 2>/dev/null) || rc1=$?
+  out2=$(_claim complex 2>/dev/null) || rc2=$?
+  after=$(cksum <"$log")
+  ev_after=$(wc -l <"$_root/logs/${TID}-outbox.jsonl")
+  local stage
+  stage=$(_field stage)
+  _teardown
+  if [ "$rc1" -eq 14 ] && [ "$out1" = "CLAIMED=failed" ] && [ "$rc2" -eq 0 ] &&
+    grep -q '^CLAIMED=failed$' <<<"$out2" && grep -q '^SCORED=failed$' <<<"$out2" &&
+    [ "$before" = "$after" ] && [ "$ev_before" = "$ev_after" ] && [ "$stage" = "Canceled" ]; then
+    _pass "claim at Canceled: router exit 14, Step 4 scores nothing, log and outbox unchanged"
+  else
+    _fail "claim at Canceled (rc=$rc1/$rc2 out=$out1 / $out2 log=$before/$after events=$ev_before/$ev_after stage=$stage)"
+  fi
+}
+
+# A skipped claim is still a write attempt of this generation: a superseded
+# worker is refused as flow.sh refuses it (9 no token, 10 superseded).
+test_skipped_claim_is_fenced() {
+  _setup
+  _router_claim >/dev/null
+  _set_stage Review
+  mkdir -p "$_root/state"
+  printf '{"fenced_generation": 5}\n' >"$_root/state/${TID}-fence"
+  _fenced() { # <generation or ""> <claim args...>
+    local gen="$1"
+    shift
+    if [ -n "$gen" ]; then
+      _run env FLEET_FENCE_ENFORCE=true FLEET_STATE_DIR="$_root/state" FLEET_WORKER_PID=1 FLEET_GENERATION="$gen" \
+        bash "$CLAIM_SH" "$TID" "$@" 2>/dev/null
+    else
+      _run env FLEET_FENCE_ENFORCE=true FLEET_STATE_DIR="$_root/state" FLEET_WORKER_PID=1 \
+        bash "$CLAIM_SH" "$TID" "$@" 2>/dev/null
+    fi
+  }
+  local o_old rc_old=0 o_none rc_none=0 o_cur rc_cur=0 o_s4 rc_s4=0 warns_refused warns scored fence_lines
+  o_old=$(_fenced 1 --router) || rc_old=$?
+  o_none=$(_fenced "" --router) || rc_none=$?
+  o_s4=$(_fenced 1 --complexity complex) || rc_s4=$?
+  warns_refused=$(_log_count '|META|flow-warn|warn|appraise-start not fired')
+  fence_lines=$(_log_count '|META|fence-guard|fail|')
+  scored=$(_count complexity-scored)
+  o_cur=$(_fenced 7 --router) || rc_cur=$?
+  warns=$(_log_count '|META|flow-warn|warn|appraise-start not fired')
+  local stage
+  stage=$(_field stage)
+  _teardown
+  if [ "$rc_old" -eq 10 ] && [ "$o_old" = "CLAIMED=failed" ] && [ "$rc_none" -eq 9 ] && [ "$o_none" = "CLAIMED=failed" ] &&
+    [ "$rc_s4" -eq 0 ] && grep -q '^CLAIMED=failed$' <<<"$o_s4" && grep -q '^SCORED=failed$' <<<"$o_s4" &&
+    [ "$warns_refused" = "0" ] && [ "$fence_lines" = "3" ] && [ "$scored" = "0" ] &&
+    [ "$rc_cur" -eq 0 ] && [ "$o_cur" = "CLAIMED=skipped" ] && [ "$warns" = "1" ] && [ "$stage" = "Review" ]; then
+    _pass "skipped claim: a superseded generation is exit 10, no token exit 9, the current generation skips"
+  else
+    _fail "skipped claim fence (rc=$rc_old/$rc_none/$rc_s4/$rc_cur out=$o_old|$o_none|$o_s4|$o_cur warns=$warns_refused/$warns fence=$fence_lines scored=$scored stage=$stage)"
+  fi
 }
 
 test_claim_usage_errors() {
@@ -402,6 +476,8 @@ test_step4_past_todo_keeps_the_stage
 test_router_claim_rule
 test_router_claim_failure_is_the_exit_code
 test_claim_rule_table
+test_claim_at_tombstone_writes_nothing
+test_skipped_claim_is_fenced
 test_claim_usage_errors
 test_claim_failed_flow_still_scores
 test_claim_refused_manifest_scores_nothing
