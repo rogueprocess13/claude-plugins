@@ -7386,6 +7386,18 @@ class DispatchRequestBodyTest(unittest.TestCase):
         self.assertEqual(len(sent), 1)
         return sent[0][0], sent[0][1], run.call_args_list
 
+    def test_only_the_boolean_true_resumes(self):
+        """README, POST /dispatch: "Only an explicit resume (`resume:
+        true` / `--resume`) clears the stop-file." The text "false" is no
+        boolean and must not count as true."""
+        for value in ('false', 'true', 'no', 1, [0], {'a': 1}):
+            with self.subTest(resume=value):
+                status, body, calls = self._dispatch(
+                    {'epic_id': 'INIT-4', 'resume': value})
+                self.assertEqual(status, 400)
+                self.assertIn('resume', body['error'])
+                self.assertEqual(calls, [])
+
     def test_a_boolean_or_absent_resume_is_passed_on(self):
         for data, want in (({'resume': True}, True),
                            ({'resume': False}, False),
