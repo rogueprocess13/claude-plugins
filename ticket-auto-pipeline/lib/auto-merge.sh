@@ -48,10 +48,9 @@
 #      recorded (merge_reviewed_check, lib/branch-resolve.sh).
 #      REVIEWED_HEAD_MOVED, REVIEWED_BASE_MOVED, REVIEWED_COMMIT_UNRECORDED:
 #      exit 5, the router sends the ticket back to review (no person).
-#      REVIEWED_HEAD_UNREADABLE: skip. `warn-merge` (D1 option A, this
-#      release only: the log has no META|pr-reviewed line at all) merges at
-#      the live head and writes, after the merge,
-#        META|merge-rule|warn|reviewed-commit-unrecorded: merged at the live head
+#      REVIEWED_HEAD_UNREADABLE: skip. A log with no record that counts is
+#      always REVIEWED_COMMIT_UNRECORDED (design D1; the 0.226.0 warn merge
+#      was removed in 0.230.0).
 #   5c. CI for that commit (D5, _am_checks): Step 6b's rule. Checks that
 #      still run are read again every 30 s up to AUTO_MERGE_CHECKS_WAIT_SEC
 #      (default 900), with the head: one that moved is exit 5. Still running
@@ -680,7 +679,7 @@ main() {
     rec=$(reviewed_commit "$_AM_LOG" "$repo_name" "$pr_num" 2>/dev/null) || rec=""
   fi
   case "$rv" in
-  ok | warn-merge) ;;
+  ok) ;;
   REVIEWED_HEAD_UNREADABLE)
     _am_log skip "REVIEWED_HEAD_UNREADABLE: PR ${pr_num} head commit could not be read, not auto-merging"
     _am_out skipped "PR ${pr_num} head commit unreadable"
@@ -736,8 +735,6 @@ main() {
   # moved after the check, and the lines after it mean merged.
   if GH_PROMPT_DISABLED=1 GH_PAGER=cat gh pr merge "$pr_num" "${repo_args[@]}" --squash \
     --match-head-commit "$live_oid" >/dev/null 2>&1; then
-    # D1 option A (this release only): a log with no record.
-    [ "$rv" != warn-merge ] || merge_reviewed_warn "$_AM_LOG"
     _am_epic_line "$epic"
     _am_log "done" "$pr_num"
     _am_env_tickets "$tid" "${repo_name:+${repo_name}#${pr_num}}"
