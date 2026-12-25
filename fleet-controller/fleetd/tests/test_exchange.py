@@ -269,6 +269,50 @@ class Ingest(_Sandbox):
         self.assertEqual(exchange.ingest_hook_record(self.state, 'T-1', 2),
                          {MSG: 'the new worker'})
 
+    def test_an_old_copy_that_cannot_be_removed_is_reported(self):
+        # The same generation number again, and fleetd's old copy stays (a
+        # non-empty folder at its name): prepare says so in one line, with
+        # and without `strict`, and the old text is not given to the new
+        # worker.
+        self.record()
+        exchange.ingest_hook_record(self.state, 'T-1', 2)
+        old = self.accepted()
+        old.unlink()
+        old.mkdir()
+        (old / 'kept').write_text(json.dumps({MSG: 'a question'}))
+        for strict in (False, True):
+            worker_file._reported.clear()
+            ready, err = self.quiet(
+                lambda: exchange.prepare(self.state, 'T-1', 2, strict=strict))
+            self.assertTrue(ready)
+            self.assertIn('hook record copy refused', err)
+            self.assertIn(str(old), err)
+            self.assertEqual(err.count('\n'), 1, err)
+        self.assertTrue((old / 'kept').exists())
+        self.record(body=json.dumps({MSG: 'the new worker'}))
+        self.assertNotEqual(
+            exchange.ingest_hook_record(self.state, 'T-1', 2),
+            {MSG: 'a question'})
+
+    def test_a_refused_removal_of_the_old_copy_is_reported(self):
+        self.record()
+        exchange.ingest_hook_record(self.state, 'T-1', 2)
+        refused = worker_file.Result(False, None, worker_file.ERROR)
+        with mock.patch.object(worker_file, 'remove_path',
+                               return_value=refused):
+            ready, err = self.quiet(exchange.prepare, self.state, 'T-1', 2)
+        self.assertTrue(ready)
+        self.assertIn('hook record copy refused (error)', err)
+        self.assertIn(str(self.accepted()), err)
+
+    def test_an_error_while_the_old_files_go_is_reported(self):
+        with mock.patch.object(worker_file, 'remove',
+                               side_effect=PermissionError(13, 'no')):
+            ready, err = self.quiet(exchange.prepare, self.state, 'T-1', 2)
+        self.assertTrue(ready)
+        self.assertIn("exchange directory refused (PermissionError): 'T-1'",
+                      err)
+
     def test_a_copy_that_cannot_be_written_is_reported_and_keeps_the_file(self):
         source = self.record()
         failed = worker_file.Result(False, None, worker_file.ERROR)

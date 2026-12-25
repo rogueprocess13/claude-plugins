@@ -93,7 +93,7 @@ _ec_carry() {
 
 # _ec_repo_check <TID> <path> [quiet] — rc 0 ok, 3 refused.
 _ec_repo_check() {
-  local tid="$1" path="$2" env slug carry carry_repo
+  local tid="$1" path="$2" env slug carry carry_repo branches
   env=$(_ec_env "$tid")
   if [ -z "$env" ]; then
     echo "ENV_CARRY=none"
@@ -105,7 +105,11 @@ _ec_repo_check() {
     return 3
   fi
   slug=$(env_repo_slug "$(basename "${path%/}")")
-  if ! env_repo_listed "$slug" || ! env_repo_branches "$slug" | grep -qxF -- "$env"; then
+  # No pipe into `grep -q` here: under pipefail a match on an earlier line
+  # can end grep while the list is still being written, and the writer's
+  # SIGPIPE would then read as "not listed".
+  branches=$(env_repo_branches "$slug") || branches=""
+  if ! env_repo_listed "$slug" || ! grep -qxF -- "$env" <<<"$branches"; then
     _ec_refuse "$slug"
     return 3
   fi

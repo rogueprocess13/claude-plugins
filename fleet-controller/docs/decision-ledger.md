@@ -460,14 +460,30 @@ goes on.
 file over 1 MiB, a file whose size or modification time changes during
 the read, a plan with no file, more than 512 files or 8 directory
 levels, a file name that is not UTF-8 or holds a control character
-(C0, C1), a soft hyphen, a bidirectional mark or a zero-width character
+(C0, C1), a soft hyphen, or a bidirectional or zero-width mark of this
+fixed list: U+034F, U+061C, U+180E, U+200B to U+200F, U+2028 to U+202E,
+U+2060 to U+206F, U+FE00 to U+FE0F, U+FEFF, U+FFF9 to U+FFFB, U+E0000
+to U+E007F, U+E0100 to U+E01EF
 (`bad-name`; the pipeline creates no such name), a `## ` heading twice,
 inside a code fence, or with a name that is empty, not UTF-8 or holds a
-control character (so also a CRLF line ending) in `notes.md`, more than
+control character in `notes.md` (a CRLF line ending too, with the reason
+`crlf-line-endings`), more than
 one Regression Risk
 section, an unknown type or scheme, wrong sources. `CONTENT_TOO_LARGE_TO_SHOW`: the display text
 is over 256 KiB; no request is made for content a person cannot be shown
 whole. A refusal has no id, no record and no copy.
+
+**Limit of `bad-name`.** The list is fixed in `content_id._NAME_HIDDEN`
+and is not every character with no width: it holds the combining
+grapheme joiner, the variation selectors and the tag characters. A mark
+with no width that is not on the list and is read: a Hangul filler
+U+115F, U+1160, U+3164 or U+FFA0. Other combining and
+default-ignorable characters are read too. Such a name is a different
+name with its own bytes in the content id, but its label in the shown
+text (Python's `repr` of the path) can look the same as another file's,
+so a person can read two parts as one file name. The ledger does not
+close that; showing such characters visibly is the renderer's rule
+(Phases 11 and 12, below).
 
 **Facts from outside fail closed.** The four `fetch` schemes are a table
 of names and fields. `compute` has no parameter that takes the facts:
@@ -516,7 +532,10 @@ functions themselves are later phases.
 - **Line endings.** Lines are split at `\n` only. In a `notes.md` with
   CRLF line endings every `## ` heading name ends in a carriage return,
   which is a control character: `CONTENT_UNREADABLE`
-  (`heading-not-text`), for every type that reads `notes.md` sections.
+  (`crlf-line-endings`; `heading-not-text` when the name holds another
+  control character as well), for every type that reads `notes.md`
+  sections. The notice of a ticket that waits with `PLAN_UNREADABLE` for
+  this reason says to save the file with LF line endings.
   In a `simple-fix.md` with CRLF line endings no section has the name
   `Completion Checklist`, so the tick rule below is not applied and the
   file is hashed raw: a box ticked later changes the id. The pipeline

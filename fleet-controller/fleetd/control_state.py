@@ -299,6 +299,9 @@ def log_dir(state_dir, environ=None, resolved=None):
     return Path(answer)
 
 
+#: How the name of the kind `hook-accepted` ends, in both layouts.
+ACCEPTED_COPY_END = '-hook.accepted.json'
+
 # kind -> (root, name today, name when split). A name is a format string
 # over the caller's parts. `root` says which directory holds the kind when
 # the layout is split; today every kind but the last two is in the state
@@ -310,8 +313,8 @@ _KINDS = {
     'stop-file': ('exchange', 'ticket-auto-{tid}-{stop_type}-stop',
                   '{stop_type}-stop'),
     'bg-ledger': ('exchange', 'ticket-auto-{tid}-bgpids.txt', 'bgpids.txt'),
-    'hook-accepted': ('control', '{tid}-gen{generation}-hook.accepted.json',
-                      '{tid}-gen{generation}-hook.accepted.json'),
+    'hook-accepted': ('control', '{tid}-gen{generation}' + ACCEPTED_COPY_END,
+                      '{tid}-gen{generation}' + ACCEPTED_COPY_END),
     'notify-state': ('control', '{tid}-{name}.json', '{tid}-{name}.json'),
     'board-cursor': ('control', '.{tid}-cursor-{board}.{ext}',
                      '.{tid}-cursor-{board}.{ext}'),
