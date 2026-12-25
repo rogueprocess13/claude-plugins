@@ -1158,6 +1158,50 @@ class Recording(unittest.TestCase):
         self.assertEqual(rec.counts['file_remove_failed'], 1)
         self.assertFalse(path.exists())
 
+    def test_a_facts_file_that_is_not_removed_is_told(self):
+        # As for a write: a refused removal is counted and one log line
+        # names the file and the reason. The line is written with the file
+        # lock held and takes no lock of the recorder.
+        env = _Env(self)
+        rec = env.recorder()
+        rec.first_dispatch(TID, 1, env.obs(
+            [_line('META|autonomy|info|auto')], whole=True))
+        rec.drain_once()
+        path = env.facts_dir / f'{TID}.facts'
+        held = []
+
+        def log(line):
+            held.append((rec._file_lock.locked(), rec._lock.locked()))
+            env.lines.append(line)
+        rec._log = log
+
+        def told():
+            return [line for line in env.lines
+                    if str(path) in line and 'not removed' in line]
+        refused = f.wf.Result(False, None, 'no-room')
+        with mock.patch.object(f.wf, 'remove_path',
+                               lambda *a, **k: refused):
+            rec._remove_file(TID)
+        self.assertEqual(rec.counts['file_remove_failed'], 1)
+        self.assertEqual(len(told()), 1, env.lines)
+        self.assertIn('(no-room)', told()[0])
+        self.assertEqual(held, [(True, False)])
+
+        def raises(*a, **k):
+            raise PermissionError(13, 'no')
+        with mock.patch.object(f.wf, 'remove_path', raises):
+            rec._remove_file(TID)
+        self.assertEqual(rec.counts['file_remove_failed'], 2)
+        self.assertEqual(len(told()), 2, env.lines)
+        self.assertIn('(PermissionError)', told()[1])
+        self.assertTrue(path.exists())
+        # Removed, or not there: nothing is counted and nothing is told.
+        rec._remove_file(TID)
+        rec._remove_file(TID)
+        self.assertFalse(path.exists())
+        self.assertEqual(rec.counts['file_remove_failed'], 2)
+        self.assertEqual(len(told()), 2, env.lines)
+
     def test_render_keeps_values_to_one_word(self):
         facts = f.TicketFacts()
         facts.outcomes = ['Smooth', 'x\ny']

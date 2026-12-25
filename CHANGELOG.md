@@ -17,6 +17,15 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.230.4 (2026-12-25)
+
+fleet-controller 0.146.4. fleetd's store, plan reads and hook records do what their docs say. No pipeline script changes.
+
+- **One fleetd per state directory.** fleetd holds a lock beside its store (`<state dir>/fleet-state.db.lock`) for as long as it runs. A second fleetd with another pidfile on the same state directory refuses to start. `python3 -m fleetd.clear_holds` takes the same lock: it finds a running fleetd wherever the pidfile is, and no fleetd starts while it writes.
+- **CRLF line endings have a reason of their own.** A `notes.md` with CRLF line endings is still refused, now with the reason `crlf-line-endings`, and the notice of a ticket that waits with `PLAN_UNREADABLE` for it says to save the file with LF line endings.
+- **More hidden marks in a plan file name are refused.** A name that holds a variation selector, a tag character or U+034F is refused (`bad-name`), like the other marks with no width.
+- **Two-user deployment: an old hook record that cannot be removed holds the start.** When fleetd cannot remove its own copy of an earlier hook record for the same generation number, no worker starts and the ticket is held with `EXCHANGE_NAME_TAKEN` (the notice names the control directory) until the copy is gone. Before, the worker started and the older record was read as its own. With one user the start goes on and one stderr line names the copy.
+- **A facts file that is not removed gets a log line.** The line names the file and the reason; the count is as before.
 ## 0.230.3 (2026-12-25) — two unread constants removed
 
 With fleet-controller 0.146.3. No behaviour change. After 0.230.0 nothing

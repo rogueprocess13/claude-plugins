@@ -1062,6 +1062,48 @@ test_reject_without_the_lib_and_under_nounset() {
   }
 }
 
+# worker-zone.sh is not beside control-facts.sh (a sync copies it late, or
+# the synced lib is an older one). Nobody can then say which user control
+# is, so nothing is "control's own": no enforced mark, no copy of the plan,
+# no answers file, with a deployment file and without one. The stand-in
+# functions name the deployment file by its fixed path, so the copy under
+# test names a scratch file.
+test_without_worker_zone_nothing_is_controls_own() {
+  local lib="$WORK/nozone" x="$WORK/nozone-x" dep="$WORK/nozone-deployment.json" out want state
+  # shellcheck disable=SC2016 # the text of the child shell
+  local code='source "$1/control-facts.sh"
+    declare -f _wz_absent >/dev/null && ! declare -f _wz_deployment >/dev/null || echo "not the stand-in functions"
+    wz_managed; managed=$?
+    control_facts_load T-1; rc=$?
+    copy=$(control_plan_copy T-1); copy_rc=$?
+    answers=$(control_answers_file T-1); answers_rc=$?
+    echo "managed=$managed rc=$rc enforced=[${CONTROL_ENFORCED:-}] mode=[$CONTROL_MODE] copy=[$copy]$copy_rc answers=[$answers]$answers_rc"'
+  mkdir -p "$lib" "$x/T-1.plan"
+  cp "$CFF_LIB_DIR/ticket-tmp.sh" "$lib/"
+  sed "s#/etc/fleet-controller/deployment.json#$dep#g" "$CFF_LIB_DIR/control-facts.sh" >"$lib/control-facts.sh"
+  [ "$(grep -cF "$dep" "$lib/control-facts.sh")" -ge 2 ] || return 1
+  _facts "$x" T-1 CONTROL_MODE=manual CONTROL_ENFORCED=1
+  echo '{"answers":[],"rejection":null}' >"$x/answers.json"
+  chmod -R go-w "$x"
+  for state in absent managed one-user; do
+    rm -f "$dep"
+    case "$state" in
+    managed) printf '{"version": 1, "two_user": true, "managed": true, "worker_uid": %s, "control_uid": %s}\n' "$((EUID + 1))" "$EUID" >"$dep" ;;
+    one-user) echo '{"version": 1, "two_user": false, "managed": false}' >"$dep" ;;
+    esac
+    # Without the file nothing is managed; with one, whatever it says, the
+    # stand-in cannot read it and answers "managed".
+    want="managed=0"
+    [ "$state" != absent ] || want="managed=1"
+    want="$want rc=0 enforced=[] mode=[manual] copy=[]1 answers=[]1"
+    out=$(env -u CLAUDE_SKILLS_LIB FLEET_CONTROL_FACTS_DIR="$x" bash -uc "$code" _ "$lib" 2>&1)
+    [ "$out" = "$want" ] || {
+      echo "deployment file $state: '$out', not '$want'"
+      return 1
+    }
+  done
+}
+
 human_pty_init
 for t in test_load_unset_is_silent_and_reads_nothing test_load_ok_sets_the_names \
   test_load_unknown_words_are_no_value test_load_missing_unusable_is_today_plus_one_line \
@@ -1092,7 +1134,8 @@ for t in test_load_unset_is_silent_and_reads_nothing test_load_ok_sets_the_names
   test_reject_live_records_decision_and_last_reject \
   test_reject_live_no_ledger_writes_last_reject_only \
   test_reject_with_a_running_worker_says_one_line \
-  test_reject_without_the_lib_and_under_nounset; do
+  test_reject_without_the_lib_and_under_nounset \
+  test_without_worker_zone_nothing_is_controls_own; do
   _run "$t"
 done
 

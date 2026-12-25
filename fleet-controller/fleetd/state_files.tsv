@@ -34,6 +34,7 @@
 # built by hand in fleetd/*.py may only become fewer).
 store	fleet-state.db	control-readable	state	fleetd	-	SQLite, write-ahead mode; the stop hooks read it inside a worker
 store	fleet-state.db-*	control-readable	state	fleetd	-	the two write-ahead side files
+store-lock	fleet-state.db.lock	control	state	fleetd,person	-	the lock of the store, at this one name whatever the pidfile is (store.lock_path): a running fleetd holds it from start to stop (supervisor.StoreLock), and `python3 -m fleetd.clear_holds` holds it while it writes; mode 0600, line 1 the pid of the fleetd that last took it
 spawn-queue	fleet-*-spawn-queue.jsonl	control	state	fleetd,fleet-script,person	-	-
 spawn-queue-lock	fleet-*-spawn-queue.jsonl.lock	control	state	fleetd,fleet-script	-	-
 spawn-queue-lock	fleet-*-spawn-queue.jsonl.*.dispatch.lock	control	state	fleet-script,fleetd	-	one per epic; fleetd takes it to lift a stop (POST /resume, managed)
