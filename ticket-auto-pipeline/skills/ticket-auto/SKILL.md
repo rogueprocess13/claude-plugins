@@ -358,10 +358,10 @@ if [ $_pre_rc -eq 2 ]; then
 fi
 ```
 
-**Then, before the agent spawn, claim the ticket** so Linear shows that work has started. Complexity defaults to `simple`; the appraise agent corrects it in Step 4. The script fires `appraise-start` only with no stage yet, at `Backlog` or at `Todo`; at a later stage it prints `CLAIMED=skipped`, logs one `META|flow-warn` line, and the stage stays.
+**Then, before the agent spawn, claim the ticket.** Complexity defaults to `simple`; the appraise agent corrects it in Step 4. The script fires `appraise-start` only with no stage yet, at `Backlog` or at `Todo`; at a later stage it prints `CLAIMED=skipped`, logs one `META|flow-warn` line, and the stage stays.
 
 ```bash
-bash ~/.claude/skills/lib/appraise-claim.sh --log-file "{LOG_FILE}" "{TICKET-ID}" --router 2>&1
+HB_LOG_FILE="{HB_LOG_FILE}" bash ~/.claude/skills/lib/appraise-claim.sh --log-file "{LOG_FILE}" "{TICKET-ID}" --router 2>&1
 _rc=$?
 if [ $_rc -ne 0 ]; then
   # flow-run.sh already wrote META|flow-error (or the exit-11 gate-stop) and the retry heartbeat.

@@ -426,7 +426,7 @@ test_hb_wrap_callers_use_valid_statuses() {
 # resolve and find its log by itself: run the two router blocks that write a
 # gate heartbeat in a fresh shell, with stubs for the scripts around it.
 _router_block_in_fresh_shell() {
-  # _router_block_in_fresh_shell <start pattern> <expected heartbeat text>
+  # _router_block_in_fresh_shell <start pattern> <expected heartbeat text> [with-first-line]
   local skill_md="$SKILLS_DIR/ticket-auto/SKILL.md" home block rc=0 f
   home=$(mktemp -d)
   mkdir -p "$home/.claude/skills/lib"
@@ -434,7 +434,11 @@ _router_block_in_fresh_shell() {
   for f in gate-check.sh plan-commit.sh flow-run.sh plog.sh; do
     printf '#!/usr/bin/env bash\nexit 0\n' >"$home/.claude/skills/lib/$f"
   done
-  block=$(sed -n "/$1/,/^\`\`\`\$/p" "$skill_md" | sed '1d;$d')
+  # The claim script's own heartbeat line (appraise-claim.sh --router).
+  printf '#!/usr/bin/env bash\nbash "$(dirname "$0")/hb-wrap.sh" gate "ticket-claimed" "ok" "ticket claimed"\n' \
+    >"$home/.claude/skills/lib/appraise-claim.sh"
+  block=$(sed -n "/$1/,/^\`\`\`\$/p" "$skill_md" | sed '$d')
+  [ "${3:-}" = "with-first-line" ] || block=$(sed '1d' <<<"$block")
   [ -n "$block" ] || rc=1
   block=${block//\{HB_LOG_FILE\}/$home/hb.log}
   block=${block//\{LOG_FILE\}/$home/pipeline.log}
@@ -456,7 +460,7 @@ test_router_gate_block_writes_its_heartbeat_in_a_fresh_shell() {
 }
 
 test_router_claim_block_writes_its_heartbeat_in_a_fresh_shell() {
-  _router_block_in_fresh_shell '^bash ~\/.claude\/skills\/lib\/flow-run.sh .* appraise-start ' '|gate|ticket-claimed|ok|'
+  _router_block_in_fresh_shell 'bash ~\/.claude\/skills\/lib\/appraise-claim.sh .* --router ' '|gate|ticket-claimed|ok|' with-first-line
 }
 
 # ── Increment B — silent-skip & false-done fixes (R3, R9, R2) ─────────────────
