@@ -215,32 +215,14 @@ _dref_args() { # sets DREF_DIR DREF_BODY DREF_FROM DREF_REST from "$@"
 
 _dref_checklist() { printf '%s/artifacts/design-compare/checklist.tsv' "$1"; }
 
-# _dref_split <tab-separated line> — sets _DR_1 to _DR_5. An empty field
-# stays empty (a `read` with a tab IFS would join the fields around it).
-_dref_split() {
-  local rest="$1" i
-  for i in 1 2 3 4; do
-    printf -v "_DR_$i" '%s' "${rest%%$'\t'*}"
-    case "$rest" in *$'\t'*) rest="${rest#*$'\t'}" ;; *) rest="" ;; esac
-  done
-  _DR_5="$rest"
-}
-
 # _dref_row <checklist> <n> <region> [decision] — the checklist line of row
 # <n> when it has a result and is for that region (and decision), else nothing.
 _dref_row() {
-  local line
   [ -f "$1" ] || return 0
-  while IFS= read -r line; do
-    case "$line" in '#'*) continue ;; esac
-    _dref_split "$line"
-    [ "$_DR_1" = "$2" ] || continue
-    if [ "$_DR_2" = "$3" ] && [ -n "$_DR_4" ] && { [ $# -lt 4 ] || [ "$_DR_3" = "$4" ]; }; then
-      printf '%s\n' "$line"
-    fi
-    return 0
-  done <"$1"
-  return 0
+  DREF_R="$3" DREF_D="${4:-}" awk -F'\t' -v n="$2" '!/^#/ && $1 == n {
+    if ($2 == ENVIRON["DREF_R"] && $4 != "" && (ENVIRON["DREF_D"] == "" || $3 == ENVIRON["DREF_D"])) print
+    exit
+  }' "$1"
 }
 
 # _dref_refuse <path> <resolved-root> — why the path may not be read, or
@@ -270,7 +252,7 @@ _dref_refuse() {
 }
 
 design_ref_init() {
-  local dir="$1" body="$2" root out f src base k why cl line old
+  local dir="$1" body="$2" root out f src base k why cl old n region kind note
   local -A used=()
   design_ref_parse "$body"
   [ "$DESIGN_REF" = "present" ] || return 1
@@ -318,15 +300,11 @@ design_ref_init() {
   cl=$(_dref_checklist "$dir")
   {
     printf '# n\tregion\tdecision\tresult\tnote\n'
-    while IFS= read -r line; do
-      [ -n "$line" ] || continue
-      _dref_split "$line"
-      old=$(_dref_row "$cl" "$_DR_1" "$_DR_2" "$_DR_3")
-      if [ -n "$old" ]; then
-        printf '%s\n' "$old"
-      else
-        printf '%s\t%s\t%s\t\t%s\n' "$_DR_1" "$_DR_2" "$_DR_3" "$_DR_4"
-      fi
+    while IFS=$'\t' read -r n region kind note; do
+      [ -n "$n" ] || continue
+      old=$(_dref_row "$cl" "$n" "$region" "$kind")
+      [ -n "$old" ] || old="$n"$'\t'"$region"$'\t'"$kind"$'\t\t'"$note"
+      printf '%s\n' "$old"
     done <<<"$DESIGN_REF_REGIONS"
   } >"$cl.tmp.$$" && mv "$cl.tmp.$$" "$cl"
   echo "DESIGN_CHECKLIST=$cl"
@@ -363,18 +341,13 @@ design_ref_mark() {
 }
 
 design_ref_review() {
-  local dir="$1" body="$2" from="$3" cl n region kind result fail=0 st req row
+  local dir="$1" body="$2" from="$3" cl n region kind result fail=0 st req
   design_ref_parse "$body"
   [ "$DESIGN_REF" = "present" ] || return 0
   cl=$(_dref_checklist "$dir")
   while IFS=$'\t' read -r n region kind _; do
     [ "$kind" = "match" ] || continue
-    result=""
-    row=$(_dref_row "$cl" "$n" "$region")
-    [ -z "$row" ] || {
-      _dref_split "$row"
-      result="$_DR_4"
-    }
+    result=$(_dref_row "$cl" "$n" "$region" | cut -f4)
     case "$result" in
     present) st="✅" req="Design: '$region' matches the design" ;;
     missing | deviate)
