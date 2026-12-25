@@ -532,6 +532,113 @@ else
   fail "remap control" "got $got rkey $rkey"
 fi
 
+# ── 8. carry-over branches that do not import ─────────────────────────────
+echo "--- 8. import refused, equivalence unknown, unavailable, pointer ids ---"
+MAP8="${TMP_ROOT}/map8.tsv"
+planner_draft_readiness_token_map "$INIT" >"$MAP8"
+# _fresh_b [<verdict>] — CRE-12 as the scan leaves it before the carry-over
+# (the deterministic result stored, no semantic verdict), its draft verdict
+# current.
+_fresh_b() {
+  _reset_b
+  PLANNER_DRAFT_VERDICT_IMPORT=false planner_refinement_scan "$INIT" >/dev/null
+  rm -f "${PB}/draft-passed"
+  planner_draft_readiness_verdict_write "$INIT" b-api "$hb" "$DOR_SEMANTIC_EVALUATOR" "${1:-ready}"
+}
+_carry_b() { planner_draft_carryover_ticket "$INIT" CRE-12 "$PB" "$MAP8"; }
+_import_lines() { grep -c 'refinement-draft-import' "$LOG"; }
+_last_import() { grep 'refinement-draft-import' "$LOG" | tail -1 | cut -d'|' -f2-; }
+_sem_b() { get_ticket_manifest_field CRE-12 ready | jq -c '.semantic // null' 2>/dev/null | grep . || echo null; }
+
+_fresh_b
+n0=$(_import_lines)
+out=$(_carry_b)
+if [ "$out" = import ] && [ "$(_import_lines)" = $((n0 + 1)) ] && [ "$(_sem_b)" != null ]; then
+  pass "control: the fixture imports"
+else
+  fail "control import" "out=$out last=$(_last_import)"
+fi
+
+# The draft was judged by another evaluator: dor_semantic_import refuses (2).
+_fresh_b
+cp "${ROOT}/b-api/semantic.json" "${TMP_ROOT}/sem-b.json"
+jq -c '.evaluator = "another-evaluator"' "${TMP_ROOT}/sem-b.json" >"${ROOT}/b-api/semantic.json"
+n0=$(_import_lines)
+out=$(_carry_b)
+cp "${TMP_ROOT}/sem-b.json" "${ROOT}/b-api/semantic.json"
+if [ "$out" = draft-passed ] && [ "$(_import_lines)" = $((n0 + 1)) ] &&
+  [ "$(_last_import)" = "META|refinement-draft-import|skip|CRE-12 import-refused:2 draft-passed round=2" ] &&
+  [ -f "${PB}/draft-passed" ] && [ "$(_sem_b)" = null ] &&
+  [ "$(get_ticket_manifest_field CRE-12 ready | jq -r '.lineage.seeded_from')" = draft ]; then
+  pass "import refused (another evaluator): draft-passed scan, reason import-refused:2, no verdict stored"
+else
+  fail "import refused" "out=$out last=$(_last_import) sem=$(_sem_b)"
+fi
+
+# The equivalence check cannot answer (rc 2). The check is replaced by one
+# that returns 2; the carry-over is the real one.
+_fresh_b
+n0=$(_import_lines)
+out=$(
+  planner_draft_readiness_equivalent() { return 2; }
+  _carry_b
+)
+if [ "$out" = draft-passed ] && [ "$(_import_lines)" = $((n0 + 1)) ] &&
+  [ "$(_last_import)" = "META|refinement-draft-import|skip|CRE-12 equivalence-unknown draft-passed round=2" ] &&
+  [ -f "${PB}/draft-passed" ] && [ "$(_sem_b)" = null ]; then
+  pass "equivalence unknown: never an import; draft-passed scan with that reason"
+else
+  fail "equivalence unknown" "out=$out last=$(_last_import) sem=$(_sem_b)"
+fi
+# The same through real input: the draft's body.md is gone, so neither the
+# equivalence check nor the seed can read it.
+_fresh_b
+mv "${ROOT}/b-api/body.md" "${TMP_ROOT}/draft-body-b.md"
+n0=$(_import_lines)
+out=$(_carry_b 2>/dev/null)
+mv "${TMP_ROOT}/draft-body-b.md" "${ROOT}/b-api/body.md"
+if [ "$out" = none ] && [ "$(_import_lines)" = "$n0" ] && [ ! -f "${PB}/draft-passed" ] && [ "$(_sem_b)" = null ]; then
+  pass "draft body.md missing: no import, no seed, no log line (a full scan)"
+else
+  fail "draft body missing" "out=$out last=$(_last_import) sem=$(_sem_b)"
+fi
+
+# An `unavailable` draft verdict carries nothing, and a stale marker goes.
+_fresh_b unavailable
+touch "${PB}/draft-passed"
+n0=$(_import_lines)
+out=$(_carry_b)
+if [ "$(planner_draft_carryover_status "$INIT" b-api)" = unavailable ] && [ "$out" = none ] &&
+  [ "$(_import_lines)" = "$n0" ] && [ ! -f "${PB}/draft-passed" ] && [ "$(_sem_b)" = null ]; then
+  pass "unavailable draft verdict: none, no log line, stale marker removed"
+else
+  fail "unavailable" "status=$(planner_draft_carryover_status "$INIT" b-api) out=$out"
+fi
+
+# DOR_SEMANTIC_BLOCKER_CONTEXT=true: the import gets the body's pointer ids.
+# The pipeline's import is replaced by one that records what it was given.
+_ptr_seen() {
+  (
+    unset DOR_SEMANTIC_POINTER_IDS
+    dor_semantic_import() {
+      printf '%s' "${DOR_SEMANTIC_POINTER_IDS-unset}" >"${TMP_ROOT}/ptr-seen"
+      echo "round=1 demoted=0 dropped=0"
+    }
+    rm -f "${TMP_ROOT}/ptr-seen"
+    DOR_SEMANTIC_BLOCKER_CONTEXT="$1" _carry_b >/dev/null
+    cat "${TMP_ROOT}/ptr-seen" 2>/dev/null
+  )
+}
+_fresh_b
+on=$(_ptr_seen true)
+_fresh_b
+off=$(_ptr_seen false)
+if [ "$on" = "$(planner_refinement_pointer_ids "$INIT" "${PB}/body.md")" ] && [ -n "$on" ] && [ "$off" = unset ]; then
+  pass "blocker context on: the import is given the pointer ids (${on}); off: none"
+else
+  fail "pointer ids" "on=$on off=$off"
+fi
+
 echo ""
 echo "=== ${PASS} passed, ${FAIL} failed ==="
 [ "$FAIL" -eq 0 ]
