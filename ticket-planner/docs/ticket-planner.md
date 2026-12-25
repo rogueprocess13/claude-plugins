@@ -2190,6 +2190,10 @@ scope, `specify.json` is missing or unreadable — an initiative whose Specify r
 ticket-planner 0.44.0 has none. Audit the scope by hand, then accept it the same way, or
 re-run Specify.
 
+`CROSSCHECK_FAMILY_MISSING <function>` (blocking) means a check family's function is not defined,
+so that family did not run. Every family ships with the plugin: update or reinstall it, then
+resume.
+
 `--accept CODE:"reason"` is **`resume` only**, same restriction as `--create` — a
 finding can only be accepted after Crosscheck has reported it. It is parsed and
 persisted the same way `--create`/`--until` are: written to the state log as

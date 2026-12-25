@@ -516,6 +516,54 @@ if declare -f planner_crosscheck_instance_field >/dev/null; then
   PLANNER_CROSSCHECK_INSTANCE_CODES="${PLANNER_CROSSCHECK_INSTANCE_CODES% FAKE_INSTANCE:*}"
 fi
 
+# ── A family that is not defined (an install that is not whole) ─────────────
+
+echo "--- a check family that is not defined ---"
+
+_clean_init() {
+  local id="$1" dir="${REPOS_ROOT}/.ticket-auto/initiatives/$1"
+  mkdir -p "${dir}/artifacts/specs"
+  planner_state_init "$id" "an idea" >/dev/null
+  planner_state_write "$id" "Specify" "synthesize" "start" "writing specs for 1 tickets" >/dev/null
+  planner_state_write "$id" "Specify" "synthesize" "done" "ok" >/dev/null
+  cp "${STATE_DIR}/artifacts/consensus.md" "${dir}/artifacts/consensus.md"
+  cp "${STATE_DIR}/artifacts/specs/vs-a.md" "${dir}/artifacts/specs/vs-a.md"
+  planner_specify_result_write "$id" >/dev/null
+}
+
+INIT_ID6="INIT-1700000006-0006"
+_clean_init "$INIT_ID6"
+log_file6=$(planner_state_log "$INIT_ID6")
+rc=0
+(
+  unset -f planner_crosscheck_signals planner_crosscheck_ac_precondition planner_crosscheck_panel
+  planner_crosscheck_run "$INIT_ID6"
+) >/dev/null 2>&1 || rc=$?
+if [ "$rc" -eq 1 ]; then
+  pass "missing families: planner_crosscheck_run returns 1"
+else
+  fail "missing families: planner_crosscheck_run returns 1" "rc=$rc"
+fi
+for fam in planner_crosscheck_signals planner_crosscheck_ac_precondition planner_crosscheck_panel; do
+  if grep -qF "|META|crosscheck|fail|CROSSCHECK_FAMILY_MISSING ${fam} " "$log_file6"; then
+    pass "missing families: ${fam} is one blocking finding"
+  else
+    fail "missing families: ${fam} is one blocking finding" "$(grep -F '|crosscheck|' "$log_file6")"
+  fi
+done
+if grep -qF "|Crosscheck|check|fail|3 blocking finding(s)" "$log_file6" &&
+  ! grep -qF "|Crosscheck|check|done|" "$log_file6"; then
+  pass "missing families: the phase fails with three findings and no done line"
+else
+  fail "missing families: the phase fails with three findings and no done line" "$(grep -F '|Crosscheck|check|' "$log_file6")"
+fi
+if [ -n "$(planner_crosscheck_fix_hint CROSSCHECK_FAMILY_MISSING)" ] &&
+  ! _planner_crosscheck_is_warn_code CROSSCHECK_FAMILY_MISSING; then
+  pass "missing families: the code blocks and has a fix hint"
+else
+  fail "missing families: the code blocks and has a fix hint" "hint='$(planner_crosscheck_fix_hint CROSSCHECK_FAMILY_MISSING)'"
+fi
+
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]
