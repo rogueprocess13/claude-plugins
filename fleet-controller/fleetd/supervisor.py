@@ -16139,14 +16139,15 @@ class Supervisor:
         credential-gated inside the script itself; this method's only job is
         cadence, same division of labour as `_merge_poll_sweep`. A missing
         script or any failure is a silent no-op — this sweep must never gate
-        or disturb the supervisor's own cycle.
+        or disturb the supervisor's own cycle. What the script says on
+        stderr (a score that was not sent) is printed, at most 20 lines.
         """
         script = Path(__file__).parent.parent / 'lib' / 'run-score-export.sh'
         if not script.is_file():
             return
         runs_file = self._state_dir / 'runs.jsonl'
         try:
-            _helper.run_helper(
+            done = _helper.run_helper(
                 'run-score-export',
                 ['bash', '-c',
                  'source "$SCORE_EXPORT_SCRIPT" && run_score_export_sweep "$RUNS_FILE"'],
@@ -16155,7 +16156,15 @@ class Supervisor:
                 timeout=60, capture_output=True,
             )
         except (OSError, subprocess.SubprocessError):
-            pass
+            return
+        said = getattr(done, 'stderr', None)
+        if not isinstance(said, (bytes, str)):
+            return
+        if isinstance(said, bytes):
+            said = said.decode('utf-8', 'replace')
+        lines = [ln.strip() for ln in said.splitlines() if ln.strip()]
+        for line in lines[:20]:
+            print(f"fleetd[{os.getpid()}]: score export: {line[:400]}")
 
     def _hold_reconcile_pass(self):
         """Probe every held ticket's release predicate and apply the result.
