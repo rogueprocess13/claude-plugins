@@ -332,6 +332,7 @@ test-lib:
 	bash scripts/tests/test-check-grep-q-pipe.sh
 	bash scripts/tests/test-drift-report.sh
 	bash scripts/tests/test-corpus-scrub.sh
+	bash scripts/tests/test-corpus-harvest.sh
 	bash scripts/tests/test-eval-render.sh
 	bash scripts/tests/test-eval-grade.sh
 	bash scripts/tests/test-eval-run.sh
