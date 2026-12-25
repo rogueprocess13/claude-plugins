@@ -14835,10 +14835,20 @@ class Supervisor:
                 finally:
                     self._offlock_busy.discard(tid)
 
-    def _record_stale_reason(self, tid, record):
+    def _record_stale_reason(self, tid, record, strict=False):
         """Why `record` must not run (or go on running), or ''. The fence
         marker and the stored position are read fresh on every call, so the
-        answer is right with or without the lock."""
+        answer is right with or without the lock.
+
+        `strict` is the check asked directly before an item that acts
+        outside fleetd (`ctx['superseded']`): there a manifest that could
+        not be asked for (the path helper timed out or failed) is an answer
+        too, since a cancel could not be seen. A ticket with no manifest
+        goes on in both forms, and so does one whose manifest file is there
+        and unusable: the item's own read answers for that (the merge rule
+        leaves such a pull request to a person). Not strict, a read that
+        was not made is '' as before: that answer closes a record for
+        good."""
         stored = _store_get_position(str(self._state_dir), tid)
         position = (str(stored.get('position') or '')
                     if isinstance(stored, dict) else '')
@@ -14855,8 +14865,19 @@ class Supervisor:
         if tid in _collect_stop_pinned_tids(self._state_dir):
             return 'the ticket is stopped (stop pin)'
         if _gate_hold_mod is not None:
+            repos_root = self._record_repos_root(record)
             manifest = _gate_hold_mod._read_ticket_manifest(
-                tid, repos_root=self._record_repos_root(record))
+                tid, repos_root=repos_root)
+            why_read = getattr(_gate_hold_mod, '_read_ticket_manifest_why',
+                               None)
+            if strict and manifest is None and why_read is not None:
+                # Asked once more for the reason: None alone does not tell
+                # "no manifest" from "not read".
+                manifest, why = why_read(tid, repos_root=repos_root)
+                if manifest is None and str(why).startswith(
+                        _gate_hold_mod.MANIFEST_NOT_ASKED):
+                    return (f'the ticket manifest could not be read '
+                            f'({_one_line_text(why)})')
             if isinstance(manifest, dict) and manifest.get(
                     'stage') == 'Canceled':
                 return 'the ticket is cancelled'
@@ -14901,7 +14922,8 @@ class Supervisor:
         if record is None:
             return None, []
         ctx = self._post_dispatch_ctx(tid, record)
-        ctx['superseded'] = lambda: self._record_stale_reason(tid, record)
+        ctx['superseded'] = lambda: self._record_stale_reason(
+            tid, record, strict=True)
         ctx['shutdown'] = self._shutdown_event.is_set
         results = _post_dispatch_mod.run_pending(
             str(self._state_dir), record, job['table'], ctx,

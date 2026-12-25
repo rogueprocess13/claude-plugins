@@ -17,8 +17,13 @@ from unittest import mock
 
 os.environ.setdefault('FLEET_STARTUP_ENV_CHECK', 'false')
 
+from fleetd import gate_hold  # noqa: E402
 from fleetd import supervisor as sup_mod  # noqa: E402
 from fleetd.supervisor import Supervisor  # noqa: E402
+
+
+PIPELINE_LIB = (Path(__file__).resolve().parents[3]
+                / 'ticket-auto-pipeline' / 'lib')
 
 
 def _iso(delta_secs=0):
@@ -177,6 +182,134 @@ class CircuitBreakerDistinctTicketsTest(_StateDirTest):
         self.assertFalse(self.sup._spawn_enabled)
         for tid in ('TST-CB1', 'TST-CB2', 'TST-CB3'):
             self.assertIn(tid, self.sup._circuit_breaker_reason)
+
+
+class ManifestReadWhyTest(_StateDirTest):
+    """The manifest reader says whether there is no manifest or the read
+    failed; the caller that must not act on a cancelled ticket needs it."""
+
+    def _manifest(self, text=None, tid='TST-M1'):
+        base = self.state / '.ticket-auto' / 'initiatives'
+        (base / '_index').mkdir(parents=True, exist_ok=True)
+        (base / '_index' / f'{tid}.initiative').write_text('INIT-1\n')
+        folder = base / 'INIT-1' / 'tickets' / tid / 'planner'
+        folder.mkdir(parents=True, exist_ok=True)
+        if text is not None:
+            (folder / 'manifest.json').write_text(text)
+        return folder / 'manifest.json'
+
+    def _why(self, tid='TST-M1'):
+        return gate_hold._read_ticket_manifest_why(
+            tid, lib_dir=str(PIPELINE_LIB), repos_root=str(self.state))
+
+    def test_a_manifest_is_returned_with_no_reason(self):
+        self._manifest('{"stage": "Canceled"}')
+        self.assertEqual(self._why(), ({'stage': 'Canceled'}, ''))
+
+    def test_no_index_and_no_file_are_absent(self):
+        self.assertEqual(self._why(), (None, gate_hold.MANIFEST_ABSENT))
+        self._manifest()
+        self.assertEqual(self._why(), (None, gate_hold.MANIFEST_ABSENT))
+
+    def test_a_file_that_is_there_and_refused_is_unusable(self):
+        path = self._manifest('{"stage": ')
+        manifest, why = self._why()
+        self.assertIsNone(manifest)
+        self.assertTrue(why.startswith(gate_hold.MANIFEST_UNUSABLE), why)
+        path.unlink()
+        target = self.state / 'elsewhere.json'
+        target.write_text('{"stage": "Ready"}')
+        path.symlink_to(target)
+        manifest, why = self._why()
+        self.assertIsNone(manifest)
+        self.assertTrue(why.startswith(gate_hold.MANIFEST_UNUSABLE), why)
+
+    def test_a_helper_that_does_not_answer_is_a_failed_read(self):
+        self._manifest('{"stage": "Ready"}')
+        with mock.patch.object(
+                gate_hold._helper, 'run_helper',
+                side_effect=subprocess.TimeoutExpired('bash', 10)):
+            self.assertEqual(self._why(), (None, 'not asked: timeout'))
+
+    def test_the_plain_reader_is_unchanged(self):
+        self._manifest('{"stage": "Ready"}')
+        self.assertEqual(gate_hold._read_ticket_manifest(
+            'TST-M1', lib_dir=str(PIPELINE_LIB),
+            repos_root=str(self.state)), {'stage': 'Ready'})
+        self.assertIsNone(gate_hold._read_ticket_manifest(
+            'TST-M2', lib_dir=str(PIPELINE_LIB),
+            repos_root=str(self.state)))
+
+
+class SupersedeCheckManifestTest(_StateDirTest):
+    """`orchestration.superseded_reason`: "A check that cannot answer
+    counts as superseded: no call is made." The check asked before an item
+    that acts outside fleetd treats a manifest it could not ask for that
+    way; a ticket with no manifest goes on."""
+
+    RECORD = {'generation': 1, 'step': 'STEP_4_6', 'next_step': 'STEP_5',
+              'env_file': '', 'log_file': ''}
+
+    def setUp(self):
+        super().setUp()
+        self.sup = Supervisor(state_dir=str(self.state),
+                              pidfile=str(self.state / 'test.pid'))
+        for target, name, value in (
+                (sup_mod, '_store_get_position', None),
+                (sup_mod._post_dispatch_mod, 'stale_reason', ''),
+                (sup_mod, '_collect_stop_pinned_tids', set())):
+            patch = mock.patch.object(target, name, return_value=value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def _ask(self, why, strict):
+        with mock.patch.object(sup_mod._gate_hold_mod,
+                               '_read_ticket_manifest', return_value=None), \
+             mock.patch.object(sup_mod._gate_hold_mod,
+                               '_read_ticket_manifest_why',
+                               return_value=(None, why)):
+            return self.sup._record_stale_reason(
+                'TST-S1', dict(self.RECORD), strict=strict)
+
+    def test_a_read_that_was_not_made_stops_the_strict_check_only(self):
+        self.assertIn('manifest', self._ask('not asked: timeout', True))
+        self.assertEqual(self._ask('not asked: timeout', False), '')
+
+    def test_no_manifest_and_an_unusable_file_go_on(self):
+        self.assertEqual(self._ask(gate_hold.MANIFEST_ABSENT, True), '')
+        self.assertEqual(self._ask('unusable: malformed', True), '')
+
+    def test_a_cancel_seen_by_the_second_read_counts(self):
+        with mock.patch.object(sup_mod._gate_hold_mod,
+                               '_read_ticket_manifest', return_value=None), \
+             mock.patch.object(sup_mod._gate_hold_mod,
+                               '_read_ticket_manifest_why',
+                               return_value=({'stage': 'Canceled'}, '')):
+            self.assertEqual(self.sup._record_stale_reason(
+                'TST-S1', dict(self.RECORD), strict=True),
+                'the ticket is cancelled')
+
+    def test_the_off_lock_items_get_the_strict_check(self):
+        seen = {}
+
+        def _run(state_dir, record, table, ctx, **kwargs):
+            seen['answer'] = ctx['superseded']()
+            return []
+
+        with mock.patch.object(sup_mod._post_dispatch_mod, 'open_for',
+                               return_value=dict(self.RECORD)), \
+             mock.patch.object(sup_mod._post_dispatch_mod, 'run_pending',
+                               _run), \
+             mock.patch.object(self.sup, '_post_dispatch_ctx',
+                               return_value={}), \
+             mock.patch.object(sup_mod._gate_hold_mod,
+                               '_read_ticket_manifest', return_value=None), \
+             mock.patch.object(sup_mod._gate_hold_mod,
+                               '_read_ticket_manifest_why',
+                               return_value=(None, 'not asked: timeout')):
+            self.sup._run_offlock_job({'tid': 'TST-S1', 'table': {},
+                                       'log_file': ''})
+        self.assertIn('manifest', seen['answer'])
 
 
 if __name__ == '__main__':
