@@ -30,6 +30,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
@@ -654,6 +655,85 @@ class TestProbeHumanAnswer(unittest.TestCase):
         action, _ = gate_hold.probe_human_answer(
             'CRE-9', HOLD_ID, '2026-09-06T09:00:00Z', lib_dir=self.lib_dir)
         self.assertEqual(action, gate_hold.NOT_ANSWERED)
+
+    _OWNER_REPLY = (
+        '[{"id": "c1", "body": "hold:CRE-9:g1:a1 1. yes", '
+        '"createdAt": "2026-09-06T10:00:00.000Z", '
+        '"user": {"id": "bot-1"}}]')
+
+    def test_key_owner_reply_does_not_release_by_default(self):
+        os.environ.pop('FLEET_HOLD_ACCEPT_KEY_OWNER', None)
+        self._stub('{"id": "bot-1"}', self._OWNER_REPLY)
+        action, _ = gate_hold.probe_human_answer(
+            'CRE-9', HOLD_ID, '2026-09-06T09:00:00Z', lib_dir=self.lib_dir)
+        self.assertEqual(action, gate_hold.NOT_ANSWERED)
+
+    def test_only_the_value_true_turns_the_setting_on(self):
+        for value, want in (('true', True), ('1', False), ('True', False),
+                            ('yes', False), ('', False), ('false', False)):
+            with mock.patch.dict(os.environ,
+                                 {'FLEET_HOLD_ACCEPT_KEY_OWNER': value}):
+                self.assertIs(gate_hold.hold_accept_key_owner(), want, value)
+
+    def test_key_owner_reply_releases_with_the_setting_on(self):
+        self._stub('{"id": "bot-1"}', self._OWNER_REPLY)
+        with mock.patch.dict(os.environ,
+                             {'FLEET_HOLD_ACCEPT_KEY_OWNER': 'true'}):
+            action, detail = gate_hold.probe_human_answer(
+                'CRE-9', HOLD_ID, '2026-09-06T09:00:00Z',
+                lib_dir=self.lib_dir)
+        self.assertEqual(action, gate_hold.ANSWERED)
+        self.assertIn('key owner', detail)
+        self.assertIn('FLEET_HOLD_ACCEPT_KEY_OWNER', detail)
+
+    def test_fleetds_own_request_never_releases_with_the_setting_on(self):
+        """Every request fleetd posts quotes the hold id, after the hold
+        began, with the same key."""
+        for build in (
+                lambda: '\n'.join([
+                    f'{gate_hold.HOLD_REQUEST_PREFIX} — waiting on you** · '
+                    f'`{HOLD_ID}`', '', 'Reply in a comment **quoting '
+                    f'`{HOLD_ID}`** to release the pipeline.']),
+                lambda: gate_hold.gate_hold_comment_body(
+                    'CRE-9', HOLD_ID, 'complex')):
+            body = build()
+            self.assertIn(HOLD_ID, body)
+            comments = json.dumps([{
+                'id': 'c1', 'body': '\n  ' + body,
+                'createdAt': '2026-09-06T10:00:00.000Z',
+                'user': {'id': 'bot-1'}}])
+            self._stub('{"id": "bot-1"}', comments)
+            action, _ = gate_hold.probe_human_answer(
+                'CRE-9', HOLD_ID, '2026-09-06T09:00:00Z',
+                lib_dir=self.lib_dir, accept_key_owner=True)
+            self.assertEqual(action, gate_hold.NOT_ANSWERED, body[:40])
+
+    def test_posted_request_opens_with_the_prefix(self):
+        """The text `post_human_hold_comment` sends is what the probe
+        skips: the two must not drift apart."""
+        seen = {}
+
+        def fake_run(argv, **kwargs):
+            seen.setdefault('body', (kwargs.get('env') or {}).get('BODY'))
+            return _Proc(0, '', '')
+
+        gate_hold.subprocess.run = fake_run
+        gate_hold.post_human_hold_comment(
+            'CRE-9', HOLD_ID, 'IMPLEMENT', [('1', 'Which?')],
+            lib_dir=self.lib_dir)
+        self.assertTrue(seen['body'].startswith(gate_hold.HOLD_REQUEST_PREFIX))
+        self.assertIn(HOLD_ID, seen['body'])
+
+    def test_key_owner_reply_still_needs_the_hold_id_and_the_time(self):
+        for body, at in (('1. yes', '2026-09-06T10:00:00.000Z'),
+                         ('hold:CRE-9:g1:a1 yes', '2026-09-06T08:00:00.000Z')):
+            self._stub('{"id": "bot-1"}', json.dumps([{
+                'id': 'c1', 'body': body, 'createdAt': at,
+                'user': {'id': 'bot-1'}}]))
+            action, _ = gate_hold.probe_human_answer(
+                'CRE-9', HOLD_ID, '2026-09-06T09:00:00Z',
+                lib_dir=self.lib_dir, accept_key_owner=True)
+            self.assertEqual(action, gate_hold.NOT_ANSWERED, body)
 
     def test_comment_without_token_does_not_release(self):
         self._stub(

@@ -40,6 +40,23 @@ from the December deep review (next.md Step 40, lane fa, round 1).
 - Known limit, as before: with phase dispatch on, the next phase's direct
   start at the reap is not held back during a stop.
 
+## 0.229.1 (2026-12-24) — an opt-in for a hold answered by the key's own tracker user
+
+With fleet-controller 0.145.0. No pipeline behaviour changes.
+
+- fleetd releases a ticket that waits on a person's answer when a tracker
+  comment quotes the hold id, and it ignores every comment by the owner of
+  `LINEAR_API_KEY`. Where one person uses a personal key, that person's
+  own answer was therefore never heard. New setting
+  `FLEET_HOLD_ACCEPT_KEY_OWNER` (default off; only `true` turns it on):
+  such a comment then releases the hold.
+- fleetd's own hold request quotes the hold id and is posted with the same
+  key. It never counts as an answer (`gate_hold.HOLD_REQUEST_PREFIX`).
+- Limit, stated in `fleet-controller/docs/control-trust-debt.md` section
+  13e: workers run with the same key, so with the setting on a release is
+  not proof that a person wrote the comment. The default is unchanged. A
+  separate tracker user for the pipeline needs no setting.
+
 ## 0.229.0 (2026-12-25) — environment tickets: a merge into a work branch is carried to each environment
 
 With fleet-controller 0.144.1 (openspec change `environment-branches`, PR 2;
