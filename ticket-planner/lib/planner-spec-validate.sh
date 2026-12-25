@@ -59,6 +59,9 @@ planner_spec_validate_one() {
   elif ! echo "$signals_json" | jq -es '.[]' >/dev/null 2>&1; then
     echo "planner-spec-validate: $spec_file — Signals JSON is not parseable" >&2
     failures=$((failures + 1))
+  elif ! echo "$signals_json" | jq -es 'all(.[]; type == "object")' >/dev/null 2>&1; then
+    echo "planner-spec-validate: $spec_file — Signals JSON is not an object" >&2
+    failures=$((failures + 1))
   else
     # Validate required signal fields
     local missing_signal

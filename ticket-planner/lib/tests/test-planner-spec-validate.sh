@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# test-planner-spec-validate.sh — Tests for planner-spec-validate.sh.
+#
+# Pinned here: a Signals block that parses but is not a JSON object has none
+# of the required fields, so the spec does not pass.
+#
+# Run: bash ticket-planner/lib/tests/test-planner-spec-validate.sh
+
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LIB_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+source "${LIB_DIR}/planner-spec-validate.sh"
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+PASS=0
+FAIL=0
+pass() {
+  echo "  PASS $1"
+  PASS=$((PASS + 1))
+}
+fail() {
+  echo "  FAIL $1: $2"
+  FAIL=$((FAIL + 1))
+}
+
+# write_spec <name> <signals json>
+write_spec() {
+  {
+    printf '## Title\nA spec\n\n## Description\nText.\n\n## Labels\nfeature\n\n## Signals\n'
+    printf '```json\n%s\n```\n' "$2"
+  } >"${WORK}/$1.md"
+}
+
+GOOD='{"services_identified":1,"symbols_resolved":1,"prior_art_found":false,"complexity":"simple","exploration_depth":"full"}'
+
+write_spec good "$GOOD"
+if planner_spec_validate_one "${WORK}/good.md" 2>/dev/null; then
+  pass "a spec with every Signals field passes"
+else
+  fail "a spec with every Signals field passes" "rc 1"
+fi
+
+write_spec missing '{"services_identified":1}'
+if planner_spec_validate_one "${WORK}/missing.md" 2>/dev/null; then
+  fail "an object with a field missing fails" "rc 0"
+else
+  pass "an object with a field missing fails"
+fi
+
+for shape in '["x"]' '"str"' '7'; do
+  write_spec shape "$shape"
+  out=$(planner_spec_validate_one "${WORK}/shape.md" 2>&1)
+  rc=$?
+  if [ "$rc" -eq 1 ] && grep -q "Signals JSON" <<<"$out"; then
+    pass "a Signals block that is ${shape} fails"
+  else
+    fail "a Signals block that is ${shape} fails" "rc=${rc} out=${out}"
+  fi
+done
+
+echo ""
+echo "=== planner spec validate: $PASS passed, $FAIL failed ==="
+[ "$FAIL" -eq 0 ]
