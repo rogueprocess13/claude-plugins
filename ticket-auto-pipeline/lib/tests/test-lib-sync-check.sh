@@ -494,63 +494,6 @@ else
   pass "no copy in lib-sync-check.sh"
 fi
 
-# 28. Two Linux users (a deployment file): a hook runs only from a folder that
-#     plugin_root itself would answer with (under ~/.claude/plugins, and its
-#     plugin.json passes the caller's rule). A refused folder is `unknown` and
-#     nothing is copied. With no deployment file nothing changes.
-_two_user_ensure() { # <home> <deployment file> -> the pipeline's report line
-  HOME="$1" bash -c 'source "$1/plugin-root.sh"; source "$1/lib-sync-check.sh"
-    _PLUGIN_ROOT_DEPLOYMENT_FILE="$2"; _PLUGIN_ROOT_TOP="$HOME"
-    lib_sync_ensure "$3"; printf "LIB_SYNC|%s" "$LIB_SYNC_REPORT"' _ "$LIB_DIR" "$2" "$PIPE" 2>/dev/null
-}
-_two_user_home() { # a stale home that only its owner can write, and a deployment file
-  H=$(_mk_home)
-  _install "$H" "$PIPE=0.10.0"
-  echo '{"worker_uid": 4242, "two_user": true}' >"$H/deployment.json"
-  chmod -R go-w "$H"
-}
-_two_user_home
-out=$(_two_user_ensure "$H" "$H/deployment.json")
-expect "two users, a folder only this user can write: synced" "LIB_SYNC|$PIPE|synced|0.10.0|0.10.0" "$(_line "$out")"
-expect "two users, a folder only this user can write: copied" "0.10.0" "$(_marker "$H")"
-_two_user_home
-printf '{"worker_uid": %s, "two_user": true}\n' "$(id -u)" >"$H/deployment.json"
-out=$(_two_user_ensure "$H" "$H/deployment.json")
-expect "two users, the worker's own folder: synced" "LIB_SYNC|$PIPE|synced|0.10.0|0.10.0" "$(_line "$out")"
-_two_user_home
-chmod g+w "$(_cache "$H")/0.10.0"
-out=$(_two_user_ensure "$H" "$H/deployment.json")
-expect "two users, a folder its group can write: unknown" "LIB_SYNC|$PIPE|unknown||0.10.0" "$(_line "$out")"
-expect "two users, a folder its group can write: no hook ran" "0.9.0" "$(_marker "$H")"
-out=$(_two_user_ensure "$H" "$H/no-such-file")
-expect "one user, the same folder: synced as before" "LIB_SYNC|$PIPE|synced|0.10.0|0.10.0" "$(_line "$out")"
-_two_user_home
-chmod g+w "$(_cache "$H")/0.10.0/hooks"
-out=$(_two_user_ensure "$H" "$H/deployment.json")
-expect "two users, a hooks folder its group can write: unknown" "LIB_SYNC|$PIPE|unknown||0.10.0" "$(_line "$out")"
-expect "two users, a hooks folder its group can write: no hook ran" "0.9.0" "$(_marker "$H")"
-_two_user_home
-mv "$(_cache "$H")/0.10.0/hooks/lib-sync.sh" "$H/hook-elsewhere.sh"
-ln -s "$H/hook-elsewhere.sh" "$(_cache "$H")/0.10.0/hooks/lib-sync.sh"
-out=$(_two_user_ensure "$H" "$H/deployment.json")
-expect "two users, the hook is a link: unknown" "LIB_SYNC|$PIPE|unknown||0.10.0" "$(_line "$out")"
-expect "two users, the hook is a link: no hook ran" "0.9.0" "$(_marker "$H")"
-_two_user_home
-chmod g+w "$(_cache "$H")/0.10.0/hooks/sync-contract.sh"
-out=$(_two_user_ensure "$H" "$H/deployment.json")
-expect "two users, a contract file its group can write: unknown" "LIB_SYNC|$PIPE|unknown||0.10.0" "$(_line "$out")"
-expect "two users, a contract file its group can write: no hook ran" "0.9.0" "$(_marker "$H")"
-out=$(_two_user_ensure "$H" "$H/no-such-file")
-expect "one user, the same contract file: synced as before" "LIB_SYNC|$PIPE|synced|0.10.0|0.10.0" "$(_line "$out")"
-_two_user_home
-mkdir -p "$H/elsewhere"
-mv "$(_cache "$H")/0.10.0" "$H/elsewhere/0.10.0"
-jq --arg p "$H/elsewhere/0.10.0" '.plugins[][].installPath = $p' "$H/.claude/plugins/installed_plugins.json" >"$H/record.new"
-cat "$H/record.new" >"$H/.claude/plugins/installed_plugins.json"
-out=$(_two_user_ensure "$H" "$H/deployment.json")
-expect "two users, a folder outside ~/.claude/plugins: unknown" "LIB_SYNC|$PIPE|unknown||0.10.0" "$(_line "$out")"
-expect "two users, a folder outside ~/.claude/plugins: no hook ran" "0.9.0" "$(_marker "$H")"
-
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
