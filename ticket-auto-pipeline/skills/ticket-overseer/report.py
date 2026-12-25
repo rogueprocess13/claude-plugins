@@ -269,13 +269,19 @@ def build_summaries(workspace: str) -> dict[str, TicketSummary]:
                             label_recorded = True
                     elif ev.step == "outcome":
                         ts.outcome = ev.msg
+                        # A log time with no zone is read as UTC, so it can
+                        # be compared with now.
+                        ts.ended_at = (ev.ts if ev.ts.tzinfo
+                                       else ev.ts.replace(tzinfo=timezone.utc))
                     elif ev.step == "run-id":
                         # A new run: the outcome of the run before it is history.
                         ts.outcome = ""
+                        ts.ended_at = None
                     continue
 
                 # A phase line after an outcome belongs to a later run.
                 ts.outcome = ""
+                ts.ended_at = None
 
                 # Track phase status
                 if ev.status == "start" and ev.phase not in ts.phases:
@@ -497,9 +503,12 @@ def generate_status(workspace: str, stale_minutes: int = 30,
     now = datetime.now(timezone.utc)
 
     active = [ts for ts in summaries.values() if is_active(ts)]
+    # Ended (the time of the log's outcome line) in the last 24 hours.
     recent = [ts for ts in summaries.values()
-              if ts.ended_at and (now - ts.ended_at) < timedelta(hours=24)]
-    # Also include completed/stopped from today
+              if ts.ended_at and (now - ts.ended_at) < timedelta(hours=24)
+              and (is_completed(ts) or is_stopped(ts))]
+    # Also include completed/stopped from today whose end time is not known
+    # (the outcome comes from the session trace, which has no time).
     recent_ids = {ts.ticket_id for ts in recent}
     for ts in summaries.values():
         if ts.ticket_id not in recent_ids:
@@ -550,7 +559,10 @@ def generate_status(workspace: str, stale_minutes: int = 30,
     # ── Recent Completions ───────────────────────────────────────────────
     lines.append("## Recent (last 24h)")
     if recent:
-        for ts in sorted(recent, key=lambda t: t.ended_at or datetime.min, reverse=True):
+        # An aware minimum: log times are aware, and a naive one cannot be
+        # compared with them.
+        no_end = datetime.min.replace(tzinfo=timezone.utc)
+        for ts in sorted(recent, key=lambda t: t.ended_at or no_end, reverse=True):
             icon = "✓" if is_completed(ts) else "⏸"
             lines.append(f"- {icon} **{ts.ticket_id}** — {ts.title or '(no title)'}")
             if ts.implement_outcome:

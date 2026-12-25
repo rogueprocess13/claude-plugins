@@ -217,6 +217,58 @@ else
   fail "T-11: a trace with no log is in no dated section" "$(grep 'T-11' <<<"$out" | head -3)"
 fi
 
+echo "=== status: Recent is what ended in the last 24 hours ==="
+# The heading says "last 24h": a ticket is listed by the time of its outcome
+# line, not by the day it started.
+_ago() { date -u -d "$1" +%Y-%m-%dT%H:%M:%SZ; }
+_span_log() { # <id> <start> <end> [outcome]
+  {
+    echo "$2|META|schema|info|1"
+    echo "$2|META|run-id|info|$1-$2-1"
+    echo "$2|APPRAISE|appraise|start|x"
+    echo "$3|APPRAISE|appraise|done|x"
+    [ -z "${4:-}" ] || echo "$3|META|outcome|info|$4"
+  } >"$WS/logs/$1-pipeline.log"
+}
+# T-20: started 3 days ago, completed 2 hours ago. T-21: the same start,
+# held 1 hour ago. T-22: completed 2 days ago. T-23: held 2 hours ago, in a
+# new run now. T-24: started 5 minutes ago, outcome only in its trace.
+_span_log T-20 "$(_ago '3 days ago')" "$(_ago '2 hours ago')" "completed: STEP_6"
+_span_log T-21 "$(_ago '3 days ago')" "$(_ago '1 hour ago')" "held: gate"
+_span_log T-22 "$(_ago '3 days ago')" "$(_ago '2 days ago')" "completed: STEP_6"
+_span_log T-23 "$(_ago '3 days ago')" "$(_ago '2 hours ago')" "held: gate"
+echo "${NOW}|META|run-id|info|T-23-${NOW}-2" >>"$WS/logs/T-23-pipeline.log"
+echo "${NOW}|IMPLEMENT|implement|start|x" >>"$WS/logs/T-23-pipeline.log"
+_span_log T-24 "$(_ago '5 minutes ago')" "$(_ago '4 minutes ago')"
+# T-25: a log whose times carry no zone, completed 3 hours ago.
+_span_log T-25 "$(date -u -d '4 hours ago' +%Y-%m-%dT%H:%M:%S)" "$(date -u -d '3 hours ago' +%Y-%m-%dT%H:%M:%S)" "completed: STEP_6"
+_session T-24 "stopped: exit 3"
+
+rc=0
+out="$(python3 "$REPORT" status --workspace "$WS" 2>&1)" || rc=$?
+recent_sec="$(awk '/^## /{on=($0=="## Recent (last 24h)"); next} on' <<<"$out")"
+if [ "$rc" = 0 ] && grep -q '^## Alerts' <<<"$out"; then
+  pass "status runs with timed and untimed rows in Recent"
+else
+  fail "status runs with timed and untimed rows in Recent" "rc=$rc $(tail -1 <<<"$out")"
+fi
+if grep -q '^- ✓ \*\*T-20\*\*' <<<"$recent_sec" && grep -q '^- ⏸ \*\*T-21\*\*' <<<"$recent_sec"; then
+  pass "a ticket started days ago that ended in the last 24h is Recent"
+else
+  fail "a ticket started days ago that ended in the last 24h is Recent" "$(grep -c 'T-2[01]' <<<"$recent_sec") of 2 rows"
+fi
+if grep -q 'T-22\|T-23' <<<"$recent_sec"; then
+  fail "ended 2 days ago, or running again, is not Recent" "$(grep -o 'T-2[23]' <<<"$recent_sec" | tr '\n' ' ')"
+else
+  pass "ended 2 days ago, or running again, is not Recent"
+fi
+order="$(grep -o '\*\*T-2[0-9]\*\*' <<<"$recent_sec" | tr -d '*' | tr '\n' ' ')"
+if [ "$order" = "T-21 T-20 T-25 T-24 " ]; then
+  pass "Recent is newest first, a row with no end time last"
+else
+  fail "Recent is newest first, a row with no end time last" "$order"
+fi
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
