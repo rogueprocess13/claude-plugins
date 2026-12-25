@@ -803,6 +803,29 @@ class PlanNotes(Tree):
         self.assertTrue(found.ok, found.detail)
         self.assertEqual(found.content_id, base)
 
+    def test_a_tab_heading_after_a_named_section_is_that_sections_text(self):
+        # Stated in docs/decision-ledger.md: `##<TAB>` starts no section,
+        # so under `## Session Log` its text is not hashed and not shown.
+        seen = []
+        for steps in (b'A', b'B'):
+            self.put(self.ticket_dir, 'notes.md',
+                     b'## Session Log\nx\n##\tPlan\n' + steps + b'\n')
+            found = self.simple()
+            self.assertTrue(found.ok, found.detail)
+            self.assertEqual([n['section'] for n in found.content['notes']],
+                             ['', 'Session Log'])
+            self.assertNotIn(b'##\tPlan', found.display)
+            seen.append(found.content_id)
+        self.assertEqual(seen[0], seen[1])
+
+    def test_crlf_line_endings(self):
+        # Stated in docs/decision-ledger.md, "Line endings".
+        self.put(self.ticket_dir, 'notes.md', NOTES.replace(b'\n', b'\r\n'))
+        self.unreadable(self.simple(), 'heading-not-text')
+        data = b'## Completion Checklist\r\n- [x] a\r\n'
+        self.assertEqual(cid.simple_fix_checklist_exception(data),
+                         (data, False))
+
     def test_an_append_lands_in_the_last_section_whatever_it_is(self):
         # The pipeline's writers append at the end of notes.md. When the
         # last section is a covered one, the append changes the id.

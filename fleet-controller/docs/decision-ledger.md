@@ -457,8 +457,10 @@ file over 1 MiB, a file whose size or modification time changes during
 the read, a plan with no file, more than 512 files or 8 directory
 levels, a file name that is not UTF-8 or holds a control character
 (C0, C1), a soft hyphen, a bidirectional mark or a zero-width character
-(`bad-name`; the pipeline creates no such name), a `## ` heading twice
-or inside a code fence in `notes.md`, more than one Regression Risk
+(`bad-name`; the pipeline creates no such name), a `## ` heading twice,
+inside a code fence, or with a name that is empty, not UTF-8 or holds a
+control character (so also a CRLF line ending) in `notes.md`, more than
+one Regression Risk
 section, an unknown type or scheme, wrong sources. `CONTENT_TOO_LARGE_TO_SHOW`: the display text
 is over 256 KiB; no request is made for content a person cannot be shown
 whole. A refusal has no id, no record and no copy.
@@ -494,12 +496,27 @@ functions themselves are later phases.
   not hashed, not stored and not shown. So adding, removing, moving or
   renaming such a section changes the id (also a space added at the end
   of the heading line), and a change of its text does not. The name
-  must be exact: `## session log`, `## Session Log Extra` and a heading
-  with a tab after `##` are ordinary sections, text included. Lines
+  must be exact: `## session log` and `## Session Log Extra` are
+  ordinary sections, text included. A section starts only at a line
+  that begins with `## ` (two `#`, then a space). A line with a tab
+  after `##` starts none: the line and the text under it belong to the
+  section before it. So `##<TAB>Session Log` is not left out, and a
+  `##<TAB>` line after `## Session Log` or `## Review Notes` is part of
+  that section's text, which is not hashed and not shown, although
+  another Markdown reader takes it for a heading. Lines
   inside the two sections that look like headings (`### `, an indented
-  `## `, a fence, a `**Key:**` line) are not refused: a read of 222
+  `## `, a `##` with a tab, a fence, a `**Key:**` line) are not
+  refused: a read of 222
   real `notes.md` files found such lines in all 203 of their two
   sections.
+- **Line endings.** Lines are split at `\n` only. In a `notes.md` with
+  CRLF line endings every `## ` heading name ends in a carriage return,
+  which is a control character: `CONTENT_UNREADABLE`
+  (`heading-not-text`), for every type that reads `notes.md` sections.
+  In a `simple-fix.md` with CRLF line endings no section has the name
+  `Completion Checklist`, so the tick rule below is not applied and the
+  file is hashed raw: a box ticked later changes the id. The pipeline
+  writes both files with `\n`.
   **What follows from it:** the text of these two sections is never
   approved content. A program that reads `notes.md` by another rule
   than this section finder can take a line there for something else;
