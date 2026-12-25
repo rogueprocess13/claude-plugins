@@ -193,7 +193,7 @@ for n in "${runnable[@]}"; do
       _sp_log fail "$msg"
       if [ "$release" = true ]; then
         # shellcheck source=verify-lock.sh
-        source "$_SP_LIB/verify-lock.sh" 2>/dev/null && verify_lock_release >/dev/null 2>&1
+        source "$_SP_LIB/verify-lock.sh" 2>/dev/null && verify_lock_release "$tid" >/dev/null 2>&1
       fi
       _sp_out fail "${runnable[*]}" "$msg"
       exit 1

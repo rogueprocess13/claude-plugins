@@ -79,7 +79,7 @@ ticket-auto-pipeline/skills/ticket-audit/SKILL.md	14719	301
 # allow-growth: merge-at-reviewed-commit — the Auto-merge logic exit-5 route to a new PR review (rereview.sh) and the STEP_6 rerun for CHECKS_PENDING (+1,097 bytes, 0.226.0)
 ticket-auto-pipeline/skills/ticket-auto/SKILL.md	43099	769
 ticket-auto-pipeline/skills/ticket-batch-appraise/SKILL.md	4821	134
-ticket-auto-pipeline/skills/ticket-batch-verify/SKILL.md	9396	207
+ticket-auto-pipeline/skills/ticket-batch-verify/SKILL.md	9381	207
 ticket-auto-pipeline/skills/ticket-cancel/SKILL.md	2076	30
 # allow-growth: #858 — the template sections list names ## Design reference and its none form (+78 bytes, 0.179.0)
 ticket-auto-pipeline/skills/ticket-create/SKILL.md	6858	71
@@ -92,7 +92,7 @@ ticket-auto-pipeline/skills/ticket-document/SKILL.md	7049	142
 # allow-growth: auto-mode-no-complexity-hold — the TICKET_AUTONOMY row says which mode holds complex tickets (+54 bytes, 0.185.0)
 ticket-auto-pipeline/skills/ticket-env-check/SKILL.md	5452	86
 # allow-growth: cancel transition (#770) — exit code 14 row (+77 bytes, 0.129.0)
-ticket-auto-pipeline/skills/ticket-flow/SKILL.md	7356	125
+ticket-auto-pipeline/skills/ticket-flow/SKILL.md	7342	125
 # allow-growth: #920 — Step 6 appends the amendment through gate-reconcile-finish.sh amend so the approval binding holds (0.176.0)
 # allow-growth: agent-assumed-questions slice A — gate reconcile lists, strikes and holds on [agent-assumed] bullets like [needs-human] ones (+67 bytes, 0.225.0)
 # allow-growth: agent-assumed-questions slice B (0.227.0) — valid assumptions are not listed in auto mode and a demoted one carries its reason
@@ -114,11 +114,11 @@ ticket-auto-pipeline/skills/ticket-qa/SKILL.md	3728	80
 # allow-growth: epic-walkthrough — one usage line for `--epic <EPIC-ID>` (+133 bytes)
 ticket-auto-pipeline/skills/ticket-record-stitch/SKILL.md	2038	32
 ticket-auto-pipeline/skills/ticket-reject/SKILL.md	980	23
-ticket-auto-pipeline/skills/ticket-reproduce/SKILL.md	14032	370
+ticket-auto-pipeline/skills/ticket-reproduce/SKILL.md	13974	369
 ticket-auto-pipeline/skills/ticket-retro/SKILL.md	18240	356
 ticket-auto-pipeline/skills/ticket-setup/SKILL.md	4615	86
 # exception: floor ~45-60 KB (REMEDIATION_BRIEF contract, browser flow)
-ticket-auto-pipeline/skills/ticket-verify/SKILL.md	57165	893
+ticket-auto-pipeline/skills/ticket-verify/SKILL.md	57140	893
 ticket-auto-pipeline/skills/wiki-maintenance/SKILL.md	19634	322
 ticket-auto-pipeline/skills/wiki-note/SKILL.md	3792	44
 # allow-growth: the agent may read the neighbour specs its prompt lists, read-only, so assumptions match them (rehearsal F84)

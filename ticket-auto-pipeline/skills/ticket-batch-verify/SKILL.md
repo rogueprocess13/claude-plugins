@@ -131,9 +131,9 @@ Fire `uat-pass` through `lib/flow-run.sh` to move to Done:
 bash ~/.claude/skills/lib/flow-run.sh --log-file "{LOG_FILE}" {TICKET-ID} uat-pass
 _rc=$?
 if [ "$_rc" -eq 11 ]; then
-  # Gate-blocked (VERDICT_FAIL_NOT_ENFORCED guard, issue #368): a trailing FAIL/BLOCK for a
-  # DIFFERENT verifier/phase on this ticket is still the latest on record. This is not a
-  # verify failure — do not report it as one in Step 4. Mark it BLOCKED, not PASSED.
+  # Gate-blocked (#368): a trailing FAIL/BLOCK for a DIFFERENT verifier/phase is still the
+  # latest on record, or the ticket's pull request is not merged (flow.sh's stderr says
+  # which). Not a verify failure: do not report it as one in Step 4. Mark it BLOCKED.
   # flow-run.sh has already written META|gate-stop|fail|VERDICT_GATE_BLOCKED + heartbeat.
   echo "uat-pass gate-blocked for {TICKET-ID}"
 fi
@@ -146,10 +146,10 @@ Done:
 ```
 ⏸️ ticket-verify PASS, but Done transition BLOCKED — uat (batch)
 
-This run's own verification passed. The ticket could **not** move to Done: `flow.sh` found
-a trailing FAIL/BLOCK verifier-result still on record for a different check on this ticket,
-with no later PASS/WARN superseding it. A human needs to review the other check's failure
-and either fix it or re-run `/ticket-flow {TICKET-ID} uat-pass --override <reason>`.
+This run's own verification passed. The ticket could **not** move to Done. `flow.sh` said why
+(quote its `refusing` line): another check's FAIL/BLOCK is still the latest on record (a
+person fixes it, or re-runs `/ticket-flow {TICKET-ID} uat-pass --override <reason>`), or the
+pull request is not merged (a person merges it, then UAT runs again).
 ```
 
 ### For each FAIL:

@@ -437,8 +437,9 @@ _ms_log M-8 "$_MS_CTX" "$(_mp_pr 1 a 11)" "$(_mp_pr 2 a 12)" "$_MS_DONE"
 # the two answer the same; a link to a completed log is "not-complete" now.
 _ms_ws="$TMP_ROOT/ms"
 mkdir -p "$_ms_ws" "$TMP_ROOT/ms-else"
-eval "$(declare -f ticket_pipeline_merge_state | sed -e '1s/ticket_pipeline_merge_state/_old_merge_state/' -e 's/\[ -L "\$log_file" \] || //')"
-if declare -f _old_merge_state | grep -q -- '-L "\$log_file"'; then
+eval "$(declare -f _mr_merge_state | sed -e '1s/_mr_merge_state/_old_merge_state_impl/' -e 's/\[ -L "\$log_file" \] || //')"
+_old_merge_state() { _old_merge_state_impl 0 "$@"; }
+if declare -f _old_merge_state_impl | grep -q -- '-L "\$log_file"'; then
   _fail "merge_state: the old copy has no link check"
 else
   _pass "merge_state: the old copy has no link check"
@@ -481,6 +482,60 @@ _ms_rc=0
 ticket_pipeline_terminal_done MS-L "$_ms_ws" >/dev/null 2>&1 || _ms_rc=$?
 [ "$_ms_rc" != "0" ] && _pass "terminal_done: a linked log releases nothing" ||
   _fail "terminal_done: a linked log read as Done"
+
+# ── ticket_pipeline_pr_merge_state: the pull request, whatever the outcome ──
+# The same words by the same evidence; only the last outcome is not asked for.
+_pm_ws="$TMP_ROOT/pm-ws"
+mkdir -p "$_pm_ws"
+_pm_case() { # label tid want-pr-state want-merge-state
+  local got rc=0 got2 rc2=0
+  got=$(ticket_pipeline_pr_merge_state "$2" "$_pm_ws") || rc=$?
+  got2=$(ticket_pipeline_merge_state "$2" "$_pm_ws") || rc2=$?
+  [ "$got" = "$3" ] && [ "$got2" = "$4" ] && _pass "pr_merge_state: $1 ($got; merge_state $got2)" ||
+    _fail "pr_merge_state: $1 (got '$got' rc $rc, merge_state '$got2' rc $rc2; want '$3' and '$4')"
+}
+_pm_pr='2026-10-01T10:00:00Z|META|pr-created|info|{"pr":7,"url":"https://example.invalid/o/r/pull/7","repo":"o/r"}'
+printf '%s\n' "$_pm_pr" '2026-10-01T10:05:00Z|META|outcome|info|held: human' >"$_pm_ws/PM-1-pipeline.log"
+printf '%s\n' "$_pm_pr" >"$_pm_ws/PM-2-pipeline.log"
+printf '%s\n' "$_pm_pr" '2026-10-01T10:05:00Z|META|outcome|info|completed: STEP_6' >"$_pm_ws/PM-3-pipeline.log"
+printf '%s\n' '2026-10-01T10:05:00Z|VERIFY|verify|done|ok' >"$_pm_ws/PM-4-pipeline.log"
+ln -s "$_pm_ws/PM-3-pipeline.log" "$_pm_ws/PM-L-pipeline.log"
+printf '%s\n' '{"kind":"merge","tid":"PM-1","pr":7,"state":"merged"}' '{"kind":"merge","tid":"PM-2","pr":7,"state":"open"}' \
+  '{"kind":"merge","tid":"PM-3","pr":7,"state":"merged"}' >"$_pm_ws/runs.jsonl"
+_pm_case "merged, the run is held" PM-1 merged not-complete
+_pm_case "open, no outcome yet" PM-2 open not-complete
+_pm_case "merged and completed: both agree" PM-3 merged merged
+_pm_case "no pull request, no outcome" PM-4 no-pr not-complete
+_pm_case "no log" PM-ABSENT not-complete not-complete
+_pm_case "a linked log is not read" PM-L not-complete not-complete
+printf '%s\n' '2026-10-01T10:00:00Z|META|pr-created|info|{"pr":7,"url":' '2026-10-01T10:05:00Z|META|outcome|info|completed: STEP_6' >"$_pm_ws/PM-5-pipeline.log"
+_pm_case "a pull request record with no number: unknown in flight, as before when finished" PM-5 unknown no-pr
+
+# A pr-created record that cannot be read, beside a merged pull request.
+_pm_bad='2026-10-01T10:01:00Z|META|pr-created|info|{"pr":8,"url":'
+_pm_out='2026-10-01T10:05:00Z|META|outcome|info|completed: STEP_6'
+_pm_pr2='2026-10-01T10:02:00Z|META|pr-created|info|{"pr":7,"url":"https://example.invalid/o/r/pull/7","repo":"o/r"}'
+_pm_b1='2026-10-01T10:00:00Z|META|pr-created|info|{"pr":3,"url":"https://example.invalid/o/a/pull/3","repo":"o/a"}'
+_pm_b2='2026-10-01T10:00:30Z|META|pr-created|info|{"pr":4,"url":"https://example.invalid/o/b/pull/4","repo":"o/b"}'
+_pm_b3='2026-10-01T10:02:00Z|META|pr-created|info|{"pr":4,"url":"https://example.invalid/o/b/pull/4","repo":"o/b"}'
+printf '%s\n' "$_pm_pr" "$_pm_bad" "$_pm_out" >"$_pm_ws/PM-6-pipeline.log"
+printf '%s\n' "$_pm_pr" "$_pm_bad" "$_pm_pr2" "$_pm_out" >"$_pm_ws/PM-7-pipeline.log"
+printf '%s\n' "$_pm_pr" "$_pm_bad" '2026-10-01T10:02:00Z|META|manual-merge|info|not-needed o/x#8' "$_pm_out" >"$_pm_ws/PM-8-pipeline.log"
+printf '%s\n' "$_pm_b1" "$_pm_b2" "$_pm_bad" "$_pm_out" >"$_pm_ws/PM-9-pipeline.log"
+printf '%s\n' "$_pm_b1" "$_pm_b2" "$_pm_bad" "$_pm_b3" "$_pm_out" >"$_pm_ws/PM-10-pipeline.log"
+for _pm_t in PM-6 PM-7 PM-8; do
+  printf '{"kind":"merge","tid":"%s","pr":7,"state":"merged"}\n' "$_pm_t" >>"$_pm_ws/runs.jsonl"
+done
+for _pm_t in PM-9 PM-10; do
+  printf '{"kind":"merge","tid":"%s","pr":3,"repo":"o/a","state":"merged"}\n{"kind":"merge","tid":"%s","pr":4,"repo":"o/b","state":"merged"}\n' "$_pm_t" "$_pm_t" >>"$_pm_ws/runs.jsonl"
+done
+# ticket_pipeline_merge_state reads only the latest pr-created line of a
+# one-repository log, so it answers no-pr for PM-6 and PM-8 (not changed here).
+_pm_case "one repo: an unread record after the merged one" PM-6 unknown no-pr
+_pm_case "one repo: a readable record after the unread one" PM-7 merged merged
+_pm_case "one repo: a not-needed line after the unread one, no readable record" PM-8 unknown no-pr
+_pm_case "two repos: an unread record after the merged ones" PM-9 unknown merged
+_pm_case "two repos: a readable record after the unread one" PM-10 merged merged
 
 echo "---"
 echo "$PASS passed, $FAIL failed"
