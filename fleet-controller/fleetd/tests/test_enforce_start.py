@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
@@ -1646,6 +1647,46 @@ class ClearHolds(_Case):
                 self.assertEqual(self.run_it(h, '--dry-run')[0], 3, path)
         self.assertTrue(sup_mod._store_ticket_is_held(h.state_dir, 'T-1'))
         self.assertEqual(self.run_it(h)[0], 0)
+
+    def test_not_while_a_fleetd_with_its_lock_elsewhere_runs(self):
+        """A fleetd started with `--pidfile`, or with `FLEETD_PIDFILE` in
+        its own environment only, holds none of the locks this command
+        looks at. Its switch file in the state directory names it."""
+        h = self.harness()
+        self.hold(h, 'T-1', 'human')
+        elsewhere = h.root / 'run' / 'fleetd.pid'
+        elsewhere.parent.mkdir()
+        elsewhere.write_text(f'{os.getpid()}\n')
+        before = self.rows(h)
+        with open(elsewhere) as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            h.sup.queue_waits_switch_write()     # as `run` does at start
+            for args in ((), ('--dry-run',)):
+                code, out, err = self.run_it(h, *args)
+                self.assertEqual((code, out), (3, []), args)
+                self.assertIn('fleetd-queue-waits.on', err)
+            self.assertEqual(self.rows(h), before)
+            h.sup.queue_waits_switch_remove()    # fleetd stops
+            self.assertEqual(self.run_it(h)[:2], (0, ['T-1']))
+
+    def test_a_switch_file_and_no_fleetd(self):
+        """A switch file a crash left names a process that is gone, and one
+        that is no file cannot be looked at."""
+        h = self.harness()
+        self.hold(h, 'T-1', 'human')
+        switch = h.state_dir / 'fleetd-queue-waits.on'
+        gone = subprocess.Popen([sys.executable, '-c', 'pass'])
+        gone.wait()
+        for text in (f'FLEETD_PID={gone.pid}\nFLEETD_START=1\n',
+                     f'FLEETD_PID={os.getpid()}\nFLEETD_START=1\n',
+                     'not a switch\n'):
+            switch.write_text(text)
+            self.assertEqual(self.run_it(h, '--dry-run')[:2],
+                             (0, ['T-1']), text)
+        switch.unlink()
+        switch.symlink_to(h.root / 'elsewhere')
+        self.assertEqual(self.run_it(h)[0], 3)
+        self.assertTrue(sup_mod._store_ticket_is_held(h.state_dir, 'T-1'))
 
     def test_no_fleetd_starts_while_it_works(self):
         h = self.harness()

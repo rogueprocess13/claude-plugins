@@ -41,7 +41,15 @@
 # when some repo under REPOS_ROOT has the ticket branch with commits ahead of
 # its base (#989), META|gate-stop|fail|VERIFY_WORKTREE_NONE …, lock released,
 # exit 1. Otherwise ends with VERIFY|worktree-setup|done|<n>
-# worktree(s) ready for <branch>. With --tickets-root, also warns
+# worktree(s) ready for <branch>. With --services, when a named service made
+# a worktree, gateway-fe gets one too if the ticket branch has commits there
+# and the list does not name it (`up` always restarts it with a service list,
+# and Step 1.6a never lists it); the done line then ends "(gateway-fe added:
+# …)", and a failure is VERIFY_WORKTREE_FAILED — gateway-fe @ <branch>. It
+# never counts for the VERIFY_WORKTREE_NONE stop. An env-start.sh that does
+# not start gateway-fe from VERIFY_REPO_PATH_GATEWAY_FE then ends at the
+# served-check stop (VERIFY_SERVED_WRONG_WORKTREE) unless the primary
+# checkout is clean and on the same commit. With --tickets-root, also warns
 # META|verify-worktree-unwired when R/env-start.sh never reads
 # VERIFY_REPO_PATH_* (advisory; not when there is no env-start.sh). The
 # exports themselves die with this
@@ -106,9 +114,10 @@ USAGE
 _veu_plog() { bash "$_VEU_DIR/plog.sh" "$@"; }
 
 # Lock state for the release decision. "standalone" (a lone subcommand)
-# releases unconditionally, exactly as the per-step SKILL.md blocks did; `up`
+# releases without a state check, as the per-step SKILL.md blocks did; `up`
 # tracks acquiring → held → released|kept so it never releases twice and
-# never releases a lock it did not take.
+# never releases a lock it did not take. Every release names _VEU_TID, so
+# another ticket's live holder is left alone (verify_lock_release).
 _VEU_LOCK=standalone
 _VEU_TID=""     # the name the lock is held under
 _VEU_LOCK_ID="" # --lock-id
@@ -116,10 +125,10 @@ _VEU_SEED=1     # 0 with --no-seed
 _veu_release() {
   case "$_VEU_LOCK" in
   standalone)
-    declare -f verify_lock_release >/dev/null 2>&1 && verify_lock_release
+    declare -f verify_lock_release >/dev/null 2>&1 && verify_lock_release "$_VEU_TID"
     ;;
   held)
-    verify_lock_release
+    verify_lock_release "$_VEU_TID"
     _VEU_LOCK=released
     ;;
   acquiring)
@@ -130,8 +139,11 @@ _veu_release() {
     _info=$(_verify_lock_info_file 2>/dev/null)
     if verify_lock_held_by "$_VEU_TID" 2>/dev/null &&
       [ -n "$_owner" ] && grep -qx "owner_pid=$_owner" "$_info" 2>/dev/null; then
-      verify_lock_release
+      verify_lock_release "$_VEU_TID"
     fi
+    # Still queued: stop this run's own waiter, or it takes the lock later
+    # and holds it with nobody using it.
+    verify_lock_cancel_wait
     _VEU_LOCK=released
     ;;
   esac
@@ -354,9 +366,13 @@ veu_worktrees() { # tid branch services tickets_root claude_md
     _veu_stop "VERIFY_WORKTREE_FAILED — REPOS_ROOT unresolved" "REPOS_ROOT could not be resolved — see stderr above."
     return 1
   }
-  [ -n "$_verify_services" ] || _verify_services=$(_veu_all_repos "$tickets_root" "$_branch")
+  local _named=1
+  if [ -z "$_verify_services" ]; then
+    _named=0
+    _verify_services=$(_veu_all_repos "$tickets_root" "$_branch")
+  fi
   local _wt_count=0 _svc _repo_path _wt
-  local _rel
+  local _rel _made=$'\n'
   for _svc in $_verify_services; do
     _rel=$(_veu_resolve_repo "$_svc" "$tickets_root") || continue
     _repo_path="$REPOS_ROOT/$_rel"
@@ -366,6 +382,7 @@ veu_worktrees() { # tid branch services tickets_root claude_md
     }
     export "$(verify_worktree_env_var "${_rel##*/}")=$_wt"
     _wt_count=$((_wt_count + 1))
+    _made+="$_rel"$'\n'
   done
   if [ "$_wt_count" -eq 0 ]; then
     # #989: a repo that holds this ticket's commits but got no worktree
@@ -380,7 +397,34 @@ veu_worktrees() { # tid branch services tickets_root claude_md
     fi
     _veu_plog META gate-warn warn "VERIFY_WORKTREE_NONE — none of '${_verify_services}' is a git repo under ${REPOS_ROOT}; the stack will serve whatever the primary checkouts hold"
   fi
-  _veu_plog VERIFY worktree-setup done "${_wt_count} worktree(s) ready for ${_branch}"
+  # With a service list veu_start always restarts gateway-fe too, and Step
+  # 1.6a never lists it. When this ticket has commits there
+  # (_veu_touched_repos: commits, not a bare branch) it gets a worktree as
+  # well, so it is not restarted from the primary checkout. Only after the
+  # services the caller named made a worktree: the stop above is about them,
+  # and this one never stands in for them.
+  local _fe_note=""
+  if [ "$_named" = 1 ] && [ "$_wt_count" -gt 0 ] && _rel=$(_veu_resolve_repo gateway-fe "$tickets_root"); then
+    case "$_made" in
+    *$'\n'"$_rel"$'\n'*) ;;
+    *)
+      _repo_path="$REPOS_ROOT/$_rel"
+      git -C "$_repo_path" fetch origin "$_branch" >/dev/null 2>&1 || true
+      if { git -C "$_repo_path" rev-parse --verify -q "refs/remotes/origin/$_branch" >/dev/null ||
+        git -C "$_repo_path" rev-parse --verify -q "refs/heads/$_branch" >/dev/null; } &&
+        _veu_touched_repos "$tickets_root" "$_branch" | grep -qxF -- "$_rel"; then
+        _wt=$(ensure_verify_worktree "$tid" "$_repo_path" "$_branch") || {
+          _veu_stop "VERIFY_WORKTREE_FAILED — gateway-fe @ $_branch" "could not prepare an isolated worktree for gateway-fe on branch $_branch (this ticket has commits there, and it is always restarted) — see stderr above."
+          return 1
+        }
+        export "$(verify_worktree_env_var "${_rel##*/}")=$_wt"
+        _wt_count=$((_wt_count + 1))
+        _fe_note=" (gateway-fe added: this ticket has commits there; env-start.sh must start it from VERIFY_REPO_PATH_GATEWAY_FE)"
+      fi
+      ;;
+    esac
+  fi
+  _veu_plog VERIFY worktree-setup done "${_wt_count} worktree(s) ready for ${_branch}${_fe_note}"
   if [ -n "$tickets_root" ] && [ -f "$tickets_root/env-start.sh" ] &&
     ! grep -q "VERIFY_REPO_PATH" "$tickets_root/env-start.sh" 2>/dev/null; then
     _veu_plog META verify-worktree-unwired warn "env-start.sh does not read VERIFY_REPO_PATH_* — branch isolation is partial (worktree checkout is correct; the running app stack may still build from the shared clone) until env-start.sh is updated to consume it"
@@ -627,6 +671,7 @@ _veu_main() {
     _veu_usage
     return 2
   }
+  _VEU_TID="${_VEU_LOCK_ID:-$tid}"
   case "$cmd" in
   served-check)
     _veu_source_libs
@@ -634,6 +679,11 @@ _veu_main() {
     ;;
   lock)
     _veu_source_libs
+    # A signal while queued stops this call's waiter (a no-op once acquired).
+    trap verify_lock_cancel_wait EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     veu_lock "$tid"
     ;;
   up)

@@ -310,6 +310,99 @@ else
   fail "done → done without an intervening start is still suppressed, rc 3" "got $n done entries, rc ${dup_rc}, stderr '$err'"
 fi
 
+# ── Test 11c: Epic Gen's project sub-step is not the end of the phase ─────────
+
+echo "--- Test 11c: EpicGen project done/skip does not complete EpicGen ---"
+
+# Epic Gen's project gate writes `EpicGen|project|done` (a project was
+# resolved) or `EpicGen|project|skip` (none set) before it creates the epic.
+# A create that then fails, or a run that dies after `create|start`, has not
+# finished Epic Gen: the position stays EpicGen so the epic is created on resume.
+_epicgen_case() {
+  local id="$1" project_status="$2" tail_status="$3" label="$4" pos
+  _seed_through_consensus "$id"
+  planner_state_write "$id" "Crosscheck" "check" "done" "clean"
+  planner_state_write "$id" "EpicGen" "project" "$project_status" "project gate"
+  planner_state_write "$id" "EpicGen" "create" "start" "Creating Linear epic for initiative"
+  if [ "$tail_status" = "fail" ]; then
+    planner_state_write "$id" "EpicGen" "create" "fail" "Linear issueCreate failed"
+  fi
+  pos=$(planner_position_derive "$id")
+  if [ "$pos" = "EpicGen" ]; then
+    pass "$label"
+  else
+    fail "$label" "got '$pos', expected 'EpicGen'"
+  fi
+}
+_epicgen_case "INIT-EPIC-1" done fail "project done, create fail resumes at EpicGen"
+_epicgen_case "INIT-EPIC-2" skip fail "project skip, create fail resumes at EpicGen"
+_epicgen_case "INIT-EPIC-3" done start "project done, create start resumes at EpicGen"
+_epicgen_case "INIT-EPIC-4" skip start "project skip, create start resumes at EpicGen"
+
+# The project line alone (run died right after the gate) is not a finished phase.
+_seed_through_consensus "INIT-EPIC-5"
+planner_state_write "INIT-EPIC-5" "Crosscheck" "check" "done" "clean"
+planner_state_write "INIT-EPIC-5" "EpicGen" "project" "skip" "no project set"
+pos=$(planner_position_derive "INIT-EPIC-5")
+if [ "$pos" = "EpicGen" ]; then
+  pass "project skip alone resumes at EpicGen"
+else
+  fail "project skip alone resumes at EpicGen" "got '$pos', expected 'EpicGen'"
+fi
+
+# A created epic still completes the phase.
+_seed_through_consensus "INIT-EPIC-6"
+planner_state_write "INIT-EPIC-6" "Crosscheck" "check" "done" "clean"
+planner_state_write "INIT-EPIC-6" "EpicGen" "project" "skip" "no project set"
+planner_state_write "INIT-EPIC-6" "EpicGen" "create" "start" "Creating Linear epic for initiative"
+planner_state_write "INIT-EPIC-6" "EpicGen" "create" "done" "EPIC_ID=X-1"
+pos=$(planner_position_derive "INIT-EPIC-6")
+if [ "$pos" = "TicketGen" ]; then
+  pass "create done advances to TicketGen"
+else
+  fail "create done advances to TicketGen" "got '$pos', expected 'TicketGen'"
+fi
+
+# ── Test 11d: a failed Branch Directive step leaves Epic Gen unfinished ───────
+
+echo "--- Test 11d: EpicGen branch-directive fail does not complete EpicGen ---"
+
+# Epic Gen writes `create|done` before the Branch Directive write-back and the
+# epic manifest (steps 5c/5d). When that step then fails, the phase failed.
+_epicgen_directive_case() {
+  local id="$1" want="$2" label="$3" pos
+  shift 3
+  _seed_through_consensus "$id"
+  planner_state_write "$id" "Crosscheck" "check" "done" "clean"
+  planner_state_write "$id" "EpicGen" "project" "skip" "no project set"
+  planner_state_write "$id" "EpicGen" "create" "done" "EPIC_ID=X-1"
+  while [ $# -gt 0 ]; do
+    planner_state_write "$id" "$1" "$2" "$3" "test"
+    shift 3
+  done
+  pos=$(planner_position_derive "$id")
+  if [ "$pos" = "$want" ]; then
+    pass "$label"
+  else
+    fail "$label" "got '$pos', expected '$want'"
+  fi
+}
+_epicgen_directive_case "INIT-EPIC-7" EpicGen "create done, directive fail resumes at EpicGen" \
+  EpicGen branch-directive fail
+# Re-entry (a second `create|done` is a duplicate the log never takes): 5c
+# writes its done line, then 5d fails again.
+_epicgen_directive_case "INIT-EPIC-8" EpicGen "directive done, then fail (5d) resumes at EpicGen" \
+  EpicGen branch-directive fail EpicGen branch-directive done EpicGen branch-directive fail
+_epicgen_directive_case "INIT-EPIC-9" TicketGen "directive fail, then done on re-entry advances" \
+  EpicGen branch-directive fail EpicGen branch-directive done
+_epicgen_directive_case "INIT-EPIC-10" TicketGen "directive done advances to TicketGen" \
+  EpicGen branch-directive done
+# A log that already moved on keeps its position.
+_epicgen_directive_case "INIT-EPIC-11" TicketGen "Ticket Gen already started stays at TicketGen" \
+  EpicGen branch-directive fail TicketGen generate start
+_epicgen_directive_case "INIT-EPIC-12" Refinement "Ticket Gen already done stays past it" \
+  EpicGen branch-directive fail TicketGen verify done
+
 # ── Test 12: planner_phase_count / planner_phase_position ──────────────────────
 
 echo "--- Test 12: planner_phase_count / planner_phase_position ---"

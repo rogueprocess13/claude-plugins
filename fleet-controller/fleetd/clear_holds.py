@@ -29,6 +29,7 @@ import argparse
 import errno
 import fcntl
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -37,8 +38,10 @@ if __package__ in (None, ''):  # run by its path
 
 from fleetd import assurance  # noqa: E402
 from fleetd import control_state  # noqa: E402
+from fleetd import spawn_backend  # noqa: E402
 from fleetd import spawn_hold  # noqa: E402
 from fleetd import store  # noqa: E402
+from fleetd import worker_file  # noqa: E402
 
 OK, FAILED, USAGE, RUNNING, NO_STORE = 0, 1, 2, 3, 4
 
@@ -74,6 +77,36 @@ def take(path, locks):
         return True
     except OSError:
         return False
+
+
+def named(state_dir, environ=None):
+    """The switch file that names the running fleetd of this directory, or
+    None. A fleetd writes it at start whatever its pidfile is
+    (`Supervisor.queue_waits_switch_write`), so it also tells of one whose
+    lock is at none of the places of `pidfiles`: started with `--pidfile`,
+    or with `FLEETD_PIDFILE` in its own environment only. Running: the pid
+    it names has the start time it names. A file that cannot be looked at,
+    or whose place cannot be worked out, counts as naming one. No file, or
+    one a stopped fleetd left: None. A fleetd older than the switch file
+    (0.139.16) writes none."""
+    try:
+        path = control_state.path('queue-waits-switch', str(state_dir),
+                                  environ)
+        read = worker_file.read_one_shot_path(str(path), limit=256)
+    except Exception:  # noqa: BLE001 - not known
+        return 'its switch file'
+    if not read.ok:
+        return None if read.reason == worker_file.ABSENT else path
+    values = {}
+    for line in read.data.decode('ascii', 'replace').splitlines():
+        name, sep, value = line.partition('=')
+        if sep and name in ('FLEETD_PID', 'FLEETD_START'):
+            values.setdefault(name, value)
+    pid, start = values.get('FLEETD_PID', ''), values.get('FLEETD_START', '')
+    if not (re.fullmatch(r'[1-9][0-9]{0,9}', pid)
+            and re.fullmatch(r'[0-9]{1,20}', start)):
+        return None
+    return path if spawn_backend.read_start_ticks(pid) == int(start) else None
 
 
 def _say(text):
@@ -132,6 +165,10 @@ def _clear(args, environ, locks, deployment=None):
         if not take(path, locks):
             _say(f'fleetd runs, or it is not known ({path}). Stop it first')
             return RUNNING
+    switch = named(args.state_dir, environ)
+    if switch:
+        _say(f'fleetd runs, or it is not known ({switch}). Stop it first')
+        return RUNNING
     if not store.store_path(args.state_dir).is_file():
         _say(f'no store in {args.state_dir}: nothing was cleared')
         return NO_STORE

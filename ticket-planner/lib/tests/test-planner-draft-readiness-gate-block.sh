@@ -104,6 +104,21 @@ st_after=$(find "$DR" -type f -exec sha256sum {} + | LC_ALL=C sort)
 [ "$(planner_draft_readiness_state "$INIT")" = "blocked" ] && pass "flag off again: blocked" ||
   fail "state flag off again" "$(planner_draft_readiness_state "$INIT")"
 
+# ── 4c. a spec that no longer composes is a changed draft ────────────────
+echo "--- 4c. state with a spec that does not compose ---"
+cp "${SPECS}/b-api.md" "${TMP_ROOT}/b-api.keep4c"
+sed -i 's/blocked-by:a$/blocked-by:a, blocked-by:zzz-nope/' "${SPECS}/b-api.md"
+if planner_draft_readiness_compose "$INIT" b-api >/dev/null 2>&1; then
+  fail "4c setup" "b-api still composes with a blocked-by ref that names no sibling"
+else
+  st=$(planner_draft_readiness_state "$INIT")
+  [ "$st" = "stale" ] && pass "blocked run, then a spec that does not compose: stale, not blocked" ||
+    fail "state uncomposable spec" "$st"
+fi
+mv "${TMP_ROOT}/b-api.keep4c" "${SPECS}/b-api.md"
+[ "$(planner_draft_readiness_state "$INIT")" = "blocked" ] && pass "spec restored: blocked again" ||
+  fail "state after restore" "$(planner_draft_readiness_state "$INIT")"
+
 # ── 5. accept ────────────────────────────────────────────────────────────
 echo "--- 5. --accept DRAFT_NOT_READY ---"
 planner_draft_readiness_accept "$INIT" "known gap, tracked elsewhere" >/dev/null 2>&1

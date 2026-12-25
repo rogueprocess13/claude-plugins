@@ -1352,6 +1352,103 @@ else
   fail "planner_refinement_report: no incoherent-change heading when there is no such finding" "heading present"
 fi
 
+# ── created tickets that the epic does not list ────────────────────────────
+
+echo "--- created tickets missing from children[] ---"
+
+_orphan_intent() {
+  local init="$1" slug="$2" tid="$3" status="${4:-created}"
+  local d="${REPOS_ROOT}/.ticket-auto/initiatives/${init}/.intents"
+  mkdir -p "$d"
+  jq -nc --arg t "$tid" --arg s "$status" \
+    '{entity_type: "ticket", status: $s} + (if $t == "" then {} else {linear_id: $t} end)' >"${d}/ticket-${slug}.json"
+}
+
+# No children and no created ticket: the gate passes, and its line does not
+# say that the epic was stamped.
+ORPH_INIT="INIT-1700000000-6001"
+ORPH_EPIC="PRO-960"
+planner_state_init "$ORPH_INIT" "empty initiative"
+planner_state_write "$ORPH_INIT" "EpicGen" "create" "done" "EPIC_ID=${ORPH_EPIC}"
+write_epic_manifest "$ORPH_EPIC" "" "per-ticket" "" '[]' >/dev/null
+_orphan_intent "$ORPH_INIT" "never-created" "" intent
+orph_log=$(planner_state_log "$ORPH_INIT")
+orph_rc=0
+planner_refinement_gate "$ORPH_INIT" >/dev/null 2>&1 || orph_rc=$?
+if [ "$orph_rc" -eq 0 ] && grep -q '|Refinement|gate|done|0 tickets, epic PRO-960 not stamped (no children)$' "$orph_log" &&
+  ! grep -q 'stamped dispatch=true' "$orph_log"; then
+  pass "planner_refinement_gate: no children — passes and does not claim a stamp"
+else
+  fail "planner_refinement_gate: no children — passes and does not claim a stamp" "rc=$orph_rc log: $(tail -1 "$orph_log")"
+fi
+if [ "$(get_epic_manifest_field "$ORPH_EPIC" dispatch 2>/dev/null)" != "true" ]; then
+  pass "planner_refinement_gate: no children — the epic is not stamped"
+else
+  fail "planner_refinement_gate: no children — the epic is not stamped" "stamped"
+fi
+
+# Two created tickets, an epic manifest that lists neither: the gate fails,
+# names them and adds them, so the next run judges them.
+ORPH_INIT="INIT-1700000000-6002"
+ORPH_EPIC="PRO-970"
+planner_state_init "$ORPH_INIT" "children lost"
+planner_state_write "$ORPH_INIT" "EpicGen" "create" "done" "EPIC_ID=${ORPH_EPIC}"
+write_epic_manifest "$ORPH_EPIC" "" "per-ticket" "" '[]' >/dev/null
+_orphan_intent "$ORPH_INIT" "a" "PRO-971"
+_orphan_intent "$ORPH_INIT" "b" "PRO-972"
+_orphan_intent "$ORPH_INIT" "c" "" intent
+orph_log=$(planner_state_log "$ORPH_INIT")
+orph_report=$(planner_refinement_report "$ORPH_INIT")
+if grep -q '^## Created tickets that epic PRO-970 does not list$' <<<"$orph_report" &&
+  grep -qx 'PRO-971' <<<"$orph_report" && grep -qx 'PRO-972' <<<"$orph_report"; then
+  pass "planner_refinement_report: names the created tickets the epic does not list"
+else
+  fail "planner_refinement_report: names the created tickets the epic does not list" "got: $orph_report"
+fi
+orph_after=$(planner_refinement_after_completed_finish "$ORPH_INIT")
+if grep -q 'PRO-971,PRO-972' <<<"$orph_after"; then
+  pass "planner_refinement_after_completed_finish: names them too"
+else
+  fail "planner_refinement_after_completed_finish: names them too" "got: $orph_after"
+fi
+orph_rc=0
+planner_refinement_gate "$ORPH_INIT" >/dev/null 2>&1 || orph_rc=$?
+if [ "$orph_rc" -ne 0 ] &&
+  grep -q '|META|refinement-gate|fail|2 created tickets were not children of epic PRO-970, now added: PRO-971,PRO-972$' "$orph_log" &&
+  ! grep -q '|Refinement|gate|done|' "$orph_log"; then
+  pass "planner_refinement_gate: created tickets outside children[] fail the gate"
+else
+  fail "planner_refinement_gate: created tickets outside children[] fail the gate" "rc=$orph_rc log: $(tail -1 "$orph_log")"
+fi
+if [ "$(get_epic_manifest_field "$ORPH_EPIC" children 2>/dev/null | jq -c 'sort')" = '["PRO-971","PRO-972"]' ]; then
+  pass "planner_refinement_gate: the missing children are added to the epic manifest"
+else
+  fail "planner_refinement_gate: the missing children are added to the epic manifest" \
+    "got: $(get_epic_manifest_field "$ORPH_EPIC" children 2>/dev/null)"
+fi
+if [ "$(get_epic_manifest_field "$ORPH_EPIC" dispatch 2>/dev/null)" != "true" ]; then
+  pass "planner_refinement_gate: no stamp on that run"
+else
+  fail "planner_refinement_gate: no stamp on that run" "stamped"
+fi
+
+# The same with no epic manifest: nothing can be added, the gate says so.
+ORPH_INIT="INIT-1700000000-6003"
+ORPH_EPIC="PRO-980"
+planner_state_init "$ORPH_INIT" "no epic manifest"
+planner_state_write "$ORPH_INIT" "EpicGen" "create" "done" "EPIC_ID=${ORPH_EPIC}"
+_orphan_intent "$ORPH_INIT" "a" "PRO-981"
+orph_log=$(planner_state_log "$ORPH_INIT")
+orph_rc=0
+planner_refinement_gate "$ORPH_INIT" >/dev/null 2>&1 || orph_rc=$?
+if [ "$orph_rc" -ne 0 ] &&
+  grep -q '|META|refinement-gate|fail|1 created tickets are not children of epic PRO-980 and could not be added (is its manifest missing?): PRO-981$' "$orph_log" &&
+  ! grep -q '|Refinement|gate|done|' "$orph_log"; then
+  pass "planner_refinement_gate: no epic manifest — fails and names the tickets"
+else
+  fail "planner_refinement_gate: no epic manifest — fails and names the tickets" "rc=$orph_rc log: $(tail -1 "$orph_log")"
+fi
+
 # ── Summary ─────────────────────────────────────────────────────────────────
 
 echo ""

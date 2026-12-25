@@ -1244,6 +1244,28 @@ EOF2
   [ "$ok" -eq 1 ]
 }
 
+# A core/workspace.json that is a link to nothing still means "this wiki is
+# managed": the row is printed (a warn, never ok) and not left out. A wiki
+# with core/ and no workspace.json at all prints no row.
+test_workspace_row_dangling_link_warns() {
+  local d out ok=1
+  d=$(mktemp -d)
+  _wcm_ws "$d"
+  _wcm_current "$d"
+  rm "$d/wiki/core/workspace.json"
+  out=$(_wcm_run full "$d")
+  grep -q '^ROWCOUNT=' <<<"$out" || ok=0
+  ! grep -q WORKSPACE_CLAUDE_MD <<<"$out" || ok=0
+  ln -s "$d/wiki/core/no-such-file.json" "$d/wiki/core/workspace.json"
+  out=$(_wcm_run full "$d")
+  [ "$(grep -c '^WORKSPACE_CLAUDE_MD|warn|refused|CLAUDE.md|' <<<"$out")" -eq 1 ] || ok=0
+  ! grep -q '^WORKSPACE_CLAUDE_MD|ok|' <<<"$out" || ok=0
+  grep -q 'warn.*WORKSPACE_CLAUDE_MD' <<<"$(_wcm_run validate "$d")" || ok=0
+  [ "$ok" -eq 1 ] || printf '%s\n' "$out" >&2
+  rm -rf "$d"
+  [ "$ok" -eq 1 ]
+}
+
 for fn in \
   test_validate_passes_all_required \
   test_setup_reference_names_render \
@@ -1303,7 +1325,8 @@ for fn in \
   test_hooks_ok_when_plugin_registers_them \
   test_full_mode_reports_stale_shared_scripts \
   test_full_mode_reports_tickets_layout \
-  test_validate_reports_tickets_layout; do
+  test_validate_reports_tickets_layout \
+  test_workspace_row_dangling_link_warns; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
 done

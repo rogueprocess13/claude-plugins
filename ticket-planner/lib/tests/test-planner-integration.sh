@@ -293,6 +293,49 @@ test_state_log_repair() {
   echo ""
 }
 
+# ── Test: State log repair and a last line with no newline ───────────────────
+#
+# The function's header: it "strip[s] trailing partial lines (crash mid-write)",
+# and its own comment reads a missing newline as a crash in the middle of a
+# write. So a last line with no newline is dropped, even one that looks
+# complete, and every line before it is kept as it was.
+
+test_state_log_repair_no_final_newline() {
+  echo "=== test_state_log_repair_no_final_newline ==="
+  local id="INIT-TEST-REPAIR-NONL-$$" log_file before rc
+
+  planner_state_init "$id" "Test repair"
+  log_file=$(planner_state_log "$id")
+  planner_state_write "$id" "Appraisal" "scope" "start" "Starting"
+  before=$(cat "$log_file")
+
+  # Control: the same line written whole is kept, and the position moves on.
+  printf '2024-01-01T00:00:00Z|Appraisal|appraise|done|ok\n' >>"$log_file"
+  planner_state_repair "$id" 2>/dev/null && rc=$? || rc=$?
+  assert_rc "repair of a log that ends in a newline" 0 "$rc"
+  assert_eq "a last line with its newline is kept" \
+    "2024-01-01T00:00:00Z|Appraisal|appraise|done|ok" "$(tail -n 1 "$log_file")"
+  assert_eq "position after the kept done line" "Discovery" "$(planner_position_derive "$id")"
+
+  # A line cut in the middle of a write.
+  printf '%s\n' "$before" >"$log_file"
+  printf '2024-01-01T00:00:00Z|Appraisal|appr' >>"$log_file"
+  planner_state_repair "$id" 2>/dev/null && rc=$? || rc=$?
+  assert_rc "repair of a log that ends in a cut line" 0 "$rc"
+  assert_eq "a cut last line is dropped, the lines before it are kept" "$before" "$(cat "$log_file")"
+  assert_eq "the repaired log ends in a newline" "" "$(tail -c 1 "$log_file")"
+
+  # A line with every field but no newline: the write did not finish either.
+  printf '%s\n' "$before" >"$log_file"
+  printf '2024-01-01T00:00:00Z|Appraisal|appraise|done|ok' >>"$log_file"
+  planner_state_repair "$id" 2>/dev/null && rc=$? || rc=$?
+  assert_rc "repair of a log whose last line has no newline" 0 "$rc"
+  assert_eq "a last line with no newline is dropped, the lines before it are kept" "$before" "$(cat "$log_file")"
+  assert_eq "position after the dropped done line" "Appraisal" "$(planner_position_derive "$id")"
+
+  echo ""
+}
+
 # ── Test: Pipe sanitization in idea ──────────────────────────────────────────
 
 test_pipe_sanitization() {
@@ -394,6 +437,7 @@ test_idempotent_entity_creation
 test_cycle_detection
 test_phase_sequence_length
 test_state_log_repair
+test_state_log_repair_no_final_newline
 test_pipe_sanitization
 test_validator_fail_closed
 test_phase_transitions
@@ -401,4 +445,6 @@ test_phase_transitions
 # ── Summary ──────────────────────────────────────────────────────────────────
 
 echo "=== Integration Tests: $PASS passed, $FAIL failed ==="
+# Some cases above count a failure without setting STATUS.
+[ "$FAIL" -eq 0 ] || STATUS=1
 exit $STATUS

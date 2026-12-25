@@ -4,10 +4,9 @@ design D3).
 `reviewed_commit` in `ticket-auto-pipeline/lib/branch-resolve.sh` and
 `orchestration.reviewed_commit` must give the same answer on every fixture
 log of `lib/tests/fixtures/reviewed-commit/`, and that answer must be the one
-`expected.tsv` names. The same holds for "the log has no META|pr-reviewed
-line at all" and "the latest review run was made by a pipeline before
-0.226.0" (the D1 transition) and for the codes of `merge_reviewed_check`
-against `orchestration.reviewed_check`.
+`expected.tsv` names. The same holds for the codes of
+`merge_reviewed_check` against `orchestration.reviewed_check`; a log with
+no record is REVIEWED_COMMIT_UNRECORDED in both, an old one too (task 6.8).
 """
 
 import shutil
@@ -32,10 +31,9 @@ def _rows():
     for line in (FX / 'expected.tsv').read_text().splitlines():
         if not line or line.startswith('#'):
             continue
-        log, repo, number, want, anyline, old = line.split('\t')
+        log, repo, number, want = line.split('\t')
         out.append((log, '' if repo == '-' else repo, number,
-                    None if want == '-' else tuple(want.split(' ')),
-                    anyline == 'yes', old == 'yes'))
+                    None if want == '-' else tuple(want.split(' '))))
     return out
 
 
@@ -55,7 +53,7 @@ class TestReviewedCommitParity(unittest.TestCase):
     def test_every_fixture_row(self):
         rows = _rows()
         self.assertGreaterEqual(len(rows), 30)
-        for log, repo, number, want, anyline, old in rows:
+        for log, repo, number, want in rows:
             path = str(FX / log)
             with self.subTest(log=log, repo=repo, number=number):
                 py = orchestration.reviewed_commit(path, repo, number)
@@ -63,13 +61,6 @@ class TestReviewedCommitParity(unittest.TestCase):
                 sh = tuple(out.split(' ')) if rc == 0 and out else None
                 self.assertEqual(py, want)
                 self.assertEqual(sh, want)
-                records = orchestration.reviewed_records(path)
-                rc, _ = _bash('_merge_reviewed_none "$@"', path)
-                self.assertEqual(records['none'], not anyline)
-                self.assertEqual(rc == 0, not anyline)
-                rc, _ = _bash('_merge_reviewed_old_run "$@"', path)
-                self.assertEqual(records['old'], old)
-                self.assertEqual(rc == 0, old)
 
     def test_fleetds_recorder_reads_the_same_records(self):
         # D7: the control facts recorder parses the review run on its own
@@ -125,6 +116,9 @@ class TestReviewedCommitParity(unittest.TestCase):
                 _, sh = _bash('merge_reviewed_check "$@"', path, repo,
                               number, head, base)
                 self.assertEqual(orchestration.reviewed_check(inputs), sh)
+                if log.startswith(('old-', 'version-')):
+                    self.assertEqual(
+                        sh, orchestration.REVIEWED_COMMIT_UNRECORDED)
 
 
 if __name__ == '__main__':

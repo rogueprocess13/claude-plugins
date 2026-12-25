@@ -18,6 +18,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_DIR="${SCRIPT_DIR}/.."
 
 source "${LIB_DIR}/planner-state.sh"
+source "${LIB_DIR}/planner-router.sh"
 source "${LIB_DIR}/planner-project-gate.sh"
 
 TMPDIR=$(mktemp -d)
@@ -76,10 +77,18 @@ else
   pass "a single matching project stops Epic Gen"
 fi
 
-if log_of INIT-ONE | grep -q '|EpicGen|project|fail|.*Ledgerly'; then
+if log_of INIT-ONE | grep -q '|META|project-gate|warn|.*Ledgerly'; then
   pass "the stop is recorded in the state log, naming the candidate"
 else
-  fail "stop names the candidate in the log" "$(log_of INIT-ONE | grep '|EpicGen|' || echo 'no EpicGen entry')"
+  fail "stop names the candidate in the log" "$(log_of INIT-ONE | grep 'project' || echo 'no project entry')"
+fi
+
+# The stop is the gate's answer, the same on every try: it is not a failed
+# attempt of the phase and takes nothing from the retry budget.
+if ! log_of INIT-ONE | grep -q '|EpicGen|[^|]*|fail|' && [ "$(planner_phase_fail_count INIT-ONE EpicGen)" = 0 ]; then
+  pass "the stop is not a failed Epic Gen attempt"
+else
+  fail "the stop is not a failed Epic Gen attempt" "$(log_of INIT-ONE | grep '|EpicGen|')"
 fi
 
 err=$(planner_project_gate_check "INIT-ONE" "$TEAM_ID" 2>&1 || true)
@@ -96,6 +105,51 @@ if [ -z "$(planner_config_get INIT-ONE linear-project)" ]; then
 else
   fail "candidate is not auto-applied" "linear-project was set to '$(planner_config_get INIT-ONE linear-project)'"
 fi
+
+# ── Test 1b: the dispatch loop halts on the stop, and only while it stands ─────
+
+echo "--- Test 1b: the post-agent gate ---"
+
+SD_ONE=$(planner_initiative_dir INIT-ONE)
+held=$(planner_project_gate_held INIT-ONE) && held_rc=0 || held_rc=$?
+if [ "$held_rc" = 0 ] && [ "$held" = "Ledgerly" ]; then
+  pass "the gate reads its stop back, with the candidate"
+else
+  fail "the gate reads its stop back, with the candidate" "rc=$held_rc '$held'"
+fi
+
+out=$(planner_dispatch_gate post INIT-ONE EpicGen "$SD_ONE") && rc=0 || rc=$?
+if [ "$rc" = 3 ] && grep -q -- "--project 'Ledgerly'" <<<"$out" && grep -q -- "--no-project" <<<"$out" &&
+  grep -q "project gate" <<<"$out"; then
+  pass "the post-agent gate halts with rc 3 and both commands"
+else
+  fail "the post-agent gate halts with rc 3 and both commands" "rc=$rc $out"
+fi
+
+out=$(planner_dispatch_gate post INIT-ONE TicketGen "$SD_ONE") && rc=0 || rc=$?
+[ "$rc" = 0 ] && [ -z "$out" ] && pass "the post-agent gate of another phase does not halt" ||
+  fail "the post-agent gate of another phase does not halt" "rc=$rc $out"
+
+# A later pass of the gate (the team's projects changed) ends the stop.
+PROJECTS_JSON='[{"id":"p2","name":"Atlas"}]'
+planner_project_gate_check "INIT-ONE" "$TEAM_ID" 2>/dev/null
+PROJECTS_JSON='[{"id":"p1","name":"Ledgerly"},{"id":"p2","name":"Atlas"}]'
+out=$(planner_dispatch_gate post INIT-ONE EpicGen "$SD_ONE") && rc=0 || rc=$?
+[ "$rc" = 0 ] && pass "a later gate pass ends the stop" || fail "a later gate pass ends the stop" "rc=$rc $out"
+
+for answer in "linear-project Ledgerly" "no-project true"; do
+  seed "INIT-ANS${answer%% *}" "ledgerly-api"
+  id="INIT-ANS${answer%% *}"
+  planner_project_gate_check "$id" "$TEAM_ID" 2>/dev/null || true
+  # shellcheck disable=SC2086
+  planner_config_set "$id" $answer
+  out=$(planner_dispatch_gate post "$id" EpicGen "$(planner_initiative_dir "$id")") && rc=0 || rc=$?
+  if [ "$rc" = 0 ] && ! planner_project_gate_held "$id" >/dev/null; then
+    pass "the stop ends once ${answer%% *} is set"
+  else
+    fail "the stop ends once ${answer%% *} is set" "rc=$rc $out"
+  fi
+done
 
 # ── Test 2: zero or several candidates proceed, but visibly ────────────────────
 

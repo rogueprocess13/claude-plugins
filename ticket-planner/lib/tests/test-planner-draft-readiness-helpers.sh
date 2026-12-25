@@ -366,6 +366,23 @@ rc=$?
 planner_draft_readiness_equivalent "$MAP" "${TMP_ROOT}/missing.md" "${TMP_ROOT}/dr-c-ui.md"
 rc=$?
 [ "$rc" = 2 ] && pass "missing body: cannot tell (rc 2)" || fail "missing body" "rc=$rc"
+# The create path ends a real body with its marker line; a draft has none.
+{
+  cat "${TMP_ROOT}/linear-c-ui.md"
+  printf '\r\n<!-- ticket-planner create nonce=0123456789abcdef0123456789abcdef -->\r\n'
+} >"${TMP_ROOT}/marked-c-ui.md"
+if planner_draft_readiness_equivalent "$MAP" "${TMP_ROOT}/marked-c-ui.md" "${TMP_ROOT}/dr-c-ui.md"; then
+  pass "a body that ends with the create marker line is equivalent to its draft"
+else
+  fail "create marker equivalence" "not equivalent"
+fi
+{
+  cat "${TMP_ROOT}/linear-c-ui.md"
+  printf '\n<!-- ticket-planner create nonce=0123 --> and more\n'
+} >"${TMP_ROOT}/marked2-c-ui.md"
+planner_draft_readiness_equivalent "$MAP" "${TMP_ROOT}/marked2-c-ui.md" "${TMP_ROOT}/dr-c-ui.md"
+rc=$?
+[ "$rc" = 1 ] && pass "a line that only looks like the marker is still a difference" || fail "marker lookalike" "rc=$rc"
 
 # ── 7. blocker resolver (planner-draft-blocker-context 4.1) ───────────────
 echo "--- 7. blocker resolver ---"

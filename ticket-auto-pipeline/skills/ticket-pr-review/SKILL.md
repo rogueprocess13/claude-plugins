@@ -115,7 +115,6 @@ bash ~/.claude/skills/lib/plog.sh PR-REVIEW extract-requirements done "{N} requi
 **If the ticket has pull requests in several repositories** (#1075): before Step 3, or resuming past it via `--from-step`, run `bash ~/.claude/skills/lib/pr-set.sh list {TICKET_ID} --log-file "{LOG_FILE}"`. Non-zero: stop, report its message. Nothing printed: go on. Lines printed: run `bash ~/.claude/skills/lib/skill-ref.sh ticket-pr-review references/multi-repo.md`, Read the printed path in full and follow it. If `skill-ref.sh` exits non-zero, stop.
 
 bash ~/.claude/skills/lib/plog.sh PR-REVIEW find-pr start "Finding PR"
-bash ~/.claude/skills/lib/plog.sh META pr-reviewed info begin
 
 **Resolve the code repo before searching** (#366: cwd is the `tickets` repo, so an unscoped
 `gh pr list` always returns `[]`). Derive `owner/repo` from the worktree's remote, never cwd:

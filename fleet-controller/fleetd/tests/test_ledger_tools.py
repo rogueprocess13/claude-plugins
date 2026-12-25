@@ -3,7 +3,7 @@
 1. Exit codes: `verify` 0 clean, 3 with one line that names file, line,
    seq and code (a stored copy under `blobs/` that is missing or does
    not hash to its name included), 2 on a usage error; `show` 0 with one JSON line, 1 when
-   there is no decision, 3 when the ledger does not verify (and then no
+   there is no record to print, 3 when the ledger does not verify (and then no
    decision is printed).
 2. Both commands write nothing: the directory listing, every file's
    bytes and every mtime are the same before and after, and no lock file
@@ -192,6 +192,35 @@ class Tools(unittest.TestCase):
         self.assertEqual(line.encode('ascii'), lf.canonical(latest))
         self.assertEqual(json.loads(line)['answer'], 'reject')
         self.assertEqual(done.stderr.strip(), lg.COOPERATIVE_WARNING)
+
+    def test_show_prints_a_record_and_does_not_say_it_stands(self):
+        # A pin of what docs/decision-ledger.md says of `show`: a policy
+        # record is printed, a revoked decision is passed over, and a
+        # later "no" for other content changes nothing.
+        result = self.ledger.append('policy', dict(
+            KEY, content=CONTENT, answer='approve', rule='auto-mode',
+            generation=None, position=None))
+        self.assertTrue(result.ok, result)
+        policy = result.record
+        self.request('a' * 32)
+        approval = self.decision('a' * 32)
+        other = {'files': [{'path': 'x', 'sha256': 'e' * 64, 'size': 1}]}
+        elsewhere = dict(content=other, content_id=lf.content_id(
+            'TST-1', 'plan-approval', 'plan-v1', other))
+        self.request('b' * 32, **elsewhere)
+        self.decision('b' * 32, answer='reject',
+                      content_id=elsewhere['content_id'])
+        done = self.show()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.strip().encode('ascii'),
+                         lf.canonical(approval))
+        self.assertTrue(self.ledger.append('revoke', {
+            'decision_seq': approval['seq'], 'reason': 'mistake',
+            'operator': dict(OPERATOR), 'channel': 'dashboard'}).ok)
+        done = self.show()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.strip().encode('ascii'),
+                         lf.canonical(policy))
 
     def test_show_exits_1_when_nothing_matches(self):
         self.request('a' * 32)

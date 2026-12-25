@@ -160,9 +160,10 @@
       "removes": [
         "reviewed"
       ],
-      "description": "UAT passed — close ticket",
+      "description": "UAT passed — close ticket. merge_gate: refused (exit 11) while the log records a pull request that is not known to be merged.",
       "precondition": "must_not_be_epic",
       "verdict_gate": true,
+      "merge_gate": true,
       "emits": { "event": "uat-passed", "data": {} }
     },
     "uat-fail": {
