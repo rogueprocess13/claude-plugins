@@ -323,6 +323,75 @@ test_no_source_changes_after_head_move_is_fresh() {
   return $rc
 }
 
+# The commit-range diff fails (here: the old commit's tree object is gone, so
+# git exits 128; a control_git time limit or refusal exits 125 the same way).
+# "Not read" is not "no source changes": the answer is stale, and it names
+# the commit, so the caller that starts a refresh can record it. The check
+# itself writes nothing.
+_unread_diff_repo() { # sets _ud_head; the marker names the first commit
+  local slug="test-repo" orig_head tree
+  orig_head=$(git -C "$_repo" rev-parse HEAD)
+  tree=$(git -C "$_repo" rev-parse "$orig_head^{tree}")
+  _write_marker "$slug" "$orig_head"
+  _write_docs "$slug"
+  cd "$_repo"
+  mkdir -p .github/workflows
+  echo "name: CI" >.github/workflows/ci.yml
+  git add .github/workflows/ci.yml
+  git commit -q -m "add CI config"
+  cd /
+  rm -f "$_repo/.git/objects/${tree:0:2}/${tree:2}"
+  _ud_head=$(git -C "$_repo" rev-parse HEAD)
+}
+
+test_failed_diff_is_stale_once() {
+  _setup
+  local _ud_head meta before rc=0 code=0
+  _unread_diff_repo
+  meta="$_root/.ticket-auto/test-repo/meta.json"
+  before=$(cksum <"$meta")
+  DIFF_UNREAD_SHA=""
+  "$PRESCAN_CHECK" "$_repo" --repos-root "$_root" >/dev/null 2>&1 || code=$?
+  _run_check "$_repo"
+  [ "$PRESCAN_STATUS" = "stale" ] && [ "$PRESCAN_REASON" = "diff_not_read" ] &&
+    [ -z "$CHANGED_FILES" ] && [ "$code" -eq 1 ] && [ "$DIFF_UNREAD_SHA" = "$_ud_head" ] || rc=1
+  [ "$(cksum <"$meta")" = "$before" ] || rc=1
+  _teardown
+  return $rc
+}
+
+# A refresh was already started for this commit (meta.json names it): the
+# same commit is not offered a second time, whatever became of that refresh.
+test_failed_diff_same_commit_is_not_offered_again() {
+  _setup
+  local _ud_head meta rc=0 code=0
+  _unread_diff_repo
+  meta="$_root/.ticket-auto/test-repo/meta.json"
+  jq --arg s "$_ud_head" '.diff_unread_sha = $s' "$meta" >"$meta.new" && mv "$meta.new" "$meta"
+  DIFF_UNREAD_SHA=""
+  "$PRESCAN_CHECK" "$_repo" --repos-root "$_root" >/dev/null 2>&1 || code=$?
+  _run_check "$_repo"
+  [ "$PRESCAN_STATUS" = "fresh" ] && [ "$PRESCAN_REASON" = "diff_not_read_refresh_tried" ] &&
+    [ "$code" -eq 0 ] && [ -z "$DIFF_UNREAD_SHA" ] || rc=1
+  _teardown
+  return $rc
+}
+
+# The record names another commit: this one has had no refresh yet.
+test_failed_diff_other_commit_is_offered() {
+  _setup
+  local _ud_head meta rc=0
+  _unread_diff_repo
+  meta="$_root/.ticket-auto/test-repo/meta.json"
+  jq '.diff_unread_sha = "0000000000000000000000000000000000000000"' "$meta" >"$meta.new" && mv "$meta.new" "$meta"
+  DIFF_UNREAD_SHA=""
+  _run_check "$_repo"
+  [ "$PRESCAN_STATUS" = "stale" ] && [ "$PRESCAN_REASON" = "diff_not_read" ] &&
+    [ "$DIFF_UNREAD_SHA" = "$_ud_head" ] || rc=1
+  _teardown
+  return $rc
+}
+
 test_decay_churn_over_threshold() {
   _setup
   local slug="test-repo" orig_head
@@ -625,6 +694,9 @@ _run "dirty working tree → DIRTY=true" test_dirty_working_tree
 _run "repository's own clean filter: not run, working tree not read → DIRTY=true" test_unread_working_tree_clean_filter
 _run "repository's own process filter: not run, working tree not read → DIRTY=true" test_unread_working_tree_process_filter
 _run "no source changes after HEAD move → fresh" test_no_source_changes_after_head_move_is_fresh
+_run "commit-range diff not read → stale, the commit named, nothing written" test_failed_diff_is_stale_once
+_run "commit-range diff not read, refresh already started for the commit → not offered again" test_failed_diff_same_commit_is_not_offered_again
+_run "commit-range diff not read, record names another commit → stale" test_failed_diff_other_commit_is_offered
 _run "decay churn over threshold → decayed" test_decay_churn_over_threshold
 _run "decay age over 30d → decayed" test_decay_age_over_30d
 _run "fresh → exit 0" test_exit_code_fresh_is_0
