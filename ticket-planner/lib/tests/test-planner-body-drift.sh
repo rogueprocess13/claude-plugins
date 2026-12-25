@@ -680,6 +680,49 @@ else
   fail "refresh: autolinks undone" "body=$(grep -F 'Linear wins' "$p592/body.md")"
 fi
 
+echo "--- TicketGen: record_baseline is always exit 0 ---"
+
+# The pipeline's unlink fails (replaced, in a subshell, by one that returns
+# 1): nothing is written and the call is still rc 0. The text differs from
+# the composed body, so a working unlink would rewrite body.md.
+_tg_own "PRO-593" "$F91_BODY"$'\n- [ ] done' "$F91_LINEAR"$'\n* [ ] done'
+p593=$(_pdir "$T_INIT" "PRO-593")
+got=$(
+  _planner_refinement_source_baseline 2>/dev/null
+  body_baseline_unlink() { return 1; }
+  rc=0
+  planner_ticketgen_record_baseline "$T_INIT" "PRO-593" create >/dev/null 2>&1 || rc=$?
+  printf '%s' "$rc"
+)
+if [ "$got" = 0 ] && [ ! -e "$p593/linear-baseline.sha" ] && [ "$(cat "$p593/body.md")" = "$F91_BODY"$'\n- [ ] done' ] &&
+  ! grep -qF "|META|ticketgen|warn|PRO-593 " "$(planner_state_log "$T_INIT")"; then
+  pass "create: a failing unlink is rc 0, no baseline, body.md unchanged, no warn line"
+else
+  fail "create: a failing unlink" "rc=$got baseline=$(ls "$p593") body=$(head -c 120 "$p593/body.md")"
+fi
+# Control: the same ticket with the real unlink is adopted and gets a baseline.
+planner_ticketgen_record_baseline "$T_INIT" "PRO-593" create 2>/dev/null
+if [ -s "$p593/linear-baseline.sha" ] && grep -qF "* [ ] done" "$p593/body.md"; then
+  pass "create: control, the same ticket with the real unlink gets its baseline"
+else
+  fail "create: control" "$(ls "$p593")"
+fi
+# Every other early exit is rc 0 too: no body.md, a failed read-back.
+rc=0
+planner_ticketgen_record_baseline "$T_INIT" "PRO-594" create >/dev/null 2>&1 || rc=$?
+_tg_own "PRO-595" "$F91_BODY" "$F91_LINEAR"
+rm -f "${REPOS_ROOT}/linear/PRO-595.md"
+rc2=0
+planner_ticketgen_record_baseline "$T_INIT" "PRO-595" skip >/dev/null 2>"${TMPDIR}/rb.err" || rc2=$?
+rb_err=$(cat "${TMPDIR}/rb.err" 2>/dev/null)
+rm -f "${TMPDIR}/rb.err"
+if [ "$rc" = 0 ] && [ "$rc2" = 0 ] && [ ! -e "$(_pdir "$T_INIT" "PRO-595")/linear-baseline.sha" ] &&
+  grep -qF "could not read back PRO-595's description" <<<"$rb_err"; then
+  pass "no body.md and a failed read-back are rc 0; the read-back failure warns on stderr and writes nothing"
+else
+  fail "early exits" "rc=$rc rc2=$rc2 err=$rb_err"
+fi
+
 echo ""
 echo "=== Results: ${PASS} passed, ${FAIL} failed ==="
 [ "$FAIL" -eq 0 ]
