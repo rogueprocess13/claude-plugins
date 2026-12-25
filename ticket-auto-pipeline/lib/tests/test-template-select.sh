@@ -69,17 +69,20 @@ _run_output "refactor → improvement (alias)" "templates/improvement.md" resolv
 _run_exit_code "unknown type (epic) → exit 3" 3 resolve_template epic
 _run_exit_code "empty type → exit 3" 3 resolve_template ""
 
-# 4. Case sensitivity: lowercase expected
-_run_output "BUG (uppercase) → no match, exit 3" "" resolve_template BUG 2>/dev/null || _run_exit_code "BUG → exit 3" 3 resolve_template BUG
+# 4. Case sensitivity: lowercase expected. Both halves are asserted: nothing
+# is printed, and the exit code is 3.
+_run_output "BUG (uppercase) → no match, exit 3" "" resolve_template BUG
+_run_exit_code "BUG → exit 3" 3 resolve_template BUG
 
-# 5. Determinism: repeated calls return identical result
-_run() {
+# 5. Determinism: repeated calls return identical result, and that result is
+# the template path (two empty answers are not "the same path twice").
+_twice_bug() {
   local r1 r2
-  r1=$(resolve_template "bug")
-  r2=$(resolve_template "bug")
-  [ "$r1" = "$r2" ]
+  r1=$(resolve_template "bug") || return 1
+  r2=$(resolve_template "bug") || return 1
+  [ -n "$r1" ] && [ "$r1" = "templates/bug.md" ] && [ "$r1" = "$r2" ]
 }
-_run "deterministic: bug returns same path twice"
+_run "deterministic: bug returns same path twice" _twice_bug
 
 # 6. All known types resolve (smoke test)
 for t in bug feature improvement security chore refactor; do

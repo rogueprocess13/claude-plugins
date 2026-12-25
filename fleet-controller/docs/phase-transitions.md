@@ -21,7 +21,7 @@ Words used below:
 
 | Trigger | Fired by | Process | Inside worker | Next fleetd boundary | Inputs of the decision |
 |---|---|---|---|---|---|
-| `appraise-start` | `lib/appraise-claim.sh` (ticket-appraise Step 4) | worker (STEP_1) | yes | reap of STEP_1 | class from the worker's own sweep |
+| `appraise-start` | `lib/appraise-claim.sh` (ticket-appraise Step 4; only with no stage yet or at `Backlog`, never from a later stage) | worker (STEP_1) | yes | reap of STEP_1 | class from the worker's own sweep |
 | `appraise-complete` | ticket-appraise-exec | worker (STEP_2) | yes | reap of STEP_2 | worker-written plan artifact |
 | `human-approve` (provenance `policy`) | `lib/gate-check.sh` | control (`run_gate_check`, STEP_2_5, STEP_3) | no | the gate step itself | mode from the log, class and open questions from `notes.md`, approval from the manifest |
 | `human-approve` (provenance `ledger` or `policy`), managed only | `fleetd/supervisor.py` `_stage_follows` | control, after the judge said yes to `STEP_4` | no | none: the worker starts in the same step | fleetd's ledger says which of the two; the manifest's stage only says whether there is something to move |

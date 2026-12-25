@@ -632,7 +632,7 @@ planner_draft_render_normalise() {
 
 # planner_draft_readiness_equiv_text <map-file> <real|draft>
 # stdin → the text both sides are compared on: a real body is rewritten
-# to-draft first; then the Planner Context `**Generated:**` value becomes
+# to-draft first, its create marker line dropped; then the Planner Context `**Generated:**` value becomes
 # PLANNER_DRAFT_GENERATED_TOKEN; then planner_draft_render_normalise (Linear's
 # markdown re-rendering); then body-baseline.sh's normalisation (CRLF → LF,
 # trailing whitespace, trailing blank lines). Units can be fed through it one
@@ -644,7 +644,12 @@ planner_draft_readiness_equiv_text() {
     return 1
   }
   case "$side" in
-  real) tr -d '\r' | planner_draft_readiness_rewrite "$map" to-draft ;;
+  real)
+    # The create path's marker line (planner_entity_prepare_create) is on
+    # every created body and on no draft: it is not part of the text.
+    tr -d '\r' | { grep -vxE '<!-- ticket-planner create nonce=[0-9a-f]{32} -->' || true; } |
+      planner_draft_readiness_rewrite "$map" to-draft
+    ;;
   draft) tr -d '\r' ;;
   *)
     echo "planner-draft-readiness: side must be real or draft" >&2

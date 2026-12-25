@@ -131,6 +131,32 @@ EOF
 readiness_case "'blockedness' is not blocked" rc:1 <<'EOF'
 **Readiness:** blockedness unclear
 EOF
+readiness_case "value on the heading line: ## Readiness: blocked" blocked <<'EOF'
+# Consensus
+## Readiness: blocked
+R1 has no safe resolution.
+EOF
+readiness_case "value on the heading line, dash form" ready-for-spec <<'EOF'
+### **Readiness** — ready-for-spec
+EOF
+readiness_case "a label line with an unknown value does not end the scan" blocked <<'EOF'
+- Readiness-check passed for the three specs
+**Readiness:** blocked — R1 unresolved
+EOF
+readiness_case "heading whose first line is the label line" blocked <<'EOF'
+## Readiness
+
+**Readiness:** blocked
+EOF
+readiness_case "the first line with a known value wins" ready-for-spec <<'EOF'
+**Readiness:** mostly fine
+**Readiness:** ready-for-spec
+**Readiness:** blocked
+EOF
+readiness_case "a heading line whose value is outside the set is no field" rc:1 <<'EOF'
+## Readiness: see below
+Nothing here names one of the three values first.
+EOF
 
 fresh
 if need "no consensus.md → rc 2" planner_consensus_readiness; then
@@ -183,6 +209,10 @@ if [ "$(printf '%s' "$parsed" | jq -r '.parse_status' 2>/dev/null)" = ok ] &&
 else
   fail "CONSENSUS_BLOCKED block parses as a valid v2 human-hold" "$parsed"
 fi
+printf -- '- Readiness-check passed\n## Readiness: blocked — R1 needs a decision\n' >"$CONS"
+got=$(planner_consensus_halt_report "$INIT" "$IDIR" | sed -n '4p')
+[ "$got" = "  blocked — r1 needs a decision" ] && pass "halt report quotes the line that holds the value" ||
+  fail "halt report quotes the line that holds the value" "got '$got'"
 printf '## Readiness\nready-for-spec\n' >"$CONS"
 got=$(planner_stop_describe_json "$INIT" | jq -r '.reason')
 [ "$got" != CONSENSUS_BLOCKED ] && pass "after the edit the describer no longer holds ($got)" ||

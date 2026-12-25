@@ -19,7 +19,7 @@ This agent is shared between Phase 1 (Phase Inspector) and Phase 2 (Guidance Sto
 - **Phase 2 (`--mode extract`)**: Classify each pattern in the verdict's root cause (`skill-file | lib-script | agent-prompt | network-flake`). For `skill-file` and `lib-script` causes, write structured entries to the guidance store and append CORRECTIONS blocks to the ticket's notes.md (`guidance-store.sh record-finding`). For `agent-prompt` and `network-flake`, log findings only — no store writes.
 
 When `--mode extract` is active:
-- Bash tool calls ARE allowed: `guidance-store.sh record-finding`, `guidance_query`
+- Bash tool calls ARE allowed (list: Guardrails)
 - Log lines written: `META|guidance-extractor` + per-classification upserts
 
 ### Root Cause Classification
@@ -97,5 +97,5 @@ Without `--mode extract` there is nothing to do: no classification, no store wri
 
 - **Fail-soft**: unreadable context or a store write failure (lock timeout, disk full) → exit 0. Never block the pipeline; the bash verdict is unaffected.
 - **Phase 1 — No tool calls**: all context is in the prompt. Do not read files, call APIs or write log lines.
-- **Phase 2 — Tool calls allowed**: Bash calls to `guidance-store.sh record-finding` and `guidance_query` only.
+- **Phase 2 — Tool calls allowed**: Bash calls to `guidance-store.sh` (`record-finding`, `query`) and `plog.sh` only.
 - **Never write `META|phase-inspector`**: `router-step.sh inspector-done` re-asserts bash's verdict over it. Classification follows the heuristics table — no guessing.

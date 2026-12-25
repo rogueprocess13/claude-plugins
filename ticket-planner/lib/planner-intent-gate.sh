@@ -176,9 +176,11 @@ MSG
   recommendation=$(echo "$verify_out" | grep "^GRILL_RECOMMENDATION=" | cut -d= -f2)
   profile=$(echo "$verify_out" | grep "^GRILL_PROFILE=" | cut -d= -f2)
 
-  # Extract content hash from the seal
+  # Extract content hash from the seal: the LAST line in the exact form
+  # grill-seal.sh verify validates (the same pattern), which is the line
+  # _planner_intent_copy_check reads
   local content_hash
-  content_hash=$(grep '^\*\*Content-Hash:\*\* sha256:' "$intent_path" | head -1 | sed 's/.*sha256://')
+  content_hash=$(grep '^\*\*Content-Hash:\*\* sha256:[a-f0-9]\{64\}$' "$intent_path" | tail -1 | sed 's/.*sha256://')
 
   # Check recommendation
   case "$recommendation" in
@@ -226,6 +228,13 @@ MSG
 #
 # Fails loudly (return 1, nothing written) when readiness, recommendation or
 # hash is empty — an empty provenance record (`,,`) is worse than none (#456).
+#
+# Fails the same way when the initiative's artifacts/intent.md is not the
+# file the gate accepted: missing, not a valid sealed intent any more, or
+# sealed with another hash than PLANNER_INTENT_HASH (_planner_intent_copy_check,
+# the rule planner_intent_verified_copy uses). The file can change between
+# the gate and the copy; the copy is what every phase agent reads, so it gets
+# a provenance line only when it is the gated intent. Copy first, then record.
 # ──────────────────────────────────────────────────────────────────────────────
 planner_intent_record() {
   local initiative_id="$1"
@@ -253,8 +262,74 @@ planner_intent_record() {
     return 1
   fi
 
+  local dir reason
+  if ! dir=$(planner_initiative_dir "$initiative_id" 2>/dev/null); then
+    echo "planner-intent-gate: refusing to write META|intent|done — the initiative directory of '${initiative_id}' does not resolve." >&2
+    return 1
+  fi
+  if ! reason=$(_planner_intent_copy_check "${dir}/artifacts/intent.md" "$hash"); then
+    echo "planner-intent-gate: refusing to write META|intent|done — artifacts/intent.md is not the intent the gate accepted (${reason})." >&2
+    echo "Copy the gated file there unchanged before recording, or run the gate again on the file as it is now." >&2
+    return 1
+  fi
+
   planner_state_write "$initiative_id" META intent done \
     "${readiness},${recommendation},${hash}"
+}
+
+# ── _planner_intent_copy_check ────────────────────────────────────────────────
+# Usage: _planner_intent_copy_check <intent_file> <hash>
+#
+# Is <intent_file> a valid sealed intent whose seal hash is <hash>? The one
+# rule behind planner_intent_record and planner_intent_verified_copy.
+#   rc 0 — grill-me's own `grill-seal.sh verify` exits 0 on the file, the
+#          hash line it validated is the last line of the file that is not
+#          blank, and that line's hash equals <hash> (a `sha256:` prefix and
+#          surrounding spaces are dropped from <hash>); nothing printed
+#   rc 1 — one reason on stdout: `missing` (no readable file), `unresolved`
+#          (no grill-seal.sh), `edited` (verify failed, or a line that is not
+#          blank follows the hash line), `mismatch` (another hash, or <hash>
+#          is empty)
+# The seal hash is never recomputed here: grill-seal.sh is the one verifier.
+#
+# Which line. The verifier validates the LAST line of the exact form
+# `**Content-Hash:** sha256:<64 lower-case hex>` (nothing after it on the
+# line) and hashes only the bytes before that line. So this check reads that
+# same line with that same form, never a looser one: a second hash line
+# written another way is not the seal. And since no byte after the line is
+# covered by the hash, a file with any text after it is refused: such text
+# would reach every phase agent unchecked. Lines of spaces, tabs and CR only
+# may follow.
+# ──────────────────────────────────────────────────────────────────────────────
+_planner_intent_copy_check() {
+  local intent="$1" want="$2" seal file_hash
+  if [ ! -f "$intent" ] || [ ! -r "$intent" ]; then
+    echo "missing"
+    return 1
+  fi
+  seal=$(_resolve_grill_seal)
+  if [ -z "$seal" ]; then
+    echo "unresolved"
+    return 1
+  fi
+  if ! bash "$seal" verify "$intent" >/dev/null 2>&1; then
+    echo "edited"
+    return 1
+  fi
+  want=$(printf '%s' "$want" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s/.*sha256://')
+  # shellcheck disable=SC2016  # awk program, not shell
+  if ! file_hash=$(LC_ALL=C awk '
+    length($0) == 89 && /^\*\*Content-Hash:\*\* sha256:[a-f0-9]+$/ { h = substr($0, 26); after = 0; next }
+    /[^ \t\r]/ { after = 1 }
+    END { if (h == "" || after) exit 1; print h }' "$intent"); then
+    echo "edited"
+    return 1
+  fi
+  if [ -z "$file_hash" ] || [ "$file_hash" != "$want" ]; then
+    echo "mismatch"
+    return 1
+  fi
+  return 0
 }
 
 # ── planner_intent_brief ──────────────────────────────────────────────────────
@@ -316,11 +391,19 @@ planner_intent_capture_brief() {
 }
 
 # ── planner_intent_gate_check_require ─────────────────────────────────────────
-# Checks PLANNER_REQUIRE_INTENT setting. When true and input is a raw string
-# (not a file), exits non-zero.
+# The check plan mode runs on its argument before anything else (SKILL.md,
+# plan mode step 2). An existing file passes: the gate runs on it next.
+#
+# An argument that is not a file is a raw idea. Two refusals:
+#   - One word (no blank in it) that ends in `.md` or starts with `./`, `../`,
+#     `/` or `~/`: a mistyped intent path, not an idea. Without this the path
+#     itself would become the idea and a whole plan would be built on it.
+#     An idea is more than one word, so the message says to write it so.
+#   - PLANNER_REQUIRE_INTENT=true: no raw idea is accepted.
 #
 # Usage: planner_intent_gate_check_require <argument>
-# Returns 0 if OK to proceed with raw idea, 1 if raw ideas are blocked.
+# Returns 0 if OK to proceed (a file, or an accepted raw idea), 1 if refused
+# (the reason is on stderr).
 # ──────────────────────────────────────────────────────────────────────────────
 planner_intent_gate_check_require() {
   local arg="$1"
@@ -329,6 +412,17 @@ planner_intent_gate_check_require() {
   if [ -f "$arg" ]; then
     return 0 # It's a file — gate runs separately
   fi
+
+  # A lone path-like word with no such file.
+  case "$arg" in
+  *[[:space:]]*) ;;
+  *.md | ./* | ../* | /* | "~/"*)
+    echo "planner-intent-gate: intent file not found: ${arg}" >&2
+    echo "The argument looks like a file path and no such file exists. Check the path." >&2
+    echo "If it is the idea itself, write the idea in more than one word." >&2
+    return 1
+    ;;
+  esac
 
   # It's a raw string. Check PLANNER_REQUIRE_INTENT.
   if [ "${PLANNER_REQUIRE_INTENT:-false}" = "true" ]; then
@@ -444,13 +538,14 @@ planner_intent_open_gaps() {
 # prefix before planner_intent_record logs it, so the log holds bare `<hex>`.
 # Both sides are stripped of any `sha256:` prefix before comparing (a
 # hand-written log field with the prefix compares equal too). The file's value
-# is its LAST Content-Hash line — grill-seal.sh requires the seal's line to be
-# the last non-empty line, so an earlier evidence line cannot stand in for it.
+# is the hash line grill-seal.sh verify validated, which must be the last line
+# that is not blank (_planner_intent_copy_check), so neither an earlier
+# evidence line nor a later line written another way can stand in for it.
 # The seal hash itself is never recomputed here: grill-seal.sh is the one
 # verifier (a drifting copy would pass bad seals).
 # ──────────────────────────────────────────────────────────────────────────────
 planner_intent_verified_copy() {
-  local initiative_id="${1:-}" dir log intent log_hash="" file_hash seal
+  local initiative_id="${1:-}" dir log intent log_hash=""
   if ! declare -f planner_initiative_dir >/dev/null 2>&1; then
     # shellcheck source=planner-state.sh
     source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/planner-state.sh"
@@ -473,27 +568,5 @@ planner_intent_verified_copy() {
   if [ ! -e "$intent" ] && [ -z "$log_hash" ]; then
     return 2
   fi
-  if [ ! -f "$intent" ] || [ ! -r "$intent" ]; then
-    echo "missing"
-    return 1
-  fi
-
-  seal=$(_resolve_grill_seal)
-  if [ -z "$seal" ]; then
-    echo "unresolved"
-    return 1
-  fi
-  if ! bash "$seal" verify "$intent" >/dev/null 2>&1; then
-    echo "edited"
-    return 1
-  fi
-
-  log_hash=$(printf '%s' "${log_hash#x}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s/.*sha256://')
-  file_hash=$(grep '^\*\*Content-Hash:\*\* ' "$intent" | tail -1 | tr -d '\r' |
-    sed 's/^\*\*Content-Hash:\*\* //; s/[[:space:]]*$//; s/.*sha256://')
-  if [ -z "$file_hash" ] || [ "$file_hash" != "$log_hash" ]; then
-    echo "mismatch"
-    return 1
-  fi
-  return 0
+  _planner_intent_copy_check "$intent" "${log_hash#x}"
 }
