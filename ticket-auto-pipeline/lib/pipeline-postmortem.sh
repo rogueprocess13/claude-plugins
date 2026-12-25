@@ -585,16 +585,57 @@ _pm_public_token() {
   echo "$_t"
 }
 
-# _pm_public_signature <signature> — type, phase and hash of a signature, each
-# as a plain token (the type of a gate-stop signature is the whole stop
-# message, which can name a ticket or a path).
+# _pm_public_code <text> — the leading word of a gate-stop message when it has
+# the shape of a code (capital letters, digits and "_", then the end, a
+# space, ":", "," or "("), else "unknown". A message is free text: its first
+# word can be another ticket's id or a name.
+_pm_public_code() {
+  local _t="${1:-}" _c _next
+  _c="${_t%%[!A-Z0-9_]*}"
+  _next="${_t:${#_c}:1}"
+  case "$_c" in
+  [A-Z]*) ;;
+  *)
+    echo "unknown"
+    return 0
+    ;;
+  esac
+  case "$_next" in
+  "" | " " | ":" | "," | "(") ;;
+  *)
+    echo "unknown"
+    return 0
+    ;;
+  esac
+  _pm_public_token "${_c:0:80}"
+}
+
+# _pm_public_exit <exit path> — the exit path as a plain token; the part
+# after "gate-stop:" is a gate-stop message's first word, so it is published
+# as a code or as "unknown".
+_pm_public_exit() {
+  case "${1:-}" in
+  gate-stop:*) echo "gate-stop:$(_pm_public_code "${1#gate-stop:}")" ;;
+  *) _pm_public_token "${1:-}" ;;
+  esac
+}
+
+# _pm_public_signature <signature> <signal type> — type, phase and hash of a
+# signature, each as a plain token (the type of a gate-stop signature is the
+# whole stop message, which can name a ticket or a path: it is published as
+# a code or as "unknown").
 _pm_public_signature() {
   local _sig="$1" _hash _rest _phase _type
   _hash="${_sig##*|}"
   _rest="${_sig%|*}"
   _phase="${_rest##*|}"
   _type="${_rest%|*}"
-  echo "$(_pm_public_token "$_type")/$(_pm_public_token "$_phase")/$(_pm_public_token "$_hash")"
+  if [ "${2:-}" = "gate-stop" ]; then
+    _type=$(_pm_public_code "$_type")
+  else
+    _type=$(_pm_public_token "$_type")
+  fi
+  echo "${_type}/$(_pm_public_token "$_phase")/$(_pm_public_token "$_hash")"
 }
 
 _render_issue_body() {
@@ -868,11 +909,11 @@ if [ -f "$_pm_tmp/signals.txt" ]; then
     # Build issue content. Every value that goes into the title or the body is
     # a plain token: the target may be a public repository.
     _severity=$(_pm_map_severity "$_exit_path" "$_mislabeled")
-    _pub_sig=$(_pm_public_signature "$_sig")
+    _pub_sig=$(_pm_public_signature "$_sig" "$_signal_type")
     _pub_phase=$(_pm_public_token "$_phase")
-    _pub_exit=$(_pm_public_token "$_exit_path")
+    _pub_exit=$(_pm_public_exit "$_exit_path")
     _pub_code="none"
-    [ "$_signal_type" != "gate-stop" ] || _pub_code=$(_pm_public_token "$_signal_data")
+    [ "$_signal_type" != "gate-stop" ] || _pub_code=$(_pm_public_code "$_signal_data")
     _title="[auto-retro] ${_pub_sig}: ${_signal_type} in phase ${_pub_phase}"
 
     _body_file=""

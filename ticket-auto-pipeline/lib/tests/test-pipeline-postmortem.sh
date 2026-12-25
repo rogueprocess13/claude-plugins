@@ -711,6 +711,50 @@ test_filed_issue_names_no_ticket_run_or_log() {
   return $_rc
 }
 
+# The first word of a gate-stop message is published only when it has the
+# shape of a code. Another ticket's id, or a name, in that place is replaced
+# by "unknown" in the title and in the body.
+_gate_stop_word_not_published() {
+  local _msg="$1" _word="$2"
+  _setup
+  _write_log "
+2026-08-08T10:01:00Z|META|gate-stop|fail|${_msg}
+2026-08-08T10:01:01Z|META|outcome|info|stopped: gate-stop
+"
+  local _g="$_ws/gh" _rc=0 _f
+  _filing_gh "$_g"
+  PATH="$_g/bin:$PATH" POSTMORTEM_STATE_DIR="$_ws/state" \
+    POSTMORTEM_ENABLED=true POSTMORTEM_FILE_ISSUES=true \
+    LOG_FILE="$_log_file" HB_FILE="/dev/null" TICKET_DIR="$_ticket_dir" \
+    bash "$PM" "TEST-123" --exit-code 1 2>/dev/null || true
+  for _f in body title; do
+    if [ ! -s "$_g/$_f" ]; then
+      echo "FAIL: no $_f was passed for '${_msg}'" >&2
+      _rc=1
+      continue
+    fi
+    if grep -qiF -- "$_word" "$_g/$_f"; then
+      echo "FAIL: the $_f holds '${_word}': $(grep -iF -- "$_word" "$_g/$_f" | head -2)" >&2
+      _rc=1
+    fi
+  done
+  if ! grep -q 'unknown' "$_g/title" 2>/dev/null; then
+    echo "FAIL: the title does not say unknown: $(cat "$_g/title" 2>/dev/null)" >&2
+    _rc=1
+  fi
+  _teardown
+  return $_rc
+}
+
+test_gate_stop_word_that_is_no_code_is_not_published() {
+  local _rc=0
+  _gate_stop_word_not_published "OTHER-99 is not done" "OTHER" || _rc=1
+  _gate_stop_word_not_published "Acme_Corp: the plan is missing" "acme" || _rc=1
+  _gate_stop_word_not_published "ZERO_AC/OTHER-99 has no criteria" "OTHER" || _rc=1
+  _gate_stop_word_not_published "Blocked — see the notes" "blocked" || _rc=1
+  return $_rc
+}
+
 # A signal that the classifier does not know is still not filed.
 test_unclassified_signal_is_not_filed() {
   _setup
