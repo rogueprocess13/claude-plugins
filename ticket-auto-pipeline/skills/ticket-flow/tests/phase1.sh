@@ -1117,6 +1117,115 @@ test_flow_re_claim_clears_manifest_approval() {
   [ "$rc" -eq 0 ] && [ -z "$approved" ] && [ -z "$provenance" ]
 }
 
+# A lib folder whose set_ticket_approval always fails, every other script the
+# real one (links). Printed: the folder.
+_flow_lib_approval_write_fails() {
+  local tmpdir="$1" f
+  mkdir -p "$tmpdir/lib"
+  ln -s "$PLUGIN_DIR/skills" "$tmpdir/skills"
+  for f in "$PLUGIN_DIR"/lib/*; do
+    ln -s "$f" "$tmpdir/lib/$(basename "$f")"
+  done
+  rm -f "$tmpdir/lib/manifest-write.sh"
+  printf 'source "%s/lib/manifest-write.sh"\nset_ticket_approval() { return 1; }\n' "$PLUGIN_DIR" \
+    >"$tmpdir/lib/manifest-write.sh"
+  echo "$tmpdir/lib"
+}
+
+# A ticket must never keep an approval across re-claim, implement-complete or
+# cancel. The clear comes first: when it fails, nothing is applied (exit 1,
+# the manifest and the outbox untouched) and the log says why.
+test_flow_approval_clear_failure_applies_nothing() {
+  local trigger tmpdir lib manifest log rc before after ev bad=0
+  for trigger in re-claim implement-complete cancel; do
+    tmpdir=$(mktemp -d)
+    mkdir -p "$tmpdir/logs"
+    _flow_seed_manifest "$tmpdir/repos" WIL-99
+    manifest=$(_flow_manifest_path "$tmpdir/repos" WIL-99)
+    _flow_set_manifest_field "$manifest" '.stage = "Ready" | .approved = true | .approval_provenance = "human"'
+    lib=$(_flow_lib_approval_write_fails "$tmpdir")
+    log="$tmpdir/logs/WIL-99-pipeline.log"
+    before=$(cksum <"$manifest")
+    rc=0
+    env -u FLEET_WORKER_PID -u FLEET_GENERATION FLEET_FENCE_ENFORCE=false FLEET_BOARD_DRIVERS=none \
+      CLAUDE_SKILLS_LIB="$lib" LOG_FILE="$log" TICKET_FLOW_LOCK_DIR="$tmpdir/logs" \
+      REPOS_ROOT="$tmpdir/repos" FLEET_PIPELINE_LOG_DIR="$tmpdir/logs" \
+      "$FLOW_SH" WIL-99 "$trigger" --reason "why" >/dev/null 2>&1 || rc=$?
+    after=$(cksum <"$manifest")
+    ev=0
+    [ ! -s "$tmpdir/logs/WIL-99-outbox.jsonl" ] || ev=$(wc -l <"$tmpdir/logs/WIL-99-outbox.jsonl" | tr -d ' ')
+    if [ "$rc" -ne 1 ] || [ "$before" != "$after" ] || [ "$ev" != "0" ] ||
+      ! grep -q "|META|flow-refused|fail|APPROVAL_CLEAR_FAILED trigger=${trigger} " "$log" 2>/dev/null; then
+      echo "$trigger: rc=$rc events=$ev manifest $([ "$before" = "$after" ] && echo kept || echo changed); log: $(grep -c APPROVAL_CLEAR_FAILED "$log" 2>/dev/null)"
+      bad=1
+    fi
+    rm -rf "$tmpdir"
+  done
+  [ "$bad" -eq 0 ]
+}
+
+# The clear worked and the transition write then failed: the trigger is
+# refused as before (exit 1), and the log says the approval is gone and must
+# be given again. Without a cleared approval that second line is not written.
+test_flow_transition_failure_after_clear_is_logged() {
+  local tmpdir manifest log rc approved had n bad=0
+  for had in yes no; do
+    tmpdir=$(mktemp -d)
+    mkdir -p "$tmpdir/logs" "$tmpdir/lib"
+    _flow_seed_manifest "$tmpdir/repos" WIL-99
+    manifest=$(_flow_manifest_path "$tmpdir/repos" WIL-99)
+    _flow_set_manifest_field "$manifest" '.stage = "Ready"'
+    [ "$had" = no ] || _flow_set_manifest_field "$manifest" '.approved = true | .approval_provenance = "human"'
+    ln -s "$PLUGIN_DIR/skills" "$tmpdir/skills"
+    local f
+    for f in "$PLUGIN_DIR"/lib/*; do
+      ln -s "$f" "$tmpdir/lib/$(basename "$f")"
+    done
+    rm -f "$tmpdir/lib/manifest-write.sh"
+    printf 'source "%s/lib/manifest-write.sh"\nset_ticket_transition() { return 1; }\n' "$PLUGIN_DIR" \
+      >"$tmpdir/lib/manifest-write.sh"
+    log="$tmpdir/logs/WIL-99-pipeline.log"
+    rc=0
+    env -u FLEET_WORKER_PID -u FLEET_GENERATION FLEET_FENCE_ENFORCE=false FLEET_BOARD_DRIVERS=none \
+      CLAUDE_SKILLS_LIB="$tmpdir/lib" LOG_FILE="$log" TICKET_FLOW_LOCK_DIR="$tmpdir/logs" \
+      REPOS_ROOT="$tmpdir/repos" FLEET_PIPELINE_LOG_DIR="$tmpdir/logs" \
+      "$FLOW_SH" WIL-99 re-claim >/dev/null 2>&1 || rc=$?
+    approved=$(jq -r '.approved // empty' "$manifest" 2>/dev/null)
+    n=$(grep -c '|META|flow-warn|warn|APPROVAL_CLEARED_NOT_APPLIED trigger=re-claim ' "$log" 2>/dev/null) || n=0
+    if [ "$rc" -ne 1 ] || [ -n "$approved" ] || ! grep -q 'MANIFEST_WRITE_FAILED' "$log" 2>/dev/null ||
+      { [ "$had" = yes ] && [ "$n" != 1 ]; } || { [ "$had" = no ] && [ "$n" != 0 ]; }; then
+      echo "approval=$had: rc=$rc approved=$approved cleared-lines=$n"
+      bad=1
+    fi
+    rm -rf "$tmpdir"
+  done
+  [ "$bad" -eq 0 ]
+}
+
+# An approval that could not be written is no approval: the transition
+# stands (the gates hold an unapproved ticket) and the log says so.
+test_flow_approval_write_failure_is_logged() {
+  local tmpdir lib manifest log rc=0 approved warned=1
+  tmpdir=$(mktemp -d)
+  mkdir -p "$tmpdir/logs"
+  _flow_seed_manifest "$tmpdir/repos" WIL-99
+  manifest=$(_flow_manifest_path "$tmpdir/repos" WIL-99)
+  _flow_set_manifest_field "$manifest" '.stage = "Approve"'
+  lib=$(_flow_lib_approval_write_fails "$tmpdir")
+  log="$tmpdir/logs/WIL-99-pipeline.log"
+  env -u FLEET_WORKER_PID -u FLEET_GENERATION FLEET_FENCE_ENFORCE=false FLEET_BOARD_DRIVERS=none \
+    CLAUDE_SKILLS_LIB="$lib" LOG_FILE="$log" TICKET_FLOW_LOCK_DIR="$tmpdir/logs" \
+    REPOS_ROOT="$tmpdir/repos" FLEET_PIPELINE_LOG_DIR="$tmpdir/logs" \
+    "$FLOW_SH" WIL-99 human-approve --provenance policy >/dev/null 2>&1 || rc=$?
+  approved=$(jq -r '.approved // empty' "$manifest" 2>/dev/null)
+  grep -q '|META|flow-warn|warn|APPROVAL_WRITE_FAILED trigger=human-approve ' "$log" 2>/dev/null && warned=0
+  rm -rf "$tmpdir"
+  [ "$rc" -eq 0 ] && [ -z "$approved" ] && [ "$warned" -eq 0 ] || {
+    echo "rc=$rc approved=$approved warned=$warned"
+    return 1
+  }
+}
+
 test_flow_re_claim_preserves_stage() {
   # re-claim declares to:null — the manifest's stage is still written as
   # part of the one atomic transition (set_ticket_transition always runs,
@@ -1570,7 +1679,7 @@ test_flow_verdict_gate_override_bypasses() {
   _write_fail_verdict_line "$log"
 
   local rc=0
-  _flow_run "$tmpdir" WIL-99 pr-review-pass-done --override "manually verified per WIL-79" >/dev/null 2>&1 || rc=$?
+  env -u FLEET_WORKER_PID -u FLEET_GENERATION bash -c "$(declare -f _flow_run); PLUGIN_DIR='$PLUGIN_DIR' FLOW_SH='$FLOW_SH' _flow_run '$tmpdir' WIL-99 pr-review-pass-done --override 'manually verified per WIL-79'" >/dev/null 2>&1 || rc=$?
 
   local override_logged=1
   grep -q 'META|verdict-override|info|.*reason=manually verified per WIL-79' "$log" && override_logged=0
@@ -1584,6 +1693,36 @@ test_flow_verdict_gate_override_bypasses() {
     echo "rc=$rc override_logged=$override_logged stage=$stage"
     return 1
   }
+}
+
+# --override is a person's call. A fleetd worker (its pid or a generation in
+# the environment, or --generation) is refused with exit 15 before anything
+# is written; the trailing FAIL stays in force.
+test_flow_override_refused_in_a_fleet_worker() {
+  local how tmpdir log manifest rc stage before after bad=0
+  for how in pid generation flag; do
+    tmpdir=$(mktemp -d)
+    mkdir -p "$tmpdir/logs"
+    _flow_verdict_manifest "$tmpdir/repos" WIL-99
+    log="$tmpdir/logs/WIL-99-pipeline.log"
+    _write_fail_verdict_line "$log"
+    manifest=$(_flow_manifest_path "$tmpdir/repos" WIL-99)
+    before=$(cat "$log" "$manifest" | cksum)
+    rc=0
+    case "$how" in
+    pid) FLEET_WORKER_PID=$$ _flow_run "$tmpdir" WIL-99 pr-review-pass-done --override "forced" >/dev/null 2>&1 || rc=$? ;;
+    generation) FLEET_GENERATION=4 _flow_run "$tmpdir" WIL-99 pr-review-pass-done --override "forced" >/dev/null 2>&1 || rc=$? ;;
+    flag) _flow_run "$tmpdir" WIL-99 pr-review-pass-done --generation 4 --override "forced" >/dev/null 2>&1 || rc=$? ;;
+    esac
+    after=$(cat "$log" "$manifest" | cksum)
+    stage=$(jq -r '.stage // empty' "$manifest" 2>/dev/null)
+    rm -rf "$tmpdir"
+    if [ "$rc" -ne 15 ] || [ "$stage" = "Done" ] || [ "$before" != "$after" ]; then
+      echo "$how: rc=$rc stage=$stage (want 15, not Done, nothing written)"
+      bad=1
+    fi
+  done
+  [ "$bad" -eq 0 ]
 }
 
 test_flow_verdict_gate_pass_supersedes_fail() {
@@ -2067,6 +2206,50 @@ test_flow_verdict_gate_unarmed_is_loud() {
   }
 }
 
+# A LOG_FILE that names no file (a relative path used from another folder, a
+# mistyped --log-file) is "no pipeline log" too: flow.sh itself creates the
+# file before the gate, so the gate read a log with no verdict and said
+# nothing while the real log held a FAIL.
+test_flow_verdict_gate_missing_log_is_unarmed_and_loud() {
+  local tmpdir
+  tmpdir=$(mktemp -d)
+  mkdir -p "$tmpdir/logs" "$tmpdir/elsewhere/logs"
+  _flow_verdict_manifest "$tmpdir/repos" WIL-99
+  _write_fail_verdict_line "$tmpdir/logs/WIL-99-pipeline.log"
+
+  local rc=0 err wrong="$tmpdir/elsewhere/logs/WIL-99-pipeline.log"
+  err=$(cd "$tmpdir/elsewhere" && env -u TAP_LOG FLEET_FENCE_ENFORCE=false FLEET_BOARD_DRIVERS=none \
+    CLAUDE_SKILLS_LIB="$PLUGIN_DIR/lib" LOG_FILE="./logs/WIL-99-pipeline.log" \
+    TICKET_FLOW_LOCK_DIR="$tmpdir/logs" REPOS_ROOT="$tmpdir/repos" \
+    FLEET_PIPELINE_LOG_DIR="$tmpdir/logs" \
+    "$FLOW_SH" WIL-99 pr-review-pass-uat 2>&1 >/dev/null) || rc=$?
+  local logged=1
+  grep -q '|META|verdict-gate|warn|UNARMED trigger=pr-review-pass-uat — the pipeline log did not exist' "$wrong" && logged=0
+  rm -rf "$tmpdir"
+  [ "$rc" -eq 0 ] && [ "$logged" -eq 0 ] && grep -q 'verdict gate UNARMED' <<<"$err" || {
+    echo "rc=$rc logged=$logged stderr=$err"
+    return 1
+  }
+}
+
+# An existing log with no verdict in it is armed and passes without a warning.
+test_flow_verdict_gate_existing_log_is_not_unarmed() {
+  local tmpdir
+  tmpdir=$(mktemp -d)
+  mkdir -p "$tmpdir/logs"
+  _flow_verdict_manifest "$tmpdir/repos" WIL-99
+  : >"$tmpdir/logs/WIL-99-pipeline.log"
+  local rc=0 err
+  err=$(_flow_run "$tmpdir" WIL-99 pr-review-pass-uat 2>&1 >/dev/null) || rc=$?
+  local logged=0
+  grep -q 'UNARMED' "$tmpdir/logs/WIL-99-pipeline.log" || logged=1
+  rm -rf "$tmpdir"
+  [ "$rc" -eq 0 ] && [ "$logged" -eq 1 ] && ! grep -q 'UNARMED' <<<"$err" || {
+    echo "rc=$rc logged=$logged stderr=$err"
+    return 1
+  }
+}
+
 # ── generation fence, end to end (review ARCH-1 / QA-1 / QA-12) ─────────────
 # _flow_run hard-codes FLEET_FENCE_ENFORCE=false, so nothing exercised the
 # fence through flow.sh. These run with enforcement ON and a real fence
@@ -2424,7 +2607,11 @@ for fn in \
   test_needs_adr_does_not_change_stage \
   test_state_machine_single_source \
   test_flow_verdict_gate_blocks_trailing_fail \
+  test_flow_approval_clear_failure_applies_nothing \
+  test_flow_transition_failure_after_clear_is_logged \
+  test_flow_approval_write_failure_is_logged \
   test_flow_verdict_gate_override_bypasses \
+  test_flow_override_refused_in_a_fleet_worker \
   test_flow_verdict_gate_pass_supersedes_fail \
   test_flow_verdict_gate_no_verifier_result_passes \
   test_flow_verdict_gate_skipped_when_not_declared \
@@ -2444,6 +2631,8 @@ for fn in \
   test_flow_verdict_gate_override_then_no_block_allowed \
   test_flow_verdict_gate_override_then_fresh_block_refused \
   test_flow_verdict_gate_unarmed_is_loud \
+  test_flow_verdict_gate_missing_log_is_unarmed_and_loud \
+  test_flow_verdict_gate_existing_log_is_not_unarmed \
   test_flow_fence_env_generation_above_fence_allowed \
   test_flow_fence_env_generation_superseded_refused \
   test_flow_fence_worker_without_generation_refused \

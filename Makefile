@@ -291,7 +291,9 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-planner-artifacts.sh
 	# tracker-local-facts-read-migration
 	bash ticket-auto-pipeline/lib/tests/test-manifest-read.sh
+	bash ticket-auto-pipeline/lib/tests/test-terminal-rule.sh
 	bash ticket-auto-pipeline/lib/tests/test-manifest-write.sh
+	bash ticket-auto-pipeline/lib/tests/test-readiness-waiver.sh
 	bash ticket-auto-pipeline/lib/tests/test-manifest-write-lock.sh
 	# dor-readiness-gate-foundation
 	bash ticket-auto-pipeline/lib/tests/test-vplan-parse.sh
@@ -500,6 +502,7 @@ test-fleetd:
 	@echo "=== fleetd supervisor tests (must run from repo root) ==="
 	python3 -m pytest fleet-controller/fleetd/tests/test_supervisor.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_terminal_trailing_lines.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_terminal_rule_table.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_store.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_phase_dispatch.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_gate_hold.py -v
@@ -711,6 +714,7 @@ test-planner:
 	bash ticket-planner/lib/tests/test-planner-refinement-convergence.sh
 	bash ticket-planner/lib/tests/test-planner-body-drift.sh
 	bash ticket-planner/lib/tests/test-planner-stop-describe.sh
+	bash ticket-planner/lib/tests/test-planner-readiness-waiver.sh
 	bash ticket-planner/lib/tests/test-planner-specify-decisions.sh
 	bash ticket-planner/lib/tests/test-planner-spec-validate.sh
 	bash ticket-planner/lib/tests/test-planner-signals-block.sh

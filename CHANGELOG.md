@@ -17,6 +17,17 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.230.8 (2026-12-25)
+
+fleet-controller 0.146.8 (version only), ticket-planner 0.97.1. The state machine, a cancel and the done check do what their docs say.
+
+- **A fleetd worker cannot override a gate.** `flow.sh` refuses `--override` with exit 15 for a fleetd worker (`FLEET_WORKER_PID`, or a generation from `FLEET_GENERATION` or `--generation`), for any trigger, before the lock and any write. The override is a person's call.
+- **A fleetd worker cannot cancel a ticket.** `cancel.sh` and the `cancel` trigger of `flow.sh` refuse with exit 15 when `FLEET_WORKER_PID` is set. A person's cancel is unchanged. `/ticket-cancel` also refuses (exit 6) while a phase-dispatch worker is live; `--force` is unchanged.
+- **The approval is cleared before the transition.** `re-claim`, `implement-complete` and `cancel` clear the approval first. A clear that fails applies nothing: exit 1 with `META|flow-refused|fail|APPROVAL_CLEAR_FAILED`. When the clear works and the transition write then fails, `META|flow-warn|warn|APPROVAL_CLEARED_NOT_APPLIED` says the approval must be given again.
+- **A ticket in work again is not done for its dependents.** A run that started after a `completed:` outcome makes `ticket_pipeline_merge_state` answer `not-complete` until that run writes its own `completed:` outcome. Limit: a new run that ends held or stopped, or is interrupted, leaves the ticket not done for its dependents until a later run completes.
+- **An unread pull request record is never "no pull request".** For a finished ticket too, a pull request record that cannot be read or names no number answers `unknown`, which releases no dependent. `no-pr` is only a log with no pull request line.
+- **The legacy readiness waiver covers less.** The waiver key `*` no longer covers `BODY_DRIFT`, `BODY_UNVERIFIED` or `FLAG_NEEDS_INFO`, in the pipeline and in the planner. `dor-check.sh --waive` and `waive_ticket_readiness_code` refuse `*`; only the backfill writes it, and only on a manifest with no `ready` object.
+
 ## 0.230.7 (2026-12-25)
 
 fleet-controller 0.146.7. The gates, the approval prompt and gate reconcile do what their docs say.

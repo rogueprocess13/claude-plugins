@@ -509,7 +509,7 @@ _pm_case "no pull request, no outcome" PM-4 no-pr not-complete
 _pm_case "no log" PM-ABSENT not-complete not-complete
 _pm_case "a linked log is not read" PM-L not-complete not-complete
 printf '%s\n' '2026-10-01T10:00:00Z|META|pr-created|info|{"pr":7,"url":' '2026-10-01T10:05:00Z|META|outcome|info|completed: STEP_6' >"$_pm_ws/PM-5-pipeline.log"
-_pm_case "a pull request record with no number: unknown in flight, as before when finished" PM-5 unknown no-pr
+_pm_case "a pull request record with no number: unknown, in flight and finished" PM-5 unknown unknown
 
 # A pr-created record that cannot be read, beside a merged pull request.
 _pm_bad='2026-10-01T10:01:00Z|META|pr-created|info|{"pr":8,"url":'
@@ -529,13 +529,35 @@ done
 for _pm_t in PM-9 PM-10; do
   printf '{"kind":"merge","tid":"%s","pr":3,"repo":"o/a","state":"merged"}\n{"kind":"merge","tid":"%s","pr":4,"repo":"o/b","state":"merged"}\n' "$_pm_t" "$_pm_t" >>"$_pm_ws/runs.jsonl"
 done
-# ticket_pipeline_merge_state reads only the latest pr-created line of a
-# one-repository log, so it answers no-pr for PM-6 and PM-8 (not changed here).
-_pm_case "one repo: an unread record after the merged one" PM-6 unknown no-pr
+# A finished ticket gets the same answer: a pull request record that cannot
+# be read is never "no pull request", which would read as done.
+_pm_case "one repo: an unread record after the merged one" PM-6 unknown unknown
 _pm_case "one repo: a readable record after the unread one" PM-7 merged merged
-_pm_case "one repo: a not-needed line after the unread one, no readable record" PM-8 unknown no-pr
-_pm_case "two repos: an unread record after the merged ones" PM-9 unknown merged
+_pm_case "one repo: a not-needed line after the unread one, no readable record" PM-8 unknown unknown
+_pm_case "two repos: an unread record after the merged ones" PM-9 unknown unknown
 _pm_case "two repos: a readable record after the unread one" PM-10 merged merged
+
+# A finished one-repository ticket whose pull request is still open, with an
+# unread record after it: never done.
+printf '%s\n' "$_pm_pr" "$_pm_bad" "$_pm_out" >"$_pm_ws/PM-11-pipeline.log"
+printf '%s\n' "$_pm_pr" "$_pm_bad" "$_pm_pr2" "$_pm_out" >"$_pm_ws/PM-12-pipeline.log"
+printf '%s\n' '2026-10-01T10:00:00Z|IMPLEMENT|implement|done|ok' "$_pm_out" >"$_pm_ws/PM-13-pipeline.log"
+printf '%s\n' '2026-10-01T10:00:00Z|PR-REVIEW|checkout-pr|done|none' "$_pm_out" >"$_pm_ws/PM-14-pipeline.log"
+for _pm_t in PM-11 PM-12; do
+  printf '{"kind":"merge","tid":"%s","pr":7,"state":"open"}\n' "$_pm_t" >>"$_pm_ws/runs.jsonl"
+done
+_pm_case "finished, an open pull request then an unread record" PM-11 unknown unknown
+_pm_case "finished, a readable record after the unread one wins" PM-12 open open
+_pm_case "finished, no pull request line at all" PM-13 no-pr no-pr
+_pm_case "finished, a checkout line that names no number" PM-14 unknown unknown
+_pm_rc=0
+ticket_pipeline_terminal_done PM-11 "$_pm_ws" >/dev/null 2>&1 || _pm_rc=$?
+[ "$_pm_rc" != "0" ] && _pass "terminal_done: an unread pull request record releases nothing" ||
+  _fail "terminal_done: an unread pull request record read as Done"
+_pm_rc=0
+ticket_pipeline_terminal_done PM-13 "$_pm_ws" >/dev/null 2>&1 || _pm_rc=$?
+[ "$_pm_rc" = "0" ] && _pass "terminal_done: a finished ticket with no pull request line is Done" ||
+  _fail "terminal_done: a finished ticket with no pull request line (rc $_pm_rc)"
 
 echo "---"
 echo "$PASS passed, $FAIL failed"

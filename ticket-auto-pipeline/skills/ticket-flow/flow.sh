@@ -62,9 +62,12 @@ usage() {
   echo "Usage: $0 <TICKET-ID> <TRIGGER> [--generation N] [--state-dir DIR] [--data key=value ...] [--reason TEXT] [--dry-run] [--override REASON] [--provenance human|policy]" >&2
   echo "" >&2
   echo "  --reason TEXT   Same as --data reason=TEXT (required by the cancel trigger)" >&2
+  echo "      cancel is a person's command: refused (exit 15) for a fleetd worker (FLEET_WORKER_PID set)." >&2
   echo "  --generation N   Caller's generation token (default: \$FLEET_GENERATION, which fleetd sets for every worker)" >&2
   echo "  --state-dir DIR   Fleet state directory for fence marker lookup" >&2
   echo "  --override REASON   Force a verdict-gated trigger past a trailing FAIL/BLOCK verifier-result" >&2
+  echo "      A person's call: refused (exit 15) for a fleetd worker" >&2
+  echo "      (FLEET_WORKER_PID set, or a generation from FLEET_GENERATION/--generation)." >&2
   echo "  --provenance human|policy   Who approved (human-approve/pr-iterate only; default human)" >&2
   echo "      Provenance human, and the human-reject trigger, need a person at an" >&2
   echo "      interactive terminal: refused (exit 15) in an agent or fleetd-worker" >&2
@@ -77,7 +80,8 @@ usage() {
   echo "  12 an earlier pending event could not be emitted," >&2
   echo "  13 REPOS_ROOT unset or log dir unresolvable (STATE_ROOT_STRICT=true)," >&2
   echo "  14 ticket is cancelled (no trigger applies any more)," >&2
-  echo "  15 a person-only trigger without a person at a terminal, 42 ticket in flight" >&2
+  echo "  15 a person-only trigger without a person at a terminal, or --override from a" >&2
+  echo "  fleetd worker, 42 ticket in flight" >&2
   echo "" >&2
   echo "Valid triggers (from workflow.json):" >&2
   jq -r '.triggers | keys[]' "$SM" 2>/dev/null | sed 's/^/  /' >&2
@@ -200,6 +204,11 @@ if [ -n "$LOG_FILE" ] && ! $DRY_RUN; then
     source "$LIB_DIR/log-route.sh" 2>/dev/null || true
   ! declare -f log_route_for_ticket >/dev/null 2>&1 || LOG_FILE=$(log_route_for_ticket "$TICKET_ID" "$LOG_FILE")
 fi
+# Whether the log was there before this run wrote to it: the schema header
+# below creates a missing one, and the verdict gate must not take that new
+# file for a log with no verdict in it.
+_LOG_WAS_THERE=false
+[ -z "$LOG_FILE" ] || [ ! -f "$LOG_FILE" ] || _LOG_WAS_THERE=true
 
 # --dry-run is side-effect free (review QA-4): no log lines, no heartbeat,
 # no manifest bootstrap, no pending-event replay. Every writer below checks
@@ -254,22 +263,62 @@ _ensure_manifest() {
   ensure_ticket_manifest "$TICKET_ID" 2>/dev/null || true
 }
 
-# ── Approval-provenance manifest write ──────────────────────────────────────
-# Fail-soft — never alters flow.sh's own exit code or the caller-visible
-# result.
+# ── Approval manifest writes ────────────────────────────────────────────────
+# Two rules, one per direction. A ticket never carries an approval nobody
+# gave for the work ahead of it, and a write that failed is never hidden.
+#
+# _clear_approval_first — re-claim, implement-complete and cancel remove the
+# approval BEFORE the transition is written, and a clear that fails refuses
+# the trigger: exit 1, `META|flow-refused|fail|APPROVAL_CLEAR_FAILED`, the
+# stage, flags, rev and outbox untouched. A caller reads exit 1 as "nothing
+# applied" and may retry. When the clear works and the transition write
+# then fails (exit 1, MANIFEST_WRITE_FAILED), the approval stays cleared and
+# `META|flow-warn|warn|APPROVAL_CLEARED_NOT_APPLIED` says it must be given
+# again. Cleared first, a crash between the two writes
+# leaves a ticket with no approval, which the gates hold; cleared second, it
+# left a moved ticket that still read approved.
+#   cancel (GitHub #770): a retired ticket carries no approval.
+#   implement-complete (Ready -> Review): what makes uat-fail's Review ->
+#   Ready path safe. Nothing re-approves a ticket that loops back to Ready
+#   before it is dispatched again.
+# An epic has no approval and is skipped.
+_clear_approval_first() {
+  case "$TRIGGER" in
+  re-claim | implement-complete | cancel) ;;
+  *) return 0 ;;
+  esac
+  ! $IS_EPIC || return 0
+  declare -f set_ticket_approval >/dev/null 2>&1 || return 0
+  # Was there an approval to lose? Read before the clear, for the log line
+  # of a transition write that fails after it (below).
+  if declare -f get_ticket_manifest_field >/dev/null 2>&1 &&
+    [ "$(get_ticket_manifest_field "$TICKET_ID" approved 2>/dev/null || true)" = "true" ]; then
+    _APPROVAL_WAS_CLEARED=true
+  fi
+  local _rc=0
+  set_ticket_approval "$TICKET_ID" false 2>/dev/null || _rc=$?
+  [ "$_rc" -ne 0 ] || return 0
+  _APPROVAL_WAS_CLEARED=false
+  echo "flow.sh: the approval of ${TICKET_ID} could not be cleared (rc ${_rc}); '${TRIGGER}' not applied" >&2
+  _log "META|flow-refused|fail|APPROVAL_CLEAR_FAILED trigger=${TRIGGER} rc=${_rc} — the approval is cleared before the transition, nothing applied"
+  exit 1
+}
+
+# _write_approval_manifest — human-approve and pr-iterate record the approval
+# after the transition. A failed write leaves the ticket unapproved, which
+# the gates hold, so the transition stands and the exit code is unchanged;
+# the failure is logged (`META|flow-warn|warn|APPROVAL_WRITE_FAILED`) and
+# printed on stderr.
 _write_approval_manifest() {
   declare -f set_ticket_approval >/dev/null 2>&1 || return 0
   case "$TRIGGER" in
   human-approve | pr-iterate)
-    set_ticket_approval "$TICKET_ID" true "$PROVENANCE" 2>/dev/null || true
-    ;;
-  re-claim | implement-complete | cancel)
-    # cancel (GitHub #770): a retired ticket carries no approval.
-    # implement-complete clearing the fact (Ready -> Review) is what makes
-    # uat-fail's Review->Ready-without-reapproval path safe — a ticket that
-    # loops UAT-fail back to Ready must never carry a stale approved:true,
-    # since nothing re-approves it before it's dispatched again.
-    set_ticket_approval "$TICKET_ID" false 2>/dev/null || true
+    local _rc=0
+    set_ticket_approval "$TICKET_ID" true "$PROVENANCE" 2>/dev/null || _rc=$?
+    if [ "$_rc" -ne 0 ]; then
+      echo "flow.sh: the approval of ${TICKET_ID} was not recorded (rc ${_rc}); '${TRIGGER}' applied, the ticket reads unapproved" >&2
+      _log "META|flow-warn|warn|APPROVAL_WRITE_FAILED trigger=${TRIGGER} rc=${_rc} — the ticket reads unapproved"
+    fi
     ;;
   esac
 }
@@ -289,6 +338,18 @@ if [ -z "$def" ]; then
   echo "Valid triggers:" >&2
   jq -r '.triggers | keys[]' "$SM" | sed 's/^/  /' >&2
   exit 3
+fi
+
+# ── cancel is not a worker's trigger ────────────────────────────────────────
+# Retiring a ticket is a person's command (/ticket-cancel, cancel.sh), and no
+# pipeline phase fires it. A fleetd worker (FLEET_WORKER_PID set) is refused
+# with exit 15, whatever its generation: before the lock and any write, in a
+# dry run too, with no log line. Cancelling an epic's cleanup ticket releases
+# the epic, so a worker's cancel would be a release nobody gave. An accident
+# guard while fleetd and its workers are one Linux user.
+if [ "$TRIGGER" = "cancel" ] && [ -n "${FLEET_WORKER_PID:-}" ]; then
+  echo "flow.sh: 'cancel' not applied for ${TICKET_ID} — retiring a ticket is a person's decision and is refused in a fleetd-worker context (FLEET_WORKER_PID set). A person runs /ticket-cancel ${TICKET_ID} --reason \"<why>\"." >&2
+  exit 15
 fi
 
 # ── Required --data keys (GitHub #770) ──────────────────────────────────────
@@ -347,6 +408,26 @@ if $_person_only; then
   fi
   ! declare -f managed_refuse >/dev/null 2>&1 || managed_refuse "$TICKET_ID" || exit 15
   human_terminal_require "flow.sh" "record a person's decision ('${TRIGGER}' for ${TICKET_ID})" || exit 15
+fi
+
+# ── --override is a person's call ───────────────────────────────────────────
+# The skills give `--override <reason>` to a person, as a slash command in
+# their own session. A fleetd worker (FLEET_WORKER_PID, or a generation from
+# FLEET_GENERATION or --generation) is refused with exit 15, whatever the
+# trigger: before the lock and any write, in a dry run too, with no log line.
+# Not a protection while fleetd and its workers are one Linux user: a worker
+# that unsets both names is not stopped.
+if [ -n "$OVERRIDE_REASON" ]; then
+  _worker_ctx=false
+  if declare -f human_terminal_worker_context >/dev/null 2>&1; then
+    ! human_terminal_worker_context || _worker_ctx=true
+  elif [ -n "${FLEET_WORKER_PID:-}" ] || [ -n "${FLEET_GENERATION:-}" ]; then
+    _worker_ctx=true
+  fi
+  if $_worker_ctx; then
+    echo "flow.sh: '${TRIGGER}' not applied for ${TICKET_ID} — --override is a person's decision and is refused in a fleetd-worker context (FLEET_WORKER_PID/FLEET_GENERATION set). A person runs it in their own session." >&2
+    exit 15
+  fi
 fi
 
 # ── Manifest root (GitHub #608) ─────────────────────────────────────────────
@@ -673,9 +754,12 @@ _verdict_gate=$(echo "$def" | jq -r '.verdict_gate // false')
 # verifier-result.sh predating the reader, the gate cannot see any verdict.
 # The transition still goes through (absence of evidence is not failure),
 # but stderr and the heartbeat say the gate did not run.
-if [ "$_verdict_gate" = "true" ] && { [ -z "${LOG_FILE:-}" ] || ! declare -f verifier_latest_verdict >/dev/null 2>&1; }; then
+if [ "$_verdict_gate" = "true" ] && { ! $_LOG_WAS_THERE || ! declare -f verifier_latest_verdict >/dev/null 2>&1; }; then
   _unarmed_why="no pipeline log (LOG_FILE/TAP_LOG unset)"
-  [ -n "${LOG_FILE:-}" ] && _unarmed_why="verifier_latest_verdict not loaded"
+  if [ -n "${LOG_FILE:-}" ]; then
+    _unarmed_why="verifier_latest_verdict not loaded"
+    $_LOG_WAS_THERE || _unarmed_why="the pipeline log did not exist before this run (${LOG_FILE//|/ })"
+  fi
   echo "flow.sh: WARNING — verdict gate UNARMED for '${TRIGGER}' on ${TICKET_ID}: ${_unarmed_why}; no verifier-result was checked" >&2
   _log "META|verdict-gate|warn|UNARMED trigger=${TRIGGER} — ${_unarmed_why}"
   _hb_gate "verdict-gate" "warn" "verdict gate unarmed: ${_unarmed_why}" "$(_hb_detail ticket "$TICKET_ID" trigger "$TRIGGER")"
@@ -890,6 +974,9 @@ if [ -n "$_EVENT_NAME" ]; then
   _PENDING_EVENT_JSON=$(jq -nc --arg e "$_EVENT_NAME" --argjson d "$_EVENT_DATA" '{event: $e, data: $d}')
 fi
 
+_APPROVAL_WAS_CLEARED=false
+_clear_approval_first
+
 # A failed write used to abort here under set -e with no message (GitHub
 # #608). Same exit code (1), but now it says why.
 _set_rc=0
@@ -897,6 +984,12 @@ _manifest_set_transition "$NEW_STAGE" "$NEW_FLAGS_JSON" "$_PENDING_EVENT_JSON" |
 if [ "$_set_rc" -ne 0 ]; then
   echo "flow.sh: manifest write failed for ${TICKET_ID} (rc ${_set_rc}); '${TRIGGER}' not applied" >&2
   _log "META|flow-refused|fail|MANIFEST_WRITE_FAILED trigger=${TRIGGER} rc=${_set_rc}"
+  if $_APPROVAL_WAS_CLEARED; then
+    # The clear came first and stands: the ticket is where it was, without
+    # its approval. Never the other way round.
+    echo "flow.sh: the approval of ${TICKET_ID} was cleared before that write and is not restored; it must be given again" >&2
+    _log "META|flow-warn|warn|APPROVAL_CLEARED_NOT_APPLIED trigger=${TRIGGER} — the approval was cleared, the transition was not written; the approval must be given again"
+  fi
   exit 1
 fi
 # The rev set_*_transition computed and wrote under the manifest lock. Every

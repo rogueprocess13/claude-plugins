@@ -1,0 +1,25 @@
+# One rule for which readiness codes still count after the waivers:
+# every code of `missing` that is no key of `waived`; the key `*` (the
+# legacy waiver manifest-backfill.sh writes) waives every code but
+# BODY_DRIFT and BODY_UNVERIFIED, which are never waivable, and
+# FLAG_NEEDS_INFO, which is a person's hold: the wildcard never makes a
+# hold easier to pass. Who may write the key `*` is not a row here: the
+# writers' refusals are cases of test-readiness-waiver.sh.
+# Run by ticket-auto-pipeline/lib/tests/test-readiness-waiver.sh (the
+# status rules of manifest-write.sh, dor-semantic.sh) and by
+# ticket-planner/lib/tests/test-planner-readiness-waiver.sh (the planner's
+# readers). Columns, TAB-separated: name, missing (JSON array), waived keys
+# (JSON array), the codes that still count (JSON array, sorted), status.
+no waiver	["AC_VAGUE"]	[]	["AC_VAGUE"]	not-ready
+the code is waived by name	["AC_VAGUE"]	["AC_VAGUE"]	[]	ready
+another code is waived by name	["AC_VAGUE","NO_AC"]	["AC_VAGUE"]	["NO_AC"]	not-ready
+the wildcard waives every code	["AC_VAGUE","NO_AC"]	["*"]	[]	ready
+the wildcard waives a semantic code	["AC_VAGUE","SEMANTIC_GAP"]	["*"]	[]	ready
+the wildcard does not waive BODY_DRIFT	["AC_VAGUE","BODY_DRIFT"]	["*"]	["BODY_DRIFT"]	not-ready
+the wildcard does not waive BODY_UNVERIFIED	["BODY_UNVERIFIED"]	["*"]	["BODY_UNVERIFIED"]	not-ready
+the wildcard beside a named waiver	["AC_VAGUE"]	["*","NO_AC"]	[]	ready
+nothing missing	[]	[]	[]	ready
+nothing missing, wildcard	[]	["*"]	[]	ready
+the wildcard does not waive a needs-info hold	["FLAG_NEEDS_INFO"]	["*"]	["FLAG_NEEDS_INFO"]	not-ready
+the wildcard beside a needs-info hold and other codes	["AC_VAGUE","FLAG_NEEDS_INFO","SEMANTIC_GAP"]	["*"]	["FLAG_NEEDS_INFO"]	not-ready
+a needs-info hold waived by name, as before	["FLAG_NEEDS_INFO"]	["FLAG_NEEDS_INFO"]	[]	ready
