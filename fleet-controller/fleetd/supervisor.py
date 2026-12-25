@@ -13377,6 +13377,8 @@ class Supervisor:
         # anchor and record from this reap.
         result = self._review_post_spawn_gate(tid, step_id, post, result,
                                               log_file, bracket_lines)
+        result = self._verify_post_spawn_gate(tid, step_id, post, result,
+                                              log_file, bracket_lines)
 
         if step_id in _phase_mod.REVIEW_TERMINAL_STEPS:
             # fleetd writes these two terminals itself; the merge check and
@@ -13703,6 +13705,41 @@ class Supervisor:
         print(f'fleetd[{os.getpid()}]: {tid} {step_id} {detail}',
               file=sys.stderr)
         self._review_bracket_note(log_file, f'{step_id} {detail}')
+        return _phase_mod.PhaseOutcome('fail', '', 'post-spawn', detail)
+
+    def _verify_post_spawn_gate(self, tid, step_id, post, result, log_file,
+                                bracket_lines=()):
+        """A VERIFY whose post-spawn did not complete at this reap is a
+        failed attempt, never a pass. Only `router-step.sh post-spawn` writes
+        the route anchor and the `META|phase-result` record after the worker
+        returned; when it failed, or completed but left no record after its
+        own anchor, a `done` could only rest on a record written before
+        post-spawn ran. `next_step` then retries IMPLEMENT against the verify
+        cap, as for any failed VERIFY. A result that already fails stays as
+        classified (a BLOCK with its hold record still holds), and so does a
+        reap that ran no post-spawn at all (`FLEET_ROUTER_STEP_SHELL` off,
+        which phase dispatch refuses at startup)."""
+        if (step_id != 'STEP_4_5' or post is None
+                or result.result != 'done'):
+            return result
+        if post.ok:
+            if _phase_mod.review_record_after_anchor('VERIFY', bracket_lines):
+                return result
+            why = 'left no record after its anchor'
+        else:
+            why = f'failed: {post.detail or "no detail"}'
+        detail = (f'post-spawn {why}; the verify is not passed on lines '
+                  f'written before it')
+        print(f'fleetd[{os.getpid()}]: {tid} {step_id} {detail}',
+              file=sys.stderr)
+        try:
+            text = f'{step_id} {detail}'
+            for ch in ('|', '\r', '\n'):
+                text = text.replace(ch, '/' if ch == '|' else ' ')
+            _orchestration_mod._append(
+                log_file, '|META|verify-post-spawn|warn|' + text)
+        except Exception:
+            pass
         return _phase_mod.PhaseOutcome('fail', '', 'post-spawn', detail)
 
     def _post_dispatch_ctx(self, tid, record):

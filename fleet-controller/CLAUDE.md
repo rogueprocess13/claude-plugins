@@ -171,7 +171,14 @@ turning phase dispatch off as well. With it on, under phase-level dispatch:
   **Fail closed (Track 0.5):** a loop-bearing phase that exits 0 with no
   usable verdict (no record, or `UNKNOWN`) classifies `fail`, never `done`, so
   a VERIFY whose agent forgot its PHASE_RESULT block retries implement against
-  its loop cap instead of reaching PR review. IMPLEMENT's result does not
+  its loop cap instead of reaching PR review. The same holds for a VERIFY
+  whose post-spawn failed at the reap, or completed and left no
+  `META|phase-result` after its own route anchor: a pass could then only rest
+  on a record written before post-spawn ran, so the reap classifies `fail`
+  with source `post-spawn` and writes `META|verify-post-spawn|warn|STEP_4_5
+  post-spawn <failed: …|left no record after its anchor>`
+  (`_verify_post_spawn_gate`); a result that already fails is left as it is.
+  IMPLEMENT's result does not
   change its transition (`next_step` advances it to VERIFY either way), and a
   PR-REVIEW with no verdict was already a terminal "pr-review blocked".
   `classify_phase` and `next_step` stay Python: the router has no bash

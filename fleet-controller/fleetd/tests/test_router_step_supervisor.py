@@ -34,6 +34,8 @@ def _phase_result_line(phase, verdict, compact=False):
 class _Base(unittest.TestCase):
 
     flag = 'true'
+    _ANCHOR = ('2026-11-11T10:00:00Z|META|phase-route-anchor|info|'
+               'VERIFY attempt=1\n')
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -115,7 +117,7 @@ class PostSpawnAndInspectorWiringTest(_Base):
         # a VERIFY PASS claim advances despite a non-zero worker exit.
         def _post_spawn(phase, tid, log_file, text, **kw):
             with open(log_file, 'a') as fh:
-                fh.write(_phase_result_line('VERIFY', 'PASS'))
+                fh.write(self._ANCHOR + _phase_result_line('VERIFY', 'PASS'))
             return router_step.PostSpawn(True, '', '')
 
         sup = self._sup()
@@ -192,7 +194,7 @@ class PostSpawnAndInspectorWiringTest(_Base):
     def _advance_verify(self, *lines, exit_code=0):
         def _post_spawn(phase, tid, log_file, text, **kw):
             with open(log_file, 'a') as fh:
-                fh.write(''.join(lines))
+                fh.write(self._ANCHOR + ''.join(lines))
             return router_step.PostSpawn(True, '', '')
 
         sup = self._sup()
@@ -204,6 +206,45 @@ class PostSpawnAndInspectorWiringTest(_Base):
             sup._advance_phase_dispatch_locked(
                 'T-1', self._entry('STEP_4_5', 'VERIFY'), exit_code, 'exit')
         return spawn_phase.call_args[0][1]
+
+    def _advance_verify_after(self, post, written_by_post=''):
+        """A VERIFY reap whose worker left an anchor and a PASS record of its
+        own in the bracket; `post` is what post-spawn answers."""
+        self.log_file.write_text(
+            self._ANCHOR + _phase_result_line('VERIFY', 'PASS'))
+
+        def _post_spawn(phase, tid, log_file, text, **kw):
+            with open(log_file, 'a') as fh:
+                fh.write(written_by_post)
+            return post
+
+        sup = self._sup()
+        with mock.patch.object(router_step, 'post_spawn',
+                               side_effect=_post_spawn), \
+                mock.patch.object(router_step, 'inspector',
+                                  return_value=_SKIP), \
+                mock.patch.object(sup, 'spawn_phase') as spawn_phase:
+            sup._advance_phase_dispatch_locked(
+                'T-1', self._entry('STEP_4_5', 'VERIFY'), 0, 'exit')
+        return spawn_phase.call_args[0][1]
+
+    def test_a_verify_whose_post_spawn_failed_is_a_failed_attempt(self):
+        failed = router_step.PostSpawn(False, '', 'timeout')
+        self.assertEqual(self._advance_verify_after(failed), 'STEP_4')
+        self.assertIn('|META|verify-post-spawn|warn|STEP_4_5 post-spawn '
+                      'failed: timeout', self.log_file.read_text())
+
+    def test_a_verify_with_no_record_after_the_anchor_is_a_failed_attempt(self):
+        done = router_step.PostSpawn(True, '', '')
+        self.assertEqual(
+            self._advance_verify_after(done, written_by_post=self._ANCHOR),
+            'STEP_4')
+
+    def test_a_verify_pass_that_post_spawn_recorded_advances(self):
+        done = router_step.PostSpawn(True, '', '')
+        self.assertEqual(self._advance_verify_after(
+            done, written_by_post=self._ANCHOR
+            + _phase_result_line('VERIFY', 'PASS')), 'STEP_4_6')
 
     def test_a_clean_verify_exit_with_no_verdict_retries_implement(self):
         # Track 0.5: a VERIFY agent that forgot its PHASE_RESULT block and
