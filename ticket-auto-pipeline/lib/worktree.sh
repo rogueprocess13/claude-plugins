@@ -93,9 +93,10 @@ ensure_worktree() {
   _worktree_prune_repo "$repo_path" "$wt_path"
 
   # Check if the branch already exists locally in the main repo
+  local _wt_err="" _wt_rc=0
   if control_git "$repo_path" rev-parse --verify "$branch" >/dev/null 2>&1; then
     # Branch exists — create worktree on it
-    control_git_legacy -C "$repo_path" worktree add "$wt_path" "$branch" >/dev/null 2>&1
+    _wt_err=$(control_git_legacy -C "$repo_path" worktree add "$wt_path" "$branch" 2>&1) || _wt_rc=$?
   else
     # Branch doesn't exist yet — create it off the base. The fetch above only
     # advances origin/<base>, never the local <base> branch, so branching off
@@ -103,7 +104,15 @@ ensure_worktree() {
     # epic branches. Branch off the remote-tracking ref instead.
     local base_ref
     base_ref=$(_resolve_worktree_base_ref "$repo_path" "$base")
-    control_git_legacy -C "$repo_path" worktree add --no-track -b "$branch" "$wt_path" "$base_ref" >/dev/null 2>&1
+    _wt_err=$(control_git_legacy -C "$repo_path" worktree add --no-track -b "$branch" "$wt_path" "$base_ref" 2>&1) || _wt_rc=$?
+  fi
+
+  # No worktree, no path: a caller that got a path would work in a folder
+  # that is not a checkout of the ticket branch.
+  if [ "$_wt_rc" -ne 0 ] || { [ ! -d "$wt_path/.git" ] && [ ! -f "$wt_path/.git" ]; }; then
+    rmdir "$wt_path" 2>/dev/null || true
+    echo "worktree: could not create $wt_path on branch '$branch': $(printf '%s' "$_wt_err" | tail -3 | tr '\n' ' ')" >&2
+    return 1
   fi
 
   _mirror_gitignored_env_files "$repo_path" "$wt_path"

@@ -72,7 +72,8 @@ fi
 #   type: pinger | watchdog
 
 # Discover and source fleet-config.sh for _fleet_stop_file constructor.
-# Look relative to this script (monorepo), then installed plugin paths.
+# Look relative to this script (monorepo), then beside it (both plugins'
+# hooks copy their lib files flat into one folder), then installed plugin paths.
 # The old config.sh name is kept as a fallback for installed pre-rename
 # fleet-controller versions.
 #
@@ -91,6 +92,7 @@ fi
 if [ -z "$_worker_script_root" ]; then
   for _w_cand in \
     "$(dirname "${BASH_SOURCE[0]}")/../../fleet-controller/lib/fleet-config.sh" \
+    "$(dirname "${BASH_SOURCE[0]}")/fleet-config.sh" \
     "$HOME/.claude/skills/fleet-controller/lib/fleet-config.sh" \
     "$HOME/.claude/plugins/fleet-controller/lib/fleet-config.sh" \
     "$(dirname "${BASH_SOURCE[0]}")/../../fleet-controller/lib/config.sh" \
@@ -1312,11 +1314,18 @@ phase_terminal_write() {
 }
 
 # _spawn_route_rank <PHASE> <RESULT> <VERDICT> — how far from "advance" a
-# claim is: VERIFY done/PASS 0, anything else 1; PR-REVIEW OK 0, WARN 1,
-# BLOCK (or anything unknown) 2.
+# claim is: VERIFY done/PASS 0, done with any other verdict 1 (it is still
+# written as a `done` line, which no retry counter counts), a result other
+# than done 2; PR-REVIEW OK 0, WARN 1, BLOCK (or anything unknown) 2.
 _spawn_route_rank() {
   if [ "$1" = "VERIFY" ]; then
-    if [ "$2" = "done" ] && [ "$3" = "PASS" ]; then echo 0; else echo 1; fi
+    if [ "$2" != "done" ]; then
+      echo 2
+    elif [ "$3" = "PASS" ]; then
+      echo 0
+    else
+      echo 1
+    fi
     return 0
   fi
   case "$3" in

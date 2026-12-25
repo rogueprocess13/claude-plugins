@@ -18,8 +18,13 @@
 #          answer for a complex ticket (mergeable only in effective mode
 #          `auto` with outcome `Smooth`; otherwise merge pending).
 #          Under `epic` a pending merge selects pr-review-pass-merge-pending
-#          (stay in Review; merge-poll.sh fires merge-observed later, #765),
-#          otherwise pr-review-pass-done.
+#          (stay in Review; merge-poll.sh fires merge-observed later, #765).
+#          A pull request the pipeline merges itself is merged after this
+#          step, by code that reads the checks and may refuse. So this step
+#          never fires pr-review-pass-done for it: the ticket takes
+#          pr-review-pass-merge-pending (per-ticket with a UAT target:
+#          pr-review-pass-uat, as before) and merge-poll.sh moves it to Done
+#          when it sees the merge, at the end of the run that merged it.
 #          --pr is the pair Step 6b passes to pr-merge-gate.sh (--repo/--pr),
 #          so both steps judge one pull request (control facts on: a pair
 #          that differs from the log's is PR_UNVERIFIED). Without it the
@@ -47,6 +52,7 @@
 #   META|uat-decision|info|trigger=<trigger>; merge deferred: pull requests in several repositories
 #   META|uat-decision|info|trigger=<trigger>; merge deferred: epic child into <epic branch>
 #                                         (auto-mode-epic-child-merge, D3)
+#   META|uat-decision|info|trigger=<trigger>; merge deferred: the pipeline merges after this step
 #   META|uat-decision|info|trigger=<trigger>; merge deferred: <code>
 #                                         (merge-at-reviewed-commit: the head
 #                                         or base is not the reviewed one;
@@ -191,19 +197,29 @@ else
   fi
   # The reviewed commit (merge-at-reviewed-commit, design 2.4): a pull
   # request whose head or base is no longer the one the review recorded is
-  # never closed before the merge path sees it. Only for a log with a
-  # META|pr-reviewed line, or with control facts on: an old log with none is
-  # `warn-merge` (D1 option A, this release), as in Step 6b, and needs no
-  # GitHub read. `ok` and `warn-merge` change nothing; any other code defers.
+  # never closed before the merge path sees it, and neither is one whose
+  # review recorded no commit (design D1). `ok` changes nothing; any other
+  # code defers.
   _prt_rv=""
   if [ -z "$_prt_reason$_prt_deferred$_prt_epic_deferred$_prt_set" ] && [ -n "$_prt_log_file" ] &&
-    declare -f merge_reviewed_check >/dev/null 2>&1 &&
-    { [ -n "${FLEET_CONTROL_FACTS_DIR:-}" ] || ! _merge_reviewed_none "$_prt_log_file"; }; then
+    declare -f merge_reviewed_check >/dev/null 2>&1; then
     _prt_rv=$(_prt_reviewed "$_prt_log_file" "$_prt_pr" "$_prt_tid")
     case "$_prt_rv" in
-    ok | warn-merge) _prt_rv="" ;;
+    ok) _prt_rv="" ;;
     *) _prt_pending=(--merge-deferred) ;;
     esac
+  fi
+
+  # Nothing above blocks or defers the merge, so the pipeline merges this
+  # pull request itself, after this step (Step 6b, auto-merge.sh or fleetd).
+  # Those read the checks and may still refuse, so the ticket is never Done
+  # here: reviewed, in Review, and merge-poll.sh moves it to Done once the
+  # merge is seen (pipeline-finalize.sh's sweep at the end of this run, or
+  # fleetd's). A per-ticket ticket with a UAT target goes to UAT as before.
+  _prt_self=""
+  if [ "${#_prt_pending[@]}" -eq 0 ]; then
+    _prt_pending=(--merge-deferred)
+    _prt_self=1
   fi
 
   _prt_trigger=$(uat_decide_trigger --policy "$_prt_policy" "${_prt_pending[@]}")
@@ -221,6 +237,8 @@ else
     _prt_plog META uat-decision info "trigger=${_prt_trigger}; merge deferred: pull requests in several repositories"
   elif [ -n "$_prt_rv" ]; then
     _prt_plog META uat-decision info "trigger=${_prt_trigger}; merge deferred: ${_prt_rv}"
+  elif [ -n "$_prt_self" ]; then
+    _prt_plog META uat-decision info "trigger=${_prt_trigger}; merge deferred: the pipeline merges after this step"
   fi
 fi
 

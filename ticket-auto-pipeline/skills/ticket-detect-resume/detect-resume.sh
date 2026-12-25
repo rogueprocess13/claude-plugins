@@ -71,52 +71,57 @@ fi
 
 CURRENT_SCHEMA_VERSION=1
 
-# Trailing META subtypes that never invalidate a completed run when they
-# appear AFTER the terminal `META|outcome|info|completed:` line — pure
-# bookkeeping/observability annotations with no routing meaning of their
-# own. Deliberately conservative (GitHub #314): anything NOT on this list —
-# including a fresh run's own preamble writes (autonomy/branch-context/
-# title/run-id/version) — still invalidates completion, because those mean
-# a genuine new run actually started.
-#   worker-exit       — fleetd's post-reap annotation of a worker's exit.
-#   fleet-restart      — fleet-controller's orphan-reconciliation/live-reap
-#                        restart marker (the exact GitHub #314 trigger: a
-#                        fully-shipped ticket's log outliving its own
-#                        completion by long enough for orphan-reconciliation
-#                        to misread "no recent heartbeat" as unfinished).
-#   fleet-intervention — fleet-controller's other intervention marker.
-#   manual-merge / pr-merged — a human's post-completion merge annotation
-#                        (MERGE_POLICY: manual epics; GitHub #395).
-#   schema / migration — this script's own idempotent v0/v1-grace notices.
-#   tokens / cache-tokens — token-tracker.sh's SubagentStop-hook usage
-#                        lines, which land after the phase terminal write.
-_DONE_TRAILING_META_ALLOWLIST='^(worker-exit|fleet-restart|fleet-intervention|manual-merge|pr-merged|schema|migration|tokens|cache-tokens)$'
+# Lines that may follow the last `META|outcome|info|completed:` line and
+# leave it in force: bookkeeping of the finished run. An allowlist on
+# purpose: any line that is not listed here takes the outcome's place, so a
+# new kind of line makes a finished ticket run STEP_6 once more (harmless)
+# and never makes a ticket that was opened again read as done. fleetd adopts
+# a first position from this script before any worker has written a new
+# `META|run-id`, so "a new run writes run-id first" is not enough.
+#
+# Bookkeeping (allowed):
+#   - every MAINTENANCE line (GitHub #1089: document, wiki, retro and
+#     prescan steps keep writing after the outcome line);
+#   - META worker-exit, fleet-restart, fleet-intervention (fleetd's and
+#     fleet-controller's notes about a worker or a restart decision, #314),
+#     manual-merge, pr-merged (a merge after completion, #395), schema,
+#     migration (this script's own notices), tokens, cache-tokens, model,
+#     verifier-result, log-misroute (#1089), board-projection,
+#     board-dead-letter (the tracker projection of events already written);
+#   - META trigger-def of the two triggers that close a finished ticket,
+#     uat-pass and merge-observed, and the lines flow.sh writes beside any
+#     trigger (flow-env, flow-warn, flow-refused, fence-guard, precondition,
+#     verdict-gate, verdict-override): the trigger-def line itself decides.
+# The ticket was opened again (not allowed, each has a test): a line of a
+# pipeline phase, META run-id, a later outcome, gate-held, gate-stop,
+# dead-letter, the trigger-def of any other trigger (uat-fail, re-claim,
+# human-reject, human-approve, pr-iterate, needs-info, ...), ticket-start,
+# verify-attempts-reset, human-hold, and a preamble line (autonomy,
+# branch-context, title, version).
+#
+# Stricter than fleet-detect.sh's `_terminal_decision_line` and
+# fleetd/supervisor.py's `_TerminalDecisionScan`, which let every line stand
+# but a phase line and META run-id, gate-held, gate-stop, dead-letter. Every
+# "done" case of fleetd/tests/test_terminal_trailing_lines.py is "done" here
+# too (lib/tests/test-detect-resume.sh). Replaces
+# `_DONE_TRAILING_META_ALLOWLIST`.
+_DONE_TRAILING_ALLOWED='^([^|]*\|(MAINTENANCE\||META\|(worker-exit|fleet-restart|fleet-intervention|manual-merge|pr-merged|schema|migration|tokens|cache-tokens|model|verifier-result|log-misroute|board-projection|board-dead-letter|flow-env|flow-warn|flow-refused|fence-guard|precondition|verdict-gate|verdict-override)\||META\|trigger-def\|[^|]*\|(uat-pass|merge-observed)(:|$))|[[:space:]]*$)'
 
 # _log_effectively_done <log_file>
-# True when the LAST `META|outcome|info|completed:` line in the log is not
-# superseded by any later, substantive line — i.e. the "done" shortcut may
-# still fire even though a harmless trailing entry (see allowlist above) is
-# the log's literal last line. Without this, any post-completion write —
-# including fleet-controller's own bookkeeping — silently defeats the old
-# literal-last-line check and a fully-completed ticket reads as unfinished
-# on the next detect-resume.sh call (GitHub #314).
+# True when every line after the LAST `META|outcome|info|completed:` line is
+# bookkeeping by the list above, so the "done" shortcut still fires when the
+# outcome is not the log's literal last line (GitHub #314, #1089).
 _log_effectively_done() {
   local log_view="$1"
   local outcome_lineno
   outcome_lineno=$(grep -n '|META|outcome|info|completed:' "$log_view" 2>/dev/null | tail -1 | cut -d: -f1 || true)
   [ -n "$outcome_lineno" ] || return 1
 
-  local rest
-  rest=$(tail -n "+$((outcome_lineno + 1))" "$log_view" 2>/dev/null || true)
-  [ -z "$rest" ] && return 0
-
-  local line step
-  while IFS= read -r line; do
-    [ -z "$line" ] && continue
-    step=$(echo "$line" | awk -F'|' '{print $3}')
-    grep -qE "$_DONE_TRAILING_META_ALLOWLIST" <<<"$step" || return 1
-  done <<<"$rest"
-
+  # grep reads to the end (no -q): tail is never cut off under pipefail.
+  if tail -n "+$((outcome_lineno + 1))" "$log_view" 2>/dev/null |
+    grep -vE "$_DONE_TRAILING_ALLOWED" >/dev/null; then
+    return 1
+  fi
   return 0
 }
 
@@ -289,6 +294,39 @@ _rereview_due() {
   [ "$got" = due ]
 }
 
+# The STEP_4_6 loop's max_iterations (dispatch-table.json; a test holds the
+# two together): the limit on PR reviews in a row that ended BLOCK.
+_DR_REVIEW_CAP=3
+
+# _review_blocks <LOG> — a last PR review that ended BLOCK. Prints how many
+# `PR-REVIEW|pr-review|done|BLOCK` terminals in a row end the counted lines
+# (those after the start point, as in _rereview_due), or nothing when the
+# last PR-review terminal is not BLOCK or the log records a merge after it
+# (the records ticket_pipeline_merge_state reads: `merge-decision|done|merged`,
+# `META|pr-merged`, `META|manual-merge` other than `not-needed`). Never fails.
+_review_blocks() {
+  local log_view="$1" start=0
+  if [ -n "${FLEET_START_POINT:-}" ] && declare -f start_point_line >/dev/null 2>&1; then
+    start=$(start_point_line "$TICKET_ID" "$LOG_FILE" 2>/dev/null) || start=0
+    [[ "$start" =~ ^[0-9]+$ ]] || start=0
+  fi
+  awk -F'|' -v start="$start" '
+    { sub(/\r$/, "") }
+    $2 == "PR-REVIEW" && $3 == "pr-review" && $4 == "done" {
+      merged = 0
+      if (substr($5, 1, 5) == "BLOCK") { last = 1; if (NR > start) n++ }
+      else { last = 0; n = 0 }
+      next
+    }
+    !last { next }
+    $2 == "PR-REVIEW" && $3 == "merge-decision" && $4 == "done" && substr($5, 1, 6) == "merged" { merged = 1 }
+    $2 == "META" && $3 == "pr-merged" { merged = 1 }
+    $2 == "META" && $3 == "manual-merge" && substr($5, 1, 10) != "not-needed" { merged = 1 }
+    END { if (last && !merged) print n + 0 }
+  ' "$log_view" 2>/dev/null || true
+  return 0
+}
+
 # _reapprove_since_review <LOG> — the reapprove gate's latest result after
 # the last PR-review terminal: `held` (GATE|reapprove|fail|held: …),
 # `passed` (GATE|reapprove|done|) or `none`. Never fails (set -e/pipefail).
@@ -312,6 +350,19 @@ _reapprove_since_review() {
     echo none
   fi
   return 0
+}
+
+# _reimplemented_since_reapprove <LOG> — rc 0 when, after the last reapprove
+# pass, an implement finished and the verify after it passed: the loop body
+# ran, so its next step is the re-review. Never fails (set -e/pipefail).
+_reimplemented_since_reapprove() {
+  local log_view="$1" ln_done ln_impl ver
+  ln_done=$(grep -n '^[^|]*|GATE|reapprove|done|' "$log_view" 2>/dev/null | tail -1 | cut -d: -f1 || true)
+  ln_impl=$(grep -n '^[^|]*|IMPLEMENT|implement|done|' "$log_view" 2>/dev/null | tail -1 | cut -d: -f1 || true)
+  ver=$(grep -nE '^[^|]*\|VERIFY\|verify\|(done|fail)\|' "$log_view" 2>/dev/null | tail -1 || true)
+  [ -n "$ln_done" ] && [ -n "$ln_impl" ] && [ -n "$ver" ] || return 1
+  [ "$ln_impl" -gt "$ln_done" ] && [ "${ver%%:*}" -gt "$ln_impl" ] || return 1
+  [[ "$ver" == *'|VERIFY|verify|done|PASS'* ]]
 }
 
 # The ticket's effective mode (lib/autonomy.sh): the strictest META|autonomy
@@ -465,7 +516,7 @@ else
     # gate-reconcile.
     RESUME_STEP="GATE_HELD"
     _REAPPROVE_HELD=1
-  elif [ "$_ra_since_review" = "passed" ]; then
+  elif [ "$_ra_since_review" = "passed" ] && ! _reimplemented_since_reapprove "$LOG_VIEW"; then
     # The reapprove gate passed after the last PR review and nothing was
     # implemented since: the loop body's next step is the re-implement.
     RESUME_STEP="STEP_4"
@@ -476,6 +527,29 @@ else
     # pr-iterate sub-loop, bounded by the ITERATION counter below) instead of
     # skipping straight to Document + merge on an unresolved WARN (#407).
     RESUME_STEP="STEP_4_6"
+  elif _dr_blocks=$(_review_blocks "$LOG_VIEW") && [ -n "$_dr_blocks" ] &&
+    {
+      _dr_pr_state=UNKNOWN
+      ! declare -f pr_review_state >/dev/null 2>&1 || _dr_pr_state=$(pr_review_state "$LOG_FILE") || _dr_pr_state=UNKNOWN
+      [ "$_dr_pr_state" != MERGED ]
+    }; then
+    # The last PR review ended BLOCK, nothing was re-implemented since, the
+    # log records no merge after it and GitHub does not say the pull request
+    # is merged: it was not passed, so it is never documented as passed. A
+    # closed pull request goes to the report step, as after a passed review.
+    # Any other state, a state that was not read too, is reviewed again
+    # (STEP_4_6), up to _DR_REVIEW_CAP reviews in a row that ended BLOCK;
+    # past that no review is started and the router stops the run with
+    # the loop's own gate-stop code (router-step.sh resume-stop). A merged
+    # pull request falls through to the branches below, as before.
+    case "$_dr_pr_state" in
+    REFUSED) _dr_unreadable ;;
+    CLOSED) RESUME_STEP="STEP_6" ;;
+    *)
+      RESUME_STEP="STEP_4_6"
+      [ "$_dr_blocks" -lt "$_DR_REVIEW_CAP" ] || RESUME_STEP="PR_REVIEW_EXHAUSTED"
+      ;;
+    esac
   elif grep -q '^[^|]*|PR-REVIEW|pr-review|done|' "$LOG_VIEW" &&
     _rereview_due "$LOG_VIEW"; then
     # merge-at-reviewed-commit (D6): the merge found the pull request off
@@ -483,8 +557,9 @@ else
     # implement), and the merge after it.
     RESUME_STEP="STEP_4_6"
   elif grep -q '^[^|]*|PR-REVIEW|pr-review|done|' "$LOG_VIEW"; then
-    # PR status check: closed without a merge → STEP_6, open with human
-    # comments → STEP_5_5, else (merged too) → STEP_5. One copy, shared with fleetd
+    # PR status check: closed without a merge → STEP_6, else (merged too) →
+    # STEP_5. A person's comment on the pull request is a notice the check
+    # writes itself, never a route. One copy, shared with fleetd
     # (lib/pr-feedback-check.sh, `router-step.sh pr-feedback-check`).
     RESUME_STEP="STEP_5"
     if declare -f pr_feedback_check >/dev/null 2>&1; then
@@ -493,7 +568,7 @@ else
       _pfc_next=$(pr_feedback_check "$LOG_FILE") || _pfc_next=""
       _pfc_next="${_pfc_next##*NEXT=}"
       case "$_pfc_next" in
-      STEP_5 | STEP_5_5 | STEP_6) RESUME_STEP="$_pfc_next" ;;
+      STEP_5 | STEP_6) RESUME_STEP="$_pfc_next" ;;
       REFUSED) _dr_unreadable ;;
       esac
     elif ! grep -q '|META|pr-feedback-check|warn|pr-feedback-check.sh not found' "$LOG_VIEW" 2>/dev/null; then
@@ -1271,7 +1346,8 @@ fi
 # ── Output ──────────────────────────────────────────────────────────────────
 #
 # DETECT_RESUME_RESULT block fields:
-#   RESUME_STEP       — next step to execute (STEP_1 through STEP_6, STEP_*_*, GATE_*)
+#   RESUME_STEP       — next step to execute (STEP_1 through STEP_6, STEP_*_*, GATE_*),
+#                       or PR_REVIEW_EXHAUSTED: no step, the router stops
 #   APPRAISE_FROM     — sub-step within APPRAISE phase (or empty)
 #   REPRODUCE_FROM    — sub-step within REPRODUCE phase (or empty)
 #   EXEC_FROM         — sub-step within EXEC phase (or empty)
@@ -1307,7 +1383,7 @@ fi
 #                       for a fail whose attempt was an environment block (#865)
 #   ITERATION         — count of PR review WARN-verdict (⚠️) entries in pipeline log
 #   RECONCILE_CYCLE   — count of distinct gate reconcile cycle#N numbers
-#   PR_FEEDBACK_CYCLE — count of pr-reconcile done entries
+#   PR_FEEDBACK_CYCLE — count of pr-reconcile done entries (older logs; no step reads it)
 #   PLAN_REVIEW       — off|review|revise|resolved|stopped (lib/plan-review.sh): the
 #                       router's independent plan review. `review` → STEP_2_2;
 #                       `revise` → STEP_2 with EXEC_FROM=create-artifact

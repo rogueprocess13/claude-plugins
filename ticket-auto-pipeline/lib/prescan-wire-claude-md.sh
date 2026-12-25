@@ -63,9 +63,8 @@ BLOCKEOF
 # Ensures a "| Cross-repo | <wiki-root>/index.md |" row exists in the "Lookup by
 # Topic" table of the prescan INDEX.md. Idempotent: any prior Cross-repo row
 # (e.g. pointing at a stale wiki-root value) is dropped and replaced, never
-# duplicated. INDEX.md is normally regenerated wholesale by prescan-docs.sh
-# before this script runs, so in practice there is nothing to drop — this
-# handles the case of this script being re-run standalone.
+# duplicated. prescan-docs.sh keeps the rows of an existing INDEX.md, this
+# row too, so on a refresh the row of the last run is the one replaced.
 _wire_index_cross_repo_row() {
   local index_path="$1" wiki_root="$2" dry_run="$3"
 
@@ -86,7 +85,7 @@ _wire_index_cross_repo_row() {
     {
       print
       if ($0 == marker) { in_topic = 1 }
-      else if (in_topic && $0 ~ /^\|-+\|-+\|$/ && !inserted) {
+      else if (in_topic && $0 ~ /^\|[- ]+\|[- ]+\|$/ && !inserted) {
         print row
         inserted = 1
         in_topic = 0
@@ -167,12 +166,21 @@ main() {
       echo "$block_text"
       return 0
     fi
-    # Use awk for multi-line replacement between markers
+    # Use awk for multi-line replacement between markers. Lines after START
+    # are held until the END line is seen: with no END line (a person's edit)
+    # they are content outside the markers and are written back unchanged.
     awk -v start="$START_MARKER" -v end="$END_MARKER" -v block="$block_text" '
-      BEGIN { in_block = 0 }
+      BEGIN { in_block = 0; n = 0 }
       $0 == start { print block; in_block = 1; next }
-      $0 == end   { in_block = 0; next }
-      !in_block   { print }
+      $0 == end   { in_block = 0; n = 0; next }
+      in_block    { held[++n] = $0; next }
+      { print }
+      END {
+        if (in_block) {
+          for (i = 1; i <= n; i++) print held[i]
+          print "WARNING: no END marker line after the START marker: the lines below it were kept" > "/dev/stderr"
+        }
+      }
     ' "$claude_md" >"$tmp" && mv "$tmp" "$claude_md"
   else
     # No markers — append block at end

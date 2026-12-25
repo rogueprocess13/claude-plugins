@@ -512,8 +512,8 @@ The thin router calls `detect-resume.sh` directly as bash (no Claude agent spawn
 | Flag | Simple ticket at gate | Complex ticket at gate | PR merge |
 |------|-----------------------|------------------------|----------|
 | `--manual` / no flag | ⛔ HELD | ⛔ HELD | Human approves PR |
-| `--semi-auto` | ✅ Auto-approved | ⛔ HELD until a person runs `approve.sh` | Simple: auto-merged if outcome = Smooth. Complex: a person merges |
-| `--auto` | ✅ Auto-approved | ✅ Auto-approved (policy) | Simple or complex: auto-merged if outcome = Smooth. Complex with Rough, Hard or no outcome: a person merges |
+| `--semi-auto` | ✅ Auto-approved | ⛔ HELD until a person runs `approve.sh` | Simple: merged after a passing review, whatever the outcome. Complex: a person merges |
+| `--auto` | ✅ Auto-approved | ✅ Auto-approved (policy) | Simple: merged after a passing review, whatever the outcome. Complex: merged if outcome = Smooth; with Rough, Hard or no outcome a person merges |
 
 **The contract of `auto` mode (0.185.0).** In `auto` mode the pipeline stops for a person only when it has a question it cannot answer. It no longer stops a ticket because the ticket is complex. `semi-auto` is the earlier behaviour of both modes: complex tickets wait for a person, a Regression Risk needs an acknowledgement, and a person merges a complex ticket's pull request. `manual` holds every ticket, as before.
 

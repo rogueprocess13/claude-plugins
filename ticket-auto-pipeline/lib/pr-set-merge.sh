@@ -269,8 +269,6 @@ while IFS=$'\t' read -r _psm_r _psm_n _psm_st _psm_b _psm_h _; do
     # The record of the latest review run, through the one check every
     # merge path uses (merge_reviewed_check, branch-resolve.sh), so the
     # control fact is required here too when control facts are on.
-    # `warn-merge` (an old log with no record, D1 option A) does not apply:
-    # a set always recorded a commit per pull request before this change.
     # In --control mode fleetd asked its own fact for each pull request
     # before the call (orchestration.reviewed_check), as for the facts
     # file's other names: the file is not asked here.
@@ -281,7 +279,6 @@ while IFS=$'\t' read -r _psm_r _psm_n _psm_st _psm_b _psm_h _; do
       _psm_rv=$(merge_reviewed_check "$_psm_log" "$_psm_r" "$_psm_n" "$_psm_sha" "$_psm_b" "$_psm_tid") ||
         _psm_rv=REVIEWED_COMMIT_UNRECORDED
     fi
-    [ "$_psm_rv" != warn-merge ] || _psm_rv=REVIEWED_COMMIT_UNRECORDED
     case "$_psm_ms" in
     CLEAN | HAS_HOOKS | UNSTABLE)
       if [ "$_psm_rv" = REVIEWED_HEAD_UNREADABLE ]; then

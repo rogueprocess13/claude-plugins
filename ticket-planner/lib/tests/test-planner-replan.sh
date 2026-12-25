@@ -128,6 +128,29 @@ else
   fail "Regenerate: false everywhere" "flag incorrectly detected"
 fi
 
+echo "--- 1i: proposal.md prose is not the flag; only a Regenerate field line is ---"
+_proposal_flag() { # <init> <proposal line>: prints set|unset
+  planner_state_init "$1" "test proposal prose" >/dev/null
+  mkdir -p "${TMPDIR}/.ticket-auto/initiatives/$1/artifacts"
+  printf '# Proposal\n\n%s\n' "$2" >"${TMPDIR}/.ticket-auto/initiatives/$1/artifacts/proposal.md"
+  if planner_replan_flag_is_set "$1"; then echo set; else echo unset; fi
+}
+_n=0
+while IFS='|' read -r _want _line; do
+  _n=$((_n + 1))
+  _got=$(_proposal_flag "INIT-PROSE${_n}" "$_line")
+  [ "$_got" = "$_want" ] && pass "proposal line '${_line}' → ${_want}" ||
+    fail "proposal line '${_line}'" "flag is ${_got}, want ${_want}"
+done <<'LINES'
+unset|Regenerate the session token when refresh returns true
+unset|We do not regenerate existing tickets unless the feedback flag is true
+unset|Regenerate: false (true only after feedback)
+unset|Regenerate: truely
+set|**Regenerate:** true
+set|- regenerate: TRUE
+set|Regenerate = true (after the first feedback round)
+LINES
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # 2. Regeneration does not modify in-flight tickets
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -141,13 +164,29 @@ else
   fail "no intent files → eligible empty" "got $eligible"
 fi
 
+# The fixtures below are written by the real writers: the planner's
+# write_ticket_manifest at ticket creation, fleet's stamp_ticket_dispatch at
+# dispatch and flow.sh's set_ticket_stage at a transition (all in
+# ticket-auto-pipeline/lib/manifest-write.sh). After `--create` a ticket's
+# manifest is under its epic's folder, here CRE-900.
+source "${LIB_DIR}/planner-plugin-cache.sh"
+# shellcheck source=/dev/null
+source "$(planner_pipeline_lib_path manifest-write.sh)"
+export REPOS_ROOT
+
+# _created_ticket <INIT> <TID> [no-manifest]: the intent file of a created
+# ticket and, unless told otherwise, its manifest as the planner writes it.
+_created_ticket() {
+  local dir="${TMPDIR}/.ticket-auto/initiatives/${1}/.intents"
+  mkdir -p "$dir"
+  printf '{"entity_key":"ticket-%s","entity_type":"ticket","phase":"TicketGen","status":"created","linear_id":"%s"}\n' \
+    "$2" "$2" >"${dir}/ticket-${2}.json"
+  [ "${3:-}" = "no-manifest" ] || write_ticket_manifest "$2" "CRE-900" "feature" '[]' >/dev/null
+}
+
 echo "--- 2b: undispatched backlog tickets are eligible ---"
 init_dir="${TMPDIR}/.ticket-auto/initiatives/INIT-SCOPE"
-mkdir -p "${init_dir}/.intents"
-# Create an intent for a created-but-undispatched ticket
-cat >"${init_dir}/.intents/ticket-CRE-10.json" <<'EOF'
-{"entity_key":"ticket-CRE-10","entity_type":"ticket","phase":"TicketGen","status":"created","linear_id":"CRE-10"}
-EOF
+_created_ticket "INIT-SCOPE" "CRE-10"
 
 eligible=$(planner_replan_eligible_tickets "INIT-SCOPE")
 if echo "$eligible" | jq -e 'length == 1' >/dev/null 2>&1; then
@@ -156,18 +195,12 @@ else
   fail "undispatched created ticket → eligible" "got $eligible"
 fi
 
-echo "--- 2c: dispatched ticket (in spawn queue) is excluded ---"
-# Simulate a ticket in the spawn queue
-spawn_dir="${TMPDIR}/.ticket-auto/spawn-queue"
-mkdir -p "$spawn_dir"
-echo '{"tid":"CRE-11","generation":1}' >"${spawn_dir}/queue.jsonl"
-
-cat >"${init_dir}/.intents/ticket-CRE-11.json" <<'EOF'
-{"entity_key":"ticket-CRE-11","entity_type":"ticket","phase":"TicketGen","status":"created","linear_id":"CRE-11"}
-EOF
+echo "--- 2c: dispatched ticket (dispatch stamp in its manifest) is excluded ---"
+_created_ticket "INIT-SCOPE" "CRE-11"
+stamp_ticket_dispatch "CRE-11"
 
 eligible=$(planner_replan_eligible_tickets "INIT-SCOPE")
-# CRE-11 should be excluded (in spawn queue), only CRE-10 remains
+# CRE-11 should be excluded (dispatched), only CRE-10 remains
 if echo "$eligible" | jq -e 'length == 1' >/dev/null 2>&1; then
   if echo "$eligible" | jq -e '.[0] == "ticket-CRE-10"' >/dev/null 2>&1; then
     pass "dispatched ticket CRE-11 excluded → only CRE-10 eligible"
@@ -178,17 +211,13 @@ else
   fail "dispatched ticket excluded → 1 remaining" "got count=$(echo "$eligible" | jq length)"
 fi
 
-echo "--- 2d: in-progress ticket (has pipeline dir) is excluded ---"
-# Simulate a ticket with an active pipeline directory
-pipeline_dir="${TMPDIR}/.ticket-auto/pipelines/CRE-12--test-feature"
-mkdir -p "$pipeline_dir"
-
-cat >"${init_dir}/.intents/ticket-CRE-12.json" <<'EOF'
-{"entity_key":"ticket-CRE-12","entity_type":"ticket","phase":"TicketGen","status":"created","linear_id":"CRE-12"}
-EOF
+echo "--- 2d: in-progress ticket (manifest stage past Backlog) is excluded ---"
+# A ticket a person started by hand: never dispatched, stage moved on.
+_created_ticket "INIT-SCOPE" "CRE-12"
+set_ticket_stage "CRE-12" "In Progress"
 
 eligible=$(planner_replan_eligible_tickets "INIT-SCOPE")
-# CRE-11 (dispatched) and CRE-12 (pipeline) excluded, only CRE-10 remains
+# CRE-11 (dispatched) and CRE-12 (in progress) excluded, only CRE-10 remains
 if echo "$eligible" | jq -e 'length == 1' >/dev/null 2>&1; then
   if echo "$eligible" | jq -e '.[0] == "ticket-CRE-10"' >/dev/null 2>&1; then
     pass "in-progress ticket CRE-12 excluded → only CRE-10 eligible"
@@ -214,27 +243,75 @@ fi
 
 echo "--- 2f: all tickets in-flight → eligible is empty ---"
 planner_state_init "INIT-ALL-FLIGHT" "all in flight"
-init_dir="${TMPDIR}/.ticket-auto/initiatives/INIT-ALL-FLIGHT"
-mkdir -p "${init_dir}/.intents"
-
-# All tickets are either dispatched or in progress
 for i in 20 21 22; do
-  cat >"${init_dir}/.intents/ticket-CRE-${i}.json" <<EOF
-{"entity_key":"ticket-CRE-${i}","entity_type":"ticket","phase":"TicketGen","status":"created","linear_id":"CRE-${i}"}
-EOF
+  _created_ticket "INIT-ALL-FLIGHT" "CRE-${i}"
 done
-# CRE-20: in pipeline (in progress)
-mkdir -p "${TMPDIR}/.ticket-auto/pipelines/CRE-20--feature-a"
-# CRE-21: in spawn queue (dispatched)
-echo '{"tid":"CRE-21","generation":1}' >>"${spawn_dir}/queue.jsonl"
-# CRE-22: also in spawn queue
-echo '{"tid":"CRE-22","generation":1}' >>"${spawn_dir}/queue.jsonl"
+# CRE-20: merged and Done, dispatched long ago
+stamp_ticket_dispatch "CRE-20"
+set_ticket_stage "CRE-20" "Done"
+# CRE-21: dispatched, not started yet
+stamp_ticket_dispatch "CRE-21"
+# CRE-22: in review
+set_ticket_stage "CRE-22" "Review"
 
 eligible=$(planner_replan_eligible_tickets "INIT-ALL-FLIGHT")
 if [ "$eligible" = "[]" ]; then
   pass "all tickets in-flight → eligible is empty"
 else
   fail "all tickets in-flight → eligible empty" "got $eligible"
+fi
+
+echo "--- 2g: a ticket id that is the start of a dispatched one stays eligible ---"
+planner_state_init "INIT-PREFIX" "id prefix"
+_created_ticket "INIT-PREFIX" "CRE-1"
+set_ticket_stage "CRE-1" "Backlog"
+_created_ticket "INIT-PREFIX" "CRE-19"
+stamp_ticket_dispatch "CRE-19"
+
+eligible=$(planner_replan_eligible_tickets "INIT-PREFIX")
+if [ "$(echo "$eligible" | jq -c .)" = '["ticket-CRE-1"]' ]; then
+  pass "CRE-19 dispatched, CRE-1 in Backlog → only CRE-1 eligible"
+else
+  fail "CRE-19 dispatched, CRE-1 in Backlog" "got $eligible"
+fi
+
+echo "--- 2h: a created ticket with no readable manifest is not eligible ---"
+# Nothing shows that it is still in Backlog and not dispatched.
+planner_state_init "INIT-NOMANIFEST" "no manifest"
+_created_ticket "INIT-NOMANIFEST" "CRE-40" no-manifest
+_created_ticket "INIT-NOMANIFEST" "CRE-41"
+printf '{not json' >"$(get_ticket_manifest_path "CRE-41")"
+
+eligible=$(planner_replan_eligible_tickets "INIT-NOMANIFEST" 2>/dev/null)
+if [ "$eligible" = "[]" ]; then
+  pass "no manifest and a malformed manifest → not eligible"
+else
+  fail "no manifest and a malformed manifest → not eligible" "got $eligible"
+fi
+
+echo "--- 2i: the manifest reader is loaded by the function itself ---"
+# A caller that sourced planner-replan.sh alone, as the header allows.
+eligible=$(
+  unset -f get_ticket_manifest_field planner_pipeline_lib_path
+  planner_replan_eligible_tickets "INIT-PREFIX"
+)
+if [ "$(echo "$eligible" | jq -c .)" = '["ticket-CRE-1"]' ]; then
+  pass "reader not loaded yet → loaded, same answer"
+else
+  fail "reader not loaded yet → loaded, same answer" "got $eligible"
+fi
+
+echo "--- 2j: no manifest reader installed → nothing is eligible, exit 1 ---"
+rc=0
+eligible=$(
+  unset -f get_ticket_manifest_field
+  planner_pipeline_lib_path() { return 1; }
+  planner_replan_eligible_tickets "INIT-PREFIX" 2>/dev/null
+) || rc=$?
+if [ "$eligible" = "[]" ] && [ "$rc" -eq 1 ]; then
+  pass "no reader → [] and exit 1"
+else
+  fail "no reader → [] and exit 1" "got rc=$rc $eligible"
 fi
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -323,6 +400,53 @@ if [ "$per_ticket_count" = "1" ]; then
   pass "tickets without confidence_predicted filtered out (count=$per_ticket_count)"
 else
   fail "tickets without confidence_predicted filtered" "got count=$per_ticket_count"
+fi
+
+echo "--- 3h: feedback files as fleet-feedback.sh writes them ---"
+# One object per file: {initiative_id, rundate, tickets: [...], summary}. Each
+# tickets entry is the pipeline's planner-feedback payload plus source_tid and
+# source_iso; it has no ticket_id field.
+planner_state_init "INIT-FLEETFB" "fleet feedback shape"
+init_dir="${TMPDIR}/.ticket-auto/initiatives/INIT-FLEETFB"
+mkdir -p "${init_dir}/feedback"
+_fleet_feedback_file() {
+  jq -n --arg rundate "$1" --argjson tickets "$2" '{
+    initiative_id: "INIT-FLEETFB", rundate: $rundate, tickets: $tickets,
+    summary: {total_tickets: ($tickets | length), avg_confidence_actual: 0.4, drift_count: ($tickets | length),
+      services_touched: [], readiness_gaps: {gate_stop_count: 0, gate_stop_codes: {}, verify_no_test_user_count: 0, affected_tickets: []}}
+  }'
+}
+_fleet_feedback_file "2026-01-01" '[
+  {"confidence_predicted":0.9,"confidence_actual":0.4,"outcome":"Rough","corrections_count":3,"files_changed":4,"services_touched":["api"],"decision_drift":"significant","source_tid":"CRE-31","source_iso":"2026-01-01T10:00:00Z"},
+  {"confidence_predicted":0.9,"confidence_actual":0.4,"outcome":"Hard","corrections_count":2,"files_changed":2,"services_touched":[],"decision_drift":"significant","source_tid":"CRE-32","source_iso":"2026-01-01T11:00:00Z"}
+]' >"${init_dir}/feedback/2026-01-01.json"
+_fleet_feedback_file "2026-01-02" '[
+  {"confidence_predicted":0.9,"confidence_actual":0.4,"outcome":"Rough","corrections_count":1,"files_changed":1,"services_touched":[],"decision_drift":"significant","source_tid":"CRE-33","source_iso":"2026-01-02T10:00:00Z"}
+]' >"${init_dir}/feedback/2026-01-02.json"
+
+drift=$(planner_drift_compute "$(planner_feedback_read_all "INIT-FLEETFB")")
+if echo "$drift" | jq -e '.aggregate.drift_count == 3 and .aggregate.systematic_overconfidence == true' >/dev/null 2>&1; then
+  pass "fleet feedback files → every tickets entry counted, systematic_overconfidence = true"
+else
+  fail "fleet feedback files → drift counted" "got $(echo "$drift" | jq -c '.aggregate')"
+fi
+
+echo "--- 3i: a fleet tickets entry is named by its source_tid ---"
+ids=$(echo "$drift" | jq -c '[.per_ticket[].ticket_id] | sort')
+if [ "$ids" = '["CRE-31","CRE-32","CRE-33"]' ]; then
+  pass "per_ticket ids come from source_tid"
+else
+  fail "per_ticket ids come from source_tid" "got $ids"
+fi
+
+echo "--- 3j: a fleet feedback file with no tickets → a zero aggregate, not empty output ---"
+# fleet-feedback.sh writes such a file for an initiative that has readiness
+# gaps and no planner-feedback entry.
+drift=$(planner_drift_compute "[$(_fleet_feedback_file "2026-01-03" '[]')]")
+if echo "$drift" | jq -e '.per_ticket == [] and .aggregate.drift_count == 0 and .aggregate.systematic_overconfidence == false' >/dev/null 2>&1; then
+  pass "no tickets entries → per_ticket [] and drift_count 0"
+else
+  fail "no tickets entries → zero aggregate" "got '${drift}'"
 fi
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -568,6 +692,95 @@ if planner_replan_validate_deps "INIT-RVNONE" 2>/dev/null; then
   pass "no specs → validate_deps returns 0"
 else
   fail "no specs → validate_deps returns 0" "returned non-zero"
+fi
+
+# ── 8. Replan mode is wired: SKILL.md reads references/replan.md, whose
+# steps call this file's functions ────────────────────────────────────────
+echo "--- 8a: SKILL.md reads the replan reference behind the mode condition ---"
+SKILL_MD="${PLUGIN_ROOT}/skills/ticket-planner/SKILL.md"
+REPLAN_REF="${PLUGIN_ROOT}/skills/ticket-planner/references/replan.md"
+cond=$(grep -nF 'references/replan.md' "$SKILL_MD" | grep -F 'planner-skill-ref.sh" ticket-planner references/replan.md' | head -1 || true)
+stub=$(grep -n '^### 6\. Replan mode' "$SKILL_MD" | head -1 | cut -d: -f1 || true)
+if [ -f "$REPLAN_REF" ] && [[ "$cond" == *'`replan`'* ]] && [[ "$cond" == *'Read the printed path in full'* ]] &&
+  [[ "$cond" == *'exits non-zero'* ]] && [ -n "$stub" ] && [ "${cond%%:*}" -lt "$stub" ] &&
+  sed -n "$((stub + 1)),$((stub + 3))p" "$SKILL_MD" | grep -q '^Moved to `references/replan.md`'; then
+  pass "condition, resolver call, full read and hard stop come before the step 6 stub"
+else
+  fail "SKILL.md conditional read of references/replan.md" "cond='${cond}' stub=${stub}"
+fi
+if grep -qiE 'spawn queue|Identify undispatched Backlog tickets' "$SKILL_MD" "$REPLAN_REF" 2>/dev/null; then
+  fail "no prose replan steps and no spawn queue wording are left" "$(grep -niE 'spawn queue|Identify undispatched Backlog tickets' "$SKILL_MD" "$REPLAN_REF" | head -3)"
+else
+  pass "no prose replan steps and no spawn queue wording are left"
+fi
+
+echo "--- 8b: planner-skill-ref.sh resolves the reference and refuses to leave the skill ---"
+got=$(bash "${LIB_DIR}/planner-skill-ref.sh" ticket-planner references/replan.md 2>/dev/null) && rc=0 || rc=$?
+if [ "$rc" -eq 0 ] && [ -f "$got" ] && cmp -s "$got" "$REPLAN_REF"; then
+  pass "prints the path of this checkout's references/replan.md"
+else
+  fail "planner-skill-ref.sh resolves the reference" "rc=$rc got='$got'"
+fi
+got=$(bash "${LIB_DIR}/planner-skill-ref.sh" ticket-planner references/absent.md 2>/dev/null) && rc=0 || rc=$?
+[ "$rc" -eq 1 ] && [ -z "$got" ] && pass "a file that does not exist: rc 1, nothing printed" || fail "absent reference" "rc=$rc got='$got'"
+for bad in "../x.md" "/etc/passwd" ""; do
+  got=$(bash "${LIB_DIR}/planner-skill-ref.sh" ticket-planner "$bad" 2>/dev/null) && rc=0 || rc=$?
+  [ "$rc" -eq 2 ] && [ -z "$got" ] && pass "refuses file '${bad}' (rc 2)" || fail "refuses file '${bad}'" "rc=$rc got='$got'"
+done
+
+echo "--- 8c: the reference's first step runs this file's functions ---"
+# _ref_block <n>: the n-th ```bash block of the reference.
+_ref_block() {
+  awk -v want="$1" '
+    /^```bash$/ { n++; on = (n == want); next }
+    /^```$/ { on = 0 }
+    on { print }' "$REPLAN_REF" 2>/dev/null
+}
+step_a=$(_ref_block 1)
+missing=""
+for fn in planner_replan_flag_is_set planner_feedback_status planner_feedback_read_all planner_drift_compute \
+  planner_readiness_gaps_compute planner_replan_eligible_tickets; do
+  grep -qF "$fn" <<<"$step_a" || missing+=" $fn"
+done
+step_c=$(_ref_block 2)
+for fn in planner_replan_validate_deps planner_replan_record; do
+  grep -qF "$fn" <<<"$step_c" || missing+=" $fn"
+done
+if [ -z "$missing" ] && grep -qF 'source "${PLUGIN_ROOT}/lib/planner-replan.sh"' <<<"$step_a"; then
+  pass "the reference sources planner-replan.sh and names every function it needs"
+else
+  fail "functions named in the reference" "missing:${missing:- none (no source line)}"
+fi
+
+_run_step_a() {
+  printf '%s\n' "${step_a//<INIT_ID>/$1}" |
+    REPOS_ROOT="$TMPDIR" PLUGIN_ROOT="$PLUGIN_ROOT" bash -s 2>/dev/null
+}
+planner_state_init "INIT-REFOFF" "replan reference, no flag"
+out=$(_run_step_a "INIT-REFOFF") || true
+if [ "$out" = "REPLAN=refused: INIT-REFOFF has no Regenerate flag" ]; then
+  pass "no Regenerate flag: refused, no feedback read"
+else
+  fail "no Regenerate flag: refused" "$out"
+fi
+
+planner_state_init "INIT-REFON" "replan reference"
+planner_replan_flag_set "INIT-REFON" >/dev/null
+_created_ticket "INIT-REFON" "CRE-70"
+_created_ticket "INIT-REFON" "CRE-71"
+stamp_ticket_dispatch "CRE-71"
+_created_ticket "INIT-REFON" "CRE-72" no-manifest
+mkdir -p "${TMPDIR}/.ticket-auto/initiatives/INIT-REFON/feedback"
+echo '[{"ticket_id":"CRE-70","confidence_predicted":0.9,"confidence_actual":0.5,"outcome":"Hard"}]' \
+  >"${TMPDIR}/.ticket-auto/initiatives/INIT-REFON/feedback/2026-03-01.json"
+out=$(_run_step_a "INIT-REFON") || true
+if grep -qx 'ELIGIBLE=\["ticket-CRE-70"\]' <<<"$out" && grep -qx 'FEEDBACK_FILES=1' <<<"$out" &&
+  [ "$(sed -n 's/^DRIFT=//p' <<<"$out" | jq -r '.aggregate.systematic_overconfidence')" = "true" ] &&
+  [ "$(sed -n 's/^DRIFT=//p' <<<"$out" | jq -r '.per_ticket[0].ticket_id')" = "CRE-70" ] &&
+  grep -q '^READINESS_GAPS={' <<<"$out" && grep -q '^FEEDBACK_STATUS={"status":"present"' <<<"$out"; then
+  pass "flag set: drift, readiness gaps and the one undispatched Backlog ticket come from bash"
+else
+  fail "the reference's first step" "$out"
 fi
 
 echo ""

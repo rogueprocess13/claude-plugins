@@ -22,13 +22,18 @@ nothing. Exit 0: done. 1: the store could not be read or written. 2: usage.
 3: a fleetd runs on this store, or it is not known whether one does. 4: there
 is no store in this directory, so nothing was looked at: is the path right?
 
-Do not start fleetd meanwhile: it would find its lock taken and stop.
+Do not start fleetd meanwhile: it would find its lock taken and stop. That
+holds wherever its pidfile is: this command holds the lock of the store
+(`store.lock_path`, a file beside the store) while it writes, and a fleetd
+holds that lock for as long as it runs. A fleetd from before that lock is
+found by its pidfile or its switch file only.
 """
 
 import argparse
 import errno
 import fcntl
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -37,8 +42,10 @@ if __package__ in (None, ''):  # run by its path
 
 from fleetd import assurance  # noqa: E402
 from fleetd import control_state  # noqa: E402
+from fleetd import spawn_backend  # noqa: E402
 from fleetd import spawn_hold  # noqa: E402
 from fleetd import store  # noqa: E402
+from fleetd import worker_file  # noqa: E402
 
 OK, FAILED, USAGE, RUNNING, NO_STORE = 0, 1, 2, 3, 4
 
@@ -74,6 +81,53 @@ def take(path, locks):
         return True
     except OSError:
         return False
+
+
+def named(state_dir, environ=None):
+    """The switch file that names the running fleetd of this directory, or
+    None. A fleetd writes it at start whatever its pidfile is
+    (`Supervisor.queue_waits_switch_write`), so it also tells of one whose
+    lock is at none of the places of `pidfiles`: started with `--pidfile`,
+    or with `FLEETD_PIDFILE` in its own environment only. Running: the pid
+    it names has the start time it names. A file that cannot be looked at,
+    or whose place cannot be worked out, counts as naming one. No file, or
+    one a stopped fleetd left: None. A fleetd older than the switch file
+    (0.139.16) writes none."""
+    try:
+        path = control_state.path('queue-waits-switch', str(state_dir),
+                                  environ)
+        read = worker_file.read_one_shot_path(str(path), limit=256)
+    except Exception:  # noqa: BLE001 - not known
+        return 'its switch file'
+    if not read.ok:
+        return None if read.reason == worker_file.ABSENT else path
+    values = {}
+    for line in read.data.decode('ascii', 'replace').splitlines():
+        name, sep, value = line.partition('=')
+        if sep and name in ('FLEETD_PID', 'FLEETD_START'):
+            values.setdefault(name, value)
+    pid, start = values.get('FLEETD_PID', ''), values.get('FLEETD_START', '')
+    if not (re.fullmatch(r'[1-9][0-9]{0,9}', pid)
+            and re.fullmatch(r'[0-9]{1,20}', start)):
+        return None
+    return path if spawn_backend.read_start_ticks(pid) == int(start) else None
+
+
+def take_store(state_dir, dry_run, locks):
+    """Hold the lock of this directory's store (`store.lock_path`) until
+    the caller closes `locks`. A running fleetd holds it whatever its
+    pidfile is, and one that starts meanwhile stops on it. False when it is
+    held, or the file cannot be looked at. A dry run only looks, as `take`
+    does, and makes no file."""
+    path = store.lock_path(state_dir)
+    if dry_run:
+        return take(path, locks)
+    from fleetd import supervisor  # only here
+    lock = supervisor.StoreLock(path)
+    if lock.take():
+        return False
+    locks.append(lock.hold_fd)
+    return True
 
 
 def _say(text):
@@ -132,9 +186,17 @@ def _clear(args, environ, locks, deployment=None):
         if not take(path, locks):
             _say(f'fleetd runs, or it is not known ({path}). Stop it first')
             return RUNNING
+    switch = named(args.state_dir, environ)
+    if switch:
+        _say(f'fleetd runs, or it is not known ({switch}). Stop it first')
+        return RUNNING
     if not store.store_path(args.state_dir).is_file():
         _say(f'no store in {args.state_dir}: nothing was cleared')
         return NO_STORE
+    if not take_store(args.state_dir, args.dry_run, locks):
+        _say(f'fleetd runs, or it is not known '
+             f'({store.lock_path(args.state_dir)}). Stop it first')
+        return RUNNING
     try:
         with store.FleetStore(store.store_path(args.state_dir),
                               read_only=args.dry_run) as db:

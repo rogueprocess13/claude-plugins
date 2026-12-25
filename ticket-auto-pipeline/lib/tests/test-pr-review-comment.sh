@@ -356,11 +356,237 @@ test_printed_threshold_carries_to_render_and_notes() {
   [ "$(grep -c '(note) |' "$d/default.md")" != "$notes" ]
 }
 
+# ── fetch: whose review comment counts ──────────────────────────────────────
+
+# _gh_stub <dir> — a gh that answers `api user` with the file `login` (fails
+# when it is absent) and `pr view … --json comments` with the file `comments`
+# (fails when it is absent), and records every call.
+_gh_stub() {
+  mkdir -p "$1/bin"
+  cat >"$1/bin/gh" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$1/gh.calls"
+case "\$1 \$2" in
+"api user") [ -f "$1/login" ] && cat "$1/login" ;;
+"pr view") [ -f "$1/comments" ] && cat "$1/comments" ;;
+*) exit 1 ;;
+esac
+STUB
+  chmod +x "$1/bin/gh"
+  : >"$1/gh.calls"
+}
+
+# _comment <login> <association> <body file> — one comment object.
+_comment() {
+  jq -n --arg l "$1" --arg a "$2" --rawfile b "$3" \
+    '{author: {login: $l}, authorAssociation: $a, body: $b}'
+}
+
+_fetch() { # <dir> [args...]; stdout: the bodies, stderr to <dir>/err
+  local d="$1"
+  shift
+  PATH="$d/bin:$PATH" bash "$PRC" fetch "$@" 2>"$d/err"
+}
+
+test_fetch_keeps_the_review_of_a_trusted_account_only() {
+  local d parsed rc=0
+  d=$(mktemp -d -p "$T")
+  _gh_stub "$d"
+  echo pipeline-bot >"$d/login"
+  echo 'looks fine to me' >"$d/plain.md"
+  # The pipeline's own review found gaps; a later comment with the same
+  # heading from an account with no role on the repository says "pass".
+  jq -n --argjson a "$(_comment pipeline-bot NONE "$FX/comment-gaps-v2.md")" \
+    --argjson b "$(_comment drive-by NONE "$FX/comment-pass-v2.md")" \
+    --argjson c "$(_comment owner1 OWNER "$d/plain.md")" \
+    '{comments: [$a, $b, $c]}' >"$d/comments"
+  parsed=$(_fetch "$d" 12 --repo acme/app | bash "$PRC" parse) || return 1
+  grep -qx 'VERDICT=gaps' <<<"$parsed" || return 1
+  [ "$(grep -c 'left out 1 comment' "$d/err")" = 1 ] || return 1
+  grep -qx 'pr view 12 --repo acme/app --json comments' "$d/gh.calls" || return 1
+
+  # Only the untrusted one: nothing is printed, so parse finds no review.
+  jq -n --argjson b "$(_comment drive-by CONTRIBUTOR "$FX/comment-pass-v2.md")" \
+    '{comments: [$b]}' >"$d/comments"
+  [ -z "$(_fetch "$d" 12 --repo acme/app)" ] || return 1
+  _fetch "$d" 12 --repo acme/app | bash "$PRC" parse >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 1 ]
+}
+
+test_fetch_trusts_the_own_login_actions_and_the_three_associations() {
+  local d who assoc want out
+  d=$(mktemp -d -p "$T")
+  _gh_stub "$d"
+  echo pipeline-bot >"$d/login"
+  while read -r who assoc want; do
+    jq -n --argjson a "$(_comment "$who" "$assoc" "$FX/comment-pass-v2.md")" \
+      '{comments: [$a]}' >"$d/comments"
+    # Not piped into `grep -q`: under pipefail its early exit can end the
+    # writer with SIGPIPE, which would read as "left out".
+    out=$(_fetch "$d" 7 --repo acme/app) || return 1
+    if grep -q '^## Ticket alignment review' <<<"$out"; then
+      [ "$want" = kept ] || { echo "  $who/$assoc was kept" >&2 && return 1; }
+    else
+      [ "$want" = left-out ] || { echo "  $who/$assoc was left out" >&2 && return 1; }
+    fi
+  done <<'ROWS'
+pipeline-bot NONE kept
+github-actions[bot] NONE kept
+someone OWNER kept
+someone MEMBER kept
+someone COLLABORATOR kept
+someone CONTRIBUTOR left-out
+someone FIRST_TIME_CONTRIBUTOR left-out
+someone NONE left-out
+ROWS
+  # No own login known (the `gh api user` call failed): an author with no
+  # login is not "the own login"; the associations still count.
+  rm -f "$d/login"
+  jq -n --rawfile b "$FX/comment-pass-v2.md" \
+    '{comments: [{author: null, authorAssociation: "NONE", body: $b},
+                 {author: {login: ""}, authorAssociation: "NONE", body: $b}]}' >"$d/comments"
+  [ -z "$(_fetch "$d" 7 --repo acme/app)" ] || return 1
+  jq -n --argjson a "$(_comment someone MEMBER "$FX/comment-pass-v2.md")" \
+    '{comments: [$a]}' >"$d/comments"
+  out=$(_fetch "$d" 7 --repo acme/app) || return 1
+  grep -q '^## Ticket alignment review' <<<"$out"
+}
+
+test_fetch_fails_closed() {
+  local d rc=0 out a
+  d=$(mktemp -d -p "$T")
+  _gh_stub "$d"
+  echo pipeline-bot >"$d/login"
+  # gh fails: exit 1, nothing printed.
+  out=$(_fetch "$d" 12 --repo acme/app) || rc=$?
+  [ "$rc" = 1 ] && [ -z "$out" ] || return 1
+  # An answer that is no JSON: the same.
+  echo 'not json' >"$d/comments"
+  rc=0
+  out=$(_fetch "$d" 12 --repo acme/app) || rc=$?
+  [ "$rc" = 1 ] && [ -z "$out" ] || return 1
+  # A pull request that is no number, a repository that is no owner/repo, or
+  # no repository: usage, and gh is never asked.
+  : >"$d/gh.calls"
+  for a in "x12 --repo acme/app" "12 --repo acme" "12 --repo -x/y" "12" "--repo acme/app"; do
+    rc=0
+    # shellcheck disable=SC2086 # the words of one case
+    _fetch "$d" $a >/dev/null || rc=$?
+    [ "$rc" = 2 ] || { echo "  '$a' exited $rc" >&2 && return 1; }
+  done
+  [ ! -s "$d/gh.calls" ]
+}
+
+# ── post: the comment is posted, or the run says it was not ─────────────────
+
+# _post_stub <dir> <failures> — a gh whose `api …/comments` call fails the
+# first <failures> times, and a sleep that only records its argument.
+_post_stub() {
+  mkdir -p "$1/bin"
+  echo "$2" >"$1/fail-left"
+  cat >"$1/bin/gh" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$1/gh.calls"
+n=\$(cat "$1/fail-left")
+if [ "\$n" -gt 0 ]; then
+  echo \$((n - 1)) >"$1/fail-left"
+  echo "HTTP 502" >&2
+  exit 1
+fi
+echo '{"id": 1}'
+STUB
+  printf '#!/usr/bin/env bash\necho "$1" >>"%s/sleeps"\n' "$1" >"$1/bin/sleep"
+  chmod +x "$1/bin/gh" "$1/bin/sleep"
+  : >"$1/gh.calls"
+  : >"$1/sleeps"
+  : >"$1/log"
+  cp "$FX/comment-gaps-v2.md" "$1/body.md"
+}
+
+_post() { # <dir> <verdict> [more args]
+  local d="$1" v="$2"
+  shift 2
+  PATH="$d/bin:$PATH" bash "$PRC" post --repo acme/app --pr 12 --body "$d/body.md" \
+    --verdict "$v" --log-file "$d/log" "$@" >"$d/out" 2>"$d/err"
+}
+
+test_post_posts_once_when_the_call_works() {
+  local d
+  d=$(mktemp -d -p "$T")
+  _post_stub "$d" 0
+  _post "$d" gaps || return 1
+  [ "$(wc -l <"$d/gh.calls")" = 1 ] || return 1
+  grep -qx "api repos/acme/app/issues/12/comments -F body=@$d/body.md" "$d/gh.calls" || return 1
+  [ ! -s "$d/log" ] && [ ! -s "$d/sleeps" ]
+}
+
+test_post_tries_three_times() {
+  local d
+  d=$(mktemp -d -p "$T")
+  _post_stub "$d" 2
+  _post "$d" gaps || return 1
+  [ "$(wc -l <"$d/gh.calls")" = 3 ] && [ "$(wc -l <"$d/sleeps")" = 2 ] && [ ! -s "$d/log" ]
+}
+
+# pr-iterate reads the gaps from the comment: with no comment the run stops.
+test_post_that_failed_stops_a_gaps_review() {
+  local d rc=0
+  d=$(mktemp -d -p "$T")
+  _post_stub "$d" 9
+  _post "$d" gaps || rc=$?
+  [ "$rc" = 1 ] || return 1
+  [ "$(wc -l <"$d/gh.calls")" = 3 ] || return 1
+  [ "$(grep -c '|PR-REVIEW|post-findings|fail|comment not posted' "$d/log")" = 1 ] || return 1
+  [ "$(wc -l <"$d/log")" = 1 ] && grep -q 'not posted' "$d/err"
+}
+
+# With a passed review the verdict is in the log and nothing reads the
+# comment: the run goes on, and says so.
+test_post_that_failed_does_not_stop_a_passed_review() {
+  local d
+  d=$(mktemp -d -p "$T")
+  _post_stub "$d" 9
+  _post "$d" pass || return 1
+  [ "$(wc -l <"$d/gh.calls")" = 3 ] || return 1
+  [ "$(grep -c '|META|pr-review-comment|warn|comment not posted' "$d/log")" = 1 ] || return 1
+  ! grep -q '|fail|' "$d/log" && grep -q 'not posted' "$d/err"
+}
+
+test_post_refuses_bad_input_without_a_call() {
+  local d rc
+  d=$(mktemp -d -p "$T")
+  _post_stub "$d" 0
+  rc=0
+  _post "$d" maybe || rc=$?
+  [ "$rc" = 2 ] || return 1
+  rc=0
+  PATH="$d/bin:$PATH" bash "$PRC" post --repo acme/app --pr 12 --body "$d/none.md" --verdict gaps >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 2 ] || return 1
+  : >"$d/empty.md"
+  rc=0
+  PATH="$d/bin:$PATH" bash "$PRC" post --repo acme/app --pr 12 --body "$d/empty.md" --verdict gaps >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 2 ] || return 1
+  rc=0
+  PATH="$d/bin:$PATH" bash "$PRC" post --repo "acme/app --x" --pr 12 --body "$d/body.md" --verdict gaps >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 2 ] || return 1
+  rc=0
+  PATH="$d/bin:$PATH" bash "$PRC" post --repo acme/app --pr 1x --body "$d/body.md" --verdict gaps >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 2 ] && [ ! -s "$d/gh.calls" ]
+}
+
+test_review_skill_posts_through_the_script() {
+  local review="$PLUGIN_DIR/skills/ticket-pr-review/SKILL.md"
+  grep -q 'pr-review-comment.sh" post' "$review" &&
+    ! grep -q 'gh api "repos/.*/comments"' "$review"
+}
+
 test_skills_use_the_script() {
   local review="$PLUGIN_DIR/skills/ticket-pr-review/SKILL.md"
   local iterate="$PLUGIN_DIR/skills/ticket-pr-iterate/SKILL.md"
   grep -q 'pr-review-comment.sh" render' "$review" &&
     grep -q 'pr-review-comment.sh" parse' "$iterate" &&
+    grep -q 'pr-review-comment.sh" fetch' "$iterate" &&
+    ! grep -q 'gh pr view.*--json comments' "$iterate" &&
     ! grep -q '^## Ticket alignment review' "$review"
 }
 

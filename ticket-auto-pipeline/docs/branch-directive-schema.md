@@ -34,7 +34,7 @@ The directive is **advisory by absence, binding by presence**. A parent without 
 | `Base` | string | Yes | The base branch the integration branch was created from. Must match the same branch-name charset rule. Example: `develop`. |
 | `Merge Policy` | enum | Yes | `manual` — in `semi-auto` and `manual` mode, a person merges each child's pull request. `on-all-children-done` — integration PR is created when all child tickets reach Done; merge is still manual (auto-merge is never permitted for integration branches). In `auto` mode, whatever the policy, the pipeline merges a child's pull request into the epic branch after review and CI (see "Epic children in `auto` mode" below). The epic's own pull request into Base is always a person's merge. |
 | `Sync Policy` | enum | Yes | `rebase-on-base-change` — the integration branch is rebased onto Base when Base advances. `none` — no automatic sync; conflicts surface at PR time. |
-| `UAT Policy` | enum | **No** | Where acceptance happens. `per-ticket` (default when the field is absent) — each child is accepted individually, so a passing PR review routes `Review → UAT`. `epic` — acceptance happens once, on the epic itself, so a passing PR review routes `Review → Done`. See below. |
+| `UAT Policy` | enum | **No** | Where acceptance happens. `per-ticket` (default when the field is absent) — each child is accepted individually, so a passing PR review routes `Review → UAT`. `epic` — acceptance happens once, on the epic itself, so a child goes `Review → Done` with no UAT step, once its pull request is merged. See below. |
 | `Created` | ISO 8601 | Yes | When the directive was created. Example: `2026-07-25T10:00:00Z`. |
 
 ## UAT Policy
@@ -51,7 +51,9 @@ never integrates, and the epic-level UAT that would release the original child n
 Declaring `**UAT Policy:** epic` moves acceptance to the epic issue:
 
 - A child whose PR review passes transitions `Review → Done` rather than `Review → UAT`, so the
-  dependency chain keeps moving. `Done` here means *code-complete, reviewed, merged to the epic
+  dependency chain keeps moving. The move to `Done` happens when `merge-poll.sh` sees the merge
+  (at the end of the run that merged it, or in fleetd's sweep); until then the child is in
+  `Review`, marked reviewed. `Done` here means *code-complete, reviewed, merged to the epic
   branch* — which is precisely everything that can be verified about one child of such an epic.
   When the PR is left for a human merge (`Merge Policy` outside `auto` mode, or autonomy
   `manual`), or for the pipeline's own merge under the epic-child rule below, the child is
@@ -133,6 +135,8 @@ Schema-Version tolerance ensures forward compatibility: a future version higher 
 ## Directive Placement
 
 The `## Branch Directive` block lives **only on the parent epic**. It is never copied into child ticket bodies. This prevents silent desynchronization: if the directive were copied and the epic later edited, every child would carry a stale copy with no arbiter to detect the drift. Children resolve the directive at pipeline start from the epic's manifest, which is written once, when the epic is created (`manifest-backfill.sh` skips an epic already stamped `dispatch: true`); a later edit of the description does not reach them.
+
+An edit of **Branch** after work has started splits the epic: children already merged stay on the old branch and later children target the new one, so the integration pull request opens without the earlier work. `ensure_epic_branch` prints one stderr line when the description's branch differs from the one the epic manifest held (`epic-branch: epic <ID> Branch changed from '<old>' to '<new>': ...`) and then refreshes the manifest as before; it does not refuse. With `FLEET_CONTROL_FACTS` on, a looser directive change also holds the epic's children until a person confirms it (`fleet-directive-confirm.sh`).
 
 ## Examples
 

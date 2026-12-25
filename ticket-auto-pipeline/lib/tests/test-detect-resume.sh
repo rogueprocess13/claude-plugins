@@ -969,6 +969,53 @@ test_reapprove_passed_resumes_at_reimplement() {
   [ "$(_field "$out" RESUME_STEP)" = "STEP_4" ]
 }
 
+test_reapprove_passed_then_reimplemented_resumes_at_rereview() {
+  # The re-implement and its verify ran after the reapprove pass: the next
+  # step is the re-review, not one more implement.
+  local out rc=0
+  out=$(_detect_resume_with_log "RA-2" \
+    "2026-07-05T10:00:00Z|META|schema|info|1" \
+    "2026-07-05T10:00:01Z|GATE|gate|done|approved" \
+    "2026-07-05T10:00:02Z|IMPLEMENT|implement|done|Smooth" \
+    "2026-07-05T10:00:03Z|VERIFY|verify|done|PASS" \
+    "2026-07-05T10:00:04Z|PR-REVIEW|pr-review|done|WARN" \
+    "2026-07-05T10:00:05Z|GATE|reapprove|done|" \
+    "2026-07-05T10:00:06Z|IMPLEMENT|implement|done|Smooth" \
+    "2026-07-05T10:00:07Z|VERIFY|verify|done|PASS")
+  [ "$(_field "$out" RESUME_STEP)" = "STEP_4_6" ] || {
+    echo "  implemented and verified after the pass: $(_field "$out" RESUME_STEP) (want STEP_4_6)" >&2
+    rc=1
+  }
+  # Implemented, not verified yet: the verify (unchanged).
+  out=$(_detect_resume_with_log "RA-3" \
+    "2026-07-05T10:00:00Z|META|schema|info|1" \
+    "2026-07-05T10:00:01Z|GATE|gate|done|approved" \
+    "2026-07-05T10:00:02Z|IMPLEMENT|implement|done|Smooth" \
+    "2026-07-05T10:00:03Z|VERIFY|verify|done|PASS" \
+    "2026-07-05T10:00:04Z|PR-REVIEW|pr-review|done|WARN" \
+    "2026-07-05T10:00:05Z|GATE|reapprove|done|" \
+    "2026-07-05T10:00:06Z|IMPLEMENT|implement|done|Smooth")
+  [ "$(_field "$out" RESUME_STEP)" = "STEP_4_5" ] || {
+    echo "  implemented after the pass, no verify: $(_field "$out" RESUME_STEP) (want STEP_4_5)" >&2
+    rc=1
+  }
+  # Implemented, and the verify after it failed: the re-implement (unchanged).
+  out=$(_detect_resume_with_log "RA-4" \
+    "2026-07-05T10:00:00Z|META|schema|info|1" \
+    "2026-07-05T10:00:01Z|GATE|gate|done|approved" \
+    "2026-07-05T10:00:02Z|IMPLEMENT|implement|done|Smooth" \
+    "2026-07-05T10:00:03Z|VERIFY|verify|done|PASS" \
+    "2026-07-05T10:00:04Z|PR-REVIEW|pr-review|done|WARN" \
+    "2026-07-05T10:00:05Z|GATE|reapprove|done|" \
+    "2026-07-05T10:00:06Z|IMPLEMENT|implement|done|Smooth" \
+    "2026-07-05T10:00:07Z|VERIFY|verify|fail|FAIL")
+  [ "$(_field "$out" RESUME_STEP)" = "STEP_4" ] || {
+    echo "  implemented, verify failed after the pass: $(_field "$out" RESUME_STEP) (want STEP_4)" >&2
+    rc=1
+  }
+  return $rc
+}
+
 test_gate_gate_done_still_advances_past_gate_held() {
   # The original marker must still work — this fix is additive, not a
   # replacement.
@@ -1272,6 +1319,116 @@ test_resume_step_not_done_when_genuine_step_follows_outcome() {
   local resume_step
   resume_step=$(_field "$out" RESUME_STEP)
   [ "$resume_step" != "done" ]
+}
+
+# ── Lines after a finished run's outcome (#1089) ────────────────────────────
+# The cases of fleet-controller/fleetd/tests/test_terminal_trailing_lines.py
+# (CASES), which holds fleet's two classifiers of "finished" to one answer.
+# detect-resume.sh is the third: a finished run keeps writing bookkeeping
+# after its outcome line, and only a new run or a later hold, gate-stop or
+# dead-letter marker takes the outcome's place.
+
+_T1089='2026-12-24T10:00:00Z'
+_DONE1089="$_T1089|META|outcome|info|completed: STEP_6"
+_RUN1089=("$_T1089|META|schema|info|1" "$_T1089|META|run-id|info|{\"run_id\":\"r1\"}"
+  "$_T1089|APPRAISE|appraise|start|investigating" "$_T1089|MAINTENANCE|maintenance|done|clean")
+
+_resume_1089() { _field "$(_detect_resume_with_log "GH-1089-$1" "${@:2}")" RESUME_STEP; }
+
+test_resume_step_done_despite_bookkeeping_after_outcome() {
+  local got ok=0 i tokens=()
+  got=$(_resume_1089 1 "${_RUN1089[@]}" "$_DONE1089" "$_T1089|META|tokens|info|in=1 out=2")
+  [ "$got" = "done" ] || { echo "  tokens: $got" && ok=1; }
+  got=$(_resume_1089 2 "${_RUN1089[@]}" "$_DONE1089" "$_T1089|MAINTENANCE|maintenance|done|clean")
+  [ "$got" = "done" ] || { echo "  maintenance done: $got" && ok=1; }
+  got=$(_resume_1089 3 "${_RUN1089[@]}" "$_DONE1089" "$_T1089|META|trigger-def|info|uat-pass")
+  [ "$got" = "done" ] || { echo "  trigger-def: $got" && ok=1; }
+  got=$(_resume_1089 4 "${_RUN1089[@]}" "$_DONE1089" \
+    "$_T1089|META|model|info|claude-opus" \
+    "$_T1089|META|cache-tokens|info|read=1" \
+    "$_T1089|META|verifier-result|info|PASS" \
+    "$_T1089|MAINTENANCE|wiki-verify|done|ok" \
+    "$_T1089|MAINTENANCE|retro|skip|not needed" \
+    "$_T1089|MAINTENANCE|prescan|skip|fresh" \
+    "$_T1089|META|log-misroute|warn|x" \
+    "$_T1089|META|worker-exit|done|code=0")
+  [ "$got" = "done" ] || { echo "  every bookkeeping kind: $got" && ok=1; }
+  got=$(_resume_1089 5 "${_RUN1089[@]}" "$_DONE1089" "${_RUN1089[@]:1}" "$_DONE1089")
+  [ "$got" = "done" ] || { echo "  a new run that ends: $got" && ok=1; }
+  got=$(_resume_1089 6 "${_RUN1089[@]}" "$_T1089|META|gate-stop|fail|ZERO_AC" \
+    "$_T1089|META|outcome|info|stopped: gate-stop ZERO_AC" "${_RUN1089[@]:1}" "$_DONE1089" \
+    "$_T1089|MAINTENANCE|maintenance|done|clean")
+  [ "$got" = "done" ] || { echo "  old gate-stop, later completed run: $got" && ok=1; }
+  for i in $(seq 1 3000); do tokens+=("$_T1089|META|tokens|info|in=$i out=$i"); done
+  got=$(_resume_1089 7 "${_RUN1089[@]}" "$_DONE1089" "${tokens[@]}")
+  [ "$got" = "done" ] || { echo "  a long tail of bookkeeping: $got" && ok=1; }
+  return $ok
+}
+
+test_resume_step_not_done_when_outcome_no_longer_decides() {
+  local got ok=0
+  got=$(_resume_1089 11 "${_RUN1089[@]}" "$_DONE1089" "${_RUN1089[@]:1:2}")
+  [ -n "$got" ] && [ "$got" != "done" ] || { echo "  a new run: $got" && ok=1; }
+  got=$(_resume_1089 12 "${_RUN1089[@]}" "$_DONE1089" "${_RUN1089[1]}" "$_T1089|META|autonomy|info|auto")
+  [ -n "$got" ] && [ "$got" != "done" ] || { echo "  a new run-id only: $got" && ok=1; }
+  got=$(_resume_1089 13 "${_RUN1089[@]}" "$_DONE1089" "$_T1089|META|gate-held|info|waiting")
+  [ -n "$got" ] && [ "$got" != "done" ] || { echo "  gate-held marker: $got" && ok=1; }
+  got=$(_resume_1089 14 "${_RUN1089[@]}" "$_DONE1089" "$_T1089|META|gate-stop|fail|ZERO_AC")
+  [ -n "$got" ] && [ "$got" != "done" ] || { echo "  gate-stop marker: $got" && ok=1; }
+  got=$(_resume_1089 15 "${_RUN1089[@]}" "$_DONE1089" "$_T1089|META|outcome|info|stopped: exit 1" \
+    "$_T1089|META|tokens|info|in=1")
+  [ -n "$got" ] && [ "$got" != "done" ] || { echo "  a later outcome that is not completed: $got" && ok=1; }
+  got=$(_resume_1089 16 "${_RUN1089[@]}" "$_T1089|META|outcome|info|held: gate" \
+    "$_T1089|MAINTENANCE|maintenance|done|clean")
+  [ -n "$got" ] && [ "$got" != "done" ] || { echo "  held outcome: $got" && ok=1; }
+  return $ok
+}
+
+# The ticket was opened again after a completed run, and no new run has
+# written its META|run-id yet (fleetd adopts a first position from this
+# script before any worker starts). Each of these lines must take the
+# outcome's place: "done" here would drop a ticket a person sent back.
+test_resume_step_not_done_when_reopened_without_a_new_run() {
+  local got ok=0 name line
+  while IFS=$'\t' read -r name line; do
+    [ -n "$name" ] || continue
+    got=$(_resume_1089 "R-${name// /-}" "${_RUN1089[@]}" "$_DONE1089" \
+      "$_T1089|META|tokens|info|in=1 out=2" "$_T1089|$line")
+    [ -n "$got" ] && [ "$got" != "done" ] || { echo "  $name: ${got:-<none>}" && ok=1; }
+  done <<'CASES'
+uat-fail	META|trigger-def|info|uat-fail:{"from":"UAT","to":"Ready","adds":["rejected"],"removes":["reviewed"]}
+re-claim	META|trigger-def|info|re-claim:{"from":null,"to":null,"adds":[],"removes":["pre-approved"]}
+human-reject	META|trigger-def|info|human-reject:{"from":"Approve","to":"Todo"}
+human-approve	META|trigger-def|info|human-approve:{"from":"Approve","to":"Ready"}
+pr-iterate	META|trigger-def|info|pr-iterate:{"from":"Review","to":"Ready"}
+needs-info	META|trigger-def|info|needs-info:{"from":null,"to":null,"adds":["needs-info"]}
+cancel	META|trigger-def|info|cancel:{"from":null,"to":"Canceled"}
+a trigger this script does not know	META|trigger-def|info|some-later-trigger:{"from":"Done","to":"Ready"}
+person start	META|ticket-start|info|by=person epoch=1 from-line=9
+verify reset	META|verify-attempts-reset|info|person asked for a fresh verify
+human hold	META|human-hold|waiting|{"schema_version":1,"phase":"APPRAISE","reason":"SCOPE_UNDEFINED"}
+preamble autonomy	META|autonomy|info|auto
+preamble branch context	META|branch-context|info|base=develop;source=default;ticket=feat/x
+a META kind nobody listed	META|some-later-kind|info|x
+CASES
+  return $ok
+}
+
+# Lines flow.sh, merge-poll and the board pusher write for a finished ticket
+# leave it finished.
+test_resume_step_done_despite_closing_flow_lines() {
+  local got ok=0
+  got=$(_resume_1089 C1 "${_RUN1089[@]}" "$_DONE1089" \
+    "$_T1089|META|trigger-def|info|uat-pass:{\"from\":\"UAT\",\"to\":\"Done\"}" \
+    "$_T1089|META|verdict-gate|warn|UNARMED trigger=uat-pass — no verifier result" \
+    "$_T1089|META|flow-warn|warn|EMIT_FAILED event=uat-passed rev=9 rc=1; kept as pending_event")
+  [ "$got" = "done" ] || { echo "  uat-pass: $got" && ok=1; }
+  got=$(_resume_1089 C2 "${_RUN1089[@]}" "$_DONE1089" \
+    "$_T1089|META|trigger-def|info|merge-observed:{\"from\":\"Review\",\"to\":\"Done\"}" \
+    "$_T1089|META|pr-merged|info|PR#61 merged" \
+    "$_T1089|META|board-projection|fail|linear: state not found")
+  [ "$got" = "done" ] || { echo "  merge-observed: $got" && ok=1; }
+  return $ok
 }
 
 # ── dispatch ──────────────────────────────────────────────────────────────────
@@ -2026,6 +2183,75 @@ test_verify_checkpoint_empty_without_checkpoints() {
     [ -z "$(_field "$out" VERIFY_CHECKPOINT)" ]
 }
 
+# ── Worker liveness: the run registry's guards ───────────────────────────────
+# detect-resume.sh, "Worker liveness": a registry row is evidence only for a
+# process outside this script's own chain ("Evidence must come from a process
+# outside our own chain"), and "a recycled pid is a different process and
+# must not be read as this worker still running". Each fake worker's command
+# line names no ticket, so only the registry row can vouch for it.
+
+# _zombie_log_with_registry <TID> <row json> — the log after one resume.
+_zombie_log_with_registry() {
+  local tid="$1" row="$2" state out
+  state=$(mktemp -d)
+  printf '%s\n' "$row" >"${state}/${tid}-run.json"
+  export FLEET_STATE_DIR="$state"
+  out=$(_detect_resume_log_after "$tid" \
+    "$(_old_ts)|META|schema|info|1" \
+    "$(_old_ts)|IMPLEMENT|implement|waiting|agent running")
+  unset FLEET_STATE_DIR
+  rm -rf "$state"
+  printf '%s\n' "$out"
+}
+
+test_zombie_not_suppressed_by_recycled_registry_pid() {
+  # The pid is alive, but its start time is not the one the row recorded:
+  # another process got the pid. The zombie must be reported.
+  local out rc ticks
+  _fake_worker "sleep-for-ZBL-6"
+  ticks=$(awk '{print $22}' "/proc/${FAKE_PID}/stat")
+  out=$(_zombie_log_with_registry "ZBL-6" \
+    "{\"tid\":\"ZBL-6\",\"pid\":${FAKE_PID},\"start_ticks\":$((ticks + 1)),\"generation\":1}")
+  if [ -n "$ticks" ] && grep -q 'zombie-detected' <<<"$out"; then rc=0; else rc=1; fi
+  _reap "$FAKE_PID"
+  return $rc
+}
+
+test_zombie_suppressed_by_registry_pid_with_matching_start_ticks() {
+  # The same row with the process's real start time: the worker is alive.
+  local out rc ticks
+  _fake_worker "sleep-for-ZBL-7"
+  ticks=$(awk '{print $22}' "/proc/${FAKE_PID}/stat")
+  out=$(_zombie_log_with_registry "ZBL-7" \
+    "{\"tid\":\"ZBL-7\",\"pid\":${FAKE_PID},\"start_ticks\":${ticks},\"generation\":1}")
+  if [ -n "$ticks" ] && ! grep -q 'zombie-detected' <<<"$out"; then rc=0; else rc=1; fi
+  _reap "$FAKE_PID"
+  return $rc
+}
+
+test_zombie_not_suppressed_by_registry_pid_in_own_chain() {
+  # This test's shell is an ancestor of the detect-resume process and is
+  # alive for certain. It is the resuming chain, not the worker that opened
+  # the bracket, with and without its true start time in the row.
+  local out ticks
+  out=$(_zombie_log_with_registry "ZBL-8" "{\"tid\":\"ZBL-8\",\"pid\":$$,\"generation\":1}")
+  grep -q 'zombie-detected' <<<"$out" || return 1
+  ticks=$(awk '{print $22}' "/proc/$$/stat")
+  out=$(_zombie_log_with_registry "ZBL-8" \
+    "{\"tid\":\"ZBL-8\",\"pid\":$$,\"start_ticks\":${ticks},\"generation\":1}")
+  grep -q 'zombie-detected' <<<"$out"
+}
+
+test_zombie_not_suppressed_by_registry_pid_zero_or_one() {
+  # pid 0 is "my own process group" to kill -0 and pid 1 always runs:
+  # neither is a worker.
+  local out pid
+  for pid in 0 1; do
+    out=$(_zombie_log_with_registry "ZBL-9" "{\"tid\":\"ZBL-9\",\"pid\":${pid},\"generation\":1}")
+    grep -q 'zombie-detected' <<<"$out" || return 1
+  done
+}
+
 for fn in \
   test_gate_held_human_approval_resumes_at_reconcile \
   test_gate_held_plan_binding \
@@ -2111,6 +2337,7 @@ for fn in \
   test_reapprove_held_human_approval_resumes_at_reimplement \
   test_reapprove_held_policy_or_edited_plan_stays_held \
   test_reapprove_passed_resumes_at_reimplement \
+  test_reapprove_passed_then_reimplemented_resumes_at_rereview \
   test_resume_reimplement_after_verify_routes_to_step_4_5 \
   test_resume_pr_ok_not_rerouted_by_warn_branch \
   test_resume_step_done_on_completed_outcome \
@@ -2121,6 +2348,10 @@ for fn in \
   test_resume_step_done_despite_multiple_trailing_bookkeeping_lines \
   test_resume_step_done_despite_trailing_manual_merge_and_pr_merged \
   test_resume_step_not_done_when_genuine_step_follows_outcome \
+  test_resume_step_done_despite_bookkeeping_after_outcome \
+  test_resume_step_not_done_when_outcome_no_longer_decides \
+  test_resume_step_not_done_when_reopened_without_a_new_run \
+  test_resume_step_done_despite_closing_flow_lines \
   test_verify_checkpoint_current_attempt \
   test_verify_from_is_never_checkpoint \
   test_verify_checkpoint_previous_attempt_ignored \
@@ -2136,7 +2367,11 @@ for fn in \
   test_verify_from_seed_precheck_restarts_verify \
   test_verify_from_unknown_step_restarts_verify \
   test_verify_from_load_context_restarts_verify \
-  test_verify_from_known_steps_unchanged; do
+  test_verify_from_known_steps_unchanged \
+  test_zombie_not_suppressed_by_recycled_registry_pid \
+  test_zombie_suppressed_by_registry_pid_with_matching_start_ticks \
+  test_zombie_not_suppressed_by_registry_pid_in_own_chain \
+  test_zombie_not_suppressed_by_registry_pid_zero_or_one; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
 done

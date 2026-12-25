@@ -148,6 +148,19 @@ def store_path(state_dir):
     return Path(state_dir) / DEFAULT_DB_NAME
 
 
+def lock_path(state_dir):
+    """The lock of the store: a file beside it, at this one name whatever
+    fleetd's pidfile is. A running fleetd holds it for its whole life
+    (`supervisor.StoreLock`), and a tool that writes the store of a stopped
+    fleetd (`clear_holds`) holds it while it writes."""
+    return Path(state_dir) / (DEFAULT_DB_NAME + '.lock')
+
+
+def make_dir(state_dir):
+    """Make the directory that holds the store, as the first write does."""
+    Path(state_dir).mkdir(parents=True, exist_ok=True)
+
+
 def tid_from_log_name(name):
     """Ticket id for a pipeline-log filename, or None."""
     m = _PIPELINE_RE.match(name)
@@ -180,7 +193,7 @@ class FleetStore:
             uri = f'file:{self.path}?mode=ro'
             self._conn = sqlite3.connect(uri, uri=True, timeout=self.timeout)
         else:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
+            make_dir(self.path.parent)
             self._conn = sqlite3.connect(str(self.path), timeout=self.timeout)
         self._conn.row_factory = sqlite3.Row
         if not self.read_only:

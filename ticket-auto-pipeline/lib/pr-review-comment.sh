@@ -9,6 +9,36 @@
 #                               [--impact FILE] [--next-steps FILE]
 #   pr-review-comment.sh verdict --rows FILE [--adr-block] [--log-file F]
 #   pr-review-comment.sh parse [FILE]          (stdin without FILE)
+#   pr-review-comment.sh fetch <PR> --repo <owner/repo>
+#
+#   pr-review-comment.sh post --repo <owner/repo> --pr <N> --body FILE
+#                             --verdict pass|gaps [--log-file F]
+#
+# post posts FILE as a comment on the pull request, with REST (`gh api`, not
+# `gh pr comment`: GraphQL lags on a new pull request), up to 3 tries. When
+# every try failed:
+#   --verdict gaps   ticket-pr-iterate reads the gaps from this comment, so
+#                    the run must not go on: one line
+#                    PR-REVIEW|post-findings|fail|comment not posted (3 tries)
+#                    and exit 1
+#   --verdict pass   the verdict is in the log and nothing reads the comment:
+#                    one line META|pr-review-comment|warn|comment not posted
+#                    (3 tries); the review stands, and exit 0
+# Both say it on stderr too. The line is written only with --log-file. Exit 2:
+# usage, a FILE that is missing or empty, a <N> that is not a number, a
+# repository that is not a plain owner/repo (gh is not called).
+#
+# fetch reads the pull request's comments once (`gh pr view --json comments`)
+# and prints, for parse, the body of every comment that starts with
+# "## Ticket alignment review" and whose author is the account `gh` is signed
+# in as, `github-actions[bot]`, or has the GitHub authorAssociation OWNER,
+# MEMBER or COLLABORATOR on the repository (the author rule of
+# lib/pr-feedback-check.sh). A comment with that heading from any other
+# account is not the review: it is left out, counted in one stderr line
+# (`left out <n> comment(s) ...`), never printed. Nothing kept prints
+# nothing, so parse then exits 1. Exit 0; 1 the `gh` call failed or its
+# answer could not be read (nothing printed); 2 usage, a <PR> that is not a
+# number or a repository that is not a plain owner/repo (gh is not called).
 #
 # render inputs (tab-separated, one item per line, blank lines ignored):
 #   --rows        N<TAB>requirement<TAB>status[<TAB>severity]
@@ -91,6 +121,8 @@ _prc_usage() {
   echo "Usage: pr-review-comment.sh render --ticket ID --url URL --rows FILE [--impact FILE] [--next-steps FILE]" >&2
   echo "       pr-review-comment.sh verdict --rows FILE [--adr-block] [--log-file F]" >&2
   echo "       pr-review-comment.sh parse [FILE]" >&2
+  echo "       pr-review-comment.sh fetch <PR> --repo <owner/repo>" >&2
+  echo "       pr-review-comment.sh post --repo <owner/repo> --pr <N> --body FILE --verdict pass|gaps [--log-file F]" >&2
   exit 2
 }
 
@@ -351,7 +383,104 @@ prc_parse() {
   fi
 }
 
+prc_fetch() {
+  local pr="" repo="" bot="" comments="" out="" skipped=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+    --repo)
+      [ $# -ge 2 ] || _prc_usage
+      repo="$2"
+      shift 2
+      ;;
+    -*) _prc_usage ;;
+    *)
+      [ -z "$pr" ] || _prc_usage
+      pr="$1"
+      shift
+      ;;
+    esac
+  done
+  [[ "$pr" =~ ^[0-9]+$ ]] || _prc_usage
+  [[ "$repo" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || _prc_usage
+
+  # The own login is one of the trusted authors; when it cannot be read the
+  # associations still decide. Login and heading reach jq as --arg values.
+  bot=$(GH_PROMPT_DISABLED=1 GH_PAGER=cat gh api user --jq '.login' 2>/dev/null) || bot=""
+  if ! comments=$(GH_PROMPT_DISABLED=1 GH_PAGER=cat gh pr view "$pr" --repo "$repo" --json comments 2>/dev/null); then
+    echo "pr-review-comment: could not read the comments of $repo#$pr" >&2
+    exit 1
+  fi
+  if ! out=$(printf '%s' "$comments" | jq -r --arg bot "$bot" --arg head "## Ticket alignment review" '
+      def trusted:
+        (($bot != "") and ((.author.login // "") == $bot))
+        or ((.author.login // "") == "github-actions[bot]")
+        or (.authorAssociation == "OWNER" or .authorAssociation == "MEMBER"
+            or .authorAssociation == "COLLABORATOR");
+      [.comments[]? | select((.body // "") | startswith($head))] as $reviews
+      | "SKIPPED=\($reviews | map(select(trusted | not)) | length)",
+        ($reviews[] | select(trusted) | .body)' 2>/dev/null); then
+    echo "pr-review-comment: the comments of $repo#$pr could not be read as JSON" >&2
+    exit 1
+  fi
+  skipped="${out%%$'\n'*}"
+  skipped="${skipped#SKIPPED=}"
+  if [[ "$skipped" =~ ^[0-9]+$ ]] && [ "$skipped" -gt 0 ]; then
+    echo "pr-review-comment: left out $skipped comment(s) with the review heading whose author is not this account, github-actions[bot], or an OWNER, MEMBER or COLLABORATOR" >&2
+  fi
+  case "$out" in
+  *$'\n'*) printf '%s\n' "${out#*$'\n'}" ;;
+  esac
+}
+
+prc_post() {
+  local repo="" pr="" body="" verdict="" log="" try
+  while [ $# -gt 0 ]; do
+    [ $# -ge 2 ] || _prc_usage
+    case "$1" in
+    --repo) repo="$2" ;;
+    --pr) pr="$2" ;;
+    --body) body="$2" ;;
+    --verdict) verdict="$2" ;;
+    --log-file) log="$2" ;;
+    *) _prc_usage ;;
+    esac
+    shift 2
+  done
+  [[ "$pr" =~ ^[0-9]+$ ]] || _prc_usage
+  [[ "$repo" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || _prc_usage
+  case "$verdict" in pass | gaps) ;; *) _prc_usage ;; esac
+  if [ ! -s "$body" ] || [ ! -r "$body" ]; then
+    echo "pr-review-comment: no comment body in ${body:-(no file named)}" >&2
+    exit 2
+  fi
+  # An unsubstituted "{LOG_FILE}" placeholder is no log file.
+  case "$log" in "{"*"}") log="" ;; esac
+
+  for try in 1 2 3; do
+    if GH_PROMPT_DISABLED=1 GH_PAGER=cat gh api "repos/$repo/issues/$pr/comments" -F body=@"$body" >/dev/null; then
+      return 0
+    fi
+    [ "$try" -eq 3 ] || sleep $((try * 2))
+  done
+  if [ "$verdict" = "gaps" ]; then
+    echo "pr-review-comment: the review comment was not posted to $repo#$pr after 3 tries; ticket-pr-iterate reads the gaps from it, so the review stops here" >&2
+    [ -z "$log" ] || bash "$_PRC_LIB_DIR/plog.sh" --log-file "$log" PR-REVIEW post-findings fail "comment not posted (3 tries)" || true
+    exit 1
+  fi
+  echo "pr-review-comment: the review comment was not posted to $repo#$pr after 3 tries; the review passed and its verdict is in the log, so the run goes on" >&2
+  [ -z "$log" ] || bash "$_PRC_LIB_DIR/plog.sh" --log-file "$log" META pr-review-comment warn "comment not posted (3 tries); the review stands" || true
+  return 0
+}
+
 case "${1:-}" in
+post)
+  shift
+  prc_post "$@"
+  ;;
+fetch)
+  shift
+  prc_fetch "$@"
+  ;;
 render)
   shift
   prc_render "$@"

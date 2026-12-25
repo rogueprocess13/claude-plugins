@@ -543,6 +543,71 @@ EOF
   return $rc
 }
 
+# A task box is a list item at any indent with `-`, `*`, `+` or a number, and
+# `[x]` or `[X]` is ticked: the rule plan-binding.sh has for a task checkbox.
+test_indented_open_box_under_ticked_parent_counts() {
+  _setup
+  _write_tasks "TEST-50" "$(printf '%s\n' '## 1. Section' '- [x] 1.1 parent' '  - [ ] 1.1.1 child not done')"
+  _run_check "TEST-50"
+  local rc=0
+  [ "$RCC_EXIT" -eq 1 ] && [ "$RETURN_COMPLETENESS_STATUS" = "incomplete" ] &&
+    [ "$UNCHECKED_COUNT" -eq 1 ] && [ "$TOTAL_COUNT" -eq 2 ] &&
+    [ "$UNCHECKED_ITEMS" = "1.1.1 child not done" ] || {
+    echo "rc=$RCC_EXIT open=$UNCHECKED_COUNT total=$TOTAL_COUNT items=$UNCHECKED_ITEMS" >&2
+    rc=1
+  }
+  _teardown
+  return $rc
+}
+
+test_other_bullets_and_capital_x_count() {
+  _setup
+  _write_tasks "TEST-51" "$(
+    printf '%s\n' '* [ ] 1.1 star open' '+ [X] 1.2 plus ticked' '1. [ ] 1.3 numbered open' \
+      '2) [x] 1.4 numbered ticked' "$(printf '\t')- [ ] [human] 1.5 tab human" \
+      '- [x] 1.6 plain' 'text with - [ ] inside a line is no box'
+  )"
+  _run_check "TEST-51"
+  local rc=0
+  [ "$RCC_EXIT" -eq 1 ] && [ "$UNCHECKED_COUNT" -eq 3 ] && [ "$TOTAL_COUNT" -eq 6 ] &&
+    [ "$HUMAN_UNCHECKED_COUNT" -eq 1 ] && [ "$HUMAN_UNCHECKED_ITEMS" = "1.5 tab human" ] &&
+    [ "$REASON" = "UNCHECKED_BOXES" ] || {
+    echo "rc=$RCC_EXIT open=$UNCHECKED_COUNT total=$TOTAL_COUNT human=$HUMAN_UNCHECKED_COUNT/$HUMAN_UNCHECKED_ITEMS" >&2
+    rc=1
+  }
+  _teardown
+  return $rc
+}
+
+test_capital_x_alone_is_complete() {
+  _setup
+  _write_tasks "TEST-52" "$(printf '%s\n' '- [X] 1.1 done' '  * [x] 1.2 done')"
+  _run_check "TEST-52"
+  local rc=0
+  [ "$RCC_EXIT" -eq 0 ] && [ "$RETURN_COMPLETENESS_STATUS" = "complete" ] && [ "$TOTAL_COUNT" -eq 2 ] || {
+    echo "rc=$RCC_EXIT status=$RETURN_COMPLETENESS_STATUS total=$TOTAL_COUNT" >&2
+    rc=1
+  }
+  _teardown
+  return $rc
+}
+
+test_simple_fix_indented_open_box_counts() {
+  _setup
+  _write_simple_fix "TEST-SF-53" "$(
+    printf '%s\n' '# Simple Fix' '## Completion Checklist' '- [x] AC-1: Done item' \
+      '  * [ ] AC-1a: sub item open' '## Notes' '  - [ ] not in the checklist, not counted'
+  )"
+  _run_check "TEST-SF-53"
+  local rc=0
+  [ "$RCC_EXIT" -eq 1 ] && [ "$UNCHECKED_COUNT" -eq 1 ] && [ "$TOTAL_COUNT" -eq 2 ] || {
+    echo "rc=$RCC_EXIT open=$UNCHECKED_COUNT total=$TOTAL_COUNT" >&2
+    rc=1
+  }
+  _teardown
+  return $rc
+}
+
 # ── Runner ─────────────────────────────────────────────────────────────────────
 
 echo "=== return-completeness-check.sh unit tests ==="
@@ -574,6 +639,10 @@ _run "#919: [human] box ticked → complete" test_human_box_ticked_completes
 _run "#919: agent box open too → UNCHECKED_BOXES" test_agent_and_human_open_stays_unchecked_boxes
 _run "#919: [human] must lead the task text" test_human_marker_must_lead_the_task
 _run "#919: simple-fix [human] checklist item" test_simple_fix_human_task_reason
+_run "an indented open box under a ticked parent is counted" test_indented_open_box_under_ticked_parent_counts
+_run "* + and numbered boxes, and [X], are counted" test_other_bullets_and_capital_x_count
+_run "[X] and indented ticked boxes alone are complete" test_capital_x_alone_is_complete
+_run "simple-fix: an indented open checklist box is counted" test_simple_fix_indented_open_box_counts
 
 echo ""
 echo "=== $PASS passed, $FAIL failed ==="

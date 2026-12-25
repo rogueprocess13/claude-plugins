@@ -197,5 +197,37 @@ else
   fail "synth control" "revises=$REVISES"
 fi
 
+# ── 13. spawn budget at the exact limit; the default budget ──────────────
+echo "--- 13. spawn budget at the limit ---"
+# 4 evaluation spawns, then a revise list of 2: 4 + 2 = 6 is within 6.
+_setup INIT-L13
+export FINDINGS_a_schema="EDGE_CASE_GAP|The Export button appears on the invoice list"
+export FINDINGS_b_api="EDGE_CASE_GAP|Export responds with 200"
+PLANNER_DRAFT_SPAWN_BUDGET=6 _gate
+if [ "$REVISES" -eq 2 ] && [ -e "${DR}/b-api/findings.r1.json" ] && [ -e "${DR}/a-schema/findings.r1.json" ] &&
+  ! _run_lines | grep -q '|META|draft-readiness|warn|SPAWN_BUDGET spawns=4/6 ' &&
+  _run_lines | grep -q '|META|draft-readiness|info|round=1 revise=2 reevaluate=0 spawns=6/6$'; then
+  pass "a revise list that spends exactly the budget (4 + 2 = 6) is spawned"
+else
+  fail "budget at the limit" "rc=$GATE_RC spawns=$SPAWNS revises=$REVISES $(_run_lines | grep -E 'info|warn|done')"
+fi
+# The spawn after that needs more than 6: the halt counts from 6/6.
+if [ "$GATE_RC" -eq 3 ] && _run_lines | grep -q '|META|draft-readiness|warn|SPAWN_BUDGET spawns=6/6 next='; then
+  pass "the next list after the budget is spent halts with spawns=6/6"
+else
+  fail "budget after the limit" "rc=$GATE_RC $(_run_lines | grep -E 'info|warn|done')"
+fi
+# No PLANNER_DRAFT_SPAWN_BUDGET: 8 spawns per spec, 2 specs.
+_setup INIT-L13b
+export FINDINGS_b_api="EDGE_CASE_GAP|Export responds with 200"
+_gate
+if [ -z "${PLANNER_DRAFT_SPAWN_BUDGET+set}" ] && [ "$(_pdl_budget "$INIT")" = 16 ] &&
+  _run_lines | grep -q '|META|draft-readiness|info|round=1 revise=1 reevaluate=0 spawns=5/16$' &&
+  ! _run_lines | grep -q 'SPAWN_BUDGET'; then
+  pass "unset budget, 2 specs: the info line counts against 16, no halt"
+else
+  fail "default budget" "budget=$(_pdl_budget "$INIT") $(_run_lines | grep -E 'info|warn')"
+fi
+
 _loop_side_effects
 _loop_finish

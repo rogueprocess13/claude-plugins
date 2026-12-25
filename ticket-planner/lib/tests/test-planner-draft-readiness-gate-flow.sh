@@ -108,7 +108,8 @@ planner_draft_readiness_apply "$INIT"
 _spawn_list "$(planner_draft_readiness_next "$INIT")"
 planner_draft_readiness_apply "$INIT"
 planner_draft_readiness_gate "$INIT" >/dev/null 2>&1
-[ "$(wc -l <"$CROSSCHECK_CALLS")" -eq 0 ] && pass "no blocked run before: Crosscheck not re-run" ||
+# Scenario 1 passed, then a spec changed: Crosscheck runs again, once.
+[ "$(wc -l <"$CROSSCHECK_CALLS")" -eq 1 ] && pass "a spec edited after a passed run: Crosscheck re-run once" ||
   fail "crosscheck rerun" "$(wc -l <"$CROSSCHECK_CALLS")"
 
 # A spawn list from a crashed run is dropped by begin (no failed attempt),
@@ -350,6 +351,40 @@ if [ "$GATE_RC" -eq 0 ] && [ "$SPAWNS" -eq 2 ] && [ "$(grep -c '|META|initiative
   pass "flag off after a halt: scan + audit only; the handed-out review is recorded NOT_RUN"
 else
   fail "after budget halt" "rc=$GATE_RC spawns=$SPAWNS $(grep initiative-review "$LOG")"
+fi
+
+# ── 6. a spec edited after a passed run ──────────────────────────────────
+echo "--- 6. spec edit after a passed run: Crosscheck first ---"
+_gate
+: >"$CROSSCHECK_CALLS"
+_gate
+if [ "$GATE_RC" -eq 0 ] && [ -s "${DR}/passed-specs" ] && [ ! -e "${DR}/blocked-specs" ] &&
+  [ "$(wc -l <"$CROSSCHECK_CALLS")" -eq 0 ]; then
+  pass "passed run records the spec hashes; unchanged specs do not re-run Crosscheck"
+else
+  fail "passed-specs" "rc=$GATE_RC xc=$(wc -l <"$CROSSCHECK_CALLS") $(ls "$DR")"
+fi
+sed -i 's/The Export button appears/The Export action appears/' "${SPECS}/a-schema.md"
+CROSSCHECK_RC=1
+rc=0
+planner_draft_readiness_begin "$INIT" >/dev/null 2>&1 || rc=$?
+CROSSCHECK_RC=0
+r=$(planner_draft_readiness_report "$INIT" 2>&1)
+if [ "$rc" -eq 3 ] && [ "$(wc -l <"$CROSSCHECK_CALLS")" -eq 1 ] &&
+  grep -q '|META|draft-readiness|fail|CROSSCHECK_BLOCKED specs changed since the last draft readiness run and Crosscheck now blocks$' "$LOG" &&
+  tail -1 "$LOG" | grep -q '|META|draft-readiness|done|blocked crosscheck$' &&
+  grep -q '^Draft readiness halted — specs changed since the last draft readiness run, and Crosscheck now blocks\.$' <<<"$r"; then
+  pass "a spec edited after a passed run halts on a blocking Crosscheck (rc 3)"
+else
+  fail "crosscheck after pass" "rc=$rc xc=$(wc -l <"$CROSSCHECK_CALLS") $(tail -2 "$LOG") $r"
+fi
+# Crosscheck clean again: the run goes on and judges the edited spec.
+: >"$CROSSCHECK_CALLS"
+_gate
+if [ "$GATE_RC" -eq 0 ] && [ "$(wc -l <"$CROSSCHECK_CALLS")" -eq 1 ] && [ "$SPAWNS" -ge 1 ]; then
+  pass "Crosscheck clean again: the gate runs and passes"
+else
+  fail "after crosscheck" "rc=$GATE_RC xc=$(wc -l <"$CROSSCHECK_CALLS") spawns=$SPAWNS"
 fi
 
 _gate_finish 6

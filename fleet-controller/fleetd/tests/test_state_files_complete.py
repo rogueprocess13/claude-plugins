@@ -240,6 +240,19 @@ class CatalogueShape(unittest.TestCase):
                 self.assertTrue(by_kind.get(kind), kind)
                 self.assertTrue(all(r != '-' for r in by_kind[kind]), kind)
 
+    def test_a_log_read_from_its_first_line_names_that_limit(self):
+        # fleetd's decision readers take these logs whole, up to the read
+        # limit, and hold the ticket for a larger one (`worker_file`,
+        # "Logs read from the first line"). Not a tail window.
+        sys.path.insert(0, str(FLEETD.parent))
+        from fleetd import worker_file
+        reads = {fields[1]: fields[5] for _number, fields in self.rows}
+        for pattern in ('*-pipeline.log', '*-outbox.jsonl',
+                        '*-heartbeat.log', '*-activity.log'):
+            with self.subTest(pattern=pattern):
+                self.assertEqual(reads[pattern],
+                                 f'one-shot:{worker_file.LOG_READ_LIMIT}')
+
 
 class Completeness(unittest.TestCase):
 

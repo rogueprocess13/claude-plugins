@@ -54,6 +54,11 @@ if ! declare -f planner_crosscheck_units_add >/dev/null 2>&1; then
   source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/planner-crosscheck-units.sh"
 fi
 
+if ! declare -f planner_signals_block >/dev/null 2>&1; then
+  # shellcheck source=planner-signals-block.sh
+  source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/planner-signals-block.sh"
+fi
+
 # Extract the Signals JSON block from <spec_file>, canonicalized (sorted
 # keys, compact) so two blocks that differ only in key order or whitespace
 # still compare equal. Empty output if the block is missing or unparseable.
@@ -61,7 +66,7 @@ fi
 _planner_crosscheck_signals_extract() {
   local spec_file="$1"
   local raw
-  raw=$(sed -n '/```json/,/```/p' "$spec_file" 2>/dev/null | sed '1d;$d')
+  raw=$(planner_signals_block "$spec_file" 2>/dev/null)
   [ -z "$raw" ] && return 1
   echo "$raw" | jq -S -c . 2>/dev/null
 }

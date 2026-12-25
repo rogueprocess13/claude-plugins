@@ -285,6 +285,22 @@ else
   fail "lowercase wil-83: still reported as dangling" "returned $rc, out: $out"
 fi
 
+echo "--- a spec that names itself as its blocker ---"
+for self_ref in "slf-1-foo" "slf-1"; do
+  INIT_S="init-self-${self_ref}"
+  SPECS_S="${REPOS_ROOT}/.ticket-auto/initiatives/${INIT_S}/artifacts/specs"
+  mkdir -p "$SPECS_S"
+  write_spec "$SPECS_S" "slf-1-foo" "blocked-by:${self_ref}"
+  write_spec "$SPECS_S" "slf-2-bar" "type:backend"
+  out=$(planner_crosscheck_deps "$INIT_S")
+  rc=$?
+  if [ "$rc" -eq 1 ] && [ "$(grep -c 'DEPENDENCY_CYCLE slf-1-foo.md' <<<"$out")" -eq 1 ]; then
+    pass "blocked-by:${self_ref} on slf-1-foo: DEPENDENCY_CYCLE for that spec"
+  else
+    fail "blocked-by:${self_ref} on slf-1-foo: DEPENDENCY_CYCLE for that spec" "returned $rc, out: $out"
+  fi
+done
+
 echo "--- ownership-only cycle (planner-crosscheck-ownership 4.4) ---"
 INIT_O="init-o"
 SPECS_O="${REPOS_ROOT}/.ticket-auto/initiatives/${INIT_O}/artifacts/specs"

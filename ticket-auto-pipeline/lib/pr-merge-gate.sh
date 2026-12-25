@@ -55,10 +55,8 @@
 #      REVIEWED_COMMIT_UNRECORDED or REVIEWED_HEAD_UNREADABLE; the router
 #      (auto-merge.sh exit 5) or fleetd sends the ticket back to review. A
 #      --reviewed-commit other than the live head is REVIEWED_HEAD_MOVED.
-#      `warn-merge` (D1 option A, this release only: the log has no
-#      META|pr-reviewed line at all) merges at the live head and writes
-#        META|merge-rule|warn|reviewed-commit-unrecorded: merged at the live head
-#      after the merge. A set that pr-set-merge.sh finds moved (its exit 6)
+#      A log with no record that counts is REVIEWED_COMMIT_UNRECORDED
+#      (design D1; the 0.226.0 warn merge was removed in 0.230.0). A set that pr-set-merge.sh finds moved (its exit 6)
 #      is the same blocked line, `blocked: <code>: <its reason>`.
 #   2. `gh pr checks --json name,state,bucket` (#365: there is no status or
 #      conclusion field). A checkless PR exits non-zero with "no checks
@@ -70,8 +68,8 @@
 #      runs too before it merges an epic child.
 #   3. conflict-marker-scan.sh over `git diff origin/BASE...<commit>` in the
 #      worktree: <commit> is the commit of step 1c, the one the merge is
-#      tied to (--reviewed-commit, when given, must equal it, for `ok` and
-#      `warn-merge` alike, or it is REVIEWED_HEAD_MOVED). Any non-zero scan
+#      tied to (--reviewed-commit, when given, must equal it, or it is
+#      REVIEWED_HEAD_MOVED). Any non-zero scan
 #      exit (markers found, unreadable input, or a failed git diff) blocks.
 #   4. REST merge (`gh api .../pulls/N/merge -X PUT`, squash, always with
 #      `-f sha=<the commit of 1c>`; under the epic-child rule that is the
@@ -295,18 +293,13 @@ _pmg_rv=REVIEWED_HEAD_UNREADABLE
 if declare -f merge_reviewed_check >/dev/null 2>&1; then
   _pmg_rv=$(merge_reviewed_check "$_pmg_log_file" "$_pmg_repo" "$_pmg_pr" "$_pmg_live_oid" "$_pmg_live_base" "$_pmg_tid")
 fi
-# The agent's Step 4 commit, when given, must be the one bound below, for
-# `ok` and for `warn-merge` alike: a commit the review read that is not the
-# live head is never merged.
+# The agent's Step 4 commit, when given, must be the one bound below: a
+# commit the review read that is not the live head is never merged.
+if [ "$_pmg_rv" = ok ] && [ -n "$_pmg_rcommit" ] && [ "$_pmg_rcommit" != "$_pmg_live_oid" ]; then
+  _pmg_rv=REVIEWED_HEAD_MOVED
+fi
 case "$_pmg_rv" in
-ok | warn-merge)
-  if [ -n "$_pmg_rcommit" ] && [ "$_pmg_rcommit" != "$_pmg_live_oid" ]; then
-    _pmg_rv=REVIEWED_HEAD_MOVED
-  fi
-  ;;
-esac
-case "$_pmg_rv" in
-ok | warn-merge) ;;
+ok) ;;
 *) _pmg_finish blocked "$_pmg_rv" done "blocked: $_pmg_rv" 3 ;;
 esac
 # The commit every merge below is tied to (-f sha=).
@@ -388,6 +381,4 @@ if ! gh api "repos/${_pmg_repo}/pulls/${_pmg_pr}/merge" "${_pmg_merge_args[@]}" 
   echo "MERGE_REASON=gh api merge failed"
   exit 4
 fi
-# D1 option A (this release only): a log with no record merged at the head.
-[ "$_pmg_rv" != warn-merge ] || merge_reviewed_warn "$_pmg_log_file"
 _pmg_finish merged "" done "merged" 0
