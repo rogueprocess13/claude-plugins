@@ -201,19 +201,14 @@ def run_reapprove_gate(tid, hb_log_file='', lib_dir=None, timeout=120,
                            log_file=log_file)
 
 
-#: What `gate-check.sh` counts as one earlier failed tracker read.
-_GATE_FETCH_FAIL_LINE = '|META|gate-fetch-fail|fail|'
-
-
 def _run_gate_probe(tid, mode, hb_log_file='', lib_dir=None, timeout=120,
                     log_file=''):
     """Run `gate-check.sh --mode <mode>` against a scratch log.
 
     The scratch log is seeded with a copy of `log_file` (the ticket's real
     pipeline log) so the gate evaluates the same facts the in-session gate
-    would (#529), without its `META|gate-fetch-fail` lines. Returns
-    `(exit_code, log_lines)` — only the lines the gate added beyond that
-    copy. The caller decides whether they reach the real
+    would (#529). Returns `(exit_code, log_lines)` — only the lines the gate
+    added beyond that copy. The caller decides whether they reach the real
     pipeline log; see the module docstring on why a no-change poll must stay
     silent.
 
@@ -233,12 +228,6 @@ def _run_gate_probe(tid, mode, hb_log_file='', lib_dir=None, timeout=120,
         if log_file:
             read = worker_file.log_text_path(log_file)
             seed = read.data if read.ok else ''
-        # The gate counts the fetch failures in the log it is handed
-        # (`_gate_fetch_issue_fail`). That cap is the router's; across
-        # probes `gate_fetch_hold_max_attempts` is the cap, so the copy
-        # carries no earlier failure and the gate answers as on a first.
-        seed = '\n'.join(ln for ln in seed.split('\n')
-                         if _GATE_FETCH_FAIL_LINE not in ln)
         if seed and not seed.endswith('\n'):
             seed += '\n'
         scratch.write_text(seed)
