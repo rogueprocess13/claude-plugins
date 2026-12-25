@@ -421,6 +421,44 @@ test_hb_wrap_callers_use_valid_statuses() {
   }
 }
 
+# The router runs each block in its own Bash call, and shell state (PATH, an
+# exported HB_LOG_FILE) does not carry over. So a block's heartbeat call must
+# resolve and find its log by itself: run the two router blocks that write a
+# gate heartbeat in a fresh shell, with stubs for the scripts around it.
+_router_block_in_fresh_shell() {
+  # _router_block_in_fresh_shell <start pattern> <expected heartbeat text>
+  local skill_md="$SKILLS_DIR/ticket-auto/SKILL.md" home block rc=0 f
+  home=$(mktemp -d)
+  mkdir -p "$home/.claude/skills/lib"
+  cp "$LIB_DIR/hb-wrap.sh" "$LIB_DIR/heartbeat.sh" "$LIB_DIR/worker-zone.sh" "$home/.claude/skills/lib/"
+  for f in gate-check.sh plan-commit.sh flow-run.sh plog.sh; do
+    printf '#!/usr/bin/env bash\nexit 0\n' >"$home/.claude/skills/lib/$f"
+  done
+  block=$(sed -n "/$1/,/^\`\`\`\$/p" "$skill_md" | sed '1d;$d')
+  [ -n "$block" ] || rc=1
+  block=${block//\{HB_LOG_FILE\}/$home/hb.log}
+  block=${block//\{LOG_FILE\}/$home/pipeline.log}
+  if [ "$rc" -eq 0 ]; then
+    printf '%s\n' "$block" >"$home/block.sh"
+    env -i HOME="$home" PATH="/usr/bin:/bin" bash "$home/block.sh" >"$home/out.txt" 2>&1 || rc=$?
+    [ "$rc" -eq 0 ] || echo "block exited $rc: $(tail -2 "$home/out.txt")"
+    grep -q "$2" "$home/hb.log" 2>/dev/null || {
+      echo "no heartbeat line '$2'"
+      rc=1
+    }
+  fi
+  rm -rf "$home"
+  return "$rc"
+}
+
+test_router_gate_block_writes_its_heartbeat_in_a_fresh_shell() {
+  _router_block_in_fresh_shell '^bash ~\/.claude\/skills\/lib\/plan-commit.sh ' '|gate|phase-transition|ok|GATE → IMPLEMENT'
+}
+
+test_router_claim_block_writes_its_heartbeat_in_a_fresh_shell() {
+  _router_block_in_fresh_shell '^bash ~\/.claude\/skills\/lib\/flow-run.sh .* appraise-start ' '|gate|ticket-claimed|ok|'
+}
+
 # ── Increment B — silent-skip & false-done fixes (R3, R9, R2) ─────────────────
 
 # skill-glue-collapse: the pasted resolver became a flow-run.sh call. flow-run.sh

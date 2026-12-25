@@ -44,7 +44,6 @@ every sub-agent sources (`lib/ticket-env.sh`), then the `META|autonomy` /
 writes `META|record|info|on`); the one remaining token is the ticket id.
 
 ```bash
-export PATH="$HOME/.claude/skills/lib:$PATH"  # makes bare hb-wrap.sh calls resolve (script is executable)
 source ~/.claude/skills/lib/capture-transcript.sh
 source ~/.claude/skills/lib/phase-inspector.sh
 _pre_rc=0
@@ -372,7 +371,7 @@ if [ $_rc -ne 0 ]; then
   exit 1
 fi
 bash ~/.claude/skills/lib/plog.sh --log-file "{LOG_FILE}" META ticket-claimed info "{TICKET-ID} claimed → Todo"
-hb-wrap.sh gate "ticket-claimed" "ok" "ticket claimed — Todo + claimed label + assigned"
+HB_LOG_FILE="{HB_LOG_FILE}" ~/.claude/skills/lib/hb-wrap.sh gate "ticket-claimed" "ok" "ticket claimed — Todo + claimed label + assigned"
 ```
 
 ```
@@ -415,7 +414,7 @@ bash "$_gate_sh" "{TICKET_ID}" "{LOG_FILE}" "{HB_LOG_FILE}" --mode entry
 _gate_rc=$?
 
 if [ $_gate_rc -eq 0 ]; then
-  hb-wrap.sh gate "phase-transition" "ok" "GATE → IMPLEMENT"
+  HB_LOG_FILE="{HB_LOG_FILE}" ~/.claude/skills/lib/hb-wrap.sh gate "phase-transition" "ok" "GATE → IMPLEMENT"
 elif [ $_gate_rc -eq 1 ]; then
   bash ~/.claude/skills/lib/hold-question.sh router "{TICKET_ID}" "{LOG_FILE}" || echo "Gate held for {TICKET_ID}. Answer the Open Questions first, then run: bash ~/.claude/skills/ticket-approve/approve.sh {TICKET_ID}"
   bash ~/.claude/skills/lib/plog.sh --log-file "{LOG_FILE}" META gate-held info "held"
