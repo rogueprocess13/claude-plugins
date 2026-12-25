@@ -16657,7 +16657,12 @@ class Supervisor:
           that only a person runs by hand is not taken over.
         """
         try:
-            if _find_unreleased_human_hold(self._state_dir, tid) is not None:
+            read = _worker_file.log_lines_path(
+                _pipeline_log_path(self._state_dir, tid))
+            if not read.ok:
+                return 'the pipeline log could not be read'
+            if _unreleased_human_hold_in(
+                    [ln for ln in read.data if ln])[0] is not None:
                 return 'a question to a person is still open'
             manifest = _gate_hold_mod._read_ticket_manifest(
                 tid, repos_root=self._record_repos_root({}))

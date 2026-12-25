@@ -1186,6 +1186,20 @@ class GateReleaseStartRuleTest(unittest.TestCase):
         self.assertEqual(len(self._release()), 1)
         self.assertEqual(self.notices, [])
 
+    def test_a_log_that_cannot_be_read_is_no_start(self):
+        self._seed('semi-auto', 'human')
+        sup = Supervisor(state_dir=str(self.state),
+                         pidfile=str(self.state / 'test.pid'),
+                         spawn_enabled=False)
+        log = self.state / f'{self.TID}-pipeline.log'
+        self.assertEqual(sup._gate_start_refusal(self.TID, str(log)), '')
+        kept = self.state / 'kept.log'
+        log.rename(kept)
+        log.symlink_to(kept)
+        with mock.patch('sys.stderr'):
+            self.assertEqual(sup._gate_start_refusal(self.TID, str(log)),
+                             'the pipeline log could not be read')
+
     def test_a_policy_approval_in_semi_auto_queues_nothing(self):
         self._seed('semi-auto', 'policy')
         self._assert_no_start(self._release(), 'policy')
