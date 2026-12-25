@@ -395,7 +395,18 @@ _evaluate() {
     glob_args+=("--" "$glob")
   done
 
-  changed_files_list=$(control_git "$repo" diff --name-only "$last_sha" "$diff_ref" -- "${glob_args[@]}" 2>/dev/null || true)
+  local diff_rc=0
+  changed_files_list=$(control_git "$repo" diff --name-only "$last_sha" "$diff_ref" -- "${glob_args[@]}" 2>/dev/null) || diff_rc=$?
+  if [ "$diff_rc" -ne 0 ]; then
+    # The diff was not read (control_git exit 125: its time limit or a
+    # refusal; any other failure). Not known unchanged, so never fresh.
+    PRESCAN_STATUS="stale"
+    PRESCAN_REASON="diff_not_read"
+    CHANGED_FILES=""
+    STALENESS_SCORE="0"
+    _check_dirty "$repo"
+    return 1
+  fi
 
   if [ -z "$changed_files_list" ]; then
     # HEAD moved but no source changes — only non-source files changed.

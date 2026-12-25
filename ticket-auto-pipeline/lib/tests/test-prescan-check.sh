@@ -323,6 +323,33 @@ test_no_source_changes_after_head_move_is_fresh() {
   return $rc
 }
 
+# The commit-range diff fails (here: the old commit's tree object is gone, so
+# git exits 128; a control_git time limit or refusal exits 125 the same way).
+# "Not read" is never "no source changes".
+test_failed_diff_is_not_fresh() {
+  _setup
+  local slug="test-repo" orig_head tree
+  orig_head=$(git -C "$_repo" rev-parse HEAD)
+  tree=$(git -C "$_repo" rev-parse "$orig_head^{tree}")
+  _write_marker "$slug" "$orig_head"
+  _write_docs "$slug"
+  cd "$_repo"
+  mkdir -p .github/workflows
+  echo "name: CI" >.github/workflows/ci.yml
+  git add .github/workflows/ci.yml
+  git commit -q -m "add CI config"
+  cd /
+  rm -f "$_repo/.git/objects/${tree:0:2}/${tree:2}"
+  local rc=0
+  "$PRESCAN_CHECK" "$_repo" --repos-root "$_root" >/dev/null 2>&1 || rc=$?
+  _run_check "$_repo"
+  [ "$PRESCAN_STATUS" = "stale" ] && [ "$PRESCAN_REASON" = "diff_not_read" ] &&
+    [ -z "$CHANGED_FILES" ] && [ "$rc" -eq 1 ]
+  rc=$?
+  _teardown
+  return $rc
+}
+
 test_decay_churn_over_threshold() {
   _setup
   local slug="test-repo" orig_head
@@ -625,6 +652,7 @@ _run "dirty working tree → DIRTY=true" test_dirty_working_tree
 _run "repository's own clean filter: not run, working tree not read → DIRTY=true" test_unread_working_tree_clean_filter
 _run "repository's own process filter: not run, working tree not read → DIRTY=true" test_unread_working_tree_process_filter
 _run "no source changes after HEAD move → fresh" test_no_source_changes_after_head_move_is_fresh
+_run "commit-range diff not read → stale, never fresh" test_failed_diff_is_not_fresh
 _run "decay churn over threshold → decayed" test_decay_churn_over_threshold
 _run "decay age over 30d → decayed" test_decay_age_over_30d
 _run "fresh → exit 0" test_exit_code_fresh_is_0
