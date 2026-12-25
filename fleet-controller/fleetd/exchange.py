@@ -176,11 +176,15 @@ def _prepare(state_dir, tid, generation, environ, strict=False):
                 refused = refused or (each, gone.reason)
         # fleetd's copy from an earlier worker of the same generation number
         # (a state directory that lost its generation count) is not this
-        # worker's either.
-        worker_file.remove_path(
-            accepted_path(state_dir, tid, generation, environ))
-    except (control_state.ControlStateError, KeyError, OSError):
-        pass
+        # worker's either. A copy that stays is given to this worker's
+        # ingest as its own record, so it is never left without a line.
+        target = accepted_path(state_dir, tid, generation, environ)
+        gone = worker_file.remove_path(target)
+        if not gone.ok and gone.reason != worker_file.ABSENT:
+            worker_file.report('hook record copy', target, gone.reason)
+    except (control_state.ControlStateError, KeyError, OSError) as exc:
+        worker_file.report('exchange directory', repr(tid),
+                           type(exc).__name__)
     finally:
         _close(opened.data)
     if refused and strict:
