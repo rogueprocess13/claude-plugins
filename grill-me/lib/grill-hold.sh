@@ -300,16 +300,23 @@ grill_hold_emit() {
 # grill_hold_cap_emit <work_dir> <round> <max_rounds> [export_dir]
 # The round cap is reached with critical dimensions unresolved: one operator
 # approval, seal-with-gaps or abort. Never a silent seal.
+# When result.json's recommendation is do-not-proceed, the question adds one
+# sentence: the seal will be do-not-proceed, which ticket-planner refuses.
 grill_hold_cap_emit() {
   local work_dir="$1" round="$2" max_rounds="$3" export_dir="${4:-}"
-  local result="${work_dir}/result.json" unresolved state q
+  local result="${work_dir}/result.json" unresolved state q refused=""
   _grill_round1_unused "$work_dir" "$round" || return 1
   unresolved=$(_grill_unresolved_critical "$work_dir") || return 1
-  q=$(jq -nc --arg round "$round" --arg unresolved "$unresolved" --arg max "$max_rounds" '{
+  # A gap seal keeps the scored recommendation (only `ready` is lowered), and
+  # ticket-planner refuses a do-not-proceed intent: the operator is told.
+  if [ "$(jq -r '.recommendation // empty' "$result" 2>/dev/null)" = "do-not-proceed" ]; then
+    refused=" As scored now, the sealed intent will have the recommendation do-not-proceed, which ticket-planner refuses."
+  fi
+  q=$(jq -nc --arg round "$round" --arg unresolved "$unresolved" --arg max "$max_rounds" --arg refused "$refused" '{
     id: "r\($round)-cap",
     dimension: "",
     question: "round cap",
-    text: "The grill reached its round cap (\($max)) with critical dimensions still unresolved: \($unresolved). Seal the intent anyway, with these listed as Open Gaps and a recommendation that is not ready, or abort?",
+    text: "The grill reached its round cap (\($max)) with critical dimensions still unresolved: \($unresolved). Seal the intent anyway, with these listed as Open Gaps and a recommendation that is not ready, or abort?\($refused)",
     options: ["seal-with-gaps", "abort"],
     default: "abort",
     binding: "note"}')

@@ -77,7 +77,9 @@ run with a new `--id`.
 
 When the round cap is reached and a critical dimension is still unresolved, the next
 hold is one operator question — `seal-with-gaps` or `abort` — instead of a silent
-seal. A seal with gaps lists them under Open Gaps and is never `ready`.
+seal. A seal with gaps lists them under Open Gaps and is never `ready`. When the
+score is `do-not-proceed` the question says that the sealed intent will be
+`do-not-proceed` and that ticket-planner refuses it.
 
 Answers to a stale round or to an unknown question id are rejected with nothing
 changed. Answer text is capped, stripped of control characters and code fences, and

@@ -292,6 +292,28 @@ else
   fail "the cap question is one operator approval: seal-with-gaps or abort" "$parsed"
 fi
 
+# A critical dimension is missing, so the seal can only be do-not-proceed,
+# which ticket-planner refuses: the question says so. With every unresolved
+# critical dimension partial the seal is not do-not-proceed, and the question
+# does not claim it.
+REFUSED_NOTE="the sealed intent will have the recommendation do-not-proceed, which ticket-planner refuses"
+if [ "$(jq -r .recommendation "$W/result.json")" = "do-not-proceed" ] &&
+  [ "$(grep -c "$REFUSED_NOTE" "$W/round-2.hold")" -eq 1 ] &&
+  [ "$(printf '%s' "$parsed" | jq -r '.questions[0].text' | grep -c "$REFUSED_NOTE")" -eq 1 ]; then
+  pass "the cap question says a do-not-proceed seal is refused by ticket-planner"
+else
+  fail "the cap question says a do-not-proceed seal is refused by ticket-planner" "$(grep '^QUESTION_1:' "$W/round-2.hold")"
+fi
+cp -r "$W" "$SCRATCH/cap-partial"
+jq '.recommendation = "proceed-with-warnings"' "$W/result.json" >"$SCRATCH/cap-partial/result.json"
+grill_hold_cap_emit "$SCRATCH/cap-partial" 2 1 >/dev/null
+if grep -q '^QUESTION_1: The grill reached its round cap' "$SCRATCH/cap-partial/round-2.hold" &&
+  ! grep -q "do-not-proceed" "$SCRATCH/cap-partial/round-2.hold"; then
+  pass "the cap question of a seal that is not do-not-proceed is as before"
+else
+  fail "the cap question of a seal that is not do-not-proceed is as before" "$(grep '^QUESTION_1:' "$SCRATCH/cap-partial/round-2.hold")"
+fi
+
 before=$(snapshot "$W")
 answers "$SCRATCH/cap-client.json" 2 client "r2-cap=seal-with-gaps"
 grill_answers_fold "$W" "$SCRATCH/cap-client.json" >/dev/null 2>"$SCRATCH/err"
