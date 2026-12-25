@@ -502,6 +502,59 @@ test_control_lib_absent_is_unavailable() {
   return $ok
 }
 
+# Multi-repo, one repository whose `gh pr view` fails: "STEP_6 only when every
+# one is closed without a merge", so a pull request that could not be read is
+# never counted as closed.
+# _set_ws_view_fails <case of 12> <case of 7> <number whose view fails>
+_set_ws_view_fails() {
+  _set_ws "$1" "$2"
+  sed -i "s#^\"pr view\")#\"pr view\")\n  [ \"\$3\" != $3 ] || exit 1#" "$WS/bin/gh"
+}
+test_multi_repo_a_failed_view_is_never_closed() {
+  local ok=0 row
+  for row in "closed none 7 STEP_5 1" "closed closed 7 STEP_5 1" "closed closed 12 STEP_5 1" \
+    "merged none 7 STEP_5 1" "human none 7 STEP_5_5 1" "none human 12 STEP_5_5 1"; do
+    # shellcheck disable=SC2086 # five words
+    set -- $row
+    _set_ws_view_fails "$1" "$2" "$3"
+    _cli
+    [ "$RC" -eq 0 ] && [ "$OUT" = "NEXT=$4" ] || { echo "  $row: rc=$RC $OUT" && ok=1; }
+    [ "$(_warns)" -eq "$5" ] || { echo "  $row: $(_warns) warn line(s)" && ok=1; }
+    grep -q '|META|pr-feedback-check|warn|gh pr view failed — falling back to STEP_5$' "$LOG" || ok=1
+    # The other pull request was still asked.
+    grep -q '^pr view 7 --repo acme/api' "$WS/gh.calls" && grep -q '^pr view 12 --repo acme/web' "$WS/gh.calls" || ok=1
+    _ws_rm
+  done
+  return $ok
+}
+
+# Multi-repo, a recorded repository that is not a plain owner/repo (the record
+# is agent-written): STEP_5 with one warn line, and the value never reaches
+# `gh --repo`. Both pull requests are closed, so without the refusal the
+# answer would be STEP_6.
+test_multi_repo_a_repository_that_is_no_owner_repo_is_never_asked() {
+  local ok=0 bad
+  for bad in "acme/api bad" "x --flag/y" "-x/y" "acme" "acme/web/extra" "zeta/api;id" "acme/"; do
+    _set_ws closed closed
+    sed -i "s#\"repo\":\"acme/api\"#\"repo\":\"$bad\"#" "$LOG"
+    grep -qF "\"repo\":\"$bad\"" "$LOG" || { echo "  fixture: '$bad' not in the log" && ok=1; }
+    _cli
+    [ "$RC" -eq 0 ] && [ "$OUT" = "NEXT=STEP_5" ] || { echo "  '$bad': rc=$RC $OUT" && ok=1; }
+    [ "$(_warns)" -eq 1 ] &&
+      grep -q '|META|pr-feedback-check|warn|a recorded repository is not a plain owner/repo — falling back to STEP_5$' "$LOG" ||
+      { echo "  '$bad': warn line" && ok=1; }
+    ! grep -qF -- "$bad" "$WS/gh.calls" || { echo "  '$bad' reached gh: $(cat "$WS/gh.calls")" && ok=1; }
+    ! grep -q '^pr view 7 ' "$WS/gh.calls" || { echo "  '$bad': PR 7 was asked" && ok=1; }
+    _ws_rm
+  done
+  # Control: the same two closed pull requests with plain names are STEP_6.
+  _set_ws closed closed
+  _cli
+  [ "$OUT" = "NEXT=STEP_6" ] && [ "$(_warns)" -eq 0 ] || { echo "  control: $OUT" && ok=1; }
+  _ws_rm
+  return $ok
+}
+
 TESTS=(
   test_multi_repo_is_finished_only_when_all_are_closed
   test_multi_repo_one_unverified_is_unavailable
@@ -537,6 +590,8 @@ TESTS=(
   test_control_verified_pr_is_read_as_before
   test_control_pr_of_unknown_repository_is_unavailable
   test_control_lib_absent_is_unavailable
+  test_multi_repo_a_failed_view_is_never_closed
+  test_multi_repo_a_repository_that_is_no_owner_repo_is_never_asked
 )
 
 for t in "${TESTS[@]}"; do
