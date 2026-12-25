@@ -70,6 +70,11 @@ empty_case "empty title against words (sourced)" "" "login page"
 empty_case "words against an empty title (sourced)" "login page" ""
 empty_case "only punctuation against words (sourced)" "!!! ---" "login page"
 
+# Two titles with no word at all: nothing to compare is not a match.
+empty_case "no word in either title (sourced)" "!!!" "???"
+empty_case "two empty titles (sourced)" "" ""
+empty_case "two titles with no Latin letter or digit (sourced)" "Привет мир" "Другой текст"
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

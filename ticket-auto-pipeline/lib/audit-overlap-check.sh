@@ -58,13 +58,8 @@ audit_overlap_check() {
   set_a=$(_tokenize_ac "$ac_a")
   set_b=$(_tokenize_ac "$ac_b")
 
-  if [ -z "$set_a" ] && [ -z "$set_b" ]; then
-    echo "OVERLAP_SCORE=100"
-    echo 'OVERLAP_THRESHOLD="above"'
-    echo 'OVERLAP_SHARED_TERMS=""'
-    return 0
-  fi
-
+  # A side with no term has nothing to compare: 0 and below, also when
+  # neither side has one.
   if [ -z "$set_a" ] || [ -z "$set_b" ]; then
     echo "OVERLAP_SCORE=0"
     echo 'OVERLAP_THRESHOLD="below"'

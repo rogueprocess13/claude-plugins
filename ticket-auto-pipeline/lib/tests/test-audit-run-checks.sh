@@ -232,6 +232,9 @@ _ovl "empty A" 0 below "" 1 "" "alpha beta gamma"
 _ovl "empty B" 0 below "" 1 "alpha beta gamma" ""
 # One side with no term left (only stop words and numbers) against real terms.
 _ovl "no term on one side" 0 below "" 1 "the 12 of it" "alpha beta gamma"
+# No term on either side: nothing to compare is not an overlap.
+_ovl "no term on either side" 0 below "" 1 "привет мир" "другой текст"
+_ovl "only stop words, numbers and short words on both sides" 0 below "" 1 "the 12 of it" "an 7 is ok"
 # Sourced: the function sets the three variables the audit skill reads.
 out=$(bash -c 'source "$1"; audit_overlap_check "alpha beta" "alpha" >/dev/null; echo "$? $OVERLAP_SCORE $OVERLAP_THRESHOLD [$OVERLAP_SHARED_TERMS]"; audit_overlap_check "" "alpha" >/dev/null; echo "$? $OVERLAP_SCORE $OVERLAP_THRESHOLD [$OVERLAP_SHARED_TERMS]"' _ "$OVL" 2>&1 </dev/null || true)
 _same "overlap: sourced, the variables are set and reset per call" $'0 50 above [alpha]\n1 0 below []' "$out"
