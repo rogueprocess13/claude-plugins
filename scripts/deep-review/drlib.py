@@ -471,6 +471,7 @@ def cmd_facts(args):
         out.append("One small change was made to a line and some of the tests that name the file were run (listed per row).")
         out.append("`survived` means those tests still passed. It is a lead, not proof: a test that was not run may catch it.")
         out.append("Before you report a survivor, search the other tests for the changed function.")
+        out.append("`uncovered` means the coverage map shows no test that runs the line at all: behaviour with no test.")
         out += ["", "| File:line | Change | Result | Tests run |", "| --- | --- | --- | --- |"]
         for r in rows:
             r += [""] * (9 - len(r))
