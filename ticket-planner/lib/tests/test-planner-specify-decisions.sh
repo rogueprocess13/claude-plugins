@@ -789,6 +789,105 @@ if need "$name" planner_specify_gate planner_params_scan; then
   if [ "$out" = "rc=3" ]; then pass "$name"; else fail "$name" "[$out]"; fi
 fi
 
+# ── A decorated marker under an outcome with no marker the scan takes ─────────
+#
+# The agent wrote that outcome O<n> needs a person's decision, in a form the
+# scan refuses (list item, quote, code span, `**Outcome**:`, no separator).
+# The gate stops and names the line; it takes no question text from it.
+
+echo "=== unasked outcome markers ==="
+
+unasked() { planner_specify_decisions_unasked "$INIT"; }
+
+for form in '- **Outcome:** NEEDS_HUMAN_DECISION — listed?' \
+  '> **Outcome:** NEEDS_HUMAN_DECISION — quoted?' \
+  '`**Outcome:** NEEDS_HUMAN_DECISION — inline?`' \
+  '**Outcome**: NEEDS_HUMAN_DECISION — colon outside?' \
+  '**Outcome:** NEEDS_HUMAN_DECISION which role?'; do
+  name="gate rc 3 for an unasked marker: ${form:0:24}"
+  need "$name" planner_specify_gate planner_specify_decisions_unasked planner_specify_halt_report || continue
+  fresh
+  printf '## Business Outcomes\n### O1\n**Outcome:** Fine.\n### O2\n**Who:** Not specified.\n%s\n' "$form" >"$PROP"
+  rc=0
+  planner_specify_gate "$INIT" || rc=$?
+  un=$(unasked)
+  report=$(planner_specify_halt_report "$INIT" "$IDIR")
+  if [ "$rc" -eq 3 ] && [ "$un" = "$(printf 'O2\t6')" ] && [ -z "$(scan)" ] &&
+    grep -qF "  O2  proposal.md line 6" <<<"$report" &&
+    grep -qF '**Outcome:** NEEDS_HUMAN_DECISION — <question>' <<<"$report" &&
+    ! grep -qE 'listed\?|quoted\?|inline\?|colon outside\?|which role\?' <<<"$report" &&
+    ! grep -qF "waiting on 0 business decision(s)" <<<"$report" &&
+    grep -q '|META|specify-gate|warn|1 NEEDS_HUMAN_DECISION line(s) not asked: L6 variant ' "$LOG" &&
+    ! grep -q '|fail|' "$LOG"; then
+    pass "$name"
+  else fail "$name" "rc=$rc unasked=[$un] report=[$report]"; fi
+done
+
+name="an unasked marker next to the exact marker of the same outcome adds no stop of its own"
+if need "$name" planner_specify_gate planner_specify_decisions_unasked planner_specify_halt_report; then
+  fresh
+  printf '## Business Outcomes\n### O1\n**Outcome:** NEEDS_HUMAN_DECISION — which role?\n' >"$PROP"
+  plain=$(planner_specify_halt_report "$INIT" "$IDIR")
+  plain_init="$INIT"
+  for order in before after; do
+    fresh
+    if [ "$order" = before ]; then
+      printf '## Business Outcomes\n### O1\n- **Outcome:** NEEDS_HUMAN_DECISION — listed?\n**Outcome:** NEEDS_HUMAN_DECISION — which role?\n' >"$PROP"
+    else
+      printf '## Business Outcomes\n### O1\n**Outcome:** NEEDS_HUMAN_DECISION — which role?\n- **Outcome:** NEEDS_HUMAN_DECISION — listed?\n' >"$PROP"
+    fi
+    rc=0
+    planner_specify_gate "$INIT" || rc=$?
+    report=$(planner_specify_halt_report "$INIT" "$IDIR")
+    want="${plain//${plain_init}/${INIT}}"
+    if [ "$rc" -eq 3 ] && [ -z "$(unasked)" ] && [ "$report" = "$want" ]; then
+      pass "$name (${order})"
+    else fail "$name (${order})" "rc=$rc unasked=[$(unasked)] report=[$report]"; fi
+  done
+fi
+
+name="a decorated marker outside an O<n> subsection, and a prose mention, still only warn"
+if need "$name" planner_specify_gate planner_specify_decisions_unasked; then
+  fresh
+  {
+    echo '## Business Outcomes'
+    echo '- **Outcome:** NEEDS_HUMAN_DECISION — before any subsection'
+    echo '### Notes'
+    echo '- **Outcome:** NEEDS_HUMAN_DECISION — not an outcome id'
+    echo '### O1'
+    echo '**Outcome:** resolve NEEDS_HUMAN_DECISION markers'
+    echo '## Risks'
+    echo '- **Outcome:** NEEDS_HUMAN_DECISION — outside the section'
+  } >"$PROP"
+  rc=0
+  planner_specify_gate "$INIT" || rc=$?
+  if [ "$rc" -eq 0 ] && [ -z "$(unasked)" ] && grep -q '|META|specify-gate|warn|4 NEEDS_HUMAN_DECISION line(s) not asked' "$LOG"; then
+    pass "$name"
+  else fail "$name" "rc=$rc unasked=[$(unasked)] $(grep specify-gate "$LOG" || true)"; fi
+fi
+
+name="an unasked marker under an answered outcome still stops, and a hand edit releases it"
+if need "$name" planner_specify_gate planner_specify_decisions_unasked; then
+  fresh
+  printf '## Business Outcomes\n### O1\n**Outcome:** Human decision (verbatim, round 1, operator): "accountants"\n* **Outcome:** NEEDS_HUMAN_DECISION — still open?\n' >"$PROP"
+  rc1=0
+  planner_specify_gate "$INIT" || rc1=$?
+  un=$(unasked)
+  printf '## Business Outcomes\n### O1\n**Outcome:** Human decision (verbatim, round 1, operator): "accountants"\n' >"$PROP"
+  rc2=0
+  planner_specify_gate "$INIT" || rc2=$?
+  if [ "$rc1" -eq 3 ] && [ "$un" = "$(printf 'O1\t4')" ] && [ "$rc2" -eq 0 ] && [ -z "$(unasked)" ]; then
+    pass "$name"
+  else fail "$name" "rc=$rc1/$rc2 unasked=[$un]"; fi
+fi
+
+name="the stray list keeps its two columns"
+if need "$name" planner_specify_decisions_stray; then
+  fresh
+  printf '## Business Outcomes\n### O1\n- **Outcome:** NEEDS_HUMAN_DECISION — listed?\n' >"$PROP"
+  if [ "$(stray)" = "$(printf '3\tvariant')" ]; then pass "$name"; else fail "$name" "[$(stray)]"; fi
+fi
+
 # ── Open Gaps overlap (planner-open-gap-overlap slice C3b, tasks 3.6-3.9) ─────
 #
 # The gate's own META|open-gap|warn tripwire, the halt report's headline

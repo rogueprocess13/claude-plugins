@@ -318,8 +318,11 @@ _planner_stop_param_previous() {
 # scanned. Read-only: the scans, never the gate (which writes the tripwire).
 _planner_stop_specify_questions() {
   local init="$1" open params qs="[]" q oid h8 lno dq line
-  local key kind name sugg pq text prev used hint
+  local key kind name sugg pq text prev used hint unasked=""
   open=$(planner_specify_decisions_open "$init") || return 1
+  if declare -f planner_specify_decisions_unasked >/dev/null 2>&1; then
+    unasked=$(planner_specify_decisions_unasked "$init") || return 1
+  fi
   params=""
   if declare -f planner_params_scan >/dev/null 2>&1; then
     params=$(planner_params_scan "$init") || return 1
@@ -358,6 +361,18 @@ _planner_stop_specify_questions() {
         "$(_planner_stop_excerpt "$text" "$_PLANNER_STOP_DECISION_MAX")")
       qs=$(jq -nc --argjson a "$qs" --argjson q "$q" '$a + [$q]')
     done <<<"$params"
+  fi
+  # An outcome the agent marked as needing a person in a form the scan
+  # refuses (planner_specify_decisions_unasked): one `note` question that
+  # names the line and the exact form. No text of the line is quoted; the
+  # stop ends when the line is edited, not when the note is answered.
+  if [ -n "$unasked" ]; then
+    while IFS=$'\t' read -r oid lno; do
+      [ -n "$oid" ] || continue
+      q=$(_planner_stop_question "unasked-${oid}-L${lno}" "note" \
+        "proposal.md line ${lno} marks business outcome ${oid} as needing a person's decision, in a form the planner cannot ask. Edit that line so that it starts exactly with **Outcome:** NEEDS_HUMAN_DECISION — <question> (nothing before it: no list mark, quote mark or code span), or replace it with the decided outcome. Then answer resolved.")
+      qs=$(jq -nc --argjson a "$qs" --argjson q "$q" '$a + [$q]')
+    done <<<"$unasked"
   fi
   printf '%s\n' "$qs"
 }

@@ -258,6 +258,15 @@ The first answer wins: a decision that is no longer open refuses a later answer 
 `artifacts/answers/round-N.json`, never to state.log, and from proposal.md it reaches
 the Review, Consensus and Epic Gen agents and the Linear epic.
 
+**A marker the gate cannot ask.** The agent sometimes writes the marker as a list item, in a
+quote or a code span, as `**Outcome**:`, or with no separator before the question. When such a
+line stands under a `### O<n>` heading that has no marker in the exact form, the gate stops too:
+the agent said the outcome needs a person. The halt and the describer (one `note` question, id
+`unasked-O<n>-L<line>`) name the line and the exact form and quote nothing from it. Edit the line
+to the exact form, or to the decided outcome, then resume; answering the note alone releases
+nothing. The same line elsewhere (outside `## Business Outcomes`, under another heading) is only
+the `META|specify-gate|warn` line.
+
 **Trade-off.** Only the Outcome line changes. Who and Need stay as Specify wrote them,
 often "Not specified". Review and Consensus see the decision and may refine them. This
 avoids re-running Specify.

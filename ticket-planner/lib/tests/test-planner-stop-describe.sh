@@ -480,6 +480,45 @@ else
     fail "SPECIFY_DECISION: an answered decision is not asked; all answered → REASON=RUNNING" "partial=${got} all=$(planner_stop_describe "$INIT")"
   fi
 
+  # A marker the scan refuses, under an outcome with no exact marker: the
+  # stop is described with one note question that names the line and quotes
+  # nothing from it.
+  if ! declare -f planner_specify_decisions_unasked >/dev/null 2>&1; then
+    fail "SPECIFY_DECISION unasked marker: tests" "planner_specify_decisions_unasked missing"
+  else
+    specify_fixture sd-unasked <<<"${SD_PROPOSAL/'**Outcome:** NEEDS_HUMAN_DECISION: how often is the export run?'/'- **Outcome:** NEEDS_HUMAN_DECISION — SECRETWORD how often?'}"
+    m=$(planner_stop_describe_json "$INIT")
+    lno=$(grep -n 'SECRETWORD' "$(planner_initiative_dir "$INIT")/artifacts/proposal.md" | cut -d: -f1)
+    got=$(echo "$m" | jq -r '.reason + " " + ([.questions[] | .id + "=" + .binding] | join(" "))')
+    scan=$(planner_specify_decisions_open "$INIT")
+    h1=$(printf '%s\n' "$scan" | awk -F'\t' '$1 == "O1" { print $2 }')
+    if [ "$got" = "SPECIFY_DECISION decision-O1-${h1}=specify-answer:O1 unasked-O3-L${lno}=note" ]; then
+      pass "SPECIFY_DECISION unasked marker: one note question after the open decisions"
+    else
+      fail "SPECIFY_DECISION unasked marker: one note question after the open decisions" "$got (line ${lno})"
+    fi
+    if echo "$m" | jq -e --arg l "line ${lno} " '.questions[1] | (.text | contains($l)) and (.text | contains("SECRETWORD") | not) and ((.options // []) | length == 0)' >/dev/null; then
+      pass "SPECIFY_DECISION unasked marker: the note names the line, quotes nothing from it, has no options"
+    else
+      fail "SPECIFY_DECISION unasked marker: the note names the line, quotes nothing from it, has no options" "$(echo "$m" | jq -c '.questions[1]')"
+    fi
+    planner_stop_describe "$INIT" >"${WORK}/sdu.hold"
+    parsed=$(bash "$HOLD_PARSER" --phase PLANNER --return-file "${WORK}/sdu.hold" 2>&1)
+    if [ $? -eq 0 ] && [ "$(printf '%s' "$parsed" | jq -r '.reason')" = "SPECIFY_DECISION" ]; then
+      pass "SPECIFY_DECISION unasked marker: block parses as a valid v2 human-hold"
+    else
+      fail "SPECIFY_DECISION unasked marker: block parses as a valid v2 human-hold" "$parsed"
+    fi
+    # Alone (the exact marker of O1 answered): still a stop, with the note only.
+    answer_line O1
+    got=$(planner_stop_describe_json "$INIT" | jq -r '.reason + " " + ([.questions[].binding] | join(" "))')
+    if [ "$got" = "SPECIFY_DECISION note" ]; then
+      pass "SPECIFY_DECISION unasked marker: alone it is still the stop"
+    else
+      fail "SPECIFY_DECISION unasked marker: alone it is still the stop" "$got"
+    fi
+  fi
+
   # Only at Review: the same proposal at Consensus asks nothing.
   specify_fixture sd-later <<<"$SD_PROPOSAL"
   _halt_done "$INIT" Review
