@@ -868,7 +868,7 @@ its last record, so a clock set back after a later record does not open
 an expired request again; the next record then carries
 `ext.clock_back`. One bound: when the last record is more than 24 hours
 ahead of the clock, the clock is used and `ledger-clock-ahead` is
-logged, so one record written under a wrong forward clock does not
+logged (one line per writer and last record), so one record written under a wrong forward clock does not
 expire every later request. Limits:
 
 - With no record after the expiry, a clock set back makes the request

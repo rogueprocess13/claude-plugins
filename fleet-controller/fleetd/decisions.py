@@ -40,7 +40,8 @@ Time (design D6). The time used for expiry is the larger of the
 ledger's clock and the time of its last record, so a clock set back
 after a later record cannot bring an expired request back. One bound:
 when the last record is more than 24 hours ahead of the clock, the
-clock is used and `ledger-clock-ahead` is logged, so one record
+clock is used and `ledger-clock-ahead` is logged (once per writer and
+last record, not at every read), so one record
 written under a wrong forward clock does not shorten every later
 request. Limits: with no record after the expiry, a clock set back makes
 the request open again. And a record up to 24 hours ahead is believed,
@@ -51,6 +52,7 @@ is a requirement for a later phase (`docs/decision-ledger.md`).
 """
 import secrets
 import sys
+import weakref
 from collections import namedtuple
 from pathlib import Path
 
@@ -146,6 +148,10 @@ def _locked(ledger, action):
     return result
 
 
+#: writer -> the last record's time its `ledger-clock-ahead` line named.
+_AHEAD_SAID = weakref.WeakKeyDictionary()
+
+
 def effective_time(ledger):
     """The time expiry is computed from. Call under the lock."""
     now = ledger.now()
@@ -153,8 +159,11 @@ def effective_time(ledger):
     if last is None or last <= now:
         return now
     if last - now > CLOCK_AHEAD_BOUND_SECS:
-        ledger.log(f'ledger-clock-ahead last={lf.format_ts(last)} '
-                   f'now={lf.format_ts(now)} the clock is used')
+        # Every read asks, for every open request: one line per last record.
+        if _AHEAD_SAID.get(ledger) != last:
+            _AHEAD_SAID[ledger] = last
+            ledger.log(f'ledger-clock-ahead last={lf.format_ts(last)} '
+                       f'now={lf.format_ts(now)} the clock is used')
         return now
     return last
 
