@@ -338,12 +338,27 @@ class DropsAreVisible(_Case):
         self.assertEqual(len(lines), 1)
         self.assertIn('MY_NEEDED(unlisted)', lines[0])
         self.assertIn('LINEAR_API_KEY(group-not-granted)', lines[0])
-        self.assertIn('1 odd names', lines[0])
+        # The whole tail: the names, then the count of the nameless ones.
+        self.assertTrue(lines[0].endswith(
+            ' MY_NEEDED(unlisted) and 1 odd names'), lines[0])
         self.assertNotIn('odd name)', lines[0])
         later = self.err.getvalue()[len(first):]
         self.assertIn('ANOTHER(unlisted)', later)
         self.assertNotIn('MY_NEEDED', later)
         self.assertNotIn(VALUE, self.err.getvalue())
+
+    def test_two_odd_names_are_counted_at_the_end_of_the_line(self):
+        with self.env(MY_NEEDED=VALUE,
+                      **{'odd name': VALUE, 'other odd-name': VALUE}), \
+                mock.patch('subprocess.run', return_value=DONE):
+            helper.run_helper('autonomy', ['x'])
+        lines = [x for x in self.err.getvalue().splitlines()
+                 if 'autonomy' in x]
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].endswith(
+            ' MY_NEEDED(unlisted) and 2 odd names'), lines[0])
+        self.assertNotIn('odd', lines[0][:-len(' and 2 odd names')])
+        self.assertNotIn(VALUE, lines[0])
 
     def test_the_report_says_what_was_dropped(self):
         control = self.tmp / 'control'

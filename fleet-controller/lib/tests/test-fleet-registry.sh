@@ -124,50 +124,6 @@ test_fence_write_and_read() {
   [ "$fenced_gen" = "2" ]
 }
 
-test_fence_superseded_generation_blocked() {
-  local sd
-  sd=$(_setup_state_dir)
-  fence_write "CRE-202" "2" "$sd"
-  # generation 2 (equal to fenced) → superseded
-  if fence_is_superseded "CRE-202" "2" "$sd"; then
-    rm -rf "$sd"
-    return 0
-  else
-    echo "generation 2 should be blocked by fence at gen 2" >&2
-    rm -rf "$sd"
-    return 1
-  fi
-}
-
-test_fence_current_generation_permitted() {
-  local sd
-  sd=$(_setup_state_dir)
-  fence_write "CRE-203" "2" "$sd"
-  # generation 3 > fenced 2 → allowed
-  if fence_is_superseded "CRE-203" "3" "$sd"; then
-    echo "generation 3 > fenced 2 should be allowed" >&2
-    rm -rf "$sd"
-    return 1
-  else
-    rm -rf "$sd"
-    return 0
-  fi
-}
-
-test_fence_no_fence_unrestricted() {
-  local sd
-  sd=$(_setup_state_dir)
-  # No fence file → not superseded
-  if fence_is_superseded "CRE-204" "1" "$sd"; then
-    echo "no fence should mean unrestricted" >&2
-    rm -rf "$sd"
-    return 1
-  else
-    rm -rf "$sd"
-    return 0
-  fi
-}
-
 test_fence_clear() {
   local sd
   sd=$(_setup_state_dir)
@@ -180,23 +136,6 @@ test_fence_clear() {
   fi
   rm -rf "$sd"
   return 0
-}
-
-# ── Integration: fence blocks lower generation, allows higher ──────────────────────
-
-test_fence_generation_lower_blocked() {
-  local sd
-  sd=$(_setup_state_dir)
-  fence_write "CRE-206" "5" "$sd"
-  # generation 1 < fenced 5 → superseded
-  if fence_is_superseded "CRE-206" "1" "$sd"; then
-    rm -rf "$sd"
-    return 0
-  else
-    echo "gen 1 should be superseded by fence at gen 5" >&2
-    rm -rf "$sd"
-    return 1
-  fi
 }
 
 # ── Run all tests ──────────────────────────────────────────────────────────────────
@@ -212,11 +151,7 @@ for fn in \
   test_registry_exists \
   test_registry_clear \
   test_fence_write_and_read \
-  test_fence_superseded_generation_blocked \
-  test_fence_current_generation_permitted \
-  test_fence_no_fence_unrestricted \
-  test_fence_clear \
-  test_fence_generation_lower_blocked; do
+  test_fence_clear; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
 done

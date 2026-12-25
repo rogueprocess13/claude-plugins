@@ -241,6 +241,54 @@ test_feedback_writer_groups_by_initiative_end_to_end() {
   return 0
 }
 
+# A ratio between 0 and 1 is written as a JSON number: the file parses and
+# carries the ratio. bc prints such a value with no leading zero (".50"),
+# which is not JSON: jq before 1.7 refuses it as an --argjson value and jq 1.7
+# takes it. The stand-in jq refuses it as the older jq does, so the test does
+# not depend on the jq version of the host.
+test_feedback_insufficient_ratio_below_one_is_written() {
+  local ws repos_root bin real_jq
+  ws=$(_setup_workspace)
+  repos_root=$(_setup_workspace)
+  bin=$(_setup_workspace)
+  real_jq=$(command -v jq)
+  cat >"$bin/jq" <<STUB
+#!/usr/bin/env bash
+prev2="" prev1=""
+for a in "\$@"; do
+  if [ "\$prev2" = "--argjson" ] && [[ "\$a" == .[0-9]* ]]; then
+    echo "jq: Invalid JSON text passed to --argjson" >&2
+    exit 2
+  fi
+  prev2="\$prev1"
+  prev1="\$a"
+done
+exec "$real_jq" "\$@"
+STUB
+  chmod +x "$bin/jq"
+
+  _test_plog "$ws" "CRE-211" "META" "planner-feedback" "info" '{"confidence_actual":0.8,"exploration_depth_actual":"insufficient"}'
+  _test_plog "$ws" "CRE-212" "META" "planner-feedback" "info" '{"confidence_actual":0.6,"exploration_depth_actual":"sufficient"}'
+
+  (
+    source "$TAP_LIB_DIR/manifest-write.sh"
+    REPOS_ROOT="$repos_root" write_ticket_manifest "CRE-211" "INIT-42" "feature" '[]' >/dev/null
+    REPOS_ROOT="$repos_root" write_ticket_manifest "CRE-212" "INIT-42" "feature" '[]' >/dev/null
+  )
+
+  PATH="$bin:$PATH" REPOS_ROOT="$repos_root" fleet_aggregate_feedback "$ws" >/dev/null 2>&1
+
+  local f42
+  f42="${repos_root}/.ticket-auto/initiatives/INIT-42/feedback/$(date +%Y-%m-%d).json"
+  jq -e '.summary.exploration_accuracy.insufficient_ratio == 0.5 and .summary.exploration_accuracy.insufficient_count == 1 and (.tickets | length == 2)' "$f42" >/dev/null 2>&1 || {
+    echo "INIT-42 file: $(wc -c <"$f42" 2>/dev/null) bytes: $(cat "$f42" 2>/dev/null)"
+    rm -rf "$ws" "$repos_root" "$bin"
+    return 1
+  }
+  rm -rf "$ws" "$repos_root" "$bin"
+  return 0
+}
+
 # ── Readiness-gap aggregation (readiness-feedback-loop) ─────────────────────
 #
 # gate-check.sh:838 writes META|gate-stop|fail|TICKET_NOT_READY — <codes>;
@@ -427,9 +475,96 @@ test_readiness_gap_log_marker_literals_have_not_drifted() {
   return 0
 }
 
+# The writer (gate-check.sh) joins the codes of one gate-stop with a comma:
+# `TICKET_NOT_READY — A,B`. Each code is its own key, each occurrence counts
+# once, and the stop itself counts once.
+test_readiness_gap_codes_of_one_line_are_split_at_the_comma() {
+  local ws repos_root
+  ws=$(_setup_workspace)
+  repos_root=$(_setup_workspace)
+
+  _test_plog "$ws" "CRE-501" "META" "gate-stop" "fail" "TICKET_NOT_READY — SCOPE_MISSING,TEST_USER_MISSING"
+  _test_plog "$ws" "CRE-502" "META" "gate-stop" "fail" "TICKET_NOT_READY — TEST_USER_MISSING,FLAG_NEEDS_INFO"
+  (
+    source "$TAP_LIB_DIR/manifest-write.sh"
+    REPOS_ROOT="$repos_root" write_ticket_manifest "CRE-501" "INIT-81" "feature" '[]' >/dev/null
+    REPOS_ROOT="$repos_root" write_ticket_manifest "CRE-502" "INIT-81" "feature" '[]' >/dev/null
+  )
+
+  REPOS_ROOT="$repos_root" fleet_aggregate_feedback "$ws" >/dev/null 2>&1
+
+  local content
+  content=$(cat "${repos_root}/.ticket-auto/initiatives/INIT-81/feedback/$(date +%Y-%m-%d).json" 2>/dev/null)
+  rm -rf "$ws" "$repos_root"
+
+  echo "$content" | jq -e '.summary.readiness_gaps
+    | .gate_stop_codes == {"SCOPE_MISSING": 1, "TEST_USER_MISSING": 2, "FLAG_NEEDS_INFO": 1}
+      and .gate_stop_count == 2' >/dev/null 2>&1 || {
+    echo "readiness_gaps: $(echo "$content" | jq -c '.summary.readiness_gaps' 2>/dev/null)"
+    return 1
+  }
+}
+
+# A line written with a space after the comma (`A, B`; no script writes it,
+# a hand or a model can) counts under the same keys: no key holds a space.
+test_readiness_gap_codes_have_no_space_around_them() {
+  local ws repos_root
+  ws=$(_setup_workspace)
+  repos_root=$(_setup_workspace)
+
+  _test_plog "$ws" "CRE-503" "META" "gate-stop" "fail" "TICKET_NOT_READY — SCOPE_MISSING, TEST_USER_MISSING"
+  _test_plog "$ws" "CRE-504" "META" "gate-stop" "fail" "TICKET_NOT_READY — TEST_USER_MISSING "
+  (
+    source "$TAP_LIB_DIR/manifest-write.sh"
+    REPOS_ROOT="$repos_root" write_ticket_manifest "CRE-503" "INIT-82" "feature" '[]' >/dev/null
+    REPOS_ROOT="$repos_root" write_ticket_manifest "CRE-504" "INIT-82" "feature" '[]' >/dev/null
+  )
+
+  REPOS_ROOT="$repos_root" fleet_aggregate_feedback "$ws" >/dev/null 2>&1
+
+  local content
+  content=$(cat "${repos_root}/.ticket-auto/initiatives/INIT-82/feedback/$(date +%Y-%m-%d).json" 2>/dev/null)
+  rm -rf "$ws" "$repos_root"
+
+  echo "$content" | jq -e '.summary.readiness_gaps
+    | .gate_stop_codes == {"SCOPE_MISSING": 1, "TEST_USER_MISSING": 2}
+      and .gate_stop_count == 2' >/dev/null 2>&1 || {
+    echo "readiness_gaps: $(echo "$content" | jq -c '.summary.readiness_gaps' 2>/dev/null)"
+    return 1
+  }
+}
+
 # ── Run all tests ────────────────────────────────────────────────────────────────
 
 # Skip integration tests that need linear-api (just test internal helpers + dry paths)
+# A gate-stop line with no " — " (no script writes it) has no code list: it
+# counts under `unknown`, the word the writer uses for a stop with no codes,
+# and the log line itself is never a key.
+test_readiness_gap_line_without_separator_counts_as_unknown() {
+  local ws repos_root
+  ws=$(_setup_workspace)
+  repos_root=$(_setup_workspace)
+  _test_plog "$ws" "CRE-505" "META" "gate-stop" "fail" "TICKET_NOT_READY"
+  _test_plog "$ws" "CRE-506" "META" "gate-stop" "fail" "TICKET_NOT_READY: SCOPE_MISSING"
+  _test_plog "$ws" "CRE-506" "META" "gate-stop" "fail" "TICKET_NOT_READY — SCOPE_MISSING"
+  # A cut UTF-8 character on such a line does not end up in the key.
+  _test_plog "$ws" "CRE-506" "META" "gate-stop" "fail" "TICKET_NOT_READY caf$(printf '\303') z"
+  (
+    source "$TAP_LIB_DIR/manifest-write.sh"
+    REPOS_ROOT="$repos_root" write_ticket_manifest "CRE-505" "INIT-83" "feature" '[]' >/dev/null
+    REPOS_ROOT="$repos_root" write_ticket_manifest "CRE-506" "INIT-83" "feature" '[]' >/dev/null
+  )
+  REPOS_ROOT="$repos_root" fleet_aggregate_feedback "$ws" >/dev/null 2>&1
+  local content
+  content=$(cat "${repos_root}/.ticket-auto/initiatives/INIT-83/feedback/$(date +%Y-%m-%d).json" 2>/dev/null)
+  rm -rf "$ws" "$repos_root"
+  echo "$content" | jq -e '.summary.readiness_gaps
+    | .gate_stop_count == 4 and .gate_stop_codes == {"unknown": 3, "SCOPE_MISSING": 1}' >/dev/null 2>&1 || {
+    echo "readiness_gaps: $(echo "$content" | jq -c '.summary.readiness_gaps' 2>/dev/null)" >&2
+    return 1
+  }
+}
+
 _run "feedback_no_logs" test_feedback_no_logs
 _run "feedback_no_entries" test_feedback_no_entries
 _run "feedback_malformed_json_skipped" test_feedback_malformed_json_skipped
@@ -443,6 +578,7 @@ _run "parse_feedback_payload_invalid" test_parse_feedback_payload_invalid
 _run "get_ticket_initiative_reads_manifest" test_get_ticket_initiative_reads_manifest
 _run "get_ticket_initiative_no_manifest_yields_nothing" test_get_ticket_initiative_no_manifest_yields_nothing
 _run "feedback_writer_groups_by_initiative_end_to_end" test_feedback_writer_groups_by_initiative_end_to_end
+_run "feedback_insufficient_ratio_below_one_is_written" test_feedback_insufficient_ratio_below_one_is_written
 _run "readiness_gap_ticket_with_no_planner_feedback_is_scanned" test_readiness_gap_ticket_with_no_planner_feedback_is_scanned
 _run "readiness_gap_only_initiative_has_zeroed_feedback_fields" test_readiness_gap_only_initiative_has_zeroed_feedback_fields
 _run "readiness_gap_multiple_codes_multiple_tickets_break_down_per_code" test_readiness_gap_multiple_codes_multiple_tickets_break_down_per_code
@@ -450,6 +586,9 @@ _run "readiness_gap_recurrence_counts_occurrences_not_distinct_tickets" test_rea
 _run "readiness_gap_verify_no_test_user_is_scanned" test_readiness_gap_verify_no_test_user_is_scanned
 _run "readiness_gap_clean_initiative_reports_empty_not_absent" test_readiness_gap_clean_initiative_reports_empty_not_absent
 _run "readiness_gap_log_marker_literals_have_not_drifted" test_readiness_gap_log_marker_literals_have_not_drifted
+_run "readiness_gap_codes_of_one_line_are_split_at_the_comma" test_readiness_gap_codes_of_one_line_are_split_at_the_comma
+_run "readiness_gap_codes_have_no_space_around_them" test_readiness_gap_codes_have_no_space_around_them
+_run "readiness_gap_line_without_separator_counts_as_unknown" test_readiness_gap_line_without_separator_counts_as_unknown
 
 echo ""
 echo "=== Results ==="

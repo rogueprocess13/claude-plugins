@@ -131,7 +131,18 @@ _spawn_queue_write() {
     --argjson generation "$((restarts + 1))" \
     '{tid: $tid, reason: $reason, timestamp: $timestamp, restarts: $restarts, generation: $generation}')
 
-  echo "$entry" >>"$queue_file"
+  # Under the queue's own lock: fleetd and _spawn_queue_consume rewrite the
+  # queue by read, then rename, under it, and an append beside that is lost.
+  # The shared writer waits, tries again and dead-letters (exit 1); a ticket
+  # that already has an entry gets no second one.
+  if declare -f _fleet_queue_append >/dev/null 2>&1; then
+    _fleet_queue_append "$entry" "$queue_file" "restart-queue-contention"
+    return
+  fi
+  (
+    flock -w "${FLEET_QUEUE_LOCK_TIMEOUT:-5}" 9 2>/dev/null || exit 1
+    echo "$entry" >>"$queue_file"
+  ) 9>"${queue_file}.lock"
 }
 
 # Request a restart: always written to the spawn queue, which fleetd
@@ -145,7 +156,10 @@ _spawn_restart() {
   local restarts="${3:-0}"
   local workspace="${4:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
 
-  _spawn_queue_write "$tid" "$reason" "$restarts" "$workspace"
+  if ! _spawn_queue_write "$tid" "$reason" "$restarts" "$workspace"; then
+    fl_write "WARN" "queue" "restart of ${tid} not queued: the spawn queue lock stayed busy"
+    return 1
+  fi
   echo "PENDING:spawn tid=${tid} reason=${reason} (queued for fleetd; monitor does not start workers)"
 }
 
@@ -228,7 +242,7 @@ _spawn_queue_consume() {
         : # a worker can write the log: fleetd alone removes an entry
       elif declare -f fleet_ticket_terminal_state >/dev/null 2>&1; then
         local term_state
-        term_state=$(fleet_ticket_terminal_state "$tid" "${state_dir}/${tid}-pipeline.log")
+        term_state=$(fleet_ticket_terminal_state "$tid" "${workspace}/${tid}-pipeline.log")
         if [ "$term_state" = "done" ]; then
           fl_write "INFO" "queue" "Dropping stale queue entry: ${tid} (log terminal) (fleet-stale-queue-drop|tid=${tid}|reason=pipeline-log-terminal)"
           consumed=$((consumed + 1))
@@ -346,12 +360,26 @@ fleet_monitor_cycle() {
             continue
           fi
         fi
-        if fleet_restart_pipeline "$tid" "auto-restart" "$workspace" 2>/dev/null; then
-          # Scan for fresh restart-intent markers
-          if wz_view "${workspace}/${tid}-pipeline.log" &&
+        local restart_rc=0 refusal=""
+        fleet_restart_pipeline "$tid" "auto-restart" "$workspace" 2>/dev/null || restart_rc=$?
+        if [ "$restart_rc" -eq 0 ]; then
+          # Scan for fresh restart-intent markers. A dry run wrote none, so
+          # a marker found then is an old one: nothing is queued.
+          if [ "${FLEET_DRY_RUN:-false}" != "true" ] &&
+            wz_view "${workspace}/${tid}-pipeline.log" &&
             command grep -q "META|fleet-restart-marker|info|restart-intent" "$_WZ_PATH" 2>/dev/null; then
             fl_write "INFO" "monitor" "Spawning restart for ${tid}"
-            _spawn_restart "$tid" "auto-restart" 0 "$workspace" >&2
+            _spawn_restart "$tid" "auto-restart" 0 "$workspace" >&2 || true
+          fi
+        elif [ "$restart_rc" -eq 1 ]; then
+          # Refused. At the restart cap the worker is still killed, as it is
+          # with auto-restart off. Not for any other refusal (the flow.sh
+          # lock, a log that cannot be read), and not for exit 2 or 3, where
+          # the restart's own kill was put off or is not confirmed.
+          refusal=$(fleet_can_restart "$tid" "$workspace" 2>&1) || true
+          if [[ "$refusal" == *"restart cap reached"* ]]; then
+            fl_write "WARN" "monitor" "restart cap reached, killing without a restart: ${tid}"
+            fleet_kill_pipeline "$tid" "auto-kill: ${anomalies} (restart cap reached)" "$workspace" 2>/dev/null || true
           fi
         fi
       else

@@ -1,6 +1,6 @@
 # Fleet Controller — Architecture & Operations
 
-Parent orchestrator above ticket-planner and ticket-auto. Dispatches planned tickets from initiative epics, monitors all active pipeline health via 14 detection engines, escalates autonomously through OBSERVE → WARN → KILL → KILL+RESTART severity levels, and aggregates execution feedback back to the planner. Bash-only — zero Claude agents, zero LLM reasoning. All detection and intervention is deterministic.
+Parent orchestrator above ticket-planner and ticket-auto. Dispatches planned tickets from initiative epics, monitors all active pipeline health via 19 detection engines, escalates autonomously through OBSERVE → WARN → KILL → KILL+RESTART severity levels, and aggregates execution feedback back to the planner. Bash-only — zero Claude agents, zero LLM reasoning. All detection and intervention is deterministic.
 
 ## Architecture Overview
 
@@ -9,7 +9,7 @@ Parent orchestrator above ticket-planner and ticket-auto. Dispatches planned tic
 │              Fleet Controller                │
 │  ┌─────────┐ ┌──────────┐ ┌──────────────┐ │
 │  │ Detect  │→│Intervene │→│   Dispatch    │ │
-│  │(12 eng) │ │(verified │ │(spawn queue + │ │
+│  │(19 eng) │ │(verified │ │(spawn queue + │ │
 │  │         │ │ escalate)│ │   flock)      │ │
 │  └─────────┘ └──────────┘ └──────────────┘ │
 │         ↑            ↓           ↓          │
@@ -48,9 +48,9 @@ Parent orchestrator above ticket-planner and ticket-auto. Dispatches planned tic
 
 **Kill requests**: fleetd reads `{state_dir}/kill-requests/{tid}.json` each cycle and stops the named worker. Nothing in this repository writes such a file today: the skill's `intervene` and epic `stop`, and the bash monitor, stop a worker through `fleet_kill_pipeline` in `lib/fleet-intervene.sh`, and `POST /stop` goes to fleetd directly. The directory is an entry point for an operator's own tooling.
 
-## Detection Engines (12 total)
+## Detection Engines (19 total)
 
-Each engine scores pipelines 0–3 (OBSERVE/WARN/KILL/KILL+RESTART) and returns structured JSON with anomalies. Detection is stateless — engines read pipeline/heartbeat logs on each cycle.
+Each engine scores pipelines 0–3 (OBSERVE/WARN/KILL/KILL+RESTART; engines 9 to 19 never score above 1) and returns structured JSON with anomalies. Detection is stateless — engines read pipeline/heartbeat logs on each cycle.
 
 ### 1. Phase Failures (`detect_phase_failures`)
 **What it catches**: `|fail|` entries on non-MAINTENANCE phases.
@@ -113,6 +113,20 @@ Each engine scores pipelines 0–3 (OBSERVE/WARN/KILL/KILL+RESTART) and returns 
 **Actuation**: When `FLEET_EPIC_AUTO_PR=true`, the detector calls `epic_branch_open_pr` once per repository the epic branch was created in (the same repo set dispatch's precondition iterates — shared `_fleet_repos_under_root` enumeration, not a re-guess). With actuation off (default) the finding is reported but no PR opens. Repeated cycles are no-ops via `epic_branch_open_pr`'s existing-PR idempotency check. The integration PR is **never auto-merged** under any configuration — merging stays a permanent human gate enforced by two independent guards. Its body lists the children the pipeline merged into the epic branch under the `auto`-mode epic-child rule ("Children merged by the pipeline": ticket, worst outcome, pull request number; fixed words and digits only, taken from each child's `META|merge-rule|info|epic-child:` line). It is written when the PR opens and never updated; a PR a person opens by hand has no such section.
 **Readiness**: Delegated to the canonical `epic_branch_children_done` helper — no independent inline evaluation. This codebase has exactly one implementation of "are all of this epic's children Done".
 
+### 13 to 19. Report-only engines
+
+These seven never score above 1 (WARN): none of them leads to a kill or a restart. Details of each: `fleet-controller/CLAUDE.md`, "Detection engines".
+
+| # | Engine | What it reports |
+|---|--------|-----------------|
+| 13 | `detect_runaway_calls` | More tool calls in the open spawn bracket than `FLEET_RUNAWAY_CALL_THRESHOLD` (default 300). |
+| 14 | `detect_workspace_config` | Fleet-wide: the pipeline log directory is missing, not a directory or unreadable. |
+| 15 | `detect_human_hold` | A ticket that waits for a person (`held: human` outcome), or a `META\|human-hold` record the parser rejected. A louder notice for a long wait comes from `fleet_notify_hold`, never from the severity. |
+| 16 | `detect_observer_findings` | A `HIGH` finding of the observer sidecar in the open spawn bracket. |
+| 17 | `detect_worker_api_errors` | A `META\|worker-api-error` line in the open spawn bracket (a turn that ended on an API error). |
+| 18 | `detect_stalled_approved_children` | Fleet-wide: an approved child of a dispatch-eligible epic at Ready, Approve, Review or UAT with no live worker and no queue entry; a not-ready child only when stale or blocking a sibling. Queues a resume only with `FLEET_AUTO_RESUME_STALLED=true`. |
+| 19 | `detect_outbox_staleness` | A ticket's outbox entry that a board has not taken for longer than `FLEET_OUTBOX_STALE_THRESHOLD_SECS` (default 3600), or a `META\|board-dead-letter` marker (a lost board update). |
+
 ### Detection Output Format
 
 ```json
@@ -152,7 +166,7 @@ OBSERVE (sev=0) → WARN (sev=1) → KILL (sev=2) → KILL+RESTART (sev=3)
 | 0 | OBSERVE | Log detection, no action |
 | 1 | WARN | Write alert to dashboard and heartbeat, no destructive action |
 | 2 | KILL | Verified escalation — see below |
-| 3 | KILL+RESTART | Kill + spawn new pipeline (if auto-restart enabled and under cap) |
+| 3 | KILL+RESTART | Kill + spawn new pipeline (if auto-restart enabled and under cap; at the cap: kill, no new pipeline) |
 
 ### Owned Worker Lifecycle
 
@@ -190,14 +204,16 @@ In a two-user deployment steps 3 to 6 go through the spawner (`bin/spawner-run`)
 
 #### Generation Fencing (`{tid}-fence`)
 
-Kill writes a fence marker recording the fenced generation. `flow.sh` — the single chokepoint for every Linear mutation — consults the fence before any API call:
+Kill writes a fence marker recording the fenced generation. `flow.sh`, which makes every stage and flag change of a ticket, consults the fence before it writes the manifest or an outbox event, and `emit_event` (`ticket-auto-pipeline/lib/events.sh`) makes the same check for its own caller. `flow.sh` calls no tracker; the tracker gets its projection later, from the outbox. The rule is `check_generation_fence` in `ticket-auto-pipeline/lib/fence-check.sh`:
 
 | Scenario | Behavior |
 |----------|----------|
-| `caller_gen <= fenced_gen` | **Refuse** (exit 10, no Linear call) |
+| `caller_gen <= fenced_gen` | **Refuse** (exit 10, no manifest or outbox write) |
 | `caller_gen > fenced_gen` | **Allow** (current generation) |
 | No fence marker | **Unrestricted** (backward compatible) |
-| Fenced ticket, no generation token | **Refuse** (exit 9, fail-closed) |
+| Fenced ticket, no generation token, `FLEET_WORKER_PID` set (a fleetd worker) | **Refuse** (exit 9, fail-closed) |
+| Fenced ticket, no generation token, no `FLEET_WORKER_PID` (a person at a terminal, fleetd itself) | **Allow** (non-participant, not fenced) |
+| Caller has a generation, and it or the marker's is not a whole number | **Refuse** (exit 10) |
 
 Gated behind `FLEET_FENCE_ENFORCE=true` (default). Set to `false` for emergency rollback.
 
@@ -221,7 +237,8 @@ In a managed deployment it returns 4 and writes nothing: the dashboard starts
 an initiative.
 
 1. **Initiative validation**: queries Linear for the epic, verifies `state:execution` label; stop-file gate (only `--resume` clears)
-2. **Campaign reconcile (Step 1.75)**: runs the shared `fleet_reconcile_orphans` scoped to ALL of the epic's children (`FLEET_RECONCILE_TIDS` = every child identifier from the epic query, regardless of label/state — a mid-flight child is not in Backlog), re-enqueueing incomplete pipelines with reason `campaign-resume from {epic}` (`FLEET_RECONCILE_EPIC`). Dry-run propagates via `FLEET_RECONCILE_DRY_RUN`. Killed pipelines are resumable: `fleet_ticket_terminal_state` classifies a `stopped: fleet-kill` outcome as `incomplete` unless the log carries a `|META|gate-stop|fail|` line. The startup path sets none of these envs and stays global.
+1a. **Epic branch (Step 1.5)**: ensures the epic's branch in every repository under `REPOS_ROOT`. A branch that cannot be ensured stops the dispatch with `EPIC_BRANCH_UNAVAILABLE` on stdout and stderr; so does a host where ticket-auto-pipeline's `lib/epic-branch.sh` is not loaded, when the epic's manifest names a branch (an epic with no Branch Directive gets a warning and goes on)
+2. **Campaign reconcile (Step 1.75)**: runs the shared `fleet_reconcile_orphans` scoped to ALL of the epic's children (`FLEET_RECONCILE_TIDS` = every child identifier from the epic query, regardless of label/state — a mid-flight child is not in Backlog), re-enqueueing incomplete pipelines with reason `campaign-resume from {epic}` (`FLEET_RECONCILE_EPIC`). Dry-run propagates via `FLEET_RECONCILE_DRY_RUN`. Killed pipelines are resumable: `fleet_ticket_terminal_state` classifies a `stopped: fleet-kill` outcome as `incomplete` unless the current run (the lines from the last `META|run-id` on) carries a `|META|gate-stop|fail|` line. The startup path sets none of these envs and stays global.
 3. **Child enumeration**: Finds child tickets with `planned` label + `Backlog` state
 4. **Dependency resolution**: For each id in the child manifest's `blocked_by`, checks the blocker with `ticket_pipeline_merge_state` (its log, its pull request, and `Canceled` in its manifest). A child with a blocker that is not done is queued to wait when the running fleetd can hold it, and skipped otherwise (see "Waiting children" below). Neither is silent
 4a. **Lost children**: a child that was dispatched (`dispatch: true` with a `dispatched_at` stamp) but never started and has no queue entry is queued again. See "Waiting children" below
@@ -404,7 +421,10 @@ detection cycle, fleetd runs `fleet_reconcile_orphans` (bash,
 3. Classify the rest read-only (no Linear/gh calls): `done` (terminal outcome
    or gate-stop), `gate-held` (waiting on the human), `incomplete` (mid-flight).
    A `stopped: fleet-kill` outcome classifies `incomplete` — kill is a pause,
-   the stop-file pin is the stop — unless a gate-stop marker exists.
+   the stop-file pin is the stop — unless a gate-stop marker exists. A
+   gate-stop marker counts only in the current run (from the last
+   `META|run-id` line on): a run that crashed after a person resumed an
+   earlier gate-stop is `incomplete`.
 4. Re-enqueue `incomplete` tickets via the shared `_fleet_queue_append`
    (same flock/retry/dead-letter logic as normal dispatch). Entries carry no
    branch/epic context — the re-spawned `ticket-auto` resolves or rehydrates
@@ -416,7 +436,8 @@ detection cycle, fleetd runs `fleet_reconcile_orphans` (bash,
    `fleet_can_restart`/`_count_restarts`/`FLEET_MAX_RESTARTS` mechanism — a
    live-reap restart and an orphan restart are the same event type and share
    one counter. At the cap the ticket is dead-lettered with reason
-   `orphaned-after-max-restarts` instead of looping forever.
+   `orphaned-after-max-restarts` instead of looping forever, unless flow.sh
+   holds the ticket's lock: it is then judged again at the next reconcile.
 
 A reconciliation failure logs and continues — it never blocks daemon startup.
 
@@ -435,15 +456,19 @@ and asks for no record. See `control-trust-debt.md` section 13c.
   {epic}` OR `campaign-resume from {epic}` (space-terminated match), or
   whose tid is one of the resolved children;
 - **kills** running workers whose run-registry reason matches the same
-  alternation;
+  alternation, or whose ticket is one of the resolved children (a child
+  started by the orphan reconcile or by a person has another reason);
 - **pins** — the stop-file `tickets` array is the union of purged, killed,
   and every child whose pipeline log classifies `incomplete` (fallback when
   the classifier is unavailable: log exists without `|META|outcome|`).
 
 A stop with an empty queue and no live workers therefore still pins its
 mid-flight children — the `tickets: []` gap that once let an orphan be
-re-adopted after a stop. A children-query failure degrades with a warning
-and an empty child set; the stop never aborts on a Linear outage.
+re-adopted after a stop. A children-query failure degrades with a warning;
+the stop never aborts on a Linear outage. The child set is then every
+pipeline log in the workspace: every incomplete one is pinned, queue
+entries are purged by that list, and a worker is killed by its run reason
+only, because the list names other epics' tickets too.
 
 ### fleetd's consume check mirrors the bash classifier
 

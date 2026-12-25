@@ -79,6 +79,23 @@ _fleet_tid_live() {
   pgrep -f "ticket-auto ${tid}([^0-9]|$)" >/dev/null 2>&1
 }
 
+# _fleet_gate_stop_in_current_run <log view>
+# Whether a `META|gate-stop|fail` line is in the current run: at or after the
+# last `META|run-id` line, or anywhere in a log with no such line (the same
+# boundary as detect_phase_failures; run-identity.sh writes a run-id line
+# when a run starts after a closed one). A gate-stop of an earlier run that
+# a person resumed is history. Python twin: `_log_parked_for_person`
+# (fleetd/supervisor.py); fleetd/tests/test_terminal_trailing_lines.py asks
+# both. `grep -a`: a log with a byte that is not text (a torn write) is
+# still read line by line; without it grep prints no line number at all.
+_fleet_gate_stop_in_current_run() {
+  local log_view="$1" last_stop last_run
+  last_stop=$(command grep -an '|META|gate-stop|fail|' "$log_view" 2>/dev/null | tail -1 | cut -d: -f1 || true)
+  [ -n "$last_stop" ] || return 1
+  last_run=$(command grep -an '|META|run-id|info|' "$log_view" 2>/dev/null | tail -1 | cut -d: -f1 || true)
+  [ -z "$last_run" ] || [ "$last_stop" -gt "$last_run" ]
+}
+
 # fleet_ticket_terminal_state <TICKET_ID> <pipeline_log_path>
 # Classifies a ticket's state from its pipeline log alone. Cheap and
 # read-only: no Linear, no gh, no log mutation.
@@ -107,11 +124,15 @@ _fleet_tid_live() {
 #   1. An outcome message containing "stopped: gate-stop" — pipeline-finalize.sh
 #      writes this as the log's last line on essentially every gate-stop exit,
 #      so this is the PRIMARY real-world trigger, not the grep in route 3.
-#   2. A "stopped: fleet-kill" outcome over a log that also carries a
-#      gate-stop marker (gate-stopped first, killed after).
-#   3. A bare |META|gate-stop|fail| marker anywhere, when no outcome line was
-#      ever written — i.e. the process died before pipeline-finalize.sh ran.
-#      Narrower than it looks: only crashed/killed runs land here.
+#   2. A "stopped: fleet-kill" outcome over a log whose current run also
+#      carries a gate-stop marker (gate-stopped first, killed after).
+#   3. A bare |META|gate-stop|fail| marker anywhere in the current run, when
+#      no outcome line decides — i.e. the process died before
+#      pipeline-finalize.sh ran. Narrower than it looks: only crashed/killed
+#      runs land here.
+# In routes 2 and 3 only the current run counts
+# (_fleet_gate_stop_in_current_run): a run that crashed or was killed after
+# a person resumed an earlier gate-stop is `incomplete`.
 #
 # Exit code is always 0 (classification is a value, not a failure signal);
 # a missing/empty log classifies as incomplete so the caller decides.
@@ -205,7 +226,7 @@ fleet_ticket_terminal_state() {
       # whole outcome branch, so a gate-stopped-then-killed pipeline (log
       # ends with the kill outcome) would otherwise never reach it and would
       # resume as if nothing structural had happened.
-      if command grep -q '|META|gate-stop|fail|' "$log_view" 2>/dev/null; then
+      if _fleet_gate_stop_in_current_run "$log_view"; then
         echo "gate-stopped"
         return 0
       fi
@@ -267,7 +288,7 @@ fleet_ticket_terminal_state() {
   # before pipeline-finalize.sh could finalize (killed/crashed mid-run).
   # The gate is structural, but its condition may since have been fixed —
   # gate-stopped, not done, so an explicitly-scoped resume can retry it.
-  if command grep -q '|META|gate-stop|fail|' "$log_view" 2>/dev/null; then
+  if _fleet_gate_stop_in_current_run "$log_view"; then
     echo "gate-stopped"
     return 0
   fi
@@ -419,7 +440,9 @@ _reconcile_entry() {
 # reason `orphaned-after-max-restarts` and not re-enqueued. A ticket
 # ineligible for another reason (auto-restart disabled, flow.sh mutex held)
 # is skipped without dead-lettering — it is not exhausted, just not
-# restartable right now.
+# restartable right now. A ticket at the cap with auto-restart disabled is
+# still dead-lettered; one whose flow.sh mutex is held is not, at the cap or
+# below it, and is judged again at the next reconcile.
 #
 # `person` (fifth argument, with FLEET_RECONCILE_EPIC only): a person's own
 # dispatch or resume of the epic, passed by fleet_dispatch_initiative when its
@@ -629,7 +652,16 @@ fleet_reconcile_orphans() {
       local restarts max_restarts
       restarts=$(_count_restarts "$log_file") || restarts=0
       max_restarts="${FLEET_MAX_RESTARTS:-2}"
-      if [ "${restarts:-0}" -ge "$max_restarts" ]; then
+      # A held flow.sh lock means a process is working on the ticket: no
+      # dead-letter now, the ticket is judged again at the next reconcile.
+      local flow_busy=0
+      if [[ "$not_restartable_reason" == *"mutex held"* ]]; then
+        flow_busy=1
+      elif declare -f _flow_mutex_held >/dev/null 2>&1 && _flow_mutex_held "$tid" 2>/dev/null; then
+        flow_busy=1
+        not_restartable_reason="${not_restartable_reason}; flow.sh mutex held for ${tid}"
+      fi
+      if [ "$flow_busy" = 0 ] && [ "${restarts:-0}" -ge "$max_restarts" ]; then
         if [ "$dry_run" = "1" ]; then
           echo "[DRY-RUN] would dead-letter ${tid} (restart cap)"
           continue

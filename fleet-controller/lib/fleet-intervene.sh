@@ -831,18 +831,15 @@ fleet_restart_pipeline() {
     return 1
   fi
 
-  # Kill the existing pipeline first (finalizes the old pipeline)
-  if fleet_two_user; then
-    # A worker that may still run is not restarted beside itself, and the try
-    # does not count against the restart cap.
-    local kill_rc=0
-    fleet_kill_pipeline "$tid" "restart: ${reason}" "$workspace" || kill_rc=$?
-    if [ "$kill_rc" -ne 0 ]; then
-      echo "fleet_restart_pipeline: ${tid} — the kill is not confirmed (exit ${kill_rc}), not restarted" >&2
-      return "$kill_rc"
-    fi
-  else
-    fleet_kill_pipeline "$tid" "restart: ${reason}" "$workspace"
+  # Kill the existing pipeline first (finalizes the old pipeline). A worker
+  # that may still run is not restarted beside itself, and the try does not
+  # count against the restart cap: with one user too, the kill can be put off
+  # for the flow.sh lock (2) or leave a worker that survived SIGKILL (3).
+  local kill_rc=0
+  fleet_kill_pipeline "$tid" "restart: ${reason}" "$workspace" || kill_rc=$?
+  if [ "$kill_rc" -ne 0 ]; then
+    echo "fleet_restart_pipeline: ${tid} — the kill is not confirmed (exit ${kill_rc}), not restarted" >&2
+    return "$kill_rc"
   fi
 
   # Write restart marker to the OLD pipeline log (before restart count)

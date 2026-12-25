@@ -1435,6 +1435,50 @@ rm -f "${TMP_ROOT}/own/artifacts/ownership-edges.json"
 got=$(planner_ticketgen_spec_deps "${OWN_SPECS}/a-reader.md" "$OWN_SPECS" | paste -sd' ')
 [ "$got" = "b-labels a-reader-test-data" ] && pass "spec_deps without an ownership sidecar is unchanged" || fail "no own sidecar" "$got"
 
+# ── A reader never closes the pipe of the tr that feeds it ───────────────────
+# An awk that exits at the end of its section breaks the pipe a slow tr still
+# writes to: "Broken pipe" on stderr and, under pipefail, a failed read ("no
+# such section"). The stand-in tr writes 2 KB at a time with a pause. Shows
+# the fault with gawk (CI); mawk reads the pipe to its end by itself.
+echo ""
+echo "=== section readers read to the end ==="
+REAL_TR=$(command -v tr)
+mkdir -p "${TMP_ROOT}/slow"
+cat >"${TMP_ROOT}/slow/tr" <<EOF
+#!/usr/bin/env bash
+trap '' PIPE
+"${REAL_TR}" "\$@" | while :; do
+  IFS= LC_ALL=C read -r -N 2048 b
+  [ -n "\$b" ] || exit 0
+  printf %s "\$b" 2>/dev/null || { echo "tr: write error: Broken pipe" >&2; exit 1; }
+  sleep 0.002
+done
+EOF
+chmod +x "${TMP_ROOT}/slow/tr"
+LONG_SPEC="${TMP_ROOT}/long-spec.md"
+{
+  printf '## Summary\n\nShort.\n\n## Signals\n\n```json\n{"Kind":"business"}\n```\n\n'
+  printf '## Verification Notes\n\n| Criterion | Test data |\n| --- | --- |\n| a | b |\n\n## Background\n\n'
+  for _ in $(seq 1 600); do echo "A line of text that no reader of an earlier section needs."; done
+} >"$LONG_SPEC"
+while IFS='~' read -r fn arg want; do
+  rc=0
+  got=$(
+    PATH="${TMP_ROOT}/slow:${PATH}"
+    if [ -n "$arg" ]; then "$fn" "$LONG_SPEC" "$arg"; else "$fn" "$LONG_SPEC"; fi 2>"${TMP_ROOT}/slow/err"
+  ) || rc=$?
+  if [ "$rc" = 0 ] && [ ! -s "${TMP_ROOT}/slow/err" ] && [[ "$got" == *"$want"* ]]; then
+    pass "slow tr: ${fn}"
+  else
+    fail "slow tr: ${fn}" "rc=${rc} out=[${got}] err=[$(head -1 "${TMP_ROOT}/slow/err")]"
+  fi
+done <<'EOF'
+_planner_testdata_section~Verification Notes~| a | b |
+_planner_testdata_has_section~Summary~
+_planner_testdata_exact_section~## Summary~Short.
+_planner_testdata_spec_kind~~business
+EOF
+
 echo ""
 echo "=== Results: ${PASS} passed, ${FAIL} failed ==="
 [ "$FAIL" -eq 0 ]

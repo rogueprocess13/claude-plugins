@@ -1342,6 +1342,60 @@ _control_git_missing_case() { # <keep>
 test_control_git_missing_older_pipeline_lib_refuses_epic() { _control_git_missing_case no; }
 test_control_git_missing_half_copied_lib_refuses_epic() { _control_git_missing_case yes; }
 
+# With no epic-branch.sh loaded the branch of an epic that names one cannot
+# be ensured: the dispatch stops, as it does for a missing control-git.sh.
+# An epic whose manifest names no branch has nothing to ensure and goes on.
+_no_epic_branch_lib_case() { # <branch in the epic manifest>
+  local ws
+  ws=$(_setup_workspace)
+  local repos_root="${ws}/repos"
+  _make_multi_repo_root "$repos_root"
+  bash -c "
+    FLEET_DRY_RUN=true FLEET_INSTANCE_ID=test-no-epic-branch-lib
+    REPOS_ROOT='$repos_root'
+    source '$TAP_LIB_DIR/manifest-write.sh'
+    source '$LIB_DIR/fleet-dispatch.sh'
+    unset -f ensure_epic_branch epic_branch_sync
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_with_children_fixture)
+    _seed_with_children_fixture '$repos_root'
+    write_epic_manifest INIT-42 '$1' per-ticket manual >/dev/null
+    fleet_dispatch_initiative 'INIT-42' '$ws'
+  " >"${ws}/out" 2>"${ws}/err" || true
+  _NEB_OUT=$(cat "${ws}/out")
+  _NEB_ERR=$(cat "${ws}/err")
+  rm -rf "$ws"
+}
+
+test_no_epic_branch_lib_stops_an_epic_that_names_a_branch() {
+  _no_epic_branch_lib_case "epic/x"
+  [ "$(tail -1 <<<"$_NEB_OUT" | grep -c '^EPIC_BRANCH_UNAVAILABLE: initiative INIT-42 ')" = "1" ] || {
+    echo "the stop is not the last stdout line; out: $_NEB_OUT" >&2
+    return 1
+  }
+  grep -q "EPIC_BRANCH_UNAVAILABLE: initiative INIT-42 .*epic/x" <<<"$_NEB_ERR" || {
+    echo "no stderr copy that names the branch; err: $_NEB_ERR" >&2
+    return 1
+  }
+  if grep -q "would enqueue" <<<"$_NEB_OUT"; then
+    echo "dispatch went on; out: $_NEB_OUT" >&2
+    return 1
+  fi
+  return 0
+}
+
+test_no_epic_branch_lib_goes_on_for_an_epic_with_no_branch() {
+  _no_epic_branch_lib_case ""
+  if grep -q "EPIC_BRANCH_UNAVAILABLE" <<<"$_NEB_OUT$_NEB_ERR"; then
+    echo "stopped an epic with no branch; out: $_NEB_OUT err: $_NEB_ERR" >&2
+    return 1
+  fi
+  grep -q "would enqueue" <<<"$_NEB_OUT" || {
+    echo "dispatch did not go on; out: $_NEB_OUT err: $_NEB_ERR" >&2
+    return 1
+  }
+  return 0
+}
+
 # GH #381: the gate-stop must reach STDOUT. supervisor.py's dispatch_epic
 # reports the last stdout line as the /dispatch response message, so a
 # stderr-only gate-stop rendered as a clean empty no-op — the failure was
@@ -1476,6 +1530,96 @@ test_repos_under_root_finds_nested_repos() {
     return 1
   }
   return 0
+}
+
+# A folder inside a repository's work tree is not a repository of its own:
+# `rev-parse --git-dir` answers in every subfolder of a work tree.
+test_repos_under_root_single_repo_root_lists_itself_only() {
+  local ws
+  ws=$(_setup_workspace)
+  local repos_root="${ws}/repos"
+  mkdir -p "$repos_root/a" "$repos_root/b/c"
+  git -C "$repos_root" init -q -b main 2>/dev/null || git -C "$repos_root" init -q
+
+  local output
+  output=$(bash -c "
+    source '$LIB_DIR/fleet-dispatch.sh'
+    _fleet_repos_under_root '$repos_root'
+  ")
+
+  [ "$output" = "$repos_root" ] || {
+    echo "expected the root only; got: $output" >&2
+    return 1
+  }
+}
+
+test_repos_under_root_repo_root_with_child_clones() {
+  # The tickets-root layout: the root is a repository and holds clones.
+  local ws
+  ws=$(_setup_workspace)
+  local repos_root="${ws}/repos"
+  mkdir -p "$repos_root/docs" "$repos_root/svc/src" "$repos_root/group/api/src"
+  git -C "$repos_root" init -q -b main 2>/dev/null || git -C "$repos_root" init -q
+  git -C "$repos_root/svc" init -q -b main 2>/dev/null || git -C "$repos_root/svc" init -q
+  git -C "$repos_root/group/api" init -q -b main 2>/dev/null || git -C "$repos_root/group/api" init -q
+
+  local output
+  output=$(bash -c "
+    source '$LIB_DIR/fleet-dispatch.sh'
+    _fleet_repos_under_root '$repos_root'
+  " | sed 's:/*$::' | sort)
+
+  local want
+  want=$(printf '%s\n' "$repos_root" "$repos_root/group/api" "$repos_root/svc" | sort)
+  [ "$output" = "$want" ] || {
+    echo "expected the root and its two clones; got: $output" >&2
+    return 1
+  }
+}
+
+# The walk asks git only about a folder that has a `.git` entry: the plain
+# folders of a repository (src, node_modules, ...) cost no git process and
+# are never listed, however many there are.
+test_repos_under_root_asks_git_only_for_git_entries() {
+  local ws
+  ws=$(_setup_workspace)
+  local repos_root="${ws}/repos" calls="${ws}/git-calls" i
+  mkdir -p "$repos_root/svc/src/deep" "$repos_root/group/api/src" "$repos_root/notrepo/.git"
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    mkdir -p "$repos_root/node_modules/pkg$i/lib" "$repos_root/src/mod$i"
+  done
+  git -C "$repos_root" init -q -b main 2>/dev/null || git -C "$repos_root" init -q
+  git -C "$repos_root/svc" init -q -b main 2>/dev/null || git -C "$repos_root/svc" init -q
+  git -C "$repos_root/group/api" init -q -b main 2>/dev/null || git -C "$repos_root/group/api" init -q
+
+  local output
+  output=$(bash -c "
+    source '$LIB_DIR/fleet-dispatch.sh'
+    control_git() {
+      echo \"\$1\" >>'$calls'
+      local d=\"\$1\"
+      shift
+      command git -C \"\$d\" \"\$@\"
+    }
+    _fleet_repos_under_root '$repos_root'
+  " | sed 's:/*$::' | sort)
+
+  local want n
+  want=$(printf '%s\n' "$repos_root" "$repos_root/group/api" "$repos_root/svc" | sort)
+  [ "$output" = "$want" ] || {
+    echo "expected the root and its two clones; got: $output" >&2
+    return 1
+  }
+  # One call each for the root, svc, group/api and notrepo (an empty .git).
+  n=$(grep -c . "$calls")
+  [ "$n" -eq 4 ] || {
+    echo "expected 4 git calls, got $n: $(cat "$calls")" >&2
+    return 1
+  }
+  ! grep -q "node_modules\|/src\|/svc/[^/]" "$calls" || {
+    echo "git was asked about a plain folder or inside a repo: $(cat "$calls")" >&2
+    return 1
+  }
 }
 
 test_repos_under_root_respects_depth_limit() {
@@ -2103,6 +2247,8 @@ _run "multi_repo_creation_failure_gate_stops" test_multi_repo_creation_failure_g
 _run "multi_repo_sync_failure_does_not_block" test_multi_repo_sync_failure_does_not_block
 _run "control_git_missing_older_pipeline_lib_refuses_epic" test_control_git_missing_older_pipeline_lib_refuses_epic
 _run "control_git_missing_half_copied_lib_refuses_epic" test_control_git_missing_half_copied_lib_refuses_epic
+_run "no_epic_branch_lib_stops_an_epic_that_names_a_branch" test_no_epic_branch_lib_stops_an_epic_that_names_a_branch
+_run "no_epic_branch_lib_goes_on_for_an_epic_with_no_branch" test_no_epic_branch_lib_goes_on_for_an_epic_with_no_branch
 _run "epic_branch_gate_stop_reaches_stdout" test_epic_branch_gate_stop_reaches_stdout
 _run "priority_urgent_before_low" test_priority_urgent_before_low
 _run "priority_no_priority_sorts_last" test_priority_no_priority_sorts_last_not_first
@@ -2399,6 +2545,9 @@ test_stop_purge_keeps_entry_appended_at_lock_time() {
 }
 
 # F3: a refused kill (rc != 0) must pin the tid WITHOUT reporting it killed.
+# The stand-in is defined after the source (sourcing loads the real
+# fleet_kill_pipeline over an earlier one) and records its call, so the
+# "refused" branch of the stop is the one that runs.
 test_stop_kill_refused_pins_not_killed() {
   local ws
   ws=$(_setup_workspace)
@@ -2408,13 +2557,26 @@ test_stop_kill_refused_pins_not_killed() {
 
   local output
   output=$(bash -c "
-    fleet_kill_pipeline() { return 1; }
-    export -f fleet_kill_pipeline
     source '$LIB_DIR/fleet-dispatch.sh'
+    fleet_kill_pipeline() {
+      printf '%s|%s\n' \"\$1\" \"\$2\" >>'$ws/kill-calls'
+      return 1
+    }
     fleet_stop_initiative 'INIT-42' 'test' '$ws' 2>&1
   " 2>/dev/null || true)
   kill "$worker_pid" 2>/dev/null || true
+  wait "$worker_pid" 2>/dev/null || true
 
+  [ "$(cat "$ws/kill-calls" 2>/dev/null)" = "CRE-102|epic-stop INIT-42" ] || {
+    echo "kill stand-in calls: $(cat "$ws/kill-calls" 2>/dev/null || echo none)" >&2
+    rm -rf "$ws"
+    return 1
+  }
+  grep -q '^  kill refused for CRE-102 — pinned, still supervised$' <<<"$output" || {
+    echo "no refused line: $output" >&2
+    rm -rf "$ws"
+    return 1
+  }
   grep -q 'STOP_RESULT|purged=\[\]|killed=\[\]|pinned=\["CRE-102"\]' <<<"$output" || {
     echo "output: $output" >&2
     rm -rf "$ws"
@@ -2429,8 +2591,128 @@ test_stop_kill_refused_pins_not_killed() {
   return 0
 }
 
+# A child's worker that did not start as a dispatch of this epic (the orphan
+# reconcile, a person's start) is stopped with the epic when the tracker
+# named the children. The kill is a stand-in that records its call and the
+# stop file's tickets at that moment; nothing is signalled.
+test_stop_kills_child_worker_started_another_way() {
+  local ws
+  ws=$(_setup_workspace)
+  sleep 30 &
+  local worker_pid=$!
+  echo "{\"tid\":\"CRE-102\",\"pid\":\"${worker_pid}\",\"generation\":1,\"started_at\":\"2026-08-18T00:00:00Z\",\"reason\":\"orphan-reconciliation\"}" >"$ws/CRE-102-run.json"
+  echo "{\"tid\":\"CRE-900\",\"pid\":\"${worker_pid}\",\"generation\":1,\"started_at\":\"2026-08-18T00:00:00Z\",\"reason\":\"person-start\"}" >"$ws/CRE-900-run.json"
+  local children_json='{"data":{"issue":{"children":{"nodes":[{"identifier":"CRE-102"}]}}}}'
+
+  local output
+  output=$(bash -c "
+    LINEAR_API_KEY=dummy
+    source '$LIB_DIR/fleet-dispatch.sh'
+    $(declare -f _mock_stop_children_query)
+    _mock_stop_children_query '$children_json'
+    fleet_kill_pipeline() {
+      printf '%s|%s|%s\n' \"\$1\" \"\$2\" \"\$(jq -c '.tickets' '$ws/stop-INIT-42.json' 2>/dev/null)\" >>'$ws/kill-calls'
+      return 1
+    }
+    fleet_stop_initiative 'INIT-42' 'test' '$ws' 2>&1
+  " 2>/dev/null || true)
+  kill "$worker_pid" 2>/dev/null || true
+  wait "$worker_pid" 2>/dev/null || true
+
+  [ "$(cat "$ws/kill-calls" 2>/dev/null)" = 'CRE-102|epic-stop INIT-42|["CRE-102"]' ] || {
+    echo "kill stand-in calls: $(cat "$ws/kill-calls" 2>/dev/null || echo none)" >&2
+    rm -rf "$ws"
+    return 1
+  }
+  grep -q 'STOP_RESULT|purged=\[\]|killed=\[\]|pinned=\["CRE-102"\]' <<<"$output" || {
+    echo "output: $output" >&2
+    rm -rf "$ws"
+    return 1
+  }
+  rm -rf "$ws"
+  return 0
+}
+
+# With the tracker not reachable the child list is every log in the
+# workspace, so it names other epics' tickets: only a worker whose run
+# reason names this epic is stopped.
+test_stop_fallback_list_kills_by_reason_only() {
+  local ws
+  ws=$(_setup_workspace)
+  _test_plog "$ws" "CRE-102"
+  _test_plog "$ws" "CRE-103"
+  sleep 30 &
+  local worker_pid=$!
+  echo "{\"tid\":\"CRE-102\",\"pid\":\"${worker_pid}\",\"generation\":1,\"started_at\":\"2026-08-18T00:00:00Z\",\"reason\":\"orphan-reconciliation\"}" >"$ws/CRE-102-run.json"
+  echo "{\"tid\":\"CRE-103\",\"pid\":\"${worker_pid}\",\"generation\":1,\"started_at\":\"2026-08-18T00:00:00Z\",\"reason\":\"campaign-resume from INIT-42\"}" >"$ws/CRE-103-run.json"
+
+  local output
+  output=$(bash -c "
+    unset LINEAR_API_KEY
+    source '$LIB_DIR/fleet-dispatch.sh'
+    fleet_kill_pipeline() {
+      printf '%s|%s\n' \"\$1\" \"\$2\" >>'$ws/kill-calls'
+      return 1
+    }
+    fleet_stop_initiative 'INIT-42' 'test' '$ws' 2>&1
+  " 2>/dev/null || true)
+  kill "$worker_pid" 2>/dev/null || true
+  wait "$worker_pid" 2>/dev/null || true
+
+  grep -q 'falling back to state-dir derivation' <<<"$output" || {
+    echo "the fallback list was not used: $output" >&2
+    rm -rf "$ws"
+    return 1
+  }
+  [ "$(cat "$ws/kill-calls" 2>/dev/null)" = "CRE-103|epic-stop INIT-42" ] || {
+    echo "kill stand-in calls: $(cat "$ws/kill-calls" 2>/dev/null || echo none)" >&2
+    rm -rf "$ws"
+    return 1
+  }
+  rm -rf "$ws"
+  return 0
+}
+
+# The stop file names the ticket before its worker is killed: a fleetd cycle
+# that sees the dead worker between the kill and the end of the stop must
+# find the pin.
+test_stop_pins_before_the_kill() {
+  local ws
+  ws=$(_setup_workspace)
+  sleep 30 &
+  local worker_pid=$!
+  echo "{\"tid\":\"CRE-102\",\"pid\":\"${worker_pid}\",\"generation\":1,\"started_at\":\"2026-08-18T00:00:00Z\",\"reason\":\"planned-dispatch from INIT-42\"}" >"$ws/CRE-102-run.json"
+
+  # The stand-in is defined after the source: sourcing loads the real one.
+  bash -c "
+    source '$LIB_DIR/fleet-dispatch.sh'
+    fleet_kill_pipeline() {
+      cat '$ws/stop-INIT-42.json' >'$ws/seen-at-kill' 2>/dev/null
+      return 1
+    }
+    fleet_stop_initiative 'INIT-42' 'test' '$ws' 2>&1
+  " >/dev/null 2>&1 || true
+  kill "$worker_pid" 2>/dev/null || true
+
+  jq -e '.tickets | index("CRE-102") != null' "$ws/seen-at-kill" >/dev/null 2>&1 || {
+    echo "stop file at kill time: $(cat "$ws/seen-at-kill" 2>/dev/null || echo none)" >&2
+    rm -rf "$ws"
+    return 1
+  }
+  jq -e '.tickets == ["CRE-102"]' "$ws/stop-INIT-42.json" >/dev/null 2>&1 || {
+    echo "final stop-file tickets: $(cat "$ws/stop-INIT-42.json")" >&2
+    rm -rf "$ws"
+    return 1
+  }
+  rm -rf "$ws"
+  return 0
+}
+
 # F6: a kill that returns success without terminating (kill-unverified
-# survivor) is pinned, never reported killed.
+# survivor) is pinned, never reported killed. The stand-in is defined after
+# the source and records its call: it says "killed" and leaves the worker
+# alive, so only the stop's own liveness check keeps the ticket out of
+# `killed`.
 test_stop_unverified_survivor_pinned_not_killed() {
   local ws
   ws=$(_setup_workspace)
@@ -2440,13 +2722,26 @@ test_stop_unverified_survivor_pinned_not_killed() {
 
   local output
   output=$(bash -c "
-    fleet_kill_pipeline() { return 0; }
-    export -f fleet_kill_pipeline
     source '$LIB_DIR/fleet-dispatch.sh'
+    fleet_kill_pipeline() {
+      printf '%s|%s\n' \"\$1\" \"\$2\" >>'$ws/kill-calls'
+      return 0
+    }
     fleet_stop_initiative 'INIT-42' 'test' '$ws' 2>&1
   " 2>/dev/null || true)
   kill "$worker_pid" 2>/dev/null || true
+  wait "$worker_pid" 2>/dev/null || true
 
+  [ "$(cat "$ws/kill-calls" 2>/dev/null)" = "CRE-102|epic-stop INIT-42" ] || {
+    echo "kill stand-in calls: $(cat "$ws/kill-calls" 2>/dev/null || echo none)" >&2
+    rm -rf "$ws"
+    return 1
+  }
+  grep -q '^  CRE-102 survived escalation (kill-unverified) — pinned$' <<<"$output" || {
+    echo "no survivor line: $output" >&2
+    rm -rf "$ws"
+    return 1
+  }
   grep -q 'killed=\[\]|pinned=\["CRE-102"\]' <<<"$output" || {
     echo "output: $output" >&2
     rm -rf "$ws"
@@ -2950,6 +3245,9 @@ _run "stop_children_query_failure_degrades" test_stop_children_query_failure_deg
 _run "stop_purge_flock_failure_aborts" test_stop_purge_flock_failure_aborts
 _run "stop_purge_keeps_entry_appended_at_lock_time" test_stop_purge_keeps_entry_appended_at_lock_time
 _run "stop_kill_refused_pins_not_killed" test_stop_kill_refused_pins_not_killed
+_run "stop_pins_before_the_kill" test_stop_pins_before_the_kill
+_run "stop_kills_child_worker_started_another_way" test_stop_kills_child_worker_started_another_way
+_run "stop_fallback_list_kills_by_reason_only" test_stop_fallback_list_kills_by_reason_only
 _run "stop_unverified_survivor_pinned_not_killed" test_stop_unverified_survivor_pinned_not_killed
 _run "stop_dead_worker_without_queue_entry_pinned" test_stop_dead_worker_without_queue_entry_pinned
 _run "stop_children_query_failure_pins_incomplete_workspace_logs" test_stop_children_query_failure_pins_incomplete_workspace_logs
@@ -2974,6 +3272,9 @@ _run "stop_initiative_idempotent" test_stop_initiative_idempotent
 _run "repos_under_root_finds_nested_repos" test_repos_under_root_finds_nested_repos
 _run "repos_under_root_respects_depth_limit" test_repos_under_root_respects_depth_limit
 _run "repos_under_root_explicit_override" test_repos_under_root_explicit_override
+_run "repos_under_root_single_repo_root_lists_itself_only" test_repos_under_root_single_repo_root_lists_itself_only
+_run "repos_under_root_repo_root_with_child_clones" test_repos_under_root_repo_root_with_child_clones
+_run "repos_under_root_asks_git_only_for_git_entries" test_repos_under_root_asks_git_only_for_git_entries
 
 # ── tracker-local-facts-read-migration (task 4.1-4.4) ───────────────────────
 
@@ -3589,6 +3890,177 @@ test_dispatch_decision_identical_with_and_without_score() {
   return 0
 }
 _run "dispatch_decision_identical_with_and_without_score" test_dispatch_decision_identical_with_and_without_score
+
+# A child whose queue append ends in the dead-letter file is counted in the
+# summary line, which POST /dispatch returns as its message.
+test_dispatch_summary_counts_dead_lettered_child() {
+  local ws repos_root last
+  ws=$(_setup_workspace)
+  repos_root=$(mktemp -d)
+  last=$(bash -c "
+    FLEET_INSTANCE_ID=test-dlcount REPOS_ROOT='$repos_root'
+    source '$LIB_DIR/fleet-dispatch.sh'
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child)
+    _seed_epic '$repos_root' INIT-42 true CRE-101
+    _seed_child '$repos_root' CRE-101 INIT-42 false
+    _fleet_queue_append() { return 1; }
+    fleet_dispatch_initiative 'INIT-42' '$ws' 2>/dev/null | tail -1
+  " 2>/dev/null || true)
+  rm -rf "$repos_root" "$ws"
+  case "$last" in
+  *"dead-lettered 1 |"*"enqueued 0 ticket(s) for INIT-42") return 0 ;;
+  esac
+  echo "summary: $last" >&2
+  return 1
+}
+_run "dispatch_summary_counts_dead_lettered_child" test_dispatch_summary_counts_dead_lettered_child
+
+# The script run as a command passes --resume on when it follows the workspace.
+test_cli_resume_after_workspace_clears_stop_file() {
+  local ws repos_root
+  ws=$(_setup_workspace)
+  repos_root=$(mktemp -d)
+  echo '{"initiative_id":"INIT-42","stopped_at":"2026-08-18T00:00:00Z","reason":"test","tickets":[]}' >"$ws/stop-INIT-42.json"
+  REPOS_ROOT="$repos_root" FLEET_DRY_RUN=true TICKET_LIB_SYNC_CHECK=off \
+    bash "$LIB_DIR/fleet-dispatch.sh" INIT-42 "$ws" --resume >"$ws/out" 2>&1 || true
+  if [ -f "$ws/stop-INIT-42.json" ]; then
+    echo "stop file kept: $(cat "$ws/out")" >&2
+    rm -rf "$repos_root" "$ws"
+    return 1
+  fi
+  rm -rf "$repos_root" "$ws"
+  return 0
+}
+_run "cli_resume_after_workspace_clears_stop_file" test_cli_resume_after_workspace_clears_stop_file
+
+# A kill that the stand-in really makes (it ends the test's own sleeper,
+# waits until the process is gone, and says so; the stop runs in a subshell,
+# which cannot `wait` for it) is the one case reported in `killed`. With the two tests above
+# (refused, and "killed" with the worker still alive) this pins what an epic
+# stop reports today for a worker whose run file names the epic.
+test_stop_verified_kill_is_reported_killed() {
+  local ws output
+  ws=$(_setup_workspace)
+  output=$(bash -c "
+    source '$LIB_DIR/fleet-dispatch.sh'
+    sleep 30 &
+    worker_pid=\$!
+    echo '{\"tid\":\"CRE-102\",\"pid\":\"'\$worker_pid'\",\"generation\":1,\"started_at\":\"2026-08-18T00:00:00Z\",\"reason\":\"planned-dispatch from INIT-42\"}' >'$ws/CRE-102-run.json'
+    fleet_kill_pipeline() {
+      local n=0
+      kill \"\$worker_pid\" 2>/dev/null
+      while kill -0 \"\$worker_pid\" 2>/dev/null && [ \"\$n\" -lt 100 ]; do
+        sleep 0.05
+        n=\$((n + 1))
+      done
+      return 0
+    }
+    fleet_stop_initiative 'INIT-42' 'test' '$ws' 2>&1
+    kill \"\$worker_pid\" 2>/dev/null
+    wait \"\$worker_pid\" 2>/dev/null
+    true
+  " 2>/dev/null || true)
+
+  grep -q '^  killed CRE-102$' <<<"$output" &&
+    grep -q 'STOP_RESULT|purged=\[\]|killed=\["CRE-102"\]|pinned=\[\]' <<<"$output" || {
+    echo "output: $output" >&2
+    rm -rf "$ws"
+    return 1
+  }
+  jq -e '.tickets == ["CRE-102"]' "$ws/stop-INIT-42.json" >/dev/null 2>&1 || {
+    echo "stop-file tickets: $(cat "$ws/stop-INIT-42.json")" >&2
+    rm -rf "$ws"
+    return 1
+  }
+  rm -rf "$ws"
+  return 0
+}
+_run "stop_verified_kill_is_reported_killed" test_stop_verified_kill_is_reported_killed
+
+# ── The stand-in for a missing or too old worker-zone.sh ───────────────────────
+# fleet-dispatch.sh defines `_wz_absent` and `wz_view` itself when no worker-zone.sh
+# with `_wz_deployment` is beside it: "the plain commands stand in; with a
+# deployment file they refuse". The file is sourced through a link in a
+# folder that holds nothing else (or an older worker-zone.sh): every fleet
+# script carries the same generated loader and the last one sourced wins, so
+# only alone is it this file's copy that answers. The stand-in reads
+# the fixed path /etc/fleet-controller/deployment.json, so the probe's own
+# `[` sends a test of that one path to a scratch file; every other test is
+# the builtin. Nothing under /etc is read or written. HOME is a scratch folder
+# with no synced scripts, and no ticket-auto-pipeline checkout is beside the
+# link, so no later `source` finds a whole worker-zone.sh either.
+_wz_fallback_probe() { # <old|none>: prints one line per case
+  local d rc=0
+  d=$(mktemp -d)
+  mkdir "$d/lib" "$d/home"
+  ln -s "$LIB_DIR/fleet-dispatch.sh" "$d/lib/"
+  if [ "$1" = old ]; then
+    printf '%s\n' 'wz_view() { _WZ_PATH="old:$1"; }' >"$d/lib/worker-zone.sh"
+  fi
+  cat >"$d/probe.sh" <<'PROBE'
+dep="$1/deployment.json"
+function [ {
+  if builtin [ "${2:-}" = /etc/fleet-controller/deployment.json ]; then
+    builtin [ "$1" "$dep" ]
+  else
+    builtin [ "$@"
+  fi
+}
+source "$1/lib/$2" >/dev/null 2>&1
+set +e
+if declare -f _wz_deployment >/dev/null 2>&1; then echo "loaded=real"; else echo "loaded=stand-in"; fi
+one() {
+  local rc=0
+  _WZ_PATH=unset
+  wz_view /some/X 2>"$1/err" || rc=$?
+  echo "$2: rc=$rc path=$_WZ_PATH err=$(cat "$1/err")"
+}
+one "$1" absent
+wz_view_scan /some; echo "scan: rc=$?"
+: >"$dep"
+one "$1" file
+wz_view_scan /some; echo "scan: rc=$?"
+rm -f "$dep"
+ln -s /nonexistent/deployment.json "$dep"
+one "$1" link
+PROBE
+  env -u CLAUDE_SKILLS_LIB -u FLEET_SCRIPT_ROOT HOME="$d/home" TICKET_LIB_SYNC_CHECK=off \
+    bash "$d/probe.sh" "$d" fleet-dispatch.sh 2>&1 || rc=$?
+  echo "probe rc=$rc"
+  rm -rf "$d"
+}
+
+_wz_fallback_expect() {
+  cat <<'WANT'
+loaded=stand-in
+absent: rc=0 path=/some/X err=
+scan: rc=0
+file: rc=1 path=/dev/null/refused err=worker-zone.sh is missing or too old in a two-user deployment; refused: /some/X
+scan: rc=0
+link: rc=1 path=/dev/null/refused err=worker-zone.sh is missing or too old in a two-user deployment; refused: /some/X
+probe rc=0
+WANT
+}
+
+test_wz_fallback_refuses_only_with_a_deployment_file() {
+  local got
+  got=$(_wz_fallback_probe none)
+  [ "$got" = "$(_wz_fallback_expect)" ] || {
+    echo "no worker-zone.sh: $got" >&2
+    return 1
+  }
+}
+
+test_wz_fallback_replaces_an_older_worker_zone() {
+  local got
+  got=$(_wz_fallback_probe old)
+  [ "$got" = "$(_wz_fallback_expect)" ] || {
+    echo "older worker-zone.sh: $got" >&2
+    return 1
+  }
+}
+_run "wz_fallback_refuses_only_with_a_deployment_file" test_wz_fallback_refuses_only_with_a_deployment_file
+_run "wz_fallback_replaces_an_older_worker_zone" test_wz_fallback_replaces_an_older_worker_zone
 
 echo ""
 echo "=== Results ==="

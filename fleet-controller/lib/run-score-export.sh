@@ -9,6 +9,21 @@
 # ticket — it is a pure reader of runs.jsonl and the pipeline logs beside it,
 # and its only side effect is an outbound HTTP POST plus its own cursor file.
 #
+# A post that did not get through is not recorded as sent. Three cases:
+#   sent         HTTP 2xx.
+#   not through  no answer (curl exit 5, 6, 7, 28, 35, 52, 55, 56) or HTTP
+#                401, 403, 407, 408, 429, 502, 503, 504: nothing about this
+#                record. One stderr line, the run keeps no "sent" mark, and
+#                the sweep stops; the next sweep tries it again. The third
+#                sweep in which the same run is not through gives it up (one
+#                line, marked so that it is not tried again), so one record
+#                cannot hold every later run for good. Known limit: an
+#                outage longer than three sweeps gives up one run per three
+#                sweeps; each one is named on stderr.
+#   refused      any other answer or curl failure: this record fails. One
+#                stderr line, the run is marked and the sweep goes on.
+# fleetd prints the stderr lines in its own log.
+#
 # NOTE: Does NOT set -euo pipefail — this is a sourceable library, invoked
 # by fleetd's supervisor loop, which must not have its own shell flags
 # mutated by a library it shells out to.
@@ -92,6 +107,9 @@ _score_export_enabled() {
 # shipped once a merge decision exists for that run. Losing this file costs a
 # harmless re-ship — every score id is derived from (run_id, name), so a
 # re-submit overwrites rather than duplicates (SC3/task 11.4).
+# "run_tries" / "rollup_tries" count the sweeps in which that set was not
+# through, and "run_gave_up" / "rollup_gave_up" mark a set given up at the
+# third one (it then also has its "run" / "rollup" mark).
 _score_export_cursor_file() {
   local runs_file="$1"
   echo "$(dirname "$runs_file")/score-export-cursor.json"
@@ -107,16 +125,18 @@ _score_export_cursor_get() {
     '.[$rid][$f] // false' "$cursor_file" 2>/dev/null || echo "false"
 }
 
+# _score_export_cursor_set CURSOR_FILE RUN_ID FIELD [VALUE_JSON]
+# VALUE_JSON is a JSON literal; `true` when it is left out.
 _score_export_cursor_set() {
-  local cursor_file="$1" run_id="$2" field="$3"
+  local cursor_file="$1" run_id="$2" field="$3" value_json="${4:-true}"
   local lock="${cursor_file}.lock"
   mkdir -p "$(dirname "$cursor_file")" 2>/dev/null
   (
     flock -x 9 2>/dev/null || true
     [ -f "$cursor_file" ] || echo '{}' >"$cursor_file"
     local updated
-    updated=$(jq --arg rid "$run_id" --arg f "$field" \
-      '.[$rid] = ((.[$rid] // {}) + {($f): true})' \
+    updated=$(jq --arg rid "$run_id" --arg f "$field" --argjson v "$value_json" \
+      '.[$rid] = ((.[$rid] // {}) + {($f): $v})' \
       "$cursor_file" 2>/dev/null) && [ -n "$updated" ] &&
       echo "$updated" >"${cursor_file}.tmp.$$" && mv "${cursor_file}.tmp.$$" "$cursor_file"
     rm -f "${cursor_file}.tmp.$$" 2>/dev/null
@@ -128,18 +148,58 @@ _score_export_cursor_set() {
 # same convention test-merge-poll.sh uses for `gh`. Bounded with --max-time so
 # an unreachable or slow backend can never stall the sweep beyond it.
 
+# How many sweeps a run may be "not through" before it is given up.
+_SCORE_EXPORT_MAX_TRIES=3
+
+# What the posts of the set being shipped came to; reset by
+# _score_export_set_begin. _SE_DOWN: why a post was not through (then no
+# further post of the sweep is made). _SE_REFUSED: why the first refused
+# post of the set was refused.
+_SE_DOWN=""
+_SE_REFUSED=""
+
+_score_export_set_begin() {
+  _SE_DOWN=""
+  _SE_REFUSED=""
+}
+
+# _score_export_post PATH BODY
+# Prints the HTTP status and returns curl's exit code. Neither the body nor
+# the credentials are in curl's arguments: the body is on stdin and the
+# header on descriptor 3 (`-u` or `-d <body>` would put them in ps and
+# /proc/<pid>/cmdline, and a large body in argv can fail the exec).
+# Here-strings rather than `printf | curl`: no writer process that a
+# stdin-ignoring reader could SIGPIPE under pipefail (GitHub #894).
 _score_export_post() {
   local path="$1" body="$2" basic
-  # Basic auth goes to curl on stdin (-H @-), never argv (`-u` would put the
-  # secret key in ps / /proc/<pid>/cmdline for every local user).
   basic=$(printf '%s:%s' "$LANGFUSE_PUBLIC_KEY" "$LANGFUSE_SECRET_KEY" | base64 | tr -d '\n')
-  # A here-string rather than `printf | curl`: no writer process that a
-  # stdin-ignoring reader could SIGPIPE under pipefail (GitHub #894).
-  curl -sS --max-time 15 \
-    -H @- \
+  curl -sS --max-time 15 -o /dev/null -w '%{http_code}' \
+    -H @/dev/fd/3 \
     -H "Content-Type: application/json" \
-    -d "$body" \
-    "${LANGFUSE_HOST%/}${path}" 2>/dev/null <<<"Authorization: Basic $basic"
+    --data-binary @- \
+    "${LANGFUSE_HOST%/}${path}" 2>/dev/null <<<"$body" 3<<<"Authorization: Basic $basic"
+}
+
+# _score_export_post_class CURL_EXIT HTTP_STATUS
+# Prints `sent`, `down <reason>` or `refused <reason>` (see the header).
+_score_export_post_class() {
+  local rc="$1" status="$2"
+  case "$rc" in
+  0) ;;
+  5 | 6 | 7 | 28 | 35 | 52 | 55 | 56)
+    echo "down curl exit ${rc}"
+    return
+    ;;
+  *)
+    echo "refused curl exit ${rc}"
+    return
+    ;;
+  esac
+  case "$status" in
+  2[0-9][0-9]) echo "sent" ;;
+  401 | 403 | 407 | 408 | 429 | 502 | 503 | 504) echo "down HTTP ${status}" ;;
+  *) echo "refused HTTP ${status:-none}" ;;
+  esac
 }
 
 # _score_export_score_id RUN_ID NAME
@@ -164,7 +224,44 @@ _score_export_submit() {
     '{id: $id, sessionId: $sessionId, name: $name, value: $value, dataType: $dataType}
      + (if $comment == "" then {} else {comment: $comment} end)')
   [ -n "$body" ] || return 0
-  _score_export_post "/api/public/scores" "$body" >/dev/null 2>&1 || true
+  # The backend is not reachable: no further request in this sweep.
+  [ -z "$_SE_DOWN" ] || return 0
+  local status rc=0 class
+  status=$(_score_export_post "/api/public/scores" "$body") || rc=$?
+  class=$(_score_export_post_class "$rc" "$status")
+  case "$class" in
+  sent) ;;
+  down\ *) _SE_DOWN="${class#down }" ;;
+  *) [ -n "$_SE_REFUSED" ] || _SE_REFUSED="${class#refused } (score ${name})" ;;
+  esac
+  return 0
+}
+
+# _score_export_set_end CURSOR_FILE RUN_ID FIELD
+# Records what the posts of one set (FIELD: `run` or `rollup`) came to, with
+# one stderr line for anything but "all sent". Returns 1 when the sweep must
+# stop (a post was not through).
+_score_export_set_end() {
+  local cursor_file="$1" run_id="$2" field="$3" tries
+  if [ -n "$_SE_DOWN" ]; then
+    tries=$(_score_export_cursor_get "$cursor_file" "$run_id" "${field}_tries")
+    case "$tries" in '' | *[!0-9]*) tries=0 ;; esac
+    tries=$((tries + 1))
+    _score_export_cursor_set "$cursor_file" "$run_id" "${field}_tries" "$tries"
+    if [ "$tries" -ge "$_SCORE_EXPORT_MAX_TRIES" ]; then
+      _score_export_cursor_set "$cursor_file" "$run_id" "${field}_gave_up"
+      _score_export_cursor_set "$cursor_file" "$run_id" "$field"
+      echo "run-score-export: ${field} scores of ${run_id} not sent (${_SE_DOWN}); given up after ${tries} sweeps, not tried again; sweep stopped" >&2
+    else
+      echo "run-score-export: ${field} scores of ${run_id} not sent (${_SE_DOWN}), try ${tries} of ${_SCORE_EXPORT_MAX_TRIES}; sweep stopped, tried again at the next one" >&2
+    fi
+    return 1
+  fi
+  if [ -n "$_SE_REFUSED" ]; then
+    echo "run-score-export: ${field} scores of ${run_id} not all taken by the backend (${_SE_REFUSED}); not sent again" >&2
+  fi
+  _score_export_cursor_set "$cursor_file" "$run_id" "$field"
+  return 0
 }
 
 _score_export_submit_numeric() {
@@ -493,8 +590,8 @@ _score_export_ship_ticket_rollup() {
 # Reads every `run` event, ships its per-run scores once, and ships the
 # ticket-level rollup once its merge decision is known — both idempotent via
 # the cursor above. Every failure path is soft: a malformed line is skipped
-# with a warning, an unreachable backend costs a warning and nothing more,
-# and the function always returns 0.
+# with a warning, an unreachable backend costs a warning and ends the sweep
+# (see the header), and the function always returns 0.
 run_score_export_sweep() {
   local runs_file="$1" runs_view
   [ -f "$runs_file" ] || return 0
@@ -531,15 +628,17 @@ run_score_export_sweep() {
     [ -n "$run_id" ] || continue
 
     if [ "$(_score_export_cursor_get "$cursor_file" "$run_id" "run")" != "true" ]; then
+      _score_export_set_begin
       _score_export_ship_run "$line" "$runs_view" "$log_dir"
-      _score_export_cursor_set "$cursor_file" "$run_id" "run"
+      _score_export_set_end "$cursor_file" "$run_id" "run" || break
     fi
 
     merge_decision=$(_score_export_resolve_merge_decision "$line" "$runs_view")
     if [ -n "$merge_decision" ] && [ "$merge_decision" != "null" ] &&
       [ "$(_score_export_cursor_get "$cursor_file" "$run_id" "rollup")" != "true" ]; then
+      _score_export_set_begin
       _score_export_ship_ticket_rollup "$line" "$runs_view"
-      _score_export_cursor_set "$cursor_file" "$run_id" "rollup"
+      _score_export_set_end "$cursor_file" "$run_id" "rollup" || break
     fi
   done <"$runs_view"
 
