@@ -154,9 +154,10 @@ EOF
   local hash_val
   hash_val=$(head -c "$end_byte" "$doc_path" | sha256sum | cut -d' ' -f1)
 
-  # Replace the placeholder Content-Hash line with the actual hash
+  # Replace the placeholder Content-Hash line with the actual hash: that one
+  # line only, so a body line of the same shape stays as it was hashed.
   local tmp="${doc_path}.tmp.$$"
-  sed "s/^\*\*Content-Hash:\*\*$/**Content-Hash:** sha256:${hash_val}/" "$doc_path" >"$tmp"
+  sed "${ch_line_num}s/^\*\*Content-Hash:\*\*$/**Content-Hash:** sha256:${hash_val}/" "$doc_path" >"$tmp"
   mv "$tmp" "$doc_path"
 
   echo "grill-seal: seal generated for ${doc_path} (readiness=${readiness}, rec=${recommendation})" >&2

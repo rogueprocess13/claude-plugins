@@ -336,6 +336,136 @@ else
   fail "abort: recorded, state is aborted" "$out"
 fi
 
+echo "=== a fold cut short ==="
+
+# The fold stops after assessment.json is written and before state.json
+# records the file (a kill, a full disk). The same file sent again finishes
+# the fold; it does not add its answers a second time.
+new_work cut
+grill_hold_emit "$W" 1 3 >/dev/null
+answers "$SCRATCH/cut.json" 1 client "r1-q1=finance analysts" "r1-q2=under a minute"
+(
+  _grill_write_json() {
+    case "$1" in */state.json) return 1 ;; esac
+    printf '%s\n' "$2" | jq . >"$1"
+  }
+  grill_answers_fold "$W" "$SCRATCH/cut.json" >/dev/null 2>&1
+)
+rc_cut=$?
+out=$(grill_answers_fold "$W" "$SCRATCH/cut.json" 2>&1)
+rc=$?
+if [ "$rc_cut" -ne 0 ] && [ "$rc" -eq 0 ] && [[ "$out" == *"GRILL_ANSWERS_FOLDED round=1"* ]] &&
+  [ "$(jq -r '[.resolved[].answer] | join("|")' "$W/assessment.json")" = "finance analysts|under a minute" ] &&
+  [ "$(jq -r .status "$W/state.json")" = "answers-folded" ]; then
+  pass "the same file after a cut fold: each answer is in resolved[] once"
+else
+  fail "the same file after a cut fold: each answer is in resolved[] once" "rc_cut=$rc_cut rc=$rc resolved=$(jq -c '[.resolved[].answer]' "$W/assessment.json")"
+fi
+
+echo "=== two files for one round at the same time ==="
+
+# Both folds pass their checks before either writes (the stub holds each one
+# at its first write step). One file is the round's answer; the other gets
+# ROUND_ALREADY_ANSWERED and leaves nothing behind.
+if command -v flock >/dev/null 2>&1; then
+  new_work pair
+  grill_hold_emit "$W" 1 3 >/dev/null
+  answers "$SCRATCH/pair-a.json" 1 client "r1-q1=from file a" "r1-q2=from file a"
+  answers "$SCRATCH/pair-b.json" 1 operator "r1-q1=from file b" "r1-q2=from file b"
+  # One process per fold, as two callers are.
+  slow_fold() {
+    bash -c 'source "$1"
+      mkdir() {
+        sleep 1
+        command mkdir "$@"
+      }
+      grill_answers_fold "$2" "$3"' _ "$LIB_DIR/grill-hold.sh" "$W" "$1" >/dev/null 2>&1
+  }
+  slow_fold "$SCRATCH/pair-a.json" &
+  pid_a=$!
+  slow_fold "$SCRATCH/pair-b.json" &
+  pid_b=$!
+  wait "$pid_a"
+  rc_a=$?
+  wait "$pid_b"
+  rc_b=$?
+  winner=a
+  [ "$rc_a" -eq 0 ] || winner=b
+  if [ "$(printf '%s\n' "$rc_a" "$rc_b" | sort | tr '\n' ' ')" = "0 3 " ] &&
+    [ "$(jq -r '[.resolved[].answer] | join("|")' "$W/assessment.json")" = "from file ${winner}|from file ${winner}" ] &&
+    [ "$(jq -r '.answered["1"]' "$W/state.json")" = "$(sha256sum <"$SCRATCH/pair-${winner}.json" | cut -d' ' -f1)" ] &&
+    [ "$(jq -r '[.answers[].answer] | unique | join("|")' "$W/answers/round-1.json")" = "from file ${winner}" ]; then
+    pass "two files for one round: one folds, the other is ROUND_ALREADY_ANSWERED"
+  else
+    fail "two files for one round: one folds, the other is ROUND_ALREADY_ANSWERED" "rc_a=$rc_a rc_b=$rc_b resolved=$(jq -c '[.resolved[].answer]' "$W/assessment.json")"
+  fi
+  if [ -z "$(find "$W" -name '*lock*')" ]; then
+    pass "the fold leaves no lock file in the work dir"
+  else
+    fail "the fold leaves no lock file in the work dir" "$(find "$W" -name '*lock*')"
+  fi
+
+  # Another fold holds the lock and does not let go: this one waits for the
+  # bound, then refuses. It never folds without the lock.
+  new_work held
+  grill_hold_emit "$W" 1 3 >/dev/null
+  answers "$SCRATCH/held.json" 1 client "r1-q1=finance analysts" "r1-q2=under a minute"
+  before=$(snapshot "$W")
+  exec {held_fd}<"$W"
+  flock -x "$held_fd"
+  (
+    GRILL_FOLD_LOCK_WAIT_SECS=1
+    grill_answers_fold "$W" "$SCRATCH/held.json" >/dev/null 2>"$SCRATCH/held.err"
+    echo $? >"$SCRATCH/held.rc"
+  ) &
+  held_pid=$!
+  for ((i = 0; i < 40; i++)); do
+    kill -0 "$held_pid" 2>/dev/null || break
+    sleep 0.2
+  done
+  if kill -0 "$held_pid" 2>/dev/null; then
+    pkill -P "$held_pid" 2>/dev/null
+    kill "$held_pid" 2>/dev/null
+    fail "a held lock: the fold refuses after the bound, nothing written" "still waiting after 8s"
+  elif [ "$(cat "$SCRATCH/held.rc" 2>/dev/null)" = "1" ] && grep -q '^FOLD_BUSY: ' "$SCRATCH/held.err" &&
+    [ "$(snapshot "$W")" = "$before" ]; then
+    pass "a held lock: the fold refuses after the bound, nothing written"
+  else
+    fail "a held lock: the fold refuses after the bound, nothing written" "rc=$(cat "$SCRATCH/held.rc" 2>/dev/null) err=$(cat "$SCRATCH/held.err")"
+  fi
+  wait "$held_pid" 2>/dev/null
+  exec {held_fd}<&-
+  out=$(grill_answers_fold "$W" "$SCRATCH/held.json" 2>&1)
+  [[ "$out" == *"GRILL_ANSWERS_FOLDED round=1"* ]] && pass "the lock released: the same file folds" ||
+    fail "the lock released: the same file folds" "$out"
+else
+  echo "  SKIP two files for one round (no flock on this machine)"
+fi
+
+# No flock on the machine: the fold still runs, and says that it is not locked.
+new_work noflock
+grill_hold_emit "$W" 1 3 >/dev/null
+answers "$SCRATCH/noflock.json" 1 client "r1-q1=finance analysts" "r1-q2=under a minute"
+NOFLOCK_PATH=""
+i=0
+IFS=: read -r -a path_dirs <<<"$PATH"
+for d in "${path_dirs[@]}"; do
+  [ -d "$d" ] || continue
+  i=$((i + 1))
+  mkdir -p "$SCRATCH/bin$i"
+  ln -s "$d"/* "$SCRATCH/bin$i/" 2>/dev/null
+  rm -f "$SCRATCH/bin$i/flock"
+  NOFLOCK_PATH="${NOFLOCK_PATH:+$NOFLOCK_PATH:}$SCRATCH/bin$i"
+done
+out=$(PATH="$NOFLOCK_PATH" grill_answers_fold "$W" "$SCRATCH/noflock.json" 2>"$SCRATCH/noflock.err")
+rc=$?
+if [ "$rc" -eq 0 ] && [[ "$out" == *"GRILL_ANSWERS_FOLDED round=1"* ]] &&
+  [ "$(grep -c 'flock' "$SCRATCH/noflock.err")" = "1" ] && grep -q 'without a lock' "$SCRATCH/noflock.err"; then
+  pass "no flock installed: the fold runs and prints one line that says so"
+else
+  fail "no flock installed: the fold runs and prints one line that says so" "rc=$rc err=$(cat "$SCRATCH/noflock.err")"
+fi
+
 echo ""
 echo "=== Results ==="
 echo "${PASS}/$((PASS + FAIL)) passed"
