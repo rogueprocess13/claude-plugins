@@ -121,17 +121,21 @@ _planner_testdata_join_items() {
 # Print the body of the first `##`/`###` heading starting with <heading>
 # (case-insensitive prefix, `*`/`_` ignored, so `## Verification Notes (per
 # AC)` counts), up to the next heading of any level, fenced lines (``` or ~~~)
-# skipped, CR stripped. The ONE reader of `## Verification Notes`: Crosscheck
+# skipped, CR stripped. It reads the file to its end (`past`), like the other
+# readers here: an awk that exits early breaks the pipe tr still writes to,
+# which is a stray "Broken pipe" line and, under pipefail, a failed read.
+# The ONE reader of `## Verification Notes`: Crosscheck
 # and the TicketGen composer (planner-ticket-body.sh) both read it here.
 # Usage: _planner_testdata_section <file> <heading>
 _planner_testdata_section() {
   local file="$1" heading="$2"
   [ -f "$file" ] || return 0
   tr -d '\r' <"$file" | awk -v h="$(_planner_testdata_lower "$heading")" '
+    past { next }
     /^[[:space:]]*(```|~~~)/ { fence = !fence; next }
     fence { next }
     /^#+[[:space:]]/ {
-      if (on) exit
+      if (on) { past = 1; next }
       line = tolower($0); sub(/^#+[[:space:]]+/, "", line); gsub(/[*_]/, "", line)
       if ((/^##[[:space:]]/ || /^###[[:space:]]/) && index(line, h) == 1) { on = 1; next }
     }
@@ -144,10 +148,11 @@ _planner_testdata_has_section() {
   local file="$1" heading="$2"
   [ -f "$file" ] || return 1
   tr -d '\r' <"$file" | awk -v h="$(_planner_testdata_lower "$heading")" '
+    found { next }
     /^[[:space:]]*```/ { fence = !fence; next }
     fence { next }
     /^##+[[:space:]]/ { line = tolower($0); sub(/^#+[[:space:]]+/, "", line); gsub(/[*_]/, "", line)
-      if (index(line, h) == 1) { found = 1; exit } }
+      if (index(line, h) == 1) found = 1 }
     END { exit !found }
   '
 }
@@ -479,12 +484,13 @@ _planner_testdata_notes_problems() {
   # The lexical section: from the heading to the next heading of the same or
   # a higher level, fences included — what an author sees as "the notes".
   lexical=$(tr -d '\r' <"$f" | awk '
+    past { next }
     !on && !fence && /^###?[[:space:]]/ {
       l = tolower($0); sub(/^#+[[:space:]]+/, "", l); gsub(/[*_]/, "", l)
       if (index(l, "verification notes") == 1) { on = 1; match($0, /^#+/); lvl = RLENGTH; next }
     }
     /^[[:space:]]*(```|~~~)/ { fence = !fence; if (on) print; next }
-    on && !fence && /^#+[[:space:]]/ { match($0, /^#+/); if (RLENGTH <= lvl) exit }
+    on && !fence && /^#+[[:space:]]/ { match($0, /^#+/); if (RLENGTH <= lvl) { past = 1; next } }
     on { print }')
   grep -qE '^[[:space:]]*(```|~~~)' <<<"$lexical" && echo "code fence inside Verification Notes"
   grep -qE '^[[:space:]]*#' <<<"$lexical" && echo "sub-heading inside Verification Notes"
@@ -535,9 +541,10 @@ _planner_testdata_need_key() {
 # fenced lines skipped. Usage: _planner_testdata_exact_section <file> <heading>
 _planner_testdata_exact_section() {
   tr -d '\r' <"$1" | awk -v h="$2" '
+    past { next }
     /^[[:space:]]*(```|~~~)/ { fence = !fence; next }
     fence { next }
-    /^#+[[:space:]]/ { if (on) exit; t = $0; sub(/[[:space:]]+$/, "", t); if (t == h) on = 1; next }
+    /^#+[[:space:]]/ { if (on) { past = 1; next }; t = $0; sub(/[[:space:]]+$/, "", t); if (t == h) on = 1; next }
     on { print }'
 }
 
@@ -1331,7 +1338,8 @@ _planner_testdata_spec_is_synth() {
 _planner_testdata_spec_kind() {
   tr -d '\r' <"$1" 2>/dev/null | awk '
     /^## / { h = tolower($0); sub(/^## +/, "", h); sub(/[[:space:]]+$/, "", h); on = (h == "signals"); next }
-    on && /^[[:space:]]*(```|~~~)/ { if (in_f) exit; in_f = 1; next }
+    past { next }
+    on && /^[[:space:]]*(```|~~~)/ { if (in_f) { past = 1; next }; in_f = 1; next }
     on && in_f { print }' | jq -r 'if type == "object" then (.Kind // "") else "" end' 2>/dev/null |
     tr '[:upper:]' '[:lower:]'
 }

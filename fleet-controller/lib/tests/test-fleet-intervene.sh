@@ -1024,6 +1024,46 @@ test_fleet_restart_pipeline_auto_restart_off_returns_1() {
   [ "$rc" -eq 0 ]
 }
 
+# One user: a kill that is not confirmed (put off for the flow.sh lock, or the
+# worker survived SIGKILL) is not followed by a restart. No restart line (it
+# would count against the cap) and no restart-intent marker (the monitor would
+# queue a second worker beside the live one).
+test_fleet_restart_pipeline_unconfirmed_kill_is_not_a_restart() {
+  local ws
+  ws=$(_setup_workspace)
+  (
+    cd "$ws"
+    mkdir -p logs
+    _make_pipeline_log "./logs" "CRE-47"
+    source "$LIB_DIR/fleet-intervene.sh"
+    export FLEET_AUTO_RESTART=true
+    fleet_two_user() { return 1; }
+    local stub_rc rc
+    # Not named kill_rc: the function under test has a local of that name.
+    fleet_kill_pipeline() { return "$stub_rc"; }
+    for stub_rc in 3 2; do
+      rc=0
+      fleet_restart_pipeline "CRE-47" "test-restart" "./logs" >/dev/null 2>&1 || rc=$?
+      [ "$rc" -eq "$stub_rc" ] || {
+        echo "kill rc ${stub_rc}: restart returned ${rc}" >&2
+        exit 1
+      }
+      if grep -q "META|fleet-restart" "./logs/CRE-47-pipeline.log"; then
+        echo "kill rc ${stub_rc}: restart lines written: $(grep 'fleet-restart' ./logs/CRE-47-pipeline.log)" >&2
+        exit 1
+      fi
+    done
+    # A confirmed kill is still followed by both lines.
+    fleet_kill_pipeline() { return 0; }
+    fleet_restart_pipeline "CRE-47" "test-restart" "./logs" >/dev/null 2>&1 || exit 1
+    grep -q "META|fleet-restart|info|restart test-restart" "./logs/CRE-47-pipeline.log" || exit 1
+    grep -q "META|fleet-restart-marker|info|restart-intent" "./logs/CRE-47-pipeline.log" || exit 1
+  )
+  local rc=$?
+  rm -rf "$ws"
+  [ "$rc" -eq 0 ]
+}
+
 # ── Stop-file path equality tests ──────────────────────────────────────────────
 # Verifies fleet-intervene.sh and spawn-helper.sh resolve stop-file paths to
 # the same directory. Without this, cooperative kill silently fails because
@@ -1315,6 +1355,7 @@ for fn in \
   test_fleet_restart_pipeline_no_restart_eligible_stdout \
   test_fleet_restart_pipeline_writes_restart_marker \
   test_fleet_restart_pipeline_auto_restart_off_returns_1 \
+  test_fleet_restart_pipeline_unconfirmed_kill_is_not_a_restart \
   test_stop_file_path_equality_default \
   test_stop_file_path_equality_fleet_state_dir_set \
   test_stop_file_path_equality_both_types \

@@ -58,7 +58,7 @@ fi
 # their own. GitHub #314: fleet-controller's own orphan-reconciliation
 # appends `META|fleet-restart|...` to a completed ticket's log (e.g. after a
 # week of no heartbeat, misread as an orphan signal on an already-shipped
-# run); `_last_effective_line`/`_pipeline_last_effective_line` previously
+# run); `_last_effective_line` previously
 # skipped only `worker-exit`, so that restart marker became the new
 # "effective last line" and `fleet_ticket_terminal_state` re-classified a
 # fully-completed ticket as `incomplete` — restart-eligible forever after.
@@ -176,18 +176,6 @@ _last_entry_age_secs() {
   echo $((now_epoch - last_epoch))
 }
 
-# Count occurrences of a pattern in a file. Returns 0 if file missing.
-# Arg: file, grep_pattern
-_count_in_file() {
-  local file="$1"
-  local pattern="$2"
-  if ! wz_view "$file" || [ ! -f "$file" ]; then
-    echo "0"
-    return
-  fi
-  command grep -c "$pattern" "$_WZ_PATH" 2>/dev/null || true
-}
-
 # Extract a field from the last line of a file using awk -F'|'.
 # Use awk (not cut -f5) to avoid truncation of pipe-containing message fields.
 # Arg: file, field_index (must be 1-4; fields 5+ contain embedded pipes)
@@ -261,6 +249,17 @@ _last_effective_line() {
 _POST_OUTCOME_RUN_PHASES='^(APPRAISE|EXEC|GATE|IMPLEMENT|VERIFY|PR-REVIEW)$'
 _POST_OUTCOME_DECISIVE_META='^(run-id|gate-held|gate-stop|dead-letter)$'
 
+# The one awk program of that rule, for a file (_terminal_decision_line) and
+# for the detectors' row source (_pipeline_decision_line).
+# shellcheck disable=SC2016
+_TERMINAL_DECISION_AWK='
+    $0 == "" { next }
+    $3 !~ allow { eff = $0 }
+    $3 == "outcome" { out = $0; cancelled = 0; next }
+    out != "" && ($2 ~ runph || ($2 == "META" && $3 ~ dec)) { cancelled = 1 }
+    END { if (out != "" && !cancelled) print out; else print eff }
+  '
+
 # _terminal_decision_line <file>
 # The line the terminal classifier (fleet_ticket_terminal_state) decides on:
 # the log's last outcome line when nothing in `_POST_OUTCOME_*` follows it,
@@ -275,13 +274,8 @@ _terminal_decision_line() {
     return
   fi
   awk -F'|' -v allow="$_HARMLESS_TRAILING_META_STEPS" \
-    -v runph="$_POST_OUTCOME_RUN_PHASES" -v dec="$_POST_OUTCOME_DECISIVE_META" '
-    $0 == "" { next }
-    $3 !~ allow { eff = $0 }
-    $3 == "outcome" { out = $0; cancelled = 0; next }
-    out != "" && ($2 ~ runph || ($2 == "META" && $3 ~ dec)) { cancelled = 1 }
-    END { if (out != "" && !cancelled) print out; else print eff }
-  ' "$file_view"
+    -v runph="$_POST_OUTCOME_RUN_PHASES" -v dec="$_POST_OUTCOME_DECISIVE_META" \
+    "$_TERMINAL_DECISION_AWK" "$file_view"
 }
 
 # ── Outcome classification ──────────────────────────────────────────────────
@@ -292,24 +286,35 @@ _terminal_decision_line() {
 # same reason _last_effective_line does — fleetd/fleet-controller append
 # those after reap or restart decisions, and they are annotations, not a
 # new pipeline state.
+#
+# The finished, held and needs-attention checks decide on
+# _pipeline_decision_line: the last outcome line unless a new run or a later
+# gate-held, gate-stop or dead-letter marker follows it, the rule of
+# fleet_ticket_terminal_state (GitHub #1089). A finished or held run writes
+# bookkeeping after its outcome (model, verifier-result, trigger-def,
+# MAINTENANCE steps); read by the raw last line it counted as a running
+# pipeline, and detect_abandoned asked for a kill of a finished ticket.
 
-# Emits the pipeline's effective last line (trailing bookkeeping-only META
-# entries skipped), or nothing when there is no history at all.
-# Usage: _pipeline_last_effective_line <tid> [workspace]
-_pipeline_last_effective_line() {
+# Emits the line the outcome checks decide on (_terminal_decision_line's
+# rule over the detectors' row source), or nothing with no history.
+# Usage: _pipeline_decision_line <tid> [workspace]
+_pipeline_decision_line() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
-  _pipeline_lines "$tid" "$workspace" | tac | awk -F'|' -v allow="$_HARMLESS_TRAILING_META_STEPS" '$3 !~ allow {print; exit}'
+  _pipeline_lines "$tid" "$workspace" |
+    awk -F'|' -v allow="$_HARMLESS_TRAILING_META_STEPS" \
+      -v runph="$_POST_OUTCOME_RUN_PHASES" -v dec="$_POST_OUTCOME_DECISIVE_META" \
+      "$_TERMINAL_DECISION_AWK"
 }
 
-# Emits the pipeline's last outcome message, or nothing when the effective
-# last line is not an outcome entry (including "no history at all").
+# Emits the message of the outcome that decides, or nothing when the
+# decision line is not an outcome entry (including "no history at all").
 # Usage: _pipeline_last_outcome_msg <tid> [workspace]
 _pipeline_last_outcome_msg() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
   local last
-  last=$(_pipeline_last_effective_line "$tid" "$workspace")
+  last=$(_pipeline_decision_line "$tid" "$workspace")
   [ -z "$last" ] && return
   local step
   step=$(echo "$last" | awk -F'|' '{print $3}')
@@ -328,7 +333,7 @@ _pipeline_genuinely_terminal() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
   local last_step
-  last_step=$(_pipeline_last_effective_line "$tid" "$workspace" | awk -F'|' '{print $3}')
+  last_step=$(_pipeline_decision_line "$tid" "$workspace" | awk -F'|' '{print $3}')
   [ "$last_step" = "dead-letter" ] && return 0
   local msg
   msg=$(_pipeline_last_outcome_msg "$tid" "$workspace")
@@ -350,7 +355,7 @@ _pipeline_attention_entry() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
   local last
-  last=$(_pipeline_last_effective_line "$tid" "$workspace")
+  last=$(_pipeline_decision_line "$tid" "$workspace")
   [ -z "$last" ] && return 0
   local ts step msg kind reason hint
   ts=$(echo "$last" | awk -F'|' '{print $1}')
@@ -574,6 +579,17 @@ detect_phase_failures() {
   local lines
   lines=$(_pipeline_lines "$tid" "$workspace")
 
+  # Only the current run counts: the lines from the last `META|run-id` on
+  # (run-identity.sh writes one when a run starts after a closed one). A
+  # gate-stop or a fail line of an earlier run that a person resumed is
+  # history, not a failure of this run. A log with no run-id line is read
+  # whole.
+  local run_start
+  run_start=$(printf '%s\n' "$lines" | command grep -n '|META|run-id|info|' 2>/dev/null | tail -1 | cut -d: -f1 || true)
+  if [ -n "$run_start" ]; then
+    lines=$(printf '%s\n' "$lines" | tail -n +"$run_start")
+  fi
+
   # Check for gate-stop codes first (separate classification)
   local gate_stop
   gate_stop=$(printf '%s\n' "$lines" | command grep '|META|gate-stop|fail|' 2>/dev/null | tail -1 || true)
@@ -581,8 +597,10 @@ detect_phase_failures() {
   if [ -n "$gate_stop" ]; then
     local code
     code=$(echo "$gate_stop" | awk -F'|' '{print $5}')
+    # The code alone, or with a detail text after it (the line is written
+    # by a model, so both occur; exit-path.sh matches it the same way).
     case "$code" in
-    PR_REVIEW_VERDICT_UNPARSEABLE)
+    PR_REVIEW_VERDICT_UNPARSEABLE | PR_REVIEW_VERDICT_UNPARSEABLE[!A-Z0-9_]*)
       echo "3" # agent flaked, retryable
       return
       ;;

@@ -1,58 +1,15 @@
-# [auto-retro] {SIGNATURE}: {ONE_LINE_SUMMARY}
-
 <!--
-  Template for pipeline-postmortem.sh auto-filed GitHub issues.
-  Labels: auto-retro, severity:{SEVERITY}
-  See: openspec/changes/ticket-auto-phase-3-pipeline-postmortem/
+  Handover text of an issue that pipeline-postmortem.sh files (labels:
+  auto-retro, severity:Pn). The script puts it under "Handover Package" of the
+  agent-handoff body. The target may be a public repository: add no placeholder
+  for a ticket, a run, a log path or a log line.
 -->
+- Signature: `{SIGNATURE}`
+- Signal: `{SIGNAL_TYPE}` in phase `{PHASE}`
+- Exit path: `{EXIT_PATH}`
+- Gate-stop code: `{GATE_STOP_CODE}`
+- Classification: `{CLASSIFICATION}`
 
-## What Failed
+Start at the code that writes this signal in phase `{PHASE}`. The run that showed it is not named here: this file holds no ticket, run or log data.
 
-{DESCRIPTION}
-
-## Evidence
-
-| Field | Value |
-|-------|-------|
-| Signature | `{SIGNATURE}` |
-| Exit Path | `{EXIT_PATH}` |
-| Ticket | `{TICKET_ID}` |
-| Run ID | `{RUN_ID}` |
-| Severity | `{SEVERITY}` |
-| Mislabeled Outcome | `{MISLABELED}` |
-
-### Verifier Results (non-PASS)
-
-```
-{VERIFIER_FAILURES}
-```
-
-### Phase Inspector Warnings
-
-```
-{INSPECTOR_WARNINGS}
-```
-
-### Gate-Stop Details
-
-```
-{GATE_STOP_DETAILS}
-```
-
-## Affected Component
-
-- **Classification**: `{CLASSIFICATION}`
-- **Phase**: `{PHASE}`
-
-## Suggested Fix
-
-{SUGGESTED_FIX}
-
-## Resolution
-
-- [ ] Root cause confirmed
-- [ ] Fix implemented
-- [ ] Fix verified (issue closed by post-mortem on next run with same signature)
-
----
-*Filed by [ticket-auto-pipeline post-mortem](https://github.com/willard-pro/claude-plugins/blob/main/ticket-auto-pipeline/lib/pipeline-postmortem.sh) — RLVR Phase 3*
+*Filed by [ticket-auto-pipeline post-mortem](https://github.com/willard-pro/claude-plugins/blob/main/ticket-auto-pipeline/lib/pipeline-postmortem.sh)*

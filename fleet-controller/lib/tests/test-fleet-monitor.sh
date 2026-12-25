@@ -131,6 +131,107 @@ test_severity_3_restart_path_is_unaffected_by_the_kill_reason_change() {
   return $ok
 }
 
+# FLEET_DRY_RUN=true: "interventions logged, not executed". The dry run of
+# fleet_restart_pipeline writes nothing, so a restart-intent marker in the log
+# is one an earlier real restart left: it is no reason to queue a worker.
+# The real fleet_restart_pipeline runs here; only the detector is a stand-in.
+# One severity-3 cycle with stand-ins for the restart, its eligibility text
+# and the kill: prints the kill stand-in's calls. Nothing is signalled.
+# Args: restart exit code, text of fleet_can_restart
+_refused_restart_kill_calls() {
+  local tmpdir
+  tmpdir=$(mktemp -d)
+  (cd "$LIB_DIR/.." && FLEET_LOG_FILE=/dev/null FLEET_HB_LOG_FILE=/dev/null \
+    FLEET_AUTO_RESTART=true KILL_CAPTURE="$tmpdir/kills" RESTART_RC="$1" \
+    CAN_TEXT="$2" bash -c '
+      source "'"$LIB_DIR"'/fleet-monitor.sh"
+      fleet_detect_all() {
+        echo "{\"pipelines\":[{\"tid\":\"T-5\",\"severity\":3,\"anomalies\":\"stall(S3)\"}]}"
+      }
+      fleet_restart_pipeline() { return "$RESTART_RC"; }
+      fleet_can_restart() {
+        echo "$CAN_TEXT"
+        return 1
+      }
+      fleet_kill_pipeline() { printf "%s|%s\n" "$1" "$2" >>"$KILL_CAPTURE"; }
+      fleet_monitor_cycle "'"$tmpdir"'"
+    ') >/dev/null 2>&1
+  cat "$tmpdir/kills" 2>/dev/null
+  rm -rf "$tmpdir"
+}
+
+test_severity_3_at_the_restart_cap_is_killed() {
+  local calls
+  calls=$(_refused_restart_kill_calls 1 "fleet_can_restart: restart cap reached (2/2)")
+  [ "$calls" = "T-5|auto-kill: stall(S3) (restart cap reached)" ] || {
+    echo "kill calls: ${calls:-none}" >&2
+    return 1
+  }
+}
+
+test_severity_3_refused_for_another_reason_is_not_killed() {
+  local calls ok=0
+  calls=$(_refused_restart_kill_calls 1 "fleet_can_restart: deferred — flow.sh mutex held for T-5")
+  [ -z "$calls" ] || {
+    echo "killed behind the flow lock: $calls" >&2
+    ok=1
+  }
+  calls=$(_refused_restart_kill_calls 1 "fleet_can_restart: log unreadable for T-5, so its restarts cannot be counted")
+  [ -z "$calls" ] || {
+    echo "killed with an unreadable log: $calls" >&2
+    ok=1
+  }
+  # The restart's own kill was put off (2) or not confirmed (3): no second one.
+  calls=$(_refused_restart_kill_calls 2 "fleet_can_restart: restart cap reached (2/2)")
+  [ -z "$calls" ] || {
+    echo "killed after exit 2: $calls" >&2
+    ok=1
+  }
+  calls=$(_refused_restart_kill_calls 3 "fleet_can_restart: restart cap reached (2/2)")
+  [ -z "$calls" ] || {
+    echo "killed after exit 3: $calls" >&2
+    ok=1
+  }
+  return "$ok"
+}
+
+test_dry_run_severity_3_queues_no_restart() {
+  local tmpdir ok=0
+  tmpdir=$(mktemp -d)
+  local queue_file="${tmpdir}/fleet-test-dry-spawn-queue.jsonl"
+  local log_file="${tmpdir}/T-4-pipeline.log"
+  printf '%s\n' \
+    "2026-07-07T10:00:00Z|META|run-id|info|r1" \
+    "2026-07-07T10:00:01Z|META|fleet-restart-marker|info|restart-intent auto-restart" \
+    "2026-07-07T10:05:00Z|IMPLEMENT|implement|start|" >"$log_file"
+  local before
+  before=$(cat "$log_file")
+  (cd "$LIB_DIR/.." && FLEET_LOG_FILE=/dev/null FLEET_HB_LOG_FILE=/dev/null \
+    FLEET_DRY_RUN=true FLEET_AUTO_RESTART=true FLEET_INSTANCE_ID=test-dry \
+    FLEET_STATE_DIR="$tmpdir" bash -c '
+      unset FLEET_CONTROL_STATE_DIR
+      source "'"$LIB_DIR"'/fleet-monitor.sh"
+      fleet_detect_all() {
+        echo "{\"pipelines\":[{\"tid\":\"T-4\",\"severity\":3,\"anomalies\":\"stall(S3)\"}]}"
+      }
+      fleet_monitor_cycle "'"$tmpdir"'"
+    ') >"$tmpdir/out" 2>&1 || true
+  grep -q 'DRY-RUN\] would RESTART ticket T-4' "$tmpdir/out" || {
+    echo "the cycle never reached the dry run of the restart" >&2
+    ok=1
+  }
+  [ ! -s "$queue_file" ] || {
+    echo "a dry run queued a worker: $(cat "$queue_file")" >&2
+    ok=1
+  }
+  [ "$(cat "$log_file")" = "$before" ] || {
+    echo "a dry run wrote the pipeline log" >&2
+    ok=1
+  }
+  rm -rf "$tmpdir"
+  return "$ok"
+}
+
 # ── Spawn queue tests ──────────────────────────────────────────────────────────
 
 test_spawn_queue_writes_valid_json() {
@@ -189,6 +290,91 @@ test_spawn_queue_multiple_entries() {
   count=$(wc -l <"$queue_file" 2>/dev/null || echo 0)
   rm -f "$queue_file"
   [ "$count" -eq 2 ]
+}
+
+# The restart entry is written under the queue's own lock, as every other
+# writer does: fleetd rewrites the queue by read, then rename, under that
+# lock, and an entry appended beside it is lost. While another process holds
+# the lock nothing is appended; past the retries the entry goes to the
+# dead-letter file and the caller is told.
+test_spawn_queue_write_takes_the_queue_lock() {
+  local tmpdir rc=0 ok=0
+  tmpdir=$(mktemp -d)
+  local queue_file="${tmpdir}/fleet-test-lock-spawn-queue.jsonl"
+  local dead_file="${tmpdir}/fleet-test-lock-spawn-queue-dead-letter.jsonl"
+  # This shell holds the lock for the whole call (a lock belongs to the open
+  # file, so the function's own open of the lock file has to wait).
+  exec 8>"${queue_file}.lock"
+  flock 8
+  (
+    export FLEET_INSTANCE_ID="test-lock" FLEET_STATE_DIR="$tmpdir"
+    export FLEET_QUEUE_LOCK_TIMEOUT=1 FLEET_QUEUE_MAX_RETRIES=1 FLEET_LOG_FILE=/dev/null
+    source "$LIB_DIR/fleet-monitor.sh"
+    _spawn_restart "TEST-42" "auto-restart" 0 "$tmpdir" >"$tmpdir/out" 2>&1
+  ) || rc=$?
+  exec 8>&-
+  [ "$rc" -ne 0 ] || {
+    echo "the restart request reported success with the lock held" >&2
+    ok=1
+  }
+  [ ! -s "$queue_file" ] || {
+    echo "appended with the lock held: $(cat "$queue_file")" >&2
+    ok=1
+  }
+  grep -q '"tid":"TEST-42"' "$dead_file" 2>/dev/null || {
+    echo "no dead-letter entry" >&2
+    ok=1
+  }
+  if grep -q "PENDING:spawn" "$tmpdir/out" 2>/dev/null; then
+    echo "said PENDING for an entry that is not in the queue" >&2
+    ok=1
+  fi
+  # With the lock free the entry lands, once for one ticket.
+  (
+    export FLEET_INSTANCE_ID="test-lock" FLEET_STATE_DIR="$tmpdir"
+    source "$LIB_DIR/fleet-monitor.sh"
+    _spawn_restart "TEST-42" "auto-restart" 0 "$tmpdir" >/dev/null 2>&1
+    _spawn_restart "TEST-42" "auto-restart" 0 "$tmpdir" >/dev/null 2>&1
+  )
+  [ "$(grep -c '"tid":"TEST-42"' "$queue_file" 2>/dev/null)" = "1" ] || {
+    echo "queue with the lock free: $(cat "$queue_file" 2>/dev/null)" >&2
+    ok=1
+  }
+  rm -rf "$tmpdir"
+  return "$ok"
+}
+
+# The stale-entry drop judges the ticket's log in the log dir (the workspace
+# the cycle was given), as fleetd does, never a file of the same name in the
+# state dir.
+test_queue_consume_reads_the_log_dir_not_the_state_dir() {
+  local state logs ok=0
+  state=$(mktemp -d)
+  logs=$(mktemp -d)
+  local queue_file="${state}/fleet-test-logdir-spawn-queue.jsonl"
+  echo '{"tid":"TEST-7","reason":"orphan-reconciliation","timestamp":"2026-07-07T10:00:00Z","restarts":0,"dispatch_type":"initial"}' >"$queue_file"
+  echo '{"tid":"TEST-8","reason":"orphan-reconciliation","timestamp":"2026-07-07T10:00:00Z","restarts":0,"dispatch_type":"initial"}' >>"$queue_file"
+  # TEST-7: an old finished log left in the state dir, the real one not finished.
+  echo "2026-07-07T10:00:00Z|META|outcome|info|completed: STEP_6" >"${state}/TEST-7-pipeline.log"
+  printf '%s\n' "2026-07-07T10:00:00Z|META|run-id|info|r1" "2026-07-07T10:00:01Z|IMPLEMENT|implement|start|" >"${logs}/TEST-7-pipeline.log"
+  # TEST-8: finished in the log dir, nothing in the state dir.
+  echo "2026-07-07T10:00:00Z|META|outcome|info|completed: STEP_6" >"${logs}/TEST-8-pipeline.log"
+  (
+    export FLEET_INSTANCE_ID="test-logdir" FLEET_STATE_DIR="$state" FLEET_LOG_FILE=/dev/null
+    unset FLEET_CONTROL_STATE_DIR
+    source "$LIB_DIR/fleet-monitor.sh"
+    _spawn_queue_consume "$logs" 0 >/dev/null 2>&1
+  ) || true
+  grep -q '"tid":"TEST-7"' "$queue_file" 2>/dev/null || {
+    echo "TEST-7 dropped on the word of a stray log in the state dir" >&2
+    ok=1
+  }
+  if grep -q '"tid":"TEST-8"' "$queue_file" 2>/dev/null; then
+    echo "TEST-8 kept although its log in the log dir is finished" >&2
+    ok=1
+  fi
+  rm -rf "$state" "$logs"
+  return "$ok"
 }
 
 # ── Interactive mode tests ─────────────────────────────────────────────────────
@@ -451,6 +637,8 @@ for fn in \
   test_spawn_queue_writes_valid_json \
   test_spawn_queue_has_required_fields \
   test_spawn_queue_multiple_entries \
+  test_spawn_queue_write_takes_the_queue_lock \
+  test_queue_consume_reads_the_log_dir_not_the_state_dir \
   test_interactive_mode_restart_is_queued \
   test_namespaced_stop_file_uses_instance_id \
   test_monitor_loop_exits_on_namespaced_stop_file \
@@ -472,7 +660,10 @@ for fn in \
   test_stop_file_pinger_watchdog_agree_on_dir \
   test_severity_2_kill_carries_the_stall_anomaly \
   test_non_stall_kill_reason_is_unchanged_in_shape \
-  test_severity_3_restart_path_is_unaffected_by_the_kill_reason_change; do
+  test_severity_3_restart_path_is_unaffected_by_the_kill_reason_change \
+  test_dry_run_severity_3_queues_no_restart \
+  test_severity_3_at_the_restart_cap_is_killed \
+  test_severity_3_refused_for_another_reason_is_not_killed; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
 done

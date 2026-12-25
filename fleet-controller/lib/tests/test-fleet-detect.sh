@@ -253,10 +253,71 @@ test_gate_stop_retryable_returns_restart() {
   [ "$r" -eq 3 ]
 }
 
+# The same code with a detail text after it is the same stop. A longer code
+# that only starts with these letters is another code.
+test_gate_stop_retryable_with_detail_returns_restart() {
+  local ws r ok=0 msg
+  source "$LIB_DIR/fleet-detect.sh"
+  for msg in "PR_REVIEW_VERDICT_UNPARSEABLE — found 0 Verdict lines" \
+    "PR_REVIEW_VERDICT_UNPARSEABLE: no verdict" \
+    "PR_REVIEW_VERDICT_UNPARSEABLE (2 lines)"; do
+    ws=$(_setup_workspace)
+    _plog "$ws" "CRE-47" "META" "gate-stop" "fail" "$msg"
+    r=$(detect_phase_failures "CRE-47" "$ws")
+    rm -rf "$ws"
+    [ "$r" -eq 3 ] || {
+      echo "severity $r for: $msg" >&2
+      ok=1
+    }
+  done
+  ws=$(_setup_workspace)
+  _plog "$ws" "CRE-47" "META" "gate-stop" "fail" "PR_REVIEW_VERDICT_UNPARSEABLE_TWICE — x"
+  r=$(detect_phase_failures "CRE-47" "$ws")
+  rm -rf "$ws"
+  [ "$r" -eq 1 ] || {
+    echo "severity $r for a longer code" >&2
+    ok=1
+  }
+  return "$ok"
+}
+
 test_gate_stop_non_retryable_returns_warn() {
   local ws
   ws=$(_setup_workspace)
   _plog "$ws" "CRE-47" "META" "gate-stop" "fail" "EXEC_NO_ARTIFACT"
+  source "$LIB_DIR/fleet-detect.sh"
+  local r
+  r=$(detect_phase_failures "CRE-47" "$ws")
+  rm -rf "$ws"
+  [ "$r" -eq 1 ]
+}
+
+# A resumed run is judged by its own lines: a gate-stop or a fail line of an
+# earlier, closed run (before the last META|run-id) is history.
+
+test_phase_failure_gate_stop_of_earlier_run_is_ignored() {
+  local ws
+  ws=$(_setup_workspace)
+  _plog "$ws" "CRE-47" "META" "run-id" "info" '{"run_id":"r1"}'
+  _plog "$ws" "CRE-47" "VERIFY" "verify" "fail" "test failure"
+  _plog "$ws" "CRE-47" "META" "gate-stop" "fail" "PR_REVIEW_VERDICT_UNPARSEABLE"
+  _plog "$ws" "CRE-47" "META" "outcome" "info" "stopped: gate-stop PR_REVIEW_VERDICT_UNPARSEABLE"
+  _plog "$ws" "CRE-47" "META" "run-id" "info" '{"run_id":"r2"}'
+  _plog "$ws" "CRE-47" "IMPLEMENT" "implement" "start" "resumed"
+  source "$LIB_DIR/fleet-detect.sh"
+  local r
+  r=$(detect_phase_failures "CRE-47" "$ws")
+  rm -rf "$ws"
+  [ "$r" -eq 0 ]
+}
+
+test_phase_failure_in_current_run_after_earlier_run_still_warns() {
+  local ws
+  ws=$(_setup_workspace)
+  _plog "$ws" "CRE-47" "META" "run-id" "info" '{"run_id":"r1"}'
+  _plog "$ws" "CRE-47" "META" "outcome" "info" "stopped: exit 1"
+  _plog "$ws" "CRE-47" "META" "run-id" "info" '{"run_id":"r2"}'
+  _plog "$ws" "CRE-47" "IMPLEMENT" "implement" "fail" "build error"
   source "$LIB_DIR/fleet-detect.sh"
   local r
   r=$(detect_phase_failures "CRE-47" "$ws")
@@ -2127,6 +2188,65 @@ test_gate_stop_from_gate_check_detected() {
   [ "$r" -eq 1 ]
 }
 
+# ── Lines after the outcome (the terminal classifier's rule, GitHub #1089) ──────
+# A finished or held run may write bookkeeping after its outcome line
+# (model, verifier-result, trigger-def, MAINTENANCE steps). The detectors
+# decide on the outcome then, as fleet_ticket_terminal_state does.
+
+test_detect_all_skips_completed_with_trailing_bookkeeping() {
+  local ws old
+  ws=$(_setup_workspace)
+  old=$(date -u -d '5 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+  _plog "$ws" "CRE-98" "META" "outcome" "info" "completed: STEP_6" "$old"
+  _plog "$ws" "CRE-98" "META" "model" "info" "phase=MAINTENANCE model=x" "$old"
+  source "$LIB_DIR/fleet-detect.sh"
+  local r
+  r=$(fleet_detect_all "$ws")
+  rm -rf "$ws"
+  echo "$r" | jq -e '.summary.total == 0 and (.pipelines | length) == 0' >/dev/null
+}
+
+test_detect_all_held_with_trailing_bookkeeping_stays_held() {
+  local ws old
+  ws=$(_setup_workspace)
+  old=$(date -u -d '5 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+  _plog "$ws" "CRE-97" "META" "outcome" "info" "held: gate" "$old"
+  _plog "$ws" "CRE-97" "META" "model" "info" "phase=GATE model=x" "$old"
+  source "$LIB_DIR/fleet-detect.sh"
+  local r
+  r=$(fleet_detect_all "$ws")
+  rm -rf "$ws"
+  echo "$r" | jq -e '(.pipelines | length) == 1 and .pipelines[0].severity <= 1' >/dev/null
+}
+
+test_detect_all_stopped_with_trailing_bookkeeping_needs_attention() {
+  local ws old
+  ws=$(_setup_workspace)
+  old=$(date -u -d '5 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+  _plog "$ws" "CRE-96" "META" "outcome" "info" "stopped: gate-stop EXEC_NO_ARTIFACT" "$old"
+  _plog "$ws" "CRE-96" "META" "model" "info" "phase=EXEC model=x" "$old"
+  source "$LIB_DIR/fleet-detect.sh"
+  local r
+  r=$(fleet_detect_all "$ws")
+  rm -rf "$ws"
+  echo "$r" | jq -e '.summary.total == 0 and (.attention | length) == 1 and .attention[0].kind == "stopped"' >/dev/null
+}
+
+test_detect_all_new_run_after_outcome_is_watched() {
+  # A new run after the outcome is not finished: its lines decide again.
+  local ws old
+  ws=$(_setup_workspace)
+  old=$(date -u -d '5 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+  _plog "$ws" "CRE-95" "META" "outcome" "info" "completed: STEP_6" "$old"
+  _plog "$ws" "CRE-95" "META" "run-id" "info" '{"run_id":"r2"}' "$old"
+  _plog "$ws" "CRE-95" "IMPLEMENT" "implement" "start" "again" "$old"
+  source "$LIB_DIR/fleet-detect.sh"
+  local r
+  r=$(fleet_detect_all "$ws")
+  rm -rf "$ws"
+  echo "$r" | jq -e '.summary.total == 1 and .pipelines[0].severity >= 2' >/dev/null
+}
+
 # ── Dispatcher ──────────────────────────────────────────────────────────────────
 FILTER="${1:-}"
 
@@ -2134,8 +2254,15 @@ for fn in \
   test_phase_failure_no_file_returns_ok \
   test_phase_failure_general_fail_returns_warn \
   test_gate_stop_retryable_returns_restart \
+  test_gate_stop_retryable_with_detail_returns_restart \
   test_gate_stop_non_retryable_returns_warn \
+  test_phase_failure_gate_stop_of_earlier_run_is_ignored \
+  test_phase_failure_in_current_run_after_earlier_run_still_warns \
   test_clean_log_returns_ok \
+  test_detect_all_skips_completed_with_trailing_bookkeeping \
+  test_detect_all_held_with_trailing_bookkeeping_stays_held \
+  test_detect_all_stopped_with_trailing_bookkeeping_needs_attention \
+  test_detect_all_new_run_after_outcome_is_watched \
   test_stall_no_hb_file_returns_ok \
   test_stall_recent_heartbeat_returns_ok \
   test_stall_old_heartbeat_returns_warn \

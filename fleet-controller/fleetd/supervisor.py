@@ -1926,8 +1926,10 @@ _RECONCILE_NO_ANSWER_RE = re.compile(
 # not failed), so rc alone cannot distinguish them from a clean no-op.
 # NOTE: failure-only substrings only. 'epic-branch.sh not sourceable' is
 # deliberately NOT here: that line is a WARNING after which dispatch still
-# enqueues children, so treating it as a gate-stop would mislabel a
-# successful dispatch and eat its summary line.
+# enqueues children (an epic whose manifest names no branch), so treating
+# it as a gate-stop would mislabel a successful dispatch and eat its summary
+# line. For an epic that names a branch the script prints
+# EPIC_BRANCH_UNAVAILABLE instead.
 _DISPATCH_GATE_STOP_MARKERS = (
     'EPIC_BRANCH_UNAVAILABLE',
     'epic-branch: failed to push',
@@ -5243,10 +5245,11 @@ def _log_reached_terminal(state_dir, tid):
       1. a `stopped: gate-stop <CODE>` outcome message — pipeline-finalize.sh
          writes this on essentially every gate-stop exit, so it, not route 3,
          is what fires for real traffic;
-      2. a `stopped: fleet-kill` outcome over a log that also carries a
-         gate-stop marker (gate-stopped first, killed after);
-      3. a bare `|META|gate-stop|fail|` marker with no outcome line at all —
-         the process died before finalize could run.
+      2. a `stopped: fleet-kill` outcome over a log whose current run (the
+         lines from the last `META|run-id` on) also carries a gate-stop
+         marker (gate-stopped first, killed after);
+      3. a bare `|META|gate-stop|fail|` marker in the current run with no
+         outcome line at all — the process died before finalize could run.
     Treating any of them as terminal here would make the consume path drop
     the `campaign-resume` queue entry that a scoped reconcile just wrote,
     silently defeating campaign resume at the last step. Only a true `done`
@@ -5335,8 +5338,10 @@ def _log_parked_for_person(state_dir, tid):
     `gate-stopped` or `gate-held` rather than `incomplete`: the last
     effective line is a `held: `, `stopped: gate-stop` or `stopped: exit `
     outcome or a
-    `gate-held` marker, or a `META|gate-stop|fail` line is anywhere in the
-    log. An unreadable log answers True (let the reconcile decide). Used by
+    `gate-held` marker, or a `META|gate-stop|fail` line is in the current
+    run (at or after the last `META|run-id|info` line, or anywhere in a log
+    with none; bash `_fleet_gate_stop_in_current_run`). An unreadable log
+    answers True (let the reconcile decide). Used by
     the control hold's direct re-queue, which takes only what the
     reconcile would resume (review of #1004, A2)."""
     read = _worker_file.LogLines(_pipeline_log_path(state_dir, tid),
@@ -5347,7 +5352,10 @@ def _log_parked_for_person(state_dir, tid):
         if not line:
             continue
         fields = line.split('|')
-        if (len(fields) >= 4 and fields[1] == 'META'
+        if (len(fields) >= 5 and fields[1] == 'META'
+                and fields[2] == 'run-id' and fields[3] == 'info'):
+            stopped = False
+        elif (len(fields) >= 4 and fields[1] == 'META'
                 and fields[2] == 'gate-stop' and fields[3] == 'fail'):
             stopped = True
         scan.feed(line)
@@ -16638,14 +16646,15 @@ class Supervisor:
         credential-gated inside the script itself; this method's only job is
         cadence, same division of labour as `_merge_poll_sweep`. A missing
         script or any failure is a silent no-op — this sweep must never gate
-        or disturb the supervisor's own cycle.
+        or disturb the supervisor's own cycle. What the script says on
+        stderr (a score that was not sent) is printed, at most 20 lines.
         """
         script = Path(__file__).parent.parent / 'lib' / 'run-score-export.sh'
         if not script.is_file():
             return
         runs_file = self._state_dir / 'runs.jsonl'
         try:
-            _helper.run_helper(
+            done = _helper.run_helper(
                 'run-score-export',
                 ['bash', '-c',
                  'source "$SCORE_EXPORT_SCRIPT" && run_score_export_sweep "$RUNS_FILE"'],
@@ -16654,7 +16663,16 @@ class Supervisor:
                 timeout=60, capture_output=True,
             )
         except (OSError, subprocess.SubprocessError):
-            pass
+            return
+        said = getattr(done, 'stderr', None)
+        if not isinstance(said, (bytes, str)):
+            return
+        if isinstance(said, bytes):
+            said = said.decode('utf-8', 'replace')
+        lines = [ln.strip() for ln in said.splitlines() if ln.strip()]
+        for line in lines[:20]:
+            print(f"fleetd[{os.getpid()}]: score export: {line[:400]}",
+                  file=sys.stderr)
 
     def _hold_reconcile_pass(self):
         """Probe every held ticket's release predicate and apply the result.

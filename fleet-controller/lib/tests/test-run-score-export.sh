@@ -44,24 +44,42 @@ _teardown() {
   rm -rf "$_ws" 2>/dev/null || true
 }
 
-# Records every curl invocation's -d payload, one JSON line per call, into
-# $_ws/capture.jsonl. Always "succeeds" (echoes a minimal ok body) unless
-# $_ws/curl-fail is present, which simulates an unreachable backend.
+# Records the body of every curl call (read from stdin, as the script sends
+# it), one JSON line per call, into $_ws/capture.jsonl, and every argument
+# into $_ws/curl-args. Answers 200 unless:
+#   $_ws/curl-fail    the backend is not reachable (its content, when there
+#                     is one, is curl's exit code; 7 otherwise)
+#   $_ws/curl-status  the HTTP status the backend answers every call with
+#   $_ws/curl-bad-run "<text> <status>": that status for a body that holds
+#                     the text, 200 for every other body
+# Every call is counted in $_ws/curl-calls.
 _stub_curl_capturing() {
   cat >"$_ws/bin/curl" <<'STUB'
 #!/usr/bin/env bash
-capture=""
 CAPDIR="$(dirname "$0")/.."
+echo call >>"$CAPDIR/curl-calls"
+printf '%s\n' "$@" >>"$CAPDIR/curl-args"
+body=$(cat)
 if [ -f "$CAPDIR/curl-fail" ]; then
-  exit 7
+  rc=$(cat "$CAPDIR/curl-fail")
+  printf '000'
+  exit "${rc:-7}"
 fi
-args=("$@")
-for ((i=0; i<${#args[@]}; i++)); do
-  if [ "${args[$i]}" = "-d" ]; then
-    echo "${args[$((i+1))]}" >> "$CAPDIR/capture.jsonl"
-  fi
-done
-echo '{"id":"stubbed"}'
+if [ -f "$CAPDIR/curl-status" ]; then
+  printf '%s' "$(cat "$CAPDIR/curl-status")"
+  exit 0
+fi
+if [ -f "$CAPDIR/curl-bad-run" ]; then
+  read -r bad_text bad_status <"$CAPDIR/curl-bad-run"
+  case "$body" in
+  *"$bad_text"*)
+    printf '%s' "$bad_status"
+    exit 0
+    ;;
+  esac
+fi
+printf '%s\n' "$body" >>"$CAPDIR/capture.jsonl"
+printf '200'
 STUB
   chmod +x "$_ws/bin/curl"
 }
@@ -355,6 +373,151 @@ test_an_unreachable_backend_warns_and_exits_zero() {
   [ "$rc" -eq 0 ]
 }
 
+# A score that did not reach the backend is not marked as shipped: the run
+# is sent again at the next sweep. The sweep says so once, and stops at the
+# first such post, so an outage costs one request per sweep.
+_unsent_run_is_sent_again() {
+  local runs_file="$_ws/logs/runs.jsonl" cursor ok=0
+  cursor="$_ws/logs/score-export-cursor.json"
+  _write_run_event "$runs_file" "T-13-2026-01-01T00:00:00Z-1" "T-13"
+  _write_run_event "$runs_file" "T-14-2026-01-01T00:00:00Z-1" "T-14"
+  (_source_lib && run_score_export_sweep "$runs_file") 2>"$_ws/err" || ok=1
+  if [ "$(jq -r '[.[] | select(.run == true)] | length' "$cursor" 2>/dev/null || echo 0)" != "0" ]; then
+    echo "a run is marked shipped though no score reached the backend: $(cat "$cursor")" >&2
+    ok=1
+  fi
+  [ "$(wc -l <"$_ws/curl-calls")" -eq 1 ] || {
+    echo "expected one request in a sweep with the backend down, got $(wc -l <"$_ws/curl-calls")" >&2
+    ok=1
+  }
+  [ "$(grep -c '^run-score-export: ' "$_ws/err")" -eq 1 ] || {
+    echo "expected one warning line, got: $(cat "$_ws/err")" >&2
+    ok=1
+  }
+  rm -f "$_ws/curl-fail" "$_ws/curl-status"
+  (_source_lib && run_score_export_sweep "$runs_file") 2>/dev/null || ok=1
+  [ "$(jq -r 'select(.name == "outcome") | .sessionId' "$_ws/capture.jsonl" 2>/dev/null | sort | tr '\n' ' ')" = \
+    "T-13-2026-01-01T00:00:00Z-1 T-14-2026-01-01T00:00:00Z-1 " ] || {
+    echo "the second sweep did not send both runs" >&2
+    ok=1
+  }
+  [ "$(jq -r '[.[] | select(.run == true)] | length' "$cursor" 2>/dev/null)" = "2" ] || {
+    echo "the runs are not marked shipped after the sweep that sent them" >&2
+    ok=1
+  }
+  return "$ok"
+}
+
+test_a_request_timeout_leaves_the_run_for_the_next_sweep() {
+  _setup
+  _stub_curl_capturing
+  echo 28 >"$_ws/curl-fail"
+  local ok=0
+  _unsent_run_is_sent_again || ok=1
+  _teardown
+  return "$ok"
+}
+
+test_a_backend_that_is_not_available_leaves_the_run_for_the_next_sweep() {
+  _setup
+  _stub_curl_capturing
+  echo 503 >"$_ws/curl-status"
+  local ok=0
+  _unsent_run_is_sent_again || ok=1
+  _teardown
+  return "$ok"
+}
+
+# The backend answers and refuses one run's scores: that run is not sent
+# again, one line says so, and the next run goes out in the same sweep.
+test_a_refused_record_does_not_hold_the_next_run() {
+  _setup
+  _stub_curl_capturing
+  echo "T-13-2026 400" >"$_ws/curl-bad-run"
+  local runs_file="$_ws/logs/runs.jsonl" cursor ok=0
+  cursor="$_ws/logs/score-export-cursor.json"
+  _write_run_event "$runs_file" "T-13-2026-01-01T00:00:00Z-1" "T-13"
+  _write_run_event "$runs_file" "T-14-2026-01-01T00:00:00Z-1" "T-14"
+  (_source_lib && run_score_export_sweep "$runs_file") 2>"$_ws/err" || ok=1
+  [ "$(jq -r 'select(.name == "outcome") | .sessionId' "$_ws/capture.jsonl" 2>/dev/null)" = \
+    "T-14-2026-01-01T00:00:00Z-1" ] || {
+    echo "the run after the refused one was not sent in the same sweep" >&2
+    ok=1
+  }
+  [ "$(grep -c '^run-score-export: .*T-13-2026.*HTTP 400' "$_ws/err")" -eq 1 ] || {
+    echo "expected one line for the refused run, got: $(cat "$_ws/err")" >&2
+    ok=1
+  }
+  [ "$(jq -r '[.[] | select(.run == true)] | length' "$cursor" 2>/dev/null)" = "2" ] || {
+    echo "cursor: $(cat "$cursor" 2>/dev/null)" >&2
+    ok=1
+  }
+  local calls
+  calls=$(wc -l <"$_ws/curl-calls")
+  (_source_lib && run_score_export_sweep "$runs_file") 2>/dev/null || ok=1
+  [ "$(wc -l <"$_ws/curl-calls")" -eq "$calls" ] || {
+    echo "a second sweep sent something again" >&2
+    ok=1
+  }
+  _teardown
+  return "$ok"
+}
+
+# One run whose posts never get through must not hold every later run for
+# good: after three sweeps it is given up, with a line, and the rest go out.
+test_a_run_that_never_gets_through_is_given_up_after_three_sweeps() {
+  _setup
+  _stub_curl_capturing
+  echo "T-13-2026 503" >"$_ws/curl-bad-run"
+  local runs_file="$_ws/logs/runs.jsonl" cursor ok=0 i
+  cursor="$_ws/logs/score-export-cursor.json"
+  _write_run_event "$runs_file" "T-13-2026-01-01T00:00:00Z-1" "T-13"
+  _write_run_event "$runs_file" "T-14-2026-01-01T00:00:00Z-1" "T-14"
+  for i in 1 2 3; do
+    (_source_lib && run_score_export_sweep "$runs_file") 2>>"$_ws/err" || ok=1
+    [ "$(wc -l <"$_ws/curl-calls")" -eq "$i" ] || {
+      echo "sweep $i: expected $i request(s) so far, got $(wc -l <"$_ws/curl-calls")" >&2
+      ok=1
+    }
+  done
+  [ ! -s "$_ws/capture.jsonl" ] || {
+    echo "a run was sent past the one that is not through yet" >&2
+    ok=1
+  }
+  [ "$(jq -r '."T-13-2026-01-01T00:00:00Z-1" | "\(.run) \(.run_tries) \(.run_gave_up)"' "$cursor" 2>/dev/null)" = "true 3 true" ] || {
+    echo "cursor after three sweeps: $(cat "$cursor" 2>/dev/null)" >&2
+    ok=1
+  }
+  [ "$(grep -c '^run-score-export: .*T-13-2026.*given up after 3' "$_ws/err")" -eq 1 ] || {
+    echo "no line for the run that was given up: $(cat "$_ws/err")" >&2
+    ok=1
+  }
+  (_source_lib && run_score_export_sweep "$runs_file") 2>>"$_ws/err" || ok=1
+  [ "$(jq -r 'select(.name == "outcome") | .sessionId' "$_ws/capture.jsonl" 2>/dev/null)" = \
+    "T-14-2026-01-01T00:00:00Z-1" ] || {
+    echo "the fourth sweep did not send the next run" >&2
+    ok=1
+  }
+  _teardown
+  return "$ok"
+}
+
+# Neither the score nor the credentials are in curl's arguments.
+test_the_body_and_the_credentials_are_not_in_the_arguments() {
+  _setup
+  _stub_curl_capturing
+  local runs_file="$_ws/logs/runs.jsonl" ok=0
+  _write_run_event "$runs_file" "T-15-2026-01-01T00:00:00Z-1" "T-15"
+  (_source_lib && run_score_export_sweep "$runs_file") 2>/dev/null || ok=1
+  [ "$(_capture_count)" -gt 0 ] || ok=1
+  if grep -q 'sessionId\|T-15-2026\|Authorization\|Basic ' "$_ws/curl-args"; then
+    echo "found in the arguments: $(grep 'sessionId\|T-15-2026\|Authorization\|Basic ' "$_ws/curl-args" | head -3)" >&2
+    ok=1
+  fi
+  _teardown
+  return "$ok"
+}
+
 test_a_malformed_record_is_skipped_not_fatal() {
   _setup
   _stub_curl_capturing
@@ -396,6 +559,11 @@ _run "a merge decision arriving later ships the rollup on a later sweep" test_a_
 _run "a second sweep over unchanged evidence ships nothing new" test_a_second_sweep_over_unchanged_evidence_ships_nothing_new
 _run "a lost cursor re-ships with identical score identifiers" test_a_lost_cursor_reships_with_identical_score_identifiers
 _run "an unreachable backend warns and exits zero" test_an_unreachable_backend_warns_and_exits_zero
+_run "a request timeout leaves the run for the next sweep" test_a_request_timeout_leaves_the_run_for_the_next_sweep
+_run "a backend that is not available leaves the run for the next sweep" test_a_backend_that_is_not_available_leaves_the_run_for_the_next_sweep
+_run "a refused record does not hold the next run" test_a_refused_record_does_not_hold_the_next_run
+_run "a run that never gets through is given up after three sweeps" test_a_run_that_never_gets_through_is_given_up_after_three_sweeps
+_run "the body and the credentials are not in the arguments" test_the_body_and_the_credentials_are_not_in_the_arguments
 _run "a malformed record is skipped, not fatal" test_a_malformed_record_is_skipped_not_fatal
 _run "no content-bearing fields in any payload" test_no_content_bearing_fields_in_any_payload
 

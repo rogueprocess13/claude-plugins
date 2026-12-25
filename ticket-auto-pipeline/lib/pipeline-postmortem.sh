@@ -557,13 +557,91 @@ _file_issue() {
 }
 
 # ── Issue body rendering ─────────────────────────────────────────────────────────
-# Renders the auto-retro-finding template with actual values.
+# The body is the repository's agent-handoff shape (github_issue_body_template).
+# The default target is a public repository, so the body holds the signature,
+# the exit path, the phase, the classification, the gate-stop code and the
+# severity, each cut to a plain token, and nothing else of the run: no ticket
+# id, no run id, no log path and no log line.
+
+# _pm_public_token <text> — the leading run of plain characters of <text>,
+# "unknown" when there is none or when it holds the ticket id.
+_pm_public_token() {
+  local _t="${1:-}" _tid_lc
+  _t="${_t%%[!A-Za-z0-9_:.-]*}"
+  _t="${_t:0:80}"
+  _tid_lc=$(printf '%s' "${TICKET_ID:-}" | tr '[:upper:]' '[:lower:]')
+  if [ -z "$_t" ]; then
+    echo "unknown"
+    return 0
+  fi
+  if [ -n "$_tid_lc" ]; then
+    case "$(printf '%s' "$_t" | tr '[:upper:]' '[:lower:]')" in
+    *"$_tid_lc"*)
+      echo "unknown"
+      return 0
+      ;;
+    esac
+  fi
+  echo "$_t"
+}
+
+# _pm_public_code <text> — the leading word of a gate-stop message when it has
+# the shape of a code (capital letters, digits and "_", then the end, a
+# space, ":", "," or "("), else "unknown". A message is free text: its first
+# word can be another ticket's id or a name.
+_pm_public_code() {
+  local _t="${1:-}" _c _next
+  _c="${_t%%[!A-Z0-9_]*}"
+  _next="${_t:${#_c}:1}"
+  case "$_c" in
+  [A-Z]*) ;;
+  *)
+    echo "unknown"
+    return 0
+    ;;
+  esac
+  case "$_next" in
+  "" | " " | ":" | "," | "(") ;;
+  *)
+    echo "unknown"
+    return 0
+    ;;
+  esac
+  _pm_public_token "${_c:0:80}"
+}
+
+# _pm_public_exit <exit path> — the exit path as a plain token; the part
+# after "gate-stop:" is a gate-stop message's first word, so it is published
+# as a code or as "unknown".
+_pm_public_exit() {
+  case "${1:-}" in
+  gate-stop:*) echo "gate-stop:$(_pm_public_code "${1#gate-stop:}")" ;;
+  *) _pm_public_token "${1:-}" ;;
+  esac
+}
+
+# _pm_public_signature <signature> <signal type> — type, phase and hash of a
+# signature, each as a plain token (the type of a gate-stop signature is the
+# whole stop message, which can name a ticket or a path: it is published as
+# a code or as "unknown").
+_pm_public_signature() {
+  local _sig="$1" _hash _rest _phase _type
+  _hash="${_sig##*|}"
+  _rest="${_sig%|*}"
+  _phase="${_rest##*|}"
+  _type="${_rest%|*}"
+  if [ "${2:-}" = "gate-stop" ]; then
+    _type=$(_pm_public_code "$_type")
+  else
+    _type=$(_pm_public_token "$_type")
+  fi
+  echo "${_type}/$(_pm_public_token "$_phase")/$(_pm_public_token "$_hash")"
+}
 
 _render_issue_body() {
-  local tmp="$1" signature="$2" exit_path="$3" description="$4" \
-    classification="$5" severity="$6" mislabeled="$7" verifier_fails="$8" \
-    inspector_warns="$9" gate_stop_details="${10}" suggested_fix="${11}" \
-    phase="${12}"
+  local tmp="$1" signature="$2" exit_path="$3" signal_type="$4" \
+    classification="$5" severity="$6" mislabeled="$7" gate_stop_code="$8" \
+    phase="$9"
 
   # F13: Resolve template path correctly for both dev and runtime.
   # Dev:  <repo>/ticket-auto-pipeline/skills/ticket-retro/templates/
@@ -587,87 +665,41 @@ _render_issue_body() {
     _template=$(tap_cache_find ticket-auto-pipeline skills/ticket-retro/templates/auto-retro-finding.md 2>/dev/null || true)
   fi
 
-  local _body_file="${tmp}/issue-body.md"
-
-  if [ -f "$_template" ]; then
-    cp "$_template" "$_body_file"
-  else
-    # Fallback: inline the template structure
-    cat >"$_body_file" <<'TEMPLATE_END'
-# [auto-retro] {SIGNATURE}: {ONE_LINE_SUMMARY}
-
-## What Failed
-
-{DESCRIPTION}
-
-## Evidence
-
-| Field | Value |
-|-------|-------|
-| Signature | `{SIGNATURE}` |
-| Exit Path | `{EXIT_PATH}` |
-| Ticket | `{TICKET_ID}` |
-| Run ID | `{RUN_ID}` |
-| Severity | `{SEVERITY}` |
-| Mislabeled Outcome | `{MISLABELED}` |
-
-### Verifier Results (non-PASS)
-
-```
-{VERIFIER_FAILURES}
-```
-
-### Phase Inspector Warnings
-
-```
-{INSPECTOR_WARNINGS}
-```
-
-### Gate-Stop Details
-
-```
-{GATE_STOP_DETAILS}
-```
-
-## Affected Component
-
-- **Classification**: `{CLASSIFICATION}`
-- **Phase**: `{PHASE}`
-
-## Suggested Fix
-
-{SUGGESTED_FIX}
-
-## Resolution
-
-- [ ] Root cause confirmed
-- [ ] Fix implemented
-- [ ] Fix verified (issue closed by post-mortem on next run with same signature)
-
----
-*Filed by [ticket-auto-pipeline post-mortem](https://github.com/willard-pro/claude-plugins/blob/main/ticket-auto-pipeline/lib/pipeline-postmortem.sh) — RLVR Phase 3*
-TEMPLATE_END
+  local _handover=""
+  if [ -n "$_template" ] && [ -f "$_template" ]; then
+    _handover=$(sed '/^<!--/,/^-->/d' "$_template" 2>/dev/null) || _handover=""
   fi
+  if [ -z "$_handover" ]; then
+    # Fallback: the template's text
+    _handover='- Signature: `{SIGNATURE}`
+- Signal: `{SIGNAL_TYPE}` in phase `{PHASE}`
+- Exit path: `{EXIT_PATH}`
+- Gate-stop code: `{GATE_STOP_CODE}`
+- Classification: `{CLASSIFICATION}`
 
-  # Substitute placeholders using bash parameter expansion (safe: no sed injection,
-  # no delimiter breakage on | or /, no RCE via e-command). F02/F17 fixes.
-  local _body
-  _body=$(cat "$_body_file")
-  _body="${_body//\{SIGNATURE\}/$signature}"
-  _body="${_body//\{ONE_LINE_SUMMARY\}/${description:0:80}}"
-  _body="${_body//\{DESCRIPTION\}/$description}"
-  _body="${_body//\{EXIT_PATH\}/$exit_path}"
-  _body="${_body//\{TICKET_ID\}/$TICKET_ID}"
-  _body="${_body//\{RUN_ID\}/$_run_id}"
-  _body="${_body//\{SEVERITY\}/$severity}"
-  _body="${_body//\{MISLABELED\}/$mislabeled}"
-  _body="${_body//\{VERIFIER_FAILURES\}/$verifier_fails}"
-  _body="${_body//\{INSPECTOR_WARNINGS\}/$inspector_warns}"
-  _body="${_body//\{GATE_STOP_DETAILS\}/$gate_stop_details}"
-  _body="${_body//\{CLASSIFICATION\}/$classification}"
-  _body="${_body//\{PHASE\}/$phase}"
-  _body="${_body//\{SUGGESTED_FIX\}/$suggested_fix}"
-  echo "$_body" >"$_body_file"
+Start at the code that writes this signal in phase `{PHASE}`. The run that showed it is not named here: this file holds no ticket, run or log data.'
+  fi
+  # Bash parameter expansion, not sed: no delimiter or command can break it.
+  _handover="${_handover//\{SIGNATURE\}/$signature}"
+  _handover="${_handover//\{SIGNAL_TYPE\}/$signal_type}"
+  _handover="${_handover//\{PHASE\}/$phase}"
+  _handover="${_handover//\{EXIT_PATH\}/$exit_path}"
+  _handover="${_handover//\{GATE_STOP_CODE\}/$gate_stop_code}"
+  _handover="${_handover//\{CLASSIFICATION\}/$classification}"
+
+  local _body_file="${tmp}/issue-body.md"
+  github_issue_body_template \
+    "$severity" \
+    "ticket-auto-pipeline" \
+    "pipeline run, phase ${phase} (classification: ${classification})" \
+    "A pipeline run ended on exit path \`${exit_path}\` with a \`${signal_type}\` signal in phase \`${phase}\` (gate-stop code: \`${gate_stop_code}\`; outcome label wrong for the exit path: \`${mislabeled}\`). Signature \`${signature}\`." \
+    "A run does not end with this signal, or it ends with an outcome that matches its exit path." \
+    "Not recorded. The post-mortem files this from one run's log and puts no ticket, run or log data into an issue. The host that filed it keeps the signature in its post-mortem state." \
+    "Not established. Classified by signal type as \`${classification}\`." \
+    "$_handover" \
+    "- [ ] Root cause confirmed
+- [ ] Fix implemented
+- [ ] A later run with the same signature files no new issue" >"$_body_file" || return 1
 
   echo "$_body_file"
 }
@@ -865,8 +897,8 @@ if [ -f "$_pm_tmp/signals.txt" ]; then
       continue
     fi
 
-    # Classification via extractor agent (fail-soft)
-    _classification=$(_invoke_extractor_agent "$_sig" "$_exit_path" "$_signal_data")
+    # Classification by signal type (fail-soft)
+    _classification=$(_invoke_extractor_agent "$_sig" "$_exit_path" "$_signal_type")
     if [ "$_classification" = "unknown" ] || [ "$_classification" = "network-flake" ]; then
       # unknown → can't classify, skip filing per D6
       # network-flake → exclusion list, don't file per D5
@@ -874,37 +906,36 @@ if [ -f "$_pm_tmp/signals.txt" ]; then
       continue
     fi
 
-    # Build issue content
+    # Build issue content. Every value that goes into the title or the body is
+    # a plain token: the target may be a public repository.
     _severity=$(_pm_map_severity "$_exit_path" "$_mislabeled")
-    _title="[auto-retro] ${_sig}: ${_signal_type} in phase ${_phase}"
+    _pub_sig=$(_pm_public_signature "$_sig" "$_signal_type")
+    _pub_phase=$(_pm_public_token "$_phase")
+    _pub_exit=$(_pm_public_exit "$_exit_path")
+    _pub_code="none"
+    [ "$_signal_type" != "gate-stop" ] || _pub_code=$(_pm_public_code "$_signal_data")
+    _title="[auto-retro] ${_pub_sig}: ${_signal_type} in phase ${_pub_phase}"
 
-    # Collect verifier failures text
-    _verifier_text=""
-    if [ -f "$_pm_tmp/signals.txt" ]; then
-      _verifier_text=$(grep '^verifier-fail|' "$_pm_tmp/signals.txt" 2>/dev/null | head -5 || true)
+    _body_file=""
+    if declare -f github_issue_body_template >/dev/null 2>&1; then
+      _body_file=$(_render_issue_body \
+        "$_pm_tmp" "$_pub_sig" "$_pub_exit" "$_signal_type" \
+        "$(_pm_public_token "$_classification")" "${_severity#*,}" \
+        "$([ "$_mislabeled" = "true" ] && echo true || echo false)" \
+        "$_pub_code" "$_pub_phase") || _body_file=""
     fi
-
-    # Collect inspector warnings text
-    _inspector_text=""
-    if [ -f "$_pm_tmp/signals.txt" ]; then
-      _inspector_text=$(grep '^inspector-warn|' "$_pm_tmp/signals.txt" 2>/dev/null | head -5 || true)
+    if [ -z "$_body_file" ] || [ ! -s "$_body_file" ]; then
+      _summary_signatures="${_summary_signatures} ${_sig}"
+      _pm_log "warn" "issue body not rendered: signature ${_sig} not filed"
+      continue
     fi
-
-    # Gate-stop details
-    _gate_stop_text=""
-    if grep -q '|META|gate-stop|fail|' "$_RUN_LOG" 2>/dev/null; then
-      _gate_stop_text=$(grep '|META|gate-stop|fail|' "$_RUN_LOG" 2>/dev/null | head -3 || true)
+    # Last check before anything leaves the host: the ticket id in the title
+    # or the body stops the filing.
+    if printf '%s\n' "$_title" | cat - "$_body_file" | grep -qiF -- "$TICKET_ID"; then
+      _summary_signatures="${_summary_signatures} ${_sig}"
+      _pm_log "warn" "issue text names the ticket: signature ${_sig} not filed"
+      continue
     fi
-
-    # Suggested fix (placeholder — Phase 2 extractor agent will fill this)
-    _suggested_fix="Investigate the ${_phase} phase for ${_signal_type} pattern. Review pipeline log at ${LOG_FILE} for full context."
-
-    _body_file=$(_render_issue_body \
-      "$_pm_tmp" "$_sig" "$_exit_path" \
-      "${_signal_type} detected in phase ${_phase}" \
-      "$_classification" "$_severity" "$_mislabeled" \
-      "$_verifier_text" "$_inspector_text" "$_gate_stop_text" \
-      "$_suggested_fix" "$_phase")
 
     # File the issue
     _filed_url=$(_file_issue "$_sig" "$_title" "$_body_file" "auto-retro,severity:${_severity#*,}" 2>/dev/null) || true
