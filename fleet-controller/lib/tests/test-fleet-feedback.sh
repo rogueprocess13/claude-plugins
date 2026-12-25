@@ -505,6 +505,35 @@ test_readiness_gap_codes_of_one_line_are_split_at_the_comma() {
   }
 }
 
+# A line written with a space after the comma (`A, B`; no script writes it,
+# a hand or a model can) counts under the same keys: no key holds a space.
+test_readiness_gap_codes_have_no_space_around_them() {
+  local ws repos_root
+  ws=$(_setup_workspace)
+  repos_root=$(_setup_workspace)
+
+  _test_plog "$ws" "CRE-503" "META" "gate-stop" "fail" "TICKET_NOT_READY — SCOPE_MISSING, TEST_USER_MISSING"
+  _test_plog "$ws" "CRE-504" "META" "gate-stop" "fail" "TICKET_NOT_READY — TEST_USER_MISSING "
+  (
+    source "$TAP_LIB_DIR/manifest-write.sh"
+    REPOS_ROOT="$repos_root" write_ticket_manifest "CRE-503" "INIT-82" "feature" '[]' >/dev/null
+    REPOS_ROOT="$repos_root" write_ticket_manifest "CRE-504" "INIT-82" "feature" '[]' >/dev/null
+  )
+
+  REPOS_ROOT="$repos_root" fleet_aggregate_feedback "$ws" >/dev/null 2>&1
+
+  local content
+  content=$(cat "${repos_root}/.ticket-auto/initiatives/INIT-82/feedback/$(date +%Y-%m-%d).json" 2>/dev/null)
+  rm -rf "$ws" "$repos_root"
+
+  echo "$content" | jq -e '.summary.readiness_gaps
+    | .gate_stop_codes == {"SCOPE_MISSING": 1, "TEST_USER_MISSING": 2}
+      and .gate_stop_count == 2' >/dev/null 2>&1 || {
+    echo "readiness_gaps: $(echo "$content" | jq -c '.summary.readiness_gaps' 2>/dev/null)"
+    return 1
+  }
+}
+
 # ── Run all tests ────────────────────────────────────────────────────────────────
 
 # Skip integration tests that need linear-api (just test internal helpers + dry paths)
@@ -530,6 +559,7 @@ _run "readiness_gap_verify_no_test_user_is_scanned" test_readiness_gap_verify_no
 _run "readiness_gap_clean_initiative_reports_empty_not_absent" test_readiness_gap_clean_initiative_reports_empty_not_absent
 _run "readiness_gap_log_marker_literals_have_not_drifted" test_readiness_gap_log_marker_literals_have_not_drifted
 _run "readiness_gap_codes_of_one_line_are_split_at_the_comma" test_readiness_gap_codes_of_one_line_are_split_at_the_comma
+_run "readiness_gap_codes_have_no_space_around_them" test_readiness_gap_codes_have_no_space_around_them
 
 echo ""
 echo "=== Results ==="
