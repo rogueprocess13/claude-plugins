@@ -375,6 +375,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-ticket-audit-exec-resume.sh
 	bash ticket-auto-pipeline/lib/tests/test-ticket-audit-exec-phase-gate.sh
 	bash ticket-auto-pipeline/lib/tests/test-ticket-audit-exec-dedup.sh
+	bash ticket-auto-pipeline/lib/tests/test-audit-comment-guard.sh
 	# prescan tests
 	bash ticket-auto-pipeline/lib/tests/test-prescan-check.sh
 	bash ticket-auto-pipeline/lib/tests/test-prescan-verify.sh
