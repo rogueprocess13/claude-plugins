@@ -145,6 +145,87 @@ class Prefixes(unittest.TestCase):
         self.assertEqual(len(listed), 5)
 
 
+class NoteShapes(unittest.TestCase):
+    """The `ext` checks of the two notes a rebuild trusts to release a
+    question and to reset a class: exactly their keys, each of its type."""
+
+    RESET = {'ticket': TID, 'epoch': 0, 'generation': 2,
+             'via': f.VIA_LEDGER, 'decision_seq': 7}
+    RELEASE = dict(RESET, keys=['a' * 64, 'b' * 64])
+
+    def _bad(self, good, check, more=()):
+        cases = [
+            ('extra key', dict(good, x=1)),
+            ('no decision_seq', {k: v for k, v in good.items()
+                                 if k != 'decision_seq'}),
+            ('no ticket', {k: v for k, v in good.items() if k != 'ticket'}),
+            ('no via', {k: v for k, v in good.items() if k != 'via'}),
+            ('no epoch', {k: v for k, v in good.items() if k != 'epoch'}),
+            ('no generation', {k: v for k, v in good.items()
+                               if k != 'generation'}),
+            ('ticket shape', dict(good, ticket='bad id')),
+            ('ticket type', dict(good, ticket=7)),
+            ('epoch bool', dict(good, epoch=True)),
+            ('epoch negative', dict(good, epoch=-1)),
+            ('epoch text', dict(good, epoch='0')),
+            ('epoch none', dict(good, epoch=None)),
+            ('generation bool', dict(good, generation=False)),
+            ('via', dict(good, via='worker')),
+            ('seq bool', dict(good, decision_seq=True)),
+            ('seq text', dict(good, decision_seq='7')),
+            ('seq negative', dict(good, decision_seq=-1)),
+        ] + list(more)
+        for name, ext in cases:
+            with self.subTest(case=name):
+                self.assertFalse(check(ext))
+        for name, ext in (('none', None), ('list', [good]), ('text', 'x'),
+                          ('empty', {})):
+            with self.subTest(case=name):
+                self.assertFalse(check(ext))
+
+    def _good(self, good, check):
+        self.assertTrue(check(good))
+        # The manifest path has no decision; an older run has no generation.
+        self.assertTrue(check(dict(good, via=f.VIA_MANIFEST,
+                                   decision_seq=None, generation=None)))
+        # What the ledger writer and the recorder add is not "extra".
+        self.assertTrue(check(dict(good, intent='i', _seq=3)))
+
+    def test_class_reset(self):
+        self._good(self.RESET, f.class_reset_ext_ok)
+        self._bad(self.RESET, f.class_reset_ext_ok,
+                  [('a release is not a reset', self.RELEASE)])
+
+    def test_question_release(self):
+        self._good(self.RELEASE, f.question_release_ext_ok)
+        self.assertTrue(f.question_release_ext_ok(
+            dict(self.RELEASE, keys=[])))
+        self.assertTrue(f.question_release_ext_ok(
+            dict(self.RELEASE, keys=['c' * 64] * 500)))
+        self._bad(self.RELEASE, f.question_release_ext_ok, [
+            ('a reset is not a release', self.RESET),
+            ('too many keys', dict(self.RELEASE, keys=['c' * 64] * 501)),
+            ('a prefix', dict(self.RELEASE, keys=['a' * 12])),
+            ('63 hex', dict(self.RELEASE, keys=['a' * 63])),
+            ('65 hex', dict(self.RELEASE, keys=['a' * 65])),
+            ('upper case', dict(self.RELEASE, keys=['A' * 64])),
+            ('not hex', dict(self.RELEASE, keys=['g' * 64])),
+            ('key type', dict(self.RELEASE, keys=['a' * 64, 5])),
+            ('keys text', dict(self.RELEASE, keys='a' * 64)),
+            ('keys none', dict(self.RELEASE, keys=None)),
+        ])
+
+    def test_a_rebuild_skips_a_reset_with_a_wrong_shape(self):
+        # The reader these checks guard: a `class-reset` note with one key
+        # too many resets nothing when the ledger is read back.
+        for ext, skipped in ((self.RESET, 0), (dict(self.RESET, x=1), 1)):
+            with self.subTest(ext=sorted(ext)):
+                index = f.FactsIndex()
+                index.add({'kind': 'note', 'seq': 9,
+                           'topic': f.TOPIC_CLASS_RESET, 'ext': ext})
+                self.assertEqual(index.skipped, skipped)
+
+
 class FactsFile(unittest.TestCase):
 
     def test_open_keys_are_named_comma_separated(self):
