@@ -39,8 +39,9 @@ not.
   cannot work from the plugin cache, where the folder is named by version.
   Not with `FLEET_CONTROL_FACTS` on: a person's `approve.sh` looks for
   `fleetd/__main__.py` in fleetd's command line and does not see a fleetd
-  started this way (`docs/control-recorded-facts.md`, "approve.sh and the
-  switch file").
+  started this way, so fleetd refuses that start
+  (`CONTROL_FACTS_START_NOT_SEEN`; `docs/control-recorded-facts.md`,
+  "approve.sh and the switch file").
 
 **Hand-written unit or watchdog (one-time step).** Replace the start command
 (`python3 -m fleet-controller.fleetd`, with its `PYTHONPATH` line) by the

@@ -308,9 +308,93 @@ class Gate(_Tmp):
     def test_the_gate_runs_before_the_supervisor(self):
         text = (FLEET / 'fleetd' / '__main__.py').read_text()
         order = [text.index('    script_root_gate()\n    two_user_pipeline_gate()\n'
-                            '    control_facts_gate()'),
+                            '    control_facts_gate('
+                            'command=_control_facts_flag.own_command)\n'),
                  text.index('state_dir = control_state_gate(state_dir)')]
         self.assertEqual(order, sorted(order))
+
+
+class StartCommand(_Tmp):
+    """With the setting on, fleetd starts only with a command line the
+    live-fleetd checks of approve.sh, reject.sh and
+    fleet-directive-confirm.sh recognise."""
+
+    SEEN = ('python3 /opt/plugins/fleet-controller/1.2.3/fleetd/__main__.py '
+            '--port 8787 ')
+    NOT_SEEN = ('python3 -m fleet-controller.fleetd --port 8787 ',
+                'python3 __main__.py ', '')
+
+    def test_a_command_line_the_checks_see_is_no_refusal(self):
+        self.assertEqual(
+            cf.refusals(on(), self.requires, lambda: '0.204.0',
+                        command=self.SEEN), [])
+
+    def test_a_command_line_they_do_not_see_is_a_refusal(self):
+        for command in self.NOT_SEEN:
+            with self.subTest(command=command):
+                found = cf.refusals(on(), self.requires, lambda: '0.204.0',
+                                    command=command)
+                self.assertEqual([code for code, _, _ in found],
+                                 [cf.START_NOT_SEEN])
+                self.assertEqual(found[0][1], cf.FLAG)
+                self.assertIn('fleetd-start.sh', found[0][2])
+
+    def test_no_command_line_given_is_not_checked(self):
+        # The env check runs this module as its own process: its command
+        # line is not fleetd's.
+        self.assertEqual(
+            cf.refusals(on(), self.requires, lambda: '0.204.0'), [])
+
+    def test_flag_off_reads_no_command_line(self):
+        for command in self.NOT_SEEN:
+            self.assertEqual(cf.refusals({}, command=command), [])
+        asked = mock.Mock(return_value=self.NOT_SEEN[0])
+        self.assertEqual(cf.refusals({}, command=asked), [])
+        asked.assert_not_called()
+        # Flag on: a function is asked once (fleetd passes `own_command`).
+        found = cf.refusals(on(), self.requires, lambda: '0.204.0',
+                            command=asked)
+        self.assertEqual([code for code, _, _ in found],
+                         [cf.START_NOT_SEEN])
+        asked.assert_called_once_with()
+
+    def test_own_command_is_this_process_s_as_proc_shows_it(self):
+        with open('/proc/self/cmdline', 'rb') as handle:
+            raw = handle.read()
+        self.assertEqual(cf.own_command(),
+                         raw.replace(b'\0', b' ').decode('utf-8', 'replace'))
+        self.assertEqual(cf.own_command(pid='0-no-such'), '')
+
+    def test_the_gate_refuses_fleetd_s_own_unseen_command_line(self):
+        err = io.StringIO()
+        with redirect_stderr(err), self.assertRaises(SystemExit) as done:
+            main_mod.control_facts_gate(on(), self.requires,
+                                        lambda: '0.204.0',
+                                        command=self.NOT_SEEN[0])
+        self.assertEqual(done.exception.code, 1)
+        self.assertIn(f'fleetd: {cf.START_NOT_SEEN}: ', err.getvalue())
+        err = io.StringIO()
+        with redirect_stderr(err):
+            main_mod.control_facts_gate(on(), self.requires,
+                                        lambda: '0.204.0',
+                                        command=self.SEEN)
+            main_mod.control_facts_gate({}, self.requires,
+                                        lambda: '0.204.0',
+                                        command=self.NOT_SEEN[0])
+        self.assertEqual(err.getvalue(), '')
+
+    def test_the_mark_is_the_one_both_live_checks_look_for(self):
+        # One text in three places: the bash check, its Python twin, and
+        # the start script's own command line.
+        bash = (REPO / 'ticket-auto-pipeline' / 'lib'
+                / 'control-facts.sh').read_text()
+        twin = (FLEET / 'fleetd' / 'terminal_decision.py').read_text()
+        start = (FLEET / 'bin' / 'fleetd-start.sh').read_text()
+        self.assertEqual(cf.START_MARK, 'fleetd/__main__.py')
+        self.assertIn(f'*{cf.START_MARK}*) ;;', bash)
+        self.assertIn(f"if '{cf.START_MARK}' not in cmd:", twin)
+        self.assertIn(f'exec python3 "$_fs_root/{cf.START_MARK}" "$@"',
+                      start)
 
 
 class HomeLib(_Tmp):

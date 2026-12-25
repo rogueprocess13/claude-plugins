@@ -99,8 +99,8 @@ read "Rollback".
 
 Start fleetd through `bin/fleetd-start.sh`, or as
 `python3 <folder>/fleetd/__main__.py`. Those scripts do not see a fleetd
-started as `python -m fleet-controller.fleetd` (same section): fleetd does
-not refuse that start.
+started as `python -m fleet-controller.fleetd` (same section), so with the
+setting on fleetd refuses that start (`CONTROL_FACTS_START_NOT_SEEN`).
 
 With the setting on, fleetd loads `fleetd/facts.py` and starts one
 background thread. The main loop hands that thread what each boundary saw
@@ -2608,13 +2608,17 @@ once. It acts only when the file names a live process whose command line
 holds `fleetd/__main__.py` and whose start time matches; a file left by a
 stopped fleetd changes nothing.
 
-Known limit: the command line of a fleetd started as
-`python -m fleet-controller.fleetd` does not hold that text. Its switch file
-reads as left by a stopped fleetd: `approve.sh` and `reject.sh` make no
-running-worker check and record no decision in the ledger (fleetd sees
-the approval only in the manifest, and `reject.sh` writes no `last_reject`,
-so the class is not reset), and `fleet-directive-confirm.sh` says fleetd is
-not running. Start fleetd through `bin/fleetd-start.sh`
+The command line of a fleetd started as `python -m fleet-controller.fleetd`
+(or by a relative path) does not hold that text. Its switch file would read
+as left by a stopped fleetd: `approve.sh` and `reject.sh` would make no
+running-worker check and record no decision in the ledger, and
+`fleet-directive-confirm.sh` would say fleetd is not running. So with the
+setting on fleetd reads its own command line at start, as those scripts
+read it (`/proc/self/cmdline`), and refuses to start when the text is not
+in it or the line cannot be read: one stderr line,
+`CONTROL_FACTS_START_NOT_SEEN`, exit 1
+(`control_facts_flag.refusals`; `fleet-env-check.sh` is another process
+and does not check this). Start fleetd through `bin/fleetd-start.sh`
 (`docs/process-supervision.md`).
 
 With a live switch:
