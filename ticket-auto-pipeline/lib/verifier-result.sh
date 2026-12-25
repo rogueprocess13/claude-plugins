@@ -259,8 +259,13 @@ verify_record_verdict() {
 # Prints nothing (and always returns 0) when the log is missing, empty, has
 # no verdict-bearing records, or every pair's latest verdict is PASS/WARN.
 # The one exception is a log control is refused (two-user deployment): its
-# verdicts are not known, so one BLOCK of its own is printed. The same, with
-# two users only, for a log with a record jq cannot read.
+# verdicts are not known, so one BLOCK of its own is printed.
+#
+# A record that is no JSON object with a text verifier, phase and verdict (a
+# line cut short by a crash, a list, a number) clears nothing and hides
+# nothing: with one user it is left out and the other records are judged as
+# if it were not there, so a FAIL or BLOCK beside it still stands. With two
+# users no verdict is known then, and the one BLOCK is printed.
 # Absence of evidence is deliberately not failure — a ticket with zero
 # verifier-results must transition exactly as it did before this reader
 # existed.
@@ -275,6 +280,8 @@ verifier_latest_verdict() {
   fi
   [ -n "$log_file" ] && [ -f "$log_file" ] || return 0
   command -v jq >/dev/null 2>&1 || return 0
+  local _strict=0
+  ! wz_on || _strict=1
 
   awk -F'|' '
     $2=="META" && $3=="verifier-result" {
@@ -282,8 +289,12 @@ verifier_latest_verdict() {
     }
     $2=="META" && $3=="adversarial-override" && $4=="info" && $5 ~ /^reason=./ {
       print "{\"verifier\":\"adversarial_review\",\"phase\":\"EXEC\",\"verdict\":\"WARN\"}"
-    }' "$_WZ_PATH" 2>/dev/null | jq -s -r '
-    reduce to_entries[] as $p ({};
+    }' "$_WZ_PATH" 2>/dev/null | jq -R -n -r --arg strict "$_strict" '
+    def txt: . == null or type == "string";
+    [inputs | select(length > 0) | (try fromjson catch null)] as $all
+    | [$all[] | select(type == "object" and (.verifier | txt) and (.phase | txt) and (.verdict | txt))] as $rec
+    | if $strict == "1" and ($rec | length) < ($all | length) then "pipeline_log|REFUSED|BLOCK" else ($rec
+    | reduce to_entries[] as $p ({};
       .[(($p.value.verifier // "")) + "|" + ($p.value.phase // "")] = {v: ($p.value.verdict // ""), i: $p.key})
     | . as $m
     # Latest verdict of every VERIFY verifier: browser, live-backend or build-only (SUN-57).
@@ -297,10 +308,10 @@ verifier_latest_verdict() {
         and ($vv | length) > 0 and all($vv[]; . == "PASS")
         and ($m["pr_review|PR-REVIEW"].v // "") == "PASS"
         and ($m["pr_review|PR-REVIEW"].i // -1) > .value.i) | not)
-    | .key + "|" + .value.v
+    | .key + "|" + .value.v) end
   ' 2>/dev/null || {
-    # A record jq cannot read hides every other one. With two users a worker
-    # could clear a BLOCK so: no verdict is known then, as for a refused log.
-    ! wz_on || echo 'pipeline_log|REFUSED|BLOCK'
+    # jq itself failed: no verdict is known. With two users that is a BLOCK,
+    # as for a refused log.
+    [ "$_strict" != 1 ] || echo 'pipeline_log|REFUSED|BLOCK'
   }
 }

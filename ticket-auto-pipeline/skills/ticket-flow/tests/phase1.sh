@@ -1753,6 +1753,30 @@ test_flow_verdict_gate_bare_done_line_still_refused() {
   }
 }
 
+# A record cut short by a crash does not hide the FAIL beside it: the gated
+# trigger is still refused.
+test_flow_verdict_gate_torn_record_still_refused() {
+  local tmpdir
+  tmpdir=$(mktemp -d)
+  mkdir -p "$tmpdir/logs"
+  _flow_verdict_manifest "$tmpdir/repos" WIL-99
+  local log="$tmpdir/logs/WIL-99-pipeline.log" ts
+  ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  {
+    echo "${ts}|META|verifier-result|info|{\"verifier\":\"live_backend\",\"verdict\":\"FAIL\",\"phase\":\"VERIFY\"}"
+    echo "${ts}|META|verifier-result|info|{\"verifier\":\"pr_review\",\"verd"
+  } >>"$log"
+  local rc=0
+  _flow_run "$tmpdir" WIL-99 pr-review-pass-uat >/dev/null 2>&1 || rc=$?
+  local stage
+  stage=$(_flow_stage "$tmpdir" WIL-99)
+  rm -rf "$tmpdir"
+  [ "$rc" -eq 11 ] && [ "$stage" = "Review" ] || {
+    echo "rc=$rc stage=$stage"
+    return 1
+  }
+}
+
 # #610: an operator override (adversarial-override.sh) supersedes the BLOCK.
 test_flow_verdict_gate_override_then_no_block_allowed() {
   local tmpdir
@@ -2182,6 +2206,7 @@ for fn in \
   test_flow_verdict_gate_fails_open_without_verifier_result_lib \
   test_flow_verdict_gate_stale_fail_then_refresh_pass_allowed \
   test_flow_verdict_gate_bare_done_line_still_refused \
+  test_flow_verdict_gate_torn_record_still_refused \
   test_flow_verdict_gate_override_then_no_block_allowed \
   test_flow_verdict_gate_override_then_fresh_block_refused \
   test_flow_verdict_gate_unarmed_is_loud \

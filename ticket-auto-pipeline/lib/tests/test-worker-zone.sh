@@ -819,7 +819,7 @@ test_one_bad_line() {
   ok "the others are still polled" "T-1 T-2" "$(RUNS="$runs" with_lib merge-poll.sh 'merge_poll_candidates "$RUNS" | jq -r ".[].tid"' 2>/dev/null | xargs)"
   rm -f "$TOP/etc/deployment.json"
   ok "one user: as before" "[]" "$(RUNS="$runs" with_lib merge-poll.sh 'merge_poll_candidates "$RUNS"' 2>/dev/null)"
-  ok "one user: as before, verdict" "" "$(latest)"
+  ok "one user: the bad record is left out, the BLOCK beside it stands" "pr_review|PR-REVIEW|BLOCK" "$(latest)"
   unset L
 }
 
