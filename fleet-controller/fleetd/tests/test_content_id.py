@@ -176,7 +176,8 @@ class PlanNames(Tree):
                   '\u180e', '\u200b', '\u200c', '\u200d', '\u200e',
                   '\u200f', '\u2028', '\u2029', '\u202a', '\u202e',
                   '\u2060', '\u2066', '\u2069', '\u206f', '\ufeff',
-                  '\ufff9']
+                  '\ufff9', '\u034f', '\ufe00', '\ufe0f', '\U000e0000',
+                  '\U000e0041', '\U000e007f', '\U000e0100', '\U000e01ef']
         for mark in hidden:
             with self.subTest(mark=hex(ord(mark))):
                 made = self.put(self.change, f'spec{mark}s.md', b'x\n')
@@ -212,8 +213,8 @@ class PlanNames(Tree):
         for first, last in re.findall(
                 r'U\+([0-9A-F]{4,6})(?: to U\+([0-9A-F]{4,6}))?', accepted):
             marks += [int(first, 16), int(last or first, 16)]
-        self.assertIn(0xfe0f, marks)
-        self.assertIn(0x34f, marks)
+        self.assertIn(0x115f, marks)
+        self.assertIn(0x3164, marks)
         for code in marks:
             self.assertNotIn(code, refused)
             made = self.put(self.change, f'spec{chr(code)}s.md', b'x\n')

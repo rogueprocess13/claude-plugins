@@ -451,12 +451,15 @@ def _need(dirfd, name, what):
 # and a fixed list of marks that change the direction of text or have
 # no width. A name with one can look like another name where it is
 # shown. The list is fixed here, so the answer does not move with the
-# Unicode tables of the Python that runs it; it is not every character
-# with no width (a variation selector, U+034F and other combining marks
-# are read: `docs/decision-ledger.md`, "Limit of `bad-name`").
+# Unicode tables of the Python that runs it. It holds the combining
+# grapheme joiner, the variation selectors and the tag characters; it is
+# not every character with no width (a Hangul filler and other
+# default-ignorable characters are read: `docs/decision-ledger.md`,
+# "Limit of `bad-name`").
 _NAME_HIDDEN = re.compile(
-    '[\u0080-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e'
-    '\u2060-\u206f\ufeff\ufff9-\ufffb]')
+    '[\u0080-\u009f\u00ad\u034f\u061c\u180e\u200b-\u200f\u2028-\u202e'
+    '\u2060-\u206f\ufe00-\ufe0f\ufeff\ufff9-\ufffb'
+    '\U000e0000-\U000e007f\U000e0100-\U000e01ef]')
 
 
 def _walk(dirfd, prefix, depth, found, total_limit=DISPLAY_LIMIT):
