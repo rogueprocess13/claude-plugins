@@ -356,11 +356,130 @@ test_printed_threshold_carries_to_render_and_notes() {
   [ "$(grep -c '(note) |' "$d/default.md")" != "$notes" ]
 }
 
+# ── fetch: whose review comment counts ──────────────────────────────────────
+
+# _gh_stub <dir> — a gh that answers `api user` with the file `login` (fails
+# when it is absent) and `pr view … --json comments` with the file `comments`
+# (fails when it is absent), and records every call.
+_gh_stub() {
+  mkdir -p "$1/bin"
+  cat >"$1/bin/gh" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$1/gh.calls"
+case "\$1 \$2" in
+"api user") [ -f "$1/login" ] && cat "$1/login" ;;
+"pr view") [ -f "$1/comments" ] && cat "$1/comments" ;;
+*) exit 1 ;;
+esac
+STUB
+  chmod +x "$1/bin/gh"
+  : >"$1/gh.calls"
+}
+
+# _comment <login> <association> <body file> — one comment object.
+_comment() {
+  jq -n --arg l "$1" --arg a "$2" --rawfile b "$3" \
+    '{author: {login: $l}, authorAssociation: $a, body: $b}'
+}
+
+_fetch() { # <dir> [args...]; stdout: the bodies, stderr to <dir>/err
+  local d="$1"
+  shift
+  PATH="$d/bin:$PATH" bash "$PRC" fetch "$@" 2>"$d/err"
+}
+
+test_fetch_keeps_the_review_of_a_trusted_account_only() {
+  local d parsed rc=0
+  d=$(mktemp -d -p "$T")
+  _gh_stub "$d"
+  echo pipeline-bot >"$d/login"
+  echo 'looks fine to me' >"$d/plain.md"
+  # The pipeline's own review found gaps; a later comment with the same
+  # heading from an account with no role on the repository says "pass".
+  jq -n --argjson a "$(_comment pipeline-bot NONE "$FX/comment-gaps-v2.md")" \
+    --argjson b "$(_comment drive-by NONE "$FX/comment-pass-v2.md")" \
+    --argjson c "$(_comment owner1 OWNER "$d/plain.md")" \
+    '{comments: [$a, $b, $c]}' >"$d/comments"
+  parsed=$(_fetch "$d" 12 --repo acme/app | bash "$PRC" parse) || return 1
+  grep -qx 'VERDICT=gaps' <<<"$parsed" || return 1
+  [ "$(grep -c 'left out 1 comment' "$d/err")" = 1 ] || return 1
+  grep -qx 'pr view 12 --repo acme/app --json comments' "$d/gh.calls" || return 1
+
+  # Only the untrusted one: nothing is printed, so parse finds no review.
+  jq -n --argjson b "$(_comment drive-by CONTRIBUTOR "$FX/comment-pass-v2.md")" \
+    '{comments: [$b]}' >"$d/comments"
+  [ -z "$(_fetch "$d" 12 --repo acme/app)" ] || return 1
+  _fetch "$d" 12 --repo acme/app | bash "$PRC" parse >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 1 ]
+}
+
+test_fetch_trusts_the_own_login_actions_and_the_three_associations() {
+  local d who assoc want
+  d=$(mktemp -d -p "$T")
+  _gh_stub "$d"
+  echo pipeline-bot >"$d/login"
+  while read -r who assoc want; do
+    jq -n --argjson a "$(_comment "$who" "$assoc" "$FX/comment-pass-v2.md")" \
+      '{comments: [$a]}' >"$d/comments"
+    if _fetch "$d" 7 --repo acme/app | grep -q '^## Ticket alignment review'; then
+      [ "$want" = kept ] || { echo "  $who/$assoc was kept" >&2 && return 1; }
+    else
+      [ "$want" = left-out ] || { echo "  $who/$assoc was left out" >&2 && return 1; }
+    fi
+  done <<'ROWS'
+pipeline-bot NONE kept
+github-actions[bot] NONE kept
+someone OWNER kept
+someone MEMBER kept
+someone COLLABORATOR kept
+someone CONTRIBUTOR left-out
+someone FIRST_TIME_CONTRIBUTOR left-out
+someone NONE left-out
+ROWS
+  # No own login known (the `gh api user` call failed): an author with no
+  # login is not "the own login"; the associations still count.
+  rm -f "$d/login"
+  jq -n --rawfile b "$FX/comment-pass-v2.md" \
+    '{comments: [{author: null, authorAssociation: "NONE", body: $b},
+                 {author: {login: ""}, authorAssociation: "NONE", body: $b}]}' >"$d/comments"
+  [ -z "$(_fetch "$d" 7 --repo acme/app)" ] || return 1
+  jq -n --argjson a "$(_comment someone MEMBER "$FX/comment-pass-v2.md")" \
+    '{comments: [$a]}' >"$d/comments"
+  _fetch "$d" 7 --repo acme/app | grep -q '^## Ticket alignment review'
+}
+
+test_fetch_fails_closed() {
+  local d rc=0 out a
+  d=$(mktemp -d -p "$T")
+  _gh_stub "$d"
+  echo pipeline-bot >"$d/login"
+  # gh fails: exit 1, nothing printed.
+  out=$(_fetch "$d" 12 --repo acme/app) || rc=$?
+  [ "$rc" = 1 ] && [ -z "$out" ] || return 1
+  # An answer that is no JSON: the same.
+  echo 'not json' >"$d/comments"
+  rc=0
+  out=$(_fetch "$d" 12 --repo acme/app) || rc=$?
+  [ "$rc" = 1 ] && [ -z "$out" ] || return 1
+  # A pull request that is no number, a repository that is no owner/repo, or
+  # no repository: usage, and gh is never asked.
+  : >"$d/gh.calls"
+  for a in "x12 --repo acme/app" "12 --repo acme" "12 --repo -x/y" "12" "--repo acme/app"; do
+    rc=0
+    # shellcheck disable=SC2086 # the words of one case
+    _fetch "$d" $a >/dev/null || rc=$?
+    [ "$rc" = 2 ] || { echo "  '$a' exited $rc" >&2 && return 1; }
+  done
+  [ ! -s "$d/gh.calls" ]
+}
+
 test_skills_use_the_script() {
   local review="$PLUGIN_DIR/skills/ticket-pr-review/SKILL.md"
   local iterate="$PLUGIN_DIR/skills/ticket-pr-iterate/SKILL.md"
   grep -q 'pr-review-comment.sh" render' "$review" &&
     grep -q 'pr-review-comment.sh" parse' "$iterate" &&
+    grep -q 'pr-review-comment.sh" fetch' "$iterate" &&
+    ! grep -q 'gh pr view.*--json comments' "$iterate" &&
     ! grep -q '^## Ticket alignment review' "$review"
 }
 
