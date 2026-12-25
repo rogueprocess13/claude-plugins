@@ -26,7 +26,7 @@ Or from a file:
 
 | Mode | Flag | Use case |
 |------|------|----------|
-| Interactive | (default) | Human refining an idea — asks up to `--max-rounds` rounds of questions |
+| Interactive | (default) | Human refining an idea — asks up to `--max-rounds` minus 1 rounds of questions (the flag counts assessments) |
 | Non-interactive | `--non-interactive` | Agent-to-agent — scores and seals without asking questions |
 | Headless | `--emit-questions <dir>` / `--answers <file>` | No terminal, but a person answers through another channel (Slack, a dashboard) — see below |
 
@@ -38,7 +38,7 @@ Or from a file:
 | `--file <path>` | — | Read input from file |
 | `--out <path>` | `.ticket-auto/intents/{slug}-{date}.md` | Output path for the sealed document |
 | `--non-interactive` | off | Score, render, seal — never ask questions |
-| `--max-rounds N` | 3 | Maximum grill question rounds |
+| `--max-rounds N` | 3 | Maximum assessment rounds: at most N-1 question rounds are asked (none with `1`) |
 | `--id <id>` | brief hash | Work-directory id (`${REPOS_ROOT}/.grill/<id>`); pass the same one on every headless round |
 | `--emit-questions <dir>` | off | Headless: score, then seal if ready or write `round-N.hold` and exit |
 | `--answers <file>` | off | Headless: fold answers, re-score, then seal or emit the next round |
