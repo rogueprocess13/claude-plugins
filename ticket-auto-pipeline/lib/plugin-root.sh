@@ -38,6 +38,14 @@
 #                   that does not parse is read again (3 reads, about 300 ms),
 #                   then counts as no record. A top-level `version` other than
 #                   2 is one stderr line and no root.
+#                   Limit: a project-scope install of one of these plugins is
+#                   not supported together with ~/.claude/skills. That folder
+#                   is one per user, and this step answers with a project's
+#                   entry only inside the project: a caller inside it and one
+#                   outside (fleetd) then get two folders for one plugin, and
+#                   each one's freshness check (lib-sync-check.sh) finds the
+#                   other's sync stale and syncs in turn. Install at user
+#                   scope only.
 #   4. nothing      return 1, print nothing. Never a cache folder the record
 #                   does not list, and never an older entry when the newest
 #                   one's folder is gone.
