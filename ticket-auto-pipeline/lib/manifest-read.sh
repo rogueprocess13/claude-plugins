@@ -708,8 +708,8 @@ ticket_pipeline_merge_state() { _mr_merge_state 0 "$@"; }
 # one and every `manual-merge|info|not-needed <owner/repo>#<n>` line. Also 0
 # when such lines are there and cannot be judged (jq failed).
 _mr_pr_record_unread() {
-  local lines verdict
-  lines=$(grep -nE '^[^|]*\|META\|(pr-created\|info\||manual-merge\|info\|not-needed )' "$1" 2>/dev/null) || return 1
+  local lines verdict log_view="$1"
+  lines=$(grep -nE '^[^|]*\|META\|(pr-created\|info\||manual-merge\|info\|not-needed )' "$log_view" 2>/dev/null) || return 1
   [ -n "$lines" ] || return 1
   verdict=$(printf '%s\n' "$lines" | jq -Rrs '
     [split("\n")[] | capture("^(?<ln>[0-9]+):[^|]*\\|META\\|(?<k>[a-z-]+)\\|info\\|(?<m>.*)$")
