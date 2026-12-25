@@ -230,9 +230,10 @@ planner_branch_directive_recommend() {
     # comma-separated list including zero or more `blocked-by:<sibling-slug>`
     # entries (the same format Ticket Gen reads to set the real Linear
     # `blocked-by:{ID}` label). Falling back to that line when Signals is
-    # empty means this recommender sees the same dependency graph Ticket Gen
-    # will actually create — instead of a chain depth of 0 on every real
-    # initiative and a shared-branch directive that never fires.
+    # empty means this recommender sees the `## Labels` edges Ticket Gen will
+    # create (not the test-data synthesis and ownership sidecar edges that
+    # planner_ticketgen_deps_json adds) — instead of a chain depth of 0 on
+    # every real initiative and a shared-branch directive that never fires.
     blocked_by=$(echo "$signals" | jq -r '.blocked_by // []' 2>/dev/null)
     if [ "$blocked_by" = "[]" ] || [ -z "$blocked_by" ]; then
       # The Labels line's own formatting is not consistent across initiatives
