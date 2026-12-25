@@ -294,6 +294,39 @@ _rereview_due() {
   [ "$got" = due ]
 }
 
+# The STEP_4_6 loop's max_iterations (dispatch-table.json; a test holds the
+# two together): the limit on PR reviews in a row that ended BLOCK.
+_DR_REVIEW_CAP=3
+
+# _review_blocks <LOG> — a last PR review that ended BLOCK. Prints how many
+# `PR-REVIEW|pr-review|done|BLOCK` terminals in a row end the counted lines
+# (those after the start point, as in _rereview_due), or nothing when the
+# last PR-review terminal is not BLOCK or the log records a merge after it
+# (the records ticket_pipeline_merge_state reads: `merge-decision|done|merged`,
+# `META|pr-merged`, `META|manual-merge` other than `not-needed`). Never fails.
+_review_blocks() {
+  local log_view="$1" start=0
+  if [ -n "${FLEET_START_POINT:-}" ] && declare -f start_point_line >/dev/null 2>&1; then
+    start=$(start_point_line "$TICKET_ID" "$LOG_FILE" 2>/dev/null) || start=0
+    [[ "$start" =~ ^[0-9]+$ ]] || start=0
+  fi
+  awk -F'|' -v start="$start" '
+    { sub(/\r$/, "") }
+    $2 == "PR-REVIEW" && $3 == "pr-review" && $4 == "done" {
+      merged = 0
+      if (substr($5, 1, 5) == "BLOCK") { last = 1; if (NR > start) n++ }
+      else { last = 0; n = 0 }
+      next
+    }
+    !last { next }
+    $2 == "PR-REVIEW" && $3 == "merge-decision" && $4 == "done" && substr($5, 1, 6) == "merged" { merged = 1 }
+    $2 == "META" && $3 == "pr-merged" { merged = 1 }
+    $2 == "META" && $3 == "manual-merge" && substr($5, 1, 10) != "not-needed" { merged = 1 }
+    END { if (last && !merged) print n + 0 }
+  ' "$log_view" 2>/dev/null || true
+  return 0
+}
+
 # _reapprove_since_review <LOG> — the reapprove gate's latest result after
 # the last PR-review terminal: `held` (GATE|reapprove|fail|held: …),
 # `passed` (GATE|reapprove|done|) or `none`. Never fails (set -e/pipefail).
@@ -494,6 +527,29 @@ else
     # pr-iterate sub-loop, bounded by the ITERATION counter below) instead of
     # skipping straight to Document + merge on an unresolved WARN (#407).
     RESUME_STEP="STEP_4_6"
+  elif _dr_blocks=$(_review_blocks "$LOG_VIEW") && [ -n "$_dr_blocks" ] &&
+    {
+      _dr_pr_state=UNKNOWN
+      ! declare -f pr_review_state >/dev/null 2>&1 || _dr_pr_state=$(pr_review_state "$LOG_FILE") || _dr_pr_state=UNKNOWN
+      [ "$_dr_pr_state" != MERGED ]
+    }; then
+    # The last PR review ended BLOCK, nothing was re-implemented since, the
+    # log records no merge after it and GitHub does not say the pull request
+    # is merged: it was not passed, so it is never documented as passed. A
+    # closed pull request goes to the report step, as after a passed review.
+    # Any other state, a state that was not read too, is reviewed again
+    # (STEP_4_6), up to _DR_REVIEW_CAP reviews in a row that ended BLOCK;
+    # past that no review is started and the router stops the run with
+    # the loop's own gate-stop code (router-step.sh resume-stop). A merged
+    # pull request falls through to the branches below, as before.
+    case "$_dr_pr_state" in
+    REFUSED) _dr_unreadable ;;
+    CLOSED) RESUME_STEP="STEP_6" ;;
+    *)
+      RESUME_STEP="STEP_4_6"
+      [ "$_dr_blocks" -lt "$_DR_REVIEW_CAP" ] || RESUME_STEP="PR_REVIEW_EXHAUSTED"
+      ;;
+    esac
   elif grep -q '^[^|]*|PR-REVIEW|pr-review|done|' "$LOG_VIEW" &&
     _rereview_due "$LOG_VIEW"; then
     # merge-at-reviewed-commit (D6): the merge found the pull request off
@@ -1290,7 +1346,8 @@ fi
 # ── Output ──────────────────────────────────────────────────────────────────
 #
 # DETECT_RESUME_RESULT block fields:
-#   RESUME_STEP       — next step to execute (STEP_1 through STEP_6, STEP_*_*, GATE_*)
+#   RESUME_STEP       — next step to execute (STEP_1 through STEP_6, STEP_*_*, GATE_*),
+#                       or PR_REVIEW_EXHAUSTED: no step, the router stops
 #   APPRAISE_FROM     — sub-step within APPRAISE phase (or empty)
 #   REPRODUCE_FROM    — sub-step within REPRODUCE phase (or empty)
 #   EXEC_FROM         — sub-step within EXEC phase (or empty)

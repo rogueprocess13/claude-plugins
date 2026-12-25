@@ -2786,6 +2786,81 @@ def _hold(kind, detail='', resume='STEP_3_5'):
     return NextStep(NEXT_HOLD, '', None, '', kind, resume, detail)
 
 
+# ── A PR review that ended BLOCK, at resume ─────────────────────────────────
+#
+# A review that ended BLOCK stops the run (`next_step`), and the ticket's
+# stored position stays STEP_4_6, so a person's next dispatch reviews again.
+# `detect-resume.sh` gives the manual router the same answer (`_review_blocks`)
+# and both stop at the same limit: the STEP_4_6 loop's `max_iterations`
+# reviews in a row that ended BLOCK, counted from the person's last start.
+# Past it no review is started and the run stops with the loop's own
+# gate-stop code. The script names that stop as a RESUME_STEP of the same
+# text; fleetd reads it as STEP_4_6 (`adopted_step`) and stops by its own
+# count.
+
+REVIEW_STEP = 'STEP_4_6'
+
+
+def review_blocks(log_lines, start_point=0):
+    """How many `PR-REVIEW|pr-review|done|BLOCK` terminals in a row end the
+    lines after `start_point`, or None when the last PR-review terminal of
+    the log is not BLOCK or a merge record follows it
+    (`PR-REVIEW|merge-decision|done|merged`, `META|pr-merged`,
+    `META|manual-merge` other than `not-needed`). Pure; the port of
+    `detect-resume.sh`'s `_review_blocks`."""
+    count = 0
+    last = merged = False
+    for idx, line in enumerate(log_lines):
+        fields = line.rstrip('\r\n').split('|', 4)
+        if len(fields) < 4:
+            continue
+        msg = fields[4] if len(fields) == 5 else ''
+        if fields[1:4] == ['PR-REVIEW', 'pr-review', 'done']:
+            merged = False
+            if msg.startswith('BLOCK'):
+                last = True
+                if idx >= start_point:
+                    count += 1
+            else:
+                last = False
+                count = 0
+            continue
+        if not last:
+            continue
+        if (fields[1:4] == ['PR-REVIEW', 'merge-decision', 'done']
+                and msg.startswith('merged')):
+            merged = True
+        elif fields[1] == 'META' and fields[2] == 'pr-merged':
+            merged = True
+        elif (fields[1] == 'META' and fields[2] == 'manual-merge'
+              and not msg.startswith('not-needed')):
+            merged = True
+    return count if last and not merged else None
+
+
+def route_review_resume(table, blocks):
+    """The terminal for a STEP_4_6 that must not start, or None. `blocks` is
+    `review_blocks` of the log. Pure."""
+    if blocks is None:
+        return None
+    loop = table.loop(REVIEW_STEP) or {}
+    limit = int(loop.get('max_iterations') or 0)
+    if not limit or blocks < limit:
+        return None
+    return _terminal(
+        1, loop.get('gate_stop_code') or '',
+        f'{blocks} PR reviews in a row ended BLOCK (limit {limit}); '
+        f'no review started')
+
+
+def adopted_step(table, step):
+    """`detect-resume.sh`'s RESUME_STEP as a step fleetd dispatches: the
+    review limit's stop (the STEP_4_6 loop's gate-stop code) is STEP_4_6,
+    where `route_review_resume` stops it. Anything else unchanged. Pure."""
+    code = (table.loop(REVIEW_STEP) or {}).get('gate_stop_code') or ''
+    return REVIEW_STEP if code and step == code else step
+
+
 def route_pr_feedback(table, feedback, counters, detail='pr-review passed'):
     """Where a passed PR review goes, given the feedback check's answer.
 

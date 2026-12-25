@@ -697,9 +697,10 @@ test_inspector_done_without_log_is_noop() {
 
 for c in $RS_POST_CASES; do _run "post-spawn $c matches the pre-extraction block" test_post_spawn "$c"; done
 for c in $RS_INSP_CASES; do _run "inspector $c matches the pre-extraction block" test_inspector "$c"; done
-# ── resume-stop: the three stops after state detection close the run ────────
+# ── resume-stop: the stops after state detection close the run ──────────────
 # The preamble has opened a run (META|run-id) before detect-resume.sh answers
-# GATE_STILL_HELD, SCHEMA_MISMATCH or REPOS_ROOT_UNRESOLVED. The stop writes
+# GATE_STILL_HELD, SCHEMA_MISMATCH, REPOS_ROOT_UNRESOLVED or
+# PR_REVIEW_EXHAUSTED. The stop writes
 # the run's outcome through pipeline-finalize.sh, never as a completed run.
 _resume_stop_case() { # RESUME_STEP → sets RC, OUT; leaves $LOG
   _ws_new
@@ -713,7 +714,7 @@ _last_outcome() { grep '|META|outcome|info|' "$LOG" | tail -1 | cut -d'|' -f5-; 
 
 test_resume_stop_closes_the_run() {
   local step want rc=0
-  for step in GATE_STILL_HELD SCHEMA_MISMATCH REPOS_ROOT_UNRESOLVED; do
+  for step in GATE_STILL_HELD SCHEMA_MISMATCH REPOS_ROOT_UNRESOLVED PR_REVIEW_EXHAUSTED; do
     case "$step" in
     GATE_STILL_HELD) want="held: gate" ;;
     *) want="stopped: gate-stop $step" ;;
@@ -767,7 +768,7 @@ test_skill_closes_the_run_at_the_resume_stops() {
   line=$(grep -F '**Stop on these `RESUME_STEP` values:**' "$skill") || return 1
   grep -qF 'router-step.sh resume-stop {RESUME_STEP} {TICKET_ID} --log-file "{LOG_FILE}"' <<<"$line" &&
     grep -q 'SCHEMA_MISMATCH' <<<"$line" && grep -q 'GATE_STILL_HELD' <<<"$line" &&
-    grep -q 'REPOS_ROOT_UNRESOLVED' <<<"$line"
+    grep -q 'REPOS_ROOT_UNRESOLVED' <<<"$line" && grep -q 'PR_REVIEW_EXHAUSTED' <<<"$line"
 }
 
 _run "inspector-done matches the pre-extraction block" test_inspector_done
@@ -800,7 +801,7 @@ _run "ticket-auto SKILL.md calls router-step.sh" test_skill_uses_router_step
 _run "resume-stop closes the run with the stop's outcome" test_resume_stop_closes_the_run
 _run "resume-stop never writes a completed outcome" test_resume_stop_is_never_a_completed_run
 _run "resume-stop refuses any other RESUME_STEP" test_resume_stop_refuses_any_other_value
-_run "ticket-auto SKILL.md closes the run at the three resume stops" test_skill_closes_the_run_at_the_resume_stops
+_run "ticket-auto SKILL.md closes the run at the resume stops" test_skill_closes_the_run_at_the_resume_stops
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"

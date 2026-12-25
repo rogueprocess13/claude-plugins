@@ -109,13 +109,16 @@
 # (lib/pr-feedback-check.sh), which detect-resume.sh calls too.
 #
 # resume-stop — the router's stop after state detection (Step 0.7), for the
-# three RESUME_STEP values that are no step: the preamble has opened a run by
+# four RESUME_STEP values that are no step: the preamble has opened a run by
 # then, and this closes it. It runs pipeline-finalize.sh with exit code 1 and
 # the outcome named here (the script's outcome override), so the run is never
 # recorded as completed and never left open:
 #   GATE_STILL_HELD        held: gate
 #   SCHEMA_MISMATCH        stopped: gate-stop SCHEMA_MISMATCH
 #   REPOS_ROOT_UNRESOLVED  stopped: gate-stop REPOS_ROOT_UNRESOLVED
+#   PR_REVIEW_EXHAUSTED    stopped: gate-stop PR_REVIEW_EXHAUSTED (the PR
+#                          reviews in a row that ended BLOCK reached the
+#                          review limit; no review is started)
 # Prints RESUME_STOP_OUTCOME=<outcome> and exits 1. Any other value is a usage
 # error (exit 2) and nothing is written.
 #
@@ -236,7 +239,7 @@ resume-stop)
   [ $# -ge 2 ] || _rs_usage
   case "$1" in
   GATE_STILL_HELD) _rs_stop_outcome="held: gate" ;;
-  SCHEMA_MISMATCH | REPOS_ROOT_UNRESOLVED) _rs_stop_outcome="stopped: gate-stop $1" ;;
+  SCHEMA_MISMATCH | REPOS_ROOT_UNRESOLVED | PR_REVIEW_EXHAUSTED) _rs_stop_outcome="stopped: gate-stop $1" ;;
   *) _rs_usage ;;
   esac
   _rs_tid="$2"

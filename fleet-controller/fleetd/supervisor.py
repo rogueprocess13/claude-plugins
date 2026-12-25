@@ -8530,6 +8530,24 @@ class Supervisor:
             else ctl, noted_lines=_noted_step_lines(tid), rereview=rereview,
             **since)
 
+    def _review_resume_stop_locked(self, tid, table, log_file):
+        """`phase_dispatch.route_review_resume` for the ticket: the terminal
+        when the PR reviews in a row that ended BLOCK reached the review
+        limit, else None. Counted from the latest start record, as
+        `_loop_counters` counts."""
+        lines = _log_lines(log_file)
+        start = 0
+        if self._deployment.managed and self._facts is not None:
+            record = self._facts.start_of(tid)
+            if record is not None and 0 < record['log_lines'] <= len(lines):
+                start = record['log_lines']
+        elif getattr(self, '_starts', None) is not None:
+            found = self._start_point_of(tid, log_file)
+            if found is not None:
+                start, lines = found[0]['log_lines'], found[1]
+        return _phase_mod.route_review_resume(
+            table, _phase_mod.review_blocks(lines, start))
+
     # ── Start records, not managed (dispatch-faults-everywhere R1) ───────
 
     def _start_book_init(self):
@@ -11973,6 +11991,9 @@ class Supervisor:
             self._facts_forget(tid)
             return False
         step_id, source, _adopted_fields = position
+        # detect-resume.sh's stop at the review limit is STEP_4_6, where the
+        # same limit stops it (`_review_resume_stop_locked`).
+        step_id = _phase_mod.adopted_step(table, step_id)
         if source == 'adopted':
             step_id = self._facts_lower_adopted(tid, step_id)
         # A sequence step's position carries its sub-step; one with no
@@ -12148,6 +12169,15 @@ class Supervisor:
                   f"{exc}", file=sys.stderr)
             return False
         action = step.get('action')
+
+        if step_id == _phase_mod.REVIEW_STEP:
+            # A resume after reviews that ended BLOCK: at the review limit
+            # no review is started (detect-resume.sh holds the same rule).
+            decision = self._review_resume_stop_locked(tid, table, log_file)
+            if decision is not None:
+                return self._act_on_next_step_locked(
+                    tid, decision, table, log_file, hb_log_file, env_file,
+                    reason, counters, step_from=step_id)
 
         if step_id == 'STEP_2_2':
             # The router's independent plan review (GitHub #667), run
