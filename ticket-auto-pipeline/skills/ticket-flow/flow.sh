@@ -65,6 +65,8 @@ usage() {
   echo "  --generation N   Caller's generation token (default: \$FLEET_GENERATION, which fleetd sets for every worker)" >&2
   echo "  --state-dir DIR   Fleet state directory for fence marker lookup" >&2
   echo "  --override REASON   Force a verdict-gated trigger past a trailing FAIL/BLOCK verifier-result" >&2
+  echo "      A person's call: refused (exit 15) for a fleetd worker" >&2
+  echo "      (FLEET_WORKER_PID set, or a generation from FLEET_GENERATION/--generation)." >&2
   echo "  --provenance human|policy   Who approved (human-approve/pr-iterate only; default human)" >&2
   echo "      Provenance human, and the human-reject trigger, need a person at an" >&2
   echo "      interactive terminal: refused (exit 15) in an agent or fleetd-worker" >&2
@@ -77,7 +79,8 @@ usage() {
   echo "  12 an earlier pending event could not be emitted," >&2
   echo "  13 REPOS_ROOT unset or log dir unresolvable (STATE_ROOT_STRICT=true)," >&2
   echo "  14 ticket is cancelled (no trigger applies any more)," >&2
-  echo "  15 a person-only trigger without a person at a terminal, 42 ticket in flight" >&2
+  echo "  15 a person-only trigger without a person at a terminal, or --override from a" >&2
+  echo "  fleetd worker, 42 ticket in flight" >&2
   echo "" >&2
   echo "Valid triggers (from workflow.json):" >&2
   jq -r '.triggers | keys[]' "$SM" 2>/dev/null | sed 's/^/  /' >&2
@@ -352,6 +355,26 @@ if $_person_only; then
   fi
   ! declare -f managed_refuse >/dev/null 2>&1 || managed_refuse "$TICKET_ID" || exit 15
   human_terminal_require "flow.sh" "record a person's decision ('${TRIGGER}' for ${TICKET_ID})" || exit 15
+fi
+
+# ── --override is a person's call ───────────────────────────────────────────
+# The skills give `--override <reason>` to a person, as a slash command in
+# their own session. A fleetd worker (FLEET_WORKER_PID, or a generation from
+# FLEET_GENERATION or --generation) is refused with exit 15, whatever the
+# trigger: before the lock and any write, in a dry run too, with no log line.
+# Not a protection while fleetd and its workers are one Linux user: a worker
+# that unsets both names is not stopped.
+if [ -n "$OVERRIDE_REASON" ]; then
+  _worker_ctx=false
+  if declare -f human_terminal_worker_context >/dev/null 2>&1; then
+    ! human_terminal_worker_context || _worker_ctx=true
+  elif [ -n "${FLEET_WORKER_PID:-}" ] || [ -n "${FLEET_GENERATION:-}" ]; then
+    _worker_ctx=true
+  fi
+  if $_worker_ctx; then
+    echo "flow.sh: '${TRIGGER}' not applied for ${TICKET_ID} — --override is a person's decision and is refused in a fleetd-worker context (FLEET_WORKER_PID/FLEET_GENERATION set). A person runs it in their own session." >&2
+    exit 15
+  fi
 fi
 
 # ── Manifest root (GitHub #608) ─────────────────────────────────────────────

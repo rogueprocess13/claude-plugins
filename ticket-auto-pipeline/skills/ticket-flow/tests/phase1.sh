@@ -1570,7 +1570,7 @@ test_flow_verdict_gate_override_bypasses() {
   _write_fail_verdict_line "$log"
 
   local rc=0
-  _flow_run "$tmpdir" WIL-99 pr-review-pass-done --override "manually verified per WIL-79" >/dev/null 2>&1 || rc=$?
+  env -u FLEET_WORKER_PID -u FLEET_GENERATION bash -c "$(declare -f _flow_run); PLUGIN_DIR='$PLUGIN_DIR' FLOW_SH='$FLOW_SH' _flow_run '$tmpdir' WIL-99 pr-review-pass-done --override 'manually verified per WIL-79'" >/dev/null 2>&1 || rc=$?
 
   local override_logged=1
   grep -q 'META|verdict-override|info|.*reason=manually verified per WIL-79' "$log" && override_logged=0
@@ -1584,6 +1584,36 @@ test_flow_verdict_gate_override_bypasses() {
     echo "rc=$rc override_logged=$override_logged stage=$stage"
     return 1
   }
+}
+
+# --override is a person's call. A fleetd worker (its pid or a generation in
+# the environment, or --generation) is refused with exit 15 before anything
+# is written; the trailing FAIL stays in force.
+test_flow_override_refused_in_a_fleet_worker() {
+  local how tmpdir log manifest rc stage before after bad=0
+  for how in pid generation flag; do
+    tmpdir=$(mktemp -d)
+    mkdir -p "$tmpdir/logs"
+    _flow_verdict_manifest "$tmpdir/repos" WIL-99
+    log="$tmpdir/logs/WIL-99-pipeline.log"
+    _write_fail_verdict_line "$log"
+    manifest=$(_flow_manifest_path "$tmpdir/repos" WIL-99)
+    before=$(cat "$log" "$manifest" | cksum)
+    rc=0
+    case "$how" in
+    pid) FLEET_WORKER_PID=$$ _flow_run "$tmpdir" WIL-99 pr-review-pass-done --override "forced" >/dev/null 2>&1 || rc=$? ;;
+    generation) FLEET_GENERATION=4 _flow_run "$tmpdir" WIL-99 pr-review-pass-done --override "forced" >/dev/null 2>&1 || rc=$? ;;
+    flag) _flow_run "$tmpdir" WIL-99 pr-review-pass-done --generation 4 --override "forced" >/dev/null 2>&1 || rc=$? ;;
+    esac
+    after=$(cat "$log" "$manifest" | cksum)
+    stage=$(jq -r '.stage // empty' "$manifest" 2>/dev/null)
+    rm -rf "$tmpdir"
+    if [ "$rc" -ne 15 ] || [ "$stage" = "Done" ] || [ "$before" != "$after" ]; then
+      echo "$how: rc=$rc stage=$stage (want 15, not Done, nothing written)"
+      bad=1
+    fi
+  done
+  [ "$bad" -eq 0 ]
 }
 
 test_flow_verdict_gate_pass_supersedes_fail() {
@@ -2469,6 +2499,7 @@ for fn in \
   test_state_machine_single_source \
   test_flow_verdict_gate_blocks_trailing_fail \
   test_flow_verdict_gate_override_bypasses \
+  test_flow_override_refused_in_a_fleet_worker \
   test_flow_verdict_gate_pass_supersedes_fail \
   test_flow_verdict_gate_no_verifier_result_passes \
   test_flow_verdict_gate_skipped_when_not_declared \

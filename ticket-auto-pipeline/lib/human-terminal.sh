@@ -9,6 +9,11 @@
 #   human_terminal_agent_context     0 when CLAUDE_CODE_SESSION_ID,
 #                                    FLEET_WORKER_PID or FLEET_GENERATION is
 #                                    set (an agent session or a fleetd worker)
+#   human_terminal_worker_context    0 when FLEET_WORKER_PID or
+#                                    FLEET_GENERATION is set (a fleetd worker;
+#                                    a person's own Claude Code session is
+#                                    not one). flow.sh refuses --override
+#                                    there
 #   human_terminal_present           0 when /dev/tty opens for reading and
 #                                    writing and is a terminal
 #   human_terminal_require <who> <what>
@@ -70,6 +75,10 @@ fi
 
 human_terminal_agent_context() {
   [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] || [ -n "${FLEET_WORKER_PID:-}" ] || [ -n "${FLEET_GENERATION:-}" ]
+}
+
+human_terminal_worker_context() {
+  [ -n "${FLEET_WORKER_PID:-}" ] || [ -n "${FLEET_GENERATION:-}" ]
 }
 
 human_terminal_present() {

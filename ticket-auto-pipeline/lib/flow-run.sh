@@ -72,6 +72,8 @@
 #        with provenance human) without a person at an interactive terminal.
 #        Not transient: an agent never retries it; a person runs
 #        ticket-approve/approve.sh or ticket-reject/reject.sh.
+#        Also --override from a fleetd worker (FLEET_WORKER_PID or a
+#        generation set): the override is a person's, never retried.
 #   42   another flow.sh run for this ticket holds the lock
 #   127  flow.sh could not be resolved (nothing was run)
 #   any other non-zero code is flow.sh's and is passed through as-is
