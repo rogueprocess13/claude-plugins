@@ -53,7 +53,7 @@ fi
 # Extensions treated as citable source — a `path:line` token only counts as a
 # citation if the path ends in one of these. Keeps timestamps ("10:30") and
 # URLs ("http://host:8080") from ever matching.
-PLANNER_CROSSCHECK_CITE_EXT_LIST=(ts tsx js jsx py sql json sh go rb java md yml yaml)
+PLANNER_CROSSCHECK_CITE_EXT_LIST=(ts tsx js jsx py sql json sh go rb java md yml yaml kt cs php xml properties vue)
 
 # Same list, pre-joined as a regex alternation for grep -E citation scanning.
 PLANNER_CROSSCHECK_CITE_EXTENSIONS=$(

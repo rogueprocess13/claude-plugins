@@ -453,6 +453,31 @@ else
 fi
 rm -f "${APP_DIR}/lib/no-final-newline.json"
 
+# ── extensions of other stacks ──────────────────────────────────────────────
+
+echo "--- a citation of a .kt, .cs, .php, .xml, .properties or .vue file is checked ---"
+mkdir -p "${APP_DIR}/more"
+EXT_SPEC="${TMPDIR}/ext-spec.md"
+for ext in kt cs php xml properties vue; do
+  printf 'one\ntwo\n' >"${APP_DIR}/more/sample.${ext}"
+  printf '## Title\nExt spec\n\n## Description\nSee `more/sample.%s:9999`.\n' "$ext" >"$EXT_SPEC"
+  OUT=$(planner_crosscheck_citations_one "$EXT_SPEC" "$REPOS_ROOT" 2>&1)
+  if [ $? -ne 0 ] && grep -q "CITATION_LINE_OUT_OF_RANGE.*more/sample.${ext}:9999" <<<"$OUT"; then
+    pass "an out-of-range line in a .${ext} file is reported"
+  else
+    fail "an out-of-range line in a .${ext} file is reported" "$OUT"
+  fi
+done
+printf 'class OrderLedgerKt\n' >"${APP_DIR}/more/sample.kt"
+printf '## Title\nPrecedent spec\n\n## Description\nThis mirrors the existing `OrderLedgerKt` class.\n' >"$EXT_SPEC"
+OUT=$(planner_crosscheck_citations_one "$EXT_SPEC" "$REPOS_ROOT" 2>&1)
+if [ $? -eq 0 ]; then
+  pass "a precedent that lives in a .kt file is found"
+else
+  fail "a precedent that lives in a .kt file is found" "$OUT"
+fi
+rm -rf "${APP_DIR}/more"
+
 # ── summary ──────────────────────────────────────────────────────────────────
 
 echo ""
