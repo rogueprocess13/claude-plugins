@@ -638,6 +638,101 @@ test_earlier_run_gate_stop_not_reported_for_completed_run() {
   return 1
 }
 
+# A filing run with POSTMORTEM_FILE_ISSUES=true files one issue, and nothing in
+# it names the ticket, the run, the log's path or a raw log line: the default
+# target is a public repository. The stand-in gh records the call and answers
+# with a made-up address; nothing reaches GitHub.
+_filing_gh() {
+  mkdir -p "$1/bin"
+  cat >"$1/bin/gh" <<GH
+#!/usr/bin/env bash
+if [ "\${1:-}" = "auth" ] && [ "\${2:-}" = "status" ]; then exit 0; fi
+if [ "\${1:-}" = "issue" ] && [ "\${2:-}" = "create" ]; then
+  echo call >>"$1/calls"
+  while [ \$# -gt 0 ]; do
+    case "\$1" in
+    --title) printf '%s\n' "\$2" >"$1/title" ;;
+    --label) printf '%s\n' "\$2" >"$1/labels" ;;
+    --body-file) cp "\$2" "$1/body" ;;
+    esac
+    shift
+  done
+  echo "https://github.invalid/o/r/issues/7"
+  exit 0
+fi
+echo "gh stub: network calls disabled in tests" >&2
+exit 1
+GH
+  chmod +x "$1/bin/gh"
+}
+
+test_filed_issue_names_no_ticket_run_or_log() {
+  _setup
+  _write_log "
+2026-08-08T10:00:02Z|META|run-id|info|{\"run_id\":\"TEST-123-2026-08-08T10:00:02Z-1\"}
+2026-08-08T10:01:00Z|META|gate-stop|fail|ZERO_AC — TEST-123 has no criteria in /srv/tickets/TEST-123--test-ticket/notes.md
+2026-08-08T10:01:01Z|META|outcome|info|stopped: gate-stop
+"
+  local _g="$_ws/gh"
+  _filing_gh "$_g"
+  PATH="$_g/bin:$PATH" POSTMORTEM_STATE_DIR="$_ws/state" \
+    POSTMORTEM_ENABLED=true POSTMORTEM_FILE_ISSUES=true \
+    LOG_FILE="$_log_file" HB_FILE="/dev/null" TICKET_DIR="$_ticket_dir" \
+    bash "$PM" "TEST-123" --exit-code 1 2>/dev/null || true
+  local _rc=0 _calls
+  _calls=$(wc -l <"$_g/calls" 2>/dev/null || echo 0)
+  if [ "$_calls" -ne 1 ]; then
+    echo "FAIL: expected one issue create call, got $_calls" >&2
+    _rc=1
+  fi
+  if ! grep -q '|META|postmortem|info|.*"filed":1' "$_log_file"; then
+    echo "FAIL: the summary does not say filed:1" >&2
+    _rc=1
+  fi
+  local _f
+  for _f in body title labels; do
+    if [ ! -s "$_g/$_f" ]; then
+      echo "FAIL: no $_f was passed" >&2
+      _rc=1
+      continue
+    fi
+    if grep -qiE 'TEST-123|/srv/tickets|notes\.md|\|META\||2026-08-08T|logs/' "$_g/$_f"; then
+      echo "FAIL: the $_f holds ticket, run, log or path text: $(grep -iE 'TEST-123|/srv/tickets|notes\.md|\|META\||2026-08-08T|logs/' "$_g/$_f" | head -3)" >&2
+      _rc=1
+    fi
+  done
+  if ! grep -q '^## Current Behavior (Actual)$' "$_g/body" 2>/dev/null ||
+    ! grep -q '^## Handover Package$' "$_g/body" 2>/dev/null ||
+    ! grep -q 'ZERO_AC' "$_g/body" 2>/dev/null; then
+    echo "FAIL: the body is not the agent-handoff shape with the gate-stop code" >&2
+    _rc=1
+  fi
+  _teardown
+  return $_rc
+}
+
+# A signal that the classifier does not know is still not filed.
+test_unclassified_signal_is_not_filed() {
+  _setup
+  _write_log "
+2026-08-08T10:01:00Z|META|flow-error|fail|flow.sh exit 9
+2026-08-08T10:01:01Z|META|outcome|info|stopped: router-error
+"
+  local _g="$_ws/gh"
+  _filing_gh "$_g"
+  PATH="$_g/bin:$PATH" POSTMORTEM_STATE_DIR="$_ws/state" \
+    POSTMORTEM_ENABLED=true POSTMORTEM_FILE_ISSUES=true \
+    LOG_FILE="$_log_file" HB_FILE="/dev/null" TICKET_DIR="$_ticket_dir" \
+    bash "$PM" "TEST-123" --exit-code 1 2>/dev/null || true
+  local _rc=0
+  if [ -e "$_g/calls" ]; then
+    echo "FAIL: an issue was filed for an unclassified signal" >&2
+    _rc=1
+  fi
+  _teardown
+  return $_rc
+}
+
 # ── Runner ────────────────────────────────────────────────────────────────────
 
 _filter="${1:-}"
