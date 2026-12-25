@@ -137,31 +137,9 @@ fence_read() {
   fi
 }
 
-# Check if a caller generation is superseded by the fence.
-# Usage: fence_is_superseded <tid> <caller_generation> <state_dir>
-# Returns 0 (true) if superseded, 1 (false) if allowed.
-fence_is_superseded() {
-  local tid="$1"
-  local caller_generation="$2"
-  local state_dir="${3:-$(_fleet_state_dir "$(fleet_log_dir_or ./logs)")}"
-  local fence_file
-  fence_file=$(_fleet_fence_file "$tid" "$state_dir")
-
-  # No fence marker → unrestricted (backward compatible)
-  if [ ! -f "$fence_file" ]; then
-    return 1
-  fi
-
-  local fenced_gen
-  fenced_gen=$(jq -r '.fenced_generation // 0' "$fence_file" 2>/dev/null)
-
-  # caller_gen <= fenced_gen means the caller is superseded
-  if [ "$caller_generation" -le "$fenced_gen" ] 2>/dev/null; then
-    return 0
-  fi
-
-  return 1
-}
+# Whether a generation is superseded is asked of ticket-auto-pipeline's
+# lib/fence-check.sh, the one implementation of that rule (flow.sh and
+# emit_event call it).
 
 # Clear a fence marker (new generation spawned — fence no longer blocks).
 # Usage: fence_clear <tid> <state_dir>
