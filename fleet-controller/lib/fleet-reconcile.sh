@@ -403,10 +403,11 @@ _reconcile_entry() {
 # The restart cap uses the EXISTING fleet_can_restart/_count_restarts/
 # FLEET_MAX_RESTARTS mechanism — orphan restarts and live-reap restarts share
 # one counter and one cap. At the cap, the ticket is dead-lettered with
-# reason `orphaned-after-max-restarts` and not re-enqueued. A ticket
-# ineligible for another reason (auto-restart disabled, flow.sh mutex held)
-# is skipped without dead-lettering — it is not exhausted, just not
-# restartable right now.
+# reason `orphaned-after-max-restarts` and not re-enqueued, whatever
+# fleet_can_restart gave as its reason (it tests the auto-restart switch and
+# the flow.sh mutex before the count). A ticket below the cap that is
+# refused for one of those is skipped without dead-lettering — it is not
+# exhausted, just not restartable right now.
 #
 # `person` (fifth argument, with FLEET_RECONCILE_EPIC only): a person's own
 # dispatch or resume of the epic, passed by fleet_dispatch_initiative when its
