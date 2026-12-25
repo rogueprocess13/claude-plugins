@@ -880,11 +880,11 @@ class Recording(unittest.TestCase):
         again.drain_once()
         self.assertEqual(again.facts_of(TID)['class'], 'simple')
 
-    def _blind(self, env, act, late=None):
+    def _blind(self, env, act, late=None, make=None):
         """A new fleetd whose ledger stays busy past the limit (a fault
         before the first read: memory keeps working), `act(rec)` while it
         is, then the first read (`late(rec)` just before it)."""
-        rec = env.recorder()
+        rec = (make or env.recorder)()
         now = [1000.0]
         rec._clock = lambda: now[0]
         with mock.patch.object(
@@ -987,6 +987,40 @@ class Recording(unittest.TestCase):
         self._blind(env, lambda r: self._run(env, r, 3, done=False), late)
         self.assertEqual(
             [e['epoch'] for e in env.notes_of(f.TOPIC_REAP_MARK)][-1:], [1])
+
+    def test_managed_a_note_before_the_first_read_joins_the_ledger_s_run(
+            self):
+        # Managed, only a start record begins a run. The ledger holds run
+        # 1; what is noted before the first read is recorded for run 1,
+        # and no run 2 is begun.
+        env = _Env(self)
+
+        def managed():
+            return f.Recorder(
+                env.ledger_dir, env.pending, env.facts_dir,
+                repos_root=lambda tid: str(env.repos),
+                manifest=lambda tid: None, log=env.lines.append,
+                threaded=False, assurance=lambda: 'enforced', managed=True)
+        rec = managed()
+        rec.drain_once()
+        self.assertEqual(
+            rec.record_start(TID, 1, '2026-12-08T10:05:00Z', 1, 0), '')
+        self.assertEqual(rec.epoch_of(TID), 1)
+        before = len(env.notes_of())
+        auto = [_line('META|autonomy|info|auto')]
+
+        def act(rec):
+            rec.start_tickets([(TID, 2, env.obs(auto, whole=True))])
+            rec.first_dispatch(TID, 2, env.obs(auto, whole=True))
+        rec = self._blind(env, act, make=managed)
+        added = env.notes_of()[before:]
+        self.assertTrue(added)
+        self.assertEqual({e['epoch'] for e in added}, {1})
+        again = managed()
+        again.drain_once()
+        for one in (rec, again):
+            self.assertEqual(one.epoch_of(TID), 1)
+            self.assertEqual(one.facts_of(TID)['mode'], 'auto')
 
     def test_a_new_epoch_with_the_same_plan_gets_its_approval(self):
         # S2: the plan did not change between the epochs; the new epoch
