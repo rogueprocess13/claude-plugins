@@ -266,6 +266,22 @@ def _run_gate_probe(tid, mode, hb_log_file='', lib_dir=None, timeout=120,
     return code, lines
 
 
+_GATE_STOP_CODE_RE = re.compile(r'[A-Z][A-Z0-9_]*\Z')
+
+
+def _probe_gate_stop_code(lines):
+    """The code of the last `META|gate-stop|fail|` line a gate probe added:
+    the text before ` — `, when it is a plain code (`[A-Z][A-Z0-9_]*`). ''
+    when there is no such line or its text is no code; the supervisor then
+    writes its generic code."""
+    for line in reversed(lines or []):
+        fields = line.split('|', 4)
+        if len(fields) == 5 and fields[1:4] == ['META', 'gate-stop', 'fail']:
+            code = fields[4].split(' — ', 1)[0].strip()
+            return code if _GATE_STOP_CODE_RE.match(code) else ''
+    return ''
+
+
 def gate_stop_marker_msg(code, hold_id):
     """The MSG field of the supervisor's `META|gate-stop|fail|` line for a
     reconcile gate-stop. `CODE — hold <hold_id>`: the code stays the prefix
@@ -477,9 +493,12 @@ def _reconcile_gate_hold(table, tid, cycle, position, hold_id,
             f'{position or "the start"}', hold_id, hold_generation)
 
     if exit_code == GATE_ENTRY_STOP:
-        # The gate wrote its own reason; those lines are the record.
+        # The gate wrote its own reason; those lines are the record. Its
+        # code goes on the decision, so the supervisor's marker and the
+        # notice name it and not a generic one.
         _append(log_file, lines)
-        return GateHoldDecision(GATE_STOP, tid, cycle, exit_code, '', position,
+        return GateHoldDecision(GATE_STOP, tid, cycle, exit_code,
+                                _probe_gate_stop_code(lines), position,
                                 f'{gate_name} returned a structural failure',
                                 hold_id, hold_generation)
 

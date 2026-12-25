@@ -3124,9 +3124,13 @@ class HoldReconcilePassTest(unittest.TestCase):
             sup.release_lock()
         text = log_file.read_text()
         self.assertEqual(probe_calls, ['TST-R3'])
-        self.assertEqual(text.count('EXEC_NO_ARTIFACT'), 1)
-        self.assertEqual(text.count('GATE_HOLD_RECONCILE_FAILED'), 1)
-        self.assertIn('hold:TST-R3:g0:a0', text)
+        # The gate's own line, and the one marker, which names the gate's
+        # code so that the last gate-stop line says why the run stopped.
+        self.assertEqual(text.count('|META|gate-stop|fail|'), 2)
+        self.assertEqual(
+            text.count('|META|gate-stop|fail|EXEC_NO_ARTIFACT — hold '
+                       'hold:TST-R3:g0:a0'), 1)
+        self.assertNotIn('GATE_HOLD_RECONCILE_FAILED', text)
 
     def test_reconcile_does_not_pass_fleet_lib_dir(self):
         """Regression (#383): reconcile_hold needs ticket-auto-pipeline/lib
