@@ -352,6 +352,8 @@ MODE="${1:-}"
 shift || true
 ```
 
+If `MODE` is `replan`: before step 6, run `bash "${PLUGIN_ROOT}/lib/planner-skill-ref.sh" ticket-planner references/replan.md`, then Read the printed path in full and follow it. If `planner-skill-ref.sh` exits non-zero, report its message and stop: never run replan from memory.
+
 ### 2z. Doctor mode (short-circuits before flag parsing)
 
 `doctor` takes none of the plan/resume flags in step 2a — it has its own
@@ -527,22 +529,7 @@ When mode is `status`:
 
 ### 6. Replan mode
 
-When mode is `replan`:
-
-1. Extract the initiative ID from the second argument.
-2. Verify the `Regenerate` flag is present in the state log or initiative artifacts.
-3. If no Regenerate flag, report that re-planning requires the flag and stop.
-4. Ingest feedback from `${state_dir}/feedback/` — read all JSON files, compute drift.
-5. Compute readiness gaps: aggregate `summary.readiness_gaps` across the ingested feedback
-   files via `planner_readiness_gaps_compute` — informational only, never a regeneration
-   input (see "Re-planning details" below).
-6. Identify undispatched Backlog tickets (read intent files, cross-reference with spawn queue).
-7. For each eligible ticket, regenerate the Planner Context block with adjusted confidence.
-8. Validate the regenerated dependency set is still acyclic.
-9. Write `META|replan|done` to the state log with counts: tickets regenerated, unchanged, skipped
-   (via `planner_replan_record`, which also writes the `META|replan-readiness-gaps` line from
-   step 5).
-10. Do NOT modify dispatched, in-progress, or completed tickets.
+Moved to `references/replan.md`, read per the step 2 condition.
 
 ### 7. Dispatch loop
 
@@ -772,20 +759,4 @@ When the dispatch loop finishes (`planner_position_derive` returns empty):
 
 ## Re-planning details
 
-Background: `docs/ticket-planner.md` § Re-Planning. The rules step 6 applies:
-
-1. **Drift:** per ticket, `confidence_predicted` (Planner Context block) minus
-   `confidence_actual` (feedback).
-2. **Readiness gaps are report-only:** `planner_readiness_gaps_compute` sums gate-stop
-   counts and per-code breakdowns and unions `affected_tickets`; never an input to the
-   steps below.
-3. **Adjust confidence:** apply drift to the original signal. Average drift > 0.15
-   (systematic overconfidence) applies a uniform penalty to every regenerated ticket.
-4. **Scope:** regenerate only tickets in `Backlog`, absent from the spawn queue, and not
-   completed or merged.
-5. **Re-validate:** the regenerated dependency set must be acyclic. If regeneration removes
-   a ticket others depend on, update the dependents or abort.
-6. **Record:** `META|replan` with the triggering flag, the feedback files considered, drift
-   per ticket and regenerated/unchanged/skipped counts, plus `META|replan-readiness-gaps`
-   (via `planner_replan_record`'s 8th parameter) with the aggregate, or the literal `none` —
-   written unconditionally.
+Moved to `references/replan.md`.

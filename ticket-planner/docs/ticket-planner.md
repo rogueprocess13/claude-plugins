@@ -902,7 +902,7 @@ When an initiative carries the `Regenerate` flag (set to `true` in the Planner C
 5. Validates the regenerated dependency set remains acyclic.
 6. Aggregates each feedback file's `summary.readiness_gaps` (`planner_readiness_gaps_compute`) into a `META|replan-readiness-gaps` entry. Report-only: it surfaces gate-stop and no-test-user patterns from fleet-controller's readiness-gap scan, and never feeds confidence adjustment, ticket selection or dependency validation.
 
-Replan mode is run by the skill's agent from the steps in SKILL.md. No script calls `planner_drift_compute` or `planner_replan_eligible_tickets`; the agent runs them, or does their work by hand.
+Replan mode is read from `skills/ticket-planner/references/replan.md`, which SKILL.md loads only when the mode is `replan` (through `lib/planner-skill-ref.sh`). Its first step is one bash block: `planner_replan_flag_is_set`, `planner_feedback_status`, `planner_feedback_read_all`, `planner_drift_compute`, `planner_readiness_gaps_compute` and `planner_replan_eligible_tickets`. Its last step runs `planner_replan_validate_deps` and `planner_replan_record`. The agent writes only the regenerated Planner Context blocks. Drift is `confidence_actual` minus `confidence_predicted`, so overconfidence is a negative number, and the average is systematic below −0.15.
 
 **Regenerate is an explicit flag, not a default.** Reading feedback on every re-plan would make planner output depend on execution history in ways that are hard to reason about. Requiring the flag makes feedback ingestion a deliberate act with a visible trigger.
 

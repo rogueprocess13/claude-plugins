@@ -694,6 +694,95 @@ else
   fail "no specs → validate_deps returns 0" "returned non-zero"
 fi
 
+# ── 8. Replan mode is wired: SKILL.md reads references/replan.md, whose
+# steps call this file's functions ────────────────────────────────────────
+echo "--- 8a: SKILL.md reads the replan reference behind the mode condition ---"
+SKILL_MD="${PLUGIN_ROOT}/skills/ticket-planner/SKILL.md"
+REPLAN_REF="${PLUGIN_ROOT}/skills/ticket-planner/references/replan.md"
+cond=$(grep -nF 'references/replan.md' "$SKILL_MD" | grep -F 'planner-skill-ref.sh" ticket-planner references/replan.md' | head -1 || true)
+stub=$(grep -n '^### 6\. Replan mode' "$SKILL_MD" | head -1 | cut -d: -f1 || true)
+if [ -f "$REPLAN_REF" ] && [[ "$cond" == *'`replan`'* ]] && [[ "$cond" == *'Read the printed path in full'* ]] &&
+  [[ "$cond" == *'exits non-zero'* ]] && [ -n "$stub" ] && [ "${cond%%:*}" -lt "$stub" ] &&
+  sed -n "$((stub + 1)),$((stub + 3))p" "$SKILL_MD" | grep -q '^Moved to `references/replan.md`'; then
+  pass "condition, resolver call, full read and hard stop come before the step 6 stub"
+else
+  fail "SKILL.md conditional read of references/replan.md" "cond='${cond}' stub=${stub}"
+fi
+if grep -qiE 'spawn queue|Identify undispatched Backlog tickets' "$SKILL_MD" "$REPLAN_REF" 2>/dev/null; then
+  fail "no prose replan steps and no spawn queue wording are left" "$(grep -niE 'spawn queue|Identify undispatched Backlog tickets' "$SKILL_MD" "$REPLAN_REF" | head -3)"
+else
+  pass "no prose replan steps and no spawn queue wording are left"
+fi
+
+echo "--- 8b: planner-skill-ref.sh resolves the reference and refuses to leave the skill ---"
+got=$(bash "${LIB_DIR}/planner-skill-ref.sh" ticket-planner references/replan.md 2>/dev/null) && rc=0 || rc=$?
+if [ "$rc" -eq 0 ] && [ -f "$got" ] && cmp -s "$got" "$REPLAN_REF"; then
+  pass "prints the path of this checkout's references/replan.md"
+else
+  fail "planner-skill-ref.sh resolves the reference" "rc=$rc got='$got'"
+fi
+got=$(bash "${LIB_DIR}/planner-skill-ref.sh" ticket-planner references/absent.md 2>/dev/null) && rc=0 || rc=$?
+[ "$rc" -eq 1 ] && [ -z "$got" ] && pass "a file that does not exist: rc 1, nothing printed" || fail "absent reference" "rc=$rc got='$got'"
+for bad in "../x.md" "/etc/passwd" ""; do
+  got=$(bash "${LIB_DIR}/planner-skill-ref.sh" ticket-planner "$bad" 2>/dev/null) && rc=0 || rc=$?
+  [ "$rc" -eq 2 ] && [ -z "$got" ] && pass "refuses file '${bad}' (rc 2)" || fail "refuses file '${bad}'" "rc=$rc got='$got'"
+done
+
+echo "--- 8c: the reference's first step runs this file's functions ---"
+# _ref_block <n>: the n-th ```bash block of the reference.
+_ref_block() {
+  awk -v want="$1" '
+    /^```bash$/ { n++; on = (n == want); next }
+    /^```$/ { on = 0 }
+    on { print }' "$REPLAN_REF" 2>/dev/null
+}
+step_a=$(_ref_block 1)
+missing=""
+for fn in planner_replan_flag_is_set planner_feedback_status planner_feedback_read_all planner_drift_compute \
+  planner_readiness_gaps_compute planner_replan_eligible_tickets; do
+  grep -qF "$fn" <<<"$step_a" || missing+=" $fn"
+done
+step_c=$(_ref_block 2)
+for fn in planner_replan_validate_deps planner_replan_record; do
+  grep -qF "$fn" <<<"$step_c" || missing+=" $fn"
+done
+if [ -z "$missing" ] && grep -qF 'source "${PLUGIN_ROOT}/lib/planner-replan.sh"' <<<"$step_a"; then
+  pass "the reference sources planner-replan.sh and names every function it needs"
+else
+  fail "functions named in the reference" "missing:${missing:- none (no source line)}"
+fi
+
+_run_step_a() {
+  printf '%s\n' "${step_a//<INIT_ID>/$1}" |
+    REPOS_ROOT="$TMPDIR" PLUGIN_ROOT="$PLUGIN_ROOT" bash -s 2>/dev/null
+}
+planner_state_init "INIT-REFOFF" "replan reference, no flag"
+out=$(_run_step_a "INIT-REFOFF") || true
+if [ "$out" = "REPLAN=refused: INIT-REFOFF has no Regenerate flag" ]; then
+  pass "no Regenerate flag: refused, no feedback read"
+else
+  fail "no Regenerate flag: refused" "$out"
+fi
+
+planner_state_init "INIT-REFON" "replan reference"
+planner_replan_flag_set "INIT-REFON" >/dev/null
+_created_ticket "INIT-REFON" "CRE-70"
+_created_ticket "INIT-REFON" "CRE-71"
+stamp_ticket_dispatch "CRE-71"
+_created_ticket "INIT-REFON" "CRE-72" no-manifest
+mkdir -p "${TMPDIR}/.ticket-auto/initiatives/INIT-REFON/feedback"
+echo '[{"ticket_id":"CRE-70","confidence_predicted":0.9,"confidence_actual":0.5,"outcome":"Hard"}]' \
+  >"${TMPDIR}/.ticket-auto/initiatives/INIT-REFON/feedback/2026-03-01.json"
+out=$(_run_step_a "INIT-REFON") || true
+if grep -qx 'ELIGIBLE=\["ticket-CRE-70"\]' <<<"$out" && grep -qx 'FEEDBACK_FILES=1' <<<"$out" &&
+  [ "$(sed -n 's/^DRIFT=//p' <<<"$out" | jq -r '.aggregate.systematic_overconfidence')" = "true" ] &&
+  [ "$(sed -n 's/^DRIFT=//p' <<<"$out" | jq -r '.per_ticket[0].ticket_id')" = "CRE-70" ] &&
+  grep -q '^READINESS_GAPS={' <<<"$out" && grep -q '^FEEDBACK_STATUS={"status":"present"' <<<"$out"; then
+  pass "flag set: drift, readiness gaps and the one undispatched Backlog ticket come from bash"
+else
+  fail "the reference's first step" "$out"
+fi
+
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

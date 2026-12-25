@@ -7,6 +7,10 @@
 # drift is computed, and undispatched Backlog tickets are regenerated with
 # adjusted confidence. Dispatched, in-progress, and completed tickets are untouched.
 #
+# Caller: the bash blocks of skills/ticket-planner/references/replan.md, which
+# SKILL.md reads only in `replan` mode. Each block is a fresh shell, so this
+# file finds its sibling libs by its own folder, never by CLAUDE_PLUGIN_ROOT.
+#
 # Sourceable library — no set -euo pipefail.
 
 _source_if_missing() {
@@ -25,7 +29,7 @@ _planner_replan_state_dir() {
   local state_dir
 
   # Validate initiative_id before any path construction
-  _source_if_missing "planner_validate_initiative_id" "${CLAUDE_PLUGIN_ROOT:-.}/lib/planner-state.sh"
+  _source_if_missing "planner_validate_initiative_id" "${_PLANNER_REPLAN_LIB_DIR}/planner-state.sh"
 
   if ! planner_validate_initiative_id "$initiative_id" 2>/dev/null; then
     echo "ERROR: invalid initiative ID '${initiative_id}' — rejected for path safety" >&2
@@ -85,7 +89,7 @@ planner_replan_flag_is_set() {
 # Usage: planner_replan_flag_set <initiative_id>
 planner_replan_flag_set() {
   local initiative_id="$1"
-  _source_if_missing "planner_state_write" "${CLAUDE_PLUGIN_ROOT:-.}/lib/planner-state.sh"
+  _source_if_missing "planner_state_write" "${_PLANNER_REPLAN_LIB_DIR}/planner-state.sh"
   planner_state_write "$initiative_id" "META" "replan-flag" "start" "true"
 }
 
@@ -398,7 +402,7 @@ planner_replan_record() {
   local tickets_regenerated="$4" tickets_unchanged="$5" tickets_skipped="$6"
   local drift_summary_json="$7" readiness_gaps_json="${8:-}"
 
-  _source_if_missing "planner_state_write" "${CLAUDE_PLUGIN_ROOT:-.}/lib/planner-state.sh"
+  _source_if_missing "planner_state_write" "${_PLANNER_REPLAN_LIB_DIR}/planner-state.sh"
 
   planner_state_write "$initiative_id" "META" "replan-start" "start" \
     "Regenerate-flag: ${trigger_flag}, feedback files: ${feedback_files}"
