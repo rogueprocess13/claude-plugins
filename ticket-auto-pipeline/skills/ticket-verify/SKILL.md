@@ -126,13 +126,13 @@ If `--user` was provided, use it. If `--password` was provided, use it. Otherwis
 ### 1c — Load local workspace
 
 ```bash
-find "$TICKETS_ROOT" -type d -name "{TICKET-ID}*"
+bash ~/.claude/skills/lib/ticket-dir.sh ticket-dir {TICKET-ID} "$TICKETS_ROOT"
 ```
 
 If found, read:
-- `context.md` — extra reproduction detail; an appraisal-time snapshot (of `body.md` for `planned` tickets). Pipe the Step 1b description into `bash ~/.claude/skills/lib/ac-drift.sh {ticket-dir} --tag VERIFY --log-file "$TAP_LOG"`: on exit 1 (AC drift) number the plan from the Linear list (#604).
-- `notes.md` — the fix summary and UAT notes from implement
-- `artifacts/` — playwright scripts, test plans or snapshots from implement
+- `context.md` — more reproduction detail; an appraisal-time snapshot (of `body.md` for `planned` tickets). Pipe Step 1b's description into `bash ~/.claude/skills/lib/ac-drift.sh {ticket-dir} --tag VERIFY --log-file "$TAP_LOG"`: on exit 1 (AC drift) number the plan from the Linear list (#604).
+- `notes.md` — implement's fix summary, UAT notes
+- `artifacts/` — playwright scripts, test plans, snapshots
 
 If not found, continue — the Linear description alone is sufficient.
 
