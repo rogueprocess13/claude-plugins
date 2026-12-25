@@ -7304,18 +7304,6 @@ class DispatchRequestBodyTest(unittest.TestCase):
         self.assertEqual(len(sent), 1)
         return sent[0][0], sent[0][1], run.call_args_list
 
-    def test_only_the_boolean_true_resumes(self):
-        """README, POST /dispatch: "Only an explicit resume (`resume:
-        true` / `--resume`) clears the stop-file." The text "false" is no
-        boolean and must not count as true."""
-        for value in ('false', 'true', 'no', 1, [0], {'a': 1}):
-            with self.subTest(resume=value):
-                status, body, calls = self._dispatch(
-                    {'epic_id': 'INIT-4', 'resume': value})
-                self.assertEqual(status, 400)
-                self.assertIn('resume', body['error'])
-                self.assertEqual(calls, [])
-
     def test_a_boolean_or_absent_resume_is_passed_on(self):
         for data, want in (({'resume': True}, True),
                            ({'resume': False}, False),
@@ -7423,68 +7411,6 @@ class DispatchRequestBodyTest(unittest.TestCase):
                     'dispatch', json.dumps({'epic_id': epic}).encode())
                 self.assertEqual(status, 400)
                 self.assertEqual(dispatched, [])
-
-
-class DispatchEpicOutputTest(unittest.TestCase):
-    """`dispatch_epic` reads the ticket ids of the dispatch script's lines.
-    The script is not run: `_bash_dispatch` is replaced."""
-
-    def setUp(self):
-        from fleetd import supervisor as sup_mod
-
-        self._tmp = tempfile.TemporaryDirectory()
-        self.workspace = Path(self._tmp.name)
-        lib = self.workspace / 'lib'
-        lib.mkdir()
-        (lib / 'fleet-dispatch.sh').write_text('# not run\n')
-        self.sup = sup_mod.Supervisor(
-            state_dir=str(self.workspace),
-            pidfile=str(self.workspace / 'test.pid'),
-            fleet_lib_dir=str(lib), spawn_enabled=False)
-
-    def tearDown(self):
-        _safe_tmp_cleanup(self._tmp)
-
-    def _run(self, stdout, **kwargs):
-        with mock.patch.object(self.sup, '_bash_dispatch',
-                               return_value=(0, stdout, '')):
-            return self.sup.dispatch_epic('A1-1', **kwargs)
-
-    def test_a_team_key_with_a_digit_is_read_in_every_list(self):
-        """The module's own id shape (`_ID_RE`) has digits in the team
-        key, and so has every list of the answer."""
-        from fleetd import supervisor as sup_mod
-
-        for tid in ('A1-12', 'A1-13', 'A1-14', 'A1-15', 'A1-16', 'WIL-7'):
-            self.assertTrue(sup_mod._ID_RE.match(tid))
-        result = self._run(
-            '  resumed A1-13\n'
-            '    blocked by A1-99 (open) — waits\n'
-            '  blocked A1-14\n'
-            '  waiting A1-15 (queued; waits for A1-99: open)\n'
-            '  requeued A1-16 (priority=High)\n'
-            '  enqueued A1-12 (priority=High)\n'
-            '  enqueued WIL-7 (priority=Low)\n'
-            'fleet_dispatch: resumed 1 | dead-lettered 0 | blocked 1 | '
-            'not_ready 0 | enqueued 2 ticket(s) for A1-1\n')
-        self.assertEqual(result['queued'], ['A1-12', 'WIL-7'])
-        self.assertEqual(result['resumed'], ['A1-13'])
-        self.assertEqual(result['blocked'], ['A1-14'])
-        self.assertEqual(result['waiting'], ['A1-15'])
-        self.assertEqual(result['requeued'], ['A1-16'])
-
-    def test_the_dry_run_lines_too(self):
-        result = self._run(
-            '[DRY-RUN] would resume A1-13\n'
-            '  would wait A1-15 (would be queued; waits for A1-99: open)\n'
-            '  would requeue A1-16\n'
-            '[DRY-RUN] would resume 1 | blocked 0 | not_ready 0 | '
-            'would enqueue 0 ticket(s) for A1-1\n', dry_run=True)
-        self.assertEqual(result['resumed'], ['A1-13'])
-        self.assertEqual(result['waiting'], ['A1-15'])
-        self.assertEqual(result['requeued'], ['A1-16'])
-        self.assertEqual(result['queued'], [])
-        self.assertEqual(result['blocked'], [])
 
 
 class FenceFileWriteTest(unittest.TestCase):

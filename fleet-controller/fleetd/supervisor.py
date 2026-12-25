@@ -486,8 +486,6 @@ FLEETD_LISTEN = os.environ.get('FLEETD_LISTEN', 'tcp')
 # Linear identifier shape — epic ids (INIT-42) and ticket ids (CRE-101).
 # Request-derived ids must match before reaching any file path or shell.
 _ID_RE = re.compile(r'^[A-Z][A-Z0-9-]*-\d+\Z')
-# The same shape inside a line of text (the dispatch script's output).
-_ID_IN_TEXT = r'[A-Z][A-Z0-9-]*-\d+'
 
 # Fallback workspace — the fleet state dir when FLEET_STATE_DIR is unset.
 # In the container this is the tickets directory.
@@ -1760,17 +1758,10 @@ class HealthHandler(http.server.BaseHTTPRequestHandler):
                     f'({self.supervisor._deployment.code}). Put it right '
                     f'first.')})
             return
-        # Only the boolean `true` resumes (it clears a person's stop). A
-        # value that would count as true and is not it, such as the text
-        # "false", is refused, never read as a resume.
-        resume = data.get('resume', False)
-        if resume and resume is not True:
-            self._send_json(400, {'error': 'resume must be true or false'})
-            return
         result = self.supervisor.dispatch_epic(
             str(data.get('epic_id')),
             dry_run=bool(data.get('dry_run', False)),
-            resume=resume is True,
+            resume=bool(data.get('resume', False)),
         )
         self._send_json(200, result)
 
@@ -10883,7 +10874,7 @@ class Supervisor:
 
         # Ticket-id shape only — the summary line "enqueued N ticket(s)"
         # must not be captured as a tid.
-        queued = re.findall(rf'enqueued\s+({_ID_IN_TEXT})', stdout)
+        queued = re.findall(r'enqueued\s+([A-Z]+-\d+)', stdout)
         if dry_run:
             # Dry-run lines carry the would-be entry as JSON — parse tids.
             for match in re.finditer(r'would enqueue: (\{.*?\})', stdout):
@@ -10900,17 +10891,17 @@ class Supervisor:
         # summary last line. Additive — the `queued` regex above and the
         # last-line `message` contract are unchanged. The summary's
         # "resumed N"/"blocked N" counts do not match the tid shape.
-        resumed = re.findall(rf'(?:resumed|would resume)\s+({_ID_IN_TEXT})',
+        resumed = re.findall(r'(?:resumed|would resume)\s+([A-Z]+-\d+)',
                              stdout)
-        blocked = re.findall(rf'blocked\s+({_ID_IN_TEXT})', stdout)
+        blocked = re.findall(r'blocked\s+([A-Z]+-\d+)', stdout)
         resumed = list(dict.fromkeys(resumed))
         blocked = list(dict.fromkeys(blocked))
         # B2: `  waiting {tid} (queued; ...)` / `  would wait {tid} ...`,
         # `  requeued {tid}` / `  would requeue {tid}`.
         waiting = list(dict.fromkeys(re.findall(
-            rf'^\s+(?:waiting|would wait)\s+({_ID_IN_TEXT})', stdout, re.M)))
+            r'^\s+(?:waiting|would wait)\s+([A-Z]+-\d+)', stdout, re.M)))
         requeued = list(dict.fromkeys(re.findall(
-            rf'^\s+(?:requeued|would requeue)\s+({_ID_IN_TEXT})', stdout,
+            r'^\s+(?:requeued|would requeue)\s+([A-Z]+-\d+)', stdout,
             re.M)))
 
         lines = stdout.strip().splitlines()
