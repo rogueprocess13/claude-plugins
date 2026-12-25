@@ -3793,8 +3793,9 @@ test_cli_resume_after_workspace_clears_stop_file() {
 }
 _run "cli_resume_after_workspace_clears_stop_file" test_cli_resume_after_workspace_clears_stop_file
 
-# A kill that the stand-in really makes (it ends the test's own sleeper and
-# says so) is the one case reported in `killed`. With the two tests above
+# A kill that the stand-in really makes (it ends the test's own sleeper,
+# waits until the process is gone, and says so; the stop runs in a subshell,
+# which cannot `wait` for it) is the one case reported in `killed`. With the two tests above
 # (refused, and "killed" with the worker still alive) this pins what an epic
 # stop reports today for a worker whose run file names the epic.
 test_stop_verified_kill_is_reported_killed() {
@@ -3806,8 +3807,12 @@ test_stop_verified_kill_is_reported_killed() {
     worker_pid=\$!
     echo '{\"tid\":\"CRE-102\",\"pid\":\"'\$worker_pid'\",\"generation\":1,\"started_at\":\"2026-08-18T00:00:00Z\",\"reason\":\"planned-dispatch from INIT-42\"}' >'$ws/CRE-102-run.json'
     fleet_kill_pipeline() {
+      local n=0
       kill \"\$worker_pid\" 2>/dev/null
-      wait \"\$worker_pid\" 2>/dev/null
+      while kill -0 \"\$worker_pid\" 2>/dev/null && [ \"\$n\" -lt 100 ]; do
+        sleep 0.05
+        n=\$((n + 1))
+      done
       return 0
     }
     fleet_stop_initiative 'INIT-42' 'test' '$ws' 2>&1
