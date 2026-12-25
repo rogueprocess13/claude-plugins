@@ -4096,6 +4096,11 @@ class Recorder:
         self._again = {}     # key of a question asked again -> its first key
         # When the first open found the ledger busy (OPEN_BUSY_FAULT_SECS).
         self._busy_since = None
+        # Dispatches applied before the first read that the blank index
+        # took for the run it knew: tid -> [(generation, jobs queued before
+        # it)], generations rising. Judged again at the first read
+        # (`_rejudge_locked`).
+        self._blind = {}
         self._pending_read = False
         self._fault_told = None
         self._running = {}         # tid -> bool
@@ -6453,8 +6458,11 @@ class Recorder:
             # (after everything read, in queue order), so a queued
             # `reap-mark` is judged against the queued spawns as a rebuild
             # would (round 2 of the slice 4b review).
+            begins = self._rejudge_locked(index)
             virtual = index.max_seq
-            for job in self._jobs:
+            for at, job in enumerate(self._jobs):
+                for begun in begins.pop(at, ()):
+                    index._epoch(*begun)
                 virtual += 1
                 ext = job.data.get('ext') if job.kind == 'note' else None
                 if job.kind == 'spawn' and _TICKET.match(job.tid or ''):
@@ -6516,6 +6524,10 @@ class Recorder:
                 # by `_record_directive`, which returns before anything is
                 # queued until the ledger's first read (B1-M3), so none can
                 # wait here (slice 6b review round R3, N2).
+            for at in sorted(begins):
+                # A dispatch with nothing queued after it.
+                for begun in begins[at]:
+                    index._epoch(*begun)
             for tid, old in self.index.tickets.items():
                 # An epoch start taken in memory before the read, for an
                 # epoch the ledger holds no record of yet.
@@ -6536,6 +6548,68 @@ class Recorder:
         self._loaded_once = True
         self.state = 'ok'
         self._fault_told = None
+
+    def _rejudge_locked(self, index):
+        """At the first read after a fault before it (caller holds `_lock`,
+        `index` holds the ledger's records and nothing else yet): the
+        epochs counted on the blank index are counted from the ledger's.
+
+        Until the read every ticket began at epoch 0 in memory. Every
+        epoch a queued job, a waiting intent or a waiting directive fetch
+        of a ticket carries gets the ledger's epoch of that ticket added,
+        so the replay lays it over the right run and its record is
+        appended with that run's number. Not managed: a dispatch the blank
+        index took for the run it knew, with a generation above the `done`
+        that ended the ledger's latest run, begins a new epoch (the rule
+        of `_apply_dispatch`): one more for everything queued from that
+        dispatch on. Managed, only a start record begins a run, and none
+        is written before the read.
+
+        Returns {position in `_jobs`: [(tid, epoch)]}: the epochs the
+        replay begins at those positions, also when no queued note names
+        them. Not judged again: the choice of the branch line at such a
+        dispatch (the first epoch's rule was used, see `_observe_branch`),
+        and a pull-request back-off (read again)."""
+        blind, self._blind = self._blind, {}
+        tids = {job.tid for job in self._jobs}
+        tids.update(intent.get('tid') for intent in self._intents)
+        tids.update(task.get('tid') for task in self._directive_tasks)
+        tids.update(blind)
+        shift = {}
+        for tid in tids:
+            known = index.tickets.get(tid) if isinstance(tid, str) else None
+            if known is None:
+                continue
+            at = None
+            if known.terminal_gen is not None:
+                at = next((position for generation, position
+                           in blind.get(tid, ())
+                           if generation > known.terminal_gen), None)
+            if known.epoch or at is not None:
+                shift[tid] = (known.epoch, at)
+
+        def move(tid, holder, position):
+            if (tid in shift and isinstance(holder, dict)
+                    and _int_ok(holder.get('epoch'))
+                    and holder.get('ticket', tid) == tid):
+                base, at = shift[tid]
+                holder['epoch'] += base + (
+                    1 if at is not None and position >= at else 0)
+
+        end = len(self._jobs)
+        for position, job in enumerate(self._jobs):
+            move(job.tid, job.data, position)
+            move(job.tid, job.data.get('ext'), position)
+        for intent in self._intents:
+            # Submitted after the last blind pass applied everything.
+            move(intent.get('tid'), intent.get('ext'), end)
+        for task in self._directive_tasks:
+            move(task.get('tid'), task, end)
+        begins = {}
+        for tid, (base, at) in sorted(shift.items()):
+            if at is not None:
+                begins.setdefault(at, []).append((tid, base + 1))
+        return begins
 
     def _release_state(self, index):
         """At the first read of the ledger (caller holds `_lock`): what the
@@ -6834,6 +6908,14 @@ class Recorder:
                 # terminal record, so it cannot start one (D3a).
                 previous = dict(facts.branch) if facts.branch else None
                 facts = self.index.tickets[tid] = facts.next_epoch()
+            elif (not self._loaded_once and facts.epoch == 0
+                    and facts.terminal_gen is None and _int_ok(generation)):
+                # A fault before the first read: the ledger may hold a
+                # `done` below this generation that the blank index does
+                # not know. Judged again at that read.
+                seen = self._blind.setdefault(tid, [])
+                if not seen or generation > seen[-1][0]:
+                    seen.append((generation, len(self._jobs)))
             self._mark_since(facts)
             self._generation[tid] = generation
             self._active.add(tid)

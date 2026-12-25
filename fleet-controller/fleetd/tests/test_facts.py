@@ -880,6 +880,114 @@ class Recording(unittest.TestCase):
         again.drain_once()
         self.assertEqual(again.facts_of(TID)['class'], 'simple')
 
+    def _blind(self, env, act, late=None):
+        """A new fleetd whose ledger stays busy past the limit (a fault
+        before the first read: memory keeps working), `act(rec)` while it
+        is, then the first read (`late(rec)` just before it)."""
+        rec = env.recorder()
+        now = [1000.0]
+        rec._clock = lambda: now[0]
+        with mock.patch.object(
+                lg.Ledger, 'run_locked',
+                lambda self, action: lg.Result(lg.LEDGER_BUSY)):
+            rec.drain_once()
+            now[0] += f.OPEN_BUSY_FAULT_SECS + 1
+            rec.drain_once()
+            self.assertEqual(rec.state, 'fault')
+            act(rec)
+            rec.drain_once()
+        if late is not None:
+            late(rec)
+        rec.drain_once()
+        self.assertEqual(rec.state, 'ok')
+        return rec
+
+    def _run(self, env, rec, generation, done=True):
+        rec.first_dispatch(TID, generation, env.obs(whole=True))
+        env.gated(rec, generation=generation)
+        if done:
+            rec.terminal(TID, generation, 'done')
+        rec.drain_once()
+
+    def _both(self, env, rec):
+        """(epoch, class) of this recorder and of one rebuilt from the
+        ledger."""
+        again = env.recorder()
+        again.drain_once()
+        return [(r.facts_of(TID)['epoch'], r.facts_of(TID)['class'])
+                for r in (rec, again)]
+
+    def test_a_dispatch_before_the_first_read_is_a_new_epoch(self):
+        # The ledger holds a run that ended `done`; the dispatch of the
+        # next one is applied before the ledger could be read.
+        env = _Env(self, complexity='complex')
+        self._run(env, env.recorder(), 1)
+        env.write_notes('simple')
+        rec = self._blind(env, lambda r: self._run(env, r, 2, done=False))
+        self.assertEqual(self._both(env, rec), [(1, 'simple')] * 2)
+        self.assertEqual(
+            [e['epoch'] for e in env.notes_of() if e['fact'] == 'class'],
+            [0, 1])
+
+    def test_a_dispatch_before_the_first_read_counts_from_the_ledger(self):
+        env = _Env(self)
+        rec = env.recorder()
+        self._run(env, rec, 1)
+        self._run(env, rec, 2)
+        self.assertEqual(rec.facts_of(TID)['epoch'], 1)
+        rec = self._blind(env, lambda r: self._run(env, r, 3, done=False))
+        self.assertEqual(self._both(env, rec), [(2, 'simple')] * 2)
+
+    def test_facts_before_the_first_read_join_the_run_that_goes_on(self):
+        # The ledger's latest run has not ended: no new epoch, and what
+        # was seen before the read is recorded for that run.
+        env = _Env(self)
+        rec = env.recorder()
+        self._run(env, rec, 1)
+        self._run(env, rec, 2, done=False)
+        env.write_notes('complex')
+        rec = self._blind(env, lambda r: self._run(env, r, 3, done=False))
+        self.assertEqual(self._both(env, rec), [(1, 'complex')] * 2)
+
+    def test_a_run_that_ends_before_the_first_read_is_counted_once(self):
+        # The ledger's run goes on, ends and is dispatched again, all
+        # before the read: one new epoch, not two.
+        env = _Env(self)
+        self._run(env, env.recorder(), 1, done=False)
+
+        def act(rec):
+            rec.terminal(TID, 1, 'done')
+            rec.drain_once()
+            self._run(env, rec, 2, done=False)
+        rec = self._blind(env, act)
+        self.assertEqual(self._both(env, rec), [(1, 'simple')] * 2)
+
+    def test_a_bare_dispatch_before_the_first_read_is_a_new_epoch(self):
+        env = _Env(self)
+        self._run(env, env.recorder(), 1)
+
+        def act(rec):
+            rec.first_dispatch(TID, 2, {})
+        rec = self._blind(env, act)
+        self.assertEqual(rec.facts_of(TID)['epoch'], 1)
+
+    def test_a_note_waiting_at_the_first_read_gets_the_ledger_s_epoch(self):
+        # Submitted by the main thread from the blank index (epoch 0) and
+        # still waiting when the ledger is read.
+        env = _Env(self)
+        rec = env.recorder()
+        self._run(env, rec, 1)
+        self._run(env, rec, 2, done=False)
+        head = rec._head_seq()
+
+        def late(rec):
+            rec._submit({'k': 'reap-mark', 'tid': TID, 'ext': {
+                'ticket': TID, 'epoch': rec.epoch_of(TID),
+                'generation': 3, 'reap_seq': head}})
+        self._blind(env, lambda r: self._run(env, r, 3, done=False), late)
+        self.assertEqual(
+            [e['epoch'] for e in env.notes_of(f.TOPIC_REAP_MARK)][-1:], [1])
+
     def test_a_new_epoch_with_the_same_plan_gets_its_approval(self):
         # S2: the plan did not change between the epochs; the new epoch
         # still has a policy approval.

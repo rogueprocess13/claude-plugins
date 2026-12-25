@@ -850,7 +850,20 @@ fleetd's own side, with the setting on:
   another process, such as a long `python3 -m fleetd.ledger verify`) for
   `OPEN_BUSY_FAULT_SECS` (60 s) before the first read counts as faulted
   (`LEDGER_BUSY`: one log line, one notice), so the window always ends; a
-  later drain still reads the ledger once the lock is free. Before a
+  later drain still reads the ledger once the lock is free. What fleetd
+  noted in memory in that window was counted from run 0, because it did
+  not know the ledger's runs. At the first read it is counted again
+  (`_rejudge_locked`): each waiting note gets the ledger's run number of
+  its ticket added, and a dispatch in the window with a generation above
+  the `done` that ended the ledger's latest run begins a new run, as it
+  does with a ledger that was read (not managed; managed, only a start
+  record begins a run, and none is written before the read). So a new run
+  is not laid over a finished one, and the notes are appended with the
+  run they belong to. One thing is not judged again: the `branch` record
+  of a run that began in the window is the log's first
+  `META|branch-context` line (the first run's rule), not the preamble's
+  output; a later line that differs is a `branch-changed` note as always,
+  and a pull request of another branch is then not verified. Before a
   waiting reap or gate retry goes on it is checked as the queue pass and a
   parked record check: a live worker, a queue entry, a stop pin, a
   `Canceled` manifest or a terminal log drops it. While a reap waits a
