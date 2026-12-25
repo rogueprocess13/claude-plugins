@@ -847,7 +847,8 @@ planner_ticket_body_compose_with() {
 
   spec_related=$(_planner_tb_section "$spec_file" "related tickets" |
     sed -E '/^[[:space:]]*$/d')
-  if printf '%s' "$spec_related" | tr -d '[:space:]' | grep -qiE '^(none|n/?a|-|—|tbd)?\.?$'; then
+  # Not a pipe into grep -q: it closes early and tr can say "Broken pipe".
+  if grep -qiE '^(none|n/?a|-|—|tbd)?\.?$' <<<"${spec_related//[[:space:]]/}"; then
     spec_related=""
   fi
 

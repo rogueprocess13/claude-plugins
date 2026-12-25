@@ -16165,7 +16165,8 @@ class Supervisor:
             said = said.decode('utf-8', 'replace')
         lines = [ln.strip() for ln in said.splitlines() if ln.strip()]
         for line in lines[:20]:
-            print(f"fleetd[{os.getpid()}]: score export: {line[:400]}")
+            print(f"fleetd[{os.getpid()}]: score export: {line[:400]}",
+                  file=sys.stderr)
 
     def _hold_reconcile_pass(self):
         """Probe every held ticket's release predicate and apply the result.

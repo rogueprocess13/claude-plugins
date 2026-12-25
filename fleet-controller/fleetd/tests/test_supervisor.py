@@ -7134,7 +7134,7 @@ class ScoreExportSweepTest(unittest.TestCase):
             out = io.StringIO()
             with mock.patch.object(Path, 'is_file', return_value=True), \
                  mock.patch('subprocess.run', return_value=done), \
-                 contextlib.redirect_stdout(out):
+                 contextlib.redirect_stderr(out):
                 sup._score_export_sweep()  # must not raise
             printed = [ln for ln in out.getvalue().splitlines()
                        if 'score export: ' in ln]
