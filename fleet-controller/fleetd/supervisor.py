@@ -5806,8 +5806,11 @@ class Supervisor:
         # always scans for a fresh record rather than waiting a full
         # interval after a restart.
         self._human_hold_intake_last_run = None
-        # Two users only: see _reconcile_note_unanswered.
+        # Tickets to reconcile again: see _reconcile_note_failed, and with
+        # two users _reconcile_note_unanswered. The second maps a ticket
+        # whose exit record says `reconcile-failed` to that generation.
         self._reconcile_unanswered = set()
+        self._reconcile_failed_gen = {}
         self._reconcile_again_at = 0.0
         self._reconcile_again_wait = 0
         # Epic stops that run now (`stop_epic`), and the tickets whose
@@ -6188,7 +6191,12 @@ class Supervisor:
 
         A reconciliation failure logs and continues — it must never block
         daemon startup or the reap loop (matching the
-        sync-failure-does-not-block-dispatch pattern).
+        sync-failure-does-not-block-dispatch pattern). A scoped call that
+        timed out or exited non-zero keeps its tickets for
+        `_reconcile_again_pass` (`_reconcile_note_failed`).
+
+        Returns False when the script timed out, could not be started or
+        exited non-zero, else True.
         """
         if scope_tids is None or self._left_due is None:
             self._left_due = None
@@ -6200,7 +6208,7 @@ class Supervisor:
                 f"fleetd[{os.getpid()}]: reconcile script not found: "
                 f"{reconcile_script} — skipping orphan reconciliation"
             )
-            return
+            return True
 
         queue_file = (
             self._state_dir
@@ -6248,7 +6256,8 @@ class Supervisor:
                 f"fleetd[{os.getpid()}]: orphan reconciliation failed "
                 f"({exc}) — continuing"
             )
-            return
+            self._reconcile_note_failed(scope_tids)
+            return False
 
         if proc.returncode != 0:
             stderr_tail = proc.stderr.strip().split('\n')[-3:] if proc.stderr else []
@@ -6256,17 +6265,68 @@ class Supervisor:
                 f"fleetd[{os.getpid()}]: orphan reconciliation exited "
                 f"{proc.returncode} — continuing: {stderr_tail}"
             )
-            return
+            self._reconcile_note_failed(scope_tids)
+            return False
 
         for line in (proc.stdout or '').strip().splitlines():
             print(f"fleetd[{os.getpid()}]: {line}")
         if _helper.two_user():
             self._reconcile_note_unanswered(proc.stdout or '', scope_tids)
+        else:
+            # One user: the scan of everything answers for every ticket.
+            self._reconcile_unanswered = (
+                set() if scope_tids is None
+                else self._reconcile_unanswered - set(scope_tids))
+            if not self._reconcile_unanswered:
+                self._reconcile_again_wait = 0
+        self._reconcile_note_answered(scope_tids)
+        return True
 
-    # Two users: the first wait, and the longest, before a ticket is
-    # reconciled again whose own record gave no answer.
+    # The first wait, and the longest, before a ticket is reconciled again:
+    # one whose scoped reconcile failed, and with two users one whose own
+    # record gave no answer.
     RECONCILE_AGAIN_FIRST_S = 60
     RECONCILE_AGAIN_MAX_S = 900
+
+    def _reconcile_note_failed(self, scope_tids):
+        """Keep the tickets of a scoped reconcile that timed out or exited
+        non-zero, so `_reconcile_again_pass` asks again (after 60 s, then
+        doubling to 15 minutes). Nothing for the scan of everything, which
+        names no ticket. The reconcile asked again is the same script: the
+        restart cap, the stop pins and the queue check decide as they do
+        at the reap."""
+        if not scope_tids:
+            return
+        self._reconcile_unanswered |= set(scope_tids)
+        self._reconcile_again_wait = min(
+            max(self._reconcile_again_wait * 2, self.RECONCILE_AGAIN_FIRST_S),
+            self.RECONCILE_AGAIN_MAX_S)
+        self._reconcile_again_at = (
+            time.monotonic() + self._reconcile_again_wait)
+
+    def _reconcile_note_answered(self, scope_tids):
+        """A scoped reconcile ran: an exit record that said it had failed
+        (`_reconcile_reaped`) now says it was attempted."""
+        for tid in scope_tids or ():
+            generation = self._reconcile_failed_gen.pop(tid, None)
+            if generation is not None:
+                _update_exit_record_action(
+                    str(self._state_dir), tid, generation,
+                    'reconcile-attempted')
+
+    def _reconcile_reaped(self, tid, generation):
+        """The scoped reconcile a reap owes `tid`, and what was done on the
+        exit record of `generation`: `reconcile-attempted`, or
+        `reconcile-failed` when the script timed out or exited non-zero
+        (the ticket is then asked again, see `_reconcile_note_failed`)."""
+        ok = self.reconcile_orphaned_tickets(scope_tids=[tid]) is not False
+        if ok:
+            self._reconcile_failed_gen.pop(tid, None)
+        else:
+            self._reconcile_failed_gen[tid] = generation
+        _update_exit_record_action(
+            str(self._state_dir), tid, generation,
+            'reconcile-attempted' if ok else 'reconcile-failed')
 
     def _reconcile_note_unanswered(self, stdout, scope_tids):
         """Keep the tickets `fleet_reconcile_orphans` left alone because
@@ -6287,8 +6347,7 @@ class Supervisor:
             time.monotonic() + self._reconcile_again_wait)
 
     def _reconcile_again_pass(self):
-        """Once per cycle: reconcile those tickets again when it is time.
-        Nothing with one user."""
+        """Once per cycle: reconcile those tickets again when it is time."""
         if (self._reconcile_unanswered
                 and time.monotonic() >= self._reconcile_again_at):
             # Set first: a reconcile that fails keeps the tickets.
@@ -7363,10 +7422,7 @@ class Supervisor:
         if worked:
             self._control_hold_spend_entry(tid)
         if reconcile:
-            self.reconcile_orphaned_tickets(scope_tids=[tid])
-            _update_exit_record_action(
-                str(self._state_dir), tid, generation,
-                'reconcile-attempted')
+            self._reconcile_reaped(tid, generation)
 
     def _control_hold_spend_entry(self, tid):
         """After a resumed reap, decision or step and the off-lock drain
@@ -10710,10 +10766,7 @@ class Supervisor:
                              and not self._ticket_over_locked(tid))
         self._drain_offlock()
         if reconcile:
-            self.reconcile_orphaned_tickets(scope_tids=[tid])
-            _update_exit_record_action(
-                str(self._state_dir), tid, generation,
-                'reconcile-attempted')
+            self._reconcile_reaped(tid, generation)
         return True
 
     def _log_hold_derive_locked(self, tid, queued):
@@ -11459,12 +11512,8 @@ class Supervisor:
             _notify_worker_event(
                 self._fleet_lib_dir, str(self._state_dir), tid, 'non-terminal-exit',
             )
-            self.reconcile_orphaned_tickets(scope_tids=[tid])
-            _update_exit_record_action(
-                str(self._state_dir), tid,
-                self._last_reaped_generation.get(tid, 0),
-                'reconcile-attempted',
-            )
+            self._reconcile_reaped(
+                tid, self._last_reaped_generation.get(tid, 0))
         # Last: crash recovery and restarts never wait for a board driver.
         self._board_pusher_exit_pass()
 

@@ -4,6 +4,7 @@ what the HTTP handlers do with a request body.
 `test_supervisor.py` is not to grow; tests of these paths go here. No test
 starts fleetd, and no test signals a process it did not start itself.
 """
+import contextlib
 import json
 import os
 import signal
@@ -483,3 +484,103 @@ class UnreadableStopFileTest(_StateDirTest):
         _, said = self._pins()
         self.assertEqual(said.count('\n'), 1)
         self.assertNotIn('|', said)
+
+
+class ScopedReconcileRetryTest(_StateDirTest):
+    """A scoped reconcile that timed out or exited non-zero is tried again
+    later, with one user too, and the exit record says it failed."""
+
+    def setUp(self):
+        super().setUp()
+        self.sup = self._supervisor()
+        patcher = mock.patch.object(sup_mod._helper, 'two_user',
+                                    return_value=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _script(self, outcome):
+        """The reconcile script answers `outcome`: an exit code, or
+        'timeout'."""
+        done = mock.Mock(returncode=0, stdout='', stderr='')
+        if outcome == 'timeout':
+            effect = subprocess.TimeoutExpired('bash', 120)
+        else:
+            done.returncode = outcome
+            effect = None
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(
+            sup_mod._helper, 'run_helper', side_effect=effect,
+            return_value=done))
+        stack.enter_context(mock.patch('builtins.print'))
+        return stack
+
+    def _run(self, outcome, scope=('TST-R1',)):
+        with self._script(outcome):
+            return self.sup.reconcile_orphaned_tickets(
+                scope_tids=None if scope is None else list(scope))
+
+    def _exit_record(self, tid, generation):
+        path = self.state / f'{tid}-gen{generation}-exit.json'
+        path.write_text(json.dumps({'tid': tid, 'generation': generation,
+                                    'action': None}))
+        return path
+
+    def test_a_timeout_and_a_bad_exit_keep_the_scope(self):
+        self.assertFalse(self._run('timeout'))
+        self.assertEqual(self.sup._reconcile_unanswered, {'TST-R1'})
+        self.assertEqual(self.sup._reconcile_again_wait, 60)
+        self.assertFalse(self._run(1, scope=('TST-R2',)))
+        self.assertEqual(self.sup._reconcile_unanswered,
+                         {'TST-R1', 'TST-R2'})
+        self.assertEqual(self.sup._reconcile_again_wait, 120)
+
+    def test_the_wait_doubles_to_its_limit(self):
+        for _ in range(8):
+            self._run(1)
+        self.assertEqual(self.sup._reconcile_again_wait,
+                         self.sup.RECONCILE_AGAIN_MAX_S)
+
+    def test_a_good_run_keeps_nothing_and_ends_the_wait(self):
+        self._run(1)
+        self.assertTrue(self._run(0))
+        self.assertEqual(self.sup._reconcile_unanswered, set())
+        self.assertEqual(self.sup._reconcile_again_wait, 0)
+
+    def test_a_good_run_of_another_ticket_keeps_the_failed_one(self):
+        self._run(1)
+        self.assertTrue(self._run(0, scope=('TST-R2',)))
+        self.assertEqual(self.sup._reconcile_unanswered, {'TST-R1'})
+
+    def test_a_failed_scan_of_everything_keeps_no_ticket(self):
+        self.assertFalse(self._run(1, scope=None))
+        self.assertEqual(self.sup._reconcile_unanswered, set())
+
+    def test_the_pass_tries_again_when_it_is_time(self):
+        self._run(1)
+        calls = []
+        with mock.patch.object(
+                self.sup, 'reconcile_orphaned_tickets',
+                side_effect=lambda scope_tids=None: calls.append(
+                    scope_tids)):
+            self.sup._reconcile_again_pass()
+            self.assertEqual(calls, [])
+            self.sup._reconcile_again_at = 0.0
+            self.sup._reconcile_again_pass()
+        self.assertEqual(calls, [['TST-R1']])
+
+    def test_the_exit_record_says_failed_then_attempted(self):
+        path = self._exit_record('TST-R1', 3)
+        with self._script(1):
+            self.sup._reconcile_reaped('TST-R1', 3)
+        self.assertEqual(json.loads(path.read_text())['action'],
+                         'reconcile-failed')
+        self.assertTrue(self._run(0))
+        self.assertEqual(json.loads(path.read_text())['action'],
+                         'reconcile-attempted')
+
+    def test_a_good_reconcile_records_attempted(self):
+        path = self._exit_record('TST-R1', 3)
+        with self._script(0):
+            self.sup._reconcile_reaped('TST-R1', 3)
+        self.assertEqual(json.loads(path.read_text())['action'],
+                         'reconcile-attempted')
