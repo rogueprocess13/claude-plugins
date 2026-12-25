@@ -153,9 +153,15 @@ and it differs by kind. Nothing here starts a worker.
            is cleared.
   not managed, 'gate' — when the entry gate or the reapprove gate passed in
            this probe (`exit_code` is the gate's pass), one start is queued
-           and the queue pass goes on at the stored position. A release with
-           no probe (`exit_code` None: the ticket's own run already passed
-           the gate, a person resumed it by hand) queues nothing.
+           and the queue pass goes on at the stored position, but only when
+           the manifest then records a person's approval, or a policy
+           approval on a ticket in effective mode `auto`, no question to a
+           person is open in the log, and fleetd started the ticket before
+           (`Supervisor._gate_start_refusal`). Any other pass is released
+           and not started: one notice tells the person to resume. A
+           release with no probe (`exit_code` None: the ticket's own run
+           already passed the gate, a person resumed it by hand) queues
+           nothing and sends no notice.
   not managed, 'human' — a tracker comment released it. Nothing is queued:
            one notice tells the person to resume the ticket
            (`fleet-dispatch.sh <EPIC> --resume`).
@@ -1377,11 +1383,12 @@ def gate_hold_comment_body(tid, hold_id, reason, question='', managed=False):
     approval (`managed_hold_text`, control-enforcement E3).
 
     The last line says fleetd sees the approval on its next gate check.
-    What follows that check: the supervisor releases the row and queues one
-    start of the ticket, so the approver has nothing more to do (a fleetd
-    with spawning off keeps the entry until spawning is on). This is so for
-    this kind only; a hold released by a tracker comment is resumed by a
-    person (see `GateHoldDecision`).
+    What follows that check: the supervisor releases the row and, for a
+    person's approval of a ticket fleetd started, queues one start, so the
+    approver has nothing more to do (a fleetd with spawning off keeps the
+    entry until spawning is on). The other cases, and a hold released by a
+    tracker comment, are resumed by a person and get a notice that says so
+    (see `GateHoldDecision`).
     """
     if managed:
         return '\n'.join([

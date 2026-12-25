@@ -970,7 +970,9 @@ class WorkerDenyListTest(unittest.TestCase):
 class HoldReleaseStartTest(_StateDirTest):
     """What follows the release of a hold when fleetd is not managed: a
     hold the gate released now queues one start; a hold a tracker comment
-    released queues none and tells the person to resume."""
+    released queues none and tells the person to resume. The decision is
+    canned here and the start rule is open; `GateReleaseStartRuleTest`
+    asks the rule with a real manifest and log."""
 
     HOLD_ID = 'hold:TST-H1:g1:a0'
 
@@ -998,6 +1000,7 @@ class HoldReleaseStartTest(_StateDirTest):
                     (gate, 'clear_needs_info_on_release',
                      lambda *a, **k: 'absent'),
                     (gate, '_emit_human_hold_released', lambda *a: True),
+                    (sup, '_gate_start_refusal', lambda *a: ''),
                     (sup, '_notify_control',
                      lambda thread, text: self.notices.append(
                          (thread, text)) or True)):
@@ -1061,3 +1064,171 @@ class HoldReleaseStartTest(_StateDirTest):
         self.assertEqual(
             self._pass('gate', gate.GATE_ENTRY_PASS, queue_fails=True), [])
         self.assertEqual(self.release.call_count, 1)
+
+
+_PASSING_GATE_SH = """#!/usr/bin/env bash
+# Stands in for gate-check.sh: the gate passes. What is asked afterwards
+# (the manifest, the log's mode, the open questions) is read for real.
+step=gate
+[ "$5" != "reapprove" ] || step=reapprove
+echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|GATE|$step|done|passed" >> "$2"
+exit 0
+"""
+
+
+class GateReleaseStartRuleTest(unittest.TestCase):
+    """Which gate release is followed by a start, with a real store, a real
+    manifest and a real log: a person's approval, or the policy approval of
+    a ticket in mode `auto`, of a ticket fleetd started before, with no
+    question to a person open. Anything else is released as before, gets
+    no start and one notice that names the resume."""
+
+    TID = 'TST-G1'
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.state = root / 'state'
+        self.state.mkdir()
+        repos = root / 'repos'
+        index = repos / '.ticket-auto' / 'initiatives' / '_index'
+        index.mkdir(parents=True)
+        (index / f'{self.TID}.initiative').write_text('INIT-1\n')
+        self.manifest = (repos / '.ticket-auto' / 'initiatives' / 'INIT-1'
+                         / 'tickets' / self.TID / 'planner' / 'manifest.json')
+        self.manifest.parent.mkdir(parents=True)
+        lib = root / 'lib'
+        lib.mkdir()
+        for item in PIPELINE_LIB.iterdir():
+            if item.name != 'gate-check.sh':
+                (lib / item.name).symlink_to(item)
+        (lib / 'gate-check.sh').write_text(_PASSING_GATE_SH)
+        env = mock.patch.dict(os.environ, {
+            'FLEET_PIPELINE_LOG_DIR': str(self.state),
+            'REPOS_ROOT': str(repos), 'CLAUDE_SKILLS_LIB': str(lib),
+            'FLEET_GATE_HOLD_NOTIFY': 'false'})
+        env.start()
+        self.addCleanup(env.stop)
+        for name in ('FLEET_SCRIPT_ROOT', 'FLEET_CONTROL_STATE_DIR',
+                     'FLEET_WORKER_EXCHANGE_DIR', 'FLEET_CONTROL_FACTS'):
+            os.environ.pop(name, None)
+        self.notices = []
+
+    def _seed(self, mode, provenance, started=True, question=False,
+              approved=True, manifest=True):
+        lines = ['META|schema|info|1', f'META|autonomy|info|{mode}',
+                 'GATE|gate|fail|held: complex ticket']
+        if question:
+            lines.append('META|human-hold|waiting|' + json.dumps({
+                'parse_status': 'ok', 'reason': 'x', 'blocks': 'STEP_4',
+                'questions': [{'id': 'Q1', 'text': 'which?'}]}))
+        (self.state / f'{self.TID}-pipeline.log').write_text(''.join(
+            f'2026-09-23T00:0{i}:00Z|{line}\n'
+            for i, line in enumerate(lines)))
+        (self.state / f'{self.TID}-outbox.jsonl').write_text(json.dumps({
+            'seq': 1, 'tid': self.TID, 'ts': '2026-09-23T00:02:00Z',
+            'gen': 0, 'event': 'gate-held',
+            'data': {'reason': 'complex-ticket'}}) + '\n')
+        if manifest:
+            self.manifest.write_text(json.dumps({
+                'tid': self.TID, 'stage': 'Ready', 'approved': approved,
+                'approval_provenance': provenance,
+                'last_approval': {'provenance': provenance, 'at': _iso()}}))
+        if started:
+            (self.state / f'{self.TID}-gen1-exit.json').write_text(
+                json.dumps({'tid': self.TID, 'generation': 1}))
+
+    def _release(self):
+        """Intake makes the row, the reconcile pass probes and releases.
+        The queue entries of the ticket afterwards."""
+        sup = Supervisor(state_dir=str(self.state),
+                         pidfile=str(self.state / 'test.pid'),
+                         spawn_enabled=False)
+        sup.acquire_lock()
+        self.addCleanup(sup.release_lock)
+        state = str(self.state)
+        with mock.patch.object(
+                sup, '_notify_control',
+                lambda thread, text: self.notices.append((thread, text))
+                or True), mock.patch('sys.stderr'):
+            sup._gate_hold_intake_pass()
+            held = sup_mod._store_held_tickets(state)
+            self.assertEqual([r['hold_kind'] for r in held], ['gate'])
+            sup._hold_reconcile_pass()
+            self.assertEqual(
+                [r for r in sup_mod._store_held_tickets(state)
+                 if r['hold_kind'] == 'gate'], [],
+                'the gate hold is released in every case')
+        entries, _bad = sup_mod._parse_queue_with_malformed(state)
+        return [e for e in entries if e.get('tid') == self.TID]
+
+    def _assert_no_start(self, entries, word):
+        self.assertEqual(entries, [])
+        self.assertEqual(len(self.notices), 1, self.notices)
+        thread, text = self.notices[0]
+        self.assertEqual(thread, self.TID)
+        self.assertIn('--resume', text)
+        self.assertIn(word, text)
+
+    def test_a_person_s_approval_in_semi_auto_queues_one_start(self):
+        self._seed('semi-auto', 'human')
+        entries = self._release()
+        self.assertEqual([e['reason'] for e in entries], ['hold-released'])
+        self.assertEqual(self.notices, [])
+
+    def test_a_policy_approval_in_auto_queues_one_start(self):
+        self._seed('auto', 'policy')
+        self.assertEqual(len(self._release()), 1)
+        self.assertEqual(self.notices, [])
+
+    def test_a_policy_approval_in_semi_auto_queues_nothing(self):
+        self._seed('semi-auto', 'policy')
+        self._assert_no_start(self._release(), 'policy')
+
+    def test_a_policy_approval_in_a_log_tightened_later_queues_nothing(self):
+        self._seed('auto', 'policy')
+        with open(self.state / f'{self.TID}-pipeline.log', 'a') as fh:
+            fh.write('2026-09-23T00:09:00Z|META|autonomy|info|manual\n')
+        self._assert_no_start(self._release(), 'policy')
+
+    def test_no_mode_in_the_log_queues_nothing_for_a_policy_approval(self):
+        self._seed('auto', 'policy')
+        log = self.state / f'{self.TID}-pipeline.log'
+        log.write_text(log.read_text().replace(
+            '|META|autonomy|info|auto\n', '|META|other|info|x\n'))
+        self._assert_no_start(self._release(), 'policy')
+
+    def test_no_manifest_queues_nothing(self):
+        self._seed('auto', 'policy', manifest=False)
+        self._assert_no_start(self._release(), 'approval')
+
+    def test_a_manifest_that_is_not_json_queues_nothing(self):
+        self._seed('semi-auto', 'human')
+        self.manifest.write_text('{not json')
+        self._assert_no_start(self._release(), 'approval')
+
+    def test_an_approval_that_is_not_recorded_queues_nothing(self):
+        self._seed('semi-auto', 'human', approved=False)
+        self._assert_no_start(self._release(), 'approval')
+
+    def test_another_provenance_queues_nothing(self):
+        self._seed('auto', 'agent')
+        self._assert_no_start(self._release(), 'approval')
+
+    def test_an_open_question_to_a_person_queues_nothing(self):
+        # Both holds open: the release of the gate hold must not leave a
+        # start behind that the later answer in a comment would set off.
+        self._seed('semi-auto', 'human', question=True)
+        self._assert_no_start(self._release(), 'question')
+
+    def test_a_ticket_fleetd_never_started_queues_nothing(self):
+        self._seed('semi-auto', 'human', started=False)
+        self._assert_no_start(self._release(), 'never started')
+
+    def test_a_worker_row_of_the_store_counts_as_started(self):
+        self._seed('semi-auto', 'human', started=False)
+        from fleetd import store
+        with store.open_store(self.state) as st:
+            st.record_worker_spawn(self.TID, 4242, generation=1)
+        self.assertEqual(len(self._release()), 1)

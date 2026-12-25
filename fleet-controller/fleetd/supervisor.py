@@ -16545,17 +16545,24 @@ class Supervisor:
                         and not self._requeue_held(tid, row)):
                     continue
                 kind = row.get('hold_kind') or ''
-                if (not self._deployment.managed and kind == 'gate'
-                        and decision.exit_code
+                not_started = ''
+                if self._deployment.managed:
+                    pass
+                elif kind == 'human':
+                    not_started = ('its question was answered in a tracker '
+                                   'comment')
+                elif (kind == 'gate' and decision.exit_code
                         == _gate_hold_mod.GATE_ENTRY_PASS):
-                    # The gate itself passed now, on a person's approval or
-                    # the policy approval of auto mode: the start follows.
-                    self._queue_gate_released(tid)
+                    # The gate itself passed now. The start follows only
+                    # for a person's approval or the policy approval of
+                    # auto mode (`_gate_start_refusal`).
+                    not_started = self._gate_start_refusal(tid, log_file)
+                    if not not_started:
+                        self._queue_gate_released(tid)
                 released = _store_release_hold(
                     self._state_dir, tid, decision.hold_id)
-                if (released is not None and kind == 'human'
-                        and not self._deployment.managed):
-                    self._say_comment_release(tid)
+                if released is not None and not_started:
+                    self._say_release_not_started(tid, not_started)
                 # The pipeline-log marker is what _find_unreleased_human_hold
                 # and pipeline-finalize.sh's _pf_has_unreleased_human_hold
                 # read. Without it the intake pass re-creates the same hold
@@ -16626,14 +16633,74 @@ class Supervisor:
                     already_logged=decision.exit_code is not None),
                 table, log_file, '', '', 'gate-hold', {}, step_from=floor)
 
+    def _gate_start_refusal(self, tid, log_file):
+        """Not managed, after a gate probe that passed: '' when one start
+        may follow the release, else the words for the notice. Every part
+        is read now, after the probe, and what cannot be read is a refusal.
+
+        A start follows only when all of these hold:
+        - no question to a person is open in the ticket's log (an
+          unreleased `META|human-hold` record): a tracker comment releases
+          that hold later, and no start may wait for it in the queue;
+        - the manifest records the approval (`approved: true`) with
+          `approval_provenance` `human`, or `policy` on a ticket whose log
+          is in effective mode `auto` (`orchestration.effective_autonomy`:
+          the strictest mode recorded, and `manual` when unreadable). The
+          gate also passes on other grounds, a policy approval in
+          `semi-auto` among them; those are released and not started;
+        - fleetd started the ticket before (`_started_by_fleetd`). A ticket
+          that only a person runs by hand is not taken over.
+        """
+        try:
+            if _find_unreleased_human_hold(self._state_dir, tid) is not None:
+                return 'a question to a person is still open'
+            manifest = _gate_hold_mod._read_ticket_manifest(
+                tid, repos_root=self._record_repos_root({}))
+            if (not isinstance(manifest, dict)
+                    or manifest.get('approved') is not True):
+                return 'no recorded approval could be read'
+            provenance = manifest.get('approval_provenance')
+            if provenance == 'policy':
+                if (_orchestration_mod is None
+                        or _orchestration_mod.effective_autonomy(
+                            str(log_file)) != 'auto'):
+                    return ('the approval is a policy approval and the '
+                            'ticket is not in auto mode')
+            elif provenance != 'human':
+                return 'no recorded approval could be read'
+            if not self._started_by_fleetd(tid):
+                return 'fleetd never started this ticket'
+        except Exception as exc:  # noqa: BLE001 - not known: no start
+            return f'the start rule could not be asked ({type(exc).__name__})'
+        return ''
+
+    def _started_by_fleetd(self, tid):
+        """Whether fleetd itself started a worker for the ticket before, by
+        its own records: a worker row of the store (only fleetd writes
+        them), or an exit record `<tid>-gen<N>-exit.json` (only fleetd
+        writes them; the newest ones of a ticket are kept). A state
+        directory that lost both reads as never started."""
+        if _store_do(str(self._state_dir),
+                     lambda st: st.latest_worker_generation(tid),
+                     'latest worker generation') is not None:
+            return True
+        name = re.compile(re.escape(str(tid)) + r'-gen\d+-exit\.json\Z')
+        try:
+            return any(name.match(path.name)
+                       for path in self._state_dir.glob(
+                           f'{glob.escape(str(tid))}-gen*-exit.json'))
+        except OSError:
+            return False
+
     def _queue_gate_released(self, tid):
         """Not managed: queue one start for a ticket whose `gate` hold the
-        entry gate or the reapprove gate released in this pass. Written
-        before the store release: a release the store does not take leaves
-        the entry waiting behind the hold, and the queue keeps one entry per
-        ticket. The queue pass goes on at the stored position, with its own
-        checks (a run by hand that is live, a finished log, a stop). Not a
-        person's start: no `by`, so no loop limit is reset.
+        entry gate or the reapprove gate released in this pass, after
+        `_gate_start_refusal` said it may start. Written before the store
+        release: a release the store does not take leaves the entry waiting
+        behind the hold, and the queue keeps one entry per ticket. The
+        queue pass goes on at the stored position, with its own checks (a
+        run by hand that is live, a finished log, a stop). Not a person's
+        start: no `by`, so no loop limit is reset.
 
         Only for a release the gate decided now. A hold released because
         the ticket's own run already passed the gate (a person resumed it by
@@ -16661,14 +16728,15 @@ class Supervisor:
                   f"hold; its start waits in the queue", file=sys.stderr)
         return queued
 
-    def _say_comment_release(self, tid):
-        """Not managed: one notice for a `human` hold that a tracker comment
-        released. Nothing is queued for it, so the notice names the step
+    def _say_release_not_started(self, tid, why):
+        """Not managed: one notice for a released hold that fleetd does not
+        follow with a start (a `human` hold a tracker comment released, or
+        a gate release `_gate_start_refusal` refused). It names the step
         that is left to the person. Never raises."""
-        text = (f'{tid}: the hold is released, its question was answered in '
-                f'a tracker comment. fleetd starts nothing after a comment: '
-                f'resume the ticket with `fleet-dispatch.sh <EPIC> --resume` '
-                f'(or `bash fleet-controller/bin/fleet-start.sh {tid}`).')
+        text = (f'{tid}: the hold is released and fleetd does not start the '
+                f'ticket: {why}. Resume it with `fleet-dispatch.sh <EPIC> '
+                f'--resume` (or `bash fleet-controller/bin/fleet-start.sh '
+                f'{tid}`).')
         try:
             self._notify_control(tid, text)
         except Exception as exc:  # noqa: BLE001 - a notice never sinks the pass
