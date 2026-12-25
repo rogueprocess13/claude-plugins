@@ -2535,6 +2535,88 @@ test_stop_kill_refused_pins_not_killed() {
   return 0
 }
 
+# A child's worker that did not start as a dispatch of this epic (the orphan
+# reconcile, a person's start) is stopped with the epic when the tracker
+# named the children. The kill is a stand-in that records its call and the
+# stop file's tickets at that moment; nothing is signalled.
+test_stop_kills_child_worker_started_another_way() {
+  local ws
+  ws=$(_setup_workspace)
+  sleep 30 &
+  local worker_pid=$!
+  echo "{\"tid\":\"CRE-102\",\"pid\":\"${worker_pid}\",\"generation\":1,\"started_at\":\"2026-08-18T00:00:00Z\",\"reason\":\"orphan-reconciliation\"}" >"$ws/CRE-102-run.json"
+  echo "{\"tid\":\"CRE-900\",\"pid\":\"${worker_pid}\",\"generation\":1,\"started_at\":\"2026-08-18T00:00:00Z\",\"reason\":\"person-start\"}" >"$ws/CRE-900-run.json"
+  local children_json='{"data":{"issue":{"children":{"nodes":[{"identifier":"CRE-102"}]}}}}'
+
+  local output
+  output=$(bash -c "
+    LINEAR_API_KEY=dummy
+    source '$LIB_DIR/fleet-dispatch.sh'
+    $(declare -f _mock_stop_children_query)
+    _mock_stop_children_query '$children_json'
+    fleet_kill_pipeline() {
+      printf '%s|%s|%s\n' \"\$1\" \"\$2\" \"\$(jq -c '.tickets' '$ws/stop-INIT-42.json' 2>/dev/null)\" >>'$ws/kill-calls'
+      return 1
+    }
+    fleet_stop_initiative 'INIT-42' 'test' '$ws' 2>&1
+  " 2>/dev/null || true)
+  kill "$worker_pid" 2>/dev/null || true
+  wait "$worker_pid" 2>/dev/null || true
+
+  [ "$(cat "$ws/kill-calls" 2>/dev/null)" = 'CRE-102|epic-stop INIT-42|["CRE-102"]' ] || {
+    echo "kill stand-in calls: $(cat "$ws/kill-calls" 2>/dev/null || echo none)" >&2
+    rm -rf "$ws"
+    return 1
+  }
+  grep -q 'STOP_RESULT|purged=\[\]|killed=\[\]|pinned=\["CRE-102"\]' <<<"$output" || {
+    echo "output: $output" >&2
+    rm -rf "$ws"
+    return 1
+  }
+  rm -rf "$ws"
+  return 0
+}
+
+# With the tracker not reachable the child list is every log in the
+# workspace, so it names other epics' tickets: only a worker whose run
+# reason names this epic is stopped.
+test_stop_fallback_list_kills_by_reason_only() {
+  local ws
+  ws=$(_setup_workspace)
+  _test_plog "$ws" "CRE-102"
+  _test_plog "$ws" "CRE-103"
+  sleep 30 &
+  local worker_pid=$!
+  echo "{\"tid\":\"CRE-102\",\"pid\":\"${worker_pid}\",\"generation\":1,\"started_at\":\"2026-08-18T00:00:00Z\",\"reason\":\"orphan-reconciliation\"}" >"$ws/CRE-102-run.json"
+  echo "{\"tid\":\"CRE-103\",\"pid\":\"${worker_pid}\",\"generation\":1,\"started_at\":\"2026-08-18T00:00:00Z\",\"reason\":\"campaign-resume from INIT-42\"}" >"$ws/CRE-103-run.json"
+
+  local output
+  output=$(bash -c "
+    unset LINEAR_API_KEY
+    source '$LIB_DIR/fleet-dispatch.sh'
+    fleet_kill_pipeline() {
+      printf '%s|%s\n' \"\$1\" \"\$2\" >>'$ws/kill-calls'
+      return 1
+    }
+    fleet_stop_initiative 'INIT-42' 'test' '$ws' 2>&1
+  " 2>/dev/null || true)
+  kill "$worker_pid" 2>/dev/null || true
+  wait "$worker_pid" 2>/dev/null || true
+
+  grep -q 'falling back to state-dir derivation' <<<"$output" || {
+    echo "the fallback list was not used: $output" >&2
+    rm -rf "$ws"
+    return 1
+  }
+  [ "$(cat "$ws/kill-calls" 2>/dev/null)" = "CRE-103|epic-stop INIT-42" ] || {
+    echo "kill stand-in calls: $(cat "$ws/kill-calls" 2>/dev/null || echo none)" >&2
+    rm -rf "$ws"
+    return 1
+  }
+  rm -rf "$ws"
+  return 0
+}
+
 # The stop file names the ticket before its worker is killed: a fleetd cycle
 # that sees the dead worker between the kill and the end of the stop must
 # find the pin.
@@ -3108,6 +3190,8 @@ _run "stop_purge_flock_failure_aborts" test_stop_purge_flock_failure_aborts
 _run "stop_purge_keeps_entry_appended_at_lock_time" test_stop_purge_keeps_entry_appended_at_lock_time
 _run "stop_kill_refused_pins_not_killed" test_stop_kill_refused_pins_not_killed
 _run "stop_pins_before_the_kill" test_stop_pins_before_the_kill
+_run "stop_kills_child_worker_started_another_way" test_stop_kills_child_worker_started_another_way
+_run "stop_fallback_list_kills_by_reason_only" test_stop_fallback_list_kills_by_reason_only
 _run "stop_unverified_survivor_pinned_not_killed" test_stop_unverified_survivor_pinned_not_killed
 _run "stop_dead_worker_without_queue_entry_pinned" test_stop_dead_worker_without_queue_entry_pinned
 _run "stop_children_query_failure_pins_incomplete_workspace_logs" test_stop_children_query_failure_pins_incomplete_workspace_logs

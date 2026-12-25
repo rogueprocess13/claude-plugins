@@ -214,6 +214,21 @@ _fleet_stop_worker_alive() {
   [ -n "$2" ] && [ "$2" != "0" ] && kill -0 "$2" 2>/dev/null
 }
 
+# _fleet_stop_run_matches <epic> <tid> <run reason> <child set> <fallback 0|1>
+# Whether fleet_stop_initiative stops the worker of this run file: its reason
+# names the epic, or the tracker named its ticket as a child of the epic. The
+# fallback child list (tracker not reachable) is every log in the workspace,
+# so it never selects a worker.
+_fleet_stop_run_matches() {
+  if grep -qE "(planned-dispatch|campaign-resume) from ${1}( |$)" <<<"$3"; then
+    return 0
+  fi
+  if [ "$5" = "0" ] && [ -n "$4" ] && grep -qxF -- "$2" <<<"$4"; then
+    return 0
+  fi
+  return 1
+}
+
 # Count LIVE pipelines only: a pipeline log without an outcome line whose
 # worker is pgrep-live or run-registry-alive. A dead log with no live worker
 # must not consume a FLEET_MAX_CONCURRENT slot — counting every no-outcome
@@ -1468,8 +1483,11 @@ _fleet_stop_initiative_locked() {
     rm -f "$purged_tmp"
   fi
 
-  # 2. Kill running workers whose run-registry reason names this epic, via
-  # fleet_kill_pipeline's verified escalation. `killed` carries ONLY tids
+  # 2. Kill running workers whose run-registry reason names this epic, or
+  # whose ticket the tracker named as a child (a child started by the orphan
+  # reconcile or by a person has another reason), via
+  # fleet_kill_pipeline's verified escalation. The fallback child list names
+  # other epics' tickets too, so with it only the reason counts. `killed` carries ONLY tids
   # verified dead; every other tid for this epic — survivors of a refused or
   # unverified kill, and workers already dead — lands in `pinned` so the
   # stop-file union pins them regardless. Reconciliation must never
@@ -1486,7 +1504,7 @@ _fleet_stop_initiative_locked() {
     run_tid=$(echo "$run_data" | jq -r '.tid // empty' 2>/dev/null)
     run_reason=$(echo "$run_data" | jq -r '.reason // empty' 2>/dev/null)
     [ -z "$run_tid" ] && continue
-    if grep -qE "(planned-dispatch|campaign-resume) from ${epic_id}( |$)" <<<"$run_reason"; then
+    if _fleet_stop_run_matches "$epic_id" "$run_tid" "$run_reason" "$child_set" "$children_fallback"; then
       pre_list="${pre_list}${run_tid}"$'\n'
     fi
   done
@@ -1508,7 +1526,7 @@ _fleet_stop_initiative_locked() {
     run_reason=$(echo "$run_data" | jq -r '.reason // empty' 2>/dev/null)
     run_pid=$(echo "$run_data" | jq -r '.pid // empty' 2>/dev/null)
     [ -z "$run_tid" ] && continue
-    if grep -qE "(planned-dispatch|campaign-resume) from ${epic_id}( |$)" <<<"$run_reason"; then
+    if _fleet_stop_run_matches "$epic_id" "$run_tid" "$run_reason" "$child_set" "$children_fallback"; then
       # Dead worker: nothing to kill, but pin it anyway — a FIRST stop must
       # record it, or restart reconciliation resurrects the ticket.
       if ! _fleet_stop_worker_alive "$run_tid" "$run_pid"; then

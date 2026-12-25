@@ -451,15 +451,19 @@ and asks for no record. See `control-trust-debt.md` section 13c.
   {epic}` OR `campaign-resume from {epic}` (space-terminated match), or
   whose tid is one of the resolved children;
 - **kills** running workers whose run-registry reason matches the same
-  alternation;
+  alternation, or whose ticket is one of the resolved children (a child
+  started by the orphan reconcile or by a person has another reason);
 - **pins** — the stop-file `tickets` array is the union of purged, killed,
   and every child whose pipeline log classifies `incomplete` (fallback when
   the classifier is unavailable: log exists without `|META|outcome|`).
 
 A stop with an empty queue and no live workers therefore still pins its
 mid-flight children — the `tickets: []` gap that once let an orphan be
-re-adopted after a stop. A children-query failure degrades with a warning
-and an empty child set; the stop never aborts on a Linear outage.
+re-adopted after a stop. A children-query failure degrades with a warning;
+the stop never aborts on a Linear outage. The child set is then every
+pipeline log in the workspace: every incomplete one is pinned, queue
+entries are purged by that list, and a worker is killed by its run reason
+only, because the list names other epics' tickets too.
 
 ### fleetd's consume check mirrors the bash classifier
 
