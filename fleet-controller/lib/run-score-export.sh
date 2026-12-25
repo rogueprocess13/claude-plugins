@@ -127,6 +127,7 @@ _score_export_cursor_set() {
 # Plain curl, on PATH — tests stub the `curl` binary itself (task 12.1), the
 # same convention test-merge-poll.sh uses for `gh`. Bounded with --max-time so
 # an unreachable or slow backend can never stall the sweep beyond it.
+# Prints the HTTP status (000 when there was no answer), never the body.
 
 _score_export_post() {
   local path="$1" body="$2" basic
@@ -135,7 +136,7 @@ _score_export_post() {
   basic=$(printf '%s:%s' "$LANGFUSE_PUBLIC_KEY" "$LANGFUSE_SECRET_KEY" | base64 | tr -d '\n')
   # A here-string rather than `printf | curl`: no writer process that a
   # stdin-ignoring reader could SIGPIPE under pipefail (GitHub #894).
-  curl -sS --max-time 15 \
+  curl -sS --max-time 15 -o /dev/null -w '%{http_code}' \
     -H @- \
     -H "Content-Type: application/json" \
     -d "$body" \
@@ -149,6 +150,13 @@ _score_export_post() {
 _score_export_score_id() {
   printf '%s' "${1}::${2}" | sha256sum | cut -c1-32
 }
+
+# What the sweep's posts met. DOWN: no answer, a timeout, or a status that
+# is not 2xx or 4xx; the run is not marked as shipped and is sent again at
+# the next sweep (a score's id is fixed, so a second send overwrites). REFUSED:
+# a 4xx, which the same bytes would get again; the run counts as shipped.
+_SCORE_EXPORT_DOWN=""
+_SCORE_EXPORT_REFUSED=""
 
 # _score_export_submit NAME VALUE_JSON DATA_TYPE RUN_ID [COMMENT]
 # VALUE_JSON is a JSON *literal* — a bare number, `true`/`false`, or an
@@ -164,7 +172,18 @@ _score_export_submit() {
     '{id: $id, sessionId: $sessionId, name: $name, value: $value, dataType: $dataType}
      + (if $comment == "" then {} else {comment: $comment} end)')
   [ -n "$body" ] || return 0
-  _score_export_post "/api/public/scores" "$body" >/dev/null 2>&1 || true
+  # After a post with no answer nothing more is sent in this sweep: a backend
+  # that is down costs one request, not one bounded wait per score.
+  [ -z "$_SCORE_EXPORT_DOWN" ] || return 0
+  local code
+  code=$(_score_export_post "/api/public/scores" "$body" 2>/dev/null) || code="no answer"
+  case "$code" in
+  2??) ;;
+  4??) _SCORE_EXPORT_REFUSED="HTTP $code" ;;
+  [0-9][0-9][0-9]) _SCORE_EXPORT_DOWN="HTTP $code" ;;
+  *) _SCORE_EXPORT_DOWN="no answer" ;;
+  esac
+  return 0
 }
 
 _score_export_submit_numeric() {
@@ -515,6 +534,8 @@ run_score_export_sweep() {
   log_dir="$(dirname "$runs_file")"
   cursor_file=$(_score_export_cursor_file "$runs_file")
 
+  _SCORE_EXPORT_DOWN=""
+  _SCORE_EXPORT_REFUSED=""
   local line
   while IFS= read -r line; do
     [ -n "$line" ] || continue
@@ -532,6 +553,7 @@ run_score_export_sweep() {
 
     if [ "$(_score_export_cursor_get "$cursor_file" "$run_id" "run")" != "true" ]; then
       _score_export_ship_run "$line" "$runs_view" "$log_dir"
+      [ -z "$_SCORE_EXPORT_DOWN" ] || break
       _score_export_cursor_set "$cursor_file" "$run_id" "run"
     fi
 
@@ -539,9 +561,16 @@ run_score_export_sweep() {
     if [ -n "$merge_decision" ] && [ "$merge_decision" != "null" ] &&
       [ "$(_score_export_cursor_get "$cursor_file" "$run_id" "rollup")" != "true" ]; then
       _score_export_ship_ticket_rollup "$line" "$runs_view"
+      [ -z "$_SCORE_EXPORT_DOWN" ] || break
       _score_export_cursor_set "$cursor_file" "$run_id" "rollup"
     fi
   done <"$runs_view"
+
+  if [ -n "$_SCORE_EXPORT_DOWN" ]; then
+    echo "run-score-export: the backend did not take a score (${_SCORE_EXPORT_DOWN}); the sweep stopped, and the next sweep sends what is left" >&2
+  elif [ -n "$_SCORE_EXPORT_REFUSED" ]; then
+    echo "run-score-export: the backend refused a score (${_SCORE_EXPORT_REFUSED}); it is not sent again" >&2
+  fi
 
   [ -z "$runs_copy" ] || rm -f "$runs_copy"
   return 0
