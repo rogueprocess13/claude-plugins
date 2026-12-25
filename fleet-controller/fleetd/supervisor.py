@@ -1897,8 +1897,10 @@ _RECONCILE_NO_ANSWER_RE = re.compile(
 # not failed), so rc alone cannot distinguish them from a clean no-op.
 # NOTE: failure-only substrings only. 'epic-branch.sh not sourceable' is
 # deliberately NOT here: that line is a WARNING after which dispatch still
-# enqueues children, so treating it as a gate-stop would mislabel a
-# successful dispatch and eat its summary line.
+# enqueues children (an epic whose manifest names no branch), so treating
+# it as a gate-stop would mislabel a successful dispatch and eat its summary
+# line. For an epic that names a branch the script prints
+# EPIC_BRANCH_UNAVAILABLE instead.
 _DISPATCH_GATE_STOP_MARKERS = (
     'EPIC_BRANCH_UNAVAILABLE',
     'epic-branch: failed to push',

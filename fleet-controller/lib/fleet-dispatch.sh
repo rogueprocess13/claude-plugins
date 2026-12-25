@@ -78,7 +78,7 @@ fi
 # the epic branch precondition in installed deployments.
 if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
   # The script root only. A file missing there is said once and not looked
-  # for elsewhere (dispatch then warns that epic-branch.sh is not sourceable).
+  # for elsewhere (dispatch then stops an epic whose manifest names a branch).
   if ! declare -f ensure_epic_branch >/dev/null 2>&1; then
     if _TAP_LIB=$(fleet_script_root_lib planned-ticket-check.sh branch-directive-check.sh epic-branch.sh); then
       source "$_TAP_LIB/planned-ticket-check.sh"
@@ -846,7 +846,19 @@ _fleet_dispatch_initiative_locked() {
   # repository under REPOS_ROOT. Only meaningful when the epic carries a
   # Branch Directive; no-op otherwise (ensure_epic_branch exits 0 for that).
   if ! declare -f ensure_epic_branch >/dev/null 2>&1; then
-    echo "fleet_dispatch: WARNING: epic-branch.sh not sourceable — epic branch precondition skipped (children may enqueue against an uncreated branch)" >&2
+    # Fail closed when the epic's manifest names a branch (or cannot say):
+    # children would be queued against a branch nobody ensured. An epic
+    # with no Branch Directive has an empty branch field and nothing to
+    # ensure. Same output shape as below.
+    local _eb_branch="" _eb_branch_rc=0
+    _eb_branch=$(get_epic_manifest_field "$initiative_id" branch 2>/dev/null) || _eb_branch_rc=$?
+    if [ "$_eb_branch_rc" -ne 0 ] || { [ -n "$_eb_branch" ] && [ "$_eb_branch" != "null" ]; }; then
+      local _eb_missing="EPIC_BRANCH_UNAVAILABLE: initiative ${initiative_id} — lib/epic-branch.sh of ticket-auto-pipeline was not loaded, so the epic branch '${_eb_branch:-unreadable}' was not ensured, skipping dispatch"
+      echo "$_eb_missing"
+      echo "$_eb_missing" >&2
+      return 0
+    fi
+    echo "fleet_dispatch: WARNING: epic-branch.sh not sourceable — epic branch precondition skipped (the epic's manifest names no branch)" >&2
   elif [ "${_FLEET_CONTROL_GIT_MISSING:-0}" = "1" ]; then
     # Fail closed: without the wrapper no repository is found, and the branch
     # precondition would be skipped in silence. Same output shape as

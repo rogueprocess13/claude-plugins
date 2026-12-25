@@ -1342,6 +1342,60 @@ _control_git_missing_case() { # <keep>
 test_control_git_missing_older_pipeline_lib_refuses_epic() { _control_git_missing_case no; }
 test_control_git_missing_half_copied_lib_refuses_epic() { _control_git_missing_case yes; }
 
+# With no epic-branch.sh loaded the branch of an epic that names one cannot
+# be ensured: the dispatch stops, as it does for a missing control-git.sh.
+# An epic whose manifest names no branch has nothing to ensure and goes on.
+_no_epic_branch_lib_case() { # <branch in the epic manifest>
+  local ws
+  ws=$(_setup_workspace)
+  local repos_root="${ws}/repos"
+  _make_multi_repo_root "$repos_root"
+  bash -c "
+    FLEET_DRY_RUN=true FLEET_INSTANCE_ID=test-no-epic-branch-lib
+    REPOS_ROOT='$repos_root'
+    source '$TAP_LIB_DIR/manifest-write.sh'
+    source '$LIB_DIR/fleet-dispatch.sh'
+    unset -f ensure_epic_branch epic_branch_sync
+    $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_with_children_fixture)
+    _seed_with_children_fixture '$repos_root'
+    write_epic_manifest INIT-42 '$1' per-ticket manual >/dev/null
+    fleet_dispatch_initiative 'INIT-42' '$ws'
+  " >"${ws}/out" 2>"${ws}/err" || true
+  _NEB_OUT=$(cat "${ws}/out")
+  _NEB_ERR=$(cat "${ws}/err")
+  rm -rf "$ws"
+}
+
+test_no_epic_branch_lib_stops_an_epic_that_names_a_branch() {
+  _no_epic_branch_lib_case "epic/x"
+  [ "$(tail -1 <<<"$_NEB_OUT" | grep -c '^EPIC_BRANCH_UNAVAILABLE: initiative INIT-42 ')" = "1" ] || {
+    echo "the stop is not the last stdout line; out: $_NEB_OUT" >&2
+    return 1
+  }
+  grep -q "EPIC_BRANCH_UNAVAILABLE: initiative INIT-42 .*epic/x" <<<"$_NEB_ERR" || {
+    echo "no stderr copy that names the branch; err: $_NEB_ERR" >&2
+    return 1
+  }
+  if grep -q "would enqueue" <<<"$_NEB_OUT"; then
+    echo "dispatch went on; out: $_NEB_OUT" >&2
+    return 1
+  fi
+  return 0
+}
+
+test_no_epic_branch_lib_goes_on_for_an_epic_with_no_branch() {
+  _no_epic_branch_lib_case ""
+  if grep -q "EPIC_BRANCH_UNAVAILABLE" <<<"$_NEB_OUT$_NEB_ERR"; then
+    echo "stopped an epic with no branch; out: $_NEB_OUT err: $_NEB_ERR" >&2
+    return 1
+  fi
+  grep -q "would enqueue" <<<"$_NEB_OUT" || {
+    echo "dispatch did not go on; out: $_NEB_OUT err: $_NEB_ERR" >&2
+    return 1
+  }
+  return 0
+}
+
 # GH #381: the gate-stop must reach STDOUT. supervisor.py's dispatch_epic
 # reports the last stdout line as the /dispatch response message, so a
 # stderr-only gate-stop rendered as a clean empty no-op — the failure was
@@ -2193,6 +2247,8 @@ _run "multi_repo_creation_failure_gate_stops" test_multi_repo_creation_failure_g
 _run "multi_repo_sync_failure_does_not_block" test_multi_repo_sync_failure_does_not_block
 _run "control_git_missing_older_pipeline_lib_refuses_epic" test_control_git_missing_older_pipeline_lib_refuses_epic
 _run "control_git_missing_half_copied_lib_refuses_epic" test_control_git_missing_half_copied_lib_refuses_epic
+_run "no_epic_branch_lib_stops_an_epic_that_names_a_branch" test_no_epic_branch_lib_stops_an_epic_that_names_a_branch
+_run "no_epic_branch_lib_goes_on_for_an_epic_with_no_branch" test_no_epic_branch_lib_goes_on_for_an_epic_with_no_branch
 _run "epic_branch_gate_stop_reaches_stdout" test_epic_branch_gate_stop_reaches_stdout
 _run "priority_urgent_before_low" test_priority_urgent_before_low
 _run "priority_no_priority_sorts_last" test_priority_no_priority_sorts_last_not_first
