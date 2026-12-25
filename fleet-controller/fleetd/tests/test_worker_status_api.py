@@ -173,7 +173,10 @@ class TestWorkerEnrichment(unittest.TestCase):
             sup.run_detection_cycle()
 
             child = sup._children.get('CRE-101')
-            self.assertEqual(child['phase'], 'ticket-implement')
+            # The spawn phase is kept; the log's phase is what is shown.
+            self.assertEqual(child['phase'], '')
+            self.assertEqual(sup._children.list_workers()[0]['phase'],
+                             'ticket-implement')
             self.assertEqual(child['anomalies'], 'stall(S1)')
 
             # Unknown tid is a no-op — not an error, not added to the table.

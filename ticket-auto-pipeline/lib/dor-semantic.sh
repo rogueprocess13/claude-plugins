@@ -1138,7 +1138,7 @@ dor_semantic_findings() {
 
   local findings_json="[]"
   if [ "$n_findings" -gt 0 ]; then
-    findings_json=$(jq -nc "${jq_args[@]}" "$filter" 2>/dev/null) || findings_json="[]"
+    findings_json=$(jq -nc "${jq_args[@]}" "$filter" 2>/dev/null) || return 1
   fi
 
   local g gv gdim ug_list=() unverified_gaps="[]"

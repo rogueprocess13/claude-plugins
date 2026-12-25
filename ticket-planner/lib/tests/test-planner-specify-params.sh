@@ -638,10 +638,13 @@ CONSENSUS_PRE_SHA="11161f4ce2736099fcaddbed6fd92cbc247050f69ec351183f1bd0016535c
 SPECIFY_BULLET='- **Parameters** — a `## Parameters` section directly after Business Outcomes (rules below)'
 
 # The prompts as they were before planner-crosscheck-ownership (main @ 3e6016e),
-# and the lines that change inserted (design D15, task 6.2).
+# and the lines that change inserted (design D15, task 6.2). The Ticket Gen
+# pin moved once since: its manifest step became one bash call
+# (planner_ticketgen_manifest_ensure) and its team, project and milestone
+# values became quoted literals.
 OWN_SPECIFY_PRE_SHA="7cfd5cf7c9b36538867befaf774ca8895f638039aa46e425f1cec505d3f29e89"
 OWN_CONSENSUS_PRE_SHA="565edca03c6edaf7b791e4de973a75345875350631c3aab67b52a3c89df0b703"
-OWN_TICKETGEN_PRE_SHA="b7815809eac92d3aed028292c3f38ea19d1a7263345f843d74f1f6fa63197f0b"
+OWN_TICKETGEN_PRE_SHA="40de2d4f0953758d4d142d0ad9a15d3de34a0374eb9844f56ec3b44369932820"
 OWN_SPECIFY_BULLET='7. **## Writes** and **## Reads** — the data the ticket writes and reads, and the side effects it owns or causes (rules below)'
 OWN_SPECIFY_HEADINGS=', `## Writes`, `## Reads`'
 # The prompts as they were before planner-ac-code-precondition, i.e. as

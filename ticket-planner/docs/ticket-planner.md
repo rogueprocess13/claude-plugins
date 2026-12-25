@@ -258,6 +258,15 @@ The first answer wins: a decision that is no longer open refuses a later answer 
 `artifacts/answers/round-N.json`, never to state.log, and from proposal.md it reaches
 the Review, Consensus and Epic Gen agents and the Linear epic.
 
+**A marker the gate cannot ask.** The agent sometimes writes the marker as a list item, in a
+quote or a code span, as `**Outcome**:`, or with no separator before the question. When such a
+line stands under a `### O<n>` heading that has no marker in the exact form, the gate stops too:
+the agent said the outcome needs a person. The halt and the describer (one `note` question, id
+`unasked-O<n>-L<line>`) name the line and the exact form and quote nothing from it. Edit the line
+to the exact form, or to the decided outcome, then resume; answering the note alone releases
+nothing. The same line elsewhere (outside `## Business Outcomes`, under another heading) is only
+the `META|specify-gate|warn` line.
+
 **Trade-off.** Only the Outcome line changes. Who and Need stay as Specify wrote them,
 often "Not specified". Review and Consensus see the decision and may refine them. This
 avoids re-running Specify.
@@ -401,6 +410,17 @@ second stop) does not change.
 checks `artifacts/intent.md` (`planner_intent_verified_copy`): grill-me's own
 `grill-seal.sh verify` must pass, and its Content-Hash must equal the hash in
 `META|intent|done`. No grill-me file changes, and no sealed intent changes by a byte.
+`planner_intent_record` applies the same check before it writes that line, with the hash
+the gate read: `plan` copies the file first, and a copy that is missing, edited or sealed
+with another hash gets no provenance line (the run stops; run the gate again). So the file
+that every phase agent reads is the file the gate accepted, also when the source file
+changed between the gate and the copy.
+
+The verifier validates the last line of the exact form
+`**Content-Hash:** sha256:<64 hex>` and hashes only the bytes before it. The planner's
+check therefore reads the hash from that line alone, and refuses (`edited`) a copy with
+any line that is not blank after it: a second hash line written another way is not the
+seal, and text after the seal is covered by no hash.
 
 | Check result | What the rule does |
 |---|---|
@@ -838,8 +858,11 @@ repo has it, then `develop` (local or `origin/develop`), then the `origin/HEAD` 
 then `master`. One shared answer is persisted and recorded as
 `META|base-branch-source|done|detected:<repo>=<branch>,...`. With no pinned repos the base is
 `BASE_BRANCH` (`...|done|project`), else `develop` (`...|done|default`). `BASE_BRANCH` is read when
-Epic Gen first resolves the base; the persisted answer is reused after that. An invalid
-`BASE_BRANCH` is ignored. A repo listed in `REPO_ENV_BRANCHES` (an environment repo, whose
+Epic Gen first resolves the base; the persisted answer is reused after that. A base name follows
+the directive checker's rule (lowercase letters, digits and `. _ / -`, at most 99 characters): an
+explicit base that breaks it, or a `BASE_BRANCH` with an uppercase letter or over 99 characters
+when no base is explicit, fails with `BASE_BRANCH_INVALID`, and an `origin/HEAD` target of that
+kind resolves to nothing. Any other invalid `BASE_BRANCH` is ignored. A repo listed in `REPO_ENV_BRANCHES` (an environment repo, whose
 branches are environments; `lib/env-branches.sh`, a copy of ticket-auto-pipeline's) is left out
 of the detection and of the check of an explicit base: it gets no epic branch, and its tickets use
 its work branch. When only such repos are pinned, the base is the no-repo answer. Repos that disagree
@@ -2052,7 +2075,7 @@ The router never reasons about content. Phases never mutate state directly (they
 | `PLANNER_IDEA_MAX_LENGTH` | 2000 | Maximum idea length in chars (truncated with warning) |
 | `PLANNER_TSORT_TIMEOUT` | 30 | Seconds before timing out dependency graph sort |
 | `PLANNER_PHASE_TIMEOUT` | 600 | Seconds before timing out a hung phase agent |
-| `PLANNER_REQUIRE_INTENT` | false | When `true`, raw idea strings are refused — `plan` must be given a grill-me intent file |
+| `PLANNER_REQUIRE_INTENT` | false | When `true`, raw idea strings are refused — `plan` must be given a grill-me intent file. With any value, `plan` refuses a one-word argument that looks like a file path (ends in `.md`, or starts with `./`, `../`, `/` or `~/`) when no such file exists: `intent file not found`, not a plan built on the path as the idea (`planner_intent_gate_check_require`) |
 | `PLANNER_CONSENSUS_QUESTION_STOP` | false | When `true` at the first Consensus dispatch, writes the `consensus-questions-v1` marker: Open Questions become owner questions that stop the run before Crosscheck. See [Owner questions stop the run before Crosscheck](#owner-questions-stop-the-run-before-crosscheck) |
 | `PLANNER_OPEN_GAP_OVERLAP` | false | When `true` at the first Specify dispatch, writes the `open-gap-overlap-v1` marker: a must-ask parameter row that only the planner's own notes settle, where the sealed intent left it open, is asked at the Specify stop. See [Open Gaps](#open-gaps-a-guess-the-owner-left-open-is-asked) |
 | `PLANNER_DECISIONS_SECTION` | false | When `true` at a `pre … Crosscheck` dispatch before Crosscheck first starts, writes the `decisions-section-v1` marker: ticket bodies get `## Decisions`, the epic `## Initiative decisions`, and the create gate a counts line. See [Decisions](#decisions-how-each-one-was-settled) |
@@ -2188,6 +2211,15 @@ to look for it (#222).
 scope, `specify.json` is missing or unreadable — an initiative whose Specify ran before
 ticket-planner 0.44.0 has none. Audit the scope by hand, then accept it the same way, or
 re-run Specify.
+
+`CROSSCHECK_FAMILY_MISSING <function>` (blocking) means a check family's function is not defined,
+so that family did not run. Every family ships with the plugin: update or reinstall it, then
+resume.
+
+`CROSSCHECK_FAMILY_ERROR <function> exited <rc> …` (blocking) means a family stopped with an error
+and printed no finding, so it did not finish. The message ends with the first line the family
+wrote to stderr (for example an unset `REPOS_ROOT` or a missing artifacts directory). Fix what it
+names, then resume.
 
 `--accept CODE:"reason"` is **`resume` only**, same restriction as `--create` — a
 finding can only be accepted after Crosscheck has reported it. It is parsed and
@@ -2375,8 +2407,9 @@ violated (never retry).
 
 A question back is never an answer. The script does not touch `state.log`,
 `artifacts/` or the answers round: the open round stays open and its question stays
-pending. When `phase_running` is true a phase is running and the plan may still change;
-say so next to the answer.
+pending. `phase_running` is always `false`: no phase takes a lock, so the script cannot
+tell that a phase is running. The key stays in the object for callers that read it.
+`snapshot_unstable` is the sign that files changed while they were copied.
 
 ## Planned-Entry Gate Dormancy
 

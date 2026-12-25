@@ -30,7 +30,10 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
 fi
 
 audit_ac_testability() {
-  local text="${1:-$(cat)}"
+  # An argument, also an empty one, is the text; standard input is read only
+  # when no argument is given.
+  local text
+  if [ $# -gt 0 ]; then text="$1"; else text=$(cat); fi
 
   VAGUE_AC_COUNT=0
   VAGUE_ACS=""
@@ -64,7 +67,7 @@ audit_ac_testability() {
   # ── Split text into individual AC lines ──────────────────────────────────
   # ACs are typically bullet points: "- ..." or "* ..." or "1. ..." or "AC: ..."
   local ac_lines
-  ac_lines=$(echo "$text" | grep -E '^\s*[-*]|^\s*\d+[.)]|^\s*AC[:]' 2>/dev/null || echo "")
+  ac_lines=$(echo "$text" | grep -E '^\s*[-*]|^\s*[0-9]+[.)]|^\s*AC[:]' 2>/dev/null || echo "")
 
   if [ -z "$ac_lines" ]; then
     # No bullet-separated ACs — treat the whole text as one AC

@@ -195,6 +195,7 @@ class _Base(unittest.TestCase):
         # `assumed-*` row; any other row starts with no outbox.
         _merge_rule.write_assumed(case, self.log_file.parent,
                                   self.tickets / f'{TID}--fix-thing')
+        _merge_rule.write_env(case, self.tickets, TID)
         epic = _merge_rule.epic_values(case) if target == 'epic' else None
         lines = [f'export REPOS_ROOT="{self.tickets}"',
                  'export MERGE_POLICY="{}"'.format('manual' if epic else ''),
@@ -448,6 +449,10 @@ class MergeRuleTableTest(_Base):
                     self.assertIn('|META|pr-auto-merge|skip|'
                                   'MERGE_AUTHORIZATION: '
                                   + _merge_rule.assumed_reason(case), log)
+                if case in _merge_rule.ENV_REASONS and want == 'no':
+                    self.assertIn('|META|pr-auto-merge|skip|'
+                                  'MERGE_AUTHORIZATION: '
+                                  + _merge_rule.ENV_REASONS[case], log)
                 if case in _merge_rule.REPO_UNKNOWN:
                     self.assertIn('|META|pr-auto-merge|skip|'
                                   'MERGE_INPUT_MISSING: repo, ', log)

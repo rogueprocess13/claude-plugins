@@ -1174,7 +1174,7 @@ _pdrv_snap_dir() {
 # Lock files the planner itself takes while a round runs. Exact names only.
 _pdrv_is_lock_path() {
   case "$1" in
-  state.log.lock | state.log.answers-lock | .phase-lock | state.log.answers-lock.d/*) return 0 ;;
+  state.log.lock | state.log.answers-lock | state.log.answers-lock.d/*) return 0 ;;
   esac
   return 1
 }

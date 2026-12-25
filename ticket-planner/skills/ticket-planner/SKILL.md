@@ -438,11 +438,11 @@ that does not use Linear projects is asked once and never again.
 When mode is `plan`:
 
 1. Extract the idea from the second argument.
-2. **PLANNER_REQUIRE_INTENT check.** If `PLANNER_REQUIRE_INTENT=true` and the argument is a raw string (not an existing file), hard stop and direct the user to `/grill-me`.
+2. **Raw idea check.** Source `planner-intent-gate.sh` and run `planner_intent_gate_check_require` on the argument (`PLANNER_REQUIRE_INTENT`; a mistyped file path). Non-zero: report its message and stop.
 3. **Intent file gate (step 0).** If the argument resolves to an existing file:
-   - Source `planner-intent-gate.sh` and run `planner_intent_gate "$path"` **directly** —
+   - Run `planner_intent_gate "$path"` **directly** —
      not inside `$(...)`, which runs in a subshell and loses the values.
-   - On hard stop (exit 1/2/3): report the reason and stop — no state created.
+   - On any non-zero exit: report the reason and stop — no state created.
    - On pass (exit 0): the gate has set and exported `PLANNER_INTENT_READINESS`,
      `PLANNER_INTENT_RECOMMENDATION`, `PLANNER_INTENT_HASH`, `PLANNER_INTENT_PROFILE`
      in the current shell. They must still be set at step 7 (same shell, or
@@ -454,7 +454,7 @@ When mode is `plan`:
 4. Generate an initiative ID: `INIT-$(date +%s)-$(shuf -i 1000-9999 -n 1)` to avoid collision.
 5. Initialize state: `planner_state_init "$INITIATIVE_ID" "$IDEA"`
 6. **Persist the invocation config** — run step 2b now that `$INITIATIVE_ID` exists.
-7. **If an intent file was accepted:** Copy the verified file byte-identically to `${state_dir}/artifacts/intent.md`, then run `planner_intent_capture_brief "$path" "$state_dir"`: a grill-me 0.4.0+ intent's `## Original Brief` replaces `artifacts/idea.txt` verbatim (Discovery reads it); an older intent prints `absent` and changes nothing. Write provenance with `planner_intent_record "$INITIATIVE_ID"` (`META|intent|done|<readiness>,<recommendation>,<hash>`), never by hand: it fails loudly, writing nothing, if a value is empty — then stop and re-run the gate.
+7. **If an intent file was accepted:** Copy the verified file unchanged to `${state_dir}/artifacts/intent.md`, then run `planner_intent_capture_brief "$path" "$state_dir"`: a grill-me 0.4.0+ intent's `## Original Brief` replaces `artifacts/idea.txt` verbatim (Discovery reads it); an older intent prints `absent` and changes nothing. Write provenance with `planner_intent_record "$INITIATIVE_ID"` (`META|intent|done|<readiness>,<recommendation>,<hash>`), never by hand: it fails, writing nothing, on an empty value or a changed copy — then stop and re-run the gate.
 8. Run the dispatch loop (see below). It ends after Crosscheck — `plan` creates nothing in Linear.
 
 ### 4. Resume mode
@@ -679,8 +679,8 @@ For each phase to run:
 4. **Wait for the agent** to complete. The agent writes state log entries itself.
 
 4a. **Post-agent gate.** Before step 5's retry check: after Specify bash records its
-    spec list; a blocking ADR verdict needs a human to accept the ADR out of band,
-    so it halts instead of consuming the retry budget (a no-op for other phases):
+    spec list; a blocking ADR verdict or Epic Gen's project gate needs a person,
+    so it halts instead of consuming the retry budget:
 
     ```bash
     planner_dispatch_gate post "$INITIATIVE_ID" "$PHASE" "$STATE_DIR" || exit $(($? == 3 ? 0 : 1))

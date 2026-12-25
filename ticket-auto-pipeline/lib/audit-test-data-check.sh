@@ -25,7 +25,10 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
 fi
 
 audit_test_data_check() {
-  local text="${1:-$(cat)}"
+  # An argument, also an empty one, is the text; standard input is read only
+  # when no argument is given.
+  local text
+  if [ $# -gt 0 ]; then text="$1"; else text=$(cat); fi
 
   ASSUMPTION_COUNT=0
   ASSUMPTIONS=""

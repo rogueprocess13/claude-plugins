@@ -203,19 +203,6 @@ planner_state_init() {
   local log_file
   log_file=$(planner_state_log "$initiative_id") || return 1
 
-  # Phase concurrency lock — prevent resume during active phase
-  local lock_file="${log_file}.phase-lock"
-  if [ -f "$lock_file" ]; then
-    local lock_pid
-    lock_pid=$(cat "$lock_file" 2>/dev/null)
-    if kill -0 "$lock_pid" 2>/dev/null; then
-      echo "planner-state: phase is already running (PID $lock_pid). Refusing concurrent execution." >&2
-      return 2
-    fi
-    # Stale lock — remove it
-    rm -f "$lock_file"
-  fi
-
   # Check for schema declaration line, not just file existence (P2-44)
   if [ -f "$log_file" ] && grep -q '^[^|]*|META|schema|start|1$' "$log_file" 2>/dev/null; then
     return 0
@@ -401,40 +388,6 @@ planner_phase_position() {
   echo "$((idx + 1))"
 }
 
-# ── Phase concurrency lock ────────────────────────────────────────────────────
-
-# Acquire a phase-level lock to prevent concurrent resume while an agent runs.
-# Usage: planner_phase_lock <initiative_id> <phase>
-# Returns: 0 if lock acquired, 1 if another phase is running.
-planner_phase_lock() {
-  local initiative_id="$1" phase="$2"
-  local lock_file
-  lock_file="$(planner_state_log "$initiative_id").phase-lock"
-
-  if [ -f "$lock_file" ]; then
-    local lock_phase lock_pid
-    lock_phase=$(head -1 "$lock_file" 2>/dev/null | cut -d' ' -f1)
-    lock_pid=$(head -1 "$lock_file" 2>/dev/null | cut -d' ' -f2)
-    if [ -n "$lock_pid" ] && kill -0 "$lock_pid" 2>/dev/null; then
-      echo "planner-state: phase '$lock_phase' is running (PID $lock_pid). Refusing concurrent '$phase'." >&2
-      return 1
-    fi
-    rm -f "$lock_file"
-  fi
-
-  echo "$phase $$" >"$lock_file"
-  return 0
-}
-
-# Release the phase concurrency lock.
-# Usage: planner_phase_unlock <initiative_id>
-planner_phase_unlock() {
-  local initiative_id="$1"
-  local lock_file
-  lock_file="$(planner_state_log "$initiative_id").phase-lock"
-  rm -f "$lock_file"
-}
-
 # ── Position derivation ────────────────────────────────────────────────────────
 
 # Derive the current phase from the state log.
@@ -462,7 +415,7 @@ planner_position_derive() {
   # We walk the log in reverse to find the most recently completed phase.
   local last_completed=""
   local last_started=""
-  local line phase status
+  local line phase status epic_directive_failed=0
 
   while IFS='|' read -r _iso phase _step status _msg; do
     # Skip META lines
@@ -473,6 +426,27 @@ planner_position_derive() {
     # phase's: reading it as one would advance past a Crosscheck that
     # crashed in a later check family.
     [ "$_step" = "testdata-synth" ] && continue
+    # Epic Gen's project gate logs `EpicGen|project|done` or
+    # `EpicGen|project|skip` before the epic is created. That line is the
+    # gate's, not the phase's: reading it as one would advance to TicketGen
+    # past an epic create that failed or never finished.
+    if [ "$phase" = "EpicGen" ] && [ "$_step" = "project" ] &&
+      { [ "$status" = "done" ] || [ "$status" = "skip" ]; }; then
+      continue
+    fi
+
+    # Epic Gen writes `create|done` before its Branch Directive step, which
+    # also writes the epic manifest. When the latest line of the log's last
+    # phase is that step's `fail`, Epic Gen failed: its earlier done lines do
+    # not complete it, so the directive is written on resume.
+    if [ "$phase" = "EpicGen" ] && [ "$_step" = "branch-directive" ] &&
+      [ "$status" = "fail" ] && [ -z "$last_started" ]; then
+      epic_directive_failed=1
+    fi
+    if [ "$epic_directive_failed" = 1 ] && [ "$phase" = "EpicGen" ] &&
+      { [ "$status" = "done" ] || [ "$status" = "skip" ]; }; then
+      continue
+    fi
 
     # A failed phase has not completed — treat it like an incomplete start
     # so that the router re-runs it rather than advancing past it.
