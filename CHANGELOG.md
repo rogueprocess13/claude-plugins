@@ -17,6 +17,14 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.230.1 (2026-12-25) — two unread constants removed
+
+With fleet-controller 0.146.1. No behaviour change. After 0.230.0 nothing
+read `_MERGE_REVIEWED_UNRECORDED` (`lib/branch-resolve.sh`) or fleetd's
+`REVIEWED_UNRECORDED_ACTION` (`orchestration.py`): a log with no reviewed
+commit that counts is always `REVIEWED_COMMIT_UNRECORDED`, back to review.
+Both are gone, and `test-reviewed-commit.sh` no longer checks the bash one.
+
 ## 0.230.0 (2026-12-25) — a pull request with no reviewed commit is never merged
 
 With fleet-controller 0.146.0. Task 6.8 of merge-at-reviewed-commit: the
