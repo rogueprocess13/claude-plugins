@@ -75,21 +75,16 @@ TICKET_ID=""
 SPAWNED_BY=""
 for f in $(ls -t "$SCRATCH"/ticket-auto-*-spawn-meta.txt 2>/dev/null || true); do
   [ -f "$f" ] || continue
-  _phase="" _log="" _sid="" _by="" _closed=""
+  _phase="" _log="" _sid="" _by=""
   while IFS='=' read -r key val; do
     case "$key" in
     PHASE) _phase="$val" ;;
     LOG_FILE) _log="$val" ;;
     SESSION_ID) _sid="$val" ;;
     SPAWNED_BY) _by="$val" ;;
-    CLOSED) _closed="$val" ;;
     esac
   done <"$f"
   if [ "$_sid" = "$SESSION_ID" ]; then
-    # A router spawn that spawn_agent_post closed (the last CLOSED= is 1) is
-    # no live spawn: a subagent that stops after it is counted to no phase.
-    # fleetd's Stop is left alone: its bracket may close before the Stop.
-    [ "$_closed" = "1" ] && [ "$_by" != "fleetd" ] && exit 0
     PHASE="$_phase"
     LOG_FILE="$_log"
     SPAWNED_BY="$_by"
