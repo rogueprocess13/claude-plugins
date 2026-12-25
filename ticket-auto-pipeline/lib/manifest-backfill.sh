@@ -182,8 +182,12 @@ for log_file in "$LOG_DIR"/*-pipeline.log; do
     continue
   fi
 
-  if [ -n "$live_state" ]; then
-    set_ticket_stage "$tid" "$live_state" 2>/dev/null || true
+  # The fields come first and `stage` last: `stage` is what a later run
+  # skips on, so a ticket whose fields were not written is seeded again.
+  if ! backfill_ticket_fields "$tid" "$live_type" "$live_init" "$live_blocked_by" "$live_flags" 2>/dev/null; then
+    echo "$tid: FAIL (type, initiative, blocked_by and flags were not written; nothing else was — run again)"
+    failed=$((failed + 1))
+    continue
   fi
   seeded_provenance="<none>"
   if [ "$live_approved" = "true" ]; then
@@ -195,7 +199,9 @@ for log_file in "$LOG_DIR"/*-pipeline.log; do
       live_approved="true-not-seeded"
     fi
   fi
-  backfill_ticket_fields "$tid" "$live_type" "$live_init" "$live_blocked_by" "$live_flags" 2>/dev/null || true
+  if [ -n "$live_state" ]; then
+    set_ticket_stage "$tid" "$live_state" 2>/dev/null || true
+  fi
 
   echo "$tid: SEEDED stage=${live_state:-<none>} approved=${live_approved} provenance=${seeded_provenance} type=${live_type:-<none>} initiative=${live_init:-<none>} blocked_by=$live_blocked_by flags=$live_flags"
   seeded=$((seeded + 1))
