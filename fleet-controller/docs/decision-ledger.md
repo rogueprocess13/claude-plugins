@@ -376,14 +376,18 @@ python3 -m fleetd.ledger show --root DIR --ticket T --type TYPE --scheme S --con
   record leaves one); at most 20 are listed. An `ext.blobs` that is not a
   list of sha256 names is `WARN blob-list-malformed`. `show` does not
   read the copies.
-- `show` prints the latest decision for exactly that ticket, type, scheme
-  and content id as one JSON line, exit 0. Exit 1: none. Exit 3: the
+- `show` prints the latest `decision` or `policy` record for exactly that
+  ticket, type, scheme and content id that no `revoke` record names, as
+  one JSON line, exit 0. It does not say that the record stands: the
+  rules of `find_decision` (a policy record is not a person's decision, a
+  later "no" for any content, a decision that does not agree with its
+  request) are not applied. Exit 1: no such record. Exit 3: the
   ledger does not verify up to its head; the fault goes to stderr and no
   decision is printed. `show` uses the records up to the head and
   ignores what follows. So damage after the head's record (a torn
   tail, a broken record) does not change `show`'s exit code: it answers
   0 or 1 as usual, while `verify` exits 3 for the same ledger.
-- **Exit 1 means "no decision" and nothing else.** An error nobody
+- **Exit 1 means "no such record" and nothing else.** An error nobody
   expected is exit 3 with one stderr line that names the error's type,
   never a traceback and never exit 1.
 - Both print one stderr line for a cooperative ledger: "cooperative
@@ -457,8 +461,10 @@ file over 1 MiB, a file whose size or modification time changes during
 the read, a plan with no file, more than 512 files or 8 directory
 levels, a file name that is not UTF-8 or holds a control character
 (C0, C1), a soft hyphen, a bidirectional mark or a zero-width character
-(`bad-name`; the pipeline creates no such name), a `## ` heading twice
-or inside a code fence in `notes.md`, more than one Regression Risk
+(`bad-name`; the pipeline creates no such name), a `## ` heading twice,
+inside a code fence, or with a name that is empty, not UTF-8 or holds a
+control character (so also a CRLF line ending) in `notes.md`, more than
+one Regression Risk
 section, an unknown type or scheme, wrong sources. `CONTENT_TOO_LARGE_TO_SHOW`: the display text
 is over 256 KiB; no request is made for content a person cannot be shown
 whole. A refusal has no id, no record and no copy.
@@ -494,12 +500,27 @@ functions themselves are later phases.
   not hashed, not stored and not shown. So adding, removing, moving or
   renaming such a section changes the id (also a space added at the end
   of the heading line), and a change of its text does not. The name
-  must be exact: `## session log`, `## Session Log Extra` and a heading
-  with a tab after `##` are ordinary sections, text included. Lines
+  must be exact: `## session log` and `## Session Log Extra` are
+  ordinary sections, text included. A section starts only at a line
+  that begins with `## ` (two `#`, then a space). A line with a tab
+  after `##` starts none: the line and the text under it belong to the
+  section before it. So `##<TAB>Session Log` is not left out, and a
+  `##<TAB>` line after `## Session Log` or `## Review Notes` is part of
+  that section's text, which is not hashed and not shown, although
+  another Markdown reader takes it for a heading. Lines
   inside the two sections that look like headings (`### `, an indented
-  `## `, a fence, a `**Key:**` line) are not refused: a read of 222
+  `## `, a `##` with a tab, a fence, a `**Key:**` line) are not
+  refused: a read of 222
   real `notes.md` files found such lines in all 203 of their two
   sections.
+- **Line endings.** Lines are split at `\n` only. In a `notes.md` with
+  CRLF line endings every `## ` heading name ends in a carriage return,
+  which is a control character: `CONTENT_UNREADABLE`
+  (`heading-not-text`), for every type that reads `notes.md` sections.
+  In a `simple-fix.md` with CRLF line endings no section has the name
+  `Completion Checklist`, so the tick rule below is not applied and the
+  file is hashed raw: a box ticked later changes the id. The pipeline
+  writes both files with `\n`.
   **What follows from it:** the text of these two sections is never
   approved content. A program that reads `notes.md` by another rule
   than this section finder can take a line there for something else;
@@ -749,6 +770,9 @@ fails names the refusal, and a refused call writes nothing.
 | 9 | `compute` can compute the content now | `CONTENT_UNREADABLE` |
 | 10 | that id equals the request's | `CONTENT_CHANGED` |
 
+- **Check 6 is made again after check 10**, with the clock alone: check 9
+  takes time and the record's time is read at the write, so without it a
+  decision could get a time after `expires` and stand for nothing.
 - **Authorisation is first.** A caller who is not authorised gets
   `NOT_AUTHORISED` with no detail for a request in any state and for one
   that does not exist. For an unknown request `authorise` is asked with
@@ -851,7 +875,7 @@ its last record, so a clock set back after a later record does not open
 an expired request again; the next record then carries
 `ext.clock_back`. One bound: when the last record is more than 24 hours
 ahead of the clock, the clock is used and `ledger-clock-ahead` is
-logged, so one record written under a wrong forward clock does not
+logged (one line per writer and last record), so one record written under a wrong forward clock does not
 expire every later request. Limits:
 
 - With no record after the expiry, a clock set back makes the request
@@ -894,7 +918,10 @@ it adds only the start checks and a health row, and records nothing.
   missing, unreadable, a link, or has no usable line: "no minimum"),
   `CONTROL_FACTS_ROOT_STALE` (`FLEET_SCRIPT_ROOT` is set and the root has
   no regular `lib/control-facts.sh`, or its `pipeline-version` is missing
-  or below the minimum). Until slice 3 ships `lib/control-facts.sh`, the
+  or below the minimum), `CONTROL_FACTS_START_NOT_SEEN` (fleetd's own
+  command line does not hold `fleetd/__main__.py`, so `approve.sh` would
+  not see it: start it through `bin/fleetd-start.sh`; checked by fleetd's
+  start only, not by `fleet-env-check.sh`). Until slice 3 ships `lib/control-facts.sh`, the
   flag cannot be on together with a script root.
 - **Home copy.** With the flag on, fleetd compares
   `~/.claude/skills/lib/control-facts.sh` with the installed pipeline's

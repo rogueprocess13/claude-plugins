@@ -1190,6 +1190,50 @@ class Time(Base):
         self.assertIn('ledger-clock-ahead', self.logs[0])
         self.assertIn(lf.format_ts(START + 30 * 24 * HOUR), self.logs[0])
 
+    def test_a_decision_is_never_written_after_the_expiry(self):
+        # The clock moves while the content is read again: the record's
+        # time would be after `expires`, and such a record stands for
+        # nothing.
+        request = self.asked(ttl=HOUR)
+        compute = self.compute()
+
+        def slow():
+            found = compute()
+            self.clock.now = START + HOUR + 1
+            return found
+
+        self.clock.now = START + HOUR - 1
+        before = self.ledger.seq
+        self.refused(self.decide(request, compute=slow), dc.REQUEST_EXPIRED)
+        self.assertEqual(self.ledger.seq, before)
+        # One that ends in time is written, and agrees with its request.
+        self.clock.now = START + HOUR - 1
+        made = self.decide(request)
+        self.assertTrue(made.ok, made.code)
+        self.assertTrue(dc._tied(self.ledger.index, made.record))
+
+    def test_the_clock_ahead_line_is_written_once_per_last_record(self):
+        for ticket in ('TST-2', 'TST-3', 'TST-4'):
+            self.plan(ticket)
+            self.asked(ticket=ticket)
+        self.clock.now = START + 30 * 24 * HOUR
+        self.plan('TST-5')
+        self.asked(ticket='TST-5')
+        self.clock.now = START + 60
+        for _ in range(10):
+            code, views = dc.open_requests(self.ledger, [TYPE])
+            self.assertEqual((code, len(views)), (dc.OK, 4))
+        self.assertEqual(len(self.logs), 1, self.logs)
+        # A later record further ahead is another line.
+        self.clock.now = START + 60 * 24 * HOUR
+        self.plan('TST-6')
+        self.asked(ticket='TST-6')
+        self.clock.now = START + 60
+        dc.open_requests(self.ledger, [TYPE])
+        dc.open_requests(self.ledger, [TYPE])
+        self.assertEqual(len(self.logs), 2, self.logs)
+        self.assertIn(lf.format_ts(START + 60 * 24 * HOUR), self.logs[1])
+
     def test_the_bound_is_exactly_24_hours(self):
         self.assertEqual(dc.CLOCK_AHEAD_BOUND_SECS, 24 * HOUR)
         for ahead, expired in ((24 * HOUR, True), (24 * HOUR + 1, False)):

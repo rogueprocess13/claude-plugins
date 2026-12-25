@@ -6,7 +6,14 @@
 #
 # Usage: pr-set-merge.sh --log-file L --pr OWNER/REPO:N [--head BRANCH]
 #                        [--integration BRANCH] [--dry-run]
-#                        [--control OWNER/REPO:N,... [--base BRANCH]] <TICKET-ID>
+#                        [--control OWNER/REPO:N,... [--base BRANCH]]
+#                        [--env ENV] [--source SOURCE] <TICKET-ID>
+#
+# The base a pull request must have is its repo's branch for the ticket:
+# repo_branch_for_ticket (lib/env-branches.sh) over the recorded base, the
+# record's source= and env= (--source and --env win over the record), so an
+# environment repo of REPO_ENV_BRANCHES goes into its own branch. With no
+# environment repo that is the recorded base for every pull request.
 #
 # Two repositories cannot be merged in one step, so this can be repeated:
 #   1. read every pull request of the set from GitHub (pr-set.sh list).
@@ -87,7 +94,7 @@ _PSM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$_PSM_DIR/manifest-read.sh"
 
 _psm_usage() {
-  echo "Usage: pr-set-merge.sh --log-file L --pr OWNER/REPO:N [--head B] [--integration B] [--dry-run] [--control LIST [--base B]] <TICKET-ID>" >&2
+  echo "Usage: pr-set-merge.sh --log-file L --pr OWNER/REPO:N [--head B] [--integration B] [--dry-run] [--control LIST [--base B]] [--env E] [--source S] <TICKET-ID>" >&2
   exit 2
 }
 # _psm_out <result> <reason> <rc>
@@ -98,13 +105,14 @@ _psm_out() {
 _psm_gh() { GH_PROMPT_DISABLED=1 GH_PAGER=cat gh "$@" </dev/null; }
 
 _psm_log="" _psm_pr="" _psm_head="" _psm_int="" _psm_dry=0 _psm_tid="" _psm_control="" _psm_bind=""
+_psm_env_arg="" _psm_src_arg="" _psm_env_set=0 _psm_src_set=0
 while [ $# -gt 0 ]; do
   case "$1" in
   --dry-run)
     _psm_dry=1
     shift
     ;;
-  --log-file | --pr | --head | --integration | --control | --base)
+  --log-file | --pr | --head | --integration | --control | --base | --env | --source)
     [ $# -ge 2 ] || _psm_usage
     case "$1" in
     --log-file) _psm_log="$2" ;;
@@ -112,6 +120,8 @@ while [ $# -gt 0 ]; do
     --head) _psm_head="$2" ;;
     --integration) _psm_int="$2" ;;
     --base) _psm_bind="$2" ;;
+    --env) _psm_env_arg="$2" _psm_env_set=1 ;;
+    --source) _psm_src_arg="$2" _psm_src_set=1 ;;
     --control)
       [ -n "$2" ] || _psm_usage
       _psm_control="${2,,}"
@@ -167,6 +177,18 @@ fi
 _psm_want="${_psm_want:-$_psm_head}"
 [ -n "$_psm_want" ] || _psm_out blocked "no ticket branch recorded" 3
 [ -n "$_psm_base" ] || _psm_out blocked "no base branch recorded" 3
+_psm_src=$(sed -n 's/^source=//p' <<<"$_psm_ctx" | head -1)
+_psm_env=$(sed -n 's/^env=//p' <<<"$_psm_ctx" | head -1)
+[ "$_psm_src_set" = 0 ] || _psm_src="$_psm_src_arg"
+[ "$_psm_env_set" = 0 ] || _psm_env="$_psm_env_arg"
+# shellcheck source=env-branches.sh
+declare -f repo_branch_for_ticket >/dev/null 2>&1 || source "$_PSM_DIR/env-branches.sh"
+env_branches_parse
+# _psm_expected <owner/repo> — the base this repo's pull request must have.
+_psm_expected() {
+  repo_branch_for_ticket "$1" --base "$_psm_base" --source "$_psm_src" --env "$_psm_env" ||
+    printf '%s\n' "$_psm_base"
+}
 
 # shellcheck source=branch-resolve.sh
 source "$_PSM_DIR/branch-resolve.sh"
@@ -230,11 +252,12 @@ _psm_todo=""
 while IFS=$'\t' read -r _psm_r _psm_n _psm_st _psm_b _psm_h _; do
   [ "$_psm_st" = OPEN ] || continue
   _psm_why=""
+  _psm_exp=$(_psm_expected "$_psm_r")
   if [ -n "$_psm_int" ] && [ "$_psm_h" = "$_psm_int" ]; then
     _psm_why="it is an integration pull request"
   elif [ "$_psm_h" != "$_psm_want" ]; then
     _psm_why="its head is not the ticket branch"
-  elif [ "$_psm_b" != "$_psm_base" ]; then
+  elif [ "$_psm_b" != "$_psm_exp" ]; then
     _psm_why="its base is not the base recorded for the ticket"
   elif [ "$_MERGE_CF" != off ] && { [ "$_MERGE_CF" != ok ] || ! _merge_cf_pr_listed "$_psm_r" "$_psm_n"; }; then
     _psm_why="it is not in fleetd's verified set (PR_UNVERIFIED)"
@@ -269,7 +292,7 @@ while IFS=$'\t' read -r _psm_r _psm_n _psm_st _psm_b _psm_h _; do
         _psm_out blocked "REVIEWED_BASE_MOVED: $_psm_r#$_psm_n: its base is not the one that was reviewed; review it again$_psm_in" 6
       elif [ "$_psm_rv" != ok ]; then
         _psm_out blocked "REVIEWED_HEAD_MOVED: $_psm_r#$_psm_n: its head commit is not the one that was reviewed; review it again$_psm_in" 6
-      elif [ "$_psm_b" != "$_psm_base" ]; then
+      elif [ "$_psm_b" != "$_psm_exp" ]; then
         _psm_why="its base is not the base recorded for the ticket"
       else
         _psm_why=$(_psm_checks "$_psm_r" "$_psm_n")
@@ -283,7 +306,7 @@ while IFS=$'\t' read -r _psm_r _psm_n _psm_st _psm_b _psm_h _; do
     esac
   fi
   [ -z "$_psm_why" ] || _psm_out blocked "$_psm_r#$_psm_n: $_psm_why$_psm_in" 3
-  _psm_todo+="$_psm_r"$'\t'"$_psm_n"$'\t'"$_psm_sha"$'\n'
+  _psm_todo+="$_psm_r"$'\t'"$_psm_n"$'\t'"$_psm_sha"$'\t'"$_psm_exp"$'\n'
 done <<<"$_psm_set"
 
 _psm_rc=0
@@ -335,18 +358,18 @@ _psm_diffs |
 [ "$_psm_rc" = 0 ] || _psm_out blocked "a diff has conflict markers or could not be read$_psm_in" 3
 
 if [ -n "$_psm_control" ]; then
-  while IFS=$'\t' read -r _psm_r _psm_n _psm_sha; do
-    [ -z "$_psm_r" ] || echo "SET_PR=$_psm_r $_psm_n $_psm_sha $_psm_base"
+  while IFS=$'\t' read -r _psm_r _psm_n _psm_sha _psm_exp; do
+    [ -z "$_psm_r" ] || echo "SET_PR=$_psm_r $_psm_n $_psm_sha $_psm_exp"
   done <<<"$_psm_todo"
   _psm_dry=1
 fi
 [ "$_psm_dry" = 0 ] || _psm_out merged "dry-run: would merge $_psm_open$_psm_in" 0
 
 # 3. Merge. What is in is named as it goes, so a failure can say it.
-while IFS=$'\t' read -r _psm_r _psm_n _psm_sha; do
+while IFS=$'\t' read -r _psm_r _psm_n _psm_sha _psm_exp; do
   [ -n "$_psm_r" ] || continue
   IFS=$'\t' read -r _ _psm_now _psm_b <<<"$(_psm_state "$_psm_r" "$_psm_n")"
-  [ "$_psm_now $_psm_b" = "$_psm_sha $_psm_base" ] ||
+  [ "$_psm_now $_psm_b" = "$_psm_sha $_psm_exp" ] ||
     _psm_out failed "$_psm_r#$_psm_n changed during the merge; merged: ${_psm_merged:-none}; not merged: $_psm_open" 4
   if ! _psm_gh api "repos/$_psm_r/pulls/$_psm_n/merge" -X PUT -f merge_method=squash -f sha="$_psm_sha" >/dev/null 2>&1; then
     _psm_out failed "the merge of $_psm_r#$_psm_n failed; merged: ${_psm_merged:-none}; not merged: $_psm_open" 4

@@ -9,9 +9,10 @@
 
 set -eo pipefail
 
-# Tokenize a string: lowercase, strip punctuation, split on whitespace, de-duplicate
+# Tokenize a string: lowercase, strip punctuation, split on whitespace, de-duplicate.
+# No word left is an empty set, not a failure (the script runs under set -e).
 _tokenize() {
-  echo "$1" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9[:space:]]//g' | tr -s '[:space:]' '\n' | sort -u | grep -v '^$'
+  echo "$1" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9[:space:]]//g' | tr -s '[:space:]' '\n' | sort -u | grep -v '^$' || true
 }
 
 audit_title_similarity() {
@@ -22,11 +23,8 @@ audit_title_similarity() {
   set1=$(_tokenize "$title1")
   set2=$(_tokenize "$title2")
 
-  if [ -z "$set1" ] && [ -z "$set2" ]; then
-    echo "100"
-    return 0
-  fi
-
+  # A title with no word (empty, only punctuation, no Latin letter or digit)
+  # has nothing to compare: 0, also when both titles are like that.
   if [ -z "$set1" ] || [ -z "$set2" ]; then
     echo "0"
     return 0

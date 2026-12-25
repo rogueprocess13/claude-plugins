@@ -1275,6 +1275,36 @@ if command -v timeout >/dev/null 2>&1 && mkfifo "$TMP/never" 2>/dev/null; then
 else
   echo "  SKIP time limit (no timeout or mkfifo on this host)"
 fi
+# An index that never answers a read (a FIFO where the index is): the copy
+# has the limit too. The whole call runs under an outer limit, so a copy
+# with no limit fails this case and does not hang the test.
+HI="$TMP/h-index"
+_tree_repo "$HI"
+rm -f "$HI/.git/index"
+if command -v timeout >/dev/null 2>&1 && mkfifo "$HI/.git/index" 2>/dev/null; then
+  export TMPDIR="$TMP/private tmp"
+  t0=$(date +%s)
+  hi_err=$(timeout -k 2 20 bash -c 'source "$1"; CONTROL_GIT_TIME_LIMIT=2; control_git "$2" status --porcelain' _ "$LIB_DIR/control-git.sh" "$HI" 2>&1 >/dev/null)
+  hi=$?
+  took=$(($(date +%s) - t0))
+  left=$(ls -A "$TMPDIR" | tr '\n' ' ')
+  unset TMPDIR
+  # Let a copy that still waits (the fault) end.
+  (exec 9<>"$HI/.git/index") 2>/dev/null
+  rm -f "$HI/.git/index"
+  case "$hi|$hi_err" in
+  "125|control_git: not read: status reads the working tree"*"time limit of 2 seconds")
+    if [ "$took" -le 15 ] && [ -z "$left" ]; then
+      pass "an index that never answers a read: the copy stops at the limit with exit 125 and one stderr line, no copy left"
+    else
+      fail "index copy time limit" "took ${took}s left=[$left]"
+    fi
+    ;;
+  *) fail "index copy time limit" "rc=$hi took=${took}s err=[$hi_err]" ;;
+  esac
+else
+  echo "  SKIP index copy time limit (no timeout or mkfifo on this host)"
+fi
 
 # ── E. A lib file with no control-git.sh beside it fails closed ────────────
 echo "E. missing control-git.sh"

@@ -147,7 +147,9 @@ _AM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # --log-demoted path runs plog.sh, which reads it (merge-check never logs).
 # lib/tests/test-auto-merge-env-diff.sh fails when one of those files starts
 # to read a name that is not in this list.
-_AM_ENV_NAMES="REPOS_ROOT UAT_URL BASE_BRANCH INTEGRATION_BRANCH TICKET_BRANCH UAT_POLICY AUTONOMY MERGE_POLICY TAP_LOG TICKET_ID"
+# BRANCH_SOURCE and TICKET_ENV (0.228.0): env-branches.sh, through
+# branch-resolve.sh, picks each repo's base from them (environment-branches).
+_AM_ENV_NAMES="REPOS_ROOT UAT_URL BASE_BRANCH INTEGRATION_BRANCH TICKET_BRANCH UAT_POLICY AUTONOMY MERGE_POLICY TAP_LOG TICKET_ID BRANCH_SOURCE TICKET_ENV CLAUDE_PLUGIN_ROOT"
 
 _am_usage() {
   echo "Usage: auto-merge.sh [--complexity C] [--autonomy A] [--merge-policy P] [--integration-branch B] [--env-file F] [--dry-run] [--set-only] <TICKET-ID> <LOG-FILE>" >&2
@@ -304,6 +306,17 @@ _am_epic_line() {
 _am_out() {
   echo "AUTO_MERGE=$1"
   echo "AUTO_MERGE_REASON=$2"
+}
+
+# _am_env_tickets <tid> [<owner/repo>#<n>] — after a merge (never a dry
+# run): the held environment tickets of a merge into an environment repo's
+# work branch (environment-branches D5, lib/env-tickets.sh). Bounded; its
+# result changes nothing here.
+_am_env_tickets() {
+  local args=()
+  [ -n "$_AM_LOG" ] && [ -f "$_AM_DIR/env-tickets.sh" ] || return 0
+  [ -z "${2:-}" ] || args=(--pr "$2")
+  timeout 120 bash "$_AM_DIR/env-tickets.sh" run "$1" --log-file "$_AM_LOG" "${args[@]}" >&2 </dev/null || true
 }
 
 # _am_last_msg <log> <prefix> — field 5.. of the last line containing prefix.
@@ -589,6 +602,7 @@ main() {
           _am_epic_line "$epic"
           _am_log "done" "$pr_num"
         fi
+        _am_env_tickets "$tid"
       fi
       _am_out merged "$set_reason"
       return 0
@@ -726,6 +740,7 @@ main() {
     [ "$rv" != warn-merge ] || merge_reviewed_warn "$_AM_LOG"
     _am_epic_line "$epic"
     _am_log "done" "$pr_num"
+    _am_env_tickets "$tid" "${repo_name:+${repo_name}#${pr_num}}"
     _am_out merged "merged ${pr_num}"
     return 0
   fi

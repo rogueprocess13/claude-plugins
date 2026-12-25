@@ -1,0 +1,32 @@
+# value	repo	base	source	env	expected   ("-" is empty; expected "-": nothing printed, rc 2)
+-	bom	develop	default	-	develop
+-	cloud-config	develop	default	-	develop
+-	bom	-	default	-	-
+cloud-config=local:demo:uat	bom	develop	default	-	develop
+cloud-config=local:demo:uat	cloud-config	develop	default	-	local
+cloud-config=local:demo:uat	cloud-config	develop	epic-directive	-	local
+cloud-config=local:demo:uat	bom	epic/x	epic-directive	-	epic/x
+cloud-config=local:demo:uat	cloud-config	local	flag	-	local
+cloud-config=local:demo:uat	bom	local	flag	-	local
+cloud-config=local:demo:uat	cloud-config	release/1	flag	demo	release/1
+cloud-config=local:demo:uat	cloud-config	develop	default	demo	demo
+cloud-config=local:demo:uat	cloud-config	develop	default	uat	uat
+cloud-config=local:demo:uat	cloud-config	develop	default	prod	local
+cloud-config=local:demo:uat	bom	develop	default	demo	develop
+cloud-config=local:demo:uat	cloud-config	-	default	-	local
+cloud-config=local:demo:uat	cloud-config	-	flag	-	local
+cloud-config=local:demo:uat	bom	-	default	-	-
+cloud-config=local:demo:uat	Cloud-Config	develop	default	-	local
+cloud-config=local:demo:uat	acme/cloud-config.git	develop	default	-	local
+cloud-config=local:demo:uat	/repos/root/cloud-config/	develop	default	-	local
+cloud-config=local:demo:uat	/repos/root/.worktrees/cloud-config	develop	default	demo	demo
+Cloud-Config=local:demo	cloud-config	develop	default	-	local
+cloud-config=local:demo:uat:prod,platform=local:demo:uat:prod	platform	develop	default	uat	uat
+cloud-config=local:demo:uat:prod,platform=local:demo:uat:prod	cloud-config	develop	default	prod	prod
+cloud-config=local:demo:uat:prod,platform=local:demo:uat:prod	workflows	main	default	prod	main
+cloud-config=local,platform=local:demo	cloud-config	develop	default	-	develop
+cloud-config=local,platform=local:demo	platform	develop	default	-	local
+cloud-config=local:demo,cloud-config=uat:prod	cloud-config	develop	default	-	local
+cloud-config=local:demo,CLOUD-CONFIG=uat:prod	cloud-config	develop	default	demo	demo
+ cloud-config=Local:Demo , 	cloud-config	develop	default	-	Local
+ cloud-config=Local:Demo , 	cloud-config	develop	default	demo	Local

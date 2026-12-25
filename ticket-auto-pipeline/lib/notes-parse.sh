@@ -150,6 +150,9 @@ get_complexity_axes() {
 
 # get_critique_score <ticket-dir>
 # Reads the ## Readiness Critique section's **Score:** value from notes.md.
+# The label is read as get_critique_status reads its own: any case, both
+# bold forms (`**Score:**` and `**Score**:`), `*` and backticks around the
+# value dropped. A value that does not start with a number prints nothing.
 # A re-run appends a second "## Readiness Critique (re-run <date>)" heading
 # rather than replacing the first, so this takes the LAST matching heading
 # (the superseding re-run), not the first.
@@ -174,10 +177,11 @@ get_critique_score() {
   local score
   score=$(tail -n "+$start_line" "$notes_view" 2>/dev/null |
     sed -n '1,/^## /p' |
-    grep '^\*\*Score:' |
+    grep -iE '^\*\*Score(:\*\*|\*\*:)' |
     head -1 |
-    sed 's/.*\*\*Score:\*\* *//' |
-    grep -oP '^[0-9]+' |
+    sed -E 's/^\*\*[Ss][Cc][Oo][Rr][Ee](:\*\*|\*\*:)[[:space:]]*//' |
+    sed -E 's/[*`]//g; s/^[[:space:]]+//' |
+    grep -oE '^[0-9]+' |
     head -1 || true)
 
   if [ -n "$score" ]; then

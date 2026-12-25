@@ -2,8 +2,9 @@
 # test-planner-base-branch.sh — planner-base-branch-config group 2:
 # planner_base_branch_resolve's detection order (develop → origin/HEAD → main →
 # master) on temporary git repos, the explicit-base check, the failure codes,
-# the no-repo-ref default, reuse of a persisted detection, and the
-# argument-parsing check/persist pair.
+# the no-repo-ref default, reuse of a persisted detection, the
+# argument-parsing check/persist pair, and environment repos
+# (REPO_ENV_BRANCHES), which are left out of the detection and the check.
 #
 # Run: bash ticket-planner/lib/tests/test-planner-base-branch.sh
 
@@ -197,6 +198,42 @@ assert_eq "an explicit base still wins" "$(BASE_BRANCH=develop planner_base_bran
 _init INIT-PBNOREF
 assert_eq "no repo-ref → BASE_BRANCH" "$(BASE_BRANCH=trunk planner_base_branch_resolve INIT-PBNOREF)" "trunk"
 assert_contains "no repo-ref source is project" "$(_log INIT-PBNOREF)" "|META|base-branch-source|done|project"
+
+echo "--- environment repos (REPO_ENV_BRANCHES) ---"
+_repo bom main develop
+_repo cloud-config local demo uat prod
+_origin_head cloud-config local
+ENVS='cloud-config=local:demo:uat:prod'
+
+_init INIT-ENVCTL bom cloud-config
+out=$(BASE_BRANCH=develop REPO_ENV_BRANCHES= planner_base_branch_resolve INIT-ENVCTL 2>&1)
+assert_eq "not listed: the two repos disagree → rc 1" "$?" "1"
+assert_contains "not listed: ambiguous, as before" "$out" "BASE_BRANCH_AMBIGUOUS"
+
+_init INIT-ENV bom cloud-config
+out=$(BASE_BRANCH=develop REPO_ENV_BRANCHES="$ENVS" planner_base_branch_resolve INIT-ENV 2>&1)
+assert_eq "bom + listed cloud-config, BASE_BRANCH=develop → develop" "$out" "develop"
+assert_contains "the listed repo is left out of the source line" "$(_log INIT-ENV)" "|META|base-branch-source|done|detected:bom=develop"
+case "$(_log INIT-ENV)" in *BASE_BRANCH_AMBIGUOUS* | *BASE_BRANCH_UNRESOLVED*) fail "no failure line" "found one" ;; *) pass "no failure line" ;; esac
+
+_init INIT-ENVONLY cloud-config
+assert_eq "only the listed repo pinned → the no-repo answer (BASE_BRANCH)" \
+  "$(BASE_BRANCH=develop REPO_ENV_BRANCHES="$ENVS" planner_base_branch_resolve INIT-ENVONLY)" "develop"
+assert_contains "no-repo source is project" "$(_log INIT-ENVONLY)" "|META|base-branch-source|done|project"
+
+_init INIT-ENVEXP bom cloud-config
+planner_config_set INIT-ENVEXP base-branch develop >/dev/null
+out=$(REPO_ENV_BRANCHES="$ENVS" planner_base_branch_resolve INIT-ENVEXP 2>&1)
+assert_eq "explicit develop, listed cloud-config lacks it → develop" "$out" "develop"
+_init INIT-ENVEXPCTL bom cloud-config
+planner_config_set INIT-ENVEXPCTL base-branch develop >/dev/null
+out=$(REPO_ENV_BRANCHES= planner_base_branch_resolve INIT-ENVEXPCTL 2>&1)
+assert_contains "not listed: explicit develop is missing in cloud-config, as before" "$out" "BASE_BRANCH_UNRESOLVED: no base branch for cloud-config=no-develop"
+
+_init INIT-ENVMAL bom cloud-config
+out=$(BASE_BRANCH=develop REPO_ENV_BRANCHES='cloud-config=local' planner_base_branch_resolve INIT-ENVMAL 2>&1)
+assert_contains "a malformed entry is ignored with a warning" "$out" "env-branches: REPO_ENV_BRANCHES entry 'cloud-config=local' ignored: fewer than 2 branches"
+assert_contains "a malformed entry lists nothing" "$out" "BASE_BRANCH_AMBIGUOUS"
 
 echo ""
 echo "Results: ${PASS} passed, ${FAIL} failed"
