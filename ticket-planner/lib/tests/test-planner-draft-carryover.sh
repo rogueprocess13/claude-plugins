@@ -459,6 +459,79 @@ else
   fail "epicgen prompt" "not wired"
 fi
 
+# ── 7. the prior's hash map (remap) ───────────────────────────────────────
+echo "--- 7. remap: which units read as unchanged ---"
+RM="${TMP_ROOT}/remap"
+mkdir -p "$RM"
+printf 'DRAFT-a-schema\tCRE-11\n' >"${RM}/map.tsv"
+# _remap <real-file> <draft-file> <mode> — the remap over the two bodies' own
+# hashes, keys sorted.
+_remap() {
+  local rb db rh dh
+  rb=$(cat "$1")
+  db=$(cat "$2")
+  if [ "$3" = units ]; then
+    rh=$(_dor_unit_hashes "$rb")
+    dh=$(_dor_unit_hashes "$db")
+  else
+    rh=$(_dor_section_hashes "$rb")
+    dh=$(_dor_section_hashes "$db")
+  fi
+  _planner_draft_carryover_remap "$1" "$2" "${RM}/map.tsv" "$3" "$rh" "$dh" | jq -cS .
+}
+_hashes() { if [ "$2" = units ]; then _dor_unit_hashes "$(cat "$1")"; else _dor_section_hashes "$(cat "$1")"; fi | jq -cS .; }
+
+# Equal modulo ids: Alpha names the sibling by its draft id and its real id.
+printf '## Alpha\n\nBlocked by DRAFT-a-schema.\n\n## Beta\n\nStored for 30 days.\n' >"${RM}/draft.md"
+printf '## Alpha\n\nBlocked by CRE-11.\n\n## Beta\n\nStored for 90 days.\n' >"${RM}/real.md"
+got=$(_remap "${RM}/real.md" "${RM}/draft.md" sections)
+want=$(jq -cnS --argjson r "$(_hashes "${RM}/real.md" sections)" --argjson d "$(_hashes "${RM}/draft.md" sections)" \
+  '{Alpha: $r.Alpha, Beta: $d.Beta}')
+if [ "$got" = "$want" ] && [ "$(jq -r '.Alpha == .Beta' <<<"$got")" = false ] &&
+  [ "$(_hashes "${RM}/real.md" sections | jq -r .Alpha)" != "$(_hashes "${RM}/draft.md" sections | jq -r .Alpha)" ]; then
+  pass "a section equal modulo ids gets the real hash; an edited one keeps the draft hash"
+else
+  fail "remap modulo ids" "got $got want $want"
+fi
+
+# The match is on text alone: a real section whose text is another draft
+# section's text is paired, whatever its own key held in the draft.
+printf '## Alpha\n\nFirst text.\n\n## Beta\n\nSecond text.\n' >"${RM}/draft.md"
+printf '## Alpha\n\nSecond text.\n\n## Beta\n\nFirst text.\n' >"${RM}/real.md"
+got=$(_remap "${RM}/real.md" "${RM}/draft.md" sections)
+want=$(_hashes "${RM}/real.md" sections)
+if [ "$got" = "$want" ] && [ "$got" != "$(_hashes "${RM}/draft.md" sections)" ]; then
+  pass "swapped section texts: both keys get the real hash (a text match ignores the draft key)"
+else
+  fail "remap swapped" "got $got want $want"
+fi
+
+# Counts differ: two real criteria become one unit once the real id is
+# rewritten to the draft id, so the rewritten body has one record fewer than
+# the real body. Nothing pairs then: every key keeps the draft hash, also
+# the Summary section, whose text is equal modulo ids.
+printf '## Summary\n\nSee DRAFT-a-schema.\n\n## Acceptance Criteria\n\n- [ ] Runs after DRAFT-a-schema\n- [ ] Runs after CRE-11\n' >"${RM}/draft.md"
+printf '## Summary\n\nSee CRE-11.\n\n## Acceptance Criteria\n\n- [ ] Runs after DRAFT-a-schema\n- [ ] Runs after CRE-11\n' >"${RM}/real.md"
+got=$(_remap "${RM}/real.md" "${RM}/draft.md" units)
+want=$(_hashes "${RM}/draft.md" units)
+if [ "$got" = "$want" ] && [ "$(jq 'length' <<<"$got")" = 3 ]; then
+  pass "record counts differ after the rewrite: the result is the draft hashes, no real hash"
+else
+  fail "remap counts differ" "got $got want $want"
+fi
+# Control: with one criterion the counts agree and Summary pairs.
+printf '## Summary\n\nSee DRAFT-a-schema.\n\n## Acceptance Criteria\n\n- [ ] Runs after DRAFT-a-schema\n' >"${RM}/draft.md"
+printf '## Summary\n\nSee CRE-11.\n\n## Acceptance Criteria\n\n- [ ] Runs after CRE-11\n' >"${RM}/real.md"
+got=$(_remap "${RM}/real.md" "${RM}/draft.md" units)
+rkey=$(_hashes "${RM}/real.md" units | jq -r 'keys[] | select(startswith("Acceptance Criteria/ac:"))')
+if [ "$(jq -r --arg k "$rkey" '.[$k]' <<<"$got")" = "$(_hashes "${RM}/real.md" units | jq -r --arg k "$rkey" '.[$k]')" ] &&
+  [ "$(jq -r .Summary <<<"$got")" = "$(_hashes "${RM}/real.md" units | jq -r .Summary)" ] &&
+  [ "$(jq 'length' <<<"$got")" = 3 ]; then
+  pass "control: equal counts pair Summary and the criterion (under its real key) with their real hashes"
+else
+  fail "remap control" "got $got rkey $rkey"
+fi
+
 echo ""
 echo "=== ${PASS} passed, ${FAIL} failed ==="
 [ "$FAIL" -eq 0 ]
