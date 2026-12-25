@@ -1,7 +1,7 @@
 """
 Regression tests for GitHub #648: fleetd tests must run this checkout's
 `flow.sh`, never the developer's installed `~/.claude/skills` copy, and must
-write nothing under the real `~/.claude/skills`.
+write nothing under the `~/.claude/skills` of the home they start with.
 
 Run:
     python3 -m pytest fleet-controller/fleetd/tests/test_flow_sh_hermetic.py -v
@@ -14,7 +14,6 @@ import os
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -26,9 +25,6 @@ from fleetd import gate_hold, orchestration  # noqa: E402
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 CHECKOUT_FLOW_SH = (REPO_ROOT / 'ticket-auto-pipeline' / 'skills'
                     / 'ticket-flow' / 'flow.sh')
-REAL_SKILLS = Path.home() / '.claude' / 'skills'
-# Ticket ids the fleetd tests drive through flow.sh.
-TEST_TIDS = ('CRE-9', 'TST-71', 'CRE-5')
 
 
 class _Proc:
@@ -112,18 +108,42 @@ class TestFlowPathWithEmptyHome(unittest.TestCase):
         self._assert_checkout(named)
 
 
-class TestNothingWrittenUnderRealSkills(unittest.TestCase):
-    """Stamp check: running the gate-hold tests leaves nothing new under the
-    real `~/.claude/skills` for the ticket ids those tests use."""
+# A flow.sh for the scratch home below: a run of it leaves a file beside it.
+_CANARY_FLOW_SH = ('#!/usr/bin/env bash\n'
+                   ': > "$(dirname "$0")/ran-$$"\nexit 0\n')
 
-    def test_gate_hold_suite_leaves_no_files_in_real_skills(self):
+
+class TestNothingWrittenUnderTheHomeSkills(unittest.TestCase):
+    """Running the gate-hold tests leaves the `~/.claude/skills` of the home
+    they were started with as it was. The home is a scratch folder that
+    holds a `flow.sh`, so the check has something to find on every machine:
+    a test that ran the home copy, or wrote beside it, changes the folder."""
+
+    @staticmethod
+    def _tree(root):
+        seen = {}
+        for dirpath, dirs, files in os.walk(root):
+            for name in dirs + files:
+                path = Path(dirpath) / name
+                info = path.lstat()
+                seen[str(path.relative_to(root))] = (
+                    info.st_mode, info.st_size, info.st_mtime_ns)
+        return seen
+
+    def test_gate_hold_suite_leaves_the_home_skills_as_they_were(self):
         with tempfile.TemporaryDirectory() as tmp:
-            stamp = Path(tmp) / 'stamp'
-            stamp.touch()
-            since = stamp.stat().st_mtime
-            time.sleep(0.05)
+            home = Path(tmp) / 'home'
+            skills = home / '.claude' / 'skills'
+            for sub in ('ticket-flow/locks', 'lib'):
+                (skills / sub).mkdir(parents=True)
+            flow = skills / 'ticket-flow' / 'flow.sh'
+            flow.write_text(_CANARY_FLOW_SH)
+            flow.chmod(0o755)
+            before = self._tree(home)
+            self.assertIn('.claude/skills/ticket-flow/flow.sh', before)
             env = dict(os.environ)
             env.pop('FLEET_TICKET_FLOW_SH', None)
+            env['HOME'] = str(home)
             proc = subprocess.run(
                 [sys.executable, '-m', 'pytest', '-q', '-p',
                  'no:cacheprovider',
@@ -131,18 +151,7 @@ class TestNothingWrittenUnderRealSkills(unittest.TestCase):
                 cwd=str(REPO_ROOT), env=env, capture_output=True,
                 text=True, timeout=300)
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        touched = []
-        for dirpath, _dirs, files in os.walk(REAL_SKILLS):
-            for name in files:
-                if not any(tid in name for tid in TEST_TIDS):
-                    continue
-                path = Path(dirpath) / name
-                try:
-                    if path.lstat().st_mtime >= since:
-                        touched.append(str(path))
-                except OSError:
-                    continue
-        self.assertEqual(touched, [])
+            self.assertEqual(self._tree(home), before)
 
 
 if __name__ == '__main__':
