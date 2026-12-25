@@ -475,11 +475,14 @@ class Sections(unittest.TestCase):
                 found = cid.split_sections(data)
                 self.assertFalse(found.ok)
                 self.assertEqual(found.error, error)
-        for data in (b'## A\r\n', b'## \n', b'##  \t\n', b'## A\x1bB\n',
+        for data in (b'## \r\n', b'## \n', b'##  \t\n', b'## A\x1bB\n',
                      b'## A\x7f\n'):
             with self.subTest(data=data):
                 self.assertEqual(cid.split_sections(data).error,
                                  'heading-not-text')
+        found = cid.split_sections(b'## A\r\n')
+        self.assertEqual((found.ok, found.error),
+                         (False, 'crlf-line-endings'))
 
     def test_a_heading_after_an_open_fence_is_refused(self):
         self.assertEqual(cid.split_sections(b'```\n## A\n').error,
@@ -859,7 +862,20 @@ class PlanNotes(Tree):
     def test_crlf_line_endings(self):
         # Stated in docs/decision-ledger.md, "Line endings".
         self.put(self.ticket_dir, 'notes.md', NOTES.replace(b'\n', b'\r\n'))
-        self.unreadable(self.simple(), 'heading-not-text')
+        self.unreadable(self.simple(), 'crlf-line-endings')
+        self.unreadable(self.openspec(), 'crlf-line-endings')
+        # Only a name that is text but for the one carriage return at its
+        # end has the reason of its own.
+        for data, error in ((b'## A\r\n', 'crlf-line-endings'),
+                            (b'## A \t\r\n', 'crlf-line-endings'),
+                            (b'## A\r \n', 'crlf-line-endings'),
+                            (b'## \r\n', 'heading-not-text'),
+                            (b'## A\rB\r\n', 'heading-not-text'),
+                            (b'## A\r\r\n', 'heading-not-text'),
+                            (b'## \xff\r\n', 'heading-not-text'),
+                            (b'## A\x01\r\n', 'heading-not-text')):
+            with self.subTest(data=data):
+                self.assertEqual(cid.split_sections(data).error, error)
         data = b'## Completion Checklist\r\n- [x] a\r\n'
         self.assertEqual(cid.simple_fix_checklist_exception(data),
                          (data, False))
@@ -898,7 +914,8 @@ class PlanNotes(Tree):
         cases = {
             'duplicate-heading': NOTES + b'\n## Complexity\n\nsimple\n',
             'fenced-heading': NOTES + b'\n```\n## Open Questions\n\nNone\n```\n',
-            'heading-not-text': NOTES + b'\n## A\r\n',
+            'heading-not-text': NOTES + b'\n## A\x01\n',
+            'crlf-line-endings': NOTES + b'\n## A\r\n',
         }
         for error, notes in cases.items():
             with self.subTest(error=error):

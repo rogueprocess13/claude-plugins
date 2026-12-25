@@ -1882,6 +1882,27 @@ class Secrets(_Case):
         self.assertNotIn('ghp_x', facts_mod.several_changes(
             TID, str(h.root)))
 
+    def test_notes_with_crlf_line_endings_are_named(self):
+        """The hold of a plan that cannot be read for this reason says
+        what to change in the file."""
+        crlf = b'# T\r\n\r\n## Complexity\r\n\r\nsimple\r\n'
+        self.assertEqual(facts_mod.notes_line_endings(crlf),
+                         'crlf-line-endings')
+        self.assertEqual(facts_mod.enforce.CRLF_NOTES, cid.CRLF_ENDINGS)
+        for other in (None, b'', b'## A\n', b'## A\x01\n', b'## A\n## A\n'):
+            self.assertEqual(facts_mod.notes_line_endings(other), '')
+        h = self.auto()
+        self.assertEqual(h.sup._facts.plan_detail(TID), '')
+        (h.ticket_dir / 'notes.md').write_bytes(crlf)
+        self.assertEqual(h.sup._facts.plan_detail(TID), 'crlf-line-endings')
+        said = spawn_hold.notice_text(TID, {
+            'code': 'PLAN_UNREADABLE', 'detail': 'crlf-line-endings'})
+        self.assertIn('CRLF line endings', said)
+        self.assertIn('its notes file', said)
+        plain = spawn_hold.notice_text(TID, {
+            'code': 'PLAN_UNREADABLE', 'detail': ''})
+        self.assertNotIn('CRLF', plain)
+
     def test_redact(self):
         for text in ('ghp_' + 'a' * 30, 'xoxb-1-2-abc', 'sk-' + 'a' * 24,
                      'AKIA' + 'A' * 16, 'password: "hunter22"',

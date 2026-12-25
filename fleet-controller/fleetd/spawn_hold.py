@@ -163,6 +163,9 @@ def _enforce_text(row):
         return ('it has no `simple-fix.md` and more than one openspec change, '
                 'so fleetd cannot tell which one is its plan. Remove or '
                 'rename the wrong one')
+    if code == 'PLAN_UNREADABLE' and detail == enforce.CRLF_NOTES:
+        return ('its notes file has CRLF line endings, so fleetd cannot '
+                'tell its sections. Save the file with LF line endings')
     return _ENFORCE_TEXT[code]
 
 

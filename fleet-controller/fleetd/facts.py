@@ -2677,6 +2677,16 @@ def several_changes(tid, repos_root, tickets_root=''):
         if len(names) > 1 else '')
 
 
+def notes_line_endings(notes):
+    """A detail for a plan that cannot be read: `enforce.CRLF_NOTES` when
+    the sections of this notes.md cannot be told because its lines end
+    in CRLF, else ''."""
+    if notes is None:
+        return ''
+    found = cid.split_sections(notes)
+    return enforce.CRLF_NOTES if found.error == cid.CRLF_ENDINGS else ''
+
+
 def other_plan(tid, repos_root, tickets_root=''):
     """What else looks like a plan of a ticket whose plan is
     `simple-fix.md`: the first openspec change named for it, as a cleaned
@@ -6138,8 +6148,9 @@ class Recorder:
     def plan_detail(self, tid):
         """Why its plan cannot be read, when that is known, else ''."""
         try:
-            return several_changes(tid, self._repos_root(tid),
-                                   self._tickets_root(tid))
+            root, tickets = self._repos_root(tid), self._tickets_root(tid)
+            return (several_changes(tid, root, tickets)
+                    or notes_line_endings(read_notes(tid, root, tickets)))
         except Exception:  # noqa: BLE001 - only a word for the notice
             return ''
 

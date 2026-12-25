@@ -466,7 +466,8 @@ U+2060 to U+206F, U+FE00 to U+FE0F, U+FEFF, U+FFF9 to U+FFFB, U+E0000
 to U+E007F, U+E0100 to U+E01EF
 (`bad-name`; the pipeline creates no such name), a `## ` heading twice,
 inside a code fence, or with a name that is empty, not UTF-8 or holds a
-control character (so also a CRLF line ending) in `notes.md`, more than
+control character in `notes.md` (a CRLF line ending too, with the reason
+`crlf-line-endings`), more than
 one Regression Risk
 section, an unknown type or scheme, wrong sources. `CONTENT_TOO_LARGE_TO_SHOW`: the display text
 is over 256 KiB; no request is made for content a person cannot be shown
@@ -531,7 +532,10 @@ functions themselves are later phases.
 - **Line endings.** Lines are split at `\n` only. In a `notes.md` with
   CRLF line endings every `## ` heading name ends in a carriage return,
   which is a control character: `CONTENT_UNREADABLE`
-  (`heading-not-text`), for every type that reads `notes.md` sections.
+  (`crlf-line-endings`; `heading-not-text` when the name holds another
+  control character as well), for every type that reads `notes.md`
+  sections. The notice of a ticket that waits with `PLAN_UNREADABLE` for
+  this reason says to save the file with LF line endings.
   In a `simple-fix.md` with CRLF line endings no section has the name
   `Completion Checklist`, so the tick rule below is not applied and the
   file is hashed raw: a box ticked later changes the id. The pipeline

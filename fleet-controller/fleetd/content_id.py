@@ -279,6 +279,15 @@ def simple_fix_checklist_exception(data):
     return (b''.join(out), True) if applied else (data, False)
 
 
+#: Why `split_sections` refuses a file whose heading lines end in CRLF.
+CRLF_ENDINGS = 'crlf-line-endings'
+
+
+def _heading_text(name):
+    return bool(name) and not any(ord(ch) < 32 or ord(ch) == 127
+                                  for ch in name)
+
+
 def split_sections(data):
     """The `## ` sections of a markdown file, on bytes.
 
@@ -291,7 +300,10 @@ def split_sections(data):
     Refused (`ok` False, `error` says which): a `## ` line inside a code
     fence (`fenced-heading`), the same name twice
     (`duplicate-heading`), a name that is empty, not UTF-8 or holds a
-    control character (`heading-not-text`).
+    control character (`heading-not-text`). A name that is text but for
+    one carriage return at its end, as in a file with CRLF line endings,
+    has a reason of its own (`crlf-line-endings`): it is refused as
+    before, and the reason says what to change in the file.
     """
     lines = data.split(b'\n')
     flags = fence_flags(lines)
@@ -305,9 +317,11 @@ def split_sections(data):
                 name = line[3:].rstrip(b' \t').decode('utf-8')
             except UnicodeDecodeError:
                 return Sections(False, 'heading-not-text', None, None)
-            if not name or any(ord(ch) < 32 or ord(ch) == 127
-                               for ch in name):
-                return Sections(False, 'heading-not-text', None, None)
+            if not _heading_text(name):
+                return Sections(
+                    False, CRLF_ENDINGS if name.endswith('\r')
+                    and _heading_text(name[:-1].rstrip(' \t'))
+                    else 'heading-not-text', None, None)
             if name in names:
                 return Sections(False, 'duplicate-heading', None, None)
             parts.append(b''.join(current))
