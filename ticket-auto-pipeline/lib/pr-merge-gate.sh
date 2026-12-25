@@ -14,12 +14,16 @@
 #      refused the transition → `gate-blocked`). No gh call is made.
 #   1. merge_blocked_reason (lib/branch-resolve.sh) non-empty → the PR is left
 #      for a human (pipeline autonomy, or any epic Merge Policy). The same
-#      function Step 6a and auto-merge.sh use, so the three cannot disagree.
+#      function Step 6a and auto-merge.sh use, so the three cannot disagree
+#      on it. The outcome rule auto-merge.sh and fleetd have for a simple ticket
+#      (`Smooth` only) is not asked here: this step merges a simple ticket whatever its
+#      outcome label.
 #      AUTONOMY / MERGE_POLICY come from the caller's environment (source the
 #      ticket env file first); an empty AUTONOMY does not block (unchanged).
 #      The ticket must also be `simple` (#903): a complex ticket, or one whose
 #      complexity notes.md / $COMPLEXITY cannot tell, is left for a human —
-#      the rule auto-merge.sh applies, so the two merge paths agree. The one
+#      the rule auto-merge.sh applies, so the two merge paths agree on the
+#      class. The one
 #      exception is merge_blocked_reason's own (auto-mode-no-complexity-hold):
 #      a complex ticket in effective mode `auto` whose outcome label is
 #      `Smooth`. This script adds no rule for it; it only passes its log
