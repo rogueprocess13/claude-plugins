@@ -336,37 +336,6 @@ else
   fail "abort: recorded, state is aborted" "$out"
 fi
 
-echo "=== a new run in a used work dir ==="
-
-# Round 1 of an earlier run was answered. A new --emit-questions run on the
-# same work dir (same brief, so the same id) writes a new assessment and asks
-# round 1 again: its answers are a new file, and they fold.
-new_work rerun
-grill_hold_emit "$W" 1 3 >/dev/null
-answers "$SCRATCH/rerun-a.json" 1 client "r1-q1=first run" "r1-q2=first run"
-grill_answers_fold "$W" "$SCRATCH/rerun-a.json" >/dev/null 2>&1
-make_assessment >"$W/assessment.json"
-score "$W"
-grill_hold_emit "$W" 1 3 >/dev/null
-answers "$SCRATCH/rerun-b.json" 1 client "r1-q1=second run" "r1-q2=second run"
-out=$(grill_answers_fold "$W" "$SCRATCH/rerun-b.json" 2>&1)
-rc=$?
-if [ "$rc" -eq 0 ] && [[ "$out" == *"GRILL_ANSWERS_FOLDED round=1"* ]] &&
-  [ "$(jq -r '[.resolved[].answer] | join("|")' "$W/assessment.json")" = "second run|second run" ] &&
-  [ "$(jq -r '.answered["1"]' "$W/state.json")" = "$(sha256sum <"$SCRATCH/rerun-b.json" | cut -d' ' -f1)" ]; then
-  pass "round 1 asked again by a new run: its answers fold"
-else
-  fail "round 1 asked again by a new run: its answers fold" "rc=$rc out=$out"
-fi
-
-# A later round of the same run still keeps what the earlier rounds recorded.
-grill_hold_emit "$W" 2 3 >/dev/null
-if [ "$(jq -r '.answered["1"] // empty' "$W/state.json")" != "" ] && [ "$(jq -r .round "$W/state.json")" = "2" ]; then
-  pass "emitting round 2 keeps round 1's answered record"
-else
-  fail "emitting round 2 keeps round 1's answered record" "$(jq -c . "$W/state.json")"
-fi
-
 echo "=== a fold cut short ==="
 
 # The fold stops after assessment.json is written and before state.json

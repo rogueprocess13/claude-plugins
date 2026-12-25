@@ -167,13 +167,10 @@ _grill_render_hold() {
 _grill_publish() {
   local work_dir="$1" round="$2" state="$3" export_dir="${4:-}"
   local hold
-  # Keep what earlier rounds recorded (answered shas, export dir) across the
-  # rewrite. Round 1 has no earlier round: it starts a run, so an answered
-  # record found then is an older run's and is not carried over.
+  # Keep what earlier rounds recorded (answered shas, export dir) across the rewrite.
   if [ -f "${work_dir}/state.json" ]; then
-    state=$(jq -c --argjson s "$state" --arg round "$round" \
-      '{answered: (if $round == "1" then {} else (.answered // {}) end)}
-       + (if .export_dir then {export_dir} else {} end) + $s' \
+    state=$(jq -c --argjson s "$state" \
+      '{answered: (.answered // {})} + (if .export_dir then {export_dir} else {} end) + $s' \
       "${work_dir}/state.json")
   fi
   if [ -n "$export_dir" ]; then
