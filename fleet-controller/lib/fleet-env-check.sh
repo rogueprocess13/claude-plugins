@@ -589,7 +589,7 @@ if [ -n "$_FEC_SELF_DIR" ] && [ -f "$_FEC_SELF_DIR/lib-sync-check.sh" ]; then
   while IFS='|' read -r _ _ls_plugin _ls_state _ls_rec _ls_inst; do
     case "$_ls_state" in
     ok) _var "LIB_SYNC" "ok" "$_ls_plugin ${_ls_rec:-unknown}" "~/.claude/skills/lib" "" ;;
-    stale) _var "LIB_SYNC" "warn" "$_ls_plugin ${_ls_rec:-unknown}" "~/.claude/skills/lib" "stale: $_ls_inst is installed — start a new session, or let fleetd run one cycle: it re-syncs itself" ;;
+    stale) _var "LIB_SYNC" "warn" "$_ls_plugin ${_ls_rec:-unknown}" "~/.claude/skills/lib" "stale: $_ls_inst is installed — start a new session, or let fleetd run one cycle: it re-syncs itself (not in a two-user deployment: there fleetd syncs nothing, and the worker's next session or run does)" ;;
     esac
   done < <(sed -n '/^LIB_SYNC|/p' <<<"$_ls_out")
 fi

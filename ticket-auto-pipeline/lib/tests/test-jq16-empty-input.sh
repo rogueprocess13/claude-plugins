@@ -162,6 +162,31 @@ test_manifest_write_empty_json_refused() {
     [ "$(cat "$M")" = "$body" ]
 }
 
+# A manifest file with no JSON in it (zero bytes, or only white space) is a
+# failed write: jq prints nothing for it and exits 0, and a blank line written
+# back would report rev 1 with no stage, flags or rev stored.
+test_transition_on_empty_manifest_file_fails() {
+  source "$LIB_DIR/manifest-read.sh"
+  source "$LIB_DIR/manifest-write.sh"
+  local text
+  for text in '' ' ' $'\n'; do
+    _manifest "$text"
+    MANIFEST_TRANSITION_REV=""
+    _rc_is 1 set_ticket_transition T-1 Ready '[]' '' || return 1
+    [ -z "$MANIFEST_TRANSITION_REV" ] && printf '%s' "$text" | cmp -s - "$M" || {
+      echo "rev='$MANIFEST_TRANSITION_REV' file='$(cat "$M")'"
+      return 1
+    }
+  done
+  _manifest ''
+  local out rc=0
+  out=$(bash "$PLUGIN_DIR/skills/ticket-flow/flow.sh" T-1 appraise-start 2>&1) || rc=$?
+  [ "$rc" -eq 1 ] && grep -q 'manifest write failed for T-1' <<<"$out" && ! [ -s logs/T-1-outbox.jsonl ] || {
+    echo "flow.sh rc $rc: $out"
+    return 1
+  }
+}
+
 test_empty_manifest_holds_no_approved_plan() {
   source "$LIB_DIR/manifest-read.sh"
   source "$LIB_DIR/plan-binding.sh"

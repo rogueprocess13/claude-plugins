@@ -81,15 +81,17 @@ except ImportError:  # pragma: no cover - router_step unavailable
     _router_step_mod = None
 
 # Steps whose `run` post-dispatch items fleetd executes on the reap path.
-STEPS = frozenset({'STEP_4', 'STEP_4_5', 'STEP_4_6', 'STEP_5_5'})
+STEPS = frozenset({'STEP_4', 'STEP_4_5', 'STEP_4_6'})
 
 # A step whose items run only when the phase's own decision is this step:
 # the merge and the feedback check follow a passed review, never a WARN.
 ONLY_WHEN_NEXT = {'STEP_4_6': 'STEP_5'}
 
 # Steps followed by the feedback check, and its kind in a record.
-FEEDBACK_STEPS = frozenset({'STEP_4_6', 'STEP_5_5'})
+FEEDBACK_STEPS = frozenset({'STEP_4_6'})
 FEEDBACK_KIND = 'pr_feedback_check'
+# The record's field for the feedback check's notice of a person's comment.
+COMMENT_NOTICE = 'comment_notice'
 FEEDBACK_NAME = 'pr-feedback-check'
 
 # Item kinds run under the lock, and the ones that never are.
@@ -353,6 +355,12 @@ def rereview(record):
     return code, str(value.get('detail') or '')
 
 
+def comment_notice(record):
+    """The pull requests a person commented on, kept in the record by the
+    feedback check, or ''."""
+    return str(record.get(COMMENT_NOTICE) or '')
+
+
 def feedback(record):
     """The feedback check's answer kept in the record, or ''."""
     value = str(record.get('feedback') or '')
@@ -569,6 +577,11 @@ def run_pending(state_dir, record, table, ctx, stage=STAGE_ALL, lib_dir=None,
                 and result.status == orchestration.OK):
             # Kept with the mark, in one write: the route survives a stop.
             record['feedback'] = result.detail
+            if getattr(result, 'code', ''):
+                # A person commented on the pull request: a notice the
+                # supervisor sends once when it settles the record. Never a
+                # route.
+                record[COMMENT_NOTICE] = str(result.code)[:512]
         if (entry.get('kind') == 'auto_merge'
                 and result.status == orchestration.SKIPPED
                 and getattr(result, 'code', '')

@@ -33,19 +33,19 @@ manual	semi-auto	Smooth,Rough	simple	none	pipeline autonomy=manual requires huma
 auto	semi-auto	-	simple	none		
 semi-auto	semi-auto	-	simple	none		
 manual	semi-auto	-	simple	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
--	manual	Smooth	simple	none		
+-	manual	Smooth	simple	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 auto	manual	Smooth	simple	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 semi-auto	manual	Smooth	simple	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 manual	manual	Smooth	simple	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
--	manual	Rough	simple	none		
+-	manual	Rough	simple	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 auto	manual	Rough	simple	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 semi-auto	manual	Rough	simple	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 manual	manual	Rough	simple	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
--	manual	Smooth,Rough	simple	none		
+-	manual	Smooth,Rough	simple	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 auto	manual	Smooth,Rough	simple	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 semi-auto	manual	Smooth,Rough	simple	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 manual	manual	Smooth,Rough	simple	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
--	manual	-	simple	none		
+-	manual	-	simple	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 auto	manual	-	simple	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 semi-auto	manual	-	simple	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 manual	manual	-	simple	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
@@ -97,19 +97,19 @@ manual	semi-auto	Smooth,Rough	complex	none	pipeline autonomy=manual requires hum
 auto	semi-auto	-	complex	none	complex ticket (no merge policy) requires human merge	
 semi-auto	semi-auto	-	complex	none	complex ticket (no merge policy) requires human merge	
 manual	semi-auto	-	complex	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
--	manual	Smooth	complex	none	complex ticket (no merge policy) requires human merge	
+-	manual	Smooth	complex	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 auto	manual	Smooth	complex	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 semi-auto	manual	Smooth	complex	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 manual	manual	Smooth	complex	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
--	manual	Rough	complex	none	complex ticket (no merge policy) requires human merge	
+-	manual	Rough	complex	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 auto	manual	Rough	complex	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 semi-auto	manual	Rough	complex	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 manual	manual	Rough	complex	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
--	manual	Smooth,Rough	complex	none	complex ticket (no merge policy) requires human merge	
+-	manual	Smooth,Rough	complex	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 auto	manual	Smooth,Rough	complex	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 semi-auto	manual	Smooth,Rough	complex	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 manual	manual	Smooth,Rough	complex	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
--	manual	-	complex	none	complex ticket (no merge policy) requires human merge	
+-	manual	-	complex	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 auto	manual	-	complex	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 semi-auto	manual	-	complex	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 manual	manual	-	complex	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
@@ -161,19 +161,19 @@ manual	semi-auto	Smooth,Rough	-	none	pipeline autonomy=manual requires human mer
 auto	semi-auto	-	-	none	ticket complexity unknown requires human merge	
 semi-auto	semi-auto	-	-	none	ticket complexity unknown requires human merge	
 manual	semi-auto	-	-	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
--	manual	Smooth	-	none	ticket complexity unknown requires human merge	
+-	manual	Smooth	-	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 auto	manual	Smooth	-	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 semi-auto	manual	Smooth	-	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 manual	manual	Smooth	-	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
--	manual	Rough	-	none	ticket complexity unknown requires human merge	
+-	manual	Rough	-	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 auto	manual	Rough	-	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 semi-auto	manual	Rough	-	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 manual	manual	Rough	-	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
--	manual	Smooth,Rough	-	none	ticket complexity unknown requires human merge	
+-	manual	Smooth,Rough	-	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 auto	manual	Smooth,Rough	-	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 semi-auto	manual	Smooth,Rough	-	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 manual	manual	Smooth,Rough	-	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
--	manual	-	-	none	ticket complexity unknown requires human merge	
+-	manual	-	-	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 auto	manual	-	-	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 semi-auto	manual	-	-	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 manual	manual	-	-	none	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
@@ -225,19 +225,19 @@ manual	semi-auto	Smooth,Rough	simple	manual	pipeline autonomy=manual requires hu
 auto	semi-auto	-	simple	manual		
 semi-auto	semi-auto	-	simple	manual		
 manual	semi-auto	-	simple	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
--	manual	Smooth	simple	manual	epic Branch Directive Merge Policy: manual requires human merge	epic Branch Directive Merge Policy: manual requires human merge
+-	manual	Smooth	simple	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 auto	manual	Smooth	simple	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 semi-auto	manual	Smooth	simple	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 manual	manual	Smooth	simple	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
--	manual	Rough	simple	manual	epic Branch Directive Merge Policy: manual requires human merge	epic Branch Directive Merge Policy: manual requires human merge
+-	manual	Rough	simple	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 auto	manual	Rough	simple	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 semi-auto	manual	Rough	simple	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 manual	manual	Rough	simple	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
--	manual	Smooth,Rough	simple	manual	epic Branch Directive Merge Policy: manual requires human merge	epic Branch Directive Merge Policy: manual requires human merge
+-	manual	Smooth,Rough	simple	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 auto	manual	Smooth,Rough	simple	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 semi-auto	manual	Smooth,Rough	simple	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 manual	manual	Smooth,Rough	simple	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
--	manual	-	simple	manual	epic Branch Directive Merge Policy: manual requires human merge	epic Branch Directive Merge Policy: manual requires human merge
+-	manual	-	simple	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 auto	manual	-	simple	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 semi-auto	manual	-	simple	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 manual	manual	-	simple	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
@@ -289,19 +289,19 @@ manual	semi-auto	Smooth,Rough	complex	manual	pipeline autonomy=manual requires h
 auto	semi-auto	-	complex	manual	complex ticket (no merge policy) requires human merge	
 semi-auto	semi-auto	-	complex	manual	complex ticket (no merge policy) requires human merge	
 manual	semi-auto	-	complex	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
--	manual	Smooth	complex	manual	epic Branch Directive Merge Policy: manual requires human merge	epic Branch Directive Merge Policy: manual requires human merge
+-	manual	Smooth	complex	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 auto	manual	Smooth	complex	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 semi-auto	manual	Smooth	complex	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 manual	manual	Smooth	complex	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
--	manual	Rough	complex	manual	epic Branch Directive Merge Policy: manual requires human merge	epic Branch Directive Merge Policy: manual requires human merge
+-	manual	Rough	complex	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 auto	manual	Rough	complex	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 semi-auto	manual	Rough	complex	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 manual	manual	Rough	complex	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
--	manual	Smooth,Rough	complex	manual	epic Branch Directive Merge Policy: manual requires human merge	epic Branch Directive Merge Policy: manual requires human merge
+-	manual	Smooth,Rough	complex	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 auto	manual	Smooth,Rough	complex	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 semi-auto	manual	Smooth,Rough	complex	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 manual	manual	Smooth,Rough	complex	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
--	manual	-	complex	manual	epic Branch Directive Merge Policy: manual requires human merge	epic Branch Directive Merge Policy: manual requires human merge
+-	manual	-	complex	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 auto	manual	-	complex	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 semi-auto	manual	-	complex	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 manual	manual	-	complex	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
@@ -353,19 +353,19 @@ manual	semi-auto	Smooth,Rough	-	manual	pipeline autonomy=manual requires human m
 auto	semi-auto	-	-	manual	ticket complexity unknown requires human merge	
 semi-auto	semi-auto	-	-	manual	ticket complexity unknown requires human merge	
 manual	semi-auto	-	-	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
--	manual	Smooth	-	manual	epic Branch Directive Merge Policy: manual requires human merge	epic Branch Directive Merge Policy: manual requires human merge
+-	manual	Smooth	-	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 auto	manual	Smooth	-	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 semi-auto	manual	Smooth	-	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 manual	manual	Smooth	-	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
--	manual	Rough	-	manual	epic Branch Directive Merge Policy: manual requires human merge	epic Branch Directive Merge Policy: manual requires human merge
+-	manual	Rough	-	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 auto	manual	Rough	-	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 semi-auto	manual	Rough	-	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 manual	manual	Rough	-	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
--	manual	Smooth,Rough	-	manual	epic Branch Directive Merge Policy: manual requires human merge	epic Branch Directive Merge Policy: manual requires human merge
+-	manual	Smooth,Rough	-	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 auto	manual	Smooth,Rough	-	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 semi-auto	manual	Smooth,Rough	-	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 manual	manual	Smooth,Rough	-	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
--	manual	-	-	manual	epic Branch Directive Merge Policy: manual requires human merge	epic Branch Directive Merge Policy: manual requires human merge
+-	manual	-	-	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 auto	manual	-	-	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 semi-auto	manual	-	-	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge
 manual	manual	-	-	manual	pipeline autonomy=manual requires human merge	pipeline autonomy=manual requires human merge

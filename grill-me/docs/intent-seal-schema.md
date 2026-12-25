@@ -30,7 +30,7 @@ Fields:
 | **Generated** | ISO 8601 UTC | Timestamp of seal generation |
 | **Content-Hash** | `sha256:` + 64 lowercase hex | SHA-256 hash over the canonicalized byte range |
 
-**Where the values come from (0.7.0+).** `grill_seal_generate <doc> <work_dir>` reads Profile, Readiness, Recommendation and Rounds (`round`) from `<work_dir>/result.json` — the latest `grill_score` output, after any `grill_seal_with_gaps_prepare` downgrade — and stamps Generated itself. Nothing the agent copies reaches the seal. It refuses, and writes nothing, when `result.json` is missing, unparseable, or out of contract (profile id, integer readiness 0–100, a known recommendation, round ≥ 1), or when `assessment.json` in the same directory is at a different round (re-assessed but not re-scored). Before 0.7.0 these values were arguments; such seals verify unchanged, because the verifier only re-hashes the bytes.
+**Where the values come from (0.7.0+).** `grill_seal_generate <doc> <work_dir>` reads Profile, Readiness, Recommendation and Rounds (`round`) from `<work_dir>/result.json` — the latest `grill_score` output, after any `grill_seal_with_gaps_prepare` downgrade — and stamps Generated itself. Nothing the agent copies reaches the seal. It refuses, and writes nothing, when `result.json` is missing, unparseable, or out of contract (profile id, integer readiness 0–100, a known recommendation, round ≥ 1), or when `assessment.json` in the same directory is at a different round (re-assessed but not re-scored). Before 0.7.0 these values were arguments; such seals verify unchanged, because the verifier re-hashes the bytes and reads no value from an argument.
 
 ## Canonicalization rule
 
@@ -52,6 +52,8 @@ The only bytes outside the hashed region are:
 - The `**Content-Hash:**` line itself (the hash cannot cover its own line)
 - Any trailing whitespace/newlines after it (ignored by verification)
 
+Any other text after the `**Content-Hash:**` line is refused: the verifier returns `MISMATCH`, because such text is outside the hash and was not in the sealed file. The generator writes the hash line last, so a seal it wrote is not affected.
+
 ### Trailing whitespace independence
 
 The canonicalization rule ignores trailing whitespace after the `**Content-Hash:**` line. A sealed file with or without trailing newlines after the hash line will verify as `VALID`. This makes the seal robust against editors that normalize final newlines.
@@ -65,7 +67,7 @@ The canonicalization rule ignores trailing whitespace after the `**Content-Hash:
 | 0 | `VALID` | Hash matches, seal intact |
 | 2 | — | File missing or unreadable |
 | 3 | `NO_SEAL` | No `## Intent Seal` block, or malformed `Content-Hash` value |
-| 4 | `MISMATCH` | Recomputed hash does not match the recorded hash |
+| 4 | `MISMATCH` | Recomputed hash does not match the recorded hash, or text other than whitespace follows the `**Content-Hash:**` line |
 
 On success (exit 0), the verifier emits `KEY=value` lines:
 

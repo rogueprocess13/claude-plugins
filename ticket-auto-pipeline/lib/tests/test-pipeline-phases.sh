@@ -71,7 +71,7 @@ test_detect_resume_step_table() {
 test_detect_resume_all_key_steps() {
   local detect_sh="$SKILLS_DIR/ticket-detect-resume/detect-resume.sh"
   [ -f "$detect_sh" ] || return 1
-  local steps=("STEP_1" "STEP_1_5" "STEP_2" "STEP_2_5" "STEP_3_5" "STEP_4" "STEP_4_5" "STEP_4_6" "STEP_5" "STEP_5_5" "STEP_6")
+  local steps=("STEP_1" "STEP_1_5" "STEP_2" "STEP_2_5" "STEP_3_5" "STEP_4" "STEP_4_5" "STEP_4_6" "STEP_5" "STEP_6")
   local missing=""
   for step in "${steps[@]}"; do
     if ! grep -q "$step" "$detect_sh"; then missing="$missing $step"; fi
@@ -421,6 +421,48 @@ test_hb_wrap_callers_use_valid_statuses() {
   }
 }
 
+# The router runs each block in its own Bash call, and shell state (PATH, an
+# exported HB_LOG_FILE) does not carry over. So a block's heartbeat call must
+# resolve and find its log by itself: run the two router blocks that write a
+# gate heartbeat in a fresh shell, with stubs for the scripts around it.
+_router_block_in_fresh_shell() {
+  # _router_block_in_fresh_shell <start pattern> <expected heartbeat text> [with-first-line]
+  local skill_md="$SKILLS_DIR/ticket-auto/SKILL.md" home block rc=0 f
+  home=$(mktemp -d)
+  mkdir -p "$home/.claude/skills/lib"
+  cp "$LIB_DIR/hb-wrap.sh" "$LIB_DIR/heartbeat.sh" "$LIB_DIR/worker-zone.sh" "$home/.claude/skills/lib/"
+  for f in gate-check.sh plan-commit.sh flow-run.sh plog.sh; do
+    printf '#!/usr/bin/env bash\nexit 0\n' >"$home/.claude/skills/lib/$f"
+  done
+  # The claim script's own heartbeat line (appraise-claim.sh --router).
+  printf '#!/usr/bin/env bash\nbash "$(dirname "$0")/hb-wrap.sh" gate "ticket-claimed" "ok" "ticket claimed"\n' \
+    >"$home/.claude/skills/lib/appraise-claim.sh"
+  block=$(sed -n "/$1/,/^\`\`\`\$/p" "$skill_md" | sed '$d')
+  [ "${3:-}" = "with-first-line" ] || block=$(sed '1d' <<<"$block")
+  [ -n "$block" ] || rc=1
+  block=${block//\{HB_LOG_FILE\}/$home/hb.log}
+  block=${block//\{LOG_FILE\}/$home/pipeline.log}
+  if [ "$rc" -eq 0 ]; then
+    printf '%s\n' "$block" >"$home/block.sh"
+    env -i HOME="$home" PATH="/usr/bin:/bin" bash "$home/block.sh" >"$home/out.txt" 2>&1 || rc=$?
+    [ "$rc" -eq 0 ] || echo "block exited $rc: $(tail -2 "$home/out.txt")"
+    grep -q "$2" "$home/hb.log" 2>/dev/null || {
+      echo "no heartbeat line '$2'"
+      rc=1
+    }
+  fi
+  rm -rf "$home"
+  return "$rc"
+}
+
+test_router_gate_block_writes_its_heartbeat_in_a_fresh_shell() {
+  _router_block_in_fresh_shell '^bash ~\/.claude\/skills\/lib\/plan-commit.sh ' '|gate|phase-transition|ok|GATE → IMPLEMENT'
+}
+
+test_router_claim_block_writes_its_heartbeat_in_a_fresh_shell() {
+  _router_block_in_fresh_shell 'bash ~\/.claude\/skills\/lib\/appraise-claim.sh .* --router ' '|gate|ticket-claimed|ok|' with-first-line
+}
+
 # ── Increment B — silent-skip & false-done fixes (R3, R9, R2) ─────────────────
 
 # skill-glue-collapse: the pasted resolver became a flow-run.sh call. flow-run.sh
@@ -577,30 +619,27 @@ test_outcome_label_check_writes_meta_line() {
 
 # ── Increment F — hygiene batch (R10, R11, R12, R13) ──────────────────────────
 
-test_router_pr_feedback_cycle_caps_at_3() {
+# A person's comment on the pull request after a passed review is a notice
+# only: the router has no step for it, and neither router can be sent to one.
+test_router_has_no_pr_comment_reconcile_step() {
   local skill_md="$SKILLS_DIR/ticket-auto/SKILL.md"
-  [ -f "$skill_md" ] || return 1
-  local block
-  block=$(sed -n '/### STEP_5_5 —/,/^### STEP_6/p' "$skill_md")
-  grep -q '{PR_FEEDBACK_CYCLE}" -ge 3' <<<"$block" || {
-    echo "STEP_5_5 does not cap PR_FEEDBACK_CYCLE at 3"
+  local table="$SKILLS_DIR/ticket-flow/dispatch-table.json"
+  local detect_sh="$SKILLS_DIR/ticket-detect-resume/detect-resume.sh"
+  [ -f "$skill_md" ] && [ -f "$table" ] && [ -f "$detect_sh" ] || return 1
+  ! grep -q 'STEP_5_5\|pr-reconcile\|PR_FEEDBACK_EXHAUSTED' "$skill_md" || {
+    echo "ticket-auto SKILL.md still names the PR comment reconcile step"
     return 1
   }
-  grep -q 'PR_FEEDBACK_EXHAUSTED' <<<"$block" || {
-    echo "STEP_5_5 does not gate-stop with PR_FEEDBACK_EXHAUSTED"
+  ! grep -q 'STEP_5_5\|pr-reconcile"' "$table" || {
+    echo "dispatch-table.json still has the PR comment reconcile step"
     return 1
   }
-}
-
-test_router_pr_reconcile_emits_cycle_marker() {
-  local skill_md="$SKILLS_DIR/ticket-auto/SKILL.md"
-  [ -f "$skill_md" ] || return 1
-  local block
-  block=$(sed -n '/### STEP_5_5 —/,/^### STEP_6/p' "$skill_md")
-  grep -q 'MSG="cycle#' <<<"$block" || {
-    echo "STEP_5_5 does not emit a cycle# marker for PR_FEEDBACK_CYCLE to count"
+  ! grep -q 'RESUME_STEP="\?STEP_5_5\|STEP_5_5)' "$detect_sh" || {
+    echo "detect-resume.sh can still answer STEP_5_5"
     return 1
   }
+  grep -q 'META|pr-comment-notice' "$skill_md" &&
+    grep -q 'Never spawn an agent, fire a trigger or merge because of it' "$skill_md"
 }
 
 test_router_reconcile_cycle_caps_at_3() {
@@ -964,7 +1003,7 @@ test_review_notes_written_as_a_command_after_the_post() {
   local f six post notes
   f=$(_rfr_review)
   six=$(_section "$f" '^## Step 6 ' '^### Step 6a')
-  post=$(grep -n 'gh api "repos/{owner}/{repo}/issues/{number}/comments"' <<<"$six" | head -1 | cut -d: -f1)
+  post=$(grep -n 'pr-review-comment.sh" post --repo {owner}/{repo} --pr {number} ' <<<"$six" | head -1 | cut -d: -f1)
   notes=$(grep -n 'bash "\$_lib/review-notes.sh" write "\$_d/notes.md" {number} ' <<<"$six" | head -1 | cut -d: -f1)
   [ -n "$post" ] && [ -n "$notes" ] && [ "$post" -lt "$notes" ] || return 1
   # Unconditional (also with no notes, so a stale block goes), never sourced,

@@ -5224,8 +5224,8 @@ def _log_reached_terminal(state_dir, tid):
     Terminal iff (mirrors fleet_ticket_terminal_state branch order —
     the bash classifier is the authority):
       - the last line's step is `outcome`: any `held: <kind>` message,
-        `stopped: gate-stop` and `stopped: fleet-kill` are NOT terminal;
-        any other outcome message IS terminal, or
+        `stopped: gate-stop`, `stopped: exit <n>` and `stopped: fleet-kill`
+        are NOT terminal; any other outcome message IS terminal, or
       - the last line's step is `dead-letter` (terminal).
     A missing/empty log is NOT terminal, same as the bash classifier.
 
@@ -5310,6 +5310,10 @@ def _log_reached_terminal(state_dir, tid):
             # a scoped campaign resume is entitled to retry it, so this
             # entry must not be dropped as stale. See the docstring.
             return False
+        if 'stopped: exit ' in msg:
+            # bash: gate-stopped. The run ended on a non-zero exit code
+            # with no gate-stop of its own: it did not finish.
+            return False
         if msg.startswith('held: '):
             # Waiting on the human, not terminal — any hold kind, not just
             # "gate" (see docstring).
@@ -5329,7 +5333,8 @@ def _log_reached_terminal(state_dir, tid):
 def _log_parked_for_person(state_dir, tid):
     """Whether `fleet_ticket_terminal_state` would read the log as
     `gate-stopped` or `gate-held` rather than `incomplete`: the last
-    effective line is a `held: ` or `stopped: gate-stop` outcome or a
+    effective line is a `held: `, `stopped: gate-stop` or `stopped: exit `
+    outcome or a
     `gate-held` marker, or a `META|gate-stop|fail` line is anywhere in the
     log. An unreadable log answers True (let the reconcile decide). Used by
     the control hold's direct re-queue, which takes only what the
@@ -5351,7 +5356,8 @@ def _log_parked_for_person(state_dir, tid):
     fields = scan.decision().split('|')
     if len(fields) >= 3 and fields[2] == 'outcome':
         msg = '|'.join(fields[4:])
-        if msg.startswith('held: ') or 'stopped: gate-stop' in msg:
+        if (msg.startswith('held: ') or 'stopped: gate-stop' in msg
+                or 'stopped: exit ' in msg):
             return True
     if len(fields) >= 3 and fields[2] == 'gate-held':
         return True
@@ -5847,6 +5853,11 @@ class Supervisor:
         # {'generation', 'code', 'kind'}. In memory only: a restart before
         # the next pass loses the notice, never the line or the mark.
         self._merge_given_up_notices = {}
+        # Notices of a person's comment on a pull request after its review
+        # passed, still to send from the main loop: [(tid, names)]. A notice
+        # only: nothing else follows from it. In memory: a restart before
+        # the next pass loses the message, never the worker-side log line.
+        self._pr_comment_notices = []
         # Directive hold notices not sent yet (review M1 of #1015):
         # [(thread, text, tell, tries)], tried again at the next passes.
         # In memory only: a restart tells the hold again (no told note).
@@ -8927,6 +8938,24 @@ class Supervisor:
             lines, _phase_mod.read_verify_ctl(log_file) if ctl is None
             else ctl, noted_lines=_noted_step_lines(tid), rereview=rereview,
             **since)
+
+    def _review_resume_stop_locked(self, tid, table, log_file):
+        """`phase_dispatch.route_review_resume` for the ticket: the terminal
+        when the PR reviews in a row that ended BLOCK reached the review
+        limit, else None. Counted from the latest start record, as
+        `_loop_counters` counts."""
+        lines = _log_lines(log_file)
+        start = 0
+        if self._deployment.managed and self._facts is not None:
+            record = self._facts.start_of(tid)
+            if record is not None and 0 < record['log_lines'] <= len(lines):
+                start = record['log_lines']
+        elif getattr(self, '_starts', None) is not None:
+            found = self._start_point_of(tid, log_file)
+            if found is not None:
+                start, lines = found[0]['log_lines'], found[1]
+        return _phase_mod.route_review_resume(
+            table, _phase_mod.review_blocks(lines, start))
 
     # ── Start records, not managed (dispatch-faults-everywhere R1) ───────
 
@@ -12389,6 +12418,9 @@ class Supervisor:
             self._facts_forget(tid)
             return False
         step_id, source, _adopted_fields = position
+        # detect-resume.sh's stop at the review limit is STEP_4_6, where the
+        # same limit stops it (`_review_resume_stop_locked`).
+        step_id = _phase_mod.adopted_step(table, step_id)
         if source == 'adopted':
             step_id = self._facts_lower_adopted(tid, step_id)
         # A sequence step's position carries its sub-step; one with no
@@ -12564,6 +12596,15 @@ class Supervisor:
                   f"{exc}", file=sys.stderr)
             return False
         action = step.get('action')
+
+        if step_id == _phase_mod.REVIEW_STEP:
+            # A resume after reviews that ended BLOCK: at the review limit
+            # no review is started (detect-resume.sh holds the same rule).
+            decision = self._review_resume_stop_locked(tid, table, log_file)
+            if decision is not None:
+                return self._act_on_next_step_locked(
+                    tid, decision, table, log_file, hb_log_file, env_file,
+                    reason, counters, step_from=step_id)
 
         if step_id == 'STEP_2_2':
             # The router's independent plan review (GitHub #667), run
@@ -13611,7 +13652,7 @@ class Supervisor:
     def _write_review_terminal_locked(self, tid, step_id, table, result,
                                       exit_code, counters, log_file,
                                       hb_log_file, env_file):
-        """Write the terminal line of a finished STEP_4_6 or STEP_5_5 and
+        """Write the terminal line of a finished STEP_4_6 and
         return the classification the transition uses. A failed write is a
         warning: the merge then skips with `PR_REVIEW_NOT_OK`, and the cap
         does not advance for this round."""
@@ -15089,6 +15130,12 @@ class Supervisor:
                                        decision.step_id, source='dispatch')
             _post_dispatch_mod.finish(str(self._state_dir), record)
             return decision
+        notice = getattr(_post_dispatch_mod, 'comment_notice',
+                         lambda _record: '')(record)
+        if notice:
+            # A person commented on the pull request: told once, from the
+            # main loop (no Slack call under the lock). It changes no route.
+            self._pr_comment_notices.append((tid, notice))
         feedback = _post_dispatch_mod.feedback(record)
         if (feedback and decision.kind == _phase_mod.NEXT_ADVANCE
                 and record.get('step') in _post_dispatch_mod.FEEDBACK_STEPS):
@@ -15104,6 +15151,30 @@ class Supervisor:
                                        decision.step_id, source='dispatch')
         _post_dispatch_mod.finish(str(self._state_dir), record)
         return decision
+
+    PR_COMMENT_NOTICE_PER_PASS = 4
+
+    @staticmethod
+    def pr_comment_notice_text(tid, names):
+        """The message for a person's comment on a pull request after its
+        review passed. Fixed text plus the pull request names fleetd
+        checked; nothing of the comment."""
+        where = '' if names in ('', 'unnamed') else f' ({names})'
+        return (f'{tid}: a person commented on the pull request{where} '
+                f'after the review passed. Nothing was changed and no work '
+                f'was started: the pipeline does not act on a pull request '
+                f'comment. To have a change made, log a follow-up ticket '
+                f'with /ticket-create.')
+
+    def _pr_comment_notice_pass(self):
+        """Send the waiting notices of a person's comment, a few per
+        cycle, each once. Returns how many were sent or tried."""
+        with self._state_lock:
+            batch = self._pr_comment_notices[:self.PR_COMMENT_NOTICE_PER_PASS]
+            del self._pr_comment_notices[:len(batch)]
+        for tid, names in batch:
+            self._notify_control(tid, self.pr_comment_notice_text(tid, names))
+        return len(batch)
 
     def _rereview_route_locked(self, tid, table, record, rereview, counters):
         """merge-at-reviewed-commit (D6): the merge found the pull request
@@ -17505,6 +17576,9 @@ class Supervisor:
                 # 4-1b. Merges deferred because fleetd had not verified the
                 # pull request yet (flag on only; off: returns at once).
                 self._merge_deferred_pass()
+                # 4-1c. A person's comment on a pull request after its
+                # review passed: one message each, nothing else.
+                self._pr_comment_notice_pass()
 
                 # 4a. Hold-reconciliation pass, on its own cadence — a Linear
                 # round trip per held ticket, not the 30s detection interval

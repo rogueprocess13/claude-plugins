@@ -11,6 +11,8 @@
 #                    expected/<RESULT> as the text the agent "writes";
 #                    <case-dir-name>.<run>.txt does so for one run
 #   STUB_TOUCH       with `touch`: a file to append a line to during the run
+#   STUB_CLIMB       a folder beside TMPDIR: the first run's trace is put
+#                    there and its tracePath reaches it through `..`
 #   STUB_COST        costUsd to report (default 0.39)
 set -euo pipefail
 [ "${1:-}" = plugin ] && [ "${2:-}" = eval ] || {
@@ -107,11 +109,17 @@ for cy in "${CYS[@]}"; do
       '{type: "assistant", parent_tool_use_id: null, message: {content: [{type: "tool_use", id: "t1", name: "Agent", input: {subagent_type: $a, prompt: $p}}]}}' >>"$kept/out/trace.jsonl"
     jq -cn --arg a "$sub" --arg f "$ws/$res" --rawfile c "$src" --argjson parent "$parent" \
       '{type: "assistant", parent_tool_use_id: $parent, subagent_type: $a, message: {content: [{type: "tool_use", name: "Write", input: {file_path: $f, content: $c}}]}}' >>"$kept/out/trace.jsonl"
+    tpath="$kept/out/trace.jsonl"
+    if [ -n "${STUB_CLIMB:-}" ] && [ "$n" = 1 ]; then
+      mkdir -p "$STUB_CLIMB/out"
+      mv "$kept/out/trace.jsonl" "$STUB_CLIMB/out/trace.jsonl"
+      tpath="$kept/../../$(basename "$STUB_CLIMB")/out/trace.jsonl"
+    fi
     err=null
     [ "$SC" = apierror ] && err='"ended on an API error and scored 0 without grading"'
     skipped=false
     [ "$SC" = skipped ] && skipped=true
-    runs=$(jq -c --arg t "$kept/out/trace.jsonl" --argjson e "$err" --argjson s "$skipped" \
+    runs=$(jq -c --arg t "$tpath" --argjson e "$err" --argjson s "$skipped" \
       '. + [{score: 1, passed: true, error: $e, tracePath: $t, skippedPaidGraders: $s}]' <<<"$runs")
   done
   cases=$(jq -c --arg n "$name" --arg d "${cdir#"$PLUGIN"/}" --argjson r "$runs" '. + [{name: $n, dir: $d, arms: {with: $r}}]' <<<"$cases")

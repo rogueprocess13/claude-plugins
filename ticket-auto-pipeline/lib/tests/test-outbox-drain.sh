@@ -370,6 +370,55 @@ _run "a new outbox under an old cursor projects its record once" test_new_outbox
 _run "drain-after-flow: flow.sh's exit-time drain advances the cursor" test_drain_after_flow
 _run "concurrent drain and pusher advance past each entry exactly once" test_concurrent_drain_and_pusher_exactly_once
 
+# A driver that counts its calls, for the two cases below.
+_counting_driver() {
+  local dir
+  dir=$(mktemp -d)
+  cat >"$dir/linear.sh" <<'SCRIPT'
+#!/usr/bin/env bash
+echo "$4" >>"$FLEET_PIPELINE_LOG_DIR/driver-calls"
+exit 0
+SCRIPT
+  chmod +x "$dir/linear.sh"
+  echo "$dir"
+}
+
+# An empty cursor file (a crash or a full disk) is a failed cursor read: the
+# drain applies nothing, it never starts again at seq 1.
+test_empty_cursor_file_drains_nothing() {
+  _setup
+  local i dir rc=0 calls
+  for i in 1 2 3 4 5; do emit_event T-E gate-held '{"reason":"a"}' >/dev/null; done
+  : >"$_ws/.T-E-cursor-linear.json"
+  dir=$(_counting_driver)
+  OUTBOX_DRAIN_DRIVER_DIR_OVERRIDE="$dir" outbox_drain_ticket T-E >/dev/null 2>&1 || rc=$?
+  calls=0
+  if [ -f "$_ws/driver-calls" ]; then calls=$(wc -l <"$_ws/driver-calls"); fi
+  rm -rf "$dir"
+  _teardown
+  [ "$rc" -eq 1 ] && [ "$calls" -eq 0 ]
+}
+
+# A cursor write that fails after the driver applied an entry stops the
+# drain at that entry and is reported: the drain does not go on and say 0.
+test_cursor_write_failure_stops_the_drain() {
+  _setup
+  local i dir rc=0 calls err
+  for i in 1 2 3; do emit_event T-W gate-held '{"reason":"a"}' >/dev/null; done
+  dir=$(_counting_driver)
+  err=$(
+    board_cursor_advance() { return 1; }
+    OUTBOX_DRAIN_DRIVER_DIR_OVERRIDE="$dir" outbox_drain_ticket T-W 2>&1 >/dev/null
+  ) || rc=$?
+  calls=0
+  if [ -f "$_ws/driver-calls" ]; then calls=$(wc -l <"$_ws/driver-calls"); fi
+  rm -rf "$dir"
+  _teardown
+  [ "$rc" -eq 1 ] && [ "$calls" -eq 1 ] && grep -q 'cursor write failed for T-W/linear' <<<"$err"
+}
+_run "an empty cursor file drains nothing" test_empty_cursor_file_drains_nothing
+_run "a failed cursor write stops the drain at that entry, exit 1" test_cursor_write_failure_stops_the_drain
+
 echo ""
 echo "=== $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]

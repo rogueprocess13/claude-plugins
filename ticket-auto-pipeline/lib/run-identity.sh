@@ -107,7 +107,13 @@ run_identity_current() {
 # unknown/null as first-class, not an error.
 
 _run_identity_ticket_auto_version() {
-  local plugin_json="$_RI_PLUGIN_ROOT/.claude-plugin/plugin.json"
+  local plugin_json="$_RI_PLUGIN_ROOT/.claude-plugin/plugin.json" root
+  # The flat synced copy (~/.claude/skills/lib) has no plugin.json above it:
+  # ask the one resolver beside this file which folder holds the plugin.
+  if [ ! -f "$plugin_json" ] && [ -f "$_RI_LIB_DIR/plugin-root.sh" ]; then
+    root=$(bash "$_RI_LIB_DIR/plugin-root.sh" root ticket-auto-pipeline 2>/dev/null) || root=""
+    [ -z "$root" ] || plugin_json="$root/.claude-plugin/plugin.json"
+  fi
   [ -f "$plugin_json" ] || return 0
   jq -r '.version // empty' "$plugin_json" 2>/dev/null || true
 }

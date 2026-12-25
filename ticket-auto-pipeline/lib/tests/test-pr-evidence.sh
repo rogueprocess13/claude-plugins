@@ -87,6 +87,19 @@ test_record_existing_pr_does_not_emit() {
   [ "$has_outbox" = "0" ]
 }
 
+# The header: "Exit 0 written or already recorded". A log that cannot be
+# appended to (here: the path is a directory) is neither.
+test_record_fails_when_the_log_cannot_be_written() {
+  _setup
+  source "$LIB_DIR/pr-evidence.sh"
+  local log="$_ws/logs/CRE-5-pipeline.log"
+  mkdir -p "$log"
+  local rc=0 out
+  out=$(record_pr_created "$log" CRE-5 "https://github.com/acme/repo/pull/8" 2>/dev/null) || rc=$?
+  _teardown
+  [ "$rc" -ne 0 ] && [[ "$out" != *"pr-created:"* ]]
+}
+
 test_record_rejects_non_pr_url() {
   _setup
   source "$LIB_DIR/pr-evidence.sh"
@@ -453,6 +466,7 @@ for fn in \
   test_record_new_emits_pr_opened_once \
   test_record_existing_pr_does_not_emit \
   test_record_rejects_non_pr_url \
+  test_record_fails_when_the_log_cannot_be_written \
   test_backfill_from_verified_verify_url \
   test_backfill_is_idempotent \
   test_backfill_ignores_unrelated_pr_url \

@@ -96,6 +96,13 @@ _fleet_tid_live() {
 #                  retries it only under an explicit epic scope).
 #   incomplete   — none of the above: the pipeline was interrupted mid-flight
 #
+# A fourth outcome is gate-stopped too: "stopped: exit <n>", which
+# pipeline-finalize.sh writes for a run that ended on a non-zero exit code
+# with no gate-stop of its own (a flow.sh error, a failed step). That run did
+# not finish, so it is never `done`; and nothing says its cause is gone, so it
+# is not resumed freely as `incomplete` is: only an explicit epic scope or a
+# person's dispatch starts it again.
+#
 # Three independent routes reach gate-stopped, and they must agree:
 #   1. An outcome message containing "stopped: gate-stop" — pipeline-finalize.sh
 #      writes this as the log's last line on essentially every gate-stop exit,
@@ -213,6 +220,12 @@ fleet_ticket_terminal_state() {
       # because this outcome branch returns before that grep is reached.
       # The condition behind the code may since have been fixed, so this is
       # gate-stopped, not done.
+      echo "gate-stopped"
+      return 0
+      ;;
+    *"stopped: exit "*)
+      # A non-zero exit with no gate-stop of the run's own: not finished.
+      # See the header.
       echo "gate-stopped"
       return 0
       ;;

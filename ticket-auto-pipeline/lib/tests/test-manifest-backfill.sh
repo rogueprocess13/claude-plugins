@@ -489,7 +489,62 @@ test_backfill_unreadable_manifest_is_a_failure() {
   fi
 }
 
+# A failed epic query is a failure, never "no epics": the stamp is mandatory,
+# and an epic without it is never dispatched.
+test_backfill_epic_query_failure_is_a_failure() {
+  local kind ws out rc ok=true
+  for kind in rc1 not-json; do
+    rc=0
+    ws=$(_new_workspace)
+    if [ "$kind" = rc1 ]; then
+      echo 'get_epics_by_label() { return 1; }' >>"$ws/lib/linear-api.sh"
+    else
+      echo 'get_epics_by_label() { echo "<html>rate limited</html>"; }' >>"$ws/lib/linear-api.sh"
+    fi
+    out=$(CLAUDE_SKILLS_LIB="$ws/lib" REPOS_ROOT="$ws/repos" bash "$BACKFILL_SH" "$ws/logs" 2>&1) || rc=$?
+    rm -rf "$ws"
+    if [ "$rc" -eq 0 ] || ! grep -q '^epics: FAIL (the state:execution query failed' <<<"$out" ||
+      ! grep -q 'manifest-backfill epics: 0 seeded, 0 already complete, 1 failed' <<<"$out"; then
+      ok=false
+      echo "  $kind: rc=$rc out=$out"
+    fi
+  done
+  if $ok; then
+    _pass "manifest-backfill.sh: a failed epic query prints FAIL, counts as failed and exits non-zero"
+  else
+    _fail "manifest-backfill.sh: a failed epic query must not read as nothing to seed"
+  fi
+}
+
+# A failed field write is a failure, and the ticket is not marked as done:
+# `stage` is what a later run skips on, so a run that could not write
+# blocked_by must leave the ticket for the next run to seed.
+test_backfill_field_write_failure_is_retried() {
+  local ws out1 out2 rc1=0 rc2=0 m stage1 blocked2 stage2
+  ws=$(_new_workspace)
+  touch "$ws/logs/WIL-1-pipeline.log"
+  cp "$ws/lib/linear-api.sh" "$ws/linear-api.sh.orig"
+  echo 'backfill_ticket_fields() { return 1; }' >>"$ws/lib/linear-api.sh"
+  out1=$(CLAUDE_SKILLS_LIB="$ws/lib" REPOS_ROOT="$ws/repos" bash "$BACKFILL_SH" "$ws/logs" 2>&1) || rc1=$?
+  m=$(find "$ws/repos" -path '*/WIL-1/planner/manifest.json' 2>/dev/null | head -1)
+  stage1=$(jq -r '.stage // empty' "$m" 2>/dev/null)
+  cp "$ws/linear-api.sh.orig" "$ws/lib/linear-api.sh"
+  out2=$(CLAUDE_SKILLS_LIB="$ws/lib" REPOS_ROOT="$ws/repos" bash "$BACKFILL_SH" "$ws/logs" 2>&1) || rc2=$?
+  blocked2=$(jq -c '.blocked_by // empty' "$m" 2>/dev/null)
+  stage2=$(jq -r '.stage // empty' "$m" 2>/dev/null)
+  rm -rf "$ws"
+  if [ "$rc1" -ne 0 ] && grep -q '^WIL-1: FAIL (type, initiative, blocked_by and flags were not written' <<<"$out1" &&
+    grep -q '0 seeded, 0 already complete, 1 failed' <<<"$out1" && [ -z "$stage1" ] &&
+    [ "$rc2" -eq 0 ] && [ "$blocked2" = '["WIL-9"]' ] && [ "$stage2" = "Ready" ]; then
+    _pass "manifest-backfill.sh: a failed field write prints FAIL and the next run seeds blocked_by"
+  else
+    _fail "manifest-backfill.sh: a failed field write must not read as SEEDED (rc1=$rc1 stage1=$stage1 rc2=$rc2 blocked2=$blocked2 stage2=$stage2 out1=$out1 out2=$out2)"
+  fi
+}
+
 test_backfill_seeds_from_mocked_get_issue
+test_backfill_epic_query_failure_is_a_failure
+test_backfill_field_write_failure_is_retried
 test_backfill_label_approval_is_policy_never_human
 test_backfill_partial_lib_copy_leaves_human_approval_alone
 test_backfill_unreadable_manifest_is_a_failure

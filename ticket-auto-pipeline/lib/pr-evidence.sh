@@ -8,7 +8,8 @@
 #   same PR. `--new` means the caller just created the PR: it also emits the
 #   `pr-opened{pr}` outbox event, idempotency-keyed on the PR so a retry is a
 #   no-op. `--epic` tags the record `"epic":true` (epic integration PRs).
-#   Exit 0 written or already recorded, 1 the URL is not a GitHub PR URL, 2 usage.
+#   Exit 0 written or already recorded, 1 the URL is not a GitHub PR URL, 2 usage,
+#   3 the log line could not be written (stdout is then empty).
 #
 # pr_evidence_backfill <LOG_FILE> <TID>
 #   Deterministic safety net, run by pipeline-finalize.sh before
@@ -143,7 +144,7 @@ record_pr_created() {
     return 2
   fi
 
-  local parsed num repo url
+  local parsed num repo url write_failed=false
   parsed=$(_pe_parse_url "$url_in") || {
     echo "record_pr_created: not a GitHub PR URL: ${url_in}" >&2
     return 1
@@ -156,7 +157,7 @@ record_pr_created() {
     local json
     json=$(jq -nc --argjson pr "$num" --arg url "$url" --arg repo "$repo" --argjson epic "$is_epic" \
       '{pr: $pr, url: $url, repo: $repo} + (if $epic then {epic: true} else {} end)') || return 1
-    _pe_append "$log" "$json"
+    _pe_append "$log" "$json" || write_failed=true
   fi
 
   if $is_new; then
@@ -165,6 +166,10 @@ record_pr_created() {
       emit_event --idem "${tid}:pr-opened:${repo}#${num}" "$tid" pr-opened \
         "$(jq -nc --argjson pr "$num" '{pr: $pr}')" >/dev/null 2>&1 || true
     fi
+  fi
+  if $write_failed; then
+    echo "record_pr_created: the pr-created line was not written to ${log}" >&2
+    return 3
   fi
   echo "pr-created: ${repo}#${num}"
   return 0

@@ -51,7 +51,7 @@ Never use `>>` without a trailing newline on the echo string. Always quote `$LOG
 `load-requirements` `launch-browser` `execute-steps` `evaluate` `report`
 
 ### PR-REVIEW
-`fetch-ticket` `extract-requirements` `find-pr` `validate-diff` `post-findings` `merge-decision` `pr-reconcile`
+`fetch-ticket` `extract-requirements` `find-pr` `validate-diff` `post-findings` `merge-decision` (`pr-reconcile`: older logs only)
 
 ### MAINTENANCE
 `document` `maintenance` `prescan`
@@ -108,20 +108,16 @@ This is additive — schema version stays **1**. Older log lines written before 
 existed simply have no token prefix; consumers that grep for the token (not just the phase)
 treat those as non-matches, which is the correct conservative behavior (unknown verdict ≠ pass).
 
-### PR feedback reconciliation cycle marker
+### A person's comment on the pull request
 
-`STEP_5_5`'s `pr-reconcile` terminal entry carries a `cycle#N` counter in `MSG` so
-`detect-resume.sh` can compute `PR_FEEDBACK_CYCLE` — the number of reconciliation rounds
-already run, capped at 3 (`PR_FEEDBACK_EXHAUSTED` gate-stop, see below):
-
-```bash
-echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|PR-REVIEW|pr-reconcile|done|cycle#2 reconciled" >> "$LOG_FILE"
-```
+After a passed review a person's comment is a notice only: `pr-feedback-check.sh` writes one
+`META|pr-comment-notice|info|<owner/repo#n> (comment of <time>): <fixed sentence>` line per
+comment, never its text or author, and nothing else follows. Older logs may hold
+`PR-REVIEW|pr-reconcile|done|cycle#N reconciled` (`PR_FEEDBACK_CYCLE`), which no step reads.
 
 ### Code review cycle marker
 
-`IMPLEMENT`'s `code-review` terminal entry carries a `cycle#N` counter in `MSG`, same
-convention as PR feedback reconciliation. The fix-and-re-review loop is capped at 3 cycles;
+`IMPLEMENT`'s `code-review` terminal entry carries a `cycle#N` counter in `MSG`. The fix-and-re-review loop is capped at 3 cycles;
 only `medium`-severity-and-above findings are blockers and drive another cycle, `low`-severity
 findings are recorded to notes.md but never gate the commit. Exhausting all 3 cycles with
 medium+ findings still open is a gate-stop (`CODE_REVIEW_EXHAUSTED`, see below):
@@ -191,8 +187,8 @@ log alone.
 echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|uat-policy|info|epic" >> "$LOG_FILE"
 ```
 
-`MSG` is the resolved policy: `per-ticket` or `epic`. `epic`: `Review → Done` via
-`pr-review-pass-done`. `per-ticket` with a UAT target: `Review → UAT` via `pr-review-pass-uat`.
+`MSG`: `per-ticket` or `epic`. `per-ticket` with a UAT target: `Review → UAT` via
+`pr-review-pass-uat`. Else `Review` (`pr-review-pass-merge-pending`), `Done` on `merge-observed`.
 `uat_decide_trigger` (`lib/branch-resolve.sh`) decides, never ambient environment.
 
 When the PR is left for a human merge (`merge_blocked_reason` non-empty: autonomy `manual`, or
@@ -343,9 +339,9 @@ echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|gate-fetch-fail|fail|attempt=1/3 ticke
 echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|GATE|gate|fail|held: linear fetch failed (attempt 1/3) — get_issue(CRE-40) failed (see stderr/heartbeat for detail)" >> "$LOG_FILE"
 ```
 
-`gate-fetch-fail` is the attempt counter — `_gate_fetch_issue_fail` counts its own prior
-occurrences in this same log file to compute the next attempt number, so it only bounds
-retries the router itself dispatches or resumes (against the real pipeline log). Reapprove-gate
+`gate-fetch-fail` is the attempt counter: `_gate_fetch_issue_fail` counts the ones after
+the last gate result that is no fetch-failure hold (failures in a row), so it only bounds
+retries the router itself dispatches or resumes (the real pipeline log). Reapprove-gate
 context (`_gate_reapprove`) is unaffected and still gate-stops on the first failure — a hold
 there would be indistinguishable from an entry-gate hold to `detect-resume.sh`'s `GATE_HELD`
 resume logic and would misroute.
@@ -1128,8 +1124,8 @@ echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|gate-stop|fail|<CODE>" >> "$LOG_FILE"
 | `ADVERSARIAL_BLOCKED` | Adversarial review found blocking issues in the implementation plan (Phase 2). Detail is `ADVERSARIAL_BLOCKED — round N — …`; the `EXEC\|adversarial-review\|done\|BLOCKED` line is written just before it. From round 3 on the reviewer also does an approach review (`lib/adversarial-rounds.sh`, #203) |
 | `REPRO_NOT_CONFIRMED` | Reproduce skill determined bug does not manifest on UAT (Step 1.5) |
 | `REPRO_BLOCKED` | Reproduce skill blocked — insufficient detail in ticket (Step 1.5) |
-| `PR_FEEDBACK_EXHAUSTED` | `PR_FEEDBACK_CYCLE` reached 3 — reconciliation cycle capped, needs human review (Step 5.5) |
-| `PR_REVIEW_EXHAUSTED` | `ITERATION` reached 3 — the pr-review → pr-iterate → re-implement → verify cycle is capped, needs human review (Step 4.6) |
+| `PR_FEEDBACK_EXHAUSTED` | Older logs only: the cap of the removed PR comment reconcile step |
+| `PR_REVIEW_EXHAUSTED` | `ITERATION` reached 3 (PR review loop cap, Step 4.6), or a resume after 3 PR reviews in a row ended `BLOCK` |
 | `BRANCH_DIRECTIVE_INVALID` | Parent epic has a malformed `## Branch Directive` block — gate-stop, no fallback (preamble) |
 | `CODE_REVIEW_EXHAUSTED` | Code-review fix-and-re-review loop reached 3 cycles with medium+ severity findings still open (Step 4b) |
 | `RECONCILE_EXHAUSTED` | `RECONCILE_CYCLE` reached 3 — gate hold → re-approve → re-hold cycle capped, needs human review (Step 3.5) |

@@ -487,9 +487,16 @@ def cmd_facts(args):
 
     # Known.
     out += ["", "## Already known", ""]
-    known = [r for r in tsv_rows(os.path.join(args.state, "ledger.tsv")) if len(r) >= 9 and r[5] == unit["id"] and r[3] in ("open", "known-limit")] if args.state else []
+    rows = [r for r in tsv_rows(os.path.join(args.state, "ledger.tsv")) if len(r) >= 9 and r[5] == unit["id"]] if args.state else []
+    known = [r for r in rows if r[3] == "open"]
     out.append("Do not report these again unless the code changed in a way that makes them worse.")
     out += [""] + (["- [%s, %s] `%s`: %s" % (r[3], r[4], r[7], r[8]) for r in known] or ["Nothing in the ledger for this unit."])
+    # One verifier's verdict, with no document named in the ledger: listed apart
+    # with its date (last_seen), and open to a second look.
+    limits = [r for r in rows if r[3] == "known-limit"]
+    out += ["", "## Called a documented limit by a verifier (%d)" % len(limits), ""]
+    out.append("A verifier called these documented limits on the date shown. Report one again if you cannot find the document that states it.")
+    out += [""] + (["- [%s, %s] `%s`: %s" % (r[2], r[4], r[7], r[8]) for r in limits] or ["None."])
     out += [
         "",
         "Documented limits are not findings: `fleet-controller/docs/control-trust-debt.md` lists the places",
@@ -747,6 +754,9 @@ def cmd_synth(args):
             ok_runs |= {r[0] for r in tsv_rows(os.path.join(out, "res", name)) if len(r) >= 3 and r[2] == "ok"}
     # A unit is reviewed only when every lens units.tsv lists for it ran.
     reviewed = {u for u, lenses in all_lenses.items() if all("%s.%s" % (u, l) in ok_runs for l in lenses)}
+    # A cross run has one lens; its ledger rows carry its id as the unit. Its
+    # id is in `reviewed` for the ledger only: baseline.tsv is written per unit.
+    reviewed |= {c["id"] for c in load_cross() if "%s.%s" % (c["id"], c["lens"]) in ok_runs}
     seen_now = set()
     for f in findings:
         old = ledger.get(f["fp"])
@@ -771,7 +781,7 @@ def cmd_synth(args):
     for fp, row in ledger.items():
         if fp in seen_now or row[3] != "open" or row[5] not in reviewed:
             continue
-        # Not raised again in a unit that was fully reviewed: closed when the
+        # Not raised again in a unit, or by a cross run, that fully ran: closed when the
         # file or the quoted line is gone, left open (and listed) when it is not.
         path, _ = ref_parts(row[7])
         text = clean(read(os.path.join(root, path))) if os.path.isfile(os.path.join(root, path)) else ""
@@ -914,7 +924,7 @@ def cmd_synth(args):
                 md.append("- %s (%d): %s" % (uid, len(paths), ", ".join("`%s`" % p for p in paths)))
     md += ["", "## Against the ledger", ""]
     md.append("- New: %d. Still open from an earlier run: %d. Came back after a fix: %d." % (sum(f["history"] == "new" for f in live), sum(f["history"].startswith("still") for f in live), sum(f["history"] == "came back" for f in live)))
-    md.append("- Open in the ledger, unit reviewed, not raised again (%d): they stay open. Check and close them by hand in `ledger.tsv`." % len(quiet))
+    md.append("- Open in the ledger, unit or cross run reviewed, not raised again (%d): they stay open. Check and close them by hand in `ledger.tsv`." % len(quiet))
     md += ["  - `%s` %s" % (r[7], cell(r[8], 160)) for r in quiet]
     md.append("- Closed because the cited file or the quoted line is gone (%d)." % len(gone))
     md += ["  - `%s` %s" % (r[7], cell(r[8], 160)) for r in gone[:40]]
@@ -923,6 +933,8 @@ def cmd_synth(args):
     for title, verdict in (("Refuted by the verifier", "REFUTED"), ("Known limits, not findings", "KNOWN-LIMIT")):
         rows = [f for f in findings if f["verdict"] == verdict]
         md += ["", "## %s (%d)" % (title, len(rows)), ""]
+        if verdict == "KNOWN-LIMIT" and rows:
+            md += ["Confirm each: open the document the verifier names. Later reviewers of a unit are given that unit's rows as limits a verifier called documented, with this run's date (a row of a cross-cutting run is given to no reviewer); where no document states it, set the row to `open` in `ledger.tsv`.", ""]
         md += ["- %s `%s` %s. Verifier: %s" % (f["sev"], f["ref"], cell(f["claim"], 200), cell(f["why"], 200)) for f in rows] or ["None."]
     md += ["", "## Not run (%d)" % len(not_run), ""]
     md += ["- %s (%s): %s" % (r[0], r[1], r[2][8:]) for r in not_run] or ["None."]

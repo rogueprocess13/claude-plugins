@@ -43,12 +43,12 @@ Per shared preamble § 8, one task per step (Steps 1 through 7). No trace file.
 bash ~/.claude/skills/lib/plog.sh PR-REVIEW plan-iterate-start start "Parsing review findings, iteration #{prev+1}"
 
 ```bash
-find . -type d -name "{TICKET-ID}*"
+bash ~/.claude/skills/lib/ticket-dir.sh ticket-dir {TICKET-ID}
 ```
 
-If not found → stop and tell the user to run `/ticket-appraise {TICKET-ID}` first.
+No path → tell the user to run `/ticket-appraise {TICKET-ID}` first; stop.
 
-Read `context.md` and `notes.md` from the ticket directory.
+Read its `context.md` and `notes.md`.
 
 bash ~/.claude/skills/lib/plog.sh PR-REVIEW iterate-load done "Workspace loaded"
 
@@ -71,7 +71,7 @@ echo "GH_REPO=$GH_REPO"
 If `$GH_REPO` is empty (exit 1 unresolvable, 3 worktrees in several repos), use the
 session file below.
 
-Multi-repo ticket (`bash ~/.claude/skills/lib/pr-set.sh list {TICKET-ID} --log-file "$TAP_LOG"` prints lines): a person's comments count on each listed PR. `[owner/repo]` in a requirement names the repo to change; keep it in the plan.
+Multi-repo ticket (`bash ~/.claude/skills/lib/pr-set.sh list {TICKET-ID} --log-file "$TAP_LOG"` prints lines): `[owner/repo]` in a requirement names the repo to change; keep it in the plan.
 
 If a PR is found → capture `{PR_NUMBER}` and `{PR_URL}`, then go to Step 2b.
 
@@ -90,13 +90,13 @@ find {ticket-dir} -name "pr-review-session.md"
 ```bash
 _lib="${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}"
 GH_REPO=$(bash "$_lib/pr-repo-resolve.sh" "{TICKET-ID}" --log-file "$TAP_LOG" --ticket-dir "{ticket-dir}")
-gh pr view {PR_NUMBER} --repo "$GH_REPO" --json comments --jq '.comments[] | select(.body | startswith("## Ticket alignment review")) | .body' |
+bash "$_lib/pr-review-comment.sh" fetch {PR_NUMBER} --repo "$GH_REPO" |
   bash "$_lib/pr-review-comment.sh" parse || hb-wrap.sh retry "jq-parse" "fail" "PR review comment fetch/parse failed" \
   "{\"error_type\":\"jq_parse\",\"command\":\"gh pr view\"}"
 ```
 
-`pr-review-comment.sh` (the format ticket-pr-review renders) reads the latest review comment and
-prints `VERDICT=pass|gaps`, one `ROW<TAB>N<TAB>status<TAB>requirement<TAB>tag<TAB>severity` per
+`pr-review-comment.sh` (the format ticket-pr-review renders) reads the latest review comment of a
+trusted account (`fetch` leaves any other out) and prints `VERDICT=pass|gaps`, one `ROW<TAB>N<TAB>status<TAB>requirement<TAB>tag<TAB>severity` per
 requirement (tag `OK`, `GAP` or `NOTE`), `NEXT_STEP<TAB>text` per suggested next step, `GAPS=<n>`,
 `NOTES=<n>` and `THRESHOLD=`. Exit 1 (no review comment) → fall back to `pr-review-session.md`
 as in Step 2a; if that also doesn't exist → stop.

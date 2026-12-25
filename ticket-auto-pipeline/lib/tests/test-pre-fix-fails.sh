@@ -145,8 +145,9 @@ test_no_report() {
   local r out
   r=$(_repo noreport)
   : >"$r/tests/NOREPORT"
-  out=$(_check "$r" CalcTest.fixed)
-  [ "$(_verdict "$out")" = unproven ] && [ "$(_reason "$out")" = no-report ] && _clean_after "$r"
+  _check_rc "$r" CalcTest.fixed
+  out="$OUT"
+  [ "$RC" -eq 0 ] && [ "$(_verdict "$out")" = unproven ] && [ "$(_reason "$out")" = no-report ] && _clean_after "$r"
 }
 
 test_ambiguous_names() {
@@ -196,8 +197,9 @@ test_timeout_cleans_up() {
   local r out
   r=$(_repo timeout)
   echo "CalcTest fixed 2 sleep" >>"$r/tests/Calc.cases"
-  out=$(PRE_FIX_FAILS_TIMEOUT=1 _check "$r" CalcTest.fixed)
-  [ "$(_reason "$out")" = timeout ] && _clean_after "$r"
+  PRE_FIX_FAILS_TIMEOUT=1 _check_rc "$r" CalcTest.fixed
+  out="$OUT"
+  [ "$RC" -eq 0 ] && [ "$(_verdict "$out")" = unproven ] && [ "$(_reason "$out")" = timeout ] && _clean_after "$r"
 }
 
 test_off_and_unknown_values() {
@@ -402,6 +404,94 @@ test_sourcing_sets_no_options() {
   [ "$before" = "$after" ] && declare -f pff_check >/dev/null
 }
 
+# _check_rc <repo> <name>... — as _check, into OUT, with the exit code in RC.
+_check_rc() {
+  RC=0
+  OUT=$(_check "$@") || RC=$?
+}
+
+# git refuses to make the pre-fix tree (here: a stub git whose `worktree add`
+# leaves a half-made folder and fails; every other git call is the real one).
+# The check still ends with exit 0, says unproven no-pre-fix-tree, runs no
+# test, and leaves no tree behind.
+test_no_pre_fix_tree_is_unproven_and_exits_0() {
+  local r stub="$WORK/notree-bin" log="$WORK/notree/CRE-1-pipeline.log" st_before
+  r=$(_repo notree)
+  echo "CalcTest fixed 2" >"$r/tests/Fix.cases"
+  mkdir -p "$stub"
+  cat >"$stub/git" <<EOF
+#!/usr/bin/env bash
+case " \$* " in
+*" worktree add "*)
+  echo "\$*" >>"$WORK/notree/add.calls"
+  for a in "\$@"; do
+    case "\$a" in */.pre-fix-*) mkdir -p "\$a/half" && echo x >"\$a/half/file" ;; esac
+  done
+  echo "fatal: could not create the working tree" >&2
+  exit 128
+  ;;
+esac
+exec "$(command -v git)" "\$@"
+EOF
+  chmod +x "$stub/git"
+  : >"$log"
+  st_before=$(git -C "$r" status --porcelain)
+  PATH="$stub:$PATH" LOG_FILE="$log" _check_rc "$r" CalcTest.fixed
+  [ "$RC" -eq 0 ] || {
+    echo "  exit $RC, want 0" >&2
+    return 1
+  }
+  [ "$(wc -l <"$WORK/notree/add.calls")" -eq 1 ] || return 1
+  [ "$OUT" = $'PRE_FIX_VERDICT=unproven\nPRE_FIX_REASON=no-pre-fix-tree' ] || {
+    echo "  stdout: $OUT" >&2
+    return 1
+  }
+  [ "$(grep -c '|META|pre-fix-fails|info|verdict=unproven reason=no-pre-fix-tree repo=repo base=[0-9a-f]\{12\}$' "$log")" -eq 1 ] &&
+    [ "$(grep -c '|META|pre-fix-fails|' "$log")" -eq 1 ] || {
+    echo "  log: $(cat "$log")" >&2
+    return 1
+  }
+  # No test ran, the half-made tree is gone, the worktree is as it was.
+  [ ! -e "$r/target" ] && _clean_after "$r" &&
+    [ "$(git -C "$r" status --porcelain)" = "$st_before" ] && [ "$(cat "$r/src/calc.txt")" = 2 ]
+}
+
+# "Exit 0 on any verdict": the check never fails the step that runs it.
+# One row per way out of pff_check: <case> <reason> <verdict> (`ok` is the
+# last one, which every judged run takes). The other ways out are in
+# test_no_report and test_timeout_cleans_up, and the tree git refuses is in
+# the test above; "no python3" has no case.
+test_every_verdict_exits_0() {
+  local row c want_reason want_verdict r bad=0
+  for row in "ok ok proved" "notests no-test-files unproven" "noname no-named-test unproven" \
+    "nobase no-merge-base unproven" "off off skipped" "nocmd no-test-command skipped"; do
+    # shellcheck disable=SC2086 # three words
+    set -- $row
+    c="$1" want_reason="$2" want_verdict="$3"
+    r=$(_repo "rc-$c")
+    case "$c" in
+    ok | noname | nobase | off | nocmd) echo "CalcTest fixed 2" >>"$r/tests/Calc.cases" ;;
+    notests) ;;
+    esac
+    case "$c" in
+    noname) _check_rc "$r" ;;
+    off) PRE_FIX_FAILS=off _check_rc "$r" CalcTest.fixed ;;
+    nocmd) BE_TEST_CMD="" _check_rc "$r" CalcTest.fixed ;;
+    nobase)
+      RC=0
+      OUT=$(bash "$PFF" check CRE-1 --worktree "$r" --base-ref no-such-ref --claude-md /nonexistent \
+        --test CalcTest.fixed 2>/dev/null) || RC=$?
+      ;;
+    *) _check_rc "$r" CalcTest.fixed ;;
+    esac
+    [ "$RC" -eq 0 ] && [ "$(_verdict "$OUT")" = "$want_verdict" ] && [ "$(_reason "$OUT")" = "$want_reason" ] || {
+      echo "  $c: exit $RC verdict=$(_verdict "$OUT") reason=$(_reason "$OUT")" >&2
+      bad=1
+    }
+  done
+  [ "$bad" -eq 0 ]
+}
+
 for t in \
   test_proved_untracked_test_file \
   test_passes_before_fix \
@@ -425,7 +515,9 @@ for t in \
   test_node_modules_link_only_without_jvm_build \
   test_node_modules_linked_source_is_copied_not_linked \
   test_node_modules_copy_failure_goes_on \
-  test_sourcing_sets_no_options; do
+  test_sourcing_sets_no_options \
+  test_no_pre_fix_tree_is_unproven_and_exits_0 \
+  test_every_verdict_exits_0; do
   _run "$t" "$t"
 done
 

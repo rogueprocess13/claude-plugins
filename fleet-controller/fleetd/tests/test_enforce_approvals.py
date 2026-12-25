@@ -406,7 +406,7 @@ class AskAPerson(_Case):
         h = self.started()
         with mock.patch.object(sup_mod, '_store_record_position',
                                return_value=None):
-            self.assertFalse(dispatch(h, 'STEP_5_5'))
+            self.assertFalse(dispatch(h, 'STEP_4_6'))
         self.assertEqual(h.sup._park_pending[TID][0], 'STEP_3')
         self.assertNotIn('gate-check.sh', h.ran.read_text())
 

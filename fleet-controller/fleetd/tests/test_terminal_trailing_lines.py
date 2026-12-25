@@ -7,6 +7,9 @@ classifier must read such a log as finished, in bash
 (`_log_reached_terminal`). Only a new run (`META|run-id`, a pipeline phase
 line) or a later gate-held, gate-stop or dead-letter marker takes the
 outcome's place. Each case is asked of both sides, so they cannot drift.
+
+The same table holds the outcome texts the two sides must class alike, such
+as `stopped: exit <n>` (not finished: gate-stopped).
 """
 
 import os
@@ -72,6 +75,25 @@ CASES = [
         f'{T}|META|outcome|info|stopped: gate-stop ZERO_AC',
     ] + RUN + [DONE, f'{T}|MAINTENANCE|maintenance|done|clean'],
      'done', True),
+    # A run that ended on a non-zero exit code with no gate-stop of its own
+    # (pipeline-finalize.sh: `stopped: exit <n>`) is not finished. It is the
+    # gate-stopped class: resumed only under an explicit epic scope.
+    ('exit outcome', RUN + [f'{T}|META|outcome|info|stopped: exit 1'],
+     'gate-stopped', False),
+    ('exit outcome then tokens',
+     RUN + [f'{T}|META|outcome|info|stopped: exit 2',
+            f'{T}|META|tokens|info|in=1'], 'gate-stopped', False),
+    ('old gate-stop, later run that ended on an exit code', RUN + [
+        f'{T}|META|gate-stop|fail|ZERO_AC',
+        f'{T}|META|outcome|info|stopped: gate-stop ZERO_AC',
+    ] + RUN + [f'{T}|META|outcome|info|stopped: exit 1'],
+     'gate-stopped', False),
+    ('exit outcome, later completed run',
+     RUN + [f'{T}|META|outcome|info|stopped: exit 1'] + RUN + [DONE],
+     'done', True),
+    ('exit outcome then dead-letter',
+     RUN + [f'{T}|META|outcome|info|stopped: exit 1',
+            f'{T}|META|dead-letter|warn|reason=restart-cap'], 'done', True),
     ('outcome before a tail window of bookkeeping',
      RUN + [DONE] + [f'{T}|META|tokens|info|in={i} out={i}'
                      for i in range(20000)], 'done', True),
@@ -111,6 +133,11 @@ class TrailingLinesAfterOutcome(unittest.TestCase):
                 self.assertEqual(
                     sup._log_reached_terminal(str(self.dir), TID),
                     py_terminal)
+                if bash_state in ('gate-stopped', 'gate-held'):
+                    # The control hold's direct re-queue leaves alone what
+                    # the reconcile would not resume by itself.
+                    self.assertTrue(
+                        sup._log_parked_for_person(str(self.dir), TID))
 
 
 if __name__ == '__main__':

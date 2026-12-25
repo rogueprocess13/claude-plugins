@@ -17,6 +17,64 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.230.9 (2026-12-26)
+
+fleet-controller 0.146.9, ticket-planner 0.97.2, grill-me 0.9.1. The shared-scripts check with two users, and grill-me's seal and answer rounds.
+
+- **With two users, control starts no sync hook.** In a two-user deployment a control process reports a stale plugin as `stale` with one stderr line, and runs no installed hook. The image, or a session start as the worker user, brings the shared folder up to date. The worker's own process, and a host with no deployment file, are unchanged.
+- **Who the worker is.** The worker's own process is taken only from a deployment file that root alone can write.
+- **grill-me: text after the seal.** A sealed document with text after its hash line returns `MISMATCH`, and the seal fills in its own hash line only.
+- **grill-me: an answers file sent twice.** An answers file sent again after a cut fold adds no answer twice, two files for one round fold one at a time, and a fold waits a bounded time for the lock and says when it has none.
+- **grill-me: a round 1 that was answered.** `--emit-questions` in a work directory whose round 1 was answered is refused with `ROUND_1_ALREADY_ANSWERED` and a hint to pass a new `--id`.
+- **grill-me: the round cap.** The question asked at the round cap says when the seal will be `do-not-proceed`.
+- **Docs.** `--max-rounds` counts assessment rounds. Shared files are equal only inside one release. A project-scope install is not supported with the shared folder.
+
+## 0.230.8 (2026-12-25)
+
+fleet-controller 0.146.8 (version only), ticket-planner 0.97.1. The state machine, a cancel and the done check do what their docs say.
+
+- **A fleetd worker cannot override a gate.** `flow.sh` refuses `--override` with exit 15 for a fleetd worker (`FLEET_WORKER_PID`, or a generation from `FLEET_GENERATION` or `--generation`), for any trigger, before the lock and any write. The override is a person's call.
+- **A fleetd worker cannot cancel a ticket.** `cancel.sh` and the `cancel` trigger of `flow.sh` refuse with exit 15 when `FLEET_WORKER_PID` is set. A person's cancel is unchanged. `/ticket-cancel` also refuses (exit 6) while a phase-dispatch worker is live; `--force` is unchanged.
+- **The approval is cleared before the transition.** `re-claim`, `implement-complete` and `cancel` clear the approval first. A clear that fails applies nothing: exit 1 with `META|flow-refused|fail|APPROVAL_CLEAR_FAILED`. When the clear works and the transition write then fails, `META|flow-warn|warn|APPROVAL_CLEARED_NOT_APPLIED` says the approval must be given again.
+- **A ticket in work again is not done for its dependents.** A run that started after a `completed:` outcome makes `ticket_pipeline_merge_state` answer `not-complete` until that run writes its own `completed:` outcome. Limit: a new run that ends held or stopped, or is interrupted, leaves the ticket not done for its dependents until a later run completes.
+- **An unread pull request record is never "no pull request".** For a finished ticket too, a pull request record that cannot be read or names no number answers `unknown`, which releases no dependent. `no-pr` is only a log with no pull request line.
+- **The legacy readiness waiver covers less.** The waiver key `*` no longer covers `BODY_DRIFT`, `BODY_UNVERIFIED` or `FLAG_NEEDS_INFO`, in the pipeline and in the planner. `dor-check.sh --waive` and `waive_ticket_readiness_code` refuse `*`; only the backfill writes it, and only on a manifest with no `ready` object.
+
+## 0.230.7 (2026-12-25)
+
+fleet-controller 0.146.7. The gates, the approval prompt and gate reconcile do what their docs say.
+
+- **A simple ticket whose policy approval cannot be read back is held.** In `semi-auto` mode such a ticket is held with `POLICY_APPROVAL_NOT_RECORDED` and no longer passes the gate.
+- **Gate reconcile holds on every open question shape.** It holds on every shape the reapprove gate counts (numbered, starred, bold label, loose heading), and shows them to the agent.
+- **Gate reconcile starts after the newest comment it fetched.** New log line `GATE|reconcile|info|fetched newest=<time>`. A comment that carries the amendment marker no longer hides earlier comments, and a comment written between the fetch and the amendment post is shown to the next reconcile. A ticket reconciled before this release is shown its comments since the appraisal once more.
+- **A PR review started with no mode does not merge a manual ticket.** A ticket whose log records `manual` waits for a person's merge. `auto-merge.sh` run with an empty `AUTONOMY` on such a ticket now writes `META|pr-auto-merge|skip|MERGE_AUTHORIZATION: …` where it skipped silently; it merged in neither case. With no log nothing is merged (`REVIEWED_COMMIT_UNRECORDED`).
+- **A typed confirmation with a blank inside the id is refused.** Blanks before and after it are still ignored.
+- **The gate's fetch-failure cap counts failures in a row.** A gate result in between starts the count of 3 again.
+- **A skipped plan review runs again after EXEC is re-run.** This holds for a review skipped because there was nothing to judge.
+- **A regression guard re-run keeps a recorded risk.** A re-run that finds no gated row no longer removes a recorded Regression Risk, which stopped the ticket with `section-removed`.
+
+## 0.230.6 (2026-12-25)
+
+fleet-controller 0.146.6. The router, its stops and the run record do what their docs say.
+
+- **A run that stops with an exit code is not finished.** A run that stops with an exit code and no gate-stop of its own is recorded as `stopped: exit <n>`, no longer with the gate-stop code of an earlier run. fleet reads such a ticket as not finished: it is not dropped from the queue as done, its dependents are not released, and a person's dispatch can start it again.
+- **A stop at state detection closes its run.** A `/ticket-auto` run that stops at state detection (still held, schema mismatch, `REPOS_ROOT` not resolved, PR review limit reached) closes its run with `held: gate` or `stopped: gate-stop <code>`, and the three gate-stops get their `META|gate-stop|fail` line first. Before, the run stayed open and the next run saw an open run. A held ticket that is run again by hand gets one `held: gate` outcome per run.
+- **A resume after a review that ended BLOCK reviews again.** It no longer goes on to the document step. A closed pull request goes to the report step. After 3 such reviews in a row the run stops with `PR_REVIEW_EXHAUSTED` and no review is started, in the manual router and in fleetd (counted since the person's last start). A person merges or closes the pull request, or starts the ticket again through fleet, to get past it.
+- **The PR review loop stops at the third WARN.** The manual router stops the loop when the third review in a row ends WARN, as fleetd and the dispatch table do; the old text could be read as one review more.
+- **The completeness check counts every task box.** A task box at any indent, with `-`, `*`, `+` or a number, is counted, and `[X]` reads as ticked. A plan with an open indented or `*` box that passed before is now incomplete.
+- **`phase_elapsed_ms` is the sum of a phase's spawns.** The run record no longer holds only the last spawn's time.
+- **Two heartbeat lines are new in a healthy manual run.** The router's gate step writes them; nothing reads them for a decision.
+
+## 0.230.5 (2026-12-25)
+
+fleet-controller 0.146.5. The pull request review, its comments and epic branches do what their docs say.
+
+- **A person's comment after a passed review no longer starts work.** A comment by an owner, member or collaborator on a pull request after the review passed no longer starts an agent or a rework cycle. The pipeline writes one notice (`META|pr-comment-notice`, and one fleetd message) and goes on. To have the change made, log a follow-up ticket with `/ticket-create`. The PR comment reconcile step (`STEP_5_5`) and its gate-stop `PR_FEEDBACK_EXHAUSTED` are removed; both stay readable in older logs. fleetd's message needs this pipeline release (`fleet-controller/requires.tsv`); with an older pipeline it still sends one notice, without the pull request's name.
+- **A self-merged ticket shows Done one poll later.** A ticket whose pull request the pipeline merges itself is now closed by the merge-poll pass that sees the merge, not at the end of the review. Expect a wait of one poll. `pr-review-pass-done` is no longer fired by any pipeline step.
+- **A review with gaps stops when its findings comment could not be posted.** After 3 tries the step fails with `PR-REVIEW|post-findings|fail|comment not posted (3 tries)`. Before, the run went on and `ticket-pr-iterate` found no gaps to fix. A passing review with no comment gets one `META|pr-review-comment|warn` line and stands.
+- **`ticket-pr-iterate` reads findings from trusted accounts only.** The findings come from the pipeline's own account, `github-actions[bot]`, or an owner, member or collaborator of the repository. Comments by other accounts are left out and counted on stderr.
+- **A changed epic branch name is said.** `ticket-auto` prints one warning when an epic's branch name in its description differs from the one first resolved. Nothing else changes.
+
 ## 0.230.4 (2026-12-25)
 
 fleet-controller 0.146.4. fleetd's store, plan reads and hook records do what their docs say. No pipeline script changes.

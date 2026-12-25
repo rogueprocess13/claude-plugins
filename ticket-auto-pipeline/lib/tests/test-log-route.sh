@@ -109,6 +109,31 @@ else
   fail "flow.sh" "BBB-2: $(cat "$TMP/logs/BBB-2-pipeline.log")"
 fi
 
+echo "6. flow-run.sh's own failure line with a foreign LOG_FILE"
+_fresh
+(cd "$TMP" && FLEET_FENCE_ENFORCE=false FLEET_BOARD_DRIVERS=none REPOS_ROOT="$TMP/repos" \
+  LOG_FILE="$TMP/logs/BBB-2-pipeline.log" TICKET_FLOW_LOCK_DIR="$TMP/logs" \
+  FLEET_PIPELINE_LOG_DIR="$TMP/logs" FLOW_RUN_FLOW_SH="$PLUGIN_DIR/skills/ticket-flow/flow.sh" \
+  bash "$LIB_DIR/flow-run.sh" AAA-1 no-such-trigger >/dev/null 2>&1) || true
+if [ "$(wc -l <"$TMP/logs/BBB-2-pipeline.log")" -eq 1 ] &&
+  grep -q '|META|flow-error|fail|exit 3: no-such-trigger' "$TMP/logs/AAA-1-pipeline.log" &&
+  [ "$(grep -c '|META|log-misroute|warn|' "$TMP/logs/AAA-1-pipeline.log")" = 1 ]; then
+  pass "flow-run.sh's flow-error line for AAA-1 goes to AAA-1's log, one misroute line"
+else
+  fail "flow-run.sh" "BBB-2: $(cat "$TMP/logs/BBB-2-pipeline.log") / AAA-1: $(cat "$TMP/logs/AAA-1-pipeline.log")"
+fi
+_fresh
+(cd "$TMP" && FLEET_FENCE_ENFORCE=false FLEET_BOARD_DRIVERS=none REPOS_ROOT="$TMP/repos" \
+  TICKET_FLOW_LOCK_DIR="$TMP/logs" FLEET_PIPELINE_LOG_DIR="$TMP/logs" \
+  FLOW_RUN_FLOW_SH="$PLUGIN_DIR/skills/ticket-flow/flow.sh" \
+  bash "$LIB_DIR/flow-run.sh" --log-file "$TMP/logs/BBB-2-pipeline.log" AAA-1 no-such-trigger --dry-run >/dev/null 2>&1) || true
+if [ "$(wc -l <"$TMP/logs/BBB-2-pipeline.log")" -eq 1 ] &&
+  grep -q '|META|flow-error|fail|exit 3: no-such-trigger' "$TMP/logs/AAA-1-pipeline.log"; then
+  pass "the same in a dry run"
+else
+  fail "flow-run.sh dry run" "BBB-2: $(cat "$TMP/logs/BBB-2-pipeline.log") / AAA-1: $(cat "$TMP/logs/AAA-1-pipeline.log")"
+fi
+
 echo ""
 echo "log-route: ${PASS} passed, ${FAIL} failed"
 [ "$FAIL" -eq 0 ]

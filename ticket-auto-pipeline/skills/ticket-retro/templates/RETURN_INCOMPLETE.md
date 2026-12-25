@@ -21,8 +21,8 @@ In `~/.claude/skills/lib/return-completeness-check.sh`:
    positive here (wrong change dir resolved, stale ticket-id substring match against
    an unrelated change directory) looks identical to a genuine incomplete return.
 2. **Count correctness**: does the reported `UNCHECKED_COUNT`/`UNCHECKED_ITEMS` match
-   what's actually in the file? Check for encoding issues (`- [ ]` vs `-   [ ]` vs tab
-   indentation) that the `grep -c '^- \[ \]'` pattern would miss or over-match.
+   what's in the file? A box: a list item at any indent (`-`, `*`, `+` or a
+   number); `[x]`/`[X]` is ticked. Look for a shape `_RCC_OPEN` misses or over-matches.
 
 In `~/.claude/skills/ticket-auto/SKILL.md` (STEP_4):
 

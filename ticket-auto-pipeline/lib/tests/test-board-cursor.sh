@@ -357,6 +357,29 @@ _run "restart: with no origin sidecar the start is the tail" test_cursor_above_a
 _run "restart: a tail that is not known keeps the cursor" test_cursor_is_kept_when_the_tail_is_not_known
 _run "restart: a cursor at or below the tail is itself" test_cursor_at_or_below_the_tail_is_itself
 
+# A cursor file that is there and holds no cursor is a failed read, never
+# seq 0: 0 means "apply the whole outbox again".
+test_cursor_file_without_a_cursor_fails() {
+  _setup
+  _seed_outbox_n T-U1 5
+  local text got rc bad=0 f="$_ws/.T-U1-cursor-linear.json"
+  for text in '' 'not json' '[]' '{}' '{"seq":"x"}' '{"seq":null}'; do
+    printf '%s' "$text" >"$f"
+    rc=0
+    got=$(board_cursor_get T-U1 linear 2>/dev/null) || rc=$?
+    if [ "$rc" -eq 0 ] || [ -n "$got" ]; then
+      bad=1
+      echo "  cursor text '$text': rc=$rc stdout='$got'"
+    fi
+  done
+  printf '{"tid":"T-U1","board_id":"linear","seq":0,"attempts":0}' >"$f"
+  got=$(board_cursor_get T-U1 linear) || bad=1
+  [ "$got" = "0" ] || bad=1
+  _teardown
+  [ "$bad" -eq 0 ]
+}
+_run "a cursor file that holds no cursor is a failed read, not seq 0" test_cursor_file_without_a_cursor_fails
+
 echo ""
 echo "=== $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]
