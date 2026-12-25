@@ -72,12 +72,11 @@ bash ~/.claude/skills/lib/plog.sh PR-REVIEW fetch-ticket done "Fetched"
 from the title or branch):
 
 ```bash
-find . -type d -name "{TICKET-ID}*"
+bash ~/.claude/skills/lib/ticket-dir.sh ticket-dir {TICKET-ID}
 ```
 
 This is `{ticket-dir}` for the rest of this skill (Step 0.6's trace file, and any
-build-output log in Step 4). If not found, fall back to `resolve_ticket_dir` in
-`~/.claude/skills/lib/ticket-dir.sh`.
+build-output log in Step 4).
 
 ---
 

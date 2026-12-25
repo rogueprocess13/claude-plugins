@@ -43,12 +43,12 @@ Per shared preamble § 8, one task per step (Steps 1 through 7). No trace file.
 bash ~/.claude/skills/lib/plog.sh PR-REVIEW plan-iterate-start start "Parsing review findings, iteration #{prev+1}"
 
 ```bash
-find . -type d -name "{TICKET-ID}*"
+bash ~/.claude/skills/lib/ticket-dir.sh ticket-dir {TICKET-ID}
 ```
 
-If not found → stop and tell the user to run `/ticket-appraise {TICKET-ID}` first.
+No path → tell the user to run `/ticket-appraise {TICKET-ID}` first; stop.
 
-Read `context.md` and `notes.md` from the ticket directory.
+Read its `context.md` and `notes.md`.
 
 bash ~/.claude/skills/lib/plog.sh PR-REVIEW iterate-load done "Workspace loaded"
 

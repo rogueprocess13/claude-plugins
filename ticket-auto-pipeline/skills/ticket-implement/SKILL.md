@@ -82,12 +82,12 @@ bash ~/.claude/skills/lib/gate-check.sh "{TICKET-ID}" - - --mode implement
   ⛔ {TICKET-ID} not approved: {REASON} (or wait for the `rejected` label for UAT rework). Then re-run.
   ```
 
-**When authorized,** find the local directory:
+**When authorized:**
 ```bash
-find . -type d -name "{TICKET-ID}*"
+bash ~/.claude/skills/lib/ticket-dir.sh ticket-dir {TICKET-ID}
 ```
 
-If not found → tell the user to run `/ticket-appraise {TICKET-ID}` first. Stop here.
+No path → tell the user to run `/ticket-appraise {TICKET-ID}` first. Stop.
 
 Read `context.md` and `notes.md`.
 
