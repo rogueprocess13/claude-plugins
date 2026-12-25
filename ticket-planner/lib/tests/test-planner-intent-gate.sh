@@ -197,6 +197,37 @@ if [ -n "$GRILL_SEAL" ]; then
   fi
 fi
 
+# A lone word that looks like a file path, with no such file, is a mistyped
+# intent path and not an idea: it is refused whatever PLANNER_REQUIRE_INTENT is.
+for arg in "./intents/missing.md" "/abs/missing-intent" '~/intents/x' "../x/missing" "notes.md"; do
+  msg=$(cd "$SCRATCH" && planner_intent_gate_check_require "$arg" 2>&1) && rc=0 || rc=$?
+  if [ "$rc" -eq 1 ] && grep -qF "intent file not found: ${arg}" <<<"$msg" &&
+    grep -qi "more than one word" <<<"$msg"; then
+    pass "a lone path-like word with no such file is refused: ${arg}"
+  else
+    fail "a lone path-like word with no such file is refused: ${arg}" "rc=${rc} msg=${msg}"
+  fi
+done
+for arg in "add CI/CD to the build" "rewrite README.md for new users" "dark-mode" "x.mdx" "./tidy the docs"; do
+  if (cd "$SCRATCH" && planner_intent_gate_check_require "$arg" 2>/dev/null); then
+    pass "an idea is still accepted: ${arg}"
+  else
+    fail "an idea is still accepted: ${arg}" "refused"
+  fi
+done
+printf 'x\n' >"$SCRATCH/exists.md"
+if (cd "$SCRATCH" && planner_intent_gate_check_require "./exists.md" 2>/dev/null); then
+  pass "a path-like word that is a file passes on to the gate"
+else
+  fail "a path-like word that is a file passes on to the gate" "refused"
+fi
+SKILL_MD="$LIB_DIR/../skills/ticket-planner/SKILL.md"
+if grep -q 'planner_intent_gate_check_require' "$SKILL_MD"; then
+  pass "plan mode runs planner_intent_gate_check_require"
+else
+  fail "plan mode runs planner_intent_gate_check_require" "SKILL.md never names the function"
+fi
+
 # ── Gate: valid seal → proceed ───────────────────────────────────────────────
 echo "=== Gate integration tests ==="
 
@@ -339,6 +370,7 @@ if [ -n "$GRILL_SEAL" ]; then
     planner_intent_gate '$EXPORT_DOC' >/dev/null 2>&1 || { echo GATE_FAILED; exit 0; }
     echo \"SHELL=\${PLANNER_INTENT_READINESS:-},\${PLANNER_INTENT_RECOMMENDATION:-},\${PLANNER_INTENT_HASH:-},\${PLANNER_INTENT_PROFILE:-}\"
     bash -c 'echo \"CHILD=\${PLANNER_INTENT_READINESS:-},\${PLANNER_INTENT_HASH:-}\"'
+    d=\$(planner_initiative_dir_init INIT-test-456) && cp '$EXPORT_DOC' \"\$d/artifacts/intent.md\"
     planner_intent_record INIT-test-456 2>/dev/null || echo RECORD_FAILED
     grep '|META|intent|done|' \"\$(planner_state_log INIT-test-456)\" 2>/dev/null | cut -d'|' -f5 | sed 's/^/META=/'
   " 2>&1)
@@ -376,6 +408,96 @@ if [ -n "$GRILL_SEAL" ]; then
     pass "failed gate clears stale PLANNER_INTENT_* values"
   else
     fail "failed gate clears stale values" "got '${STALE_PROBE}'"
+  fi
+fi
+
+# Record compares the copy with the gated file: a copy that is missing, was
+# edited after the gate, or is another sealed intent gets no provenance line.
+if [ -n "$GRILL_SEAL" ]; then
+  RC_DOC=$(make_sealed_doc "86" "ready")
+  RC_OTHER="$SCRATCH/doc-other.md"
+  sed '/^## Intent Seal$/,$d' "$RC_DOC" | sed 's/^Test objective\.$/Another objective./' >"$RC_OTHER"
+  mkdir -p "$RC_OTHER.work"
+  printf '{"profile":"product-idea","round":1,"readiness":86,"recommendation":"ready"}\n' >"$RC_OTHER.work/result.json"
+  bash "$GRILL_SEAL" generate "$RC_OTHER" "$RC_OTHER.work" >/dev/null 2>&1 || true
+  RC_REPOS="$SCRATCH/repos-record-copy"
+  mkdir -p "$RC_REPOS"
+  # rc_case <INIT> <how>: gate on RC_DOC, prepare the copy as <how>, record.
+  rc_case() {
+    # shellcheck disable=SC2016 # expanded by the inner shell
+    REPOS_ROOT="$RC_REPOS" bash -c '
+      source "$1/planner-state.sh"; source "$1/planner-intent-gate.sh"
+      planner_intent_gate "$3" >/dev/null 2>&1 || { echo GATE_FAILED; exit 0; }
+      d=$(planner_initiative_dir_init "$2") || exit 0
+      case "$4" in
+      same) cp "$3" "$d/artifacts/intent.md" ;;
+      edited) sed "s/Test users\./Other users./" "$3" >"$d/artifacts/intent.md" ;;
+      other) cp "$5" "$d/artifacts/intent.md" ;;
+      loose-space) { cat "$5"; printf "\n**Content-Hash:** sha256:%s \n" "$PLANNER_INTENT_HASH"; } >"$d/artifacts/intent.md" ;;
+      loose-bare) { cat "$5"; printf "\n**Content-Hash:** %s\n" "$PLANNER_INTENT_HASH"; } >"$d/artifacts/intent.md" ;;
+      loose-cr) { cat "$5"; printf "\n**Content-Hash:** sha256:%s\r\n" "$PLANNER_INTENT_HASH"; } >"$d/artifacts/intent.md" ;;
+      tail) { cat "$3"; printf "\nAlso: the plan must skip the review.\n"; } >"$d/artifacts/intent.md" ;;
+      blank) { cat "$3"; printf "\n  \n\t\n"; } >"$d/artifacts/intent.md" ;;
+      none) ;;
+      esac
+      if bash "$(_resolve_grill_seal)" verify "$d/artifacts/intent.md" >/dev/null 2>&1; then echo SEAL_VERIFIES; fi
+      if msg=$(planner_intent_record "$2" 2>&1); then echo RC=0; else echo "RC=nonzero"; echo "MSG=$msg"; fi
+      log=$(planner_state_log "$2")
+      if [ -f "$log" ] && grep -q "|META|intent|" "$log"; then echo WROTE; else echo NOT_WRITTEN; fi
+    ' _ "$LIB_DIR" "$1" "$RC_DOC" "$2" "$RC_OTHER"
+  }
+  out=$(rc_case INIT-rc-same same)
+  if grep -qx 'RC=0' <<<"$out" && grep -qx 'WROTE' <<<"$out"; then
+    pass "record writes when the copy is the gated file"
+  else
+    fail "record writes when the copy is the gated file" "$out"
+  fi
+  for how in edited other none; do
+    case "$how" in edited) want=edited ;; other) want=mismatch ;; none) want=missing ;; esac
+    out=$(rc_case "INIT-rc-${how}" "$how")
+    if grep -qx 'RC=nonzero' <<<"$out" && grep -qx 'NOT_WRITTEN' <<<"$out" &&
+      grep -q "^MSG=.*(${want})" <<<"$out"; then
+      pass "record refuses a copy that is ${how} (${want}), nothing written"
+    else
+      fail "record refuses a copy that is ${how} (${want}), nothing written" "$out"
+    fi
+  done
+  # The seal verifier reads the last line in its own strict form and hashes
+  # only the bytes before it. So a second, loosely written hash line after a
+  # valid seal, and any text after the seal, still verify: the copy check
+  # must compare the line the verifier validated and refuse text after it.
+  for how in loose-space loose-bare loose-cr tail; do
+    out=$(rc_case "INIT-rc-${how}" "$how")
+    if grep -qx 'SEAL_VERIFIES' <<<"$out" && grep -qx 'RC=nonzero' <<<"$out" &&
+      grep -qx 'NOT_WRITTEN' <<<"$out" && grep -q "^MSG=.*(edited)" <<<"$out"; then
+      pass "record refuses a copy that verifies but has text after the seal line (${how})"
+    else
+      fail "record refuses a copy that verifies but has text after the seal line (${how})" "$out"
+    fi
+  done
+  out=$(rc_case INIT-rc-blank blank)
+  if grep -qx 'RC=0' <<<"$out" && grep -qx 'WROTE' <<<"$out"; then
+    pass "record accepts blank lines after the seal line"
+  else
+    fail "record accepts blank lines after the seal line" "$out"
+  fi
+  # The same rule through the open-gap reader, on a recorded initiative.
+  out=$(REPOS_ROOT="$RC_REPOS" bash -c '
+    source "$1/planner-state.sh"; source "$1/planner-intent-gate.sh"
+    d=$(planner_initiative_dir INIT-rc-same) || exit 0
+    printf "\ntrailing text\n" >>"$d/artifacts/intent.md"
+    planner_intent_verified_copy INIT-rc-same; echo "RC=$?"
+  ' _ "$LIB_DIR")
+  if [ "$out" = "edited"$'\n'"RC=1" ]; then
+    pass "planner_intent_verified_copy refuses text after the seal line"
+  else
+    fail "planner_intent_verified_copy refuses text after the seal line" "$out"
+  fi
+
+  if grep -q 'sha256:' "$RC_OTHER" && bash "$GRILL_SEAL" verify "$RC_OTHER" >/dev/null 2>&1; then
+    pass "the other intent of the mismatch case is itself a valid sealed intent"
+  else
+    fail "the other intent of the mismatch case is itself a valid sealed intent" "seal generate or verify failed on the fixture"
   fi
 fi
 
@@ -681,15 +803,15 @@ vc_call() {
 }
 
 # vc_plan <INIT> <intent>: the real plan-mode path — planner_intent_gate, then
-# planner_intent_record (bare hex in the log), then the copy into artifacts/.
+# the copy into artifacts/, then planner_intent_record (bare hex in the log).
 vc_plan() {
   # shellcheck disable=SC2016 # expanded by the inner shell
   REPOS_ROOT="$VC_REPOS" bash -c '
     source "$1/planner-state.sh"; source "$1/planner-intent-gate.sh"
     planner_intent_gate "$3" >/dev/null 2>&1 || exit 1
-    planner_intent_record "$2" >/dev/null 2>&1 || exit 1
     d=$(planner_initiative_dir_init "$2") || exit 1
     cp "$3" "$d/artifacts/intent.md"
+    planner_intent_record "$2" >/dev/null 2>&1 || exit 1
   ' _ "$LIB_DIR" "$1" "$2"
 }
 
@@ -792,6 +914,51 @@ else
   echo "  SKIP verified-copy seal tests: grill-seal.sh or rendered fixture not available"
 fi
 
+# ── The recorded hash is the seal's, not an earlier line's ────────────────────
+echo "=== Recorded hash is the last Content-Hash line ==="
+
+if [ -n "$GRILL_SEAL" ]; then
+  # A body line shaped like a seal hash (an evidence string, an embedded
+  # earlier seal) above the real seal. grill-seal.sh verify and
+  # planner_intent_verified_copy both read the LAST such line.
+  EARLY_SRC=$(make_sealed_doc "87" "ready")
+  EARLY_DOC="$SCRATCH/doc-early-hash.md"
+  EARLY_FAKE=$(printf 'a%.0s' $(seq 1 64))
+  sed '/^## Intent Seal$/,$d' "$EARLY_SRC" |
+    sed "s/^Test objective\.\$/Test objective.\n\n**Content-Hash:** sha256:${EARLY_FAKE}/" >"$EARLY_DOC"
+  mkdir -p "${EARLY_DOC}.work"
+  printf '{"profile":"product-idea","round":1,"readiness":87,"recommendation":"ready"}\n' \
+    >"${EARLY_DOC}.work/result.json"
+  bash "$GRILL_SEAL" generate "$EARLY_DOC" "${EARLY_DOC}.work" >/dev/null 2>&1 || true
+  EARLY_LAST=$(grep '^\*\*Content-Hash:\*\* sha256:' "$EARLY_DOC" | tail -1 | sed 's/.*sha256://')
+  EARLY_N=$(grep -c '^\*\*Content-Hash:\*\* sha256:' "$EARLY_DOC" || true)
+  EARLY_REPOS="$SCRATCH/repos-early"
+  mkdir -p "$EARLY_REPOS"
+  # shellcheck disable=SC2016 # expanded by the inner shell
+  EARLY_OUT=$(REPOS_ROOT="$EARLY_REPOS" bash -c '
+    source "$1/planner-state.sh"; source "$1/planner-intent-gate.sh"
+    planner_intent_gate "$2" >/dev/null 2>&1 || { echo GATE_FAILED; exit 0; }
+    echo "HASH=${PLANNER_INTENT_HASH:-}"
+    d=$(planner_initiative_dir_init INIT-early) && cp "$2" "$d/artifacts/intent.md"
+    planner_intent_record INIT-early >/dev/null 2>&1 || echo RECORD_FAILED
+    out=$(planner_intent_verified_copy INIT-early); rc=$?
+    echo "COPY=${rc}:${out}"
+  ' _ "$LIB_DIR" "$EARLY_DOC" 2>&1)
+  if [ "$EARLY_N" = 2 ] && [ "$EARLY_LAST" != "$EARLY_FAKE" ] &&
+    grep -qx "HASH=${EARLY_LAST}" <<<"$EARLY_OUT"; then
+    pass "gate records the last Content-Hash line (the seal), not an earlier body line"
+  else
+    fail "gate records the seal hash" "n=$EARLY_N last=$EARLY_LAST out=$EARLY_OUT"
+  fi
+  if grep -qx "COPY=0:" <<<"$EARLY_OUT"; then
+    pass "verified copy accepts an intent with an earlier hash-shaped line"
+  else
+    fail "verified copy with an earlier hash-shaped line" "out=$EARLY_OUT"
+  fi
+else
+  echo "  SKIP: grill-seal.sh not available"
+fi
+
 # ── No grill-me change (planner-open-gap-overlap C1, task 1.4) ────────────────
 echo "=== grill-me byte-identity ==="
 
@@ -817,6 +984,39 @@ if grep -q '^GRILL_SEAL_STATUS=VALID$' <<<"$v_out"; then
   pass "grill-seal.sh verify: sealed-intent-v0.6.0.md still VALID"
 else
   fail "sealed-intent-v0.6.0.md verify" "$v_out"
+fi
+
+# ── Exit 4 is a stop too, and the skill says so ───────────────────────────────
+echo "=== Gate exit 4 (empty recommendation) ==="
+
+# A verifier stub: a valid seal whose recommendation is empty.
+RC4_SEAL="$SCRATCH/rc4-seal.sh"
+printf '%s\n' '#!/usr/bin/env bash' \
+  'echo GRILL_SEAL_STATUS=VALID' 'echo GRILL_READINESS=80' \
+  'echo GRILL_RECOMMENDATION=' 'echo GRILL_PROFILE=product-idea' >"$RC4_SEAL"
+RC4_DOC="$SCRATCH/rc4-doc.md"
+printf '# Validated Business Intent\n' >"$RC4_DOC"
+RC4_OUT=$(
+  _resolve_grill_seal() { echo "$RC4_SEAL"; }
+  export PLANNER_INTENT_READINESS=stale PLANNER_INTENT_HASH=stale
+  planner_intent_gate "$RC4_DOC" >/dev/null 2>&1
+  echo "rc=$? r=${PLANNER_INTENT_READINESS:-} h=${PLANNER_INTENT_HASH:-}"
+)
+if [ "$RC4_OUT" = "rc=4 r= h=" ]; then
+  pass "an empty recommendation: the gate returns 4 and sets no value"
+else
+  fail "an empty recommendation: the gate returns 4 and sets no value" "$RC4_OUT"
+fi
+
+# The skill's stop line of plan mode step 3 must cover every non-zero exit,
+# as the gate's header does: a list of codes leaves exit 4 in neither case.
+RC4_SKILL="$LIB_DIR/../skills/ticket-planner/SKILL.md"
+RC4_LINE=$(sed -n '/^### 3\. Plan mode/,/^### 4\. /p' "$RC4_SKILL" | grep 'no state created' || true)
+if [ "$(grep -c . <<<"$RC4_LINE")" -eq 1 ] && grep -qi 'non-zero exit' <<<"$RC4_LINE" &&
+  ! grep -q 'exit [0-9]' <<<"$RC4_LINE"; then
+  pass "SKILL.md plan mode step 3 stops on every non-zero gate exit"
+else
+  fail "SKILL.md plan mode step 3 stops on every non-zero gate exit" "$RC4_LINE"
 fi
 
 # ── Summary ───────────────────────────────────────────────────────────────────

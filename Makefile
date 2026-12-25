@@ -125,6 +125,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-regression-guard.sh
 	bash ticket-auto-pipeline/lib/tests/test-plan-binding.sh
 	bash ticket-auto-pipeline/lib/tests/test-ticket-dir.sh
+	bash ticket-auto-pipeline/lib/tests/test-ticket-setup.sh
 	bash ticket-auto-pipeline/lib/tests/test-plan-artifact-callers.sh
 	bash ticket-auto-pipeline/lib/tests/test-heartbeat.sh
 	bash ticket-auto-pipeline/lib/tests/test-capture-transcript.sh
@@ -189,10 +190,12 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-gate-reconcile.sh
 	bash ticket-auto-pipeline/lib/tests/test-critique-fetch.sh
 	bash ticket-auto-pipeline/lib/tests/test-audit-run-checks.sh
+	bash ticket-auto-pipeline/lib/tests/test-audit-title-similarity.sh
 	bash ticket-auto-pipeline/lib/tests/test-ticket-audit-exec-cli.sh
 	bash ticket-auto-pipeline/lib/tests/test-prescan-run-repo.sh
 	bash ticket-auto-pipeline/lib/tests/test-prescan-headless.sh
 	bash ticket-auto-pipeline/lib/tests/test-appraise-handoff-check.sh
+	bash ticket-auto-pipeline/lib/tests/test-appraise-resume-mode.sh
 	bash ticket-auto-pipeline/lib/tests/test-pr-evidence.sh
 	bash ticket-auto-pipeline/lib/tests/test-pipeline-finalize.sh
 	bash ticket-auto-pipeline/lib/tests/test-spawn-helper.sh
@@ -396,6 +399,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-ticket-audit-exec-resume.sh
 	bash ticket-auto-pipeline/lib/tests/test-ticket-audit-exec-phase-gate.sh
 	bash ticket-auto-pipeline/lib/tests/test-ticket-audit-exec-dedup.sh
+	bash ticket-auto-pipeline/lib/tests/test-audit-comment-guard.sh
 	# prescan tests
 	bash ticket-auto-pipeline/lib/tests/test-prescan-check.sh
 	bash ticket-auto-pipeline/lib/tests/test-prescan-verify.sh
@@ -443,6 +447,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-verify-agent-guard.sh
 	# version-aware plugin-cache lookup (#468)
 	bash ticket-auto-pipeline/lib/tests/test-plugin-cache.sh
+	bash ticket-auto-pipeline/lib/tests/test-overseer-report.sh
 	# the one resolver of a plugin's folder (installed-root-resolution PR B)
 	bash ticket-auto-pipeline/lib/tests/test-plugin-root.sh
 	# script-root completion: the lookups' unset side, frozen before they changed
@@ -643,6 +648,8 @@ test-planner:
 	bash ticket-planner/lib/tests/test-planner-config-durability.sh
 	bash ticket-planner/lib/tests/test-planner-transitions.sh
 	bash ticket-planner/lib/tests/test-planner-generation.sh
+	bash ticket-planner/lib/tests/test-planner-ticketgen-manifest.sh
+	bash ticket-planner/lib/tests/test-planner-entity-adopt.sh
 	bash ticket-planner/lib/tests/test-planner-replan.sh
 	bash ticket-planner/lib/tests/test-planner-jq16-empty-input.sh
 	bash ticket-planner/lib/tests/test-planner-integration.sh
@@ -701,6 +708,8 @@ test-planner:
 	bash ticket-planner/lib/tests/test-planner-body-drift.sh
 	bash ticket-planner/lib/tests/test-planner-stop-describe.sh
 	bash ticket-planner/lib/tests/test-planner-specify-decisions.sh
+	bash ticket-planner/lib/tests/test-planner-spec-validate.sh
+	bash ticket-planner/lib/tests/test-planner-signals-block.sh
 	bash ticket-planner/lib/tests/test-planner-specify-params.sh
 	bash ticket-planner/lib/tests/test-planner-decisions-report.sh
 	bash ticket-planner/lib/tests/test-planner-decisions-section.sh

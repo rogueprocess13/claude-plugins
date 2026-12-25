@@ -265,6 +265,32 @@ grep -q '|MAINTENANCE|wiki-commit|skip|WIKI_ROOT lock not re-acquired (rc 3) —
   _ok "other ticket's lock kept, nothing committed" || _ko "holder=$NEW_HOLDER head=$NEW_HEAD rc=$NEW_RC"
 _ws_rm
 
+# Our lock was broken as stale by another ticket, which then released it: the
+# acquire in finalize succeeds, but as a new lock whose baseline already holds
+# this run's edits. Nothing of them is committed, and that is logged.
+_ws_new
+_acquire
+printf 'a fixed\n' >"$WIKI/flows/a.md"
+echo "$TID 1000" >"$WIKI/.git/wiki-maintenance.lock.d/owner"
+bash "$LIB/wiki-lock.sh" acquire --wiki-root "$WIKI" --ticket T-2 >/dev/null
+bash "$LIB/wiki-lock.sh" release --wiki-root "$WIKI" --ticket T-2 >/dev/null
+: >"$TAP_LOG"
+_run_new "$WIKI"
+[ "$(grep -c '|MAINTENANCE|wiki-commit|warn|WIKI_ROOT lock not re-acquired (taken new: acquired) — edits made before this step are not committed$' "$TAP_LOG")" = 1 ] &&
+  ! grep -q '|MAINTENANCE|wiki-commit|skip|' "$TAP_LOG" &&
+  _ok "lock lost and taken new: logs a warning, not a skip" || _ko "lock lost and taken new: logs a warning, not a skip: $(cat "$TAP_LOG")"
+[ "$NEW_HEAD" = init ] && [ "$NEW_RC" = 0 ] && [ -z "$NEW_HOLDER" ] &&
+  _ok "lock lost and taken new: nothing committed, lock released" || _ko "head=$NEW_HEAD rc=$NEW_RC holder=$NEW_HOLDER"
+_ws_rm
+
+# A lock this run still holds logs no such line.
+_ws_new
+root=$(_case committed)
+_run_new "$root"
+! grep -q 'lock not re-acquired' "$TAP_LOG" &&
+  _ok "lock still held: no such line" || _ko "lock still held: $(cat "$TAP_LOG")"
+_ws_rm
+
 # --log-file wins over TAP_LOG.
 _ws_new
 root=$(_case empty_root)
@@ -583,6 +609,23 @@ new=$(bash "$WF_LIB_DIR/ai-context-find.sh" --root "$WS/t/tickets" | sort)
 new=$(bash "$WF_LIB_DIR/ai-context-find.sh" --root "$WS/t" --days 365 | sort | sed "s|$WS|\$WS|g" | tr '\n' ' ')
 [ "$new" = "\$WS/t/tickets/A-1--x/ai-context.md \$WS/t/tickets/A-2--y/ai-context.md " ] &&
   _ok "find: --root and --days" || _ko "find: --root/--days gave $new"
+# A tickets root with another name is searched only when --root names it:
+# its ticket folders, one level deep, and old files still drop out. With no
+# --root nothing outside a `tickets` folder is ever listed.
+mkdir -p "$WS/board/A-1--x" "$WS/board/A-2--y" "$WS/board/A-3--z/artifacts/deep"
+: >"$WS/board/A-1--x/ai-context.md"
+: >"$WS/board/A-2--y/ai-context.md"
+: >"$WS/board/A-3--z/artifacts/deep/ai-context.md"
+touch -d '200 days ago' "$WS/board/A-2--y/ai-context.md"
+new=$(bash "$WF_LIB_DIR/ai-context-find.sh" --root "$WS/board" | sort)
+[ "$new" = "$WS/board/A-1--x/ai-context.md" ] &&
+  _ok "find: --root names a tickets root with another name" || _ko "find: --root board gave '$new'"
+new=$(cd "$WS/board" && bash "$WF_LIB_DIR/ai-context-find.sh" | sort)
+[ -z "$new" ] &&
+  _ok "find: no --root, a folder not named tickets lists nothing" || _ko "find: board with no --root gave '$new'"
+new=$(bash "$WF_LIB_DIR/ai-context-find.sh" --root "$WS/t" | sort)
+[ "$new" = "$WS/t/tickets/A-1--x/ai-context.md" ] &&
+  _ok "find: --root with a tickets folder keeps to it" || _ko "find: --root t gave '$new'"
 rc=0
 bash "$WF_LIB_DIR/ai-context-find.sh" --root "$WS/missing" >/dev/null 2>&1 || rc=$?
 [ "$rc" = 1 ] && _ok "find: a find error exits 1, never an empty success" || _ko "find error exit $rc"

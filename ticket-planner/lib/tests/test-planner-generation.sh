@@ -61,6 +61,19 @@ else
   fail "mutual dependency T1↔T2 is cyclic" "returned acyclic"
 fi
 
+echo "--- deps: a ticket that depends on itself ---"
+# tsort reads the pair "a a" as "node a exists", not as an edge.
+if ! planner_deps_check_acyclic '{"a":["a"]}' 2>/dev/null; then
+  pass "self-dependency a→a is cyclic"
+else
+  fail "self-dependency a→a is cyclic" "returned acyclic"
+fi
+if ! planner_deps_check_acyclic '{"T1":[],"T2":["T1","T2"]}' 2>/dev/null; then
+  pass "self-dependency next to a real edge is cyclic"
+else
+  fail "self-dependency next to a real edge is cyclic" "returned acyclic"
+fi
+
 echo "--- deps: diamond (acyclic) ---"
 # T1→T2, T1→T3, T2→T4, T3→T4
 deps='{"T1":[],"T2":["T1"],"T3":["T1"],"T4":["T2","T3"]}'

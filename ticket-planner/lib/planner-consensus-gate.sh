@@ -27,12 +27,15 @@
 # plan) or re-runs Consensus; it is re-evaluated on every dispatch at
 # Crosscheck, so it needs no state of its own.
 #
-# Parse rules: fenced lines (``` / ~~~) are ignored. The first of these wins:
+# Parse rules: fenced lines (``` / ~~~) are ignored. Every line of these
+# forms is a candidate, and the first candidate whose value is one of the
+# three words wins; a candidate with any other value does not end the scan:
 #   - a label line: optional list marker / blockquote, then `Readiness`
 #     (optionally bold), then `:`, a dash or other punctuation — the value is the rest of the line
 #     (`**Readiness:** blocked`, `- **Readiness** — blocked — needs X`);
-#   - a `#`..`####` heading `Readiness` — the value is the first non-blank line
-#     before the next heading.
+#   - a `#`..`####` heading `Readiness` — the value is the rest of the heading
+#     line (`## Readiness: blocked`) or, when the heading holds none, the
+#     first non-blank line before the next heading.
 # The value is lowercased, stripped of `*`, `_` and backticks, and its leading
 # words matched against the closed set, with spaces or hyphens between words.
 #
@@ -44,7 +47,8 @@ _PLANNER_CONSENSUS_GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 declare -f planner_initiative_dir >/dev/null 2>&1 ||
   source "${_PLANNER_CONSENSUS_GATE_DIR}/planner-state.sh"
 
-# _planner_consensus_readiness_raw <file> — the raw value text, or nothing.
+# _planner_consensus_readiness_raw <file> — every candidate value text, one
+# per line, in file order.
 _planner_consensus_readiness_raw() {
   LC_ALL=C awk '
     function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
@@ -52,37 +56,39 @@ _planner_consensus_readiness_raw() {
     /^[ \t]*(```|~~~)/ { fence = !fence; next }
     fence { next }
     want_next {
-      if ($0 ~ /^#/) { exit }
       if ($0 ~ /^[ \t]*$/) next
-      print trim($0); exit
+      want_next = 0
+      # A heading ends the wait; any other line is the value, and may be a
+      # label line too (read below).
+      if ($0 !~ /^#/) print trim($0)
     }
     {
-      line = $0
-      low = tolower(line)
+      low = tolower($0)
       if (low ~ /^#+[ \t]*\**readiness\**[ \t]*:?[ \t]*$/) { want_next = 1; next }
-      # label form: [>|-|*|+ ] [**]Readiness[**] then : or a dash
+      # label form: [#.. ] [>|-|*|+ ] [**]Readiness[**] then : or a dash
       tmp = low
+      head = sub(/^#+[ \t]*/, "", tmp)
       sub(/^[ \t>]*/, "", tmp)
       sub(/^[-*+][ \t]+/, "", tmp)
       gsub(/\*/, "", tmp)
       if (tmp ~ /^readiness[ \t]*[^a-z0-9 \t]/) {
         sub(/^readiness[ \t]*/, "", tmp)
         sub(/^[^a-z0-9`]+/, "", tmp)
-        print trim(tmp); exit
+        tmp = trim(tmp)
+        if (tmp != "") print tmp
+        else if (head) want_next = 1
       }
     }
   ' "$1"
 }
 
-planner_consensus_readiness() {
-  local init="$1" dir file raw norm
-  dir=$(planner_initiative_dir "$init") || return 2
-  file="${dir}/artifacts/consensus.md"
-  [ -r "$file" ] || return 2
-  raw=$(_planner_consensus_readiness_raw "$file")
+# _planner_consensus_readiness_norm <raw> — prints the value of the closed set
+# the text starts with; rc 1 when it starts with none.
+_planner_consensus_readiness_norm() {
+  local norm
   # Lowercase, drop markdown, and turn hyphens/punctuation into single spaces,
   # so "Ready-for-spec", "`blocked`." and "needs further discovery" all match.
-  norm=$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]' | tr -d '*_`' |
+  norm=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -d '*_`' |
     tr -s ' \t.,;:()-' ' ' | sed 's/^ //')
   case "$norm" in
   blocked | "blocked "*)
@@ -100,6 +106,28 @@ planner_consensus_readiness() {
   esac
 }
 
+# _planner_consensus_readiness_pick <file> — "<value>\t<raw>" of the first
+# candidate with a known value; rc 1 when no candidate has one.
+_planner_consensus_readiness_pick() {
+  local raw value
+  while IFS= read -r raw; do
+    if value=$(_planner_consensus_readiness_norm "$raw"); then
+      printf '%s\t%s\n' "$value" "$raw"
+      return 0
+    fi
+  done < <(_planner_consensus_readiness_raw "$1")
+  return 1
+}
+
+planner_consensus_readiness() {
+  local init="$1" dir file picked
+  dir=$(planner_initiative_dir "$init") || return 2
+  file="${dir}/artifacts/consensus.md"
+  [ -r "$file" ] || return 2
+  picked=$(_planner_consensus_readiness_pick "$file") || return 1
+  printf '%s\n' "${picked%%$'\t'*}"
+}
+
 planner_consensus_gate() {
   local value
   value=$(planner_consensus_readiness "$1") || return 0
@@ -111,7 +139,8 @@ planner_consensus_gate() {
 planner_consensus_halt_report() {
   local init="$1" state_dir="$2" file explanation
   file="${state_dir}/artifacts/consensus.md"
-  explanation=$(_planner_consensus_readiness_raw "$file" 2>/dev/null)
+  explanation=$(_planner_consensus_readiness_pick "$file" 2>/dev/null) || explanation=""
+  explanation="${explanation#*$'\t'}"
   echo "Consensus marked this plan Readiness: blocked — the run stops before Crosscheck."
   echo ""
   echo "Consensus could not resolve a blocking review finding. Its own explanation:"
