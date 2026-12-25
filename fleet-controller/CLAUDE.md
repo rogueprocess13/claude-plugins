@@ -445,7 +445,7 @@ Every boolean feature flag in the marketplace — fleet-controller, ticket-auto-
 | Class | Tables | Authority |
 |-------|--------|-----------|
 | fleetd-authored | `tickets`, `workers`, `phase_runs` | Authoritative. fleetd performed the dispatch, so it knows these first-hand rather than inferring them. Nothing else writes them. |
-| projection | `log_events`, `phase_results`, `activity_events` | The append-only logs remain the source of truth. On disagreement the log wins. All are rebuildable from the logs alone. |
+| projection | `log_events`, `phase_results`, `activity_events` | The append-only logs remain the source of truth. On disagreement the log wins. All are rebuildable from the logs alone. `activity_events` is the exception in one point: it is complete only until the activity hook first trims its ring-capped file. After that the restarted line numbers collide with stored rows and are ignored, so the table's newest row can be old. Nothing decides on it (the stall check reads the file itself, and `fleet_store_last_activity_epoch` has no caller). |
 
 **fleetd is the sole writer.** Every phase is an independent `claude -p` process and every tool call fires a `PostToolUse` hook; letting either write here would put dozens of uncoordinated short-lived writers on the write path. They keep appending to their logs — no change required of them — and fleetd ingests. WAL mode lets detectors and dashboards read while the writer works. Bash reads through `lib/fleet-store.sh`, which uses `sqlite3 -readonly`.
 

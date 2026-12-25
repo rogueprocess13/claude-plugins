@@ -16,6 +16,9 @@ Authorship decides authority, and the split is the whole design:
       Derived from the append-only logs, which stay the source of truth.
       On disagreement the log wins. All are rebuildable from the logs, so
       deleting the database costs a slow cold start, never data.
+      (`activity_events` is rebuilt from what the ring-capped activity file
+      still holds, and stops being complete once that file is trimmed: see
+      `ingest_activity_log`.)
 
 Sole writer is load-bearing. Every phase is an independent `claude -p`
 process and every tool call fires a PostToolUse hook; letting either write
@@ -865,11 +868,16 @@ class FleetStore:
     def ingest_activity_log(self, path, tid=None):
         """Ingest `ISO|PHASE|TOOL_NAME` lines into activity_events.
 
-        The hook ring-caps its file, so line numbers restart after a trim and
-        the byte offset goes backwards — handled as a truncation, which
-        re-ingests the retained tail. Rows already present are ignored by the
-        UNIQUE key, so the effect is that the store keeps the full history
-        while the file keeps only the tail.
+        Complete only until the hook first trims its file. The hook
+        ring-caps the file, so after a trim its line numbers restart. The
+        file keeps about the same size, so the trim is mostly not seen as a
+        truncation, and when it is, the re-read tail reuses line numbers
+        that are already stored and the UNIQUE key ignores those rows. From
+        then on the table is neither the full history nor the newest lines,
+        and its newest row can be old. Nothing decides on it: the stall
+        check reads the file itself (`phase_dispatch.last_activity_epoch`),
+        and `fleet_store_last_activity_epoch` in `lib/fleet-store.sh` has no
+        caller.
         """
         path = Path(path)
         if tid is None:
