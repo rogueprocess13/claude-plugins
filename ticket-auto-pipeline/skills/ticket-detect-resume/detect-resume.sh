@@ -483,8 +483,9 @@ else
     # implement), and the merge after it.
     RESUME_STEP="STEP_4_6"
   elif grep -q '^[^|]*|PR-REVIEW|pr-review|done|' "$LOG_VIEW"; then
-    # PR status check: closed without a merge → STEP_6, open with human
-    # comments → STEP_5_5, else (merged too) → STEP_5. One copy, shared with fleetd
+    # PR status check: closed without a merge → STEP_6, else (merged too) →
+    # STEP_5. A person's comment on the pull request is a notice the check
+    # writes itself, never a route. One copy, shared with fleetd
     # (lib/pr-feedback-check.sh, `router-step.sh pr-feedback-check`).
     RESUME_STEP="STEP_5"
     if declare -f pr_feedback_check >/dev/null 2>&1; then
@@ -493,7 +494,7 @@ else
       _pfc_next=$(pr_feedback_check "$LOG_FILE") || _pfc_next=""
       _pfc_next="${_pfc_next##*NEXT=}"
       case "$_pfc_next" in
-      STEP_5 | STEP_5_5 | STEP_6) RESUME_STEP="$_pfc_next" ;;
+      STEP_5 | STEP_6) RESUME_STEP="$_pfc_next" ;;
       REFUSED) _dr_unreadable ;;
       esac
     elif ! grep -q '|META|pr-feedback-check|warn|pr-feedback-check.sh not found' "$LOG_VIEW" 2>/dev/null; then
@@ -1307,7 +1308,7 @@ fi
 #                       for a fail whose attempt was an environment block (#865)
 #   ITERATION         — count of PR review WARN-verdict (⚠️) entries in pipeline log
 #   RECONCILE_CYCLE   — count of distinct gate reconcile cycle#N numbers
-#   PR_FEEDBACK_CYCLE — count of pr-reconcile done entries
+#   PR_FEEDBACK_CYCLE — count of pr-reconcile done entries (older logs; no step reads it)
 #   PLAN_REVIEW       — off|review|revise|resolved|stopped (lib/plan-review.sh): the
 #                       router's independent plan review. `review` → STEP_2_2;
 #                       `revise` → STEP_2 with EXEC_FROM=create-artifact

@@ -38,6 +38,7 @@ Stdlib only.
 """
 
 import os
+import re
 import shlex
 import signal
 import subprocess
@@ -297,16 +298,45 @@ def retro_check(log_file, hb_log_file='', lib_dir=None, timeout=None):
 
 # ── pr-feedback-check ───────────────────────────────────────────────────────
 
-PR_FEEDBACK_ROUTES = ('STEP_5', 'STEP_5_5', 'STEP_6')
+PR_FEEDBACK_ROUTES = ('STEP_5', 'STEP_6')
+# The answer of a pipeline from before a person's comment became a notice
+# only: read as `STEP_5` with a notice that names no pull request. It is
+# never a route, so no version of the script makes fleetd start an agent
+# because a person commented.
+PR_FEEDBACK_LEGACY_COMMENT = 'STEP_5_5'
+# What a notice names when the script named no pull request.
+PR_COMMENT_UNNAMED = 'unnamed'
+_NOTICE_WHERE_RE = re.compile(
+    r'^(?:[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*)?#[0-9]+$')
 
-PrFeedback = namedtuple('PrFeedback', 'ok next detail')
+PrFeedback = namedtuple('PrFeedback', 'ok next detail notice',
+                        defaults=('',))
 PrFeedback.__doc__ = """`router-step.sh pr-feedback-check`'s answer.
 
-next — `STEP_6` (the pull request is merged or closed), `STEP_5_5` (a person
-       commented after the bot's last comment) or `STEP_5`. `ok=False` means
-       the script gave no answer (not there, an older script with no such
-       subcommand, a timeout): `next` is then '' and is never a route.
+next   — `STEP_6` (the pull request is closed without a merge) or `STEP_5`.
+         `ok=False` means the script gave no answer (not there, an older
+         script with no such subcommand, a timeout): `next` is then '' and
+         is never a route.
+notice — '' or the pull requests a person commented on after the review
+         passed, as the script's `NOTICE=` line names them (`owner/repo#n`
+         or `#n`, comma-separated; `unnamed` when it named none). Only on
+         the call that wrote the script's notice line. A notice is told to a
+         person and changes nothing: the route is `next`, as with no comment.
 """
+
+
+def pr_comment_notice(fields):
+    """The `notice` of an answer: the well-formed names of the script's
+    `NOTICE=` value, `unnamed` when it has a value and none is well formed,
+    or when an older script answered `NEXT=STEP_5_5`; else ''. Pure."""
+    raw = str(fields.get('NOTICE', '') or '')
+    names = [n for n in (part.strip() for part in raw.split(','))
+             if _NOTICE_WHERE_RE.match(n)]
+    if names:
+        return ','.join(names[:8])
+    if raw.strip() or fields.get('NEXT', '') == PR_FEEDBACK_LEGACY_COMMENT:
+        return PR_COMMENT_UNNAMED
+    return ''
 
 
 def pr_feedback_check(tid, log_file, env, cwd=None, lib_dir=None,
@@ -338,6 +368,9 @@ def pr_feedback_check(tid, log_file, env, cwd=None, lib_dir=None,
                        f'{bound}s')
     fields = parse_assignments(run.stdout)
     nxt = fields.get('NEXT', '')
+    notice = pr_comment_notice(fields) if run.returncode == 0 else ''
+    if nxt == PR_FEEDBACK_LEGACY_COMMENT:
+        nxt = 'STEP_5'
     if run.returncode == 0 and nxt == 'UNAVAILABLE':
         # FLEET_CONTROL_FACTS on (control-recorded-facts slice 5): the pull
         # request is not in fleetd's verified set, so it was not read. Never
@@ -356,7 +389,7 @@ def pr_feedback_check(tid, log_file, env, cwd=None, lib_dir=None,
             False, '', f'router-step.sh pr-feedback-check exited '
                        f'{run.returncode} with no NEXT'
                        + (f': {tail}' if tail else ''))
-    return PrFeedback(True, nxt, '')
+    return PrFeedback(True, nxt, '', notice)
 
 
 # ── plan review (STEP_2_2) ──────────────────────────────────────────────────

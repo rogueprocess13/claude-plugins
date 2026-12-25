@@ -71,7 +71,7 @@ echo "GH_REPO=$GH_REPO"
 If `$GH_REPO` is empty (exit 1 unresolvable, 3 worktrees in several repos), use the
 session file below.
 
-Multi-repo ticket (`bash ~/.claude/skills/lib/pr-set.sh list {TICKET-ID} --log-file "$TAP_LOG"` prints lines): a person's comments count on each listed PR. `[owner/repo]` in a requirement names the repo to change; keep it in the plan.
+Multi-repo ticket (`bash ~/.claude/skills/lib/pr-set.sh list {TICKET-ID} --log-file "$TAP_LOG"` prints lines): `[owner/repo]` in a requirement names the repo to change; keep it in the plan.
 
 If a PR is found → capture `{PR_NUMBER}` and `{PR_URL}`, then go to Step 2b.
 
