@@ -253,6 +253,34 @@ test_gate_stop_retryable_returns_restart() {
   [ "$r" -eq 3 ]
 }
 
+# The same code with a detail text after it is the same stop. A longer code
+# that only starts with these letters is another code.
+test_gate_stop_retryable_with_detail_returns_restart() {
+  local ws r ok=0 msg
+  source "$LIB_DIR/fleet-detect.sh"
+  for msg in "PR_REVIEW_VERDICT_UNPARSEABLE — found 0 Verdict lines" \
+    "PR_REVIEW_VERDICT_UNPARSEABLE: no verdict" \
+    "PR_REVIEW_VERDICT_UNPARSEABLE (2 lines)"; do
+    ws=$(_setup_workspace)
+    _plog "$ws" "CRE-47" "META" "gate-stop" "fail" "$msg"
+    r=$(detect_phase_failures "CRE-47" "$ws")
+    rm -rf "$ws"
+    [ "$r" -eq 3 ] || {
+      echo "severity $r for: $msg" >&2
+      ok=1
+    }
+  done
+  ws=$(_setup_workspace)
+  _plog "$ws" "CRE-47" "META" "gate-stop" "fail" "PR_REVIEW_VERDICT_UNPARSEABLE_TWICE — x"
+  r=$(detect_phase_failures "CRE-47" "$ws")
+  rm -rf "$ws"
+  [ "$r" -eq 1 ] || {
+    echo "severity $r for a longer code" >&2
+    ok=1
+  }
+  return "$ok"
+}
+
 test_gate_stop_non_retryable_returns_warn() {
   local ws
   ws=$(_setup_workspace)
@@ -2226,6 +2254,7 @@ for fn in \
   test_phase_failure_no_file_returns_ok \
   test_phase_failure_general_fail_returns_warn \
   test_gate_stop_retryable_returns_restart \
+  test_gate_stop_retryable_with_detail_returns_restart \
   test_gate_stop_non_retryable_returns_warn \
   test_phase_failure_gate_stop_of_earlier_run_is_ignored \
   test_phase_failure_in_current_run_after_earlier_run_still_warns \

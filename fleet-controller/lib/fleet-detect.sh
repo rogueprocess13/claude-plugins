@@ -597,8 +597,10 @@ detect_phase_failures() {
   if [ -n "$gate_stop" ]; then
     local code
     code=$(echo "$gate_stop" | awk -F'|' '{print $5}')
+    # The code alone, or with a detail text after it (the line is written
+    # by a model, so both occur; exit-path.sh matches it the same way).
     case "$code" in
-    PR_REVIEW_VERDICT_UNPARSEABLE)
+    PR_REVIEW_VERDICT_UNPARSEABLE | PR_REVIEW_VERDICT_UNPARSEABLE[!A-Z0-9_]*)
       echo "3" # agent flaked, retryable
       return
       ;;
