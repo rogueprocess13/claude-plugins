@@ -1,6 +1,6 @@
 SCRIPTS := $(shell find . -name "*.sh" -not -path "./.git/*")
 
-.PHONY: test test-serial test-lib test-fleetd test-flow lint fmt-check fmt test-grill test-planner-intent-gate check-generated check-test-registration check-skill-size skill-baseline print-test-targets test-durations eval-render eval eval-accept check-evals
+.PHONY: test test-serial test-lib test-fleetd test-flow lint fmt-check fmt test-grill test-planner-intent-gate check-generated check-test-registration check-skill-size skill-baseline print-test-targets test-durations eval-render eval eval-accept check-evals deep-review deep-review-list deep-review-map
 
 TEST_TARGETS := test-lib test-fleetd test-planner test-flow test-grill test-planner-intent-gate
 
@@ -81,6 +81,22 @@ eval-accept:
 # Model-free: is every eval group's prompt material what its last real run
 # (`make eval`) tested, and is every agent owned by a group or listed in
 # scripts/eval-unowned.tsv? See scripts/check-eval-stamp.sh for the codes.
+# The monthly deep review (scripts/deep-review/deep-review.sh): a person runs it
+# by hand, it calls a real model and it is never part of `make test` or CI.
+# ARGS passes options through, e.g. make deep-review ARGS="--full" or
+# ARGS="--only u02 --resume".
+deep-review:
+	@bash scripts/deep-review/deep-review.sh $(ARGS)
+
+deep-review-list:
+	@bash scripts/deep-review/deep-review.sh --list $(ARGS)
+
+# Fetch the newest coverage map that CI built (which test runs which line),
+# for the review's mutation sample. Build a new one first with
+# `gh workflow run coverage-map.yml`; it runs the whole suite, so never locally.
+deep-review-map:
+	@bash scripts/deep-review/coverage-map.sh --fetch $(ARGS)
+
 check-evals:
 	@bash scripts/check-eval-stamp.sh
 
@@ -109,6 +125,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-regression-guard.sh
 	bash ticket-auto-pipeline/lib/tests/test-plan-binding.sh
 	bash ticket-auto-pipeline/lib/tests/test-ticket-dir.sh
+	bash ticket-auto-pipeline/lib/tests/test-ticket-setup.sh
 	bash ticket-auto-pipeline/lib/tests/test-plan-artifact-callers.sh
 	bash ticket-auto-pipeline/lib/tests/test-heartbeat.sh
 	bash ticket-auto-pipeline/lib/tests/test-capture-transcript.sh
@@ -173,10 +190,12 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-gate-reconcile.sh
 	bash ticket-auto-pipeline/lib/tests/test-critique-fetch.sh
 	bash ticket-auto-pipeline/lib/tests/test-audit-run-checks.sh
+	bash ticket-auto-pipeline/lib/tests/test-audit-title-similarity.sh
 	bash ticket-auto-pipeline/lib/tests/test-ticket-audit-exec-cli.sh
 	bash ticket-auto-pipeline/lib/tests/test-prescan-run-repo.sh
 	bash ticket-auto-pipeline/lib/tests/test-prescan-headless.sh
 	bash ticket-auto-pipeline/lib/tests/test-appraise-handoff-check.sh
+	bash ticket-auto-pipeline/lib/tests/test-appraise-resume-mode.sh
 	bash ticket-auto-pipeline/lib/tests/test-pr-evidence.sh
 	bash ticket-auto-pipeline/lib/tests/test-pipeline-finalize.sh
 	bash ticket-auto-pipeline/lib/tests/test-spawn-helper.sh
@@ -333,6 +352,8 @@ test-lib:
 	bash scripts/tests/test-ci-nightly-issue.sh
 	bash scripts/tests/test-check-grep-q-pipe.sh
 	bash scripts/tests/test-drift-report.sh
+	bash scripts/tests/test-deep-review.sh
+	bash scripts/tests/test-coverage-map.sh
 	bash scripts/tests/test-corpus-scrub.sh
 	bash scripts/tests/test-eval-render.sh
 	bash scripts/tests/test-eval-grade.sh

@@ -11,7 +11,7 @@
 # allow-growth: planner-draft-blocker-context slice 7 — schema-doc section on blocker context and sourced findings (Blocker bodies list, request blockers field, the why table, structural_exempt, pointer_present) and four variable rows in dor-semantic-schema.md (+6,723 bytes, 0.163.0)
 # allow-growth: planner-decisions-report slice B2+3 — dor-semantic.sh adds the Decisions sentence and its body check (+1161 bytes, 0.169.0)
 # allow-growth: jq 1.6 empty input — six `jq -e` checks in dor-semantic.sh and one in dor-semantic-parse.sh read the input with -s (+42 bytes, 0.213.3)
-dor-semantic	140108
+dor-semantic	140098
 # allow-growth: cancel transition (#770) — the Cancel entries section in pipeline-log-format.md and the exit-14 row in ticket-flow/SKILL.md (+582 bytes, 0.129.0)
 # allow-growth: Regression Risk gate (#771) — the REGRESSION_RISK_UNACKNOWLEDGED gate-stop row in pipeline-log-format.md (+220 bytes, 0.132.0)
 # allow-growth: pre-fix-fails-gate — the META|pre-fix-fails entry in pipeline-log-format.md, less SKILL.md trims (+389 bytes, 0.143.0)
@@ -43,7 +43,7 @@ guidance-extractor:conditional	11566
 # allow-growth: agent-assumed-questions slice B (0.227.0) — tag rule per mode, and the log-format line (+148 bytes)
 # allow-growth: environment-branches (0.228.0) — pipeline-log-format.md documents env= on branch-context and ENV_NOTE_MISSING (+310 bytes)
 # allow-growth: environment-branches PR 2 — pipeline-log-format.md documents META|env-tickets, env-carry and three gate-stop codes (0.229.0)
-ticket-appraise	166065
+ticket-appraise	166062
 # allow-growth: cancel transition (#770) — the Cancel entries section in pipeline-log-format.md and the exit-14 row in ticket-flow/SKILL.md (+659 bytes, 0.129.0)
 # allow-growth: Regression Risk gate (#771) — the REGRESSION_RISK_UNACKNOWLEDGED gate-stop row in pipeline-log-format.md (+208 bytes, 0.132.0)
 # allow-growth: pre-fix-fails-gate — the META|pre-fix-fails entry in pipeline-log-format.md, less SKILL.md trims (+389 bytes, 0.143.0)

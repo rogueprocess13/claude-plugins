@@ -361,18 +361,16 @@ if [ $_pre_rc -eq 2 ]; then
 fi
 ```
 
-**Then, before the agent spawn, claim the ticket immediately** so Linear reflects that work has started. Complexity defaults to `simple` — the appraise agent corrects it in Step 4 when the real score is known. `flow.sh` is idempotent: re-calling with the same params is a no-op.
+**Then, before the agent spawn, claim the ticket** so Linear shows that work has started. Complexity defaults to `simple`; the appraise agent corrects it in Step 4. The script fires `appraise-start` only with no stage yet, at `Backlog` or at `Todo`; at a later stage it prints `CLAIMED=skipped`, logs one `META|flow-warn` line, and the stage stays.
 
 ```bash
-bash ~/.claude/skills/lib/flow-run.sh --log-file "{LOG_FILE}" "{TICKET-ID}" appraise-start --data complexity=simple 2>&1
+bash ~/.claude/skills/lib/appraise-claim.sh --log-file "{LOG_FILE}" "{TICKET-ID}" --router 2>&1
 _rc=$?
 if [ $_rc -ne 0 ]; then
   # flow-run.sh already wrote META|flow-error (or the exit-11 gate-stop) and the retry heartbeat.
   bash ~/.claude/skills/lib/pipeline-finalize.sh "{TICKET_ID}" 1 "{LOG_FILE}" || true
   exit 1
 fi
-bash ~/.claude/skills/lib/plog.sh --log-file "{LOG_FILE}" META ticket-claimed info "{TICKET-ID} claimed → Todo"
-hb-wrap.sh gate "ticket-claimed" "ok" "ticket claimed — Todo + claimed label + assigned"
 ```
 
 ```

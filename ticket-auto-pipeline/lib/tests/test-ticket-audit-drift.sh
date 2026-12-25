@@ -176,6 +176,22 @@ test_legacy_date_only_snapshot_later_day_changed() {
   return $result
 }
 
+# ── The skill's drift item form is one the exec parser reads ─────────────────
+
+# ticket-audit Step 4 tells the model how to write a `## Drift` item. That
+# form, with a ticket id for {ID}, must give parse_checklist a ticket id:
+# an item with none is never marked done and blocks the archive.
+test_skill_drift_item_form_parses() {
+  local skill="$LIB_DIR/../skills/ticket-audit/SKILL.md" form tmpdir out
+  form=$(grep -m1 'under `## Drift`' "$skill" | grep -o '`- \[ \][^`]*`' | tr -d '`')
+  [ -n "$form" ] || return 1
+  tmpdir=$(mktemp -d)
+  printf 'Source: t\nPhase: needs-info-done\n\n## Drift\n%s goal changed\n' "${form//\{ID\}/WIL-55}" >"$tmpdir/r.md"
+  out=$(bash -c 'source "$1"; parse_checklist "$2"' _ "$LIB_DIR/ticket-audit-exec.sh" "$tmpdir/r.md" | jq -r '.structural_items[0].ticket_id')
+  rm -rf "$tmpdir"
+  [ "$out" = "WIL-55" ]
+}
+
 # ── dispatch ──────────────────────────────────────────────────────────────────
 
 FILTER="${1:-}"
@@ -188,7 +204,8 @@ for fn in \
   test_identifier_keyed_snapshot_vs_linear_uuid \
   test_identifier_keyed_change_reports_identifier \
   test_legacy_date_only_snapshot_same_day_not_changed \
-  test_legacy_date_only_snapshot_later_day_changed; do
+  test_legacy_date_only_snapshot_later_day_changed \
+  test_skill_drift_item_form_parses; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
 done

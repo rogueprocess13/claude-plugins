@@ -23,5 +23,9 @@ openspec/
 # Spec/doc drift reports (scripts/drift-report.sh)
 drift-reports/
 
+# Monthly deep review output and ledger (scripts/deep-review/deep-review.sh):
+# unfixed findings stay out of a public repository
+deep-reviews/
+
 # Reviewer eval run output (make eval): reports, result JSON, the cost ledger
 */evals/results/

@@ -573,3 +573,11 @@ Limits:
 - `FLEET_SCRIPT_ROOT` is unset.
 
 Until that start-up check exists, nothing on this page is a protection: fleetd and its workers are one Linux user.
+
+### 13e. Who answered a hold (fleet-controller 0.145.0)
+
+A ticket that waits on a person's answer is released by a tracker comment that quotes the hold id. fleetd cannot see who typed a comment; it sees only the tracker user. By default it ignores every comment by the owner of `LINEAR_API_KEY`, because fleetd and every worker post with that key.
+
+- Default (`FLEET_HOLD_ACCEPT_KEY_OWNER` unset): a release needs a comment by another tracker user. A deployment where the person and the key are the same tracker user gets no release by comment; give the pipeline its own tracker user.
+- `FLEET_HOLD_ACCEPT_KEY_OWNER=true`: a comment by the key's owner counts, unless it is fleetd's own request. A worker can post such a comment, so the release is not proof of a person's act. The release detail says `key owner`. This is an opt-in for a deployment that accepts the limit, not a second safe mode.
+- Not solved by either: a real proof that a person answered. That needs an answer path a worker cannot use (the dashboard of a managed fleetd is one; `approve.sh`'s terminal check is another model).
