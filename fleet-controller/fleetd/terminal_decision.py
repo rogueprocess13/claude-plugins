@@ -241,7 +241,7 @@ def authorise(environ=None, opener=None):
 def confirm(expected, lines, opener=None):
     """Show `lines` on the terminal, then ask for `expected` and read one
     line from the terminal (never stdin). `CONFIRMED` only when the
-    answer, with white space removed, equals `expected`; `NO_TERMINAL`
+    answer, white space at its two ends aside, equals `expected`; `NO_TERMINAL`
     without a terminal; `NOT_CONFIRMED` on any other answer."""
     if not isinstance(expected, str) or not expected:
         return NOT_CONFIRMED
@@ -265,7 +265,7 @@ def confirm(expected, lines, opener=None):
         return NO_TERMINAL
     finally:
         os.close(fd)
-    typed = ''.join(answer.decode('utf-8', 'replace').split())
+    typed = answer.decode('utf-8', 'replace').strip()
     return CONFIRMED if typed == expected else NOT_CONFIRMED
 
 

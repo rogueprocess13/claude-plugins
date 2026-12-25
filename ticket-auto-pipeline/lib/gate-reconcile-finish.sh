@@ -110,9 +110,11 @@ decide)
   done
   [ -n "$_c" ] || _gf_usage
   _rc=0
+  # An omitted --new-input is passed on empty: reconcile-decide.sh then counts
+  # every comment as new input (its safe direction), never 0.
   # The ticket dir and the log: in effective mode `auto` a valid
   # [agent-assumed] item does not hold (agent-assumed-questions D4).
-  _out=$(bash "$_GF_DIR/reconcile-decide.sh" --notes "$NOTES_PATH" --comments "$_c" --new-input "${_n:-0}" \
+  _out=$(bash "$_GF_DIR/reconcile-decide.sh" --notes "$NOTES_PATH" --comments "$_c" --new-input "$_n" \
     --ticket-dir "$TICKET_DIR" --log-file "$TAP_LOG") || _rc=$?
   printf '%s\n' "$_out"
   echo "RECONCILE_N=$RECONCILE_N"
@@ -210,10 +212,18 @@ amend)
       exit 3
     fi
     _tmp=$(mktemp "$(dirname "$PLAN_PATH")/.amend.XXXXXX") || exit 1
-    {
-      cat "$PLAN_PATH"
-      printf '\n## Amendment #%s\n\n%s\n' "$_amend_n" "$_body"
-    } >"$_tmp" && chmod --reference="$PLAN_PATH" "$_tmp" 2>/dev/null
+    # A copy that was not written whole (a read or write error, a full disk)
+    # never replaces the plan.
+    if ! {
+      cat "$PLAN_PATH" &&
+        printf '\n## Amendment #%s\n\n%s\n' "$_amend_n" "$_body"
+    } >"$_tmp"; then
+      rm -f "$_tmp"
+      bash "$_GF_DIR/plog.sh" GATE reconcile fail "amend: could not write the amended plan; the plan is unchanged"
+      echo "gate-reconcile-finish.sh: could not write the amended plan for $TID; the plan is unchanged" >&2
+      exit 1
+    fi
+    chmod --reference="$PLAN_PATH" "$_tmp" 2>/dev/null
     mv -f "$_tmp" "$PLAN_PATH" || {
       rm -f "$_tmp"
       exit 1

@@ -185,7 +185,9 @@ grep -qx 'VAGUE_AC_COUNT=1' <<<"$out" && _ok "testability: text on stdin is read
 
 # Sourcing the overlap lib leaves the caller's shell options alone, so a loop
 # over pairs goes on after a pair below the threshold (return 1).
-out=$(bash -c 'source "$1"; audit_overlap_check "alpha beta gamma" "delta epsilon zeta" >/dev/null; echo after; audit_overlap_check "alpha beta gamma" "alpha beta gamma" | head -1' _ "$AR_LIB_DIR/audit-overlap-check.sh" 2>&1 || true)
+# `sed -n 1p`, not `head -1`: head ends at the first line, and the writer's
+# "Broken pipe" message would then be part of the output now and then.
+out=$(bash -c 'source "$1"; audit_overlap_check "alpha beta gamma" "delta epsilon zeta" >/dev/null; echo after; audit_overlap_check "alpha beta gamma" "alpha beta gamma" | sed -n 1p' _ "$AR_LIB_DIR/audit-overlap-check.sh" 2>&1 || true)
 _same "overlap: sourced, a pair below the threshold does not end the shell" $'after\nOVERLAP_SCORE=100' "$out"
 rc=0
 out=$(bash "$AR_LIB_DIR/audit-overlap-check.sh" "alpha beta gamma" "delta epsilon zeta") || rc=$?

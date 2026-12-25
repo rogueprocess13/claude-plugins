@@ -893,9 +893,11 @@ _manifest_write_transition() {
   if content=$(_manifest_jq -c --arg s "$stage" --argjson flags "$sorted_flags" \
     --argjson rev "$next_rev" --argjson pending "$pending" \
     "$stage_filter"' | .flags = $flags | .rev = $rev | '"$pending_filter" \
-    "$manifest_path"); then
+    "$manifest_path") && [ -n "$content" ]; then
     _manifest_atomic_write "$manifest_path" "$content" || rc=$?
   else
+    # Also a manifest file with no JSON in it (zero bytes after a crash): jq
+    # prints nothing for it and exits 0. Nothing is written back.
     rc=1
   fi
   _manifest_unlock
@@ -1024,6 +1026,20 @@ _manifest_update() {
   return "$rc"
 }
 
+# Which codes of a `ready` object still count after its waivers: every code
+# of `missing` that is no key of `waived`. The key `*` is the legacy waiver
+# manifest-backfill.sh writes for a ticket that predates the readiness gate;
+# it waives every code but BODY_DRIFT and BODY_UNVERIFIED, which are never
+# waivable (waive_ticket_readiness_code), and FLAG_NEEDS_INFO, which is a
+# person's hold (the live needs-info flag): the wildcard never makes a hold
+# easier to pass. Only seed_ticket_legacy_readiness writes the key, for a
+# ticket with no `ready` object yet. A jq definition, put in front of
+# each status rule below and used as is by dor-semantic.sh, which sources
+# this file. ticket-planner's readers hold the same line
+# (planner-refinement.sh, planner-stop-describe.sh);
+# lib/tests/fixtures/readiness-waiver/table.tsv is run through every copy.
+_MANIFEST_JQ_UNWAIVED='def unwaived: ((.waived // {}) | keys) as $w | (.missing // []) as $m | if ($w | index("*")) != null then [$m[] | select(. == "BODY_DRIFT" or . == "BODY_UNVERIFIED" or . == "FLAG_NEEDS_INFO")] else $m - $w end;'
+
 # set_ticket_readiness <TID> <status|ready|not-ready> <missing_json> <advisory_json> [<extras_json>]
 # Writes a freshly computed readiness verdict (ticket-local-manifest spec).
 # Deliberately takes no `waived` argument: it always reads the manifest's
@@ -1147,7 +1163,7 @@ set_ticket_readiness() {
     --argjson extras "$extras" \
     --arg inert "${DOR_SEMANTIC_INERT_SECTIONS-Related Tickets}" \
     --arg checked_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    '(.ready) as $old_ready
+    "$_MANIFEST_JQ_UNWAIVED"'(.ready) as $old_ready
      | ($old_ready.semantic // null) as $old_semantic
      | ($old_ready.lineage // null) as $old_lineage
      | ($old_ready.missing // []) as $old_missing
@@ -1215,7 +1231,7 @@ set_ticket_readiness() {
      | ($all_missing - $dem_codes) as $full_missing
      | ($advisory + [$all_missing[] | select(. as $c | ($dem_codes | index($c)) != null and ($advisory | index($c)) == null)]) as $full_advisory
      | .ready = ({
-         status: (if ($full_missing - ($waived | keys)) == [] then "ready" else "not-ready" end),
+         status: (if ({missing: $full_missing, waived: $waived} | unwaived) == [] then "ready" else "not-ready" end),
          checked_at: $checked_at, missing: $full_missing, advisory: $full_advisory, waived: $waived
        } + $extras
        + (if $sem.semantic != null then {semantic: $sem.semantic} else {} end)
@@ -1236,8 +1252,53 @@ set_ticket_readiness() {
   return "$write_rc"
 }
 
+# seed_ticket_legacy_readiness <TID>
+# manifest-backfill.sh's one write for a planned ticket that predates the
+# readiness gate: `ready` = ready, nothing missing, and the legacy waiver
+# `*` (by `legacy-backfill`). The only writer of the key `*`. It takes no
+# code, name or reason, and it refuses (rc 3, nothing written) a manifest
+# that already has a `ready` object, checked under the manifest lock: a
+# ticket that was ever scanned or seeded cannot get the wildcard through
+# any function of this file. rc 1: no manifest, or the write failed.
+# This stops a mistaken call. A caller that runs the libs can still seed a
+# manifest that has no `ready` object yet (the backfill is told apart only
+# by the function it calls), and a process that writes the manifest file
+# itself is not stopped.
+seed_ticket_legacy_readiness() {
+  local tid="$1"
+  local manifest_path
+  manifest_path=$(get_ticket_manifest_path "$tid" 2>/dev/null) || return 1
+  [ -f "$manifest_path" ] || return 1
+
+  _manifest_lock "$manifest_path" || return 1
+
+  local has_ready
+  has_ready=$(_manifest_jq -r 'if (.ready // null) == null then "no" else "yes" end' "$manifest_path" 2>/dev/null) || has_ready=""
+  if [ "$has_ready" != "no" ]; then
+    _manifest_unlock
+    if [ "$has_ready" = "yes" ]; then
+      echo "manifest-write: ticket $tid already has a readiness record — the legacy waiver is only for a ticket that has none" >&2
+      return 3
+    fi
+    return 1
+  fi
+
+  local content write_rc
+  content=$(_manifest_jq -c --arg checked_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    '.ready = {status: "ready", checked_at: $checked_at, missing: [], advisory: [],
+       waived: {"*": {by: "legacy-backfill", reason: "migration-granted: ticket predates the DoR readiness gate"}}}' \
+    "$manifest_path") || {
+    _manifest_unlock
+    return 1
+  }
+  write_rc=0
+  _manifest_atomic_write "$manifest_path" "$content" || write_rc=$?
+  _manifest_unlock
+  return "$write_rc"
+}
+
 # waive_ticket_readiness_code <TID> <CODE> <by> <reason>
-# The only writer that adds to `ready.waived`. Merges one waiver in and
+# The only writer that adds a named code to `ready.waived`. Merges one waiver in and
 # recomputes `status` from the manifest's own current `ready.missing` against
 # the updated waiver set — never touches `missing`, `advisory`, or any other
 # code's waiver. Serializes under the same manifest lock as
@@ -1255,7 +1316,14 @@ waive_ticket_readiness_code() {
   # BODY_DRIFT and BODY_UNVERIFIED are not waivable (planner-refinement-
   # convergence D6): they say the body itself is in doubt, and the fix is
   # `/ticket-planner resume <INIT> --refresh-bodies`, never a waiver.
+  # The key `*` waives nearly every code at once, so no caller of this
+  # function may write it: it is the backfill's, through
+  # seed_ticket_legacy_readiness.
   case "$code" in
+  "*")
+    echo "manifest-write: '*' cannot be waived here — a waiver names one code (only the legacy backfill writes the wildcard, for a ticket with no readiness record yet)" >&2
+    return 3
+    ;;
   BODY_DRIFT | BODY_UNVERIFIED)
     echo "manifest-write: $code cannot be waived — refresh the body instead (/ticket-planner resume <INIT> --refresh-bodies)" >&2
     return 3
@@ -1271,8 +1339,8 @@ waive_ticket_readiness_code() {
   local content write_rc
   content=$(_manifest_jq -c \
     --arg code "$code" --arg by "$by" --arg reason "$reason" \
-    '.ready.waived = ((.ready.waived // {}) + {($code): {by: $by, reason: $reason}})
-     | .ready.status = (if (((.ready.missing // []) - (.ready.waived | keys)) == []) then "ready" else "not-ready" end)' \
+    "$_MANIFEST_JQ_UNWAIVED"'.ready.waived = ((.ready.waived // {}) + {($code): {by: $by, reason: $reason}})
+     | .ready.status = (if (.ready | unwaived) == [] then "ready" else "not-ready" end)' \
     "$manifest_path") || {
     _manifest_unlock
     return 1
@@ -1362,11 +1430,11 @@ set_ticket_semantic() {
   content=$(_manifest_jq -c \
     --argjson semantic "$semantic_json" \
     --argjson new_semantic_codes "$new_semantic_codes" \
-    '.ready.missing = (((.ready.missing // []) | map(select(startswith("SEMANTIC_") | not)))
+    "$_MANIFEST_JQ_UNWAIVED"'.ready.missing = (((.ready.missing // []) | map(select(startswith("SEMANTIC_") | not)))
                           + $new_semantic_codes | unique)
      | .ready.semantic = $semantic
      | del(.ready.harness_error)
-     | .ready.status = (if ((.ready.missing - (.ready.waived // {} | keys)) == []) then "ready" else "not-ready" end)' \
+     | .ready.status = (if (.ready | unwaived) == [] then "ready" else "not-ready" end)' \
     "$manifest_path") || {
     _manifest_unlock
     return 1
@@ -1512,14 +1580,14 @@ set_ticket_demotions() {
 
   local content write_rc
   content=$(_manifest_jq -c --argjson d "$demotions_json" \
-    '($d | keys) as $codes
+    "$_MANIFEST_JQ_UNWAIVED"'($d | keys) as $codes
      | (.ready.missing // []) as $m
      | .ready.demoted = ((.ready.demoted // {}) + $d)
      | .ready.advisory = ((.ready.advisory // [])
          + [$codes[] | select(. as $c | ($m | index($c)) != null)]
          | reduce .[] as $c ([]; if index($c) == null then . + [$c] else . end))
      | .ready.missing = ($m - $codes)
-     | .ready.status = (if ((.ready.missing - (.ready.waived // {} | keys)) == []) then "ready" else "not-ready" end)' \
+     | .ready.status = (if (.ready | unwaived) == [] then "ready" else "not-ready" end)' \
     "$manifest_path") || {
     _manifest_unlock
     return 1

@@ -339,9 +339,9 @@ echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|gate-fetch-fail|fail|attempt=1/3 ticke
 echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|GATE|gate|fail|held: linear fetch failed (attempt 1/3) — get_issue(CRE-40) failed (see stderr/heartbeat for detail)" >> "$LOG_FILE"
 ```
 
-`gate-fetch-fail` is the attempt counter — `_gate_fetch_issue_fail` counts its own prior
-occurrences in this same log file to compute the next attempt number, so it only bounds
-retries the router itself dispatches or resumes (against the real pipeline log). Reapprove-gate
+`gate-fetch-fail` is the attempt counter: `_gate_fetch_issue_fail` counts the ones after
+the last gate result that is no fetch-failure hold (failures in a row), so it only bounds
+retries the router itself dispatches or resumes (the real pipeline log). Reapprove-gate
 context (`_gate_reapprove`) is unaffected and still gate-stops on the first failure — a hold
 there would be indistinguishable from an entry-gate hold to `detect-resume.sh`'s `GATE_HELD`
 resume logic and would misroute.

@@ -530,6 +530,35 @@ test_approve_refused_on_wrong_typed_id() {
     _fail "approve.sh: only the ticket id typed back may approve"
 }
 
+# Blanks around the typed id are a person's stray key; a blank inside it is
+# another answer.
+test_approve_typed_id_blanks() {
+  local t rc ok=true answer
+  for answer in " WIL-1" "WIL-1 " "  WIL-1  "; do
+    t=$(_mk_ticket)
+    rc=0
+    _tenv "$t" human_pty "$answer" bash "$APPROVE_SH" WIL-1 >"$t/out" 2>&1 || rc=$?
+    { [ "$rc" -eq 0 ] && [ "$(_mf "$t" approval_provenance)" = "human" ] &&
+      [ "$(_events "$t" human-approved)" = "1" ]; } || {
+      ok=false
+      echo "  answer='$answer': rc=$rc out=$(cat "$t/out")"
+    }
+    rm -rf "$t"
+  done
+  for answer in "WIL- 1" "WI L-1" "W I L-1"; do
+    t=$(_mk_ticket)
+    rc=0
+    _tenv "$t" human_pty "$answer" bash "$APPROVE_SH" WIL-1 >"$t/out" 2>&1 || rc=$?
+    { [ "$rc" -eq 6 ] && _untouched "$t"; } || {
+      ok=false
+      echo "  answer='$answer': rc=$rc out=$(cat "$t/out")"
+    }
+    rm -rf "$t"
+  done
+  $ok && _pass "approve.sh: blanks around the typed id approve, a blank inside it records nothing (exit 6)" ||
+    _fail "approve.sh: only the id itself, blanks around it aside, may approve"
+}
+
 test_approve_shows_ticket_and_stage_before_asking() {
   local t out rc=0
   t=$(_mk_ticket)
@@ -1611,6 +1640,7 @@ test_approve_usage_error_on_missing_arg
 test_approve_refused_in_agent_or_worker_session
 test_approve_refused_without_terminal
 test_approve_refused_on_wrong_typed_id
+test_approve_typed_id_blanks
 test_approve_shows_ticket_and_stage_before_asking
 test_approve_after_resync_refused_in_agent_or_worker_session
 test_approve_after_resync_refused_without_terminal

@@ -160,6 +160,46 @@ n=$(grep -c '^## Regression Notes$' "$T/tickets/WIL-2--sample/notes.md")
 [ "$n" -eq 1 ] && grep -q '^## Session Log$' "$T/tickets/WIL-2--sample/notes.md" &&
   _ok "re-run replaces its own sections, keeps the rest" || _no "re-run replaces (n=$n)" "$(cat "$T/tickets/WIL-2--sample/notes.md")"
 
+# A re-run with no gated row keeps the section of a risk the manifest
+# records: the list there is append-only, and the gate must not stop on a
+# removal this script made itself.
+T="$T3"
+notes="$T/tickets/WIL-2--sample/notes.md"
+before=$(sed -n '/^## ⚠️ Regression Risk$/,$p' "$notes")
+rid=$(_env "$T" bash "$RISK_SH" fingerprint "$notes" | cut -c1-12)
+_rows "src/main.js	WIL-1	[local-ticket]	ADJACENT	another section now"
+out=$(_write WIL-2)
+rc=0
+cout=$(_check WIL-2) || rc=$?
+grep -q '^REGRESSION_GUARD_GATED=0$' <<<"$out" && grep -qx "REGRESSION_GUARD_KEPT=$rid" <<<"$out" &&
+  grep -q '^REGRESSION_RISK_RECORDED=none$' <<<"$out" &&
+  [ "$(grep -c '^## ⚠️ Regression Risk$' "$notes")" -eq 1 ] && grep -q 'reverts the cart route' "$notes" &&
+  [ "$(grep -c '^## Regression Notes$' "$notes")" -eq 1 ] && grep -q 'another section now' "$notes" &&
+  [ "$(sed -n '/^## ⚠️ Regression Risk$/,/^## Regression Notes$/p' "$notes" | sed '$d')" = "$before" ] &&
+  _ok "re-run with no gated row keeps a recorded risk's section" || _no "re-run keeps the recorded risk" "$out
+$(cat "$notes")"
+[ "$rc" -eq 1 ] && grep -q 'REGRESSION_RISK_GATE=hold' <<<"$cout" && grep -q 'REGRESSION_RISK_REASON=unacknowledged' <<<"$cout" &&
+  ! grep -q 'section-removed' "$T/logs/WIL-2-pipeline.log" &&
+  _ok "the kept risk still waits for a person, not as section-removed" || _no "kept risk holds as unacknowledged (rc=$rc)" "$cout"
+# A gated row on a later run replaces the kept section.
+_rows "src/cart.js	WIL-1	[local-ticket]	CONFLICT	removes the cart guard"
+out=$(_write WIL-2)
+grep -q '^REGRESSION_GUARD_GATED=1$' <<<"$out" && ! grep -q 'REGRESSION_GUARD_KEPT' <<<"$out" &&
+  [ "$(grep -c '^## ⚠️ Regression Risk$' "$notes")" -eq 1 ] && grep -q 'removes the cart guard' "$notes" &&
+  ! grep -q 'reverts the cart route' "$notes" &&
+  _ok "a gated row replaces the kept section" || _no "gated row replaces" "$out
+$(cat "$notes")"
+# A section the manifest has no record of is replaced as before.
+T5=$(_mk)
+T="$T5"
+notes="$T/tickets/WIL-2--sample/notes.md"
+printf '\n## ⚠️ Regression Risk\n\nwritten by hand\n' >>"$notes"
+_rows "src/main.js	WIL-1	[local-ticket]	ADJACENT	other"
+out=$(_write WIL-2)
+! grep -q 'REGRESSION_GUARD_KEPT' <<<"$out" && ! grep -qi 'regression risk' "$notes" &&
+  _ok "a section with no recorded risk is not kept" || _no "unrecorded section" "$out
+$(cat "$notes")"
+
 # Bad arguments.
 rc=0
 bash "$GUARD_SH" write bad-id "$WORK/none" "$WORK/rows.tsv" >/dev/null 2>&1 || rc=$?

@@ -125,7 +125,8 @@ class Confirm(unittest.TestCase):
         self.assertIn('Type TST-1 to confirm', shown)
 
     def test_another_answer_does_not(self):
-        for answer in ('TST-2\n', 'tst-1\n', '\n', 'TST-1TST-1\n'):
+        for answer in ('TST-2\n', 'tst-1\n', '\n', 'TST-1TST-1\n',
+                       'TST- 1\n', 'T ST-1\n', 'TST-\t1\n'):
             pty = Pty(self)
             pty.type(answer)
             self.assertEqual(td.confirm('TST-1', [], pty.opener),

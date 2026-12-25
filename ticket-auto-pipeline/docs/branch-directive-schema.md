@@ -6,9 +6,9 @@
 
 ## Overview
 
-The `## Branch Directive` block is a structured markdown section placed in the **parent epic's description** (never in child tickets). It declares a shared integration branch that child tickets under the epic should target. ticket-auto reads this block at pipeline start to determine which branches to create, base work on, and merge into.
+The `## Branch Directive` block is a structured markdown section placed in the **parent epic's description** (never in child tickets). It declares a shared integration branch that child tickets under the epic should target. The planner validates the block and copies its fields into the epic's local manifest (`epic/manifest.json`) when it creates the epic; ticket-auto reads that manifest, never the description, at pipeline start to determine which branches to create, base work on, and merge into.
 
-The directive is **advisory by absence, binding by presence**. A parent without a directive behaves identically to pre-change behavior (branches target the default base). A parent with a malformed directive gate-stops — a typo'd branch name must never silently merge epic work into the trunk.
+The directive is **advisory by absence, binding by presence**. A parent without a directive behaves identically to pre-change behavior (branches target the default base). A malformed directive stops the planner before the manifest is written — a typo'd branch name must never silently merge epic work into the trunk. The pipeline does not validate the block again: an edit of the description after that, malformed or not, changes nothing for the children (with `FLEET_CONTROL_FACTS` on fleetd fetches the description and applies the stricter value, see `fleet-controller/docs/control-recorded-facts.md`).
 
 ## Format
 
@@ -81,8 +81,9 @@ Declaring `**UAT Policy:** epic` moves acceptance to the epic issue:
 today, but a future "is this in flight?" heuristic keyed on `reviewed` would be wrong for
 epic-policy tickets.
 
-**Rollback** is a description edit: removing the `UAT Policy` line restores `per-ticket` routing
-for that epic's children immediately, with no code change.
+**Rollback** is a manifest edit, with no code change: set `uat_policy` to `per-ticket` in the
+epic's `epic/manifest.json`. Removing the `UAT Policy` line from the description alone changes
+nothing, because children read the manifest.
 
 ## Epic children in `auto` mode
 
@@ -133,7 +134,7 @@ Schema-Version tolerance ensures forward compatibility: a future version higher 
 
 ## Directive Placement
 
-The `## Branch Directive` block lives **only on the parent epic**. It is never copied into child ticket bodies. This prevents silent desynchronization: if the directive were copied and the epic later edited, every child would carry a stale copy with no arbiter to detect the drift. Children resolve the directive at pipeline start by reading the parent's current description, so an epic edit takes effect immediately.
+The `## Branch Directive` block lives **only on the parent epic**. It is never copied into child ticket bodies. This prevents silent desynchronization: if the directive were copied and the epic later edited, every child would carry a stale copy with no arbiter to detect the drift. Children resolve the directive at pipeline start from the epic's manifest, which is written once, when the epic is created (`manifest-backfill.sh` skips an epic already stamped `dispatch: true`); a later edit of the description does not reach them.
 
 An edit of **Branch** after work has started splits the epic: children already merged stay on the old branch and later children target the new one, so the integration pull request opens without the earlier work. `ensure_epic_branch` prints one stderr line when the description's branch differs from the one the epic manifest held (`epic-branch: epic <ID> Branch changed from '<old>' to '<new>': ...`) and then refreshes the manifest as before; it does not refuse. With `FLEET_CONTROL_FACTS` on, a looser directive change also holds the epic's children until a person confirms it (`fleet-directive-confirm.sh`).
 

@@ -156,10 +156,10 @@ _vr_gate_out() (
     echo "2026-06-05T10:00:00Z|META|schema|info|1"
     echo "2026-06-05T10:00:00Z|META|title|info|ID:$VR_TID -- Test Ticket"
     # semi-auto, not auto (auto-mode-no-complexity-hold): this matrix checks
-    # readiness, not approval. In auto the gate must record a policy approval
-    # in the manifest, which the no-op flow.sh below cannot do, and a complex
-    # ticket no longer holds; semi-auto keeps every verdict of the matrix,
-    # the three hold:complex-ticket ones included.
+    # readiness, not approval. In auto a complex ticket no longer holds;
+    # semi-auto keeps every verdict of the matrix, the three
+    # hold:complex-ticket ones included. The gate reads a simple ticket's
+    # policy approval back, so the flow.sh below records one.
     echo "2026-06-05T10:00:00Z|META|autonomy|info|semi-auto"
     echo "2026-06-05T10:00:00Z|APPRAISE|appraise|done|complexity=$complexity"
     echo "2026-06-05T10:00:00Z|META|artifact|info|plan:$apath"
@@ -175,7 +175,18 @@ _vr_gate_out() (
   get_issue() { echo '{"id":"CRE-47","identifier":"CRE-47","title":"Test","labels":{"nodes":[]}}'; }
   _VR_COMPLEXITY="$complexity" _VR_TD="$td"
   get_complexity() { echo "$_VR_COMPLEXITY"; }
-  printf '#!/usr/bin/env bash\nexit 0\n' >"$ws/mock-flow.sh"
+  export REPOS_ROOT="$ws/repos-root"
+  mkdir -p "$REPOS_ROOT"
+  cat >"$ws/mock-flow.sh" <<FLOWEOF
+#!/usr/bin/env bash
+if [ "\${2:-}" = "human-approve" ]; then
+  source "$lib/manifest-write.sh"
+  ensure_ticket_manifest "\$1" >/dev/null 2>&1 || exit 0
+  set_ticket_approval "\$1" true policy >/dev/null 2>&1 || exit 0
+  set_ticket_stage "\$1" Ready >/dev/null 2>&1 || exit 0
+fi
+exit 0
+FLOWEOF
   chmod +x "$ws/mock-flow.sh"
   _VR_WS="$ws"
   _resolve_flow_sh() { echo "$_VR_WS/mock-flow.sh"; }

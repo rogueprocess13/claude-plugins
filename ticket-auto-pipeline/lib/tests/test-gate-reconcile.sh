@@ -174,7 +174,9 @@ for c in simple openspec missing-openspec; do
   _restore_logs
   nrc=0
   new=$(_new_prep 2>/dev/null) || nrc=$?
-  NEW_LOGS=$(_logs)
+  # The fetch record is new in the script (the next reconcile's boundary);
+  # the pre-extraction steps wrote none.
+  NEW_LOGS=$(_logs | sed '/|GATE|reconcile|info|fetched newest=/d')
   _same "$c: exit code" "$orc" "$nrc"
   _same "$c: printed values" "$(_mask <<<"$old" | sed '/^$/d')" "$(_mask <<<"$new" | sed '/^$/d')"
   _same "$c: pipeline + heartbeat logs" "$OLD_LOGS" "$NEW_LOGS"
@@ -187,6 +189,32 @@ grep -qx 'RECONCILE_N=2' <<<"$out" && _ok "prep: cycle counts distinct numbers" 
 grep -qx -- '- \[needs-human\] Which API version?' <<<"$out" && ! grep -q 'Old one\|agent-resolvable' <<<"$out" &&
   _ok "prep: only unstruck needs-human questions" || _ko "prep: questions: $out"
 grep -q '^- 2026-11-02T10:00:00Z|alice|Use the v2 API\|alice' <<<"$out" && _ok "prep: unprocessed comment listed" || _ko "prep: comments: $out"
+# Every fetch is recorded with the tracker's time of its newest comment, and
+# the next reconcile starts after it only once this cycle has finished.
+[ "$(grep -c '|GATE|reconcile|info|fetched newest=2026-11-02T10:00:00Z$' "$WS/logs/$TID-pipeline.log")" = 1 ] &&
+  _ok "prep: the fetch is recorded with the newest comment's time" || _ko "prep: fetch record: $(cat "$WS/logs/$TID-pipeline.log")"
+out3=$(_new_prep)
+grep -q '|alice|' <<<"$out3" && _ok "prep: an unfinished cycle's comments are shown again" || _ko "prep: unfinished cycle: $out3"
+# A run that died after its amend line and before its held or clean line:
+# the comments are listed again and the cycle still ends in the hold.
+echo "2026-11-02T10:30:00Z|GATE|reconcile|info|amended #1" >>"$WS/logs/$TID-pipeline.log"
+out3=$(_new_prep)
+_n3=$(grep -c '|alice|' <<<"$out3" || true)
+_d3=$(bash "$GR_LIB_DIR/reconcile-decide.sh" --notes "$WS/$TID--fix/notes.md" --comments "$_n3" 2>/dev/null || true)
+[ "$_n3" = 1 ] && grep -qx 'RECONCILE_DECISION=hold' <<<"$_d3" &&
+  _ok "prep: a cycle that died after its amend line shows the comments again and holds" || _ko "prep: died after amend: n=$_n3 $_d3 / $out3"
+sed -i '$d' "$WS/logs/$TID-pipeline.log"
+echo "2026-11-02T11:00:00Z|GATE|reconcile|done|cycle#2 held: unprocessed_comments" >>"$WS/logs/$TID-pipeline.log"
+out3=$(_new_prep)
+grep -qx 'LAST_RECONCILE_AT: 2026-11-02T10:00:00Z' <<<"$out3" && ! grep -q '|alice|' <<<"$out3" &&
+  _ok "prep: a finished cycle's fetch is the next boundary" || _ko "prep: finished cycle: $out3"
+sed -i '$d' "$WS/logs/$TID-pipeline.log"
+# The shapes the reapprove gate's counter reads are shown to the agent too.
+sed -i 's/^## Open Questions$/## Open Questions (3)\n1. [needs-human] Which table?\n- **Q2:** [needs-human] Which tenant?/' "$WS/$TID--fix/notes.md"
+out2=$(_new_prep)
+grep -qx -- '1\. \[needs-human\] Which table?' <<<"$out2" && grep -qx -- '- \*\*Q2:\*\* \[needs-human\] Which tenant?' <<<"$out2" &&
+  grep -qx -- '- \[needs-human\] Which API version?' <<<"$out2" && ! grep -q 'Old one\|agent-resolvable' <<<"$out2" &&
+  _ok "prep: numbered and labelled needs-human questions are listed" || _ko "prep: loose shapes: $out2"
 head -1 "$WS/logs/$TID-heartbeat.log" | grep -q '|META|schema|info|' && _ok "prep: heartbeat log initialised" || _ko "prep: hb_init"
 rc=0
 err=$(cd "$WS" && bash "$GR_LIB_DIR/gate-reconcile-prep.sh" "$TID" 2>&1 >/dev/null) || rc=$?
@@ -393,6 +421,67 @@ grep -v '|info|amended' "$WS/logs/$TID-pipeline.log" >"$WS/l" && mv "$WS/l" "$WS
 out=$(_amend "$WS/a2.md")
 [ "$(grep -c '^## Amendment #' "$plan")" = 2 ] && grep -qx 'AMEND=already' <<<"$out" &&
   _ok "#946: the same text again with no amended log line appends nothing" || _ko "#946: no-log re-run: $out"
+_ws_rm
+
+# ── decide without --new-input: reconcile-decide.sh reads an omitted count as
+# "every comment is new input", so the wrapper must not turn it into 0.
+_ws_new simple
+printf '# Notes\n\n## Complexity\n**Score:** simple\n\n## Open Questions\nNone\n\n## Session Log\n' >"$WS/$TID--fix/notes.md"
+out=$(cd "$WS" && bash "$GR_LIB_DIR/gate-reconcile-finish.sh" "$TID" decide --comments 2 2>/dev/null) || true
+grep -qx 'RECONCILE_DECISION=hold' <<<"$out" && grep -qx 'HOLD_REASON=unprocessed_comments' <<<"$out" &&
+  _ok "decide: no --new-input counts every comment as new input" || _ko "decide without --new-input: $out"
+out=$(cd "$WS" && bash "$GR_LIB_DIR/gate-reconcile-finish.sh" "$TID" decide --comments 2 --new-input 0 2>/dev/null) || true
+grep -qx 'RECONCILE_DECISION=clean-recorded' <<<"$out" &&
+  _ok "decide: an explicit --new-input 0 still records and passes" || _ko "decide --new-input 0: $out"
+_ws_rm
+
+# ── amend: a plan copy that could not be written whole never replaces the
+# plan. A stub cat prints the start of the plan and fails.
+_amend_ws simple
+plan="$WS/$TID--fix/simple-fix.md"
+printf 'First answers: v2\n' >"$WS/a1.md"
+printf 'Second answers: use the batch endpoint\n' >"$WS/a2.md"
+_amend "$WS/a1.md" >/dev/null
+(cd "$WS" && REPOS_ROOT="$WS/root" bash "$GR_LIB_DIR/gate-reconcile-finish.sh" "$TID" clean >/dev/null 2>&1)
+cp "$plan" "$WS/before"
+mkdir -p "$WS/stubbin"
+printf '#!/usr/bin/env bash\ncase "${1:-}" in\n*/simple-fix.md)\n  head -c 5 "$1"\n  exit 1\n  ;;\nesac\nexec %q "$@"\n' "$(command -v cat)" >"$WS/stubbin/cat"
+chmod +x "$WS/stubbin/cat"
+rc=0
+out=$(cd "$WS" && PATH="$WS/stubbin:$PATH" REPOS_ROOT="$WS/root" bash "$GR_LIB_DIR/gate-reconcile-finish.sh" "$TID" amend --body-file "$WS/a2.md" 2>&1) || rc=$?
+if [ "$rc" != 0 ] && cmp -s "$WS/before" "$plan" && ! grep -qx 'AMEND=appended' <<<"$out" &&
+  [ "$(_gr_lines | grep -c '|info|amended')" = 1 ] && [ -z "$(ls -A "$WS/$TID--fix" | grep '^\.amend\.' || true)" ]; then
+  _ok "amend: a failed plan copy leaves the plan as it was and exits non-zero"
+else
+  _ko "amend: failed plan copy: rc=$rc out=$out plan=$(head -c 80 "$plan")"
+fi
+out=$(_amend "$WS/a2.md")
+grep -qx 'AMEND=appended' <<<"$out" && grep -qx 'Second answers: use the batch endpoint' "$plan" &&
+  _ok "amend: the same amendment is appended once the copy works" || _ko "amend after a failed copy: $out"
+_ws_rm
+
+# ── prep: a comment fetch that failed is not "no comments". linear-api.sh's
+# getters exit non-zero with nothing on stdout when the tracker did not answer.
+_ws_new simple
+mkdir -p "$WS/lib2"
+ln -s "$GR_LIB_DIR"/* "$WS/lib2/"
+rm -f "$WS/lib2/linear-api.sh"
+cat >"$WS/lib2/linear-api.sh" <<'EOF'
+get_comments() { [ -n "${GR_STUB_COMMENTS:-}" ] || return 1; printf '%s\n' "$GR_STUB_COMMENTS"; }
+normalize_comments() { cat; }
+get_issue() { echo '{"description":"desc"}'; }
+EOF
+rc=0
+out=$(cd "$WS" && LINEAR_API_KEY=stub bash "$WS/lib2/gate-reconcile-prep.sh" "$TID" 2>"$WS/err") || rc=$?
+if [ "$rc" = 4 ] && ! grep -q '(none)' <<<"$out" && ! grep -q 'RECONCILE_OUTPUT' <<<"$out" && grep -q 'fetch' "$WS/err"; then
+  _ok "prep: a failed comment fetch exits 4 and lists no comments"
+else
+  _ko "prep: failed fetch: rc=$rc out=$out err=$(cat "$WS/err")"
+fi
+rc=0
+out=$(cd "$WS" && LINEAR_API_KEY=stub GR_STUB_COMMENTS='[]' bash "$WS/lib2/gate-reconcile-prep.sh" "$TID" 2>/dev/null) || rc=$?
+[ "$rc" = 0 ] && grep -q '(none)' <<<"$out" &&
+  _ok "prep: an answered fetch with no comments still reads (none)" || _ko "prep: empty answer: rc=$rc out=$out"
 _ws_rm
 
 echo ""
