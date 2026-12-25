@@ -864,6 +864,39 @@ else
   fail "sealed-intent-v0.6.0.md verify" "$v_out"
 fi
 
+# ── Exit 4 is a stop too, and the skill says so ───────────────────────────────
+echo "=== Gate exit 4 (empty recommendation) ==="
+
+# A verifier stub: a valid seal whose recommendation is empty.
+RC4_SEAL="$SCRATCH/rc4-seal.sh"
+printf '%s\n' '#!/usr/bin/env bash' \
+  'echo GRILL_SEAL_STATUS=VALID' 'echo GRILL_READINESS=80' \
+  'echo GRILL_RECOMMENDATION=' 'echo GRILL_PROFILE=product-idea' >"$RC4_SEAL"
+RC4_DOC="$SCRATCH/rc4-doc.md"
+printf '# Validated Business Intent\n' >"$RC4_DOC"
+RC4_OUT=$(
+  _resolve_grill_seal() { echo "$RC4_SEAL"; }
+  export PLANNER_INTENT_READINESS=stale PLANNER_INTENT_HASH=stale
+  planner_intent_gate "$RC4_DOC" >/dev/null 2>&1
+  echo "rc=$? r=${PLANNER_INTENT_READINESS:-} h=${PLANNER_INTENT_HASH:-}"
+)
+if [ "$RC4_OUT" = "rc=4 r= h=" ]; then
+  pass "an empty recommendation: the gate returns 4 and sets no value"
+else
+  fail "an empty recommendation: the gate returns 4 and sets no value" "$RC4_OUT"
+fi
+
+# The skill's stop line of plan mode step 3 must cover every non-zero exit,
+# as the gate's header does: a list of codes leaves exit 4 in neither case.
+RC4_SKILL="$LIB_DIR/../skills/ticket-planner/SKILL.md"
+RC4_LINE=$(sed -n '/^### 3\. Plan mode/,/^### 4\. /p' "$RC4_SKILL" | grep 'no state created' || true)
+if [ "$(grep -c . <<<"$RC4_LINE")" -eq 1 ] && grep -qi 'non-zero exit' <<<"$RC4_LINE" &&
+  ! grep -q 'exit [0-9]' <<<"$RC4_LINE"; then
+  pass "SKILL.md plan mode step 3 stops on every non-zero gate exit"
+else
+  fail "SKILL.md plan mode step 3 stops on every non-zero gate exit" "$RC4_LINE"
+fi
+
 # ── Summary ───────────────────────────────────────────────────────────────────
 echo "=== Results ==="
 TOTAL=$((PASS + FAIL))

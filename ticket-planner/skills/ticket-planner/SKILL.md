@@ -442,7 +442,7 @@ When mode is `plan`:
 3. **Intent file gate (step 0).** If the argument resolves to an existing file:
    - Source `planner-intent-gate.sh` and run `planner_intent_gate "$path"` **directly** —
      not inside `$(...)`, which runs in a subshell and loses the values.
-   - On hard stop (exit 1/2/3): report the reason and stop — no state created.
+   - On any non-zero exit: report the reason and stop — no state created.
    - On pass (exit 0): the gate has set and exported `PLANNER_INTENT_READINESS`,
      `PLANNER_INTENT_RECOMMENDATION`, `PLANNER_INTENT_HASH`, `PLANNER_INTENT_PROFILE`
      in the current shell. They must still be set at step 7 (same shell, or
