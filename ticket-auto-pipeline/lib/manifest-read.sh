@@ -699,15 +699,37 @@ ticket_pipeline_pr_repo() {
 # state-root-anchor), else today's ${FLEET_PIPELINE_LOG_DIR:-./logs}.
 ticket_pipeline_merge_state() { _mr_merge_state 0 "$@"; }
 
+# _mr_pr_record_unread <log view> — 0 when the last `META|pr-created` line
+# that is no JSON object with a whole-number `pr` comes after every readable
+# one and every `manual-merge|info|not-needed <owner/repo>#<n>` line. Also 0
+# when such lines are there and cannot be judged (jq failed).
+_mr_pr_record_unread() {
+  local lines verdict
+  lines=$(grep -nE '^[^|]*\|META\|(pr-created\|info\||manual-merge\|info\|not-needed )' "$1" 2>/dev/null) || return 1
+  [ -n "$lines" ] || return 1
+  verdict=$(printf '%s\n' "$lines" | jq -Rrs '
+    [split("\n")[] | capture("^(?<ln>[0-9]+):[^|]*\\|META\\|(?<k>[a-z-]+)\\|info\\|(?<m>.*)$")
+      | .ln |= tonumber
+      | . + {ok: (if .k == "manual-merge" then (.m | test("^not-needed [^ #]+#[0-9]+"))
+                  else ((.m | (try fromjson catch null)) as $o
+                    | ($o | type) == "object" and (($o.pr // "") | tostring | test("^[0-9]+$")))
+                  end)}] as $l
+    | ([$l[] | select(.k == "pr-created" and (.ok | not)) | .ln] | max) as $bad
+    | ([$l[] | select(.ok) | .ln] | max) as $good
+    | if $bad != null and ($good == null or $bad > $good) then "unread" else "read" end' 2>/dev/null) || verdict=""
+  [ "$verdict" != "read" ]
+}
+
 # ticket_pipeline_pr_merge_state <TID> [workspace]
 # The same words by the same evidence, for a caller that asks about the pull
 # request while the ticket is still in flight (flow.sh's uat-pass): the last
 # outcome is not looked at, so a log with a pull request and no `completed:*`
 # outcome answers open, merged, unknown and so on, never not-complete.
-# not-complete is then only "no readable log". A log with a pull request
-# record (`META|pr-created`, `PR-REVIEW|checkout-pr|done`) that names no
-# number answers unknown here, never no-pr; ticket_pipeline_merge_state
-# keeps its answer for that log.
+# not-complete is then only "no readable log". Two more answers are unknown
+# here, and unchanged in ticket_pipeline_merge_state: a `META|pr-created`
+# record that names no number with no readable record or not-needed line
+# after it (also beside a merged pull request), and a log whose only pull
+# request record is a `PR-REVIEW|checkout-pr|done` line with no number.
 ticket_pipeline_pr_merge_state() { _mr_merge_state 1 "$@"; }
 
 _mr_merge_state() { # any_outcome(0|1) tid [workspace]
@@ -756,6 +778,15 @@ _mr_merge_state() { # any_outcome(0|1) tid [workspace]
     fi
     ;;
   esac
+
+  # In flight only: a `META|pr-created` record that names no pull request
+  # number, with no readable record and no `manual-merge|info|not-needed`
+  # line after it, is a pull request that is not known. A later readable
+  # record takes its place, so a torn line never holds a ticket for good.
+  if [ "$_any_outcome" = 1 ] && _mr_pr_record_unread "$log_view"; then
+    echo "unknown"
+    return 1
+  fi
 
   local pr_refs
   pr_refs=$(ticket_pipeline_pr_refs "$log_file") || {

@@ -1812,6 +1812,26 @@ test_flow_merge_gate_reads_the_tickets_own_log() {
   }
 }
 
+test_flow_merge_gate_reads_log_file_folder_when_resolved_dir_is_empty() {
+  # The resolved log dir holds no log of the ticket; the caller's LOG_FILE
+  # folder does, with an open pull request: refused, not unarmed.
+  local tmpdir rc=0 stage
+  tmpdir=$(mktemp -d)
+  _uat_ws "$tmpdir"
+  _uat_seen "$tmpdir" open
+  mkdir -p "$tmpdir/anchored"
+  FLEET_FENCE_ENFORCE=false FLEET_BOARD_DRIVERS=none CLAUDE_SKILLS_LIB="$PLUGIN_DIR/lib" \
+    LOG_FILE="$tmpdir/logs/WIL-99-pipeline.log" TICKET_FLOW_LOCK_DIR="$tmpdir/logs" \
+    REPOS_ROOT="$tmpdir/repos" FLEET_PIPELINE_LOG_DIR="$tmpdir/anchored" \
+    "$FLOW_SH" WIL-99 uat-pass >/dev/null 2>&1 || rc=$?
+  stage=$(_flow_stage "$tmpdir" WIL-99)
+  rm -rf "$tmpdir"
+  [ "$rc" -eq 11 ] && [ "$stage" = "UAT" ] || {
+    echo "rc=$rc stage=$stage"
+    return 1
+  }
+}
+
 test_flow_merge_gate_no_anchor_uses_log_file_folder() {
   # No log dir resolves (legacy): the folder of LOG_FILE is read.
   local tmpdir rc=0 stage
@@ -2416,6 +2436,7 @@ for fn in \
   test_flow_uat_pass_refused_states \
   test_flow_uat_pass_allowed_when_merged_or_no_pr \
   test_flow_merge_gate_reads_the_tickets_own_log \
+  test_flow_merge_gate_reads_log_file_folder_when_resolved_dir_is_empty \
   test_flow_merge_gate_no_anchor_uses_log_file_folder \
   test_flow_merge_gate_unarmed_is_loud \
   test_flow_merge_gate_malformed_pr_record_is_refused \

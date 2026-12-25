@@ -511,6 +511,32 @@ _pm_case "a linked log is not read" PM-L not-complete not-complete
 printf '%s\n' '2026-10-01T10:00:00Z|META|pr-created|info|{"pr":7,"url":' '2026-10-01T10:05:00Z|META|outcome|info|completed: STEP_6' >"$_pm_ws/PM-5-pipeline.log"
 _pm_case "a pull request record with no number: unknown in flight, as before when finished" PM-5 unknown no-pr
 
+# A pr-created record that cannot be read, beside a merged pull request.
+_pm_bad='2026-10-01T10:01:00Z|META|pr-created|info|{"pr":8,"url":'
+_pm_out='2026-10-01T10:05:00Z|META|outcome|info|completed: STEP_6'
+_pm_pr2='2026-10-01T10:02:00Z|META|pr-created|info|{"pr":7,"url":"https://example.invalid/o/r/pull/7","repo":"o/r"}'
+_pm_b1='2026-10-01T10:00:00Z|META|pr-created|info|{"pr":3,"url":"https://example.invalid/o/a/pull/3","repo":"o/a"}'
+_pm_b2='2026-10-01T10:00:30Z|META|pr-created|info|{"pr":4,"url":"https://example.invalid/o/b/pull/4","repo":"o/b"}'
+_pm_b3='2026-10-01T10:02:00Z|META|pr-created|info|{"pr":4,"url":"https://example.invalid/o/b/pull/4","repo":"o/b"}'
+printf '%s\n' "$_pm_pr" "$_pm_bad" "$_pm_out" >"$_pm_ws/PM-6-pipeline.log"
+printf '%s\n' "$_pm_pr" "$_pm_bad" "$_pm_pr2" "$_pm_out" >"$_pm_ws/PM-7-pipeline.log"
+printf '%s\n' "$_pm_pr" "$_pm_bad" '2026-10-01T10:02:00Z|META|manual-merge|info|not-needed o/x#8' "$_pm_out" >"$_pm_ws/PM-8-pipeline.log"
+printf '%s\n' "$_pm_b1" "$_pm_b2" "$_pm_bad" "$_pm_out" >"$_pm_ws/PM-9-pipeline.log"
+printf '%s\n' "$_pm_b1" "$_pm_b2" "$_pm_bad" "$_pm_b3" "$_pm_out" >"$_pm_ws/PM-10-pipeline.log"
+for _pm_t in PM-6 PM-7 PM-8; do
+  printf '{"kind":"merge","tid":"%s","pr":7,"state":"merged"}\n' "$_pm_t" >>"$_pm_ws/runs.jsonl"
+done
+for _pm_t in PM-9 PM-10; do
+  printf '{"kind":"merge","tid":"%s","pr":3,"repo":"o/a","state":"merged"}\n{"kind":"merge","tid":"%s","pr":4,"repo":"o/b","state":"merged"}\n' "$_pm_t" "$_pm_t" >>"$_pm_ws/runs.jsonl"
+done
+# ticket_pipeline_merge_state reads only the latest pr-created line of a
+# one-repository log, so it answers no-pr for PM-6 and PM-8 (not changed here).
+_pm_case "one repo: an unread record after the merged one" PM-6 unknown no-pr
+_pm_case "one repo: a readable record after the unread one" PM-7 merged merged
+_pm_case "one repo: a not-needed line after the unread one, no readable record" PM-8 unknown no-pr
+_pm_case "two repos: an unread record after the merged ones" PM-9 unknown merged
+_pm_case "two repos: a readable record after the unread one" PM-10 merged merged
+
 echo "---"
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ] && exit 0 || exit 1
