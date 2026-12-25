@@ -7614,5 +7614,78 @@ class FenceFileWriteTest(unittest.TestCase):
         self.assertTrue(blocked.is_dir())
 
 
+class MergeDeferMaxAgeBoundaryTest(unittest.TestCase):
+    """`_merge_deferred_try`: an entry is tried again until its age reaches
+    MERGE_DEFER_MAX_AGE_S, and is given up from that age on. Everything
+    around the age check is replaced; no merge is made."""
+
+    TID = 'TST-M1'
+
+    def setUp(self):
+        from fleetd import supervisor as sup_mod
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.workspace = Path(self._tmp.name)
+        self.sup = sup_mod.Supervisor(
+            state_dir=str(self.workspace),
+            pidfile=str(self.workspace / 'test.pid'))
+
+    def tearDown(self):
+        _safe_tmp_cleanup(self._tmp)
+
+    def _try(self, age, busy=''):
+        """(entry kept, merge tries, give-ups) for an entry of this age."""
+        from types import SimpleNamespace
+        from fleetd import supervisor as sup_mod
+
+        orch = sup_mod._orchestration_mod
+        now = 2_000_000_000.0
+        entry = {'first': now - age, 'next': now, 'delay': 60.0,
+                 'last': 'PR_UNVERIFIED: not verified yet',
+                 'log_file': '', 'generation': 1}
+        self.sup._merge_deferred = {self.TID: entry}
+        again = SimpleNamespace(status=orch.SKIPPED, code='PR_UNVERIFIED',
+                                detail='PR_UNVERIFIED: not verified yet')
+        sup = self.sup
+        with mock.patch.object(sup, '_merge_deferred_stale',
+                               return_value=''), \
+             mock.patch.object(sup, '_merge_deferred_busy_locked',
+                               return_value=busy), \
+             mock.patch.object(sup, '_merge_deferred_person_held_locked',
+                               return_value=''), \
+             mock.patch.object(sup, '_merge_directive_pending',
+                               return_value=None), \
+             mock.patch.object(sup, '_post_dispatch_ctx', return_value={}), \
+             mock.patch.object(sup, '_merge_give_up_and_tell') as give_up, \
+             mock.patch.object(orch, 'run_auto_merge',
+                               return_value=again) as merge, \
+             mock.patch('sys.stderr'):
+            sup._merge_deferred_try(self.TID, entry, now)
+        return (self.TID in sup._merge_deferred, merge.call_count,
+                give_up.call_count)
+
+    def test_one_second_before_the_maximum_age_it_is_tried_again(self):
+        from fleetd import supervisor as sup_mod
+
+        self.assertEqual(self._try(sup_mod.MERGE_DEFER_MAX_AGE_S - 1),
+                         (True, 1, 0))
+
+    def test_at_the_maximum_age_it_is_given_up(self):
+        from fleetd import supervisor as sup_mod
+
+        self.assertEqual(self._try(sup_mod.MERGE_DEFER_MAX_AGE_S),
+                         (False, 0, 1))
+
+    def test_a_running_worker_waits_only_below_the_maximum_age(self):
+        from fleetd import supervisor as sup_mod
+
+        busy = sup_mod.Supervisor.MERGE_DEFER_WORKER_BUSY
+        self.assertEqual(
+            self._try(sup_mod.MERGE_DEFER_MAX_AGE_S - 1, busy=busy),
+            (True, 0, 0))
+        self.assertEqual(self._try(sup_mod.MERGE_DEFER_MAX_AGE_S, busy=busy),
+                         (False, 0, 1))
+
+
 if __name__ == '__main__':
     unittest.main()
