@@ -677,6 +677,40 @@ _bp_merge_bound() {
     grep -qE -- "(sha=|--match-head-commit )$1" "$_ws/gh.calls"
 }
 
+# _bp_env_ctx <case> — the branch-context of an `env-*` row (base target).
+_bp_env_ctx() {
+  local env=""
+  [ "$1" != env-ticket ] || env=demo
+  echo "base=main;integration=;source=default;ticket=feat;uat-policy=per-ticket;merge-policy=;env=$env"
+}
+# _bp_env_files <case> — the ticket manifest of an env-manifest row (env
+# demo) or an env-unreadable row (not JSON), under $_ws/root, which both
+# paths use as REPOS_ROOT; as _merge_rule.write_env in fleetd's tests.
+_bp_env_files() {
+  local base="$_ws/root/.ticket-auto/initiatives" m
+  case "$1" in env-manifest | env-unreadable) ;; *) return 0 ;; esac
+  m="$base/_envtest/tickets/TEST-7/planner/manifest.json"
+  mkdir -p "$base/_index" "${m%/*}"
+  echo _envtest >"$base/_index/TEST-7.initiative"
+  if [ "$1" = env-manifest ]; then
+    echo '{"id": "TEST-7", "env": "demo"}' >"$m"
+  else
+    echo '{"id": ' >"$m"
+  fi
+}
+# _bp_env_asserts <case> <want> — a `no` row of env-ticket, env-manifest or
+# env-unreadable names the reason on both paths.
+_bp_env_asserts() {
+  local why="environment ticket (env=demo) requires human merge"
+  [ "$1" != env-unreadable ] || why="environment ticket (env=unreadable) requires human merge"
+  [ "$1" != env-empty ] && [ "$2" = no ] || return 0
+  grep -qF "merge-decision|done|skipped: $why" "$_ws/log" &&
+    grep -qF "|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: $why" "$_ws/am.log" || {
+    echo "  $1: the reason is not on both paths" >&2
+    return 1
+  }
+}
+
 test_merge_rule_table_both_bash_paths() {
   local ok=1 n=0 score req logmode outcome want tcase target reviewed got exp
   [ -f "$_MERGE_RULE_TABLE" ] || return 1
@@ -702,6 +736,12 @@ test_merge_rule_table_both_bash_paths() {
       # agent-assumed-questions D7: both paths are asked.
       got=$(_BP_ASSUMED="$tcase" _BP_AUTONOMY="$req" _BP_CASE="" _both_paths "$score" "$logmode" "$outcome")
       _bp_assumed_asserts "$tcase" "$want" || ok=0
+      tcase=""
+    elif [ "${tcase#env-}" != "$tcase" ]; then
+      # environment-branches Q2: both paths are asked.
+      _bp_env_files "$tcase"
+      got=$(_BP_CTX="$(_bp_env_ctx "$tcase")" _BP_AUTONOMY="$req" _BP_CASE="" _both_paths "$score" "$logmode" "$outcome")
+      _bp_env_asserts "$tcase" "$want" || ok=0
       tcase=""
     else
       got=$(_BP_AUTONOMY="$req" _BP_CASE="$tcase" _both_paths "$score" "$logmode" "$outcome")
@@ -860,6 +900,7 @@ test_merge_rule_table_epic_rows() {
     [ "$tcase" != - ] || tcase=""
     _setup
     _epic_fixture "$tcase"
+    [ "$tcase" != env-ticket ] || _BP_CTX="$_BP_CTX;env=demo"
     _bp_reviewed "$reviewed" epic/demo "$_EPIC_OID"
     facts=""
     case "$tcase" in epic-cf-*) facts="$_ws/facts" ;; esac
@@ -869,6 +910,7 @@ test_merge_rule_table_epic_rows() {
       _BP_REVIEW="$(_epic_review_case "$tcase")" _BP_ASSUMED="$tcase" \
       _both_paths "$score" "$logmode" "$outcome" "$_BP_EXTRA")
     case "$tcase" in assumed-*) _bp_assumed_asserts "$tcase" "$want" || ok=0 ;; esac
+    case "$tcase" in env-*) _bp_env_asserts "$tcase" "$want" || ok=0 ;; esac
     exp="3 3"
     [ "$want" != yes ] || exp="0 0"
     [ "$want" != rereview ] || exp="5 3"

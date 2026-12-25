@@ -150,7 +150,8 @@
   "home:manifest-read.sh",
   "home:autonomy.sh",
   "home:events.sh",
-  "home:fence-check.sh"
+  "home:fence-check.sh",
+  "home:env-tickets.sh"
  ],
  "orphan reconcile": [
   "install:fleet-reconcile.sh",

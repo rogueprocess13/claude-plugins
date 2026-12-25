@@ -56,6 +56,8 @@ IMPLEMENT_TICKETS_ROOT="$(pwd)"
 
 **Environment notes.** If `bash ~/.claude/skills/lib/env-notes.sh expected {TICKET-ID} --log-file "{LOG_FILE}"` prints a line, before Step 5 run `bash ~/.claude/skills/lib/skill-ref.sh ticket-implement references/env-notes.md` and follow it.
 
+**Environment ticket.** If `TICKET_ENV` is set in the env file, before Step 3 or resuming at it via `--from-step`, run `bash ~/.claude/skills/lib/skill-ref.sh ticket-implement references/env-carry.md` and follow it.
+
 Read each printed path in full and do not continue until you have read it. If `skill-ref.sh` exits non-zero, run `bash ~/.claude/skills/lib/plog.sh META reference-missing fail "references/<file>.md"` with the file that failed and stop: never run the rework, or write the mismatch comment, errata or CORRECTIONS, from memory. After a context compaction, read the reference again before continuing the step it covers.
 
 ---

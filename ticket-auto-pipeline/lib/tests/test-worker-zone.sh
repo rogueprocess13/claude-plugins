@@ -612,7 +612,7 @@ test_a_refused_name_is_not_made_anew() {
 # A person confirmed a looser directive of the ticket's OLD epic. While the
 # current epic cannot be read, that confirm does not count.
 test_a_refused_epic_confirms_nothing() {
-  local how what path idx mode
+  local how what path idx mode stop
   for what in index manifest epic; do
     for how in none link dangling fifo; do
       fresh
@@ -631,7 +631,12 @@ test_a_refused_epic_confirms_nothing() {
       ok "$what $how: merge policy" manual "$(with_lib branch-resolve.sh 'resolve_merge_policy T-1')"
       ok "$what $how: UAT policy" per-ticket "$(with_lib branch-resolve.sh 'resolve_uat_policy T-1')"
       ok "$what $how: UAT policy given today's" per-ticket "$(with_lib branch-resolve.sh 'branch_cf_uat_policy T-1 per-ticket')"
-      ok "$what $how: the merge rule stops" "epic Branch Directive Merge Policy: manual requires human merge" \
+      # A refused ticket manifest or index stops it at the environment-ticket
+      # block first (environment-branches Q2: a manifest that is there and
+      # cannot be read is a person's merge).
+      stop="epic Branch Directive Merge Policy: manual requires human merge"
+      case "$what:$how" in index:none | manifest:none | epic:*) ;; *) stop="environment ticket (env=unreadable) requires human merge" ;; esac
+      ok "$what $how: the merge rule stops" "$stop" \
         "$(with_lib branch-resolve.sh 'AUTONOMY=auto MERGE_POLICY=manual merge_blocked_reason T-1')"
       ok "$what $how: the branch is not the old epic's" 0 \
         "$(with_lib branch-resolve.sh 'resolve_branch_context T-1 --title x --parent-json "{\"id\":\"u\",\"identifier\":\"E-1\"}"' | grep -c epic/old || true)"

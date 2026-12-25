@@ -2120,6 +2120,76 @@ class SpawnAndReapTest(unittest.TestCase):
             return json.loads(run_file.read_text())
         return None
 
+    def test_a_worker_killed_by_an_epic_stop_is_not_started_again(self):
+        """While the bash stop runs, its stop file is not written yet. A
+        worker it killed, reaped by the main loop in that time, is not
+        queued and started again: nothing starts while a stop runs, and the
+        reconcile of what was reaped waits for the stop file."""
+        from fleetd import supervisor as sup_mod
+        from fleetd.supervisor import Supervisor
+
+        sup = Supervisor(
+            state_dir=str(self.workspace),
+            pidfile=str(self.workspace / 'test.pid'),
+            spawn_enabled=True, max_concurrent=1, cycle_interval=5,
+        )
+        cmd = _make_worker_cmd(sleep_secs=30)
+        queue_file = self.workspace / 'fleet-default-spawn-queue.jsonl'
+        reconciled = []
+
+        def reconcile(scope_tids=None):
+            # What fleet-reconcile.sh does with a crashed ticket: queue it,
+            # unless a stop file pins it.
+            pinned = sup_mod._collect_stop_pinned_tids(self.workspace)
+            for tid in scope_tids or ():
+                reconciled.append(tid)
+                if tid not in pinned:
+                    self._append_queue_entry(tid, 'orphan-restart', 2)
+
+        def main_loop_cycle():
+            sup._reap_children()
+            return sup._consume_queue(cmd_override=cmd)
+
+        started_in_stop = []
+
+        def bash_stop(bash_cmd, timeout=300, extra_env=None):
+            # The stop kills the worker; the main loop runs one cycle before
+            # the stop file exists.
+            pid = sup._children.get('TST-S1')['pid']
+            os.killpg(pid, signal.SIGKILL)
+            self.assertTrue(_wait_exited(pid, 10))
+            started_in_stop.extend(main_loop_cycle())
+            (self.workspace / 'stop-INIT-1.json').write_text(json.dumps(
+                {'initiative_id': 'INIT-1', 'tickets': ['TST-S1']}))
+            return 0, 'STOP_RESULT|purged=[]|killed=["TST-S1"]|pinned=[]', ''
+
+        sup.acquire_lock()
+        try:
+            self.assertEqual(sup._consume_queue(cmd_override=cmd), {'TST-S1'})
+            first_pid = sup._children.get('TST-S1')['pid']
+            sup.reconcile_orphaned_tickets = reconcile
+            sup._bash_dispatch = bash_stop
+
+            result = sup.stop_epic('INIT-1', 'test')
+            self.assertEqual(result['killed'], ['TST-S1'])
+            started_after = main_loop_cycle()
+
+            self.assertEqual(started_in_stop, [])
+            self.assertEqual(started_after, set())
+            self.assertIsNone(sup._children.get('TST-S1'))
+            self.assertFalse(_pid_is_alive(first_pid))
+            # The reconcile was not lost: it ran once the stop had ended.
+            self.assertEqual(reconciled, ['TST-S1'])
+            queued = (queue_file.read_text() if queue_file.is_file() else '')
+            self.assertNotIn('TST-S1', queued)
+        finally:
+            for child in list(sup._children):
+                try:
+                    os.killpg(child['pid'], signal.SIGKILL)
+                except OSError:
+                    pass
+            sup.release_lock()
+
     def test_spawned_worker_pid_matches_registry(self):
         """Spawned worker's PID matches the run registry entry."""
         from fleetd.supervisor import Supervisor
@@ -5188,6 +5258,49 @@ class CrashRecoveryTest(unittest.TestCase):
             sleeper.terminate()
             sleeper.wait(timeout=5)
 
+    def test_adopted_worker_older_than_the_window_can_be_killed(self):
+        """An adopted worker keeps the start time of its run record, so the
+        ownership check before a kill still passes when the worker was older
+        than the 5 second window at adoption."""
+        from fleetd import supervisor as sup_mod
+        from fleetd.supervisor import Supervisor
+
+        # A worker leads its own process group; the kill signals the group.
+        sleeper = subprocess.Popen(
+            [sys.executable, '-c', 'import time; time.sleep(60)  # TST-A9'],
+            start_new_session=True)
+        # The sleeper is this test's own child: take its exit as it comes,
+        # or the killed process stays a zombie and reads as alive.
+        threading.Thread(target=sleeper.wait, daemon=True).start()
+        # No real wait: the boot time is moved back, so the process reads as
+        # started a minute ago, and its record says the same.
+        boot = sup_mod._boot_time_epoch()
+        self.assertIsNotNone(boot)
+        started_at = (datetime.now(timezone.utc) - timedelta(seconds=60)
+                      ).strftime('%Y-%m-%dT%H:%M:%SZ')
+        self._write_run_registry('TST-A9', sleeper.pid, started_at=started_at)
+
+        sup = Supervisor(
+            state_dir=str(self.workspace),
+            pidfile=str(self.workspace / 'test.pid'),
+            spawn_enabled=True,
+            max_concurrent=3,
+        )
+        sup.acquire_lock()
+        try:
+            with mock.patch.object(sup_mod, '_boot_time_epoch',
+                                   return_value=boot - 60):
+                sup.scan_workers(verify_ownership=True)
+                self.assertIsNotNone(sup._children.get('TST-A9'))
+                result = sup.kill_worker('TST-A9', grace_secs=0.3)
+            self.assertTrue(result.success, result.error)
+            sleeper.wait(timeout=5)
+        finally:
+            sup.release_lock()
+            if sleeper.poll() is None:
+                sleeper.kill()
+                sleeper.wait(timeout=5)
+
     def test_worker_left_by_a_version_exit_is_adopted_by_the_next_fleetd(self):
         """installed-root-resolution B3.6: a fleetd that exits with code 75
         because it is behind the installed version leaves its worker running,
@@ -6657,6 +6770,58 @@ class CostEventTest(unittest.TestCase):
             self.assertIsNone(cost_events[0]['run_id'])
         finally:
             sup.release_lock()
+
+    def test_detection_cycle_keeps_the_spawn_phase_for_the_reap(self):
+        """The phase a detection cycle reads from the log is a display value:
+        the reap still finds a whole-ticket worker's `{tid}-gen{n}.json`."""
+        from fleetd.supervisor import Supervisor
+
+        class _Detection:
+            last_error = None
+
+            def run(self, workspace, cache=None):
+                return {'summary': {'total': 1}, 'pipelines': [
+                    {'tid': 'TST-C1', 'phase': 'META', 'anomalies': 'none'}]}
+
+        sup = Supervisor(
+            state_dir=str(self.workspace),
+            pidfile=str(self.workspace / 'test.pid'),
+            spawn_enabled=True, max_concurrent=1, cycle_interval=1,
+        )
+        sup.acquire_lock()
+        try:
+            cmd = _make_worker_cmd(sleep_secs=0.2)
+            sup._consume_queue(cmd_override=cmd)
+            self.assertIsNotNone(sup._children.get('TST-C1'))
+            gen_file = self.workspace / 'TST-C1-gen1.json'
+            gen_file.write_text(json.dumps({'total_cost_usd': 0.4321}))
+
+            sup._detection = _Detection()
+            sup.emit_phase_liveness_heartbeats = lambda: None
+            sup.run_detection_cycle()
+            self.assertEqual(sup._children.get('TST-C1')['phase'], '')
+            # The health payload still shows what the log says.
+            self.assertEqual(sup._health_state['workers'][0]['phase'], 'META')
+
+            _wait_children_exited(sup)
+            sup._reap_children()
+
+            exit_entry = json.loads(
+                (self.workspace / 'TST-C1-gen1-exit.json').read_text())
+            self.assertEqual(exit_entry['cost_usd'], 0.4321)
+            cost_events = [e for e in self._runs_events() if e.get('kind') == 'cost']
+            self.assertEqual(len(cost_events), 1)
+        finally:
+            sup.release_lock()
+
+    def test_detection_cycle_keeps_a_phase_workers_spawn_phase(self):
+        from fleetd.supervisor import ChildTable
+
+        table = ChildTable()
+        table.add('TST-C2', pid=1, phase='VERIFY')
+        table.update_phase('TST-C2', 'META')
+        self.assertEqual(table.get('TST-C2')['phase'], 'VERIFY')
+        self.assertEqual(table.list_workers()[0]['phase'], 'META')
 
     def test_no_envelope_means_no_cost_event(self):
         from fleetd.supervisor import Supervisor

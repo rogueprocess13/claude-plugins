@@ -699,6 +699,7 @@
     "ticket-implement": {
       "files": [
         "plugin:skills/ticket-implement/SKILL.md",
+        "plugin:skills/ticket-implement/references/env-carry.md",
         "plugin:skills/ticket-implement/references/env-notes.md",
         "plugin:skills/ticket-implement/references/feedback.md",
         "plugin:skills/ticket-implement/references/pre-fix-fails.md",
