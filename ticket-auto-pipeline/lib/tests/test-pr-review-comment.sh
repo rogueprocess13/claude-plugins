@@ -473,6 +473,109 @@ test_fetch_fails_closed() {
   [ ! -s "$d/gh.calls" ]
 }
 
+# ── post: the comment is posted, or the run says it was not ─────────────────
+
+# _post_stub <dir> <failures> — a gh whose `api …/comments` call fails the
+# first <failures> times, and a sleep that only records its argument.
+_post_stub() {
+  mkdir -p "$1/bin"
+  echo "$2" >"$1/fail-left"
+  cat >"$1/bin/gh" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$1/gh.calls"
+n=\$(cat "$1/fail-left")
+if [ "\$n" -gt 0 ]; then
+  echo \$((n - 1)) >"$1/fail-left"
+  echo "HTTP 502" >&2
+  exit 1
+fi
+echo '{"id": 1}'
+STUB
+  printf '#!/usr/bin/env bash\necho "$1" >>"%s/sleeps"\n' "$1" >"$1/bin/sleep"
+  chmod +x "$1/bin/gh" "$1/bin/sleep"
+  : >"$1/gh.calls"
+  : >"$1/sleeps"
+  : >"$1/log"
+  cp "$FX/comment-gaps-v2.md" "$1/body.md"
+}
+
+_post() { # <dir> <verdict> [more args]
+  local d="$1" v="$2"
+  shift 2
+  PATH="$d/bin:$PATH" bash "$PRC" post --repo acme/app --pr 12 --body "$d/body.md" \
+    --verdict "$v" --log-file "$d/log" "$@" >"$d/out" 2>"$d/err"
+}
+
+test_post_posts_once_when_the_call_works() {
+  local d
+  d=$(mktemp -d -p "$T")
+  _post_stub "$d" 0
+  _post "$d" gaps || return 1
+  [ "$(wc -l <"$d/gh.calls")" = 1 ] || return 1
+  grep -qx "api repos/acme/app/issues/12/comments -F body=@$d/body.md" "$d/gh.calls" || return 1
+  [ ! -s "$d/log" ] && [ ! -s "$d/sleeps" ]
+}
+
+test_post_tries_three_times() {
+  local d
+  d=$(mktemp -d -p "$T")
+  _post_stub "$d" 2
+  _post "$d" gaps || return 1
+  [ "$(wc -l <"$d/gh.calls")" = 3 ] && [ "$(wc -l <"$d/sleeps")" = 2 ] && [ ! -s "$d/log" ]
+}
+
+# pr-iterate reads the gaps from the comment: with no comment the run stops.
+test_post_that_failed_stops_a_gaps_review() {
+  local d rc=0
+  d=$(mktemp -d -p "$T")
+  _post_stub "$d" 9
+  _post "$d" gaps || rc=$?
+  [ "$rc" = 1 ] || return 1
+  [ "$(wc -l <"$d/gh.calls")" = 3 ] || return 1
+  [ "$(grep -c '|PR-REVIEW|post-findings|fail|comment not posted' "$d/log")" = 1 ] || return 1
+  [ "$(wc -l <"$d/log")" = 1 ] && grep -q 'not posted' "$d/err"
+}
+
+# With a passed review the verdict is in the log and nothing reads the
+# comment: the run goes on, and says so.
+test_post_that_failed_does_not_stop_a_passed_review() {
+  local d
+  d=$(mktemp -d -p "$T")
+  _post_stub "$d" 9
+  _post "$d" pass || return 1
+  [ "$(wc -l <"$d/gh.calls")" = 3 ] || return 1
+  [ "$(grep -c '|META|pr-review-comment|warn|comment not posted' "$d/log")" = 1 ] || return 1
+  ! grep -q '|fail|' "$d/log" && grep -q 'not posted' "$d/err"
+}
+
+test_post_refuses_bad_input_without_a_call() {
+  local d rc
+  d=$(mktemp -d -p "$T")
+  _post_stub "$d" 0
+  rc=0
+  _post "$d" maybe || rc=$?
+  [ "$rc" = 2 ] || return 1
+  rc=0
+  PATH="$d/bin:$PATH" bash "$PRC" post --repo acme/app --pr 12 --body "$d/none.md" --verdict gaps >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 2 ] || return 1
+  : >"$d/empty.md"
+  rc=0
+  PATH="$d/bin:$PATH" bash "$PRC" post --repo acme/app --pr 12 --body "$d/empty.md" --verdict gaps >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 2 ] || return 1
+  rc=0
+  PATH="$d/bin:$PATH" bash "$PRC" post --repo "acme/app --x" --pr 12 --body "$d/body.md" --verdict gaps >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 2 ] || return 1
+  rc=0
+  PATH="$d/bin:$PATH" bash "$PRC" post --repo acme/app --pr 1x --body "$d/body.md" --verdict gaps >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 2 ] && [ ! -s "$d/gh.calls" ]
+}
+
+test_review_skill_posts_through_the_script() {
+  local review="$PLUGIN_DIR/skills/ticket-pr-review/SKILL.md"
+  grep -q 'pr-review-comment.sh" post' "$review" &&
+    ! grep -q 'gh api "repos/.*/comments"' "$review"
+}
+
 test_skills_use_the_script() {
   local review="$PLUGIN_DIR/skills/ticket-pr-review/SKILL.md"
   local iterate="$PLUGIN_DIR/skills/ticket-pr-iterate/SKILL.md"

@@ -964,7 +964,7 @@ test_review_notes_written_as_a_command_after_the_post() {
   local f six post notes
   f=$(_rfr_review)
   six=$(_section "$f" '^## Step 6 ' '^### Step 6a')
-  post=$(grep -n 'gh api "repos/{owner}/{repo}/issues/{number}/comments"' <<<"$six" | head -1 | cut -d: -f1)
+  post=$(grep -n 'pr-review-comment.sh" post --repo {owner}/{repo} --pr {number} ' <<<"$six" | head -1 | cut -d: -f1)
   notes=$(grep -n 'bash "\$_lib/review-notes.sh" write "\$_d/notes.md" {number} ' <<<"$six" | head -1 | cut -d: -f1)
   [ -n "$post" ] && [ -n "$notes" ] && [ "$post" -lt "$notes" ] || return 1
   # Unconditional (also with no notes, so a stale block goes), never sourced,

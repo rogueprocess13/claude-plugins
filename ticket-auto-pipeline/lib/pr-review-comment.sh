@@ -11,6 +11,23 @@
 #   pr-review-comment.sh parse [FILE]          (stdin without FILE)
 #   pr-review-comment.sh fetch <PR> --repo <owner/repo>
 #
+#   pr-review-comment.sh post --repo <owner/repo> --pr <N> --body FILE
+#                             --verdict pass|gaps [--log-file F]
+#
+# post posts FILE as a comment on the pull request, with REST (`gh api`, not
+# `gh pr comment`: GraphQL lags on a new pull request), up to 3 tries. When
+# every try failed:
+#   --verdict gaps   ticket-pr-iterate reads the gaps from this comment, so
+#                    the run must not go on: one line
+#                    PR-REVIEW|post-findings|fail|comment not posted (3 tries)
+#                    and exit 1
+#   --verdict pass   the verdict is in the log and nothing reads the comment:
+#                    one line META|pr-review-comment|warn|comment not posted
+#                    (3 tries); the review stands, and exit 0
+# Both say it on stderr too. The line is written only with --log-file. Exit 2:
+# usage, a FILE that is missing or empty, a <N> that is not a number, a
+# repository that is not a plain owner/repo (gh is not called).
+#
 # fetch reads the pull request's comments once (`gh pr view --json comments`)
 # and prints, for parse, the body of every comment that starts with
 # "## Ticket alignment review" and whose author is the account `gh` is signed
@@ -105,6 +122,7 @@ _prc_usage() {
   echo "       pr-review-comment.sh verdict --rows FILE [--adr-block] [--log-file F]" >&2
   echo "       pr-review-comment.sh parse [FILE]" >&2
   echo "       pr-review-comment.sh fetch <PR> --repo <owner/repo>" >&2
+  echo "       pr-review-comment.sh post --repo <owner/repo> --pr <N> --body FILE --verdict pass|gaps [--log-file F]" >&2
   exit 2
 }
 
@@ -414,7 +432,51 @@ prc_fetch() {
   esac
 }
 
+prc_post() {
+  local repo="" pr="" body="" verdict="" log="" try
+  while [ $# -gt 0 ]; do
+    [ $# -ge 2 ] || _prc_usage
+    case "$1" in
+    --repo) repo="$2" ;;
+    --pr) pr="$2" ;;
+    --body) body="$2" ;;
+    --verdict) verdict="$2" ;;
+    --log-file) log="$2" ;;
+    *) _prc_usage ;;
+    esac
+    shift 2
+  done
+  [[ "$pr" =~ ^[0-9]+$ ]] || _prc_usage
+  [[ "$repo" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || _prc_usage
+  case "$verdict" in pass | gaps) ;; *) _prc_usage ;; esac
+  if [ ! -s "$body" ] || [ ! -r "$body" ]; then
+    echo "pr-review-comment: no comment body in ${body:-(no file named)}" >&2
+    exit 2
+  fi
+  # An unsubstituted "{LOG_FILE}" placeholder is no log file.
+  case "$log" in "{"*"}") log="" ;; esac
+
+  for try in 1 2 3; do
+    if GH_PROMPT_DISABLED=1 GH_PAGER=cat gh api "repos/$repo/issues/$pr/comments" -F body=@"$body" >/dev/null; then
+      return 0
+    fi
+    [ "$try" -eq 3 ] || sleep $((try * 2))
+  done
+  if [ "$verdict" = "gaps" ]; then
+    echo "pr-review-comment: the review comment was not posted to $repo#$pr after 3 tries; ticket-pr-iterate reads the gaps from it, so the review stops here" >&2
+    [ -z "$log" ] || bash "$_PRC_LIB_DIR/plog.sh" --log-file "$log" PR-REVIEW post-findings fail "comment not posted (3 tries)" || true
+    exit 1
+  fi
+  echo "pr-review-comment: the review comment was not posted to $repo#$pr after 3 tries; the review passed and its verdict is in the log, so the run goes on" >&2
+  [ -z "$log" ] || bash "$_PRC_LIB_DIR/plog.sh" --log-file "$log" META pr-review-comment warn "comment not posted (3 tries); the review stands" || true
+  return 0
+}
+
 case "${1:-}" in
+post)
+  shift
+  prc_post "$@"
+  ;;
 fetch)
   shift
   prc_fetch "$@"
