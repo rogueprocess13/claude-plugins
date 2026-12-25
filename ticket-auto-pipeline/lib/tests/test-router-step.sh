@@ -750,6 +750,41 @@ test_resume_stop_is_never_a_completed_run() {
   return $rc
 }
 
+test_resume_stop_writes_the_gate_stop_line() {
+  # The three gate-stop values leave one META|gate-stop|fail|<value> line
+  # before the outcome; a hold leaves none. The run record's failure class
+  # reads that line.
+  local step rc=0 stop_ln out_ln
+  for step in SCHEMA_MISMATCH REPOS_ROOT_UNRESOLVED PR_REVIEW_EXHAUSTED; do
+    _resume_stop_case "$step"
+    [ "$(grep -c '|META|gate-stop|fail|' "$LOG")" = 1 ] &&
+      [ "$(grep '|META|gate-stop|fail|' "$LOG" | cut -d'|' -f5-)" = "$step" ] || {
+      echo "  $step: gate-stop lines: $(grep '|META|gate-stop|' "$LOG")" >&2
+      rc=1
+    }
+    stop_ln=$(grep -n '|META|gate-stop|fail|' "$LOG" | cut -d: -f1)
+    out_ln=$(grep -n '|META|outcome|info|' "$LOG" | cut -d: -f1)
+    [ -n "$stop_ln" ] && [ -n "$out_ln" ] && [ "$stop_ln" -lt "$out_ln" ] || {
+      echo "  $step: the gate-stop line is not before the outcome" >&2
+      rc=1
+    }
+    if [ "$step" = PR_REVIEW_EXHAUSTED ]; then
+      [ "$(bash "$RS_LIB_DIR/exit-path.sh" class "$LOG" 2>/dev/null)" = review_failure ] || {
+        echo "  $step: failure class $(bash "$RS_LIB_DIR/exit-path.sh" class "$LOG" 2>&1)" >&2
+        rc=1
+      }
+    fi
+    _ws_rm
+  done
+  _resume_stop_case GATE_STILL_HELD
+  ! grep -q '|META|gate-stop|' "$LOG" || {
+    echo "  GATE_STILL_HELD: a gate-stop line was written" >&2
+    rc=1
+  }
+  _ws_rm
+  return $rc
+}
+
 test_resume_stop_refuses_any_other_value() {
   local step rc=0
   for step in STEP_4 done GATE_HELD "{RESUME_STEP}" ""; do
@@ -800,6 +835,7 @@ _run "inspector-done override is idempotent" test_inspector_done_is_idempotent
 _run "ticket-auto SKILL.md calls router-step.sh" test_skill_uses_router_step
 _run "resume-stop closes the run with the stop's outcome" test_resume_stop_closes_the_run
 _run "resume-stop never writes a completed outcome" test_resume_stop_is_never_a_completed_run
+_run "resume-stop writes the gate-stop line before the outcome" test_resume_stop_writes_the_gate_stop_line
 _run "resume-stop refuses any other RESUME_STEP" test_resume_stop_refuses_any_other_value
 _run "ticket-auto SKILL.md closes the run at the resume stops" test_skill_closes_the_run_at_the_resume_stops
 

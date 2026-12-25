@@ -588,10 +588,14 @@ class Positions(unittest.TestCase):
         self.assertEqual(rec.last_spawn_step(TID), 'STEP_4')
 
     def test_step_order_is_the_table_s(self):
+        # The table's steps, plus the retired comment reconcile step: an
+        # older fleetd's stored position may still name it, and it keeps
+        # its place after STEP_5.
         table = pd.DispatchTable.load()
-        self.assertEqual(
-            f.STEP_ORDER,
-            tuple(s for s in table.step_ids() if s not in ('done', '*')))
+        steps = [s for s in table.step_ids() if s not in ('done', '*')]
+        self.assertNotIn('STEP_5_5', steps)
+        steps.insert(steps.index('STEP_5') + 1, 'STEP_5_5')
+        self.assertEqual(f.STEP_ORDER, tuple(steps))
 
     def test_lower_adopted_never_moves_forward(self):
         cases = (

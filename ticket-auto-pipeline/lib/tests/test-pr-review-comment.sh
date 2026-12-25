@@ -414,14 +414,17 @@ test_fetch_keeps_the_review_of_a_trusted_account_only() {
 }
 
 test_fetch_trusts_the_own_login_actions_and_the_three_associations() {
-  local d who assoc want
+  local d who assoc want out
   d=$(mktemp -d -p "$T")
   _gh_stub "$d"
   echo pipeline-bot >"$d/login"
   while read -r who assoc want; do
     jq -n --argjson a "$(_comment "$who" "$assoc" "$FX/comment-pass-v2.md")" \
       '{comments: [$a]}' >"$d/comments"
-    if _fetch "$d" 7 --repo acme/app | grep -q '^## Ticket alignment review'; then
+    # Not piped into `grep -q`: under pipefail its early exit can end the
+    # writer with SIGPIPE, which would read as "left out".
+    out=$(_fetch "$d" 7 --repo acme/app) || return 1
+    if grep -q '^## Ticket alignment review' <<<"$out"; then
       [ "$want" = kept ] || { echo "  $who/$assoc was kept" >&2 && return 1; }
     else
       [ "$want" = left-out ] || { echo "  $who/$assoc was left out" >&2 && return 1; }
@@ -445,7 +448,8 @@ ROWS
   [ -z "$(_fetch "$d" 7 --repo acme/app)" ] || return 1
   jq -n --argjson a "$(_comment someone MEMBER "$FX/comment-pass-v2.md")" \
     '{comments: [$a]}' >"$d/comments"
-  _fetch "$d" 7 --repo acme/app | grep -q '^## Ticket alignment review'
+  out=$(_fetch "$d" 7 --repo acme/app) || return 1
+  grep -q '^## Ticket alignment review' <<<"$out"
 }
 
 test_fetch_fails_closed() {
