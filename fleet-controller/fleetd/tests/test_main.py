@@ -167,7 +167,7 @@ class TestPortArgument(unittest.TestCase):
             for name in gates:
                 stack.enter_context(mock.patch.object(
                     main_mod, name,
-                    lambda *a, _n=name: ran.append(_n)))
+                    lambda *a, _n=name, **k: ran.append(_n)))
             stack.enter_context(mock.patch.object(
                 main_mod, 'control_state_gate', lambda state_dir: state_dir))
             sup_cls = stack.enter_context(
@@ -231,7 +231,7 @@ class TestListenArgument(unittest.TestCase):
             for name in gates:
                 stack.enter_context(mock.patch.object(
                     main_mod, name,
-                    lambda *a, _n=name: ran.append(_n)))
+                    lambda *a, _n=name, **k: ran.append(_n)))
             stack.enter_context(mock.patch.object(
                 main_mod, 'control_state_gate', lambda state_dir: state_dir))
             sup_cls = stack.enter_context(
