@@ -111,13 +111,23 @@ class TerminalLineParity(unittest.TestCase):
         ('PR-REVIEW', 'pr-review', Outcome('fail', 'BLOCK', 'a|b')),
         ('EXEC', 'exec', Outcome('done', '', 'no authoritative result')),
         ('exec', 'EXEC', Outcome('fail', '', '')),
+        # The fail action: `warn-continue` adds the helper's suffix to a
+        # fail line, with and without a verdict, and nothing to a done one.
+        ('MAINTENANCE', 'maintenance', Outcome('fail', '', 'wiki step'),
+         'warn-continue'),
+        ('PR-REVIEW', 'pr-review', Outcome('fail', 'BLOCK', ''),
+         'warn-continue'),
+        ('MAINTENANCE', 'maintenance', Outcome('done', '', 'clean'),
+         'warn-continue'),
     ]
 
     def test_same_line_as_bash(self):
         if not (CHECKOUT_LIB / 'spawn-helper.sh').is_file():
             self.skipTest('no checkout lib')
-        for phase, step, outcome in self.CASES:
-            with self.subTest(phase=phase, step=step, outcome=outcome), \
+        for phase, step, outcome, *rest in self.CASES:
+            action = rest[0] if rest else 'stop'
+            with self.subTest(phase=phase, step=step, outcome=outcome,
+                              action=action), \
                     tempfile.TemporaryDirectory() as tmp:
                 log = Path(tmp) / f'{TID}-pipeline.log'
                 log.write_text('2026-12-11T00:00:00Z|META|schema|info|1\n')
@@ -125,12 +135,23 @@ class TerminalLineParity(unittest.TestCase):
                        'TICKET_LIB_SYNC_CHECK': 'off'}
                 phase_dispatch.phase_terminal_write(
                     phase, step, outcome, str(log), lib_dir=str(CHECKOUT_LIB),
-                    env=env)
+                    env=env, fail_action=action)
                 written = log.read_text().splitlines()[-1]
                 self.assertEqual(
                     written.split('|', 1)[1],
                     cl.terminal_line(phase, step, outcome.result,
-                                     outcome.verdict, outcome.detail))
+                                     outcome.verdict, outcome.detail,
+                                     fail_action=action))
+
+    def test_the_fail_action_is_in_the_line(self):
+        # Not vacuous: the two actions give two lines for a fail, one line
+        # for a done.
+        self.assertNotEqual(
+            cl.terminal_line('A', 'b', 'fail', fail_action='warn-continue'),
+            cl.terminal_line('A', 'b', 'fail'))
+        self.assertEqual(
+            cl.terminal_line('A', 'b', 'done', fail_action='warn-continue'),
+            cl.terminal_line('A', 'b', 'done'))
 
 
 class Recorder(unittest.TestCase):
