@@ -105,6 +105,75 @@ test_classify_done_despite_trailing_fleet_restart_line() {
   }
 }
 
+# A ticket opened again after a completed run, before its new run wrote
+# `META|run-id`: the completed outcome no longer decides (the pipeline's
+# detect-resume.sh reads these shapes the same way). One log per shape.
+test_classify_reopened_after_completed_is_not_done() {
+  local ws shape state n=0 bad=0
+  ws=$(_setup_workspace)
+  while IFS= read -r shape; do
+    [ -n "$shape" ] || continue
+    n=$((n + 1))
+    local log_file="${ws}/CRE-R${n}-pipeline.log"
+    _plog_line "$log_file" "META" "run-id" "info" '{"run_id":"r1"}'
+    _plog_line "$log_file" "APPRAISE" "appraise" "start" "investigating"
+    _plog_line "$log_file" "META" "outcome" "info" "completed: STEP_6"
+    _plog_line "$log_file" "META" "tokens" "info" "in=1 out=2"
+    echo "2026-12-24T10:00:00Z|${shape}" >>"$log_file"
+    _plog_line "$log_file" "META" "model" "info" "x"
+    state=$(fleet_ticket_terminal_state "CRE-R${n}" "$log_file")
+    [ "$state" = "incomplete" ] || {
+      echo "${shape}: expected incomplete, got ${state}" >&2
+      bad=1
+    }
+  done <<'SHAPES'
+META|trigger-def|info|uat-fail:{"from":["UAT"],"to":"Ready"}
+META|trigger-def|info|re-claim:{"to":null}
+META|trigger-def|info|human-reject:{"to":"Backlog"}
+META|trigger-def|info|human-approve:{"to":"Ready"}
+META|trigger-def|info|pr-iterate:{"to":"Ready"}
+META|trigger-def|info|needs-info:{"to":null}
+META|trigger-def|info|a-trigger-nobody-listed
+META|ticket-start|info|by=person epoch=1 from-line=9
+META|verify-attempts-reset|info|a person asked
+META|human-hold|waiting|{"hold_id":"h1"}
+SHAPES
+  [ "$n" -eq 10 ] && [ "$bad" -eq 0 ]
+}
+
+# What a reopen shape does not change: the two triggers that close a finished
+# ticket leave it done, and a held or stopped outcome is read as before (a
+# `needs-info` trigger and a `human-hold` record follow every `held: human`
+# outcome, and must not make the held ticket look resumable).
+test_classify_reopen_shapes_leave_other_outcomes_alone() {
+  local ws state bad=0 row outcome shape want n=0
+  ws=$(_setup_workspace)
+  while IFS='~' read -r outcome shape want; do
+    [ -n "$outcome" ] || continue
+    n=$((n + 1))
+    local log_file="${ws}/CRE-K${n}-pipeline.log"
+    _plog_line "$log_file" "META" "run-id" "info" '{"run_id":"r1"}'
+    _plog_line "$log_file" "APPRAISE" "appraise" "start" "investigating"
+    _plog_line "$log_file" "META" "outcome" "info" "$outcome"
+    echo "2026-12-24T10:00:00Z|${shape}" >>"$log_file"
+    state=$(fleet_ticket_terminal_state "CRE-K${n}" "$log_file")
+    [ "$state" = "$want" ] || {
+      echo "${outcome} + ${shape}: expected ${want}, got ${state}" >&2
+      bad=1
+    }
+  done <<'ROWS'
+completed: STEP_6~META|trigger-def|info|uat-pass:{"to":"Done"}~done
+completed: STEP_6~META|trigger-def|info|merge-observed:{"to":"Done"}~done
+completed: STEP_6~META|trigger-def|info|uat-pass~done
+completed: STEP_6~META|verifier-result|info|PASS~done
+held: human~META|trigger-def|info|needs-info:{"to":null}~gate-held
+held: human~META|human-hold|waiting|{"hold_id":"h1"}~gate-held
+held: gate~META|trigger-def|info|human-approve:{"to":"Ready"}~gate-held
+cancelled: by a person~META|trigger-def|info|re-claim:{"to":null}~done
+ROWS
+  [ "$n" -eq 8 ] && [ "$bad" -eq 0 ]
+}
+
 # A bare gate-stop marker with no outcome line: the process died before
 # pipeline-finalize.sh could finalize (the CRE-9 incident shape). The gate is
 # structural, but its condition may since have been fixed by a human — so it
@@ -1336,6 +1405,8 @@ test_empty_tids_global_behavior_unchanged() {
 
 _run "classify done" test_classify_done
 _run "classify done despite trailing fleet-restart line" test_classify_done_despite_trailing_fleet_restart_line
+_run "classify a ticket reopened after a completed run as incomplete" test_classify_reopened_after_completed_is_not_done
+_run "reopen shapes leave other outcomes alone" test_classify_reopen_shapes_leave_other_outcomes_alone
 _run "classify bare gate-stop marker as gate-stopped" test_classify_gate_stop
 _run "classify clean-exit gate-stop outcome as gate-stopped" test_classify_gate_stop_clean_exit_outcome_message
 _run "classify VERIFY_EXHAUSTED as gate-stopped" test_classify_verify_exhausted_is_gate_stopped
