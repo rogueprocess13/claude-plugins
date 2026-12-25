@@ -14,8 +14,11 @@
 # This file ships byte for byte in ticket-auto-pipeline, fleet-controller and
 # ticket-planner (scripts/tests/test-shared-copies.sh fails when a copy
 # differs), so whichever plugin synced last leaves the same file in
-# ~/.claude/skills/lib. It sources one file, the plugin-root.sh beside it (the
-# one reader of the install record; the same three plugins ship it).
+# ~/.claude/skills/lib. Limit: that holds for plugins of one release. Nothing
+# compares the copies of two installed plugins, so with plugins of different
+# releases the folder holds the copy of whichever hook ran last. It sources
+# one file, the plugin-root.sh beside it (the one reader of the install
+# record; the same three plugins ship it).
 #
 # Rules, per plugin
 #   install record  ~/.claude/plugins/installed_plugins.json, the entry with the
