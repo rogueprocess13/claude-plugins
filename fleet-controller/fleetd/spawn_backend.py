@@ -149,6 +149,15 @@ class SpawnBackend:
         True, the stricter one. Here: the module's own probe."""
         return group_alive(pgid)
 
+    def signal_leaderless_group(self, pgid, sig):
+        """Send `sig` to what is left of a worker's group after its leader
+        (the process whose pid is `pgid`) is gone. True when sent.
+
+        `signal(handle, sig)` cannot do this: it checks the leader first.
+        Here: nothing is sent. A backend whose workers run elsewhere leaves
+        the rest of a group to the process that started it."""
+        return False
+
 
 _backend = None
 
@@ -393,6 +402,32 @@ class LocalBackend(SpawnBackend):
             print(f'spawn_backend: not permitted to signal group {pid}; '
                   f'signal {int(sig)} not sent', file=sys.stderr)
             return False
+        return True
+
+    def signal_leaderless_group(self, pgid, sig):
+        """As the interface says. Sent only while no live process has the
+        pid `pgid`: a pid is not given out again while a group still has
+        it as its id, so the group is then the one the leader left behind.
+        Never pid 1 and never fleetd's own group."""
+        try:
+            pgid = int(pgid)
+        except (TypeError, ValueError):
+            return False
+        if pgid <= 1 or pgid == os.getpid() or pgid == os.getpgrp():
+            return False
+        try:
+            os.kill(pgid, 0)
+        except ProcessLookupError:
+            pass
+        except OSError:
+            return False
+        else:
+            if not _is_zombie(pgid):
+                return False
+        try:
+            os.killpg(pgid, sig)
+        except OSError:
+            return False  # nothing left, or not permitted
         return True
 
     def alive(self, handle):
