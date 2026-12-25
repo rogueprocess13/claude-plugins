@@ -2106,6 +2106,7 @@ class TestNextStep(unittest.TestCase):
         r = next_step(self.table, 'STEP_3_5', failed, {}, log_lines=[])
         self.assertEqual(r.kind, NEXT_TERMINAL)
         self.assertEqual(r.exit_code, 1)
+        self.assertEqual(r.gate_stop_code, 'GATE_RECONCILE_NO_RESULT')
         self.assertIn('no result line', r.detail)
         r = next_step(self.table, 'STEP_3_5', self._done(), {}, log_lines=[])
         self.assertEqual((r.kind, r.step_id), (NEXT_ADVANCE, 'STEP_4'))

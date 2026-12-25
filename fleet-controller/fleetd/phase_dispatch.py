@@ -2653,6 +2653,9 @@ def verify_terminal_outcome(result):
 # a person sees it (the outcome names the code and the gate-stop notice
 # fires), the same way the manual router's `phase-route.sh` answers BLOCK.
 GATE_STOP_PR_REVIEW_POST_SPAWN_FAILED = 'PR_REVIEW_POST_SPAWN_FAILED'
+# The gate reconcile worker failed and left no result line: the run ends
+# with this code, so the stop gets fleet's gate-stop notice.
+GATE_STOP_GATE_RECONCILE_NO_RESULT = 'GATE_RECONCILE_NO_RESULT'
 
 
 # Keep in step with `phase-route.sh` (the FIRST record after the last
@@ -3142,7 +3145,8 @@ def next_step(table, step_id, result, counters, log_lines=(), is_bug=False,
             # no cycle counted, so nothing would end it. A clean exit with
             # no line still advances while control facts are off.
             return _terminal(
-                1, '', 'gate reconcile failed with no result line')
+                1, GATE_STOP_GATE_RECONCILE_NO_RESULT,
+                'gate reconcile failed with no result line')
         return _advance('STEP_4', 'gate reconcile clean')
 
     if step_id == 'STEP_4':
