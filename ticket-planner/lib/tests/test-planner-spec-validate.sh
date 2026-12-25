@@ -84,6 +84,46 @@ else
   fail "a spec file that does not exist fails" "rc=${rc} out=${out}"
 fi
 
+# A required section is a `##` heading outside a code fence whose text starts
+# with the name: a deeper heading or a fenced line is not the section.
+{
+  printf '### Titles\nA spec\n\n## Description\nText.\n\n'
+  printf '```\n## Labels\nfeature\n```\n\n## Signals\n'
+  printf '```json\n%s\n```\n' "$GOOD"
+} >"${WORK}/decoy.md"
+out=$(planner_spec_validate_one "${WORK}/decoy.md" 2>&1)
+rc=$?
+if [ "$rc" -eq 1 ] && grep -qF "missing section: ## Title" <<<"$out" &&
+  grep -qF "missing section: ## Labels" <<<"$out"; then
+  pass "a '### Titles' heading and a fenced '## Labels' line are not the required sections"
+else
+  fail "a '### Titles' heading and a fenced '## Labels' line are not the required sections" "rc=${rc} out=${out}"
+fi
+
+{
+  printf 'See the ## Title of the other spec.\n\n## Description\nText.\n\n'
+  printf '~~~markdown\n## Title\n~~~\n\n## Labels\nfeature\n\n## Signals\n'
+  printf '```json\n%s\n```\n' "$GOOD"
+} >"${WORK}/decoy2.md"
+out=$(planner_spec_validate_one "${WORK}/decoy2.md" 2>&1)
+rc=$?
+if [ "$rc" -eq 1 ] && [ "$(grep -c "missing section" <<<"$out")" -eq 1 ] &&
+  grep -qF "missing section: ## Title" <<<"$out"; then
+  pass "'## Title' in a sentence or in a tilde fence is not the section"
+else
+  fail "'## Title' in a sentence or in a tilde fence is not the section" "rc=${rc} out=${out}"
+fi
+
+{
+  printf '## Title: the export\nA spec\n\n## **Description**\nText.\n\n## labels (draft)\nfeature\n\n## Signals\n'
+  printf '```json\n%s\n```\n' "$GOOD"
+} >"${WORK}/loose.md"
+if out=$(planner_spec_validate_one "${WORK}/loose.md" 2>&1); then
+  pass "a '##' heading that starts with the name passes (any case, bold, text after it)"
+else
+  fail "a '##' heading that starts with the name passes (any case, bold, text after it)" "out=${out}"
+fi
+
 # planner_spec_validate_all: a specs directory with nothing to validate is
 # not a pass (the header: it validates that every spec file is well formed).
 export REPOS_ROOT="${WORK}/repos"
