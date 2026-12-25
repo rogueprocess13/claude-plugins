@@ -204,6 +204,37 @@ _registry_pid_alive() {
   kill -0 "$run_pid" 2>/dev/null
 }
 
+# _fleet_phase_worker_alive <tid> <workspace>
+# Returns 0 when a phase worker of the ticket runs. Under phase dispatch
+# fleetd records each worker in `<tid>-<phase>-run.json`, never in
+# `<tid>-run.json`, and its command line is `ticket-<phase> <tid>`, so
+# neither _fleet_tid_live nor _registry_pid_alive sees it. A record counts
+# only when its own `tid` is this ticket (A-1 never reads the file of
+# A-1-2, fleetd's rule) and its pid is the process recorded: the same start
+# ticks when both are known, else a live pid. With two users the spawner's
+# answer in _registry_pid_alive already covers phase workers.
+_fleet_phase_worker_alive() {
+  local tid="$1" workspace="$2"
+  fleet_two_user && return 1
+  local run_file file rec pid ticks now_ticks
+  run_file=$(_fleet_run_file "$tid" "$workspace")
+  for file in "${run_file%-run.json}"-*-run.json; do
+    [ -f "$file" ] && [ ! -L "$file" ] || continue
+    rec=$(jq -r --arg t "$tid" 'select(type == "object" and .tid == $t)
+      | "\(.pid // "")|\(.start_ticks // "")"' "$file" 2>/dev/null) || continue
+    pid="${rec%%|*}"
+    ticks="${rec#*|}"
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || continue
+    kill -0 "$pid" 2>/dev/null || continue
+    if [[ "$ticks" =~ ^[0-9]+$ ]] && [ -r "/proc/$pid/stat" ]; then
+      now_ticks=$(awk '{print $22}' "/proc/$pid/stat" 2>/dev/null)
+      [ -z "$now_ticks" ] || [ "$now_ticks" = "$ticks" ] || continue
+    fi
+    return 0
+  done
+  return 1
+}
+
 # _fleet_stop_worker_alive <tid> <pid> — whether the worker that a run file
 # names still runs, for fleet_stop_initiative.
 _fleet_stop_worker_alive() {
@@ -240,7 +271,8 @@ _active_pipeline_count() {
       if declare -f fleet_log_refused >/dev/null 2>&1 && fleet_log_refused "$log_file"; then
         tid="${log_file##*/}"
         tid="${tid%-pipeline.log}"
-        if _fleet_tid_live "$tid" || _registry_pid_alive "$tid" "$workspace"; then
+        if _fleet_tid_live "$tid" || _registry_pid_alive "$tid" "$workspace" ||
+          _fleet_phase_worker_alive "$tid" "$workspace"; then
           count=$((count + 1))
         fi
         continue
@@ -254,10 +286,12 @@ _active_pipeline_count() {
       if wz_view "$log_file" &&
         command grep -q '|META|outcome|' "$_WZ_PATH" 2>/dev/null &&
         ! _fleet_tid_live "$tid" &&
-        ! _registry_pid_alive "$tid" "$workspace"; then
+        ! _registry_pid_alive "$tid" "$workspace" &&
+        ! _fleet_phase_worker_alive "$tid" "$workspace"; then
         continue
       fi
-      if _fleet_tid_live "$tid" || _registry_pid_alive "$tid" "$workspace"; then
+      if _fleet_tid_live "$tid" || _registry_pid_alive "$tid" "$workspace" ||
+        _fleet_phase_worker_alive "$tid" "$workspace"; then
         count=$((count + 1))
       fi
     done
