@@ -36,6 +36,10 @@ When `--from-auto` is set, source `~/.claude/skills/lib/heartbeat.sh` and write 
 
 Run `basename "$(pwd)"`. If the result is NOT `tickets`, abort immediately and tell the user to `cd` to the tickets workspace and re-run.
 
+### No-browser hosts
+
+Run `bash ~/.claude/skills/lib/verify-mode.sh browser-check reproduce {--from-auto, when set}`. On a non-zero exit this host forbids the browser (`VERIFY_NO_BROWSER=true`): show the printed text and stop. It has logged `BLOCKED` itself.
+
 ### Pipeline log entry (--from-auto)
 When `--from-auto` is set, write the start log entry before proceeding:
 

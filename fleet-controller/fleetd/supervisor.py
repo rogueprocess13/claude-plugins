@@ -3134,6 +3134,11 @@ def _notify_gate_held(fleet_lib_dir, state_dir, tid, hold_id, why,
     `question` (one-approval-action D10) is `gate_hold.hold_question`'s
     line, already checked there; it follows the reason sentence. No log
     file is passed to bash, so the notifier does not ask a second time.
+
+
+    For a hold no approval ends (the no-browser switch) `why` is that
+    hold's own sentence, by which the notifier knows it and names no
+    approve command. The argument list is the same for every hold.
     """
     notify_script = Path(fleet_lib_dir) / 'fleet-notify.sh'
     if not notify_script.is_file():
@@ -3188,6 +3193,11 @@ def _announce_gate_hold_created(fleet_lib_dir, state_dir, tid, hold_id,
             _gate_hold_mod.managed_hold_text(tid, found))
         return
     why = _gate_hold_mod.gate_hold_reason_text(reason)
+    if reason in getattr(_gate_hold_mod, 'NO_APPROVAL_HOLD_REASONS', ()):
+        # Nothing is approved here, so no question about an approval.
+        _gate_hold_mod.post_gate_hold_comment(tid, hold_id, reason)
+        _notify_gate_held(fleet_lib_dir, state_dir, tid, hold_id, why)
+        return
     question = _gate_hold_question(state_dir, tid, reason)
     if not question:
         # Exactly the calls made before the question existed.
@@ -5486,12 +5496,19 @@ def _note_gate_stop(tid, msg, hold_id=None):
 #: is the entry gate's hold for an open `[needs-human]` question: in `auto`
 #: mode it is the one hold a ticket's own content causes, a person's
 #: approval is the only thing that releases it, and the entry probe keeps
-#: holding until then.
+#: holding until then. `verify-browser-forbidden` (the no-browser switch,
+#: `VERIFY_NO_BROWSER=true`, plugin-repo-split D7) is no approval hold, but
+#: it waits for a person in the same way (run the ticket on another host, or
+#: state another verify mode in its plan), so it gets the same row, comment
+#: and notice (`gate_hold.NO_APPROVAL_HOLD_REASONS` picks its words). The
+#: entry probe keeps holding, silently, until the ticket states another mode
+#: or the switch is off; nothing retries the ticket meanwhile.
 _GATE_HOLD_APPROVAL_REASONS = frozenset(
     {'complex-ticket', 'manual-mode', 'default-fallback',
      'plan-changed-since-approval',
      'reapprove-needs-human', 'reapprove-plan-changed',
-     'open-human-questions'})
+     'open-human-questions',
+     'verify-browser-forbidden'})
 
 
 def _outbox_path(state_dir, tid):
