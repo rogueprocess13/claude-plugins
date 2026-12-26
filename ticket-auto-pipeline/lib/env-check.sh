@@ -398,8 +398,8 @@ if [ "${_MODE:-full}" = "validate" ]; then
       if printf '%s\n' "$_pat_headers" | grep -qi '^x-oauth-scopes:'; then
         _pat_scopes=$(printf '%s\n' "$_pat_headers" | grep -i '^x-oauth-scopes:' | head -1 | cut -d: -f2- | tr -d ' ')
         case ",$_pat_scopes," in
-          *,repo,*) pass "GitHub PAT (authenticated, repo scope confirmed)" ;;
-          *) warn "GitHub PAT (authenticated, but the token has no 'repo' scope — PR creation may fail; scopes: ${_pat_scopes:-none})" ;;
+        *,repo,*) pass "GitHub PAT (authenticated, repo scope confirmed)" ;;
+        *) warn "GitHub PAT (authenticated, but the token has no 'repo' scope — PR creation may fail; scopes: ${_pat_scopes:-none})" ;;
         esac
       else
         warn "GitHub PAT (authenticated; a fine-grained token's rights cannot be read here — it needs Contents and Pull requests read/write on each repository)"
