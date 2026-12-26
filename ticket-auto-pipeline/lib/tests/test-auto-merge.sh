@@ -314,7 +314,7 @@ test_quoted_label_is_no_label() {
     echo "${q}Smooth"
   } >>"$_ws/log"
   _am
-  [ "$_rc" = 3 ] && ! _merged && printf '%s' "$_out" | grep -q 'outcome=Rough' || ok=0
+  [ "$_rc" = 3 ] && ! _merged && [[ "$_out" == *'outcome=Rough'* ]] || ok=0
   _teardown
   [ "$ok" = 1 ]
 }
