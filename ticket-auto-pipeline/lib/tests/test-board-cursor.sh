@@ -283,6 +283,68 @@ test_start_race_with_emit_never_skips_new_record() {
   [ "$bad" -eq 0 ]
 }
 
+# ── A cursor above a new outbox: the outbox was removed and started again
+#    at seq 1 (emit_event resets the origin sidecar to 0 for that), so the
+#    board starts again at the origin and the new records project. ──────────
+test_cursor_above_a_new_outbox_restarts_at_the_origin() {
+  _setup
+  _seed_outbox_n T-R1 1
+  _seed_origin T-R1 0 new
+  board_cursor_advance T-R1 linear 12
+  local got
+  got=$(board_cursor_get T-R1 linear)
+  _teardown
+  [ "$got" = "0" ]
+}
+
+test_cursor_above_a_new_outbox_without_origin_is_the_tail() {
+  _setup
+  _seed_outbox_n T-R2 2
+  board_cursor_advance T-R2 linear 12
+  local got
+  got=$(board_cursor_get T-R2 linear)
+  _teardown
+  [ "$got" = "2" ]
+}
+
+# A tail that cannot be read, an empty outbox and no outbox keep the cursor:
+# a failed read never restarts a board.
+test_cursor_is_kept_when_the_tail_is_not_known() {
+  _setup
+  local rc=0 got
+  _seed_origin T-R3 0 new
+  board_cursor_advance T-R3 linear 12
+  got=$(board_cursor_get T-R3 linear)
+  [ "$got" = "12" ] || rc=1
+  : >"$_ws/T-R3-outbox.jsonl"
+  got=$(board_cursor_get T-R3 linear)
+  [ "$got" = "12" ] || rc=1
+  printf 'not json\n{"seq":"x"}\n' >"$_ws/T-R3-outbox.jsonl"
+  got=$(board_cursor_get T-R3 linear)
+  [ "$got" = "12" ] || rc=1
+  rm -f "$_ws/T-R3-outbox.jsonl"
+  mkdir "$_ws/T-R3-outbox.jsonl"
+  got=$(board_cursor_get T-R3 linear)
+  [ "$got" = "12" ] || rc=1
+  _teardown
+  return $rc
+}
+
+test_cursor_at_or_below_the_tail_is_itself() {
+  _setup
+  local rc=0 got
+  _seed_outbox_n T-R4 5
+  _seed_origin T-R4 0 new
+  board_cursor_advance T-R4 linear 5
+  got=$(board_cursor_get T-R4 linear)
+  [ "$got" = "5" ] || rc=1
+  board_cursor_advance T-R4 linear 3
+  got=$(board_cursor_get T-R4 linear)
+  [ "$got" = "3" ] || rc=1
+  _teardown
+  return $rc
+}
+
 _run "start: no outbox, no cursor -> 0" test_start_no_outbox_is_zero
 _run "start: sidecar origin 3 wins over outbox tail 5" test_start_sidecar_wins_over_tail
 _run "start: no sidecar -> outbox tail (legacy, torn line ignored)" test_start_no_sidecar_is_tail
@@ -290,6 +352,10 @@ _run "start: an existing cursor file wins over the sidecar" test_start_cursor_fi
 _run "start: get writes no cursor file" test_start_get_writes_no_file
 _run "start: note_failure on a legacy ticket seeds seq = tail" test_start_note_failure_on_legacy_seeds_tail
 _run "start: get racing an emit never skips the new record (20 runs)" test_start_race_with_emit_never_skips_new_record
+_run "restart: a cursor above a new outbox starts again at the origin" test_cursor_above_a_new_outbox_restarts_at_the_origin
+_run "restart: with no origin sidecar the start is the tail" test_cursor_above_a_new_outbox_without_origin_is_the_tail
+_run "restart: a tail that is not known keeps the cursor" test_cursor_is_kept_when_the_tail_is_not_known
+_run "restart: a cursor at or below the tail is itself" test_cursor_at_or_below_the_tail_is_itself
 
 # A cursor file that is there and holds no cursor is a failed read, never
 # seq 0: 0 means "apply the whole outbox again".

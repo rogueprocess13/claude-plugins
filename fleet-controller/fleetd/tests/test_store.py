@@ -23,7 +23,6 @@ import os
 import sqlite3
 import tempfile
 import threading
-import time
 import unittest
 from pathlib import Path
 
@@ -439,36 +438,6 @@ class TestRebuild(StoreTestCase):
                 'SELECT status FROM log_events WHERE line_no = 5').fetchone()
         self.assertEqual(row['status'], 'fail')
 
-    def test_pruning_removes_only_rows_past_the_retention_window(self):
-        # Timestamps are generated relative to now, not hard-coded, so the
-        # test does not start failing once the fixture dates age past the
-        # retention window. StoreTestCase.setUp's own CRE-1 pipeline/activity
-        # fixtures use hard-coded dates instead (by design, for tests that
-        # don't care about retention) — remove both here so neither can cross
-        # the 5-day window and inflate `removed` (prune_log_events sums
-        # log_events and activity_events together) as calendar time passes.
-        self.log.unlink()
-        self.activity.unlink()
-        recent = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
-        stale = time.strftime('%Y-%m-%dT%H:%M:%SZ',
-                              time.gmtime(time.time() - 10 * 86400))
-        (self.ws / 'CRE-9-pipeline.log').write_text(
-            f'{stale}|APPRAISE|appraise|done|old\n'
-            f'{recent}|IMPLEMENT|implement|done|new\n')
-
-        with self._open() as st:
-            st.ingest_workspace(self.ws)
-            st.record_position('CRE-9', 'STEP_4')
-            removed = st.prune_log_events(older_than_days=5)
-            ticket = st.get_ticket('CRE-9')
-            remaining = [r['msg'] for r in st.conn.execute(
-                "SELECT msg FROM log_events WHERE tid = 'CRE-9' ORDER BY line_no")]
-        self.assertEqual(removed, 1)
-        self.assertEqual(remaining, ['new'])
-        # Retention is about query cost; fleetd-authored state is never pruned.
-        self.assertEqual(ticket['position'], 'STEP_4')
-
-
 # ── Position, hold and ownership ─────────────────────────────────────────────
 
 class TestTicketState(StoreTestCase):
@@ -550,8 +519,8 @@ class TestHoldTransitions(StoreTestCase):
         """Exactly one caller sees rowcount 1; the resulting row is the same
         one a single call would have produced (design.md D2)."""
         with self._open() as st:
-            a = st.set_hold('CRE-1', 'gate', 'hold:CRE-1:g0:a1', 'r')
-            b = st.set_hold('CRE-1', 'gate', 'hold:CRE-1:g0:a1', 'r')
+            a = st.set_hold('CRE-1', 'human', 'hold:CRE-1:g0:a1', 'r')
+            b = st.set_hold('CRE-1', 'human', 'hold:CRE-1:g0:a1', 'r')
             ticket = st.get_ticket('CRE-1')
         self.assertEqual(sorted([a, b]), [0, 1])
         self.assertEqual(ticket['hold_id'], 'hold:CRE-1:g0:a1')
@@ -559,11 +528,19 @@ class TestHoldTransitions(StoreTestCase):
 
     def test_hold_release_hold_leaves_attempts_at_two(self):
         with self._open() as st:
-            st.set_hold('CRE-1', 'gate', 'hold:CRE-1:g0:a1', 'r1')
+            st.set_hold('CRE-1', 'human', 'hold:CRE-1:g0:a1', 'r1')
             st.release_hold('CRE-1', 'hold:CRE-1:g0:a1')
-            st.set_hold('CRE-1', 'gate', 'hold:CRE-1:g0:a2', 'r2')
+            st.set_hold('CRE-1', 'human', 'hold:CRE-1:g0:a2', 'r2')
             ticket = st.get_ticket('CRE-1')
         self.assertEqual(ticket['hold_attempts'], 2)
+
+    def test_a_gate_hold_is_not_a_question_to_a_person(self):
+        with self._open() as st:
+            st.set_hold('CRE-1', 'gate', 'hold:CRE-1:g0:a0', 'r1')
+            st.release_hold('CRE-1', 'hold:CRE-1:g0:a0')
+            st.set_hold('CRE-1', 'gate', 'hold:CRE-1:g0:a0', 'r2')
+            ticket = st.get_ticket('CRE-1')
+        self.assertEqual((ticket['held'], ticket['hold_attempts']), (1, 0))
 
     def test_held_tickets_are_oldest_first_and_carry_kind_and_id(self):
         with self._open() as st:

@@ -215,6 +215,37 @@ class TestClassificationPrecedence(unittest.TestCase):
         self.assertEqual(outcome.result, 'fail')
         self.assertEqual(outcome.verdict, 'BLOCK')
 
+    def test_a_verify_warn_is_a_failed_attempt(self):
+        outcome = classify_phase('VERIFY', [_phase_result_line('VERIFY', 'WARN')])
+        self.assertEqual(outcome.result, 'fail')
+        self.assertEqual(outcome.verdict, 'FAIL')
+
+    def test_verify_verdicts_route_as_phase_route_sh_routes_them(self):
+        """Every verdict of the enum, through the manual router's script and
+        through `classify_phase`: the same result and the same token."""
+        script = TICKET_AUTO_LIB / 'phase-route.sh'
+        tmp = Path(tempfile.mkdtemp(prefix='fleetd-route-parity-'))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        for verdict in sorted(phase_dispatch._VERDICT_TOKENS):
+            with self.subTest(verdict=verdict):
+                record = _phase_result_line('VERIFY', verdict)
+                log = tmp / f'{verdict}-pipeline.log'
+                log.write_text('\n'.join([
+                    '2026-09-03T09:59:00Z|VERIFY|verify|waiting|spawned',
+                    '2026-09-03T09:59:30Z|META|phase-route-anchor|info|'
+                    'VERIFY attempt=1',
+                    record]) + '\n')
+                proc = subprocess.run(
+                    ['bash', str(script), 'VERIFY', str(log)],
+                    capture_output=True, text=True, timeout=60)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                bash = dict(line.split('=', 1)
+                            for line in proc.stdout.splitlines() if '=' in line)
+                outcome = classify_phase('VERIFY', [record])
+                self.assertEqual(
+                    (outcome.result, outcome.verdict),
+                    (bash.get('ROUTE_RESULT'), bash.get('ROUTE_VERDICT')))
+
     def test_pr_review_pass_becomes_the_router_token_ok(self):
         # The one place the agent's and the router's vocabularies diverge.
         # detect-resume.sh counts OK; emitting PASS here would freeze the
@@ -240,28 +271,26 @@ class TestClassificationPrecedence(unittest.TestCase):
         self.assertEqual(router_token('PR-REVIEW', 'WARN'), 'WARN')
         self.assertEqual(router_token('PR-REVIEW', 'PASS'), 'OK')
 
-    def test_unparseable_claim_falls_through_rather_than_guessing(self):
+    def test_unparseable_claim_fails_closed_rather_than_guessing(self):
         lines = ['2026-09-03T10:00:00Z|META|phase-result|info|{not json']
-        outcome = classify_phase('VERIFY', lines, exit_code=0,
-                                 terminal_state='done')
-        self.assertEqual(outcome.source, 'terminal-state')
+        outcome = classify_phase('VERIFY', lines, exit_code=0)
+        self.assertEqual((outcome.result, outcome.source),
+                         ('fail', 'exit-code'))
 
     def test_invalid_parse_status_is_not_read_as_a_verdict(self):
         # phase-result-parse.sh degrades a rejected block to UNKNOWN rather
         # than dropping it. That record must not be mistaken for a claim.
         lines = [_phase_result_line('VERIFY', 'UNKNOWN', parse_status='invalid')]
-        outcome = classify_phase('VERIFY', lines, terminal_state='done')
-        self.assertEqual(outcome.source, 'terminal-state')
+        outcome = classify_phase('VERIFY', lines)
+        self.assertEqual((outcome.result, outcome.source),
+                         ('fail', 'exit-code'))
 
-    def test_terminal_state_fallback_maps_gate_stopped_to_fail(self):
-        outcome = classify_phase('VERIFY', [], terminal_state='gate-stopped')
-        self.assertEqual(outcome.result, 'fail')
-        self.assertEqual(outcome.source, 'terminal-state')
-
-    def test_terminal_state_gate_held_is_not_a_failure(self):
-        # A ticket parked for human approval has not failed; it is waiting.
-        outcome = classify_phase('VERIFY', [], terminal_state='gate-held')
-        self.assertEqual(outcome.result, 'done')
+    def test_the_whole_run_state_is_no_input(self):
+        """No usable verdict fails closed; there is no whole-run fallback
+        a caller could pass to turn it into a pass."""
+        import inspect
+        self.assertNotIn('terminal_state',
+                         inspect.signature(classify_phase).parameters)
 
     def test_nonzero_exit_fails_only_when_nothing_authoritative_exists(self):
         outcome = classify_phase('VERIFY', [], exit_code=1)
@@ -1964,12 +1993,13 @@ class TestPhaseContract(unittest.TestCase):
         # against the full enum, not a phase-specific subset), so this
         # matches classify_phase's actual behavior rather than VERIFY's
         # own "normally only PASS/FAIL" convention.
-        # #1006: a VERIFY BLOCK is no pass (phase-route.sh agrees).
+        # #1006: a VERIFY BLOCK is no pass, and neither is a WARN
+        # (phase-route.sh agrees).
         c = self._contract('STEP_4_5')  # VERIFY
         self.assertEqual(c['success_criteria']['claimed_verdict_in'],
-                         ['PASS', 'WARN'])
+                         ['PASS'])
         self.assertEqual(c['failure_conditions']['claimed_verdict_in'],
-                         ['BLOCK', 'FAIL'])
+                         ['BLOCK', 'FAIL', 'WARN'])
         self.assertEqual(c['failure_conditions']['gate_stop_code'], 'VERIFY_EXHAUSTED')
 
     def test_non_loop_bearing_phase_has_no_verdict_vocabulary(self):
@@ -2195,6 +2225,24 @@ class TestNextStep(unittest.TestCase):
         r = next_step(self.table, 'STEP_3_5', self._done(), {}, log_lines=lines)
         self.assertEqual((r.kind, r.hold_kind), (NEXT_HOLD, 'gate'))
         self.assertEqual(r.resume_step_id, 'STEP_3_5')
+
+    def test_a_failed_gate_reconcile_with_no_result_line_ends_the_run(self):
+        """A reconcile worker that failed and wrote no `GATE|reconcile|done`
+        line has not finished the step: detect-resume.sh never reaches the
+        implement step from such a log. The run ends, with no hold that the
+        next gate probe would release and start again. A clean exit with no
+        line advances as before, and so does a clean line."""
+        failed = PhaseOutcome('fail', '', 'exit-code', 'exit 1')
+        r = next_step(self.table, 'STEP_3_5', failed, {}, log_lines=[])
+        self.assertEqual(r.kind, NEXT_TERMINAL)
+        self.assertEqual(r.exit_code, 1)
+        self.assertEqual(r.gate_stop_code, 'GATE_RECONCILE_NO_RESULT')
+        self.assertIn('no result line', r.detail)
+        r = next_step(self.table, 'STEP_3_5', self._done(), {}, log_lines=[])
+        self.assertEqual((r.kind, r.step_id), (NEXT_ADVANCE, 'STEP_4'))
+        clean = ['2026-09-06T10:00:01Z|GATE|reconcile|done|clean']
+        r = next_step(self.table, 'STEP_3_5', failed, {}, log_lines=clean)
+        self.assertEqual((r.kind, r.step_id), (NEXT_ADVANCE, 'STEP_4'))
 
     def test_gate_reconcile_exhausted_is_terminal(self):
         r = next_step(self.table, 'STEP_3_5', self._done(), {'RECONCILE_CYCLE': 3},

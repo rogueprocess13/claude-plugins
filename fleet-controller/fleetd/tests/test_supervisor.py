@@ -1437,6 +1437,29 @@ class PhaseDispatchAdvanceTest(unittest.TestCase):
         spawn_phase.assert_not_called()
         create_hold.assert_called_once()
 
+    def test_a_failed_gate_reconcile_with_no_line_starts_nothing_again(self):
+        """A reconcile worker that fails and leaves no result line ends the
+        run: no hold (the next gate probe would release it and start the
+        worker again, with no cycle counted) and no further worker."""
+        from unittest import mock
+        from fleetd import supervisor as sup_mod
+
+        log_file = self.state_dir / 'CRE-36-pipeline.log'
+        log_file.write_text('2026-09-06T10:00:00Z|META|schema|info|1\n')
+        sup = self._supervisor()
+        entry = self._entry('CRE-36', 'STEP_3_5', log_file, phase='GATE')
+        with mock.patch.object(sup_mod, '_create_phase_dispatch_hold',
+                               return_value='hold:CRE-36:g1:a0') as create_hold, \
+             mock.patch.object(sup_mod._orchestration_mod, 'finalize_terminal',
+                               return_value=[]) as finalize_terminal, \
+             mock.patch.object(sup, 'spawn_phase') as spawn_phase:
+            sup._advance_phase_dispatch_locked('CRE-36', entry, 1, 'exit')
+
+        spawn_phase.assert_not_called()
+        create_hold.assert_not_called()
+        finalize_terminal.assert_called_once()
+        self.assertEqual(finalize_terminal.call_args[0][2], 1)
+
     def test_bracket_offset_excludes_an_earlier_attempts_gate_stop(self):
         from unittest import mock
 
@@ -3124,9 +3147,13 @@ class HoldReconcilePassTest(unittest.TestCase):
             sup.release_lock()
         text = log_file.read_text()
         self.assertEqual(probe_calls, ['TST-R3'])
-        self.assertEqual(text.count('EXEC_NO_ARTIFACT'), 1)
-        self.assertEqual(text.count('GATE_HOLD_RECONCILE_FAILED'), 1)
-        self.assertIn('hold:TST-R3:g0:a0', text)
+        # The gate's own line, and the one marker, which names the gate's
+        # code so that the last gate-stop line says why the run stopped.
+        self.assertEqual(text.count('|META|gate-stop|fail|'), 2)
+        self.assertEqual(
+            text.count('|META|gate-stop|fail|EXEC_NO_ARTIFACT — hold '
+                       'hold:TST-R3:g0:a0'), 1)
+        self.assertNotIn('GATE_HOLD_RECONCILE_FAILED', text)
 
     def test_reconcile_does_not_pass_fleet_lib_dir(self):
         """Regression (#383): reconcile_hold needs ticket-auto-pipeline/lib

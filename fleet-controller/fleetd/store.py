@@ -16,6 +16,9 @@ Authorship decides authority, and the split is the whole design:
       Derived from the append-only logs, which stay the source of truth.
       On disagreement the log wins. All are rebuildable from the logs, so
       deleting the database costs a slow cold start, never data.
+      (`activity_events` is rebuilt from what the ring-capped activity file
+      still holds, and stops being complete once that file is trimmed: see
+      `ingest_activity_log`.)
 
 Sole writer is load-bearing. Every phase is an independent `claude -p`
 process and every tool call fires a PostToolUse hook; letting either write
@@ -28,11 +31,9 @@ and survive independently of any workspace toolchain.
 """
 
 import json
-import os
 import re
 import sqlite3
 import sys
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -80,6 +81,9 @@ _MIGRATIONS = {
     ]},
 }
 
+#: The kind of a hold that asks a person a question: the one kind
+#: `hold_attempts` counts.
+HUMAN_HOLD = 'human'
 #: The kind of a hold that asks a person for a decision (managed only), and
 #: what its first one changes in the `tickets` table.
 DECISION_HOLD = 'decision'
@@ -422,8 +426,11 @@ class FleetStore:
         row rather than a live process because that is what lets an
         indefinite wait for a human survive a fleetd restart.
 
-        `hold_attempts` counts the gate's tries. A hold that asks a person
-        (`decision`) is not one.
+        `hold_attempts` counts the `human` holds only: it is the number
+        `FLEET_HOLD_MAX_ATTEMPTS` bounds, how often a person was asked a
+        question. A hold at a gate (`gate`) asks no question and a
+        `decision` hold has its own count in the ledger, so neither adds
+        to it.
         """
         if kind == DECISION_HOLD:
             self._allow_decision_holds()
@@ -435,7 +442,7 @@ class FleetStore:
             'hold_attempts = hold_attempts + ?, updated_at = ? '
             'WHERE tid = ? AND held = 0',
             (kind, hold_id, reason or '', now, int(generation),
-             int(kind != DECISION_HOLD), now, tid))
+             int(kind == HUMAN_HOLD), now, tid))
         self.conn.commit()
         return cur.rowcount
 
@@ -859,11 +866,16 @@ class FleetStore:
     def ingest_activity_log(self, path, tid=None):
         """Ingest `ISO|PHASE|TOOL_NAME` lines into activity_events.
 
-        The hook ring-caps its file, so line numbers restart after a trim and
-        the byte offset goes backwards — handled as a truncation, which
-        re-ingests the retained tail. Rows already present are ignored by the
-        UNIQUE key, so the effect is that the store keeps the full history
-        while the file keeps only the tail.
+        Complete only until the hook first trims its file. The hook
+        ring-caps the file, so after a trim its line numbers restart. The
+        file keeps about the same size, so the trim is mostly not seen as a
+        truncation, and when it is, the re-read tail reuses line numbers
+        that are already stored and the UNIQUE key ignores those rows. From
+        then on the table is neither the full history nor the newest lines,
+        and its newest row can be old. Nothing decides on it: the stall
+        check reads the file itself (`phase_dispatch.last_activity_epoch`),
+        and `fleet_store_last_activity_epoch` in `lib/fleet-store.sh` has no
+        caller.
         """
         path = Path(path)
         if tid is None:
@@ -1015,31 +1027,6 @@ class FleetStore:
         self.conn.execute('DELETE FROM ingest_state')
         self.conn.commit()
         return self.ingest_workspace(workspace)
-
-    def prune_log_events(self, older_than_days=None):
-        """Drop projection rows older than the retention window.
-
-        Safe because they are projections: anything pruned is still in the
-        pipeline log and comes back on a rebuild. Retention is about query
-        cost, not durability.
-        """
-        days = older_than_days
-        if days is None:
-            try:
-                days = int(os.environ.get('FLEET_STORE_EVENT_RETENTION_DAYS', '30'))
-            except ValueError:
-                days = 30
-        if days <= 0:
-            return 0
-        cutoff = int(time.time()) - days * 86400
-        removed = 0
-        for table in ('log_events', 'activity_events'):
-            cur = self.conn.execute(
-                f'DELETE FROM {table} WHERE epoch IS NOT NULL AND epoch < ?',
-                (cutoff,))
-            removed += cur.rowcount
-        self.conn.commit()
-        return removed
 
     # ── Legacy file import ───────────────────────────────────────────────────
 

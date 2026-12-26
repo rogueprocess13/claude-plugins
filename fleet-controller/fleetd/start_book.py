@@ -244,13 +244,18 @@ class StartBook:
         self._rows = {}
         self._seen = None   # (mtime_ns, size) of the last read
         self._kept = False  # the file holds `since`
+        self._gone = False  # the last stat found no file
         self._load(first=True)
 
     # ── the file ──────────────────────────────────────────────────────────
 
     def _stat(self):
+        self._gone = False
         try:
             st = os.stat(self.path)
+        except FileNotFoundError:
+            self._gone = True
+            return None
         except (OSError, TypeError, ValueError):
             return None
         return (st.st_mtime_ns, st.st_size)
@@ -272,8 +277,14 @@ class StartBook:
                 self._since = _now_iso(self._now())
                 self._rows = {}
             else:
+                # Not readable now: no row counts until it is. Only a
+                # file that is gone holds nothing, so that the next
+                # `keep_since` writes `since` again; a stat that failed
+                # for another reason says nothing about the file.
                 self._rows = {}
                 self._seen = None
+                if self._gone:
+                    self._kept = False
             return
         got = worker_file.read_json_path(self.path, _FILE_LIMIT)
         data = got.data if got.ok else None

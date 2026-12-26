@@ -57,6 +57,32 @@ DEFAULT_DRIVERS = 'linear'
 DEFAULT_LOCK_TIMEOUT_SECS = 30
 DEFAULT_MAX_ATTEMPTS = 5
 
+# The values of the setting already reported, so one bad value is one line
+# for the life of the process and not one per ticket and pass.
+_bad_cap_said = set()
+
+
+def board_max_attempts(environ=None):
+    """`FLEET_BOARD_MAX_ATTEMPTS`: failed attempts on one entry before it
+    is dead-lettered. Unset or empty: 5. Only digits (blanks around them
+    left out) that make a number above 0 count; any other value reads as 5
+    with one stderr line that names the setting. `outbox-drain.sh`
+    (`_outbox_drain_max_attempts`) has the same rule."""
+    raw = (os.environ if environ is None else environ).get(
+        'FLEET_BOARD_MAX_ATTEMPTS')
+    text = (raw or '').strip(' \t')
+    if not text:
+        return DEFAULT_MAX_ATTEMPTS
+    if (text.isascii() and text.isdigit() and len(text) <= 9
+            and int(text) > 0):
+        return int(text)
+    if raw not in _bad_cap_said:
+        _bad_cap_said.add(raw)
+        print(f'fleetd[{os.getpid()}]: FLEET_BOARD_MAX_ATTEMPTS={raw!r} is '
+              f'not a whole number above 0; using {DEFAULT_MAX_ATTEMPTS}',
+              file=sys.stderr)
+    return DEFAULT_MAX_ATTEMPTS
+
 
 def _pipeline_log_append(log_dir, tid, phase, step, status, msg):
     """Append one ISO|PHASE|STEP|STATUS|MSG line — a small, deliberate
@@ -418,8 +444,7 @@ def drain_ticket(tid, log_dir=None, lib_dir=None, driver_dir_override=None,
     driver_names = drivers if drivers is not None else _configured_drivers()
     env = _helper.environ_with({**(extra_env or {}),
                                 'FLEET_PIPELINE_LOG_DIR': str(log_dir)})
-    max_attempts = max_attempts or int(
-        os.environ.get('FLEET_BOARD_MAX_ATTEMPTS', DEFAULT_MAX_ATTEMPTS))
+    max_attempts = max_attempts or board_max_attempts()
     fleet_lib_dir = fleet_lib_dir or str(
         Path(__file__).resolve().parent.parent / 'lib')
     state_dir = state_dir or str(log_dir)
@@ -435,7 +460,13 @@ def drain_ticket(tid, log_dir=None, lib_dir=None, driver_dir_override=None,
         # cursor already caught up to the outbox tail — the common case on
         # a busy fleet. Not authoritative: the locked path below still
         # re-reads the real cursor before deciding anything.
-        if _cursor_seq_fast(log_dir, tid, board_id) >= _outbox_tail_seq(log_dir, tid):
+        # A cursor above a tail of at least 1 is not caught up: the outbox
+        # was started again, and `board-cursor.sh get` then answers with the
+        # start point, so that case takes the locked path.
+        fast_cursor = _cursor_seq_fast(log_dir, tid, board_id)
+        fast_tail = _outbox_tail_seq(log_dir, tid)
+        restarted = fast_tail >= 1 and fast_cursor > fast_tail
+        if fast_cursor >= fast_tail and not restarted:
             continue
 
         try:
@@ -458,6 +489,10 @@ def drain_ticket(tid, log_dir=None, lib_dir=None, driver_dir_override=None,
                     # nothing pending: the start point (the origin or the
                     # tail) is written once, so the cheap skip above
                     # answers from the next pass on.
+                    _cursor_advance(env, lib_dir, tid, board_id, cursor)
+                elif not entries and restarted and cursor < fast_cursor:
+                    # The start point of an outbox that was started again
+                    # is written once too, for the same reason.
                     _cursor_advance(env, lib_dir, tid, board_id, cursor)
                 for rec in entries:
                     seq = rec['seq']

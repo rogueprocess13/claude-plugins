@@ -497,9 +497,16 @@ class TransitionHookTest(_Base):
             self.events.append(('terminal',))
             return []
 
+        def _terminal_write(phase, step, outcome, log_file, **kw):
+            # The stub lib has no spawn-helper.sh; the line is the helper's.
+            with open(log_file, 'a') as fh:
+                fh.write(f'2026-11-11T10:00:09Z|{phase}|{step}|'
+                         f'{outcome.result}|{outcome.verdict}\n')
+
         skip = router_step.Inspector(True, 'skip', '', '')
         for target, attr, effect in (
                 (phase_mod, 'transition_hook', _hook),
+                (phase_mod, 'phase_terminal_write', _terminal_write),
                 (self.sup, 'spawn_phase', _spawn_phase),
                 (self.sup, 'spawn_pr_iterate', _spawn_iter),
                 (sup_mod._orchestration_mod, 'finalize_terminal', _finalize),

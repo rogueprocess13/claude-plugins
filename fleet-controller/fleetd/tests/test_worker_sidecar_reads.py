@@ -353,5 +353,37 @@ class Instructions(Base):
         self.assertEqual(log.read_text().count('|one'), 1)
 
 
+class InstructionsRelative(Base):
+
+    def test_a_relative_name_is_read_against_cwd(self):
+        """The script names its file relative to the folder it ran in,
+        which is not fleetd's own working directory."""
+        (self.logs / 'rel.txt').write_text(' from the run folder \n')
+        other = self.control / 'elsewhere'
+        other.mkdir()
+        (other / 'rel.txt').write_text('from the working directory\n')
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(other)
+        self.assertEqual(
+            router_step.read_instructions('rel.txt', cwd=str(self.logs)),
+            'from the run folder')
+        # An absolute name is not moved under cwd.
+        self.assertEqual(
+            router_step.read_instructions(str(other / 'rel.txt'),
+                                          cwd=str(self.logs)),
+            'from the working directory')
+        # A name that is not under cwd is no text, whatever the working
+        # directory holds under that name.
+        (other / 'only-here.txt').write_text('x\n')
+        self.assertEqual(self.quiet(
+            router_step.read_instructions, 'only-here.txt',
+            str(self.logs))[0], '')
+
+
+class InstructionsRelativeOneUser(InstructionsRelative):
+    two_users = False
+
+
 if __name__ == '__main__':
     unittest.main()

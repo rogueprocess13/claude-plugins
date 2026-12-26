@@ -16,10 +16,13 @@ Run:
     python3 -m pytest fleet-controller/fleetd/tests/test_human_hold_integration.py -v
 """
 
+import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
@@ -190,6 +193,57 @@ class TestAttemptsExhaustedThenGateStop(HumanHoldIntegrationBase):
         self.assertEqual(row['hold_attempts'], 3)
         self.assertTrue(
             gate_hold.human_hold_attempt_exceeds_max(row['hold_attempts']))
+
+
+class TestGateHoldsDoNotUseTheHumanBudget(unittest.TestCase):
+    """`FLEET_HOLD_MAX_ATTEMPTS` bounds how often a person is asked. A hold
+    at a gate asks nobody a question, so it is not one of those times."""
+
+    def test_three_gate_holds_then_a_first_question_is_asked(self):
+        from fleetd import supervisor as sup_mod
+
+        tid = 'CRE-9'
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+                os.environ, {'FLEET_PIPELINE_LOG_DIR': tmp}):
+            workspace = Path(tmp)
+            with store.open_store(workspace) as st:
+                for n in (1, 2, 3):
+                    hold_id = st.mint_hold_id(tid, 0, n)
+                    self.assertEqual(
+                        st.set_hold(tid, 'gate', hold_id, reason='gate'), 1)
+                    self.assertEqual(st.release_hold(tid, hold_id), 1)
+            record = {
+                'schema_version': 1, 'phase': 'IMPLEMENT',
+                'reason': 'CREDENTIALS_MISSING', 'blocks': 'notes.md#AC1',
+                'supersedes': '', 'parse_status': 'ok', 'parse_error': '',
+                'questions': [{'id': 1, 'text': 'Which credential?'}]}
+            log = workspace / f'{tid}-pipeline.log'
+            log.write_text(
+                '2026-09-08T00:00:00Z|META|schema|info|1\n'
+                '2026-09-08T00:01:00Z|META|human-hold|waiting|'
+                f'{json.dumps(record)}\n')
+            sup = sup_mod.Supervisor(
+                state_dir=str(workspace),
+                pidfile=str(workspace / 'test.pid'), spawn_enabled=False)
+            sup.acquire_lock()
+            try:
+                with mock.patch.object(
+                        gate_hold, 'post_human_hold_comment',
+                        lambda *a, **k: (True, True)), \
+                        mock.patch.object(sup_mod, '_notify_hold',
+                                          lambda *a, **k: None), \
+                        mock.patch.object(sup_mod, '_notify_gate_stop',
+                                          lambda *a, **k: None):
+                    sup._human_hold_intake_pass()
+            finally:
+                sup.release_lock()
+            self.assertNotIn('HUMAN_HOLD_EXHAUSTED', log.read_text())
+            with store.open_store(workspace) as st:
+                row = st.get_ticket(tid)
+            self.assertEqual(
+                (row['held'], row['hold_kind'], row['hold_id'],
+                 row['hold_attempts']),
+                (1, 'human', f'hold:{tid}:g0:a1', 1))
 
 
 class TestFaultInjection(HumanHoldIntegrationBase):

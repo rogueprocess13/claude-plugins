@@ -11,6 +11,8 @@ tests assert the Slack notify call fires (or doesn't) alongside the existing
 stderr/exit behavior — never in place of it.
 """
 
+import contextlib
+import io
 import sys
 import unittest
 from pathlib import Path
@@ -146,6 +148,166 @@ class TestPhaseDispatchGate(unittest.TestCase):
             sup_cls.side_effect = lambda **kw: order.append('sup') or mock.Mock()
             main_mod.main(deployment_file='/nonexistent/d.json')
         self.assertEqual(order, ['env', 'phase', 'sup'])
+
+
+class TestPortArgument(unittest.TestCase):
+    """`--port` with a value that is no whole number: one line on stderr and
+    exit 1, before any gate runs and before a supervisor exists."""
+
+    def _main(self, argv):
+        """main() with every gate and the supervisor replaced: (exit code,
+        stderr, the names that ran, the supervisor's arguments)."""
+        ran = []
+        err = io.StringIO()
+        code = None
+        gates = ('listen_gate', 'script_root_gate', 'two_user_pipeline_gate',
+                 'control_facts_gate', '_run_startup_env_check',
+                 '_run_phase_dispatch_gate')
+        with contextlib.ExitStack() as stack:
+            for name in gates:
+                stack.enter_context(mock.patch.object(
+                    main_mod, name,
+                    lambda *a, _n=name, **k: ran.append(_n)))
+            stack.enter_context(mock.patch.object(
+                main_mod, 'control_state_gate', lambda state_dir: state_dir))
+            sup_cls = stack.enter_context(
+                mock.patch.object(main_mod, 'Supervisor'))
+            sup_cls.return_value.exit_code = 0
+            stack.enter_context(mock.patch.object(sys, 'argv', argv))
+            stack.enter_context(contextlib.redirect_stderr(err))
+            try:
+                main_mod.main(deployment_file='/nonexistent/d.json')
+            except SystemExit as exc:
+                code = exc.code
+        kwargs = sup_cls.call_args.kwargs if sup_cls.called else None
+        return code, err.getvalue(), ran, kwargs
+
+    def test_a_port_that_is_no_number_is_refused_in_one_line(self):
+        for value in ('abc', '', '21001x', '2.5', '0x10'):
+            with self.subTest(value=value):
+                code, err, ran, kwargs = self._main(
+                    ['fleetd', '--port', value])
+                self.assertEqual(code, 1)
+                self.assertIn('--port', err)
+                self.assertIn('fleetd does not start', err)
+                self.assertNotIn('Traceback', err)
+                self.assertEqual(err.count('\n'), 1)
+                self.assertEqual(ran, [])
+                self.assertIsNone(kwargs)
+
+    def test_a_port_number_reaches_the_supervisor_as_before(self):
+        for value, want in (('21002', 21002), (' 21002 ', 21002),
+                            ('0', 0), ('-1', -1)):
+            with self.subTest(value=value):
+                code, err, ran, kwargs = self._main(
+                    ['fleetd', '--port', value])
+                self.assertIsNone(code)
+                self.assertEqual(err, '')
+                self.assertEqual(kwargs['port'], want)
+
+    def test_no_port_argument_leaves_the_port_to_the_supervisor(self):
+        code, err, ran, kwargs = self._main(['fleetd'])
+        self.assertIsNone(code)
+        self.assertIsNone(kwargs['port'])
+
+
+class TestListenArgument(unittest.TestCase):
+    """`--listen <value>` through `main()` with the real `listen_gate`:
+    the value reaches the gate and the supervisor, a value that cannot be
+    used stops the start before any other gate, and with no argument the
+    choice is left to the setting."""
+
+    def _main(self, argv):
+        """main() with the real listen gate and every other gate and the
+        supervisor replaced: (exit code, stderr, the gates that ran, the
+        supervisor's arguments)."""
+        ran = []
+        err = io.StringIO()
+        code = None
+        gates = ('script_root_gate', 'two_user_pipeline_gate',
+                 'control_facts_gate', '_run_startup_env_check',
+                 '_run_phase_dispatch_gate')
+        with contextlib.ExitStack() as stack:
+            for name in gates:
+                stack.enter_context(mock.patch.object(
+                    main_mod, name,
+                    lambda *a, _n=name, **k: ran.append(_n)))
+            stack.enter_context(mock.patch.object(
+                main_mod, 'control_state_gate', lambda state_dir: state_dir))
+            sup_cls = stack.enter_context(
+                mock.patch.object(main_mod, 'Supervisor'))
+            sup_cls.return_value.exit_code = 0
+            stack.enter_context(mock.patch.object(sys, 'argv', argv))
+            stack.enter_context(mock.patch.dict('os.environ'))
+            main_mod.os.environ.pop('FLEETD_LISTEN', None)
+            stack.enter_context(contextlib.redirect_stderr(err))
+            try:
+                main_mod.main(deployment_file='/nonexistent/d.json')
+            except SystemExit as exc:
+                code = exc.code
+        kwargs = sup_cls.call_args.kwargs if sup_cls.called else None
+        return code, err.getvalue(), ran, kwargs
+
+    def test_a_command_line_main_cannot_read_is_refused(self):
+        """A value option with no value, the `--name=value` form and an
+        argument fleetd does not know: one stderr line, exit 1, before any
+        gate and before the supervisor. fleetd never starts on another
+        port, folder or socket than the one that was asked for."""
+        cases = [['fleetd', name] for name in main_mod.VALUE_OPTIONS]
+        cases += [['fleetd', '--state-dir', '/x', name]
+                  for name in main_mod.VALUE_OPTIONS]
+        cases += [['fleetd', '--listen=unix:/x/s'], ['fleetd', '--port=21002'],
+                  ['fleetd', '--no-such-flag'], ['fleetd', 'stray'],
+                  ['fleetd', '--port', '--state-dir', '/x']]
+        self.assertEqual(sorted(main_mod.VALUE_OPTIONS),
+                         ['--bind', '--listen', '--pidfile', '--port',
+                          '--state-dir'])
+        for argv in cases:
+            with self.subTest(argv=argv):
+                code, err, ran, kwargs = self._main(argv)
+                self.assertEqual(code, 1)
+                self.assertIn('fleetd does not start', err)
+                self.assertEqual(err.count('\n'), 1, err)
+                self.assertEqual(ran, [])
+                self.assertIsNone(kwargs)
+
+    def test_every_value_option_reaches_the_supervisor(self):
+        code, err, ran, kwargs = self._main(
+            ['fleetd', '--port', '21002', '--state-dir', '/x/state',
+             '--pidfile', '/x/p.pid', '--bind', '127.0.0.1',
+             '--listen', 'tcp'])
+        self.assertIsNone(code)
+        self.assertEqual(err, '')
+        self.assertEqual(
+            (kwargs['port'], kwargs['state_dir'], kwargs['pidfile'],
+             kwargs['bind'], kwargs['listen']),
+            (21002, '/x/state', '/x/p.pid', '127.0.0.1', 'tcp'))
+
+    def test_a_socket_value_reaches_the_supervisor(self):
+        for value in ('unix:/x/s', 'tcp'):
+            with self.subTest(value=value):
+                code, err, ran, kwargs = self._main(
+                    ['fleetd', '--listen', value])
+                self.assertIsNone(code)
+                self.assertEqual(err, '')
+                self.assertEqual(kwargs['listen'], value)
+
+    def test_a_value_that_cannot_be_used_stops_the_start(self):
+        for value in ('unix:relative/s', 'udp:/x/s', 'unix:'):
+            with self.subTest(value=value):
+                code, err, ran, kwargs = self._main(
+                    ['fleetd', '--listen', value])
+                self.assertEqual(code, 1)
+                self.assertIn('FLEETD_LISTEN cannot be used', err)
+                self.assertIn('fleetd does not start', err)
+                self.assertEqual(ran, [])
+                self.assertIsNone(kwargs)
+
+    def test_no_listen_argument_leaves_the_choice_to_the_setting(self):
+        code, err, ran, kwargs = self._main(['fleetd', '--port', '21002'])
+        self.assertIsNone(code)
+        self.assertIsNone(kwargs['listen'])
+        self.assertEqual(kwargs['port'], 21002)
 
 
 if __name__ == '__main__':

@@ -134,18 +134,21 @@ LOOP_BEARING_PHASES = frozenset({'IMPLEMENT', 'VERIFY', 'PR-REVIEW'})
 
 # The one place the agent's vocabulary and the router's diverge
 # (pipeline-log-format.md, "Relation to the phase-result VERDICT field"):
-# a PR review ✅ is agent `PASS` but router `OK`. Every other token is shared.
+# a PR review ✅ is agent `PASS` but router `OK`. A VERIFY `WARN` is written as
+# `FAIL`, as `phase-route.sh` writes it. Every other token is shared.
 _ROUTER_TOKEN = {
     ('PR-REVIEW', 'PASS'): 'OK',
+    ('VERIFY', 'WARN'): 'FAIL',
 }
 
 # Verdicts that mean the phase failed. Note this is phase-specific: a VERIFY
-# `FAIL` or `BLOCK` and a PR-REVIEW `BLOCK` are failures, but a PR-REVIEW
+# `FAIL`, `WARN` or `BLOCK` and a PR-REVIEW `BLOCK` are failures (only a
+# VERIFY `PASS` passes, as in `phase-route.sh`), but a PR-REVIEW
 # `WARN` is a successful review that happens to want another iteration. A
 # VERIFY `BLOCK` is no pass (#1006, as `phase-route.sh`): with its hold record
 # `next_step` holds it for a person, without one it fails like a FAIL.
 _FAILING_VERDICTS = {
-    'VERIFY': frozenset({'FAIL', 'BLOCK'}),
+    'VERIFY': frozenset({'FAIL', 'WARN', 'BLOCK'}),
     'PR-REVIEW': frozenset({'BLOCK'}),
     'IMPLEMENT': frozenset({'FAIL'}),
 }
@@ -271,7 +274,7 @@ verdict — the router token (PASS/FAIL/OK/WARN/BLOCK) for a loop-bearing
           phase, or '' when the phase has no verdict vocabulary.
 source  — which precedence rung decided it, so a surprising classification
           can be traced to the evidence that produced it rather than guessed
-          at: 'gate-stop', 'phase-result', 'terminal-state' or 'exit-code'.
+          at: 'gate-stop', 'phase-result' or 'exit-code'.
 detail  — human-readable evidence for the log message.
 """
 
@@ -281,19 +284,17 @@ def router_token(phase, verdict):
     return _ROUTER_TOKEN.get((phase, verdict), verdict)
 
 
-def classify_phase(phase, log_lines, exit_code=0, terminal_state=None,
-                   overrides=None):
+def classify_phase(phase, log_lines, exit_code=0, overrides=None):
     """Decide `done`/`fail` (and a verdict) for a phase that has finished.
 
-    The five-rung precedence of design.md D12, evaluated in order. `log_lines`
+    A fixed precedence, evaluated in order: a gate-stop, a parseable
+    phase-result, the exit code, then the independent verifiers. `log_lines`
     must be only the lines written *after this phase's bracket opened* — a
     gate-stop or phase-result from an earlier bracket is not evidence about
     this one, and passing the whole log would let a stale block decide a fresh
     phase.
 
-    `terminal_state` is the value `fleet_ticket_terminal_state` returns
-    (`done` / `gate-held` / `gate-stopped` / `incomplete`); pass None when it
-    has not been consulted. `overrides` carries the independent verifiers of
+    `overrides` carries the independent verifiers of
     rung 5 — see `apply_verifier_overrides` and `verifier_overrides`, which
     reads them from the same bracket. They apply to every rung but the
     gate-stop.
@@ -306,15 +307,16 @@ def classify_phase(phase, log_lines, exit_code=0, terminal_state=None,
     without `FLEET_ROUTER_STEP_SHELL=true` (`__main__.phase_dispatch_refusal`).
     """
     phase = (phase or '').upper()
-    outcome = _classify_phase_rungs(phase, log_lines, exit_code,
-                                    terminal_state)
+    outcome = _classify_phase_rungs(phase, log_lines, exit_code)
     if outcome.source == 'gate-stop':
         return outcome
     return apply_verifier_overrides(outcome, overrides)
 
 
-def _classify_phase_rungs(phase, log_lines, exit_code, terminal_state):
-    """Rungs 1-4 of `classify_phase`; `phase` is already upper-cased."""
+def _classify_phase_rungs(phase, log_lines, exit_code):
+    """Rungs 1, 2 and 4 of `classify_phase`; `phase` is already upper-cased.
+
+    There is no rung 3: the whole-run classification is never consulted."""
 
     # 1. A gate-stop wins outright. No judgment involved.
     for line in reversed(log_lines):
@@ -339,14 +341,6 @@ def _classify_phase_rungs(phase, log_lines, exit_code, terminal_state):
                 token = ''
             return PhaseOutcome(result, token, 'phase-result',
                                 f'agent claimed {verdict}')
-
-    # 3. Missing or UNKNOWN → the whole-run fallback. Never synthesize a
-    #    verdict, never infer one from adjacent lines, never read a missing
-    #    claim as either success or failure.
-    if terminal_state in ('done', 'gate-held', 'gate-stopped'):
-        result = 'fail' if terminal_state == 'gate-stopped' else 'done'
-        return PhaseOutcome(result, '', 'terminal-state',
-                            f'no phase-result; terminal state {terminal_state}')
 
     # 4. Exit code is a negative signal only. Exit 0 is never positive
     #    evidence — a SIGINT'd headless `-p` worker exits 0
@@ -2616,8 +2610,8 @@ PR_FEEDBACK_STEPS = ('STEP_5', 'STEP_6')
 
 # The step whose terminal line fleetd writes at reap
 # (phase-dispatch-complete): the auto-merge reads `PR-REVIEW|pr-review|done|OK`
-# and the cap counts `…|pr-review|done|WARN`. No other step's bracket is
-# closed by fleetd.
+# and the cap counts `…|pr-review|done|WARN`. VERIFY's is closed by fleetd too
+# (`VERIFY_BRACKET_STEPS` below), and no other step's.
 REVIEW_TERMINAL_STEPS = ('STEP_4_6',)
 
 # The step whose bracket fleetd opens at the spawn (#1012): `phase-route.sh
@@ -2627,12 +2621,44 @@ REVIEW_TERMINAL_STEPS = ('STEP_4_6',)
 # worker returned. Plan review (STEP_2_2) opens its own bracket elsewhere.
 REVIEW_BRACKET_STEPS = ('STEP_4_6',)
 
+# VERIFY's bracket is fleetd's too, both ends: the `VERIFY|verify|waiting|`
+# line at the spawn and the `done`/`fail` line at the reap, as the manual
+# router's `spawn_agent_pre` and `spawn_agent_post` write them.
+# `VERIFY_ATTEMPTS` (`_verify_attempt_count`, `verify-checkpoint.sh`) counts
+# `fail` lines between attempt boundaries, so both lines have to come from
+# the process that outlives the worker: a worker that writes neither a
+# boundary nor a terminal line would otherwise never reach the cap.
+VERIFY_BRACKET_STEPS = ('STEP_4_5',)
+
+# Every step whose `|waiting|` line fleetd writes before the fork.
+CONTROL_BRACKET_STEPS = REVIEW_BRACKET_STEPS + VERIFY_BRACKET_STEPS
+
+
+def verify_terminal_outcome(result):
+    """The outcome a finished VERIFY's terminal line is written from, or
+    None when fleetd writes none (a gate-stop: the run ends on the gate's
+    own line). Pure.
+
+    The line carries the router's token, as `phase-route.sh` answers it: a
+    pass is `done|PASS`, a BLOCK is `fail|BLOCK` (with its hold record the
+    attempt is not counted), and every other failure, a WARN and a missing
+    verdict included, is `fail|FAIL`."""
+    if not isinstance(result, PhaseOutcome) or result.source == 'gate-stop':
+        return None
+    if result.result == 'done':
+        return result._replace(verdict='PASS')
+    verdict = 'BLOCK' if result.verdict == 'BLOCK' else 'FAIL'
+    return result._replace(result='fail', verdict=verdict)
+
 # A STEP_4_6 reap whose `router-step.sh post-spawn` failed, did not run, or
 # left no `META|phase-result` after its own route anchor (#1012 review M1/S1).
 # The review is not passed on lines the worker wrote; the run stops here so
 # a person sees it (the outcome names the code and the gate-stop notice
 # fires), the same way the manual router's `phase-route.sh` answers BLOCK.
 GATE_STOP_PR_REVIEW_POST_SPAWN_FAILED = 'PR_REVIEW_POST_SPAWN_FAILED'
+# The gate reconcile worker failed and left no result line: the run ends
+# with this code, so the stop gets fleet's gate-stop notice.
+GATE_STOP_GATE_RECONCILE_NO_RESULT = 'GATE_RECONCILE_NO_RESULT'
 
 
 # Keep in step with `phase-route.sh` (the FIRST record after the last
@@ -2660,6 +2686,18 @@ def review_record_after_anchor(phase, log_lines):
         elif fields[2] == 'phase-result':
             record = idx
     return anchor >= 0 and record > anchor
+
+
+def verify_bracket_failed(log_lines):
+    """True when the last `VERIFY|verify` terminal line (`done` or `fail`)
+    in `log_lines` is a `fail`. Pure."""
+    last = ''
+    for line in log_lines:
+        fields = line.split('|', 4)
+        if len(fields) >= 4 and fields[1] == 'VERIFY' \
+                and fields[2] == 'verify' and fields[3] in ('done', 'fail'):
+            last = fields[3]
+    return last == 'fail'
 
 
 def review_terminal_outcome(step_id, result, exit_code, counters):
@@ -3042,7 +3080,9 @@ def _gate_reconcile_held(log_lines, strict=False):
     `strict` (control facts on, control-recorded-facts D7): `log_lines` is
     the bracket of a STEP_3_5 worker this fleetd spawned (empty for an
     adopted one), and no `GATE|reconcile|done` line in it counts as held:
-    only a clean line written inside that bracket advances.
+    only a clean line written inside that bracket advances. Without it a
+    bracket with no such line is not held here; `next_step` still holds it
+    when the worker's result is `fail`.
 
     Mirrors `detect-resume.sh`'s own distinction exactly: `GATE|reconcile|
     done|clean` advances the pipeline, `GATE|reconcile|done|cycle#N|held:
@@ -3153,6 +3193,18 @@ def next_step(table, step_id, result, counters, log_lines=(), is_bug=False,
                 1, loop_decision.gate_stop_code, loop_decision.detail)
         if _gate_reconcile_held(log_lines, strict=reconcile_strict):
             return _hold('gate', 'gate reconcile held again')
+        if (getattr(result, 'result', 'done') == 'fail'
+                and _gate_reconcile_held(log_lines, strict=True)):
+            # A worker that failed and left no reconcile line did not
+            # finish the step; detect-resume.sh reaches STEP_4 only on a
+            # gate pass or a clean reconcile line. The run ends and a
+            # person starts it again: a hold here would be released by the
+            # next gate probe (the approval stands) and started again with
+            # no cycle counted, so nothing would end it. A clean exit with
+            # no line still advances while control facts are off.
+            return _terminal(
+                1, GATE_STOP_GATE_RECONCILE_NO_RESULT,
+                'gate reconcile failed with no result line')
         return _advance('STEP_4', 'gate reconcile clean')
 
     if step_id == 'STEP_4':

@@ -6,6 +6,7 @@ every router_step call is stubbed and no worker is ever forked.
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -34,6 +35,8 @@ def _phase_result_line(phase, verdict, compact=False):
 class _Base(unittest.TestCase):
 
     flag = 'true'
+    _ANCHOR = ('2026-11-11T10:00:00Z|META|phase-route-anchor|info|'
+               'VERIFY attempt=1\n')
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -115,7 +118,7 @@ class PostSpawnAndInspectorWiringTest(_Base):
         # a VERIFY PASS claim advances despite a non-zero worker exit.
         def _post_spawn(phase, tid, log_file, text, **kw):
             with open(log_file, 'a') as fh:
-                fh.write(_phase_result_line('VERIFY', 'PASS'))
+                fh.write(self._ANCHOR + _phase_result_line('VERIFY', 'PASS'))
             return router_step.PostSpawn(True, '', '')
 
         sup = self._sup()
@@ -192,7 +195,7 @@ class PostSpawnAndInspectorWiringTest(_Base):
     def _advance_verify(self, *lines, exit_code=0):
         def _post_spawn(phase, tid, log_file, text, **kw):
             with open(log_file, 'a') as fh:
-                fh.write(''.join(lines))
+                fh.write(self._ANCHOR + ''.join(lines))
             return router_step.PostSpawn(True, '', '')
 
         sup = self._sup()
@@ -204,6 +207,167 @@ class PostSpawnAndInspectorWiringTest(_Base):
             sup._advance_phase_dispatch_locked(
                 'T-1', self._entry('STEP_4_5', 'VERIFY'), exit_code, 'exit')
         return spawn_phase.call_args[0][1]
+
+    def _advance_verify_after(self, post, written_by_post=''):
+        """A VERIFY reap whose worker left an anchor and a PASS record of its
+        own in the bracket; `post` is what post-spawn answers."""
+        self.log_file.write_text(
+            self._ANCHOR + _phase_result_line('VERIFY', 'PASS'))
+
+        def _post_spawn(phase, tid, log_file, text, **kw):
+            with open(log_file, 'a') as fh:
+                fh.write(written_by_post)
+            return post
+
+        sup = self._sup()
+        with mock.patch.object(router_step, 'post_spawn',
+                               side_effect=_post_spawn), \
+                mock.patch.object(router_step, 'inspector',
+                                  return_value=_SKIP), \
+                mock.patch.object(sup, 'spawn_phase') as spawn_phase:
+            sup._advance_phase_dispatch_locked(
+                'T-1', self._entry('STEP_4_5', 'VERIFY'), 0, 'exit')
+        return spawn_phase.call_args[0][1]
+
+    def test_a_verify_whose_post_spawn_failed_is_a_failed_attempt(self):
+        failed = router_step.PostSpawn(False, '', 'timeout')
+        self.assertEqual(self._advance_verify_after(failed), 'STEP_4')
+        self.assertIn('|META|verify-post-spawn|warn|STEP_4_5 post-spawn '
+                      'failed: timeout', self.log_file.read_text())
+
+    def _rounds_until_the_cap(self, worker_lines, post, exit_code=0):
+        """VERIFY rounds as fleetd runs them: the real `spawn_phase` (only
+        the fork is a stand-in), then the reap. The worker writes
+        `worker_lines` and nothing else: no VERIFY boundary or terminal
+        line and no IMPLEMENT line. Returns (next steps, stops, log)."""
+        cap = int((self._table().loop('STEP_4_5') or {})['max_iterations'])
+        sup = self._sup()
+        table = self._table()
+        went, stops = [], []
+        for _ in range(cap + 2):
+            with mock.patch.object(
+                    sup_mod, 'spawn_phase_worker',
+                    return_value=(2 ** 22 + 7, 'sess',
+                                  mock.Mock(phase='VERIFY'))):
+                sup.spawn_phase('T-1', 'STEP_4_5', str(self.log_file),
+                                table=table)
+            sup._children.remove('T-1')
+            offset = len(self.log_file.read_text().splitlines())
+            with open(self.log_file, 'a') as fh:
+                fh.write(worker_lines)
+            with mock.patch.object(router_step, 'post_spawn',
+                                   side_effect=post), \
+                    mock.patch.object(router_step, 'inspector',
+                                      return_value=_SKIP), \
+                    mock.patch.object(
+                        sup_mod._orchestration_mod, 'finalize_terminal',
+                        side_effect=lambda *a, **k: stops.append(a) or []), \
+                    mock.patch.object(sup, 'spawn_phase') as spawn_phase:
+                sup._advance_phase_dispatch_locked(
+                    'T-1', self._entry('STEP_4_5', 'VERIFY',
+                                       log_line_offset=offset),
+                    exit_code, 'exit')
+            if not spawn_phase.called:
+                break
+            went.append(spawn_phase.call_args[0][1])
+        return cap, went, stops, self.log_file.read_text()
+
+    def _assert_ended_at_the_cap(self, cap, went, stops, log):
+        self.assertEqual(went, ['STEP_4'] * (cap - 1))
+        self.assertEqual(len(stops), 1, stops)
+        self.assertEqual(log.count('|VERIFY|verify|waiting|'), cap, log)
+        self.assertEqual(log.count('|VERIFY|verify|fail|FAIL'), cap, log)
+        self.assertNotIn('|IMPLEMENT|', log)
+        self.assertIn('VERIFY_EXHAUSTED', log + repr(stops))
+        # The manual router's counter reads the same log the same way.
+        script = (Path(__file__).resolve().parents[3] / 'ticket-auto-pipeline'
+                  / 'lib' / 'verify-checkpoint.sh')
+        env = {k: v for k, v in os.environ.items() if k != 'VERIFY_RESET_MAX'}
+        out = subprocess.run(
+            ['bash', str(script), 'attempts', str(self.log_file)],
+            capture_output=True, text=True, check=True, env=env).stdout
+        self.assertEqual(int(out.strip()), cap)
+
+    def test_a_post_spawn_that_keeps_failing_ends_at_the_verify_cap(self):
+        """Every round the worker records a PASS of its own and post-spawn
+        fails. Each round is a counted attempt, so the cap ends the run."""
+        failed = router_step.PostSpawn(False, '', 'timeout')
+        self._assert_ended_at_the_cap(*self._rounds_until_the_cap(
+            self._ANCHOR + _phase_result_line('VERIFY', 'PASS'),
+            lambda *a, **k: failed))
+
+    def _post_records(self, verdict):
+        def _post_spawn(phase, tid, log_file, text, **kw):
+            with open(log_file, 'a') as fh:
+                fh.write(self._ANCHOR + _phase_result_line('VERIFY', verdict))
+            return router_step.PostSpawn(True, '', '')
+        return _post_spawn
+
+    def test_a_verify_that_keeps_failing_ends_at_the_verify_cap(self):
+        """The worker writes no line at all. Both ends of every attempt's
+        bracket are fleetd's, so each failed verify is counted."""
+        for verdict in ('WARN', 'FAIL'):
+            with self.subTest(verdict=verdict):
+                self.log_file.write_text('')
+                self._assert_ended_at_the_cap(*self._rounds_until_the_cap(
+                    '', self._post_records(verdict)))
+
+    def test_a_verify_with_no_verdict_ends_at_the_verify_cap(self):
+        self._assert_ended_at_the_cap(*self._rounds_until_the_cap(
+            '', lambda *a, **k: router_step.PostSpawn(True, '', '')))
+
+    def test_a_workers_own_lines_do_not_hide_a_failed_attempt(self):
+        """A worker that writes its own pass line, and a boundary after it,
+        changes nothing: fleetd's fail line comes last in every attempt."""
+        cap, went, stops, log = self._rounds_until_the_cap(
+            '2026-11-11T10:00:00Z|VERIFY|verify|done|PASS\n'
+            '2026-11-11T10:00:01Z|VERIFY|verify|waiting|x\n',
+            self._post_records('FAIL'))
+        self.assertEqual(went, ['STEP_4'] * (cap - 1))
+        self.assertEqual(len(stops), 1, stops)
+        self.assertIn('VERIFY_EXHAUSTED', log + repr(stops))
+
+    def test_a_passed_verify_gets_its_done_line_and_advances(self):
+        cap, went, stops, log = self._rounds_until_the_cap(
+            '', self._post_records('PASS'))
+        self.assertEqual(went[0], 'STEP_4_6')
+        self.assertIn('|VERIFY|verify|done|PASS', log)
+        self.assertNotIn('|VERIFY|verify|fail|', log)
+
+    def test_a_failed_attempt_that_cannot_be_logged_ends_the_run(self):
+        failed = router_step.PostSpawn(False, '', 'timeout')
+        self.log_file.write_text(
+            self._ANCHOR + _phase_result_line('VERIFY', 'PASS'))
+        sup = self._sup()
+        stops = []
+        with mock.patch.object(router_step, 'post_spawn',
+                               return_value=failed), \
+                mock.patch.object(router_step, 'inspector',
+                                  return_value=_SKIP), \
+                mock.patch.object(
+                    phase_mod, 'phase_terminal_write',
+                    side_effect=phase_mod.TerminalWriteError('x')), \
+                mock.patch.object(
+                    sup_mod._orchestration_mod, 'finalize_terminal',
+                    side_effect=lambda *a, **k: stops.append(a) or []), \
+                mock.patch('sys.stderr'), \
+                mock.patch.object(sup, 'spawn_phase') as spawn_phase:
+            sup._advance_phase_dispatch_locked(
+                'T-1', self._entry('STEP_4_5', 'VERIFY'), 0, 'exit')
+        spawn_phase.assert_not_called()
+        self.assertEqual(len(stops), 1, stops)
+
+    def test_a_verify_with_no_record_after_the_anchor_is_a_failed_attempt(self):
+        done = router_step.PostSpawn(True, '', '')
+        self.assertEqual(
+            self._advance_verify_after(done, written_by_post=self._ANCHOR),
+            'STEP_4')
+
+    def test_a_verify_pass_that_post_spawn_recorded_advances(self):
+        done = router_step.PostSpawn(True, '', '')
+        self.assertEqual(self._advance_verify_after(
+            done, written_by_post=self._ANCHOR
+            + _phase_result_line('VERIFY', 'PASS')), 'STEP_4_6')
 
     def test_a_clean_verify_exit_with_no_verdict_retries_implement(self):
         # Track 0.5: a VERIFY agent that forgot its PHASE_RESULT block and

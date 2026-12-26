@@ -17,6 +17,20 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.230.12 (2026-12-26)
+
+fleet-controller 0.146.12. Phase dispatch, the hold probe and the board pusher do what their docs say.
+
+- **Every failed verify counts.** Under phase dispatch fleetd opens and closes the `VERIFY` bracket itself. A verify that ends with FAIL, WARN, no verdict or a failed post-spawn step is a failed attempt, counted against the verify cap, as in the manual router. Before, a WARN went on to the pull request, and a failed verify was counted only when the worker wrote the line.
+- **A gate reconcile worker that failed with no result line** ends the run with the gate-stop code `GATE_RECONCILE_NO_RESULT`, and a person starts the ticket again. Before, the ticket could go on to implement.
+- **A gate stop found while a held ticket is checked again** carries the gate's own code (for example `EXEC_NO_ARTIFACT`) in the log and in the notice, in place of `GATE_HOLD_RECONCILE_FAILED`.
+- **A tracker comment with no author id** never releases a human hold, and a malformed author field holds the ticket for that pass. `hold_attempts` counts `human` holds only.
+- **The outcome label.** Under phase dispatch a label with other text around `Smooth` no longer merges, as in `auto-merge.sh`.
+- **A restarted outbox.** When a ticket's outbox was removed and started again, its events are projected to the tracker again from the first new one, and the staleness check sees them. Before, a cursor left at the old position hid every new event.
+- **`FLEET_BOARD_MAX_ATTEMPTS`** that is not a whole number above 0 reads as 5 with one stderr line, in fleetd and in the drain script.
+- **The fleetd command line.** fleetd refuses to start on arguments it cannot read (an option with no value, `--name=value`, an unknown argument, a port that is no number) and says which.
+- **Docs.** `FLEET_STORE_EVENT_RETENTION_DAYS` is removed: nothing ever read it, and the state store's projection rows are not pruned.
+
 ## 0.230.11 (2026-12-26)
 
 fleet-controller 0.146.11. fleetd's supervisor and `POST /dispatch` do what their docs say.

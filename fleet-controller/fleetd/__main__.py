@@ -8,6 +8,11 @@ Usage:
     python -m fleet-controller.fleetd --pidfile /tmp/f.pid   # custom pidfile
     python -m fleet-controller.fleetd --help                 # usage
 
+Also `--bind ADDRESS` and `--listen VALUE` (as FLEETD_BIND, FLEETD_LISTEN).
+A value is the next argument, never `--name=value`. A command line that
+cannot be read (an option with no value, an unknown argument) is refused:
+one stderr line, exit 1.
+
 With `FLEET_CONTROL_FACTS=true` start it through `bin/fleetd-start.sh` (or as
 `python3 <folder>/fleetd/__main__.py`): the `-m` form is refused then
 (`control_facts_gate`).
@@ -364,39 +369,60 @@ def listen_gate(value=None, environ=None):
     sys.exit(1)
 
 
+# The options that take a value, as the next argument. There are no others
+# but -h/--help.
+VALUE_OPTIONS = ('--port', '--state-dir', '--pidfile', '--bind', '--listen')
+
+
+def _refuse_arguments(why):
+    print(f'fleetd: {why}. fleetd does not start.', file=sys.stderr)
+    sys.exit(1)
+
+
+def _read_arguments(args):
+    """The value of each of `VALUE_OPTIONS` (None when not given). A command
+    line this cannot read ends the start with one stderr line and exit 1:
+    an option with no value after it, the `--name=value` form, an argument
+    that is no option of fleetd, a port that is no whole number. So fleetd
+    never starts on another port, folder or socket than the one named."""
+    values = dict.fromkeys(VALUE_OPTIONS)
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg not in VALUE_OPTIONS:
+            name = arg.split('=', 1)[0]
+            if name in VALUE_OPTIONS:
+                _refuse_arguments(f'{name} takes its value as the next '
+                                  f'argument, not as {name}=VALUE')
+            _refuse_arguments(f'{arg!r} is not an argument of fleetd')
+        if i + 1 >= len(args) or args[i + 1].startswith('--'):
+            _refuse_arguments(f'{arg} needs a value')
+        value = args[i + 1]
+        if arg == '--port':
+            try:
+                value = int(value)
+            except ValueError:
+                _refuse_arguments(f'--port needs a whole number, not '
+                                  f'{value!r}')
+        values[arg] = value
+        i += 2
+    return values
+
+
 def main(deployment_file=None):
     """`deployment_file`: the deployment file to read (two-user-split P1);
     None means the fixed path `assurance.DEPLOYMENT_FILE`. Never read from
     the environment or the command line."""
     _line_buffer_stdio()
     args = sys.argv[1:]
-    port = None
-    state_dir = None
-    pidfile = None
-    bind = None
-    listen = None
-
-    i = 0
-    while i < len(args):
-        arg = args[i]
-        if arg in ('-h', '--help'):
-            _usage()
-        elif arg == '--port':
-            i += 1
-            port = int(args[i]) if i < len(args) else port
-        elif arg == '--state-dir':
-            i += 1
-            state_dir = args[i] if i < len(args) else state_dir
-        elif arg == '--pidfile':
-            i += 1
-            pidfile = args[i] if i < len(args) else pidfile
-        elif arg == '--bind':
-            i += 1
-            bind = args[i] if i < len(args) else bind
-        elif arg == '--listen':
-            i += 1
-            listen = args[i] if i < len(args) else listen
-        i += 1
+    if any(arg in ('-h', '--help') for arg in args):
+        _usage()
+    values = _read_arguments(args)
+    port = values['--port']
+    state_dir = values['--state-dir']
+    pidfile = values['--pidfile']
+    bind = values['--bind']
+    listen = values['--listen']
 
     listen_gate(listen)
 

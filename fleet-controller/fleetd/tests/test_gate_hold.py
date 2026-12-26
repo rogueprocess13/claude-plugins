@@ -379,6 +379,25 @@ class TestGateStop(GateHoldTestBase):
         self._reconcile(gate_hold.GATE_ENTRY_STOP, [STOP_LINE])
         self.assertIn(STOP_LINE, self._log_lines())
 
+    def test_a_gate_stop_carries_the_gates_own_code(self):
+        d = self._reconcile(gate_hold.GATE_ENTRY_STOP, [STOP_LINE])
+        self.assertEqual(d.gate_stop_code, 'EXEC_NO_ARTIFACT')
+        d = self._reconcile(gate_hold.GATE_ENTRY_STOP, [
+            STOP_LINE,
+            '2026-09-03T10:00:01Z|META|gate-stop|fail|APPROVAL_REVOKED — x'])
+        self.assertEqual(d.gate_stop_code, 'APPROVAL_REVOKED')
+
+    def test_a_gate_stop_with_no_readable_code_carries_none(self):
+        for lines in ([], [PASS_LINE],
+                      ['2026-09-03T10:00:00Z|META|gate-stop|fail|not a code'],
+                      ['2026-09-03T10:00:00Z|META|gate-stop|fail|lower_case'],
+                      ['2026-09-03T10:00:00Z|META|gate-stop|fail|'],
+                      ['2026-09-03T10:00:00Z|META|gate-stop|warn|A_CODE']):
+            with self.subTest(lines=lines):
+                d = self._reconcile(gate_hold.GATE_ENTRY_STOP, lines)
+                self.assertEqual(d.action, gate_hold.GATE_STOP)
+                self.assertEqual(d.gate_stop_code, '')
+
     def test_the_cycle_cap_comes_from_the_table(self):
         cap = self.table.loop('STEP_3_5')['max_iterations']
         d = self._reconcile(gate_hold.GATE_ENTRY_PASS, [PASS_LINE],
@@ -655,6 +674,46 @@ class TestProbeHumanAnswer(unittest.TestCase):
         action, _ = gate_hold.probe_human_answer(
             'CRE-9', HOLD_ID, '2026-09-06T09:00:00Z', lib_dir=self.lib_dir)
         self.assertEqual(action, gate_hold.NOT_ANSWERED)
+
+    def test_a_comment_with_no_author_id_never_counts(self):
+        for user in (None, {}, {'id': None}, {'id': ''}, {'id': 7}):
+            for accept in (False, True):
+                with self.subTest(user=user, accept=accept):
+                    self._stub('{"id": "bot-1"}', json.dumps([{
+                        'id': 'c1', 'body': f'{HOLD_ID} yes',
+                        'createdAt': '2026-09-06T10:00:00.000Z',
+                        'user': user}]))
+                    action, detail = gate_hold.probe_human_answer(
+                        'CRE-9', HOLD_ID, '2026-09-06T09:00:00Z',
+                        lib_dir=self.lib_dir, accept_key_owner=accept)
+                    self.assertEqual(action, gate_hold.NOT_ANSWERED)
+                    self.assertIn('no author id', detail)
+
+    def test_an_authored_comment_beside_one_with_no_author_still_counts(self):
+        self._stub('{"id": "bot-1"}', json.dumps([
+            {'id': 'c1', 'body': f'{HOLD_ID} yes',
+             'createdAt': '2026-09-06T10:00:00.000Z', 'user': None},
+            {'id': 'c2', 'body': f'{HOLD_ID} yes',
+             'createdAt': '2026-09-06T10:01:00.000Z',
+             'user': {'id': 'human-1'}}]))
+        action, detail = gate_hold.probe_human_answer(
+            'CRE-9', HOLD_ID, '2026-09-06T09:00:00Z', lib_dir=self.lib_dir)
+        self.assertEqual(action, gate_hold.ANSWERED)
+        self.assertIn('human-1', detail)
+
+    def test_a_user_that_is_no_object_is_unavailable(self):
+        for user in ('human-1', ['human-1'], 7, True):
+            for accept in (False, True):
+                with self.subTest(user=user, accept=accept):
+                    self._stub('{"id": "bot-1"}', json.dumps([{
+                        'id': 'c1', 'body': f'{HOLD_ID} yes',
+                        'createdAt': '2026-09-06T10:00:00.000Z',
+                        'user': user}]))
+                    action, detail = gate_hold.probe_human_answer(
+                        'CRE-9', HOLD_ID, '2026-09-06T09:00:00Z',
+                        lib_dir=self.lib_dir, accept_key_owner=accept)
+                    self.assertEqual(action, gate_hold.UNAVAILABLE)
+                    self.assertIn('user', detail)
 
     _OWNER_REPLY = (
         '[{"id": "c1", "body": "hold:CRE-9:g1:a1 1. yes", '

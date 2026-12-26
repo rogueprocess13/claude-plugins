@@ -709,6 +709,43 @@ class RuleClaimContradictionTest(unittest.TestCase):
         self.assertIsNone(observer.rule_claim_contradiction(
             [call, result], self.CONTRACT, log, 'CRE-9', 'VERIFY', 1))
 
+    def _finding(self, predicates, name, command, is_error=True):
+        contract = {'success_criteria': {'claimed_verdict_in': ['PASS']},
+                    'claim_predicates': predicates}
+        call, result = _tool_pair(
+            't1', name, is_error, json.dumps({'command': command}))
+        return observer.rule_claim_contradiction(
+            [call, result], contract, self.LOG_PASS_CLAIM, 'CRE-9',
+            'VERIFY', 1)
+
+    def test_a_failed_run_no_substring_names_is_no_claim_run(self):
+        self.assertIsNone(self._finding(
+            {'command_substrings': ['pytest']}, 'Bash', 'ls'))
+
+    def test_an_empty_substring_matches_no_command(self):
+        self.assertIsNone(self._finding(
+            {'command_substrings': ['']}, 'Bash', 'ls'))
+        # The entries beside it still count.
+        self.assertIsNotNone(self._finding(
+            {'command_substrings': ['', 'pytest']}, 'Bash', 'pytest -q'))
+
+    def test_a_tool_name_prefix_matches_that_tool_only(self):
+        predicates = {'tool_name_prefixes': ['mcp__playwright']}
+        finding = self._finding(predicates, 'mcp__playwright__click', '')
+        self.assertIsNotNone(finding)
+        self.assertEqual(finding['type'], 'CLAIM_CONTRADICTION')
+        self.assertIsNone(self._finding(predicates, 'Bash', 'ls'))
+        # A run of that tool that passed is no contradiction.
+        self.assertIsNone(self._finding(
+            predicates, 'mcp__playwright__click', '', is_error=False))
+
+    def test_an_empty_tool_name_prefix_matches_no_tool(self):
+        self.assertIsNone(self._finding(
+            {'tool_name_prefixes': ['']}, 'Bash', 'ls'))
+        self.assertIsNotNone(self._finding(
+            {'tool_name_prefixes': ['', 'mcp__playwright']},
+            'mcp__playwright__click', ''))
+
 
 class RuleRepeatedFailureTest(unittest.TestCase):
     def test_fires_at_the_threshold(self):

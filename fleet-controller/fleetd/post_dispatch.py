@@ -292,11 +292,6 @@ def close(state_dir, tid):
               file=sys.stderr)
 
 
-def set_next_step(state_dir, tid, record, next_step):
-    record['next_step'] = next_step or ''
-    return _write(state_dir, tid, record)
-
-
 def merge_waits(state_dir, tid, record, since=None):
     """Keep in the record since when its merge waits because fleetd may not
     merge (managed only): such a record never gets too old. `since`: the

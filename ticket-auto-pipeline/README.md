@@ -654,6 +654,7 @@ When the pipeline halts with a gate-stop, check the pipeline log for the specifi
 | `REMEDIATION_BRIEF_TRUNCATED` | Remediation brief is incomplete or empty | Re-run `/ticket-appraise-exec <id>` with full remediation notes. |
 | `PR_REVIEW_VERDICT_UNPARSEABLE` | PR review comment format couldn't be parsed | Check the PR review comment follows the expected verdict format. Re-run `/ticket-pr-review <id>`. |
 | `PR_REVIEW_POST_SPAWN_FAILED` | fleetd phase dispatch: the PR review's post-spawn step (`router-step.sh post-spawn`) failed or logged no verdict, so the review was not passed | Read the `META\|review-bracket\|warn` line before it in the pipeline log, fix its cause (a timeout, no return capture, no `jq`), then resume the ticket. |
+| `GATE_RECONCILE_NO_RESULT` | fleetd phase dispatch: the gate reconcile worker failed and wrote no `GATE\|reconcile` result line, so the step did not finish | Read the worker's exit record and the ticket's log, then start the ticket again (`fleet-start.sh <TID>`) |
 
 For detailed failure analysis, run `/ticket-retro <id>` — it reads the pipeline log and heartbeat log to classify the failure and suggest fixes.
 

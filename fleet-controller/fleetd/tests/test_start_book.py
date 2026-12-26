@@ -363,6 +363,43 @@ class Book(unittest.TestCase):
         self.assertEqual(json.loads(self.path.read_text())['rows'], {})
         self.assertIsNone(book.row_of(TID))
 
+    def test_a_removed_file_is_written_again_with_the_same_since(self):
+        book = self.book()
+        self.assertTrue(book.keep_since())
+        since = json.loads(self.path.read_text())['since']
+        self.path.unlink()
+        self.clock[0] += 600
+        self.assertIsNone(book.row_of(TID))     # reads again: no file
+        self.assertFalse(book.kept)
+        self.assertTrue(book.keep_since())
+        self.assertEqual(json.loads(self.path.read_text()),
+                         {'version': 1, 'since': since, 'rows': {}})
+        # A fleetd that starts now reads that `since`, not its own clock.
+        self.assertEqual(self.book().since(), since)
+
+    def test_a_file_that_cannot_be_looked_at_is_not_written_over(self):
+        """A stat that fails for another reason than "no such file" (no
+        permission, an I/O error) says nothing about the file: it is still
+        kept, so `keep_since` writes no empty record over it."""
+        book = self.book()
+        self.assertEqual(book.record_start(TID, 1, TS, None, 3), '')
+        before = self.path.read_text()
+        real = os.stat
+        for error in (PermissionError(13, 'Permission denied'),
+                      OSError(5, 'Input/output error')):
+            with self.subTest(error=error):
+                def stat(path, *args, **kwargs):
+                    if str(path) == str(self.path) and not args \
+                            and not kwargs:
+                        raise error
+                    return real(path, *args, **kwargs)
+                with mock.patch.object(sb.os, 'stat', stat):
+                    self.assertIsNone(book.row_of(TID))  # not readable now
+                    self.assertTrue(book.kept)
+                self.assertTrue(book.keep_since())
+                self.assertEqual(self.path.read_text(), before)
+                self.assertEqual(book.row_of(TID), _row(3, 1))
+
     def test_read_again_only_when_it_changed(self):
         book = self.book()
         book.record_start(TID, 1, TS, None, 3)

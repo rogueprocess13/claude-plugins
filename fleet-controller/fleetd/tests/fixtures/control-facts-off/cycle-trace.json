@@ -92,6 +92,8 @@
    "log": [
     "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
     "@TS@|META|post-dispatch|info|done STEP_4 gen=1",
+    "@TS@|VERIFY|verify|waiting|Agent launched \u2014 Run Playwright UAT verification",
+    "@TS@|META|model|info|{\"phase\":\"VERIFY\",\"model\":\"unknown\"}",
     "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 2, \"phase\": \"VERIFY\", \"propagate\": false}"
    ],
    "op": "implement reaped",
@@ -419,6 +421,8 @@
    "log": [
     "@TS@|META|worker-exit|done|code=0 type=exit gen=4 killed_by_fleet=false",
     "@TS@|META|post-dispatch|info|done STEP_4 gen=4",
+    "@TS@|VERIFY|verify|waiting|Agent launched \u2014 Run Playwright UAT verification",
+    "@TS@|META|model|info|{\"phase\":\"VERIFY\",\"model\":\"unknown\"}",
     "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 5, \"phase\": \"VERIFY\", \"propagate\": false}"
    ],
    "op": "implement reaped",
@@ -485,6 +489,7 @@
    "live_worker": "STEP_4_6",
    "log": [
     "@TS@|META|worker-exit|done|code=0 type=exit gen=5 killed_by_fleet=false",
+    "@TS@|VERIFY|verify|done|PASS \u2014 agent claimed PASS",
     "@TS@|META|post-dispatch|info|done STEP_4_5 gen=5",
     "@TS@|PR-REVIEW|pr-review|waiting|Agent launched \u2014 Review the PR for code quality and correctness",
     "@TS@|META|model|info|{\"phase\":\"PR-REVIEW\",\"model\":\"unknown\"}",
@@ -1047,6 +1052,8 @@
    "log": [
     "@TS@|META|worker-exit|done|code=0 type=exit gen=3 killed_by_fleet=false",
     "@TS@|META|post-dispatch|info|done STEP_4 gen=3",
+    "@TS@|VERIFY|verify|waiting|Agent launched \u2014 Run Playwright UAT verification",
+    "@TS@|META|model|info|{\"phase\":\"VERIFY\",\"model\":\"unknown\"}",
     "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 4, \"phase\": \"VERIFY\", \"propagate\": false}"
    ],
    "op": "implement reaped",
@@ -1109,6 +1116,7 @@
    "live_worker": "STEP_4_6",
    "log": [
     "@TS@|META|worker-exit|done|code=0 type=exit gen=4 killed_by_fleet=false",
+    "@TS@|VERIFY|verify|done|PASS \u2014 agent claimed PASS",
     "@TS@|META|post-dispatch|info|done STEP_4_5 gen=4",
     "@TS@|PR-REVIEW|pr-review|waiting|Agent launched \u2014 Review the PR for code quality and correctness",
     "@TS@|META|model|info|{\"phase\":\"PR-REVIEW\",\"model\":\"unknown\"}",
@@ -2057,6 +2065,8 @@
    "log": [
     "@TS@|META|worker-exit|done|code=0 type=exit gen=3 killed_by_fleet=false",
     "@TS@|META|post-dispatch|info|done STEP_4 gen=3",
+    "@TS@|VERIFY|verify|waiting|Agent launched \u2014 Run Playwright UAT verification",
+    "@TS@|META|model|info|{\"phase\":\"VERIFY\",\"model\":\"unknown\"}",
     "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 4, \"phase\": \"VERIFY\", \"propagate\": false}"
    ],
    "op": "implement reaped",
@@ -2119,6 +2129,7 @@
    "live_worker": "STEP_4_6",
    "log": [
     "@TS@|META|worker-exit|done|code=0 type=exit gen=4 killed_by_fleet=false",
+    "@TS@|VERIFY|verify|done|PASS \u2014 agent claimed PASS",
     "@TS@|META|post-dispatch|info|done STEP_4_5 gen=4",
     "@TS@|PR-REVIEW|pr-review|waiting|Agent launched \u2014 Review the PR for code quality and correctness",
     "@TS@|META|model|info|{\"phase\":\"PR-REVIEW\",\"model\":\"unknown\"}",
@@ -2359,6 +2370,8 @@
    "log": [
     "@TS@|META|worker-exit|done|code=0 type=exit gen=7 killed_by_fleet=false",
     "@TS@|META|post-dispatch|info|done STEP_4 gen=7",
+    "@TS@|VERIFY|verify|waiting|Agent launched \u2014 Run Playwright UAT verification",
+    "@TS@|META|model|info|{\"phase\":\"VERIFY\",\"model\":\"unknown\"}",
     "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 8, \"phase\": \"VERIFY\", \"propagate\": false}"
    ],
    "op": "implement reaped again",
@@ -2428,6 +2441,7 @@
    "live_worker": "STEP_4_6",
    "log": [
     "@TS@|META|worker-exit|done|code=0 type=exit gen=8 killed_by_fleet=false",
+    "@TS@|VERIFY|verify|done|PASS \u2014 agent claimed PASS",
     "@TS@|META|post-dispatch|info|done STEP_4_5 gen=8",
     "@TS@|PR-REVIEW|pr-review|waiting|Agent launched \u2014 Review the PR for code quality and correctness",
     "@TS@|META|model|info|{\"phase\":\"PR-REVIEW\",\"model\":\"unknown\"}",
@@ -3031,6 +3045,8 @@
    "log": [
     "@TS@|META|worker-exit|done|code=0 type=exit gen=4 killed_by_fleet=false",
     "@TS@|META|post-dispatch|info|done STEP_4 gen=4",
+    "@TS@|VERIFY|verify|waiting|Agent launched \u2014 Run Playwright UAT verification",
+    "@TS@|META|model|info|{\"phase\":\"VERIFY\",\"model\":\"unknown\"}",
     "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 5, \"phase\": \"VERIFY\", \"propagate\": false}"
    ],
    "op": "implement reaped",
@@ -3305,6 +3321,8 @@
    "log": [
     "@TS@|META|worker-exit|done|code=0 type=exit gen=3 killed_by_fleet=false",
     "@TS@|META|post-dispatch|info|done STEP_4 gen=3",
+    "@TS@|VERIFY|verify|waiting|Agent launched \u2014 Run Playwright UAT verification",
+    "@TS@|META|model|info|{\"phase\":\"VERIFY\",\"model\":\"unknown\"}",
     "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 4, \"phase\": \"VERIFY\", \"propagate\": false}"
    ],
    "op": "implement reaped",
@@ -3367,6 +3385,7 @@
    "live_worker": "STEP_4_6",
    "log": [
     "@TS@|META|worker-exit|done|code=0 type=exit gen=4 killed_by_fleet=false",
+    "@TS@|VERIFY|verify|done|PASS \u2014 agent claimed PASS",
     "@TS@|META|post-dispatch|info|done STEP_4_5 gen=4",
     "@TS@|PR-REVIEW|pr-review|waiting|Agent launched \u2014 Review the PR for code quality and correctness",
     "@TS@|META|model|info|{\"phase\":\"PR-REVIEW\",\"model\":\"unknown\"}",

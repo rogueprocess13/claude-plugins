@@ -12868,7 +12868,7 @@ class Supervisor:
 
     def _plan_review_open_bracket(self, tid, table, log_file, round_no, env):
         """Write the reviewer's `|waiting|` line, the bracket `plan-review.sh
-        done` closes. The one bracket fleetd opens. A failed write is a
+        done` closes. A failed write is a
         warning: `done` then opens the bracket late itself."""
         spawn = (table.get('STEP_2_2') or {}).get('spawn') or {}
         try:
@@ -13426,6 +13426,26 @@ class Supervisor:
         # anchor and record from this reap.
         result = self._review_post_spawn_gate(tid, step_id, post, result,
                                               log_file, bracket_lines)
+        result = self._verify_post_spawn_gate(
+            tid, step_id, post, result, log_file, bracket_lines)
+        if (step_id in _phase_mod.VERIFY_BRACKET_STEPS
+                and _phase_mod.verify_terminal_outcome(result) is not None):
+            # fleetd closes the bracket it opened, at every reap. A failed
+            # attempt must be in the log, or the verify cap never sees it
+            # and the retry has no end; so count again afterwards.
+            self._write_verify_terminal_locked(
+                tid, step_id, table, result, log_file, hb_log_file, env_file)
+            all_lines = _read_lines()
+            counters = self._loop_counters(tid, all_lines, log_file)
+            bracket_lines = _bracket_lines(log_file, offset, all_lines)
+            if (result.result != 'done'
+                    and not _phase_mod.verify_bracket_failed(bracket_lines)):
+                self._act_on_next_step_locked(
+                    tid, _phase_mod._terminal(
+                        1, '', 'VERIFY terminal line not written'),
+                    table, log_file, hb_log_file, env_file, reason,
+                    counters, step_from=step_id)
+                return
 
         if step_id in _phase_mod.REVIEW_TERMINAL_STEPS:
             # fleetd writes these two terminals itself; the merge check and
@@ -13686,16 +13706,24 @@ class Supervisor:
         post-spawn's anchor for this spawn still comes last in it, and the
         merge also needs the `done|OK` terminal fleetd classifies from this
         spawn's own lines, so an earlier review's verdict never merges.
-        Returns True when the line was written."""
+        Returns True when the line was written.
+
+        A STEP_4_5 spawn gets its `VERIFY|verify|waiting|` line here too. It
+        is the boundary between two attempts that `VERIFY_ATTEMPTS` counts
+        by. Not written: the fail line of this attempt, which fleetd writes
+        at the reap, then falls into the attempt before it, so the count is
+        lower by one at most and never reset."""
         try:
             table = table or _phase_mod.DispatchTable.load()
             spawn = (table.get(step_id) or {}).get('spawn') or {}
             ctx = self._post_dispatch_ctx(
                 tid, {'log_file': log_file, 'hb_log_file': hb_log_file,
                       'env_file': env_file})
+            verify = step_id in _phase_mod.VERIFY_BRACKET_STEPS
             _phase_mod.phase_bracket_open(
-                spawn.get('phase') or 'PR-REVIEW',
-                spawn.get('step') or 'pr-review', tid, log_file,
+                spawn.get('phase') or ('VERIFY' if verify else 'PR-REVIEW'),
+                spawn.get('step') or ('verify' if verify else 'pr-review'),
+                tid, log_file,
                 description=spawn.get('description') or '',
                 # The model the spawn-meta names (`write_spawn_meta`): the
                 # named environment carries no ANTHROPIC_MODEL.
@@ -13753,6 +13781,81 @@ class Supervisor:
               file=sys.stderr)
         self._review_bracket_note(log_file, f'{step_id} {detail}')
         return _phase_mod.PhaseOutcome('fail', '', 'post-spawn', detail)
+
+    def _verify_post_spawn_gate(self, tid, step_id, post, result, log_file,
+                                bracket_lines=()):
+        """A VERIFY whose post-spawn did not complete at this reap is a
+        failed attempt, never a pass. Only `router-step.sh post-spawn` writes
+        the route anchor and the `META|phase-result` record after the worker
+        returned; when it failed, or completed but left no record after its
+        own anchor, a `done` could only rest on a record written before
+        post-spawn ran. `next_step` then retries IMPLEMENT against the verify
+        cap, as for any failed VERIFY. A result that already fails stays as
+        classified (a BLOCK with its hold record still holds), and so does a
+        reap that ran no post-spawn at all (`FLEET_ROUTER_STEP_SHELL` off,
+        which phase dispatch refuses at startup).
+
+        The caller writes the attempt to the log as `VERIFY|verify|fail|FAIL
+        — …` (`_write_verify_terminal_locked`), the line the manual router's
+        `spawn_agent_post` writes when post-spawn gives it no route, so
+        `VERIFY_ATTEMPTS` counts it."""
+        if (step_id != 'STEP_4_5' or post is None
+                or result.result != 'done'):
+            return result
+        if post.ok:
+            if _phase_mod.review_record_after_anchor('VERIFY', bracket_lines):
+                return result
+            why = 'left no record after its anchor'
+        else:
+            why = f'failed: {post.detail or "no detail"}'
+        detail = (f'post-spawn {why}; the verify is not passed on lines '
+                  f'written before it')
+        print(f'fleetd[{os.getpid()}]: {tid} {step_id} {detail}',
+              file=sys.stderr)
+        try:
+            text = f'{step_id} {detail}'
+            for ch in ('|', '\r', '\n'):
+                text = text.replace(ch, '/' if ch == '|' else ' ')
+            _orchestration_mod._append(
+                log_file, '|META|verify-post-spawn|warn|' + text)
+        except Exception:
+            pass
+        return _phase_mod.PhaseOutcome('fail', 'FAIL', 'post-spawn', detail)
+
+    def _write_verify_terminal_locked(self, tid, step_id, table, result,
+                                      log_file, hb_log_file, env_file):
+        """Write the `VERIFY|verify|done|` or `|fail|` line of a finished
+        STEP_4_5 from fleetd's own classification, as the manual router's
+        `spawn_agent_post` does. `VERIFY_ATTEMPTS` counts the `fail` lines,
+        and no worker step writes one, so without this line a failed verify
+        is never counted and the retry has no end. A gate-stop gets none:
+        the run ends on the gate's own line. Returns True when a line was
+        written or none is due; the caller ends the run when a `fail` is
+        not in the log afterwards."""
+        outcome = _phase_mod.verify_terminal_outcome(result)
+        if outcome is None:
+            return True
+        try:
+            spawn = ((table or {}).get(step_id) or {}).get('spawn') or {}
+            ctx = self._post_dispatch_ctx(
+                tid, {'log_file': log_file, 'hb_log_file': hb_log_file,
+                      'env_file': env_file})
+            _phase_mod.phase_terminal_write(
+                spawn.get('phase') or 'VERIFY', spawn.get('step') or 'verify',
+                outcome, log_file, hb_log_file=hb_log_file, env=ctx['env'])
+            _note_terminal(tid, spawn.get('phase') or 'VERIFY',
+                           spawn.get('step') or 'verify', outcome)
+        except Exception as exc:
+            print(f'fleetd[{os.getpid()}]: verify terminal not written for '
+                  f'{tid}/{step_id}: {exc}', file=sys.stderr)
+            try:
+                _orchestration_mod._append(
+                    log_file, f'|META|verify-terminal|warn|{step_id} '
+                              f'terminal line not written')
+            except Exception:
+                pass
+            return False
+        return True
 
     def _post_dispatch_ctx(self, tid, record):
         """The explicit `ctx` of a record's items: the ticket's own values
@@ -15758,11 +15861,12 @@ class Supervisor:
         env_file = kwargs.get('env_file', '')
         review_bracket = False
         if (_phase_mod is not None
-                and step_id in _phase_mod.REVIEW_BRACKET_STEPS
+                and step_id in _phase_mod.CONTROL_BRACKET_STEPS
                 and not bracket_open):
             # The bracket first, then the fork, as the manual router's
             # spawn_agent_pre does (#1012). Before the line count below, so
             # the `|waiting|` line is not one of the worker's own lines.
+            # VERIFY's is the attempt boundary the verify cap counts by.
             review_bracket = self._review_open_bracket(
                 tid, step_id, table, log_file, hb_log_file, env_file)
         # Captured before the fork, not after: a race where the child starts

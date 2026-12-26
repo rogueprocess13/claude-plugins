@@ -14,6 +14,8 @@ test_supervisor.py's HoldReconcilePassTest stub-and-SystemExit pattern to
 prove the ENABLE gate at the run_observe call site itself.
 """
 
+import contextlib
+import io
 import json
 import os
 import stat
@@ -127,6 +129,62 @@ class FirstDrainTest(unittest.TestCase):
         self._emit('T-N', 'gate-released', '{"provenance":"human"}')
         self.assertTrue(self._drain('T-N'))
         self.assertEqual(self._audit_seqs('T-N'), [1, 2])
+
+    def test_a_new_outbox_under_an_old_cursor_projects_again(self):
+        """The outbox was removed and started again at seq 1 while the
+        cursor still stands at the old tail: the board starts again at the
+        origin `emit_event` reset, as the bash drain does."""
+        # The fixture driver leaves out a seq it has seen, so this case
+        # has its own driver, which lists every call.
+        driver_dir = self.ws / 'drivers'
+        driver_dir.mkdir()
+        applied = self.ws / 'applied.txt'
+        script = driver_dir / 'jsonl-audit.sh'
+        script.write_text('#!/usr/bin/env bash\n'
+                          f'echo "$4 $3" >>"{applied}"\n')
+        script.chmod(script.stat().st_mode | stat.S_IEXEC)
+
+        def drain():
+            return pusher.drain_ticket(
+                'T-RS', log_dir=self.ws, lib_dir=TICKET_AUTO_LIB,
+                driver_dir_override=driver_dir, drivers=['jsonl-audit'])
+
+        for n in range(3):
+            self._emit('T-RS', 'gate-held', '{"reason":"a"}')
+        self.assertTrue(drain())
+        (self.ws / 'T-RS-outbox.jsonl').unlink()
+        self._emit('T-RS', 'gate-released', '{"provenance":"human"}')
+        self.assertTrue(drain())
+        want = ['1 gate-held', '2 gate-held', '3 gate-held',
+                '1 gate-released']
+        self.assertEqual(applied.read_text().splitlines(), want)
+        cursor = json.loads((self.ws / '.T-RS-cursor-jsonl-audit.json')
+                            .read_text())
+        self.assertEqual(cursor['seq'], 1)
+        # Nothing is applied twice by a further pass.
+        self.assertTrue(drain())
+        self.assertEqual(applied.read_text().splitlines(), want)
+
+    def test_a_shorter_outbox_with_no_origin_applies_nothing_again(self):
+        _write_outbox(self.ws, 'T-RT', [('gate-held', {})] * 2, legacy=True)
+        (self.ws / '.T-RT-cursor-jsonl-audit.json').write_text(json.dumps(
+            {'tid': 'T-RT', 'board_id': 'jsonl-audit', 'seq': 12,
+             'attempts': 0, 'updated_at': 'x'}))
+        self.assertTrue(self._drain('T-RT'))
+        self.assertEqual(self._audit_seqs('T-RT'), [])
+        cursor = json.loads((self.ws / '.T-RT-cursor-jsonl-audit.json')
+                            .read_text())
+        self.assertEqual(cursor['seq'], 2)
+
+    def test_an_outbox_that_cannot_be_read_keeps_the_cursor(self):
+        (self.ws / '.T-RU-cursor-jsonl-audit.json').write_text(json.dumps(
+            {'tid': 'T-RU', 'board_id': 'jsonl-audit', 'seq': 12,
+             'attempts': 0, 'updated_at': 'x'}))
+        (self.ws / 'T-RU-outbox.jsonl').write_text('not json\n')
+        self.assertTrue(self._drain('T-RU'))
+        cursor = json.loads((self.ws / '.T-RU-cursor-jsonl-audit.json')
+                            .read_text())
+        self.assertEqual(cursor['seq'], 12)
 
     def test_idle_legacy_ticket_dispatches_nothing(self):
         _write_outbox(self.ws, 'T-L', [('gate-held', {})] * 6, legacy=True)
@@ -319,6 +377,60 @@ class DeadLetterTest(unittest.TestCase):
         cursor = json.loads(cursor_file.read_text())
         self.assertEqual(cursor['seq'], 1)
         self.assertEqual(cursor['attempts'], 0)
+
+    def _drains_until_dead_letter(self, tid, limit=8):
+        """Failed drains of one entry with no `max_attempts` given, as
+        production calls it: how many it took to dead-letter (None: more
+        than `limit`)."""
+        self._always_failing_driver()
+        _write_outbox(self.ws, tid, [('gate-held', {})])
+        log_file = self.ws / f'{tid}-pipeline.log'
+        with mock.patch.object(pusher, '_notify_stalled'):
+            for n in range(1, limit + 1):
+                pusher.drain_ticket(
+                    tid, log_dir=self.ws, lib_dir=TICKET_AUTO_LIB,
+                    driver_dir_override=self.driver_dir, drivers=['linear'],
+                    fleet_lib_dir=str(self.ws), state_dir=str(self.ws))
+                if (log_file.is_file() and 'META|board-dead-letter|warn|seq=1'
+                        in log_file.read_text()):
+                    return n
+        return None
+
+    def test_the_setting_is_the_cap_when_no_cap_is_passed(self):
+        with mock.patch.dict(os.environ, {'FLEET_BOARD_MAX_ATTEMPTS': '2'}):
+            self.assertEqual(self._drains_until_dead_letter('T-DL4'), 2)
+
+    def test_the_cap_is_five_when_the_setting_is_unset(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop('FLEET_BOARD_MAX_ATTEMPTS', None)
+            self.assertEqual(self._drains_until_dead_letter('T-DL5'), 5)
+            self.assertEqual(pusher.DEFAULT_MAX_ATTEMPTS, 5)
+
+    def test_a_value_that_is_no_count_reads_as_five(self):
+        """The same rule as outbox-drain.sh: only digits, above 0."""
+        for value in ('abc', '0', '-3', '1.5', '2 x'):
+            with self.subTest(value=value), mock.patch.dict(
+                    os.environ, {'FLEET_BOARD_MAX_ATTEMPTS': value}):
+                pusher._bad_cap_said.clear()
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    got = self._drains_until_dead_letter(
+                        'T-DL-' + str(abs(hash(value)) % 10 ** 6))
+                self.assertEqual(got, 5)
+                self.assertEqual(
+                    err.getvalue().count('FLEET_BOARD_MAX_ATTEMPTS'), 1,
+                    err.getvalue())
+
+    def test_blanks_around_the_number_are_left_out(self):
+        with mock.patch.dict(os.environ, {'FLEET_BOARD_MAX_ATTEMPTS': ' 2 '}):
+            self.assertEqual(self._drains_until_dead_letter('T-DL6'), 2)
+
+    def test_an_empty_setting_is_five_with_no_message(self):
+        with mock.patch.dict(os.environ, {'FLEET_BOARD_MAX_ATTEMPTS': ''}):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(pusher.board_max_attempts(), 5)
+            self.assertEqual(err.getvalue(), '')
 
     def test_success_after_failures_resets_attempts(self):
         script = self.driver_dir / 'linear.sh'

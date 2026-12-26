@@ -45,6 +45,26 @@ _write_cursor() {
     >"${ws}/.${tid}-cursor-${board}.json"
 }
 
+# ── A cursor above a new outbox (the outbox was removed and started again
+# at seq 1): the position is the origin sidecar, as board-cursor.sh reads
+# it, so the new record that waits is reported ────────────────────────────
+test_cursor_above_a_new_outbox_is_reported() {
+  local ws sev rc=0
+  ws=$(_setup_workspace)
+  _outbox_entry "$ws" "CRE-9" 1 "gate-held" "2020-01-01T00:00:00Z"
+  _write_cursor "$ws" "CRE-9" "linear" 12
+  printf '{"tid":"CRE-9","origin_seq":0,"created_at":"x","kind":"new"}' \
+    >"$ws/.CRE-9-outbox-origin.json"
+  sev=$(FLEET_OUTBOX_STALE_THRESHOLD_SECS=3600 detect_outbox_staleness "CRE-9" "$ws")
+  [ "$sev" = "1" ] || rc=1
+  # With no origin sidecar the start is the tail: nothing waits.
+  rm -f "$ws/.CRE-9-outbox-origin.json"
+  sev=$(FLEET_OUTBOX_STALE_THRESHOLD_SECS=3600 detect_outbox_staleness "CRE-9" "$ws")
+  [ "$sev" = "0" ] || rc=1
+  rm -rf "$ws"
+  return $rc
+}
+
 # ── 8.3 a ticket with a long-undrained entry is flagged at severity 1 ──────
 test_stale_undrained_entry_flags_severity_1() {
   local ws
@@ -208,6 +228,7 @@ _run "recent undrained entry is not flagged" test_recent_undrained_entry_not_fla
 _run "no outbox file is not flagged" test_no_outbox_file_not_flagged
 _run "8.5 never exceeds severity 1 regardless of age" test_never_exceeds_severity_1_regardless_of_age
 _run "multi-board: one stale board still caps at severity 1" test_multi_board_max_severity_still_capped_at_1
+_run "a cursor above a new outbox: the waiting record is reported" test_cursor_above_a_new_outbox_is_reported
 _run "dead-lettered entry flags severity 1 (lost, not pending)" test_dead_lettered_entry_flags_severity_1
 
 _run "split: the control cursor is the position" test_split_reads_the_control_cursor

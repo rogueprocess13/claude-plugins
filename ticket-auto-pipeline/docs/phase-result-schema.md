@@ -253,16 +253,17 @@ verifiable or caller-owned, and a self-reported field would be strictly weaker. 
 contract's job is to make the *agent's verdict* machine-readable, not to become the single
 source for decisions that already have better sources.
 
-## Consumer fallback
+## Consumer rule: no usable claim fails closed
 
-A consumer that routes on phase results and meets an absent or `UNKNOWN` claim **SHALL**
-fall back to the whole-run classification produced by `fleet_ticket_terminal_state`
-(`fleet-controller/lib/fleet-reconcile.sh`), and **SHALL NOT** synthesize a verdict,
-infer one from adjacent log lines, or read a missing claim as either success or failure.
+A consumer that meets an absent, malformed or `UNKNOWN` claim **SHALL NOT** synthesize a
+verdict, infer one from adjacent log lines, or read it as success. Both fail closed:
 
-Emission depends on an agent following a prompt instruction, and no deterministic check
-can observe whether it did. Per-phase data is an enhancement over whole-run data, never a
-replacement that fails closed. See `pipeline-log-format.md` § `phase-result`.
+- `lib/phase-route.sh` (the manual router): `fail` for a VERIFY with no usable record,
+  `BLOCK` for a PR review with none.
+- fleetd's `classify_phase`: `fail` for a loop-bearing phase with no usable verdict,
+  whatever its exit code, with no fallback to `fleet_ticket_terminal_state`.
+
+A missing claim is never a pass. See `pipeline-log-format.md` § `phase-result`.
 
 ## Exit Codes
 

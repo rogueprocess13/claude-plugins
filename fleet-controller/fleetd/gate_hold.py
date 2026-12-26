@@ -266,6 +266,22 @@ def _run_gate_probe(tid, mode, hb_log_file='', lib_dir=None, timeout=120,
     return code, lines
 
 
+_GATE_STOP_CODE_RE = re.compile(r'[A-Z][A-Z0-9_]*\Z')
+
+
+def _probe_gate_stop_code(lines):
+    """The code of the last `META|gate-stop|fail|` line a gate probe added:
+    the text before ` — `, when it is a plain code (`[A-Z][A-Z0-9_]*`). ''
+    when there is no such line or its text is no code; the supervisor then
+    writes its generic code."""
+    for line in reversed(lines or []):
+        fields = line.split('|', 4)
+        if len(fields) == 5 and fields[1:4] == ['META', 'gate-stop', 'fail']:
+            code = fields[4].split(' — ', 1)[0].strip()
+            return code if _GATE_STOP_CODE_RE.match(code) else ''
+    return ''
+
+
 def gate_stop_marker_msg(code, hold_id):
     """The MSG field of the supervisor's `META|gate-stop|fail|` line for a
     reconcile gate-stop. `CODE — hold <hold_id>`: the code stays the prefix
@@ -477,9 +493,12 @@ def _reconcile_gate_hold(table, tid, cycle, position, hold_id,
             f'{position or "the start"}', hold_id, hold_generation)
 
     if exit_code == GATE_ENTRY_STOP:
-        # The gate wrote its own reason; those lines are the record.
+        # The gate wrote its own reason; those lines are the record. Its
+        # code goes on the decision, so the supervisor's marker and the
+        # notice name it and not a generic one.
         _append(log_file, lines)
-        return GateHoldDecision(GATE_STOP, tid, cycle, exit_code, '', position,
+        return GateHoldDecision(GATE_STOP, tid, cycle, exit_code,
+                                _probe_gate_stop_code(lines), position,
                                 f'{gate_name} returned a structural failure',
                                 hold_id, hold_generation)
 
@@ -490,10 +509,13 @@ def _reconcile_gate_hold(table, tid, cycle, position, hold_id,
         # on a human who has not looked yet, and could take days — the
         # "deliberately silent" design below is correct for those. This one
         # is waiting on the tracker itself, and gate-check.sh's own bash-side
-        # retry cap (GATE_FETCH_MAX_ATTEMPTS) cannot see across separate
-        # reconcile probes, since each runs against a fresh scratch log by
-        # design (see the module docstring's "poll that changes nothing
-        # writes nothing"). Without a cap here, a persistent tracker outage
+        # retry cap (GATE_FETCH_MAX_ATTEMPTS) does not count separate
+        # reconcile probes: each runs against a scratch copy of the real
+        # log, and the line the gate adds there is not carried over (see
+        # the module docstring's "poll that changes nothing writes
+        # nothing"). The copy does hold the `gate-fetch-fail` lines of
+        # earlier runs, so with enough of those the gate stops by itself
+        # (exit 2, below). Without a cap here, a persistent tracker outage
         # would hold and silently re-probe forever instead of eventually
         # gate-stopping — the same silent-hold failure shape as the CRE-9
         # 160-hour incident, just with a different root cause.
@@ -767,14 +789,21 @@ def _is_gate_fetch_failure_hold(lines):
 
 
 def gate_fetch_hold_max_attempts():
-    """`FLEET_GATE_FETCH_MAX_ATTEMPTS` — cap on consecutive reconcile probes
-    that may find the same tracker-read-failure-policy hold still failing
-    before this reconciler gate-stops it itself. Mirrors
+    """`FLEET_GATE_FETCH_MAX_ATTEMPTS` — cap on the failed probes of one
+    hold: how many reconcile probes may find the same
+    tracker-read-failure-policy hold still failing before this reconciler
+    gate-stops it itself. The count is per hold and is not reset by a probe
+    in between that read the tracker (`note_fetch_probe`). Mirrors
     `GATE_FETCH_MAX_ATTEMPTS` (gate-check.sh's own default of 3 for the
     router's direct/resumed dispatch), but is a separate counter enforced
-    over a separate mechanism — this one covers the reconcile-probe path,
-    which gate-check.sh's bash-side counter cannot see across (each probe
-    runs against a fresh scratch log).
+    over a separate mechanism — this one covers the reconcile-probe path.
+    gate-check.sh's bash-side counter does not count the probes: a probe
+    runs against a scratch copy of the real log, and the `gate-fetch-fail`
+    line the gate adds there is not carried over. It does count the
+    `gate-fetch-fail` lines earlier runs left in the real log, since the
+    copy holds them: with two or more of those (at the default cap of 3)
+    the gate itself answers a failed read in a probe with gate-stop
+    `LINEAR_FETCH_FAILED` at once, and a person resumes the ticket.
     """
     raw = os.environ.get('FLEET_GATE_FETCH_MAX_ATTEMPTS', '3')
     try:
@@ -983,6 +1012,11 @@ def probe_human_answer(tid, hold_id, held_at, lib_dir=None, timeout=30,
     exhaust attempts and gate-stop a ticket over an outage rather than a
     silence (design.md D4).
 
+    A comment with no author id (no `user`, or a `user` whose `id` is not
+    a non-empty string) has no tracker user behind it and never counts,
+    with the setting below off or on; the `NOT_ANSWERED` detail says so. A
+    `user` that is no object is an unparseable response.
+
     `accept_key_owner` (default: `hold_accept_key_owner()`, off): a comment
     by the bot identity also counts, unless it opens with
     `HOLD_REQUEST_PREFIX` (fleetd's own request quotes the hold id). The
@@ -1040,6 +1074,12 @@ def probe_human_answer(tid, hold_id, held_at, lib_dir=None, timeout=30,
         return UNAVAILABLE, 'get_comments did not return an array'
 
     for c in comments:
+        if isinstance(c, dict) and c.get('user') is not None \
+                and not isinstance(c.get('user'), dict):
+            return UNAVAILABLE, ('get_comments returned a comment whose '
+                                 'user is no object')
+    no_author = 0
+    for c in comments:
         if not isinstance(c, dict):
             continue
         created_at = c.get('createdAt') or ''
@@ -1049,6 +1089,12 @@ def probe_human_answer(tid, hold_id, held_at, lib_dir=None, timeout=30,
         # (fleetd-stamped, no millis) and createdAt (Linear, with millis)
         # share the same zero-padded, 'Z'-suffixed shape.
         if held_at and created_at <= held_at:
+            continue
+        if not isinstance(author_id, str) or not author_id:
+            # No tracker user behind the comment: not a user that is not
+            # the bot identity, so it never counts, whatever the setting.
+            if isinstance(body, str) and hold_id and hold_id in body:
+                no_author += 1
             continue
         by_key_owner = author_id == bot_id
         if by_key_owner and not accept_key_owner:
@@ -1062,6 +1108,10 @@ def probe_human_answer(tid, hold_id, held_at, lib_dir=None, timeout=30,
             return ANSWERED, (f'answered by key owner {author_id!r} at '
                               f'{created_at} (FLEET_HOLD_ACCEPT_KEY_OWNER)')
         return ANSWERED, f'answered by {author_id!r} at {created_at}'
+    if no_author:
+        return NOT_ANSWERED, (f'no qualifying comment found ({no_author} '
+                              f'comment(s) that quote the hold have no '
+                              f'author id and never count)')
     return NOT_ANSWERED, 'no qualifying comment found'
 
 
