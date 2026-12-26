@@ -1,6 +1,6 @@
 # Skill Reference
 
-The ticket-auto-pipeline ships 25 skills that automate the full Linear ticket lifecycle — from investigation through implementation, verification, and merge. **Pipeline Skills** form the core end-to-end workflow driven by `/ticket-auto`. **Support Skills** provide targeted utilities that can be called independently or are invoked internally by the pipeline.
+The ticket-auto-pipeline ships 27 documented skills that automate the full Linear ticket lifecycle — from investigation through implementation, verification, and merge. **Pipeline Skills** form the core end-to-end workflow driven by `/ticket-auto`. **Support Skills** provide targeted utilities that can be called independently or are invoked internally by the pipeline.
 
 ## Pipeline Skills
 
@@ -25,8 +25,6 @@ The ticket-auto-pipeline ships 25 skills that automate the full Linear ticket li
 | [nav-hints](nav-hints.md) | Click-by-click navigation paths for Playwright browser sessions |
 | [ticket-audit](ticket-audit.md) | Cross-ticket audit — detects duplicates, overlaps, stale tickets, and split candidates |
 | [ticket-audit-exec](ticket-audit-exec.md) | Two-phase apply agent for audit recommendation checklists |
-| [ticket-batch-appraise](ticket-batch-appraise.md) | Parallel appraisal and artifact creation for multiple tickets at once |
-| [ticket-batch-verify](ticket-batch-verify.md) | Parallel Playwright UAT verification across multiple tickets |
 | [ticket-cancel](ticket-cancel.md) | Retires a ticket nobody will finish: `cancel` trigger, log record, board projection |
 | [ticket-critique](ticket-critique.md) | Validates ticket completeness before implementation begins |
 | [ticket-detect-resume](ticket-detect-resume.md) | *(Private)* Reads pipeline log to find crash recovery restart point |

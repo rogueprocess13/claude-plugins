@@ -34,8 +34,9 @@ expect() {
 }
 
 FF=fleet-controller/lib/tests/test-fleet-features.sh
-# DD also carries test-plugin-requires.sh, which sorts directly after it.
-DD="ticket-auto-pipeline/lib/tests/test-diagram-drift.sh ticket-auto-pipeline/lib/tests/test-plugin-requires.sh"
+# DD is test-plugin-requires.sh alone since the diagram drift test was
+# deleted with the diagrams (plugin-repo-split task 2.26).
+DD="ticket-auto-pipeline/lib/tests/test-plugin-requires.sh"
 SR=ticket-auto-pipeline/lib/tests/test-skill-references.sh
 TC=ticket-auto-pipeline/lib/tests/test-ticket-create.sh
 AT=ticket-auto-pipeline/lib/tests/test-agent-tool-coverage.sh
@@ -46,7 +47,7 @@ ER="scripts/tests/test-bash-worker-reads.sh scripts/tests/test-check-eval-stamp.
 # What a grill-me change selects inside ticket-auto-pipeline (GRILL_TAP) and
 # everything a ticket-planner change selects (PLANNER): the scans plus the
 # single test files outside the plugin that read its files.
-GRILL_TAP="ticket-auto-pipeline/lib/tests/test-diagram-drift.sh $LS ticket-auto-pipeline/lib/tests/test-plugin-requires.sh $SR"
+GRILL_TAP="$LS ticket-auto-pipeline/lib/tests/test-plugin-requires.sh $SR"
 PLANNER="$FF scripts/tests/test-bash-worker-reads.sh scripts/tests/test-check-eval-stamp.sh $CS $EG scripts/tests/test-eval-render.sh scripts/tests/test-no-eval-source.sh scripts/tests/test-plugin-update-e2e.sh scripts/tests/test-shared-copies.sh $AT $GRILL_TAP $TC ticket-planner/"
 
 echo "=== one changed path ==="

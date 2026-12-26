@@ -6,7 +6,7 @@ allowed-tools: Bash
 
 # Fleet Controller Environment Check
 
-Validates everything fleet-controller and `fleetd` need to run: Linear API access, `REPOS_ROOT`, the worker spawn command, and required CLI tools. Deliberately smaller than `/ticket-env-check` — fleet-controller is bash-only with no Claude agents, so token-tracker hooks, spawn permissions, `UAT_URL`, `LOCAL_URL`, and `BE_TEST_CMD` (all ticket-auto concerns) don't apply here.
+Validates everything fleet-controller and `fleetd` need to run: Linear API access, `REPOS_ROOT`, the worker spawn command, and required CLI tools. Deliberately smaller than `/ticket-env-check` — fleetd and its scripts use no model, so token-tracker hooks, spawn permissions, `UAT_URL`, `LOCAL_URL`, and `BE_TEST_CMD` (all ticket-auto concerns) don't apply here.
 
 ## Usage
 

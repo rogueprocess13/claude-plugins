@@ -2,9 +2,11 @@
 # fleet-env-check — validates env vars, CLAUDE.md fields, and CLI tools required
 # by fleet-controller (fleetd + fleet-detect/dispatch/intervene/feedback).
 #
-# Deliberately smaller than ticket-auto-pipeline/lib/env-check.sh — fleet-controller
-# is bash-only with no Claude agents, so hooks/spawn-permission/UAT_URL/LOCAL_URL
-# checks (ticket-auto concerns) do not apply here.
+# Deliberately smaller than ticket-auto-pipeline/lib/env-check.sh — fleetd and
+# the fleet scripts use no model, so hooks/spawn-permission/UAT_URL/LOCAL_URL
+# checks (ticket-auto concerns) do not apply here. The one skill that starts
+# Claude agents, ticket-batch-verify, runs the pipeline's ticket-verify: what
+# it needs is checked by the pipeline's own /ticket-env-check.
 #
 # Output: pipe-delimited rows between ---BEGIN_VARS--- / ---END_VARS---
 # Format: NAME|STATUS|VALUE|LOCATION|NOTE

@@ -7,6 +7,8 @@ description: Parallel UAT verification for multiple Linear tickets. Spawns one a
 
 You have been given one or more ticket IDs as the argument. Execute all tickets in parallel — each ticket gets its own agent that runs the full verify sequence on UAT. Report a summary when all are done.
 
+**Needs the `ticket-auto-pipeline` plugin.** Each agent runs that plugin's `ticket-verify` skill, and the `flow-run.sh` calls below are its synced scripts. If `/ticket-auto-pipeline:ticket-verify` is not an available skill, stop and tell the user to install `ticket-auto-pipeline`.
+
 **Credentials:** Each agent auto-derives the test user from its ticket description (ticket-verify Step 1b5). The UAT password comes from `UAT_TEST_PASSWORD` (env or project CLAUDE.md field) — never a built-in default, and never echoed. No `--user`/`--password` flags needed. If a ticket lacks a user email in its description, the agent posts a comment asking for one and reports FAIL.
 
 ## Guard — Verify working directory
@@ -76,7 +78,7 @@ Agent prompt template (fill `{TICKET-ID}` per agent):
 ```
 Verify ticket {TICKET-ID} on UAT. Run:
 
-/ticket-verify --env uat --from-auto {TICKET-ID}
+/ticket-auto-pipeline:ticket-verify --env uat --from-auto {TICKET-ID}
 
 Follow the ticket-verify skill exactly. --from-auto means:
 - No user prompts — never ask questions
@@ -164,7 +166,7 @@ Post the agent's findings to Linear as a comment on the ticket. Use the agent's 
 
 {agent's failure evidence}
 
-**Next step:** Run `/ticket-verify --env uat {TICKET-ID}` interactively to diagnose.
+**Next step:** Run `/ticket-auto-pipeline:ticket-verify --env uat {TICKET-ID}` interactively to diagnose.
 ```
 
 Then fire `uat-fail` through `lib/flow-run.sh` to move back to Ready:

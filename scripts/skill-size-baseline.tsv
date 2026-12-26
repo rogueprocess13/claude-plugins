@@ -1,6 +1,7 @@
 fleet-controller/skills/fleet-controller/SKILL.md	9257	145
-fleet-controller/skills/fleet-env-check/SKILL.md	4151	60
+fleet-controller/skills/fleet-env-check/SKILL.md	4135	60
 fleet-controller/skills/fleet-features/SKILL.md	5462	55
+fleet-controller/skills/ticket-batch-verify/SKILL.md	9706	209
 grill-me/skills/grill-me/SKILL.md	14427	282
 # allow-growth: seam-gate-safety G6 — the agent must know a format retry reads no file and changes no finding, code, quote or verdict (0.120.0)
 # allow-growth: sourced UNSTATED_DEPENDENCY rule (planner-draft-blocker-context)
@@ -78,8 +79,6 @@ ticket-auto-pipeline/skills/ticket-audit/SKILL.md	14719	301
 # allow-growth: #865 — STEP_4_5 env-blocked branch: an env stop halts for a person, never re-implements (+350 bytes, 0.178.0)
 # allow-growth: merge-at-reviewed-commit — the Auto-merge logic exit-5 route to a new PR review (rereview.sh) and the STEP_6 rerun for CHECKS_PENDING (+1,097 bytes, 0.226.0)
 ticket-auto-pipeline/skills/ticket-auto/SKILL.md	41953	745
-ticket-auto-pipeline/skills/ticket-batch-appraise/SKILL.md	4821	134
-ticket-auto-pipeline/skills/ticket-batch-verify/SKILL.md	9381	207
 ticket-auto-pipeline/skills/ticket-cancel/SKILL.md	2076	30
 # allow-growth: #858 — the template sections list names ## Design reference and its none form (+78 bytes, 0.179.0)
 ticket-auto-pipeline/skills/ticket-create/SKILL.md	6858	71

@@ -12,9 +12,9 @@ Four installable plugins. Install only what you need — they work standalone an
 
 | Plugin | Version | What it does |
 |--------|---------|--------------|
-| [`ticket-auto-pipeline`](ticket-auto-pipeline/README.md) | 0.230.15 | **The core.** Takes a Linear ticket and appraises, implements, verifies, and merges it with zero user input. 20+ slash commands, state-machine flow control, deterministic safety gates. |
-| [`ticket-planner`](ticket-planner/README.md) | 0.97.4 | **Upstream of the core.** Turns a one-sentence business idea into dependency-ordered, ready-to-execute tickets across 11 planning phases. Supports grill-me validated intent files as optional pre-flight gate. |
-| [`fleet-controller`](fleet-controller/README.md) | 0.147.0 | **Above the core.** Dispatches planned tickets, monitors every running pipeline via 19 detection engines, kills and restarts stuck runs, feeds results back to the planner. Bash-only. |
+| [`ticket-auto-pipeline`](ticket-auto-pipeline/README.md) | 0.232.0 | **The core.** Takes a Linear ticket and appraises, implements, verifies, and merges it with zero user input. 20+ slash commands, state-machine flow control, deterministic safety gates. |
+| [`ticket-planner`](ticket-planner/README.md) | 0.97.5 | **Upstream of the core.** Turns a one-sentence business idea into dependency-ordered, ready-to-execute tickets across 11 planning phases. Supports grill-me validated intent files as optional pre-flight gate. |
+| [`fleet-controller`](fleet-controller/README.md) | 0.149.0 | **Above the core.** Dispatches planned tickets, monitors every running pipeline via 19 detection engines, kills and restarts stuck runs, feeds results back to the planner. Detection and intervention use no model; one skill (`ticket-batch-verify`) starts Claude agents to verify tickets on UAT. |
 | [`grill-me`](grill-me/README.md) | 0.9.1 | **Before the core.** Pre-work readiness gate — assesses ideas against profile-driven dimensions, asks ranked clarification questions, and produces tamper-evident sealed Validated Business Intent documents. |
 
 ---
@@ -267,8 +267,6 @@ Backlog → Todo → Approve → Ready → Review → UAT → Done
 ```
 
 Two rework loops exist: failed PR review and failed verification both send the ticket back to `Ready` for another pass (capped at 3 attempts each). **Safety gates** halt the run on structural failures — missing artifacts, revoked approvals, unparseable verdicts — each emitting a diagnosable code like `EXEC_NO_ARTIFACT`. See the [gate-stop code table](ticket-auto-pipeline/README.md#gate-stop-codes) for what each one means and how to fix it.
-
-Interactive diagrams (open locally in a browser): [ticket-auto pipeline](docs/ticket-auto-pipeline-diagram.html) · [planner pipeline](docs/ticket-planner-pipeline-diagram.html)
 
 ---
 

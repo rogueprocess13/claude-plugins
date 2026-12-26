@@ -15,8 +15,11 @@
 # are compared with the plugin's skill names.
 #
 # Also reported: SKILL_SHADOW_RETIRED, former names of marketplace skills
-# (ticket-fleet-controller, now fleet-controller:fleet-controller). Such a copy
-# shadows nothing by name, but it is an old duplicate that still loads.
+# (ticket-fleet-controller, now fleet-controller:fleet-controller;
+# ticket-batch-appraise, deleted; ticket-batch-verify, now
+# fleet-controller:ticket-batch-verify). Such a copy shadows nothing of this
+# plugin by name, but it is an old duplicate that still loads, and an old
+# ticket-batch-verify would run in place of fleet-controller's.
 #
 # app-knowledge gets no exemption. Its project data lives in
 # {TICKETS_ROOT}/app-knowledge.md; a ~/.claude/skills/app-knowledge/SKILL.md is
@@ -45,7 +48,7 @@
 # No set -e at file scope: env-check.sh and the hook source this.
 
 _SS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SKILL_SHADOW_RETIRED="ticket-fleet-controller"
+SKILL_SHADOW_RETIRED="ticket-fleet-controller ticket-batch-appraise ticket-batch-verify"
 
 _skill_shadow_name_of() {
   local f="$1" n

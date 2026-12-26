@@ -3637,6 +3637,18 @@ Why: some of a project's repositories have the branches `local`, `demo`, `uat` a
 
 ---
 
+## Step 42 — After the repository split: make the diagrams again, with their drift gate — added 2026-12-26, waits for the split
+
+Why: both interactive diagrams were deleted before the split (openspec change `plugin-repo-split`, decision 0.3 and task 2.26; pipeline 0.232.0), because the planner diagram is paid material and both were served from this repository's GitHub Pages. The gate that held the pipeline diagram to `workflow.json` went with them. Until this step is done, nothing checks a drawing against `workflow.json`.
+
+- [ ] Owner: turn GitHub Pages off for this repository (task 2.27). The deleted pages stay served until then.
+- [ ] Make the pipeline diagram again in the public repository, drawn from a `workflow-triggers` JSON block as before, and serve it from that repository's Pages.
+- [ ] Bring the gate back with it: `ticket-auto-pipeline/skills/ticket-flow/check-diagram-drift.py` in `make check-generated`, `ticket-auto-pipeline/lib/tests/test-diagram-drift.sh` in the Makefile and in `ANY_PLUGIN` of `scripts/select-tests.sh` (and `scripts/tests/test-select-tests.sh`), the two paragraphs in the root and pipeline `CLAUDE.md`. All are in git history before pipeline 0.232.0. The "docs do not teach approval by label" check stays where it is now, in `test-ticket-approve.sh`.
+- [ ] Decide where the planner diagram lives (it is no longer public), then restore the links in `ticket-planner/CLAUDE.md` and `ticket-planner/docs/README.md`.
+- [ ] `docs/index.html` and `docs/ticket-pipeline-animation.html` were left in place; the index now only says the diagrams are gone. Remove or rewrite both when Pages is settled.
+
+---
+
 ## Step 39 — Every pipeline merge is tied to the commit the review read — added 2026-12-24; openspec change `merge-at-reviewed-commit` written 2026-12-24 (slices A–F); owner chose D1 option A; MERGED 2026-12-24 (PR #1097, 33759da6, pipeline 0.226.0, fleet 0.142.0); task 6.8, the strict release, in PR #1112 (pipeline 0.230.0, fleet 0.146.0). Left: the owner's live check
 
 Why: a security review of Step 38 found that, for a pull request in one repository, nothing records which commit the review agent read. Only a ticket with pull requests in several repositories gets `META|pr-reviewed|info|<repo>#<n> <commit> <base>` (`pr-set.sh diff --record`), and `pr-set-merge.sh` then merges only that commit. Every other merge (`auto-merge.sh`, `pr-merge-gate.sh`, fleetd `run_auto_merge`) is tied at most to the live head with green CI. A commit pushed after the review passed is merged unreviewed. This was true before Step 38, and Step 38 widens it to complex epic children. Step 38 documents it as a known limit.
