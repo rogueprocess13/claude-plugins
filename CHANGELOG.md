@@ -17,6 +17,16 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.230.15 (2026-12-26)
+
+fleet-controller 0.146.14. The merge rule reads a ticket's environment from fleetd's own record.
+
+- **A ticket for an environment branch waits for a person's merge even when a worker's files no longer say so.** The rule asked the env file, the ticket manifest and the log, which a worker can write. With `FLEET_CONTROL_FACTS` on, fleetd's own branch record is now asked first, and any environment there or in the other sources blocks a pipeline merge. An empty record never hides the others.
+- **Both copies of the rule read it.** fleetd's merge takes it from the ledger; `branch-resolve.sh` takes it from the new line `CONTROL_TICKET_ENV` of the ticket's facts file, so a review worker's merge gives the same answer.
+- **`FLEET_CONTROL_FACTS` now needs ticket-auto-pipeline 0.230.15.** fleetd refuses to start with the setting on and an older pipeline. Update both plugins together.
+
+With the setting off (the default) nothing changes. A ticket whose record was made from a log line with no `env=` has no recorded environment, and is judged by the other sources as before. A ticket that runs again after it finished gets a new record, read from the log at that start.
+
 ## 0.230.14 (2026-12-26)
 
 ticket-planner 0.97.4. A worker can no longer release a ticket that is held for missing information.

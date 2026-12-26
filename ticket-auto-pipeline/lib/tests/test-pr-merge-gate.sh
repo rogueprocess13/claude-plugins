@@ -1210,9 +1210,9 @@ _current_epic() {
 }
 
 test_merge_rule_control_table_both_bash_paths() {
-  local ok=1 n=0 score req logmode outcome cmode cclass couts cprs want envmp dstate cmp conf cur rvw got exp
+  local ok=1 n=0 score req logmode outcome cmode cclass couts cprs want envmp dstate cmp conf cur rvw cenv got exp
   [ -f "$_MERGE_RULE_CONTROL" ] || return 1
-  while IFS=$'\t' read -r score req logmode outcome cmode cclass couts cprs want envmp dstate cmp conf cur rvw; do
+  while IFS=$'\t' read -r score req logmode outcome cmode cclass couts cprs want envmp dstate cmp conf cur rvw cenv; do
     case "$score" in "" | "#"*) continue ;; esac
     [ "$req" != - ] || req=""
     [ "$logmode" != - ] || logmode=""
@@ -1229,6 +1229,8 @@ test_merge_rule_control_table_both_bash_paths() {
     esac
     _facts "$cmode" "$cclass" "$couts" "$cprs" "${dstate:--}" "${cmp:--}" "${conf:--}"
     unset _FACTS_REVIEWED
+    # Column 16: the environment in fleetd's branch record.
+    [ "${cenv:--}" = - ] || echo "CONTROL_TICKET_ENV=$cenv" >>"$_ws/facts/TEST-7.facts"
     _current_epic "${cur:--}"
     got=$(FLEET_CONTROL_FACTS_DIR="$_ws/facts" _BP_AUTONOMY="$req" _BP_CASE="" _BP_MERGE_POLICY="$envmp" \
       _both_paths "$score" "$logmode" "$outcome" "$_PR_CREATED")
@@ -1238,6 +1240,11 @@ test_merge_rule_control_table_both_bash_paths() {
     [ "$want" != rereview ] || exp="5 3"
     if [ "$got" != "$exp" ]; then
       echo "  $score req=$req log=$logmode outcome=$outcome control=$cmode/$cclass/$couts/$cprs env-merge=$envmp directive=${dstate:--}/${cmp:--}/confirmed=${conf:--}/epic=${cur:--} reviewed=${rvw:--}: want $want, got '$got'" >&2
+      ok=0
+    fi
+    if [ "${cenv:--}" != - ] && { ! grep -qF "|PR-REVIEW|merge-decision|done|skipped: environment ticket (env=$cenv) requires human merge" "$_ws/log" ||
+      ! grep -qF "environment ticket (env=$cenv) requires human merge" "$_ws/am.log"; }; then
+      echo "  control environment row: not blocked by the environment rule" >&2
       ok=0
     fi
     if [ "$want" = rereview ]; then

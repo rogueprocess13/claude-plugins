@@ -590,6 +590,30 @@ class TestRecordedEnv(unittest.TestCase):
         self._manifest('{"id": "T-1", "env_carry": {"repo": "r"}}')
         self.assertEqual(self._env(), 'carry')
 
+    def test_fleetds_own_record_comes_first(self):
+        """A worker can empty every other source; fleetd's record still
+        blocks, and an empty or unknown one hides none of the others."""
+        self._manifest('{"id": "T-1"}')
+        self.log.write_text('2026|META|branch-context|info|base=d;env=\n')
+
+        def env(control, ticket_env=''):
+            return orchestration._recorded_env(
+                str(self.log), self.tmp, 'T-1', ticket_env,
+                orchestration._control_env(control))
+        demo = {'branch_ext': {'env': 'demo', 'source': 'default'}}
+        none = {'branch_ext': {'env': '', 'source': 'default'}}
+        self.assertEqual(env(demo), 'demo')
+        self.assertEqual(env(demo, 'other'), 'demo')
+        for control in (None, {'loaded': False}, {'branch_ext': None}, none):
+            with self.subTest(control=control):
+                self.assertEqual(env(control), '')
+                self.assertEqual(env(control, 'other'), 'other')
+        self.log.write_text('2026|META|branch-context|info|base=d;env=demo\n')
+        self.assertEqual(env(none), 'demo')
+        self.manifest.write_text('{"id": ')
+        self.assertIsNone(env(none))
+        self.assertEqual(env(demo), 'demo')
+
     def test_unreadable_is_none(self):
         self._manifest('{"id": ')
         self.assertIsNone(self._env())
@@ -1110,8 +1134,9 @@ class TestMergeRuleControlParity(unittest.TestCase):
             # Slice 6b-D columns 10-13 (env Merge Policy, directive state,
             # control Merge Policy, confirmed), round R's column 14 (the
             # ticket's current epic) and merge-at-reviewed-commit's column
-            # 15 (fleetd's reviewed fact) may be left out.
-            cells += [''] * (15 - len(cells))
+            # 15 (fleetd's reviewed fact) and 16 (the environment in fleetd's
+            # branch record) may be left out.
+            cells += [''] * (16 - len(cells))
             out.append(cells)
         return out
 
@@ -1155,12 +1180,13 @@ class TestMergeRuleControlParity(unittest.TestCase):
         orchestration._helper.run_helper = fake_run
         try:
             for (score, req, logmode, outcome, cmode, cclass, couts, cprs,
-                 want, envmp, dstate, cmp, conf, cur, rvw) in rows:
+                 want, envmp, dstate, cmp, conf, cur, rvw, cenv) in rows:
                 with self.subTest(score=score, requested=req, log=logmode,
                                   outcome=outcome, control=(cmode, cclass,
                                                             couts, cprs),
                                   directive=(envmp, dstate, cmp, conf,
-                                             cur), reviewed=rvw), \
+                                             cur), reviewed=rvw,
+                                  env=cenv), \
                         tempfile.TemporaryDirectory() as tmp:
                     del calls[:]
                     log = Path(tmp) / 'TEST-7-pipeline.log'
@@ -1174,6 +1200,7 @@ class TestMergeRuleControlParity(unittest.TestCase):
                         'outcomes': [o for o in couts.split(',') if o],
                         'branch': {'ticket': 'feat', 'base': 'main',
                                    'integration': ''},
+                        'branch_ext': {'env': cenv, 'source': 'default'},
                         'prs_verified': ([('acme/app', 12)] if cprs == 'in'
                                          else [('acme/app', 99)]),
                         'pr_settled': {},
@@ -1199,6 +1226,9 @@ class TestMergeRuleControlParity(unittest.TestCase):
                     if want == 'rereview':
                         self.assertIn(result.code,
                                       orchestration.REVIEWED_REREVIEW_CODES)
+                    if cenv:
+                        self.assertIn(orchestration.ENV_TICKET_REASON.format(
+                            env=cenv), log.read_text())
                     # Nothing merges with the old warn line (task 6.8).
                     self.assertNotIn('reviewed-commit-unrecorded',
                                      log.read_text())

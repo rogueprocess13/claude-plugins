@@ -35,7 +35,9 @@
 # directive (CONTROL_DIRECTIVE_CONFIRMED, CONTROL_DIRECTIVE_EPIC), and so do
 # pr-review-transition.sh and uat-policy-guard.sh; directive-fetch.sh prints
 # DIRECTIVE_BLOCK_SHA256 for the directive-malformed note.
-FLEET_CONTROL_FACTS	ticket-auto-pipeline	0.212.0
+# 0.230.15: branch-resolve.sh reads the ticket's environment
+# (CONTROL_TICKET_ENV), so a review worker's merge obeys fleetd's record too.
+FLEET_CONTROL_FACTS	ticket-auto-pipeline	0.230.15
 #
 # two-user-deployment: no setting, but the root-owned deployment file that
 # says fleetd and its workers are two Linux users. Read by

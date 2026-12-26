@@ -658,9 +658,10 @@ for none, None when the outbox or the ticket's notes could not be read. Anything
 `()` is a person's merge (`ASSUMED_CHANGED_AC_PREFIX`).
 
 `env` (environment-branches, owner decision Q2) is the ticket's environment
-(`_recorded_env`: the env file's TICKET_ENV, the manifest's `env` /
-`env_carry`, the log's `env=`), '' for a ticket with none, None when the
-manifest or the log is there and cannot be read. Not '' is a person's
+(`_recorded_env`: with `FLEET_CONTROL_FACTS` on fleetd's own branch record
+first, then the env file's TICKET_ENV, the manifest's `env` / `env_carry`,
+the log's `env=`), '' for a ticket with none, None when the manifest or the
+log is there and cannot be read. Not '' is a person's
 merge, in every mode (`ENV_TICKET_REASON`).
 
 `epic` (auto-mode-epic-child-merge, design D5) is None for a ticket the
@@ -1090,7 +1091,8 @@ def gather_merge_inputs(ctx, lib_dir=None):
         ticket_branch=ticket_branch, repo=repo, live=None, sources=sources,
         control=control, epic=epic, reviewed=reviewed, assumed=assumed,
         env=_recorded_env(log_file, ctx.get('REPOS_ROOT') or '', tid,
-                          str(file_env.get('TICKET_ENV') or '').strip()))
+                          str(file_env.get('TICKET_ENV') or '').strip(),
+                          _control_env(control)))
 
 
 # ── The epic-child rule (auto-mode-epic-child-merge, design D1 and D5) ──────
@@ -2743,15 +2745,29 @@ def _manifest_env(repos_root, tid):
     return ''
 
 
-def _recorded_env(log_file, repos_root='', tid='', ticket_env=''):
+def _control_env(control):
+    """The environment in fleetd's own branch record (`control` of
+    `MergeInputs`), '' when it has none, is not known (an older log) or
+    `FLEET_CONTROL_FACTS` is off. The bash twin is `CONTROL_TICKET_ENV`."""
+    ext = (control or {}).get('branch_ext')
+    env = ext.get('env') if isinstance(ext, dict) else ''
+    return env if isinstance(env, str) else ''
+
+
+def _recorded_env(log_file, repos_root='', tid='', ticket_env='',
+                  control_env=''):
     """The environment of the merge rule's environment-ticket block
     (environment-branches, owner decision Q2), the copy of
-    `merge_env_ticket_reason`: TICKET_ENV (the env file), else the ticket
-    manifest's `env` / `env_carry`, else the `env=` field of the log's last
-    `META|branch-context` line. '' for a ticket with none whose files read
-    cleanly (no manifest, no log, no line and no field are all ''). None
-    when the manifest or a log that is there cannot be read."""
-    env = ticket_env or ''
+    `merge_env_ticket_reason`: fleetd's own record (`control_env`), else
+    TICKET_ENV (the env file), else the ticket manifest's `env` /
+    `env_carry`, else the `env=` field of the log's last
+    `META|branch-context` line. A worker can write every source but the
+    first, so the first is asked first, and an empty one never hides the
+    others: any source that names an environment blocks. '' for a ticket
+    with none whose files read cleanly (no manifest, no log, no line and no
+    field are all ''). None when the manifest or a log that is there cannot
+    be read."""
+    env = control_env or ticket_env or ''
     if not env:
         env = _manifest_env(repos_root, tid)
         if env is None:

@@ -3724,7 +3724,7 @@ FILE_NAMES = (
     'CONTROL_PRS', 'CONTROL_DIRECTIVE_STATE', 'CONTROL_MERGE_POLICY',
     'CONTROL_UAT_POLICY', 'CONTROL_INTEGRATION_BRANCH',
     'CONTROL_DIRECTIVE_CONFIRMED', 'CONTROL_DIRECTIVE_EPIC',
-    'CONTROL_REVIEWED')
+    'CONTROL_REVIEWED', 'CONTROL_TICKET_ENV')
 
 
 ENFORCED_LINE = 'CONTROL_ENFORCED=1\n'
@@ -3823,6 +3823,9 @@ def render(facts=None, state=STATE_OK, rev=0, generation=None,
             # stale` for one that did not. A pull request with no read is
             # not listed (the merge goes back to review).
             'CONTROL_REVIEWED': _join_whole(reviewed_items(facts.reviewed)),
+            # environment-branches: the environment of the branch record;
+            # not empty is a person's merge (branch-resolve.sh).
+            'CONTROL_TICKET_ENV': (facts.branch_ext or {}).get('env', ''),
         })
         # Slice 6a (D8): the epic's recorded directive. Only `verified`
         # (an effective record, slice 6b) lets branch-resolve.sh read the

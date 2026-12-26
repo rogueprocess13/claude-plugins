@@ -76,6 +76,10 @@
 #                              own read at the review's end equalled the
 #                              log's record) or `<owner/repo>#<n>:stale`;
 #                              one bad item empties it.
+#                              CONTROL_TICKET_ENV: the environment of
+#                              fleetd's own branch record, empty for a
+#                              ticket with none or one not known. Not
+#                              checked: any value blocks a merge.
 #   control_facts_pr_listed <owner/repo> <number>
 #                              rc 0 when `<owner/repo>:<number>` is one of
 #                              CONTROL_PRS (after control_facts_load): the
@@ -146,7 +150,7 @@ CONTROL_OPEN_KEYS CONTROL_POSITION CONTROL_WORKER_RUNNING CONTROL_APPROVAL
 CONTROL_APPROVAL_CONTENT_ID CONTROL_OUTCOMES CONTROL_PRS
 CONTROL_DIRECTIVE_STATE CONTROL_MERGE_POLICY CONTROL_UAT_POLICY
 CONTROL_INTEGRATION_BRANCH CONTROL_DIRECTIVE_CONFIRMED CONTROL_DIRECTIVE_EPIC
-CONTROL_REVIEWED"
+CONTROL_REVIEWED CONTROL_TICKET_ENV"
 
 # CONTROL_ENFORCED is not in the list above, which is the facts file of every
 # deployment: fleetd writes that line in a managed one only.
