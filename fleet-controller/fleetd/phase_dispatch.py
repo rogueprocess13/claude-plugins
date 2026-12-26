@@ -2087,19 +2087,22 @@ _VERIFY_CRITERION_RE = re.compile(r'^criterion-(\d+)-pass')
 
 
 def last_verify_criterion(log_lines, ctl_lines=None):
-    """detect-resume.sh's `VERIFY_CHECKPOINT`: the highest criterion N with a
-    `VERIFY|checkpoint|done|criterion-N-pass` line in the current verify
-    attempt (same scoping as `last_verify_checkpoint`), or `''`.
+    """detect-resume.sh's `VERIFY_CHECKPOINT`: the last N of the unbroken run
+    1..N of `VERIFY|checkpoint|done|criterion-N-pass` lines in the current
+    verify attempt (same scoping as `last_verify_checkpoint`), or `''`. The
+    worker skips criteria 1..N, so a gap ends the run.
     """
-    best = None
+    seen = set()
     for fields in _current_verify_attempt(log_lines, ctl_lines):
         if fields[2] != 'checkpoint' or fields[3] != 'done':
             continue
         m = _VERIFY_CRITERION_RE.match(fields[4])
         if m:
-            n = int(m.group(1))
-            best = n if best is None or n > best else best
-    return '' if best is None else str(best)
+            seen.add(int(m.group(1)))
+    n = 0
+    while n + 1 in seen:
+        n += 1
+    return str(n) if n else ''
 
 
 def _current_verify_attempt(log_lines, ctl_lines=None):

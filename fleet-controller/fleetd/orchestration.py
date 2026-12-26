@@ -492,9 +492,10 @@ def _last_log_msg(log_file, needle):
 
 
 def _last_outcome_label(log_file):
-    """The latest `META|outcome-label|info|` message as `auto-merge.sh`
-    reads it (`_am_last_msg`): a line ends at a newline and nowhere else,
-    and the message is not trimmed. `Smooth` with a blank, a tab or a CR
+    """The latest `ISO|META|outcome-label|info|` message as `auto-merge.sh`
+    reads it (`merge_outcome_label`): a line that only quotes those words in
+    its message is no label, a line ends at a newline and nowhere else, and
+    the message is not trimmed. `Smooth` with a blank, a tab or a CR
     around it is not `Smooth` there, so it is not `Smooth` here.
 
     A log with a NUL byte, or with bytes that are not UTF-8, has no label
@@ -507,7 +508,7 @@ def _last_outcome_label(log_file):
     if not read.ok or '\x00' in read.data:
         return ''
     for line in reversed(read.data.split('\n')):
-        if '|META|outcome-label|info|' in line:
+        if _OUTCOME_LINE_RE.match(line):
             return '|'.join(line.split('|')[4:])
     return ''
 

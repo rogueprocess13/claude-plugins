@@ -299,6 +299,20 @@ test_rough_outcome_skips() {
   [ "$ok" = 1 ]
 }
 
+test_quoted_smooth_label_is_no_label() {
+  # A line that only quotes a label in its message does not hide the real one.
+  _setup
+  {
+    echo '2026-10-01T00:00:02Z|META|outcome-label|info|Rough'
+    echo '2026-10-01T00:00:03Z|IMPLEMENT|note|info|copied |META|outcome-label|info|Smooth'
+  } >>"$_ws/log"
+  _am
+  local ok=1
+  [ "$_rc" = 3 ] && ! _merged || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
 test_no_pr_number_skips() {
   _setup
   echo '2026-10-01T00:00:00Z|META|outcome-label|info|Smooth' >"$_ws/log"
@@ -890,6 +904,7 @@ _run "unknown complexity skips" test_unknown_complexity_skips
 _run "a recorded manual mode beats --autonomy auto" test_recorded_manual_mode_beats_auto_flag
 _run "simple merges with auto and semi-auto recorded" test_simple_merges_in_both_recorded_modes
 _run "Rough outcome skips" test_rough_outcome_skips
+_run "a quoted Smooth label is no label" test_quoted_smooth_label_is_no_label
 _run "no PR number skips" test_no_pr_number_skips
 _run "integration PR guarded" test_integration_pr_guarded
 _run "ticket PR targeting epic merges" test_ticket_pr_targeting_epic_still_merges

@@ -1971,7 +1971,8 @@ test_zombie_verify_after_real_fail_keeps_count_and_checkpoints() {
     "2026-07-05T10:00:04Z|IMPLEMENT|implement|waiting|Agent launched" \
     "2026-07-05T10:00:05Z|IMPLEMENT|implement|done|re-implemented" \
     "2026-07-05T10:00:06Z|VERIFY|verify|waiting|Agent launched" \
-    "2026-07-05T10:00:07Z|VERIFY|checkpoint|done|criterion-2-pass")
+    "2026-07-05T10:00:07Z|VERIFY|checkpoint|done|criterion-1-pass" \
+    "2026-07-05T10:00:08Z|VERIFY|checkpoint|done|criterion-2-pass")
   [ "$(_field "$out" VERIFY_CHECKPOINT)" = "2" ] &&
     [ "$(_field "$out" VERIFY_ATTEMPTS)" = "1" ] &&
     [ -z "$(_field "$out" VERIFY_LAST)" ] &&

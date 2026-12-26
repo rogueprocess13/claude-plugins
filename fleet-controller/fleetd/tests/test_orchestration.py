@@ -1329,11 +1329,11 @@ class TestComplexMergeOutcomeLabels(unittest.TestCase):
 class TestOutcomeLabelIsReadAsBashReadsIt(unittest.TestCase):
     """The merge rule's outcome label is the message as written: a label
     with a blank, a tab or a CR around it is not `Smooth`, in fleetd as in
-    `auto-merge.sh` (`_am_last_msg`, compared with `Smooth` byte for byte).
+    `auto-merge.sh` (`merge_outcome_label`, compared with `Smooth` byte for
+    byte).
     Each log is read by both and the two answers must be equal."""
 
-    NEEDLE = '|META|outcome-label|info|'
-    # (the bytes after the needle up to the line's newline, Smooth or not)
+    # (the bytes after `|META|outcome-label|info|` up to the line's newline, Smooth or not)
     CASES = (
         (b'Smooth', True),
         (b'Smooth ', False),
@@ -1350,9 +1350,9 @@ class TestOutcomeLabelIsReadAsBashReadsIt(unittest.TestCase):
 
     def _bash(self, log):
         proc = subprocess.run(
-            ['bash', '-c', 'source "$1" && out=$(_am_last_msg "$2" "$3") '
+            ['bash', '-c', 'source "$1" && out=$(merge_outcome_label "$2") '
              '&& printf %s "$out"', 'bash',
-             str(TICKET_AUTO_LIB / 'auto-merge.sh'), str(log), self.NEEDLE],
+             str(TICKET_AUTO_LIB / 'branch-resolve.sh'), str(log)],
             capture_output=True, timeout=30)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return proc.stdout
@@ -1389,7 +1389,7 @@ class TestOutcomeLabelIsReadAsBashReadsIt(unittest.TestCase):
                         self.assertEqual(skip.action, 'skip')
 
     # A log with a NUL byte or a byte that is not UTF-8. `grep` in
-    # `_am_last_msg` prints no line of a file with a NUL in it, and no
+    # `merge_outcome_label` prints no line of a file with a NUL in it, and no
     # label line with a bad byte in a UTF-8 locale; where the bad byte is
     # on another line it still reads the label. fleetd reads no label from
     # any of them: never `Smooth` where bash reads none.
@@ -1420,6 +1420,16 @@ class TestOutcomeLabelIsReadAsBashReadsIt(unittest.TestCase):
                     self.assertEqual(skip.action, 'skip')
                     self.assertEqual(skip.code,
                                      orchestration.MERGE_INPUT_MISSING)
+
+    def test_a_line_that_only_quotes_a_label_is_no_label(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / 'TEST-7-pipeline.log'
+            log.write_bytes(
+                b'a|META|outcome-label|info|Rough\n'
+                b'b|IMPLEMENT|note|info|copied |META|outcome-label|info|'
+                b'Smooth\n')
+            self.assertEqual(self._bash(log), b'Rough')
+            self.assertEqual(self._inputs(tmp, log).outcome, 'Rough')
 
     def test_a_last_line_with_no_newline_is_read(self):
         with tempfile.TemporaryDirectory() as tmp:

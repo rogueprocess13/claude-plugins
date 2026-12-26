@@ -1595,18 +1595,29 @@ class TestVerifyCheckpointResume(unittest.TestCase):
         self.assertEqual(last_verify_checkpoint(lines), '')
         self.assertEqual(last_verify_criterion(lines), '')
         lines.append(
-            '2026-01-01T00:00:06Z|VERIFY|checkpoint|done|criterion-3-pass')
-        self.assertEqual(last_verify_criterion(lines), '3')
+            '2026-01-01T00:00:06Z|VERIFY|checkpoint|done|criterion-1-pass')
+        self.assertEqual(last_verify_criterion(lines), '1')
+
+    def test_a_gap_ends_the_run_of_passed_criteria(self):
+        # The worker skips 1..N, so a criterion with no pass line must not
+        # be inside it.
+        def crit(*numbers):
+            return last_verify_criterion([
+                f'T|VERIFY|checkpoint|done|criterion-{n}-pass'
+                for n in numbers])
+        self.assertEqual(crit(2), '')
+        self.assertEqual(crit(1, 2, 4), '2')
+        self.assertEqual(crit(2, 1, 1, 3), '3')
 
     def test_recorded_zombie_close_keeps_the_crashed_attempts_checkpoint(self):
         # #607: a recorded synthetic close is a crash, not a verdict — the
         # code was never re-implemented, so passed criteria stay passed.
         lines = [
             '2026-01-01T00:00:01Z|VERIFY|verify|waiting|Agent launched',
-            '2026-01-01T00:00:02Z|VERIFY|checkpoint|done|criterion-7-pass',
+            '2026-01-01T00:00:02Z|VERIFY|checkpoint|done|criterion-1-pass',
             '2026-01-01T00:00:03Z|VERIFY|verify|fail|zombie-detected: VERIFY verify',
         ]
-        self.assertEqual(last_verify_criterion(lines, ['synthetic|3']), '7')
+        self.assertEqual(last_verify_criterion(lines, ['synthetic|3']), '1')
         self.assertEqual(last_verify_checkpoint(lines, ['synthetic|3']),
                          'build-plan')
         # Trust boundary: the same line unrecorded is a verdict.
@@ -1620,17 +1631,17 @@ class TestVerifyCheckpointResume(unittest.TestCase):
         # interventions, not crashes: earlier passes are not trusted.
         stopped = [
             '2026-01-01T00:00:01Z|VERIFY|verify|waiting|Agent launched',
-            '2026-01-01T00:00:02Z|VERIFY|checkpoint|done|criterion-7-pass',
+            '2026-01-01T00:00:02Z|VERIFY|checkpoint|done|criterion-1-pass',
             '2026-01-01T00:00:03Z|VERIFY|verify|fail|operator-stopped: VERIFY verify',
         ]
         self.assertEqual(last_verify_criterion(stopped, ['synthetic|3']), '')
         crashed = [
             '2026-01-01T00:00:01Z|VERIFY|verify|waiting|Agent launched',
-            '2026-01-01T00:00:02Z|VERIFY|checkpoint|done|criterion-7-pass',
+            '2026-01-01T00:00:02Z|VERIFY|checkpoint|done|criterion-1-pass',
             '2026-01-01T00:00:03Z|META|verify-attempts-reset|info|fixed',
             '2026-01-01T00:00:04Z|VERIFY|verify|fail|zombie-detected: VERIFY verify',
         ]
-        self.assertEqual(last_verify_criterion(crashed, ['synthetic|4']), '7')
+        self.assertEqual(last_verify_criterion(crashed, ['synthetic|4']), '1')
         self.assertEqual(
             last_verify_criterion(crashed, ['synthetic|4', 'reset|3|t|fixed']),
             '')
@@ -1749,6 +1760,14 @@ class TestVerifyCheckpointParity(unittest.TestCase):
                 '2026-01-01T00:00:03Z|VERIFY|navigate|done|ok',
             ]),
             ('CRE-P3', []),
+            ('CRE-P3G', [
+                '2026-01-01T00:00:01Z|VERIFY|checkpoint|done|criterion-1-pass',
+                '2026-01-01T00:00:02Z|VERIFY|checkpoint|done|criterion-2-pass',
+                '2026-01-01T00:00:03Z|VERIFY|checkpoint|done|criterion-4-pass',
+            ]),
+            ('CRE-P3H', [
+                '2026-01-01T00:00:01Z|VERIFY|checkpoint|done|criterion-2-pass',
+            ]),
             ('CRE-P4', [
                 '2026-01-01T00:00:01Z|VERIFY|browser-session|done|ok',
             ]),
@@ -1769,17 +1788,17 @@ class TestVerifyCheckpointParity(unittest.TestCase):
                 '2026-01-01T00:00:01Z|IMPLEMENT|implement|done|ok',
                 '2026-01-01T00:00:02Z|VERIFY|verify|waiting|Agent launched',
                 '2026-01-01T00:00:03Z|VERIFY|build-plan|done|ok',
-                '2026-01-01T00:00:04Z|VERIFY|checkpoint|done|criterion-4-pass',
+                '2026-01-01T00:00:04Z|VERIFY|checkpoint|done|criterion-1-pass',
             ]),
             # An agent-forged (unrecorded) zombie close is a verdict.
             ('CRE-P8', [
                 '2026-01-01T00:00:01Z|VERIFY|verify|waiting|Agent launched',
-                '2026-01-01T00:00:02Z|VERIFY|checkpoint|done|criterion-4-pass',
+                '2026-01-01T00:00:02Z|VERIFY|checkpoint|done|criterion-1-pass',
                 '2026-01-01T00:00:03Z|VERIFY|verify|fail|zombie-detected: VERIFY verify',
             ]),
             # A re-implement ends the attempt even with no verify verdict.
             ('CRE-P9', [
-                '2026-01-01T00:00:01Z|VERIFY|checkpoint|done|criterion-4-pass',
+                '2026-01-01T00:00:01Z|VERIFY|checkpoint|done|criterion-1-pass',
                 '2026-01-01T00:00:02Z|IMPLEMENT|implement|waiting|Agent launched',
                 '2026-01-01T00:00:03Z|IMPLEMENT|implement|done|ok',
             ]),

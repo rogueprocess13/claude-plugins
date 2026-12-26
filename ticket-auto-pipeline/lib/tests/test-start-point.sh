@@ -91,11 +91,17 @@ rm -f "$LOG.verify-ctl"
 
 # The verify checkpoint scope ends at an honoured start point too: a pass
 # before a person's start is not skipped after it.
-printf '%s\n' 'T|VERIFY|verify|waiting|' 'T|VERIFY|checkpoint|done|criterion-2-pass' \
+printf '%s\n' 'T|VERIFY|verify|waiting|' 'T|VERIFY|checkpoint|done|criterion-1-pass' \
   'T|META|ticket-start|info|by=person epoch=1 from-line=2' >"$LOG"
 crit() { bash -c 'source "$0/lib/verify-checkpoint.sh" && verify_checkpoint_criterion "$1"' "$PLUGIN" "$LOG"; }
-is "checkpoint, name unset" "$(crit)" 2
+is "checkpoint, name unset" "$(crit)" 1
 is "checkpoint after a start" "$(FLEET_WORKER_PID=1 FLEET_GENERATION=7 FLEET_START_POINT=T-1:7:2:1 crit)" ""
+
+# ticket-verify skips criteria 1..N, so a criterion with no pass line ends N.
+printf 'T|VERIFY|checkpoint|done|criterion-%s-pass\n' 2 >"$LOG"
+is "checkpoint, criterion 1 missing" "$(crit)" ""
+printf 'T|VERIFY|checkpoint|done|criterion-%s-pass\n' 1 2 4 >"$LOG"
+is "checkpoint, criterion 3 missing" "$(crit)" 2
 
 # ── detect-resume.sh end to end ──────────────────────────────────────────────
 # Lines 1-7 before the start, 8 the audit line, 9-12 after it.
