@@ -56,6 +56,10 @@
 #     auto-merge.sh exit 5, pr-merge-gate.sh `blocked: <code>` (exit 3),
 #     fleetd a REVIEWED_* skip. With control facts on no value merges with
 #     the warn line.
+#  16 the environment in fleetd's own branch record (CONTROL_TICKET_ENV,
+#     merge_facts' `branch_ext`; - or left out = none). The env file, the
+#     manifest and the log name none in any row, as when a worker removed
+#     it there: a value here alone is a person's merge, in every mode.
 # Every other condition holds: PR review OK, the env file's MERGE_POLICY is
 # as column 10 says, checks pass, the head is the ticket branch. Each control
 # input other than a confirmed Merge Policy can only make the rule stricter: a stricter control mode wins (on both branches
@@ -113,3 +117,7 @@ simple	auto	auto	Smooth	auto	simple	Smooth	in	rereview	-	-	-	-	-	fact-other
 simple	auto	auto	Smooth	auto	simple	Smooth	in	rereview	-	-	-	-	-	fact-stale
 simple	auto	auto	Smooth	auto	simple	Smooth	in	rereview	-	-	-	-	-	fact-absent
 simple	auto	auto	Smooth	auto	simple	Smooth	in	rereview	-	-	-	-	-	log-other
+simple	auto	auto	Smooth	auto	simple	Smooth	in	no	-	-	-	-	-	-	demo
+complex	auto	auto	Smooth	auto	complex	Smooth	in	no	-	-	-	-	-	-	demo
+simple	semi-auto	semi-auto	Smooth	semi-auto	simple	Smooth	in	no	-	-	-	-	-	-	demo
+complex	auto	auto	Smooth	auto	complex	Smooth	in	no	manual	verified	-	1	same	-	demo

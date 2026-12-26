@@ -768,9 +768,10 @@ merge_blocked_reason() {
 # merge_env_ticket_reason <TID> [LOG] — the merge rule's block for an
 # environment ticket (environment-branches, owner decision Q2). Prints
 #   environment ticket (env=<b>) requires human merge
-# when any of these is set: TICKET_ENV (the env file), the ticket manifest's
-# `env` or `env_carry`, the `env=` field of the log's last
-# META|branch-context line. Prints
+# when any of these is set: fleetd's own record (CONTROL_TICKET_ENV, control
+# facts on), TICKET_ENV (the env file), the ticket manifest's `env` or
+# `env_carry`, the `env=` field of the log's last META|branch-context line.
+# An empty control value never hides the others. Prints
 #   environment ticket (env=unreadable) requires human merge
 # when a source that is there cannot be read: the manifest read exits 2
 # (refused, malformed JSON, a link or not a regular file), or the log is
@@ -780,11 +781,14 @@ merge_blocked_reason() {
 # as "no environment" (REPOS_ROOT unset or the id not a ticket id: there is
 # no store; with one, an index naming no valid initiative, exit 3, blocks),
 # so a ticket that never had one, whose files read
-# cleanly, passes. fleetd's copy is orchestration.merge_env_reason; table
-# rows env-ticket, env-empty, env-manifest and env-unreadable hold the two
-# equal. Known limit: with one Linux user a worker can edit both sources.
+# cleanly, passes. fleetd's copy is orchestration._recorded_env; table
+# rows env-ticket, env-empty, env-manifest and env-unreadable, and column 16
+# of table-control.tsv, hold the two equal. Known limit: with one Linux user
+# a worker can edit every source, the facts file too.
 merge_env_ticket_reason() {
-  local tid="${1:-}" log="${2:-}" env="${TICKET_ENV:-}" v rc line field fields=()
+  local tid="${1:-}" log="${2:-}" env v rc line field fields=()
+  _merge_cf_load "$tid" "$log"
+  env="${_MERGE_CF_ENV:-${TICKET_ENV:-}}"
   # A manifest store is asked when there is one: REPOS_ROOT resolves and the
   # id is a ticket id. Then only "no manifest" (exit 1) is not a block; an
   # index naming no valid initiative (exit 3) is a malformed file.
@@ -884,7 +888,8 @@ merge_assumption_reason() {
 # rule is then the stricter of fleetd's record and today's source: the mode
 # (CONTROL_MODE), the class (CONTROL_CLASS complex wins), the outcome (every
 # CONTROL_OUTCOMES label must be Smooth, so a label deleted from the log
-# still counts), and the pull request must be in CONTROL_PRS. A facts file
+# still counts), the environment (CONTROL_TICKET_ENV set is a person's
+# merge), and the pull request must be in CONTROL_PRS. A facts file
 # that cannot be read leaves mode, class and outcome as today and keeps
 # every pull request out of the set (the merge waits for a person; never
 # looser). FLEET_CONTROL_FACTS_DIR unset: nothing here reads a file. A lib
@@ -904,6 +909,7 @@ _MERGE_CF_CLASS=""
 _MERGE_CF_BAD=""
 _MERGE_CF_PRS=""
 _MERGE_CF_REVIEWED=""
+_MERGE_CF_ENV=""
 _MERGE_CF_TOLD=""
 
 # _merge_cf_load <TID> [LOG] — sets _MERGE_CF (off | ok | unavailable) and
@@ -911,7 +917,7 @@ _MERGE_CF_TOLD=""
 # (<tid>-pipeline.log), as autonomy.sh reads it.
 _merge_cf_load() {
   local tid="${1:-}" log="${2:-}" base lib
-  _MERGE_CF="off" _MERGE_CF_MODE="" _MERGE_CF_CLASS="" _MERGE_CF_BAD="" _MERGE_CF_PRS="" _MERGE_CF_REVIEWED=""
+  _MERGE_CF="off" _MERGE_CF_MODE="" _MERGE_CF_CLASS="" _MERGE_CF_BAD="" _MERGE_CF_PRS="" _MERGE_CF_REVIEWED="" _MERGE_CF_ENV=""
   _branch_cf_clear
   [ -n "${FLEET_CONTROL_FACTS_DIR:-}" ] || return 0
   # From here on a failure leaves "unavailable": no pull request verified.
@@ -944,6 +950,7 @@ _merge_cf_load() {
   _MERGE_CF_PRS="${CONTROL_PRS:-}"
   # merge-at-reviewed-commit (D7): what fleetd read at the review's end.
   _MERGE_CF_REVIEWED="${CONTROL_REVIEWED:-}"
+  _MERGE_CF_ENV="${CONTROL_TICKET_ENV:-}"
   # Slice 6b-D: the epic's directive from the same read (_BR_CF_*).
   _branch_cf_take "$tid" || true
 }

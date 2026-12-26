@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 from fleetd import facts as f  # noqa: E402
 from fleetd import helper  # noqa: E402
+from fleetd import orchestration  # noqa: E402
 from fleetd.tests.test_facts import TID, _Env, _line  # noqa: E402
 
 BRANCH = {'ticket': 'feat/TST-7-x', 'base': 'develop', 'integration': ''}
@@ -118,6 +119,36 @@ def _reviewed_log(commit=OID, base='develop', number=12):
             _line(f'META|pr-reviewed|info|o/app#{number} {commit} {base}'),
             _line(f'PR-REVIEW|checkout-pr|done|{number}'),
             _line('PR-REVIEW|pr-review|done|OK — Verdict: fine')]
+
+
+class TicketEnvironment(unittest.TestCase):
+    """The branch record's environment in the facts file
+    (`CONTROL_TICKET_ENV`) and in the merge's input."""
+
+    def test_a_later_log_line_does_not_empty_it(self):
+        env = _PrEnv(self, _GitHub())
+        rec = env.recorder()
+        env.to_review(rec, [_ctx() + ';env=demo'])
+        self.assertEqual(env.facts_file()['CONTROL_TICKET_ENV'], 'demo')
+        whole = [_ctx() + ';env=demo', _ctx() + ';env=']
+        rec.reaped(TID, 'STEP_4_6', 5, env.obs(whole, step='STEP_4_6',
+                                               bracket=whole[1:]))
+        rec.drain_once()
+        self.assertEqual(env.facts_file()['CONTROL_TICKET_ENV'], 'demo')
+        self.assertEqual(orchestration._control_env(rec.merge_facts(TID)),
+                         'demo')
+        # A rebuild from the ledger keeps it.
+        again = env.recorder(read=False)
+        again.drain_once()
+        self.assertEqual(again.merge_facts(TID)['branch_ext']['env'], 'demo')
+
+    def test_none_and_not_known_are_empty(self):
+        for tail in (';env=', ''):
+            with self.subTest(tail=tail):
+                env = _PrEnv(self, _GitHub())
+                rec = env.recorder()
+                env.to_review(rec, [_ctx() + tail])
+                self.assertEqual(env.facts_file()['CONTROL_TICKET_ENV'], '')
 
 
 class ReviewedFact(unittest.TestCase):

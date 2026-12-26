@@ -685,7 +685,9 @@ since slice 6b `branch-resolve.sh` reads them, only when `verified`),
 `CONTROL_DIRECTIVE_CONFIRMED` (`1` when a person's confirm made the epic's
 effective record and it counts for this ticket, else `0`; slice 6b) and
 `CONTROL_DIRECTIVE_EPIC` (the epic the values are of, written only with
-`verified`; slice 6b).
+`verified`; slice 6b), `CONTROL_REVIEWED` ("The reviewed commit" below) and
+`CONTROL_TICKET_ENV` (the environment of the `branch` record; empty for none
+or not known; 0.146.14).
 
 fleetd writes it before the first preamble, after each change, and for every
 active ticket at start, and removes it at the terminal it records and when
@@ -1070,6 +1072,7 @@ takes every input as the stricter of fleetd's record and today's source:
 | class | `notes.md` `## Complexity`, `COMPLEXITY` | `CONTROL_CLASS` | `complex` wins |
 | outcome | every `META\|outcome-label` | `CONTROL_OUTCOMES` | every label of both must be `Smooth`; a label deleted from the log still counts |
 | pull request | the log's latest `checkout-pr` / `pr-created` | `CONTROL_PRS` (verified pairs) | not in the set: no merge |
+| environment | env file `TICKET_ENV`, the manifest's `env` / `env_carry`, the log's `env=` | the `branch` record's environment, `CONTROL_TICKET_ENV` (0.146.14) | any of them set: a person merges |
 | ticket branch (fleetd) | the log's last `META\|branch-context` | the epoch's `branch` record | the live head must equal the record |
 
 A merge that a person must make is not a hold: no notice, no question, no
