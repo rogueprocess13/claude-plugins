@@ -1356,7 +1356,7 @@ fi
 #   DOCUMENT_FROM     — sub-step within document phase (or empty)
 #   VERIFY_FROM       — sub-step within the CURRENT VERIFY attempt (or empty); never
 #                       `checkpoint` (mapped to execute-steps → build-plan)
-#   VERIFY_CHECKPOINT — highest criterion N with `VERIFY|checkpoint|done|criterion-N-pass`
+#   VERIFY_CHECKPOINT — last N of the unbroken run 1..N of `VERIFY|checkpoint|done|criterion-N-pass`
 #                       in the current attempt (or empty) — ticket-verify skips criteria
 #                       1..N in build-only/live-backend mode; browser mode re-verifies all
 #   PR_REVIEW_FROM    — sub-step within PR-REVIEW phase (or empty)

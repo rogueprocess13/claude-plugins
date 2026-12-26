@@ -479,7 +479,7 @@ main() {
 
     # 3. Outcome label (never the IMPLEMENT terminal line).
     local outcome
-    outcome=$(_am_last_msg "$_AM_LOG" '|META|outcome-label|info|')
+    outcome=$(merge_outcome_label "$_AM_LOG")
     if [ "$outcome" != "Smooth" ]; then
       _am_out skipped "outcome=${outcome:-unrecorded}"
       return 3

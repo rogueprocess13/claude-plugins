@@ -52,7 +52,7 @@ Event catalogue: [pipeline-heartbeat-format.md](../../pipeline-heartbeat-format.
 VERIFY_CHECKPOINT=$(bash "${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/verify-checkpoint.sh" "$TAP_LOG" 2>/dev/null) || VERIFY_CHECKPOINT=""
 ```
 
-It prints the highest `N` with a `VERIFY|checkpoint|done|criterion-N-pass` line in the **current attempt only**: after the last verdict, re-implement or operator stop/reset. Only an unattended crash keeps earlier passes. The router gets the same value from `detect-resume.sh`.
+It prints the last `N` of the unbroken run 1..N of `VERIFY|checkpoint|done|criterion-N-pass` lines in the **current attempt only**: after the last verdict, re-implement or operator stop/reset. Only an unattended crash keeps earlier passes. `detect-resume.sh` prints the same.
 
 - Build-only and live-backend mode: if `VERIFY_CHECKPOINT` is a number `N`, record criteria 1..N as PASS (`resumed from checkpoint`) and start at criterion `N+1`. If it is empty, start at criterion 1.
 - Browser mode: ignore `VERIFY_CHECKPOINT` and verify every criterion.

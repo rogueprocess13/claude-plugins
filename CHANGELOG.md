@@ -17,6 +17,14 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.230.13 (2026-12-26)
+
+fleet-controller 0.146.13. Three rules that the scripts and fleetd share read the log the same strict way.
+
+- **The outcome label is read from its own log line only.** Automatic merge took any line that held the words `|META|outcome-label|info|`, so a later line that only quoted them stopped the merge of a `Smooth` ticket. `auto-merge.sh` and fleetd now read the label as the rest of the merge rule does. A `Rough` or `Hard` ticket was never merged by this, and is not now.
+- **A resumed verify skips no criterion that never passed.** `VERIFY_CHECKPOINT` was the highest criterion with a pass line, and the worker skipped all up to it. It is now the last of the unbroken run from criterion 1. A run with no gap resumes where it did before.
+- **fleetd numbers log lines as the scripts do.** A form feed or a Unicode line separator in a log message moved fleetd's line numbers away from those in the control file, so a recorded crash could count as a failed verify attempt.
+
 ## 0.230.12 (2026-12-26)
 
 fleet-controller 0.146.12. Phase dispatch, the hold probe and the board pusher do what their docs say.

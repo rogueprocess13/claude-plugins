@@ -5286,7 +5286,15 @@ class CrashRecoveryTest(unittest.TestCase):
         cmdline = f'import time; time.sleep(60)'
         if tid_marker:
             cmdline += f'  # worker: {tid_marker}'
-        return subprocess.Popen([sys.executable, '-c', cmdline])
+        sleeper = subprocess.Popen([sys.executable, '-c', cmdline])
+        # Popen returns before the kernel shows the new command line, and
+        # the ownership check reads it.
+        deadline = time.monotonic() + 10
+        while (tid_marker.encode() not in
+               Path(f'/proc/{sleeper.pid}/cmdline').read_bytes()
+               and time.monotonic() < deadline):
+            time.sleep(0.005)
+        return sleeper
 
     def test_live_worker_is_adopted(self):
         """On restart (scan_workers), a live verified worker is adopted."""

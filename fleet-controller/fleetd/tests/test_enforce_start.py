@@ -1861,6 +1861,19 @@ class Limits(_Case):
         h.sup._deployment = m.TWO_USER
         self.assertEqual(count(), 1)
 
+    def test_with_no_start_lines_are_numbered_as_awk_numbers_them(self):
+        """A form feed in a message must not move the control file's
+        line numbers: a recorded crash is no failed attempt."""
+        h = self.harness()
+        with open(h.log, 'a', encoding='utf-8') as out:
+            out.write('T|META|note|info|a\x0cb\u2028c\n'
+                      'T|VERIFY|verify|waiting|\n'
+                      'T|VERIFY|verify|fail|zombie-detected: VERIFY verify\n')
+        number = h.log.read_text(encoding='utf-8').count('\n')
+        Path(f'{h.log}.verify-ctl').write_text(f'synthetic|{number}\n')
+        self.assertEqual(h.sup._loop_counters(
+            TID, sup_mod._log_lines(h.log), str(h.log))['VERIFY_ATTEMPTS'], 0)
+
     def test_a_half_written_last_line_is_not_before_the_start(self):
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / 'x.log'

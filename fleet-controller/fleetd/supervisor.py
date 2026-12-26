@@ -8923,7 +8923,8 @@ class Supervisor:
         ticket the limits begin again. Managed: the ledger's. Not managed:
         the start book's, when the log agrees with it (`start_book.row_ok`);
         then the log is read again whole, line ends as they are, and counted
-        as the pipeline counts from `FLEET_START_POINT`. With one user the
+        as the pipeline counts from `FLEET_START_POINT`. With no start
+        record the same read is counted from its first line. With one user the
         FLEET_CONTROL_FACTS floors stay (`since_ts` only when `trusted`)."""
         since = {}
         ctl = None
@@ -8942,6 +8943,13 @@ class Supervisor:
                          'whole_lines': whole,
                          'since_ts': row['entry'] if self._starts.trusted
                          else ''}
+        if not since:
+            # The control file names lines by the number awk gives them, and
+            # `_log_lines` also splits at a form feed or U+2028.
+            read = self._start_log_read(
+                log_file or _pipeline_log_path(self._state_dir, tid))
+            if read is not None:
+                lines = read[0]
         return _phase_mod.resolve_loop_counters(
             lines, _phase_mod.read_verify_ctl(log_file) if ctl is None
             else ctl, noted_lines=_noted_step_lines(tid), rereview=rereview,

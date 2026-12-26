@@ -19,9 +19,10 @@
 #
 # Functions (sourceable; no set -e leak):
 #   verify_attempt_lines <LOG>      — lines of the current attempt
-#   verify_checkpoint_criterion <LOG> — highest N of
-#       `VERIFY|checkpoint|done|criterion-N-pass` in the current attempt, or
-#       nothing. Always returns 0.
+#   verify_checkpoint_criterion <LOG> — the last N of the unbroken
+#       run 1..N of `VERIFY|checkpoint|done|criterion-N-pass` in the current
+#       attempt, or nothing: ticket-verify skips criteria 1..N, so a gap (one
+#       with no pass line) ends the run. Always returns 0.
 #   verify_attempt_count <LOG>      — failed VERIFY attempts (#573, #572), the
 #       one count behind detect-resume.sh's VERIFY_ATTEMPTS and
 #       verify-retry-decide.sh. Rules:
@@ -358,7 +359,14 @@ verify_attempt_lines() {
 verify_checkpoint_criterion() {
   verify_attempt_lines "$1" |
     grep -oE '^[^|]*\|VERIFY\|checkpoint\|done\|criterion-[0-9]+-pass' |
-    sed -E 's/.*criterion-([0-9]+)-pass$/\1/' | sort -n | tail -1 || true
+    sed -E 's/.*criterion-([0-9]+)-pass$/\1/' | sort -nu | {
+    local n=0 c
+    while read -r c; do
+      [ "$((10#$c))" -eq "$((n + 1))" ] || continue
+      n=$((n + 1))
+    done
+    [ "$n" -eq 0 ] || echo "$n"
+  } || true
   return 0
 }
 
