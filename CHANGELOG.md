@@ -31,6 +31,7 @@ fleet-controller 0.148.2. The pipeline's code and text are made right for a user
 - **`install.sh` prints the planner and fleet migration notice only when one of those plugins is present.**
 - **Neutral examples.** Templates, a readiness fixture, docs, comments and tests no longer name a customer's host, services, wiki, project or branch, a user name, or the internal product name. In a managed deployment the refusal now starts "This deployment records decisions in its dashboard".
 - fleet-controller 0.148.2: the list of environment names a worker may get is regenerated (`ENV_CHECK_JGIT_LOCK_ROOT` out, `VERIFY_ALWAYS_RESTART` in). Nothing else changes in fleetd.
+
 ## 0.231.1 (2026-12-26) — `/ticket-retro` reads its templates
 
 - **`/ticket-retro` reads the template of a failure code again.** Step 3a read `~/.claude/skills/ticket-retro/templates/{CODE}.md`. The session-start hook copies only `retro.sh` into that folder, so the file was never there after an install and every run used the generic text. Step 3a now gets the path from `bash ~/.claude/skills/lib/skill-ref.sh ticket-retro templates/{CODE}.md`, which answers from the installed plugin, as for a `references/` file. A code with no template still gets the generic text.
