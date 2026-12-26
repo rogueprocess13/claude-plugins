@@ -238,6 +238,9 @@ _qa_prepare() {
   [ -n "$tid" ] || _qa_usage
   ticket_tmp_valid_id "$tid" || _qa_die "not a ticket id: $tid"
   [ -z "${FLEET_WORKER_PID:-}" ] || _qa_die "a person starts this, not a fleetd worker"
+  # The no-browser switch (VERIFY_NO_BROWSER=true): QA runs in a browser, so
+  # it refuses with verify-mode.sh's note before anything is made.
+  bash "$_QA_DIR/verify-mode.sh" browser-check qa || exit 1
   root=$(ticket_tmp_dir) || exit 1
   _qa_roots
 

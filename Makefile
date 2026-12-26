@@ -170,6 +170,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-plan-review.sh
 	bash ticket-auto-pipeline/lib/tests/test-prescan-run.sh
 	bash ticket-auto-pipeline/lib/tests/test-verify-mode.sh
+	bash ticket-auto-pipeline/lib/tests/test-verify-no-browser.sh
 	bash ticket-auto-pipeline/lib/tests/test-verify-readiness.sh
 	bash ticket-auto-pipeline/lib/tests/test-verify-record-verdict.sh
 	bash ticket-auto-pipeline/lib/tests/test-remediation-append.sh
@@ -355,6 +356,8 @@ test-lib:
 	bash scripts/tests/test-check-grep-q-pipe.sh
 	bash scripts/tests/test-rewrite-grep-q-pipe.sh
 	bash scripts/tests/test-drift-report.sh
+	# plugin-repo-split: the public export, its public check and its standalone check
+	bash scripts/tests/test-export-public.sh
 	bash scripts/tests/test-deep-review.sh
 	bash scripts/tests/test-coverage-map.sh
 	bash scripts/tests/test-corpus-scrub.sh
@@ -491,6 +494,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-plain-mode-diff.sh
 	bash ticket-auto-pipeline/lib/tests/test-tmp-trust.sh
 	bash ticket-auto-pipeline/lib/tests/test-skill-ref.sh
+	bash ticket-auto-pipeline/lib/tests/test-retro-template-sync.sh
 	bash ticket-auto-pipeline/lib/tests/test-skill-references.sh
 	bash ticket-auto-pipeline/lib/tests/test-skill-preamble-fetch.sh
 	bash fleet-controller/lib/tests/test-fleet-plugin-cache.sh

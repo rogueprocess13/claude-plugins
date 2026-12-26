@@ -1,0 +1,63 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  SHFMT_VER: 3.10.0
+
+jobs:
+  gates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck jq
+          sudo curl -fsSL --retry 3 --retry-all-errors \
+            "https://github.com/mvdan/sh/releases/download/v${SHFMT_VER}/shfmt_v${SHFMT_VER}_linux_amd64" \
+            -o /usr/local/bin/shfmt
+          sudo chmod +x /usr/local/bin/shfmt
+          shfmt --version
+      - name: Lint (ShellCheck)
+        run: make lint
+      - name: Format check (shfmt -i 2)
+        run: make fmt-check
+      - name: Generated-section drift check
+        run: make check-generated
+
+  tests:
+    name: tests (shard ${{ matrix.shard }}/4)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq socat jq python3-pytest ffmpeg zsh
+      - name: Tests
+        run: bash scripts/run-tests.sh --shard ${{ matrix.shard }}/4
+
+  ci-ok:
+    if: always()
+    needs: [gates, tests]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job passed
+        run: |
+          [ "${{ needs.gates.result }}" = success ] && [ "${{ needs.tests.result }}" = success ]

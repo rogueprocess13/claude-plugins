@@ -376,10 +376,16 @@ STUB
   : >"$1/gh.calls"
 }
 
-# _comment <login> <association> <body file> — one comment object.
+# _comment <login> <association> <body file> [<number>] — one comment object;
+# with <number>, its address ends in that comment number, as GitHub's does.
 _comment() {
-  jq -n --arg l "$1" --arg a "$2" --rawfile b "$3" \
-    '{author: {login: $l}, authorAssociation: $a, body: $b}'
+  jq -n --arg l "$1" --arg a "$2" --rawfile b "$3" --arg n "${4:-}" \
+    '{author: {login: $l}, authorAssociation: $a, body: $b}
+     + (if $n == "" then {} else {url: ("https://github.com/acme/app/pull/12#issuecomment-" + $n)} end)'
+}
+# _recorded <dir> <owner/repo> <pr> <number> — the line post writes.
+_recorded() {
+  echo "2026-01-01T00:00:00Z|META|pr-review-comment|info|{\"repo\":\"$2\",\"pr\":$3,\"id\":$4}" >>"$1/log"
 }
 
 _fetch() { # <dir> [args...]; stdout: the bodies, stderr to <dir>/err
@@ -413,7 +419,7 @@ test_fetch_keeps_the_review_of_a_trusted_account_only() {
   [ "$rc" = 1 ]
 }
 
-test_fetch_trusts_the_own_login_actions_and_the_three_associations() {
+test_fetch_without_a_record_trusts_the_own_login_and_actions_only() {
   local d who assoc want out
   d=$(mktemp -d -p "$T")
   _gh_stub "$d"
@@ -432,15 +438,15 @@ test_fetch_trusts_the_own_login_actions_and_the_three_associations() {
   done <<'ROWS'
 pipeline-bot NONE kept
 github-actions[bot] NONE kept
-someone OWNER kept
-someone MEMBER kept
-someone COLLABORATOR kept
+someone OWNER left-out
+someone MEMBER left-out
+someone COLLABORATOR left-out
 someone CONTRIBUTOR left-out
 someone FIRST_TIME_CONTRIBUTOR left-out
 someone NONE left-out
 ROWS
   # No own login known (the `gh api user` call failed): an author with no
-  # login is not "the own login"; the associations still count.
+  # login is not "the own login", and an association never counts.
   rm -f "$d/login"
   jq -n --rawfile b "$FX/comment-pass-v2.md" \
     '{comments: [{author: null, authorAssociation: "NONE", body: $b},
@@ -449,7 +455,76 @@ ROWS
   jq -n --argjson a "$(_comment someone MEMBER "$FX/comment-pass-v2.md")" \
     '{comments: [$a]}' >"$d/comments"
   out=$(_fetch "$d" 7 --repo acme/app) || return 1
-  grep -q '^## Ticket alignment review' <<<"$out"
+  [ -z "$out" ] && grep -q 'left out 1 comment' "$d/err"
+}
+
+# The fault: during the review loop a maintainer answers with a comment that
+# starts with the review heading (a copy of the review, edited). It was the
+# last trusted comment, so its rows replaced the pipeline's gap list.
+test_fetch_a_maintainers_comment_does_not_replace_the_gap_list() {
+  local d parsed
+  d=$(mktemp -d -p "$T")
+  _gh_stub "$d"
+  echo pipeline-bot >"$d/login"
+  jq -n --argjson a "$(_comment pipeline-bot NONE "$FX/comment-gaps-v2.md" 501)" \
+    --argjson b "$(_comment maintainer OWNER "$FX/comment-pass-v2.md" 502)" \
+    '{comments: [$a, $b]}' >"$d/comments"
+  # No number recorded (a review of an older version): the author decides.
+  parsed=$(_fetch "$d" 12 --repo acme/app | bash "$PRC" parse) || return 1
+  grep -qx 'VERDICT=gaps' <<<"$parsed" || return 1
+  grep -q 'left out 1 comment.*whose author is not this account' "$d/err" || return 1
+  # The number post recorded decides, and the own login is not asked for.
+  _recorded "$d" acme/app 12 501
+  : >"$d/gh.calls"
+  parsed=$(_fetch "$d" 12 --repo acme/app --log-file "$d/log" | bash "$PRC" parse) || return 1
+  grep -qx 'VERDICT=gaps' <<<"$parsed" || return 1
+  grep -q 'left out 1 comment.*the log does not record' "$d/err" || return 1
+  ! grep -q '^api user' "$d/gh.calls"
+}
+
+# With a recorded number the author is not looked at: a person who writes
+# with the pipeline's own account cannot replace the list either.
+test_fetch_takes_the_recorded_comment_whoever_wrote_the_others() {
+  local d parsed rc=0
+  d=$(mktemp -d -p "$T")
+  _gh_stub "$d"
+  echo pipeline-bot >"$d/login"
+  jq -n --argjson a "$(_comment pipeline-bot NONE "$FX/comment-gaps-v2.md" 501)" \
+    --argjson b "$(_comment pipeline-bot OWNER "$FX/comment-pass-v2.md" 502)" \
+    --argjson c "$(_comment 'github-actions[bot]' NONE "$FX/comment-pass-v2.md" 5010)" \
+    --argjson e "$(_comment pipeline-bot NONE "$FX/comment-pass-v2.md")" \
+    '{comments: [$a, $b, $c, $e]}' >"$d/comments"
+  _recorded "$d" acme/app 12 501
+  parsed=$(_fetch "$d" 12 --repo acme/app --log-file "$d/log" | bash "$PRC" parse) || return 1
+  grep -qx 'VERDICT=gaps' <<<"$parsed" && grep -q 'left out 3 comment' "$d/err" || return 1
+  # A second review of the pipeline is recorded too: the last one is read.
+  _recorded "$d" Acme/App 12 502
+  parsed=$(_fetch "$d" 12 --repo acme/app --log-file "$d/log" | bash "$PRC" parse) || return 1
+  grep -qx 'VERDICT=pass' <<<"$parsed" || return 1
+  # A number recorded for another pull request or repository, or a line that
+  # is no record, names no comment here: the author rule decides.
+  : >"$d/log"
+  _recorded "$d" acme/app 13 502
+  _recorded "$d" acme/other 12 502
+  echo '2026-01-01T00:00:00Z|META|pr-review-comment|warn|comment not posted (3 tries); the review stands' >>"$d/log"
+  echo '2026-01-01T00:00:00Z|META|note|info|x|META|pr-review-comment|info|{"repo":"acme/app","pr":12,"id":502}' >>"$d/log"
+  echo '2026-01-01T00:00:00Z|META|pr-review-comment|info|{"repo":"acme/app","pr":12,"id":"x"}' >>"$d/log"
+  jq -n --argjson a "$(_comment pipeline-bot NONE "$FX/comment-gaps-v2.md" 501)" \
+    --argjson b "$(_comment maintainer OWNER "$FX/comment-pass-v2.md" 502)" \
+    '{comments: [$a, $b]}' >"$d/comments"
+  parsed=$(_fetch "$d" 12 --repo acme/app --log-file "$d/log" | bash "$PRC" parse) || return 1
+  grep -qx 'VERDICT=gaps' <<<"$parsed" || return 1
+  # The recorded comment is gone: nothing is printed, whoever else wrote.
+  : >"$d/log"
+  _recorded "$d" acme/app 12 777
+  [ -z "$(_fetch "$d" 12 --repo acme/app --log-file "$d/log")" ] || return 1
+  _fetch "$d" 12 --repo acme/app --log-file "$d/log" | bash "$PRC" parse >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 1 ] || return 1
+  # A log that is not there, or the unsubstituted placeholder: no record.
+  parsed=$(_fetch "$d" 12 --repo acme/app --log-file "$d/none" | bash "$PRC" parse) || return 1
+  grep -qx 'VERDICT=gaps' <<<"$parsed" || return 1
+  parsed=$(_fetch "$d" 12 --repo acme/app --log-file '{LOG_FILE}' | bash "$PRC" parse) || return 1
+  grep -qx 'VERDICT=gaps' <<<"$parsed"
 }
 
 test_fetch_fails_closed() {
@@ -468,7 +543,7 @@ test_fetch_fails_closed() {
   # A pull request that is no number, a repository that is no owner/repo, or
   # no repository: usage, and gh is never asked.
   : >"$d/gh.calls"
-  for a in "x12 --repo acme/app" "12 --repo acme" "12 --repo -x/y" "12" "--repo acme/app"; do
+  for a in "x12 --repo acme/app" "12 --repo acme" "12 --repo -x/y" "12" "--repo acme/app" "12 --repo acme/app --log-file"; do
     rc=0
     # shellcheck disable=SC2086 # the words of one case
     _fetch "$d" $a >/dev/null || rc=$?
@@ -493,8 +568,9 @@ if [ "\$n" -gt 0 ]; then
   echo "HTTP 502" >&2
   exit 1
 fi
-echo '{"id": 1}'
+cat "$1/answer"
 STUB
+  echo '{"id": 9001}' >"$1/answer"
   printf '#!/usr/bin/env bash\necho "$1" >>"%s/sleeps"\n' "$1" >"$1/bin/sleep"
   chmod +x "$1/bin/gh" "$1/bin/sleep"
   : >"$1/gh.calls"
@@ -517,7 +593,39 @@ test_post_posts_once_when_the_call_works() {
   _post "$d" gaps || return 1
   [ "$(wc -l <"$d/gh.calls")" = 1 ] || return 1
   grep -qx "api repos/acme/app/issues/12/comments -F body=@$d/body.md" "$d/gh.calls" || return 1
-  [ ! -s "$d/log" ] && [ ! -s "$d/sleeps" ]
+  [ "$(wc -l <"$d/log")" = 1 ] && [ ! -s "$d/sleeps" ] || return 1
+  grep -q '|META|pr-review-comment|info|{"repo":"acme/app","pr":12,"id":9001}$' "$d/log"
+}
+
+# What post records is what fetch reads: the posted comment is the review,
+# and a later comment with the heading is not.
+test_post_records_the_number_fetch_reads() {
+  local d parsed
+  d=$(mktemp -d -p "$T")
+  _post_stub "$d" 0
+  _post "$d" gaps || return 1
+  _gh_stub "$d"
+  echo pipeline-bot >"$d/login"
+  jq -n --argjson a "$(_comment pipeline-bot NONE "$FX/comment-gaps-v2.md" 9001)" \
+    --argjson b "$(_comment pipeline-bot OWNER "$FX/comment-pass-v2.md" 9002)" \
+    '{comments: [$a, $b]}' >"$d/comments"
+  parsed=$(_fetch "$d" 12 --repo acme/app --log-file "$d/log" | bash "$PRC" parse) || return 1
+  grep -qx 'VERDICT=gaps' <<<"$parsed"
+}
+
+# An answer with no number, and no log file: the comment stands, nothing is
+# recorded, and only the first is said.
+test_post_with_no_number_or_no_log_records_nothing() {
+  local d
+  d=$(mktemp -d -p "$T")
+  _post_stub "$d" 0
+  echo '{"message": "ok"}' >"$d/answer"
+  _post "$d" gaps || return 1
+  [ ! -s "$d/log" ] && grep -q 'its number could not be read' "$d/err" || return 1
+  echo '{"id": 9001}' >"$d/answer"
+  PATH="$d/bin:$PATH" bash "$PRC" post --repo acme/app --pr 12 --body "$d/body.md" \
+    --verdict gaps >"$d/out" 2>"$d/err" || return 1
+  [ ! -s "$d/log" ] && [ ! -s "$d/err" ] && [ ! -s "$d/out" ]
 }
 
 test_post_tries_three_times() {
@@ -525,7 +633,8 @@ test_post_tries_three_times() {
   d=$(mktemp -d -p "$T")
   _post_stub "$d" 2
   _post "$d" gaps || return 1
-  [ "$(wc -l <"$d/gh.calls")" = 3 ] && [ "$(wc -l <"$d/sleeps")" = 2 ] && [ ! -s "$d/log" ]
+  [ "$(wc -l <"$d/gh.calls")" = 3 ] && [ "$(wc -l <"$d/sleeps")" = 2 ] &&
+    [ "$(grep -c '|META|pr-review-comment|info|' "$d/log")" = 1 ] && [ "$(wc -l <"$d/log")" = 1 ]
 }
 
 # pr-iterate reads the gaps from the comment: with no comment the run stops.
@@ -585,7 +694,7 @@ test_skills_use_the_script() {
   local iterate="$PLUGIN_DIR/skills/ticket-pr-iterate/SKILL.md"
   grep -q 'pr-review-comment.sh" render' "$review" &&
     grep -q 'pr-review-comment.sh" parse' "$iterate" &&
-    grep -q 'pr-review-comment.sh" fetch' "$iterate" &&
+    grep -q 'pr-review-comment.sh" fetch {PR_NUMBER} --repo "$GH_REPO" --log-file "$TAP_LOG"' "$iterate" &&
     ! grep -q 'gh pr view.*--json comments' "$iterate" &&
     ! grep -q '^## Ticket alignment review' "$review"
 }

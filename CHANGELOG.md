@@ -27,6 +27,48 @@ Part of the repository split (plugin-repo-split, tasks 2.21 to 2.26).
 - **fleet-controller no longer says "zero Claude agents".** fleetd, detection and intervention still use no model. The plugin now ships one skill that starts agents, and its README, manifest, marketplace entry and CLAUDE.md say so.
 - **Both interactive diagrams are deleted** (`docs/ticket-auto-pipeline-diagram.html`, `docs/ticket-planner-pipeline-diagram.html`), with the drift gate that read the first one (`check-diagram-drift.py` in `make check-generated`, and `test-diagram-drift.sh`). They are made again after the split and the gate comes back with them. Until then nothing checks a drawing against `workflow.json`. The Pages index (`docs/index.html`) no longer links to them.
 - **Tests.** The "docs do not teach approval by label" check moved from the deleted diagram test to `test-ticket-approve.sh`; the hard-coded-password check for the batch skill moved to fleet's new `test-batch-verify-skill.sh`. ticket-planner 0.97.5 only removes its two links to the planner diagram.
+## 0.232.1 (2026-12-26) — only the pipeline's own review comment is the gap list
+
+- **A maintainer's comment could replace the gap list.** `ticket-pr-iterate`
+  reads the gaps from the review comment on the pull request. It took the
+  last comment that starts with `## Ticket alignment review` from the
+  pipeline's account or from an owner, member or collaborator. So a
+  maintainer who answered with a comment that starts with that heading (a
+  copy of the review, edited) replaced the list: a review with gaps could
+  read as passed, or as other gaps.
+- **The review now records its comment.** `pr-review-comment.sh post` and
+  `pr-set.sh comment` write the number GitHub gave the comment to the ticket
+  log (`META|pr-review-comment|info|{"repo","pr","id"}`).
+  `pr-review-comment.sh fetch --log-file` prints only a comment with a
+  recorded number, whoever wrote the others.
+- **A review posted by an older version** has no recorded number. Then only
+  a comment from the account `gh` is signed in as, or from
+  `github-actions[bot]`, counts. An owner, member or collaborator is no
+  longer trusted here. When the review was posted by another account, the
+  step finds no review comment and stops as before; run `/ticket-pr-review`
+  again.
+- Limit: with no recorded number, a person who writes with the pipeline's
+  own account cannot be told from the pipeline.
+- GitHub #1075 (a multi-repo ticket counted as merged with a pull request
+  still open, one pull request reviewed) was checked again on this version:
+  it does not happen any more (fixed in 0.223.24 to 0.223.29), and nothing
+  changed for it here.
+## 0.232.0 (2026-12-26) — a switch for hosts with no browser (fleet-controller 0.148.0)
+
+- **New setting `VERIFY_NO_BROWSER`** (default `false`; only the word `true` turns it on). With it on, a ticket that must be checked in a browser is held at the entry gate, before any approval. It is held with a note, never failed.
+- **What still runs.** Tickets whose verify mode is `build-only` or `live-backend` (and so `diff-only` and `api-only`) run as before. A ticket that states no mode and that nothing places counts as `browser`.
+- **Two ways out, and the note names both.** Run the ticket on a host with a browser. Or a person states another mode: put the line `Verify mode: api-only` (or `build-only`, `diff-only`, `live-backend`) at the top of the ticket's plan (`simple-fix.md`, or `notes.md` for an openspec ticket). The gate reads it at its next run.
+- **`/ticket-reproduce` and `/ticket-qa` refuse with the same note** while the switch is on.
+- **fleet-controller 0.148.0** knows the new hold reason, `verify-browser-forbidden`. The ticket shows as waiting for a person, gets one tracker comment and one Slack notice that name no approve command, and is not started again in a loop. fleetd runs the gate again every few minutes and starts the ticket when the gate passes.
+- **Set the variable for fleetd and for its workers alike.** A ticket that was already past the entry gate when the switch was turned on is only warned at VERIFY.
+- `FLEET_WORKER_PLAYWRIGHT_MCP` is a different setting and is unchanged.
+
+With the setting unset nothing changes.
+## 0.231.1 (2026-12-26) — `/ticket-retro` reads its templates
+
+- **`/ticket-retro` reads the template of a failure code again.** Step 3a read `~/.claude/skills/ticket-retro/templates/{CODE}.md`. The session-start hook copies only `retro.sh` into that folder, so the file was never there after an install and every run used the generic text. Step 3a now gets the path from `bash ~/.claude/skills/lib/skill-ref.sh ticket-retro templates/{CODE}.md`, which answers from the installed plugin, as for a `references/` file. A code with no template still gets the generic text.
+- The hook copies nothing new, and no shared sync file changed.
+- New test: `ticket-auto-pipeline/lib/tests/test-retro-template-sync.sh` (empty home, plugin installed, hook run, every template resolved).
 
 ## fleet-controller 0.147.0 (2026-12-26) — the ticket cap can change while fleetd runs
 

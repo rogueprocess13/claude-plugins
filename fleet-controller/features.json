@@ -653,6 +653,18 @@
       "docs": "ticket-auto-pipeline/docs/skills/ticket-verify.md"
     },
     {
+      "name": "VERIFY_NO_BROWSER",
+      "plugin": "ticket-auto-pipeline",
+      "default": "false",
+      "on_value": "true",
+      "category": "feature",
+      "summary": "For a host that runs no browser. A ticket whose verify would run in a browser is held at the entry gate with a note (reason verify-browser-forbidden), never failed; build-only and live-backend checks run as before. A ticket that states no verify mode and that nothing places counts as browser. ticket-reproduce and ticket-qa refuse.",
+      "requires": [],
+      "recommend": "situational",
+      "why": "Only for a host without a browser. The hold ends when the ticket runs on a host with a browser or a person puts a Verify mode line at the top of its plan. Set it in fleetd's environment too, so that fleetd's own gate check gives the same answer as the worker's.",
+      "docs": "ticket-auto-pipeline/docs/skills/ticket-verify.md"
+    },
+    {
       "name": "TICKET_ROUTER_PLAN_REVIEW",
       "plugin": "ticket-auto-pipeline",
       "default": "complex",

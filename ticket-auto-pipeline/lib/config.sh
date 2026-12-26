@@ -123,6 +123,13 @@ VERIFY_SERVED_WORKTREE_STRICT="${VERIFY_SERVED_WORKTREE_STRICT:-false}"
 # besides LOCAL_URL's port — comma or space separated. Usually declared as a
 # VERIFY_SERVED_PORTS field in the project CLAUDE.md (verify_env_init reads it);
 # this env var overrides that field. Left unset here on purpose.
+# The no-browser switch (lib/verify-mode.sh), for a host that runs no browser.
+# With true, a ticket whose verify would run in a browser is held at the entry
+# gate with a note (gate-check.sh Check 2.6b, reason verify-browser-forbidden);
+# build-only and live-backend checks run as before, and ticket-reproduce and
+# ticket-qa refuse. Any other value: nothing changes. Under fleetd, set it in
+# fleetd's environment, so that its gate check and the worker's agree.
+VERIFY_NO_BROWSER="${VERIFY_NO_BROWSER:-false}"
 
 # ── Ticket audit ────────────────────────────────────────────────────────────
 

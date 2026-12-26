@@ -970,7 +970,22 @@ if [ "$RESUME_STEP" = "GATE_HELD" ]; then
       fi
     fi
   fi
-  if [ "$GATE_HELD_PLAN" = "match" ] && [ "$_REAPPROVE_HELD" = "1" ]; then
+  # The no-browser switch (VERIFY_NO_BROWSER=true, gate-check.sh Check 2.6b):
+  # its hold is no approval hold. In every mode, and also with a person's
+  # approval in the manifest, the resume goes back to the entry gate, which
+  # holds again until the ticket states another verify mode or the switch is
+  # off, and applies every other check as before. An approval must never
+  # carry such a ticket past the gate to IMPLEMENT.
+  _DR_NO_BROWSER_HELD=0
+  if [ "$_REAPPROVE_HELD" != "1" ]; then
+    case "$(_last_entry_hold_text "$LOG_VIEW")" in
+    "held: verify needs a browser"*) _DR_NO_BROWSER_HELD=1 ;;
+    esac
+  fi
+  if [ "$_DR_NO_BROWSER_HELD" = "1" ]; then
+    RESUME_STEP="STEP_2_5"
+    hb_gate "resume-point" "ok" "entry gate was held by the no-browser switch — resuming at STEP_2_5 (entry gate), which decides again"
+  elif [ "$GATE_HELD_PLAN" = "match" ] && [ "$_REAPPROVE_HELD" = "1" ]; then
     # A person approved the amended plan: the reapprove gate's hold is over.
     # The release line closes the hold for pipeline-finalize.sh and for the
     # next resume (`passed` above), which re-implements.

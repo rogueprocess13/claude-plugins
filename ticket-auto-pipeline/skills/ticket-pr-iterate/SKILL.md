@@ -90,13 +90,13 @@ find {ticket-dir} -name "pr-review-session.md"
 ```bash
 _lib="${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}"
 GH_REPO=$(bash "$_lib/pr-repo-resolve.sh" "{TICKET-ID}" --log-file "$TAP_LOG" --ticket-dir "{ticket-dir}")
-bash "$_lib/pr-review-comment.sh" fetch {PR_NUMBER} --repo "$GH_REPO" |
+bash "$_lib/pr-review-comment.sh" fetch {PR_NUMBER} --repo "$GH_REPO" --log-file "$TAP_LOG" |
   bash "$_lib/pr-review-comment.sh" parse || hb-wrap.sh retry "jq-parse" "fail" "PR review comment fetch/parse failed" \
   "{\"error_type\":\"jq_parse\",\"command\":\"gh pr view\"}"
 ```
 
-`pr-review-comment.sh` (the format ticket-pr-review renders) reads the latest review comment of a
-trusted account (`fetch` leaves any other out) and prints `VERDICT=pass|gaps`, one `ROW<TAB>N<TAB>status<TAB>requirement<TAB>tag<TAB>severity` per
+`pr-review-comment.sh` reads the latest review comment the pipeline posted (`fetch` leaves any
+other out) and prints `VERDICT=pass|gaps`, one `ROW<TAB>N<TAB>status<TAB>requirement<TAB>tag<TAB>severity` per
 requirement (tag `OK`, `GAP` or `NOTE`), `NEXT_STEP<TAB>text` per suggested next step, `GAPS=<n>`,
 `NOTES=<n>` and `THRESHOLD=`. Exit 1 (no review comment) → fall back to `pr-review-session.md`
 as in Step 2a; if that also doesn't exist → stop.

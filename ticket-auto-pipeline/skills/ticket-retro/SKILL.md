@@ -115,11 +115,7 @@ For each failure code in `{FAILURE_HISTOGRAM}` where count ≥ 2:
 
 ### 3a — Load the template
 
-```bash
-TEMPLATE="~/.claude/skills/ticket-retro/templates/{CODE}.md"
-```
-
-If the template file exists, read it. If not, use the generic fallback: "Investigate the skill file that produces or handles `{CODE}` events. Look for the log-write site and the decision logic that leads to this failure."
+Run `bash ~/.claude/skills/lib/skill-ref.sh ticket-retro templates/{CODE}.md`. On exit 0, Read the printed path. Else use the generic fallback: "Investigate the skill file that produces or handles `{CODE}` events. Look for the log-write site and the decision logic that leads to this failure."
 
 ### 3a.5 — Extract heartbeat error context for this failure code
 
@@ -138,7 +134,7 @@ The template identifies which skill file(s) to inspect. Read the relevant sectio
 | `PR_REVIEW_VERDICT_UNPARSEABLE` | `ticket-pr-review/SKILL.md` |
 | `RETURN_INCOMPLETE` | `ticket-auto/SKILL.md` (STEP_4), `lib/return-completeness-check.sh` |
 
-For the `complexity-drift` meta-code (`{COMPLEXITY_CALIBRATION}.false_simple_tickets` non-empty and `suppressed` is `false`): inspect `ticket-appraise/SKILL.md` Step 2.5 and `lib/appraise-fast-path.sh` — see `templates/complexity-drift.md`. Never raise it from `complex`+`Smooth` counts.
+For the `complexity-drift` meta-code (`{COMPLEXITY_CALIBRATION}.false_simple_tickets` non-empty and `suppressed` is `false`): inspect `ticket-appraise/SKILL.md` Step 2.5 and `lib/appraise-fast-path.sh` (3a template: `complexity-drift`). Never raise it from `complex`+`Smooth` counts.
 
 **Planner Crosscheck findings** (`{FAILURE_HISTOGRAM}` entries surfaced from a `ticket-planner`-sourced log, [#177](https://github.com/willard-pro/claude-plugins/issues/177)): these are findings about the planner's own artifacts, so the implicated file is always in the **`ticket-planner`** plugin — never a `ticket-auto-pipeline` skill file, even though this SKILL.md lives in `ticket-auto-pipeline`.
 

@@ -103,7 +103,7 @@ ticket-auto-pipeline/skills/ticket-overseer/SKILL.md	3707	81
 ticket-auto-pipeline/skills/ticket-persona-refresh/SKILL.md	8129	200
 ticket-auto-pipeline/skills/ticket-plan-review/SKILL.md	4037	65
 # allow-growth: review-finding-rule — Step 2b names the tag, severity, NOTES and THRESHOLD fields of parse; the work list is the GAP rows and session-file rows are all gaps (+144 bytes)
-ticket-auto-pipeline/skills/ticket-pr-iterate/SKILL.md	9958	224
+ticket-auto-pipeline/skills/ticket-pr-iterate/SKILL.md	9941	224
 # allow-growth: #858 — Step 5 adds one row per match region from design-ref.sh review (+441 bytes, 0.179.0)
 # allow-growth: merge-at-reviewed-commit slice A — Step 4 records the reviewed commit for one pull request (pr-set.sh diff --record) and Steps 4.5 and 6b use it (+371 bytes, 0.226.0; then the begin marker and the old-run version rule)
 # allow-growth: agent-assumed-questions slice B (0.227.0) — the checklist uses a changed criterion's new wording and checks the code follows every recorded assumption
@@ -113,8 +113,9 @@ ticket-auto-pipeline/skills/ticket-qa/SKILL.md	3728	80
 # allow-growth: epic-walkthrough — one usage line for `--epic <EPIC-ID>` (+133 bytes)
 ticket-auto-pipeline/skills/ticket-record-stitch/SKILL.md	2038	32
 ticket-auto-pipeline/skills/ticket-reject/SKILL.md	980	23
-ticket-auto-pipeline/skills/ticket-reproduce/SKILL.md	13974	369
-ticket-auto-pipeline/skills/ticket-retro/SKILL.md	18240	356
+# allow-growth: VERIFY_NO_BROWSER — ticket-reproduce must refuse on a host that forbids the browser, with the note that names the ways out (0.232.0)
+ticket-auto-pipeline/skills/ticket-reproduce/SKILL.md	14234	373
+ticket-auto-pipeline/skills/ticket-retro/SKILL.md	18232	352
 ticket-auto-pipeline/skills/ticket-setup/SKILL.md	4615	86
 # exception: floor ~45-60 KB (REMEDIATION_BRIEF contract, browser flow)
 ticket-auto-pipeline/skills/ticket-verify/SKILL.md	57139	893

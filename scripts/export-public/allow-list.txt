@@ -1,0 +1,53 @@
+# allow-list.txt — what scripts/export-public.sh may write into the public
+# repository (openspec change plugin-repo-split, design D2 and D13).
+#
+# One rule per line: <kind><space><path>. A path that ends in "/" is a folder
+# and covers every file under it; any other path is one file.
+#
+#   export     copied from this repository, at the same path
+#   omit       under ticket-auto-pipeline/ but never copied
+#   generated  written by the export from scripts/export-public/templates/
+#              or computed (marketplace file, release notes, test list)
+#
+# A tracked file under ticket-auto-pipeline/ that matches no export and no
+# omit line stops the export: a person decides which of the two it is. A file
+# in the result that matches no export and no generated line is a hit of the
+# public check. Nothing outside this list is ever copied.
+
+export ticket-auto-pipeline/.claude-plugin/
+export ticket-auto-pipeline/.gitignore
+export ticket-auto-pipeline/CLAUDE.md
+export ticket-auto-pipeline/README.md
+export ticket-auto-pipeline/agents/
+export ticket-auto-pipeline/config/
+export ticket-auto-pipeline/docs/
+export ticket-auto-pipeline/hooks/
+export ticket-auto-pipeline/install.sh
+export ticket-auto-pipeline/lib/
+export ticket-auto-pipeline/mcp/
+export ticket-auto-pipeline/personas/
+export ticket-auto-pipeline/pipeline-heartbeat-format.md
+export ticket-auto-pipeline/pipeline-log-format.md
+export ticket-auto-pipeline/plugin-overview.md
+export ticket-auto-pipeline/requires.tsv
+export ticket-auto-pipeline/skills/
+export ticket-auto-pipeline/templates/
+
+# Reviewer evals: the runner is in the root scripts/, which is not exported
+# (design D15). Adding the folder later is one export line here.
+omit ticket-auto-pipeline/evals/
+
+# Root files the pipeline's own lint uses, copied as they are.
+export .shellcheckrc
+
+generated LICENSE
+generated NOTICE
+generated README.md
+generated CHANGELOG.md
+generated Makefile
+generated .claude-plugin/marketplace.json
+generated .github/ISSUE_TEMPLATE/agent-handoff-issue.yml
+generated .github/ISSUE_TEMPLATE/config.yml
+generated .github/workflows/test.yml
+generated scripts/run-tests.sh
+generated scripts/test-commands.txt
