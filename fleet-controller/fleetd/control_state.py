@@ -354,6 +354,10 @@ _KINDS = {
     'ticket-cap': ('control', 'fleetd-ticket-cap', 'fleetd-ticket-cap'),
     'ticket-cap-last': ('control', 'fleetd-ticket-cap.last',
                         'fleetd-ticket-cap.last'),
+    # plugin-repo-split D14: the pipeline comes from another marketplace
+    # than fleet-controller (marketplace_mix.py).
+    'marketplace-mix': ('control', 'fleetd-marketplace.json',
+                        'fleetd-marketplace.json'),
 }
 
 # Where each of these kinds is today, when it is not the state directory.
@@ -406,7 +410,7 @@ def path(kind, state_dir=None, environ=None, **parts):
       ledger, ledger-blobs, ledger-pending, facts, control-hold,
       merge-observations, facts-status, facts-switch, self-check,
       spawn-hold, gate-fetch-probes, start-book, queue-waits-switch,
-      ticket-cap, ticket-cap-last
+      ticket-cap, ticket-cap-last, marketplace-mix
                      none
 
     Today's layout: the state directory as given (`log_dir` for the cursor,

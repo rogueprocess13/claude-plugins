@@ -73,6 +73,19 @@
       "docs": "fleet-controller/CLAUDE.md#configuration"
     },
     {
+      "name": "FLEET_MAX_CONCURRENT",
+      "plugin": "fleet-controller",
+      "default": "3",
+      "on_value": "3",
+      "values": ["3", "1", "5"],
+      "category": "feature",
+      "summary": "The number of tickets fleetd works at once: the value fleetd starts with (any whole number; the listed values are examples). While fleetd runs, one whole number from 1 to 99 in the file fleetd-ticket-cap in the control directory replaces it, with no restart. It is the start value, not an upper bound: the file may hold a higher number.",
+      "requires": [],
+      "recommend": "situational",
+      "why": "A lower number in the file ends no worker; fleetd starts nothing new until fewer tickets than the cap are being worked. A higher number is used at the next cycle. fleetd keeps the last good number in fleetd-ticket-cap.last, also across a restart, so a cap file that is deleted, unreadable or malformed does not lift a cap: fleetd logs the reason once and keeps the last good number. To lift a cap, write a number. Dispatch and the monitor use the same number, and GET /health shows it as max_concurrent. With one Linux user a worker can write the file: a setting, not a protection.",
+      "docs": "fleet-controller/docs/fleet-controller.md#ticket-cap"
+    },
+    {
       "name": "FLEET_SPAWN_BACKEND",
       "plugin": "fleet-controller",
       "default": "local",

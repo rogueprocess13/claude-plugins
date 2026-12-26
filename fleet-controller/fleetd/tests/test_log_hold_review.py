@@ -17,6 +17,7 @@ import contextlib
 import io
 import json
 import os
+import socket
 import sys
 import unittest
 from pathlib import Path
@@ -894,6 +895,11 @@ class MainLoop(_Fleet):
         base._plant(self.log(TID), 'fifo')
         self.queue(TID)
         self.sup._cycle_interval = 0.01
+        # A port the OS gives: the default one (FLEETD_PORT, 21001) belongs
+        # to a fleetd that runs on this machine, and the test then failed.
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind(('127.0.0.1', 0))
+            self.sup._port = probe.getsockname()[1]
         stubs = {
             'scan_workers': record('scan_workers'),
             'run_detection_cycle': record('run_detection_cycle'),

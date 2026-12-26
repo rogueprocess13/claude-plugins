@@ -197,6 +197,7 @@ class Catalogue(unittest.TestCase):
             'start-book': {},
             'ticket-cap': {},
             'ticket-cap-last': {},
+            'marketplace-mix': {},
         }
         self.assertEqual(sorted(samples), cs.kinds())
         for kind, parts in samples.items():

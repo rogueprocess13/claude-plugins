@@ -133,3 +133,4 @@ postmortem-state	.sig.lock	outside	home	pipeline-script	-	-
 postmortem-state	.rate.lock	outside	home	pipeline-script	-	-
 postmortem-state	issues-*.marker	outside	home	pipeline-script	-	-
 issue-retro-state	github-issues.json	outside	home	pipeline-script	-	under the retro state directory in the user's home
+marketplace-mix	fleetd-marketplace.json	control	state	fleetd	-	plugin-repo-split D14: written at fleetd's start while ticket-auto-pipeline is installed from another marketplace than fleet-controller, or than the one isolated workers enable (marketplace_mix.py); holds the two names and the once-per-pair notice mark; read by the dashboard only while its pid is fleetd's; removed by a start that finds them equal

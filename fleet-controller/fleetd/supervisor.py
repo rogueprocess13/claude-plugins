@@ -76,6 +76,9 @@ from fleetd import listen as _listen  # noqa: E402
 # R1). Stdlib and worker_file only.
 from fleetd import start_book as _start_book  # noqa: E402
 from fleetd import ticket_cap as _ticket_cap  # noqa: E402
+# The pipeline comes from another marketplace than fleet-controller
+# (plugin-repo-split D14). A warning only.
+from fleetd import marketplace_mix as _marketplace_mix  # noqa: E402
 
 # The OTel exporter module. otel.py is pure stdlib at import time — its
 # opentelemetry dependency is imported lazily inside the exporter *process*,
@@ -1709,6 +1712,7 @@ class HealthHandler(http.server.BaseHTTPRequestHandler):
             'version': state.get('version', ''),
             'installed_version': state.get('installed_version'),
             'version_drift': state.get('version_drift'),
+            'marketplace_mix': state.get('marketplace_mix'),
             'capabilities': list(CAPABILITIES),
             'max_concurrent': state.get('max_concurrent'),
         }
@@ -6018,6 +6022,9 @@ class Supervisor:
             'version': _fleet_plugin_version(),
             'installed_version': None,
             'version_drift': None,
+            # The pipeline's marketplace is not the expected one
+            # (marketplace_mix.py): {pipeline, expected, why}, or None.
+            'marketplace_mix': None,
             # Tickets held because their log cannot be read (log_hold.py).
             'log_unreadable': [],
         }
@@ -10489,6 +10496,38 @@ class Supervisor:
         except (OSError, subprocess.SubprocessError):
             return False
         return True if _notice_sent(done) else NOTICE_REFUSED
+
+    def marketplace_check(self, find=None):
+        """Once per start: warn when ticket-auto-pipeline is installed from
+        another marketplace than fleet-controller, or than the one isolated
+        workers enable (marketplace_mix.py, plugin-repo-split D14). One
+        stderr line per start, one notice per pair (pseudo-tid
+        `fleetd-marketplace`), `GET /health` `marketplace_mix` and the
+        state file the dashboard reads. fleetd starts all the same. `find`
+        is for the tests. Never raises."""
+        try:
+            if find is None:
+                found = _marketplace_mix.find(
+                    isolated=FLEET_WORKER_ISOLATE_SETTINGS,
+                    worker_marketplace=FLEET_WORKER_PLUGIN_MARKETPLACE)
+            else:
+                found = find()
+            self._health_state['marketplace_mix'] = found
+            if not found:
+                _marketplace_mix.clear(self._state_dir)
+                return None
+            text = _marketplace_mix.text(found)
+            print(f"fleetd[{os.getpid()}]: warning: {text}", file=sys.stderr)
+            noticed = _marketplace_mix.noticed(self._state_dir, found)
+            if not noticed:
+                noticed = self._notify_version_drift(
+                    f':warning: {text}.', thread='fleetd-marketplace') is True
+            _marketplace_mix.write_state(self._state_dir, found, noticed)
+            return found
+        except Exception as exc:  # noqa: BLE001 - never into the start
+            print(f"fleetd[{os.getpid()}]: marketplace check failed: "
+                  f"{type(exc).__name__}", file=sys.stderr)
+            return None
 
     def version_check_cycle(self):
         """Compare fleetd's version with the installed one. Returns 'exit'
@@ -17547,6 +17586,9 @@ class Supervisor:
         # pass (the control token exists once the health server started).
         # No file: returns at once.
         self.self_check_cycle(force=True)
+        # One warning per start when the pipeline comes from another
+        # marketplace than fleet-controller. A checkout: returns at once.
+        self.marketplace_check()
 
         # Telemetry starts after the health endpoint and before the first
         # detection cycle, so a trace exists for work this run does.

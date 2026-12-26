@@ -258,6 +258,7 @@ test-lib:
 	bash fleet-controller/lib/tests/test-fleet-dashboard-log-unreadable.sh
 	bash fleet-controller/lib/tests/test-fleet-dashboard-control-facts.sh
 	bash fleet-controller/lib/tests/test-fleet-dashboard-self-check.sh
+	bash fleet-controller/lib/tests/test-fleet-dashboard-marketplace.sh
 	bash fleet-controller/lib/tests/test-fleet-dashboard-spawn-hold.sh
 	bash fleet-controller/lib/tests/test-fleetd-http.sh
 	bash fleet-controller/lib/tests/test-fleet-dispatch.sh
@@ -617,6 +618,7 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_start_book.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_queue_waits.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_ticket_cap.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_marketplace_mix.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_enforce_approvals.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_risk_versions.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_decision_contract.py -v
