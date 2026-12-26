@@ -75,6 +75,7 @@ from fleetd import listen as _listen  # noqa: E402
 # Start records of a fleetd that is not managed (dispatch-faults-everywhere
 # R1). Stdlib and worker_file only.
 from fleetd import start_book as _start_book  # noqa: E402
+from fleetd import ticket_cap as _ticket_cap  # noqa: E402
 
 # The OTel exporter module. otel.py is pure stdlib at import time — its
 # opentelemetry dependency is imported lazily inside the exporter *process*,
@@ -1366,8 +1367,10 @@ def _cmdline_contains(pid, fragment):
 #: on it (`GET /health` `capabilities`). `queue-waits`: an entry with
 #: `wait_for_blockers: true` waits for its blockers in every deployment
 #: (dispatch-faults-everywhere B1); the same is said by the
-#: `queue-waits-switch` file while this fleetd runs.
-CAPABILITIES = ('queue-waits',)
+#: `queue-waits-switch` file while this fleetd runs. `ticket-cap`: the cap on
+#: tickets worked at once follows the file `fleetd-ticket-cap`
+#: (ticket_cap.py); `max_concurrent` in the same answer is the cap in use.
+CAPABILITIES = ('queue-waits', 'ticket-cap')
 
 def get_queue_depth(state_dir):
     """Count entries in the spawn queue JSONL file."""
@@ -1707,6 +1710,7 @@ class HealthHandler(http.server.BaseHTTPRequestHandler):
             'installed_version': state.get('installed_version'),
             'version_drift': state.get('version_drift'),
             'capabilities': list(CAPABILITIES),
+            'max_concurrent': state.get('max_concurrent'),
         }
         # Not managed: the entries that wait for other tickets are not in
         # `queue_depth` (dispatch-faults-everywhere B1).
@@ -5738,7 +5742,12 @@ class Supervisor:
         self._spawn_enabled = (
             spawn_enabled if spawn_enabled is not None else FLEETD_SPAWN_ENABLED
         )
+        # The start value; `_ticket_cap_now` is the cap in use.
         self._max_concurrent = max_concurrent if max_concurrent is not None else FLEET_MAX_CONCURRENT
+        self._ticket_cap = _ticket_cap.TicketCap(
+            self._state_dir,
+            lambda text: print(f"fleetd[{os.getpid()}]: {text}",
+                               file=sys.stderr))
         self._claude_bin = claude_bin or CLAUDE_BIN
         self._claude_cmd = claude_cmd or CLAUDE_CMD
         self._fleet_lib_dir = (
@@ -5997,6 +6006,7 @@ class Supervisor:
             'last_cycle_error': None,
             'cycle_count': 0,
             'spawn_enabled': self._spawn_enabled,
+            'max_concurrent': self._max_concurrent,
             'circuit_breaker_tripped': False,
             'circuit_breaker_reason': None,
             # agent-observer Inc 4: {severity: count} across every ticket's
@@ -11075,6 +11085,7 @@ class Supervisor:
             depth = max(0, depth - waits)
         self._health_state['queue_depth'] = depth
         self._health_state['spawn_enabled'] = self._spawn_enabled
+        self._health_state['max_concurrent'] = self._ticket_cap_now()
         self._health_state['circuit_breaker_tripped'] = self._circuit_breaker_tripped
         self._health_state['circuit_breaker_reason'] = self._circuit_breaker_reason
         self._health_state['observer_findings'] = _store_finding_counts(
@@ -11923,8 +11934,14 @@ class Supervisor:
                 file=sys.stderr,
             )
 
+    def _ticket_cap_now(self):
+        """How many tickets may be worked at once now: the cap file's
+        number, else the value fleetd started with (ticket_cap.py)."""
+        return self._ticket_cap.now(self._max_concurrent)
+
     def _consume_queue(self, cmd_override=None):
-        """Consume spawn queue entries up to FLEET_MAX_CONCURRENT.
+        """Consume spawn queue entries up to the ticket cap in use
+        (`_ticket_cap_now`).
 
         Only acts when spawn_enabled is True. Skips malformed entries.
         Returns the set of TIDs that were consumed.
@@ -11968,7 +11985,9 @@ class Supervisor:
         sidecars = {otel_service_id(), observer_service_id()}
         active_count = sum(
             1 for w in self._children if w['tid'] not in sidecars)
-        slots = self._max_concurrent - active_count
+        # A cap below the live count ends no worker: nothing starts until
+        # enough of them are done.
+        slots = self._ticket_cap_now() - active_count
         if slots <= 0:
             return set()
 
@@ -17498,7 +17517,7 @@ class Supervisor:
         mode = 'spawn' if self._spawn_enabled else 'observe'
         print(
             f"fleetd[{os.getpid()}]: lock acquired, state_dir={self._state_dir}, "
-            f"mode={mode}, max_concurrent={self._max_concurrent}"
+            f"mode={mode}, max_concurrent={self._ticket_cap_now()}"
         )
         self.scan_workers()
         print(f"fleetd[{os.getpid()}]: observed {len(self._children)} worker(s) from registry")

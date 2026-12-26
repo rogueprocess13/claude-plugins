@@ -184,7 +184,8 @@ _spawn_queue_consume() {
   state_dir=$(_fleet_state_dir "$workspace")
   local queue_file="${state_dir}/fleet-${instance_id}-spawn-queue.jsonl"
   local lock_file="${queue_file}.lock"
-  local max_concurrent="${FLEET_MAX_CONCURRENT:-3}"
+  local max_concurrent
+  max_concurrent=$(fleet_ticket_cap "$workspace")
   local lock_timeout="${FLEET_QUEUE_LOCK_TIMEOUT:-5}"
 
   if [ ! -f "$queue_file" ] || [ ! -s "$queue_file" ]; then

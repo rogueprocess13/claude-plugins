@@ -266,7 +266,7 @@ class Slots(_Case):
         self.run_pass(h)                     # T-1 starts
         got = self.health(h)
         self.assertEqual((got['queue_depth'], got['queue_waiting']), (1, 2))
-        self.assertEqual(got['capabilities'], ['queue-waits'])
+        self.assertIn('queue-waits', got['capabilities'])
 
 
 class PersonNotices(_Case):

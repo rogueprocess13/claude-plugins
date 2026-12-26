@@ -17,6 +17,15 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## fleet-controller 0.147.0 (2026-12-26) — the ticket cap can change while fleetd runs
+
+- **fleetd reads the number of tickets it works at once from a file at each cycle.** Write one whole number from 1 to 99 to `fleetd-ticket-cap` in the control directory, by a rename. Before, the number was read once, when fleetd started.
+- **A lower cap ends no worker.** fleetd starts nothing new until fewer tickets than the cap are being worked. A higher cap is used at the next cycle.
+- **A missing or bad file keeps the last good number**, also after a restart, and fleetd logs the reason once.
+- **Dispatch and the monitor use the same number**, and `GET /health` shows it as `max_concurrent`.
+
+With no cap file nothing changes: `FLEET_MAX_CONCURRENT` is the cap.
+
 ## 0.230.15 (2026-12-26)
 
 fleet-controller 0.146.14. The merge rule reads a ticket's environment from fleetd's own record.

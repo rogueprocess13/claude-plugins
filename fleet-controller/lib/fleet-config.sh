@@ -568,6 +568,31 @@ _fleet_queue_file() {
   echo "$(_fleet_state_dir "$workspace")/fleet-${instance_id}-spawn-queue.jsonl"
 }
 
+# One number from a cap file, or rc 1. The rule of ticket_cap.py's _read: a
+# regular file, no link, at most 16 bytes, one whole number from 1 to 99.
+# Usage: _fleet_cap_file_number <file>
+_fleet_cap_file_number() {
+  local file="$1" size text
+  [ -f "$file" ] && [ ! -L "$file" ] && [ -r "$file" ] || return 1
+  size=$(wc -c <"$file" 2>/dev/null) || return 1
+  [ "$size" -le 16 ] || return 1
+  text=$(tr '\0' 'x' <"$file" 2>/dev/null) || return 1
+  [[ "$text" =~ ^[1-9][0-9]?$ ]] || return 1
+  printf '%s\n' "$text"
+}
+
+# How many tickets may be worked at once now, as fleetd answers it
+# (fleetd/ticket_cap.py): the cap file, else the last good number fleetd
+# kept, else FLEET_MAX_CONCURRENT.
+# Usage: fleet_ticket_cap [workspace]
+fleet_ticket_cap() {
+  local dir
+  dir=$(_fleet_state_dir "${1:-./logs}")
+  _fleet_cap_file_number "$dir/fleetd-ticket-cap" ||
+    _fleet_cap_file_number "$dir/fleetd-ticket-cap.last" ||
+    printf '%s\n' "${FLEET_MAX_CONCURRENT:-3}"
+}
+
 # Queue lock file path — serializes queue read+write across dispatch and monitor.
 # Usage: _fleet_queue_lock [workspace]
 _fleet_queue_lock() {

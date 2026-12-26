@@ -699,6 +699,29 @@ test_dispatch_fleet_max_concurrent_enforced() {
   }
 }
 
+# plugin-repo-split: the cap file replaces FLEET_MAX_CONCURRENT, up and down.
+test_dispatch_uses_the_live_ticket_cap() {
+  local ws repos_root cap output
+  repos_root=$(mktemp -d)
+  for cap in 1 9; do
+    ws=$(_setup_workspace)
+    echo "$cap" >"$ws/fleetd-ticket-cap"
+    output=$(bash -c "
+      FLEET_INSTANCE_ID=test-livecap FLEET_MAX_CONCURRENT=3 REPOS_ROOT='$repos_root' FLEET_DRY_RUN=true
+      source '$LIB_DIR/fleet-dispatch.sh'
+      $(declare -f _seed_epic _seed_readiness _seed_stage _seed_child _seed_with_children_fixture)
+      _seed_with_children_fixture '$repos_root'
+      fleet_dispatch_initiative 'INIT-42' '$ws' 2>&1
+    " 2>/dev/null || true)
+    grep -q "0/${cap} active.*can enqueue up to ${cap}\$" <<<"$output" || {
+      echo "cap ${cap}: $output"
+      rm -rf "$repos_root"
+      return 1
+    }
+  done
+  rm -rf "$repos_root"
+}
+
 # ── Queue durability tests ─────────────────────────────────────────────────────
 
 test_queue_entry_has_generation_field() {
@@ -2230,6 +2253,7 @@ _run "cancelled_outcome_is_terminal_for_fleet" test_cancelled_outcome_is_termina
 _run "dispatch_dry_run" test_dispatch_dry_run_no_write
 _run "dispatch_queue_idempotent" test_dispatch_queue_idempotent
 _run "dispatch_max_concurrent_enforced" test_dispatch_fleet_max_concurrent_enforced
+_run "dispatch_uses_the_live_ticket_cap" test_dispatch_uses_the_live_ticket_cap
 _run "queue_entry_has_generation" test_queue_entry_has_generation_field
 _run "queue_entry_survives_restart" test_queue_entry_survives_simulated_restart
 _run "dead_letter_on_exhausted_retries" test_dead_letter_on_exhausted_retries
