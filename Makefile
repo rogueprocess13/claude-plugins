@@ -493,6 +493,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-plain-mode-diff.sh
 	bash ticket-auto-pipeline/lib/tests/test-tmp-trust.sh
 	bash ticket-auto-pipeline/lib/tests/test-skill-ref.sh
+	bash ticket-auto-pipeline/lib/tests/test-retro-template-sync.sh
 	bash ticket-auto-pipeline/lib/tests/test-skill-references.sh
 	bash ticket-auto-pipeline/lib/tests/test-skill-preamble-fetch.sh
 	bash fleet-controller/lib/tests/test-fleet-plugin-cache.sh

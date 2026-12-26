@@ -157,7 +157,7 @@ ticket-reproduce	116696
 # allow-growth: adr-gate/references/gate.md (the ADR gate, moved out of adr-gate/SKILL.md) listed so the fingerprint covers the gate a phase follows inline from preamble § 8; read only when the phase composes an ADR request (+11,566 bytes, 0.137.1)
 # allow-growth: workspace-claude-md slice 4 — ticket-setup/references/project-init.md Step 0.4.0 (with core/workspace.json in the wiki, print the render command for a person and stop), read only when the tickets CLAUDE.md is missing (+546 bytes, 0.223.17)
 ticket-reproduce:conditional	14683
-ticket-retro	18240
+ticket-retro	18232
 ticket-retro:conditional	4179
 # allow-growth: verify-qa-persona — the verify agent's one QA-persona line (+96 bytes, 0.122.0)
 # allow-growth: verify-qa-persona — references/qa-persona.md (Step 1g selection, guard, supporting-check rule and caps, Observations section), read only when VERIFY_QA_PERSONA=true (+6,198 bytes, 0.122.0)
