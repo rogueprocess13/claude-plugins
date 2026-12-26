@@ -383,41 +383,32 @@ if [ "${_MODE:-full}" = "validate" ]; then
   echo ""
   say "check" "pre-flight infrastructure"
 
-  # Docker registry lock check
-  # cnb-local-registry uses jgit for config storage — stale lock files from
-  # crashed processes block env-start.sh. Check and auto-clean if stale (>1h).
-  # ENV_CHECK_JGIT_LOCK_ROOT narrows the search (default "/", a whole-filesystem
-  # walk that takes seconds) — tests point it at a scratch dir.
-  _docker_jgit_lock=$(find "${ENV_CHECK_JGIT_LOCK_ROOT:-/}" -path "*/cnb-local-registry/*/jgit/config.lock" -type f 2>/dev/null | head -1 || true)
-  if [ -n "$_docker_jgit_lock" ]; then
-    _lock_age=$(($(date +%s) - $(stat -c %Y "$_docker_jgit_lock" 2>/dev/null || echo 0)))
-    if [ "$_lock_age" -gt 3600 ]; then
-      rm -f "$_docker_jgit_lock" 2>/dev/null && pass "Docker jgit lock (stale, auto-cleaned)" || warn "Docker jgit lock (stale, could not auto-clean: $_docker_jgit_lock)"
-    else
-      warn "Docker jgit lock (active: ${_lock_age}s old — env-start may fail if this is stale)"
-    fi
-  else
-    pass "Docker jgit lock (none found)"
-  fi
-
-  # GitHub PAT scope validation (non-fatal: falls back to listing if API unreachable)
+  # GitHub token check (never fatal). One HEAD request to the user endpoint:
+  # its status says whether the token is accepted, and its X-OAuth-Scopes
+  # header lists a classic token's scopes. No organisation or repository is
+  # named, so the result is the same for every user. A fine-grained token
+  # sends no such header: its rights are per repository and cannot be read
+  # here.
   # Pipe the Authorization header via stdin to avoid exposing the token in
   # /proc/*/cmdline (curl -H would leak it in process listings).
   if [ -n "${GITHUB_PERSONAL_ACCESS_TOKEN:-}" ]; then
-    _pat_scopes=$(printf 'Authorization: token %s\r\n' "$GITHUB_PERSONAL_ACCESS_TOKEN" | curl -s -f -H @- https://api.github.com/user 2>/dev/null | grep -c '"login"' || true)
-    _pat_scopes=${_pat_scopes:-0}
-    if [ "${_pat_scopes:-0}" -gt 0 ]; then
-      # Check if PAT has repo scope — needed for PR creation
-      _repo_scope=$(printf 'Authorization: token %s\r\n' "$GITHUB_PERSONAL_ACCESS_TOKEN" | curl -s -I -H @- https://api.github.com/orgs/willard-pro/repos 2>/dev/null | head -1 | grep -c '200' || true)
-      _repo_scope=${_repo_scope:-0}
-      if [ "${_repo_scope:-0}" -gt 0 ]; then
-        pass "GitHub PAT (authenticated, repo scope confirmed)"
+    _pat_headers=$(printf 'Authorization: token %s\r\n' "$GITHUB_PERSONAL_ACCESS_TOKEN" | curl -s -I --max-time 10 -H @- https://api.github.com/user 2>/dev/null | tr -d '\r' || true)
+    _pat_status=$(printf '%s\n' "$_pat_headers" | awk 'NR == 1 { print $2 }')
+    if [ "$_pat_status" = "200" ]; then
+      if printf '%s\n' "$_pat_headers" | grep -qi '^x-oauth-scopes:'; then
+        _pat_scopes=$(printf '%s\n' "$_pat_headers" | grep -i '^x-oauth-scopes:' | head -1 | cut -d: -f2- | tr -d ' ')
+        case ",$_pat_scopes," in
+          *,repo,*) pass "GitHub PAT (authenticated, repo scope confirmed)" ;;
+          *) warn "GitHub PAT (authenticated, but the token has no 'repo' scope — PR creation may fail; scopes: ${_pat_scopes:-none})" ;;
+        esac
       else
-        warn "GitHub PAT (authenticated but repo scope unconfirmed — PR creation may fail)"
+        warn "GitHub PAT (authenticated; a fine-grained token's rights cannot be read here — it needs Contents and Pull requests read/write on each repository)"
       fi
+    elif [ "$_pat_status" = "401" ]; then
+      warn "GitHub PAT (GitHub refused the token: HTTP 401 — it is expired or wrong)"
     else
-      # PAT validation API call failed — token might still work, just can't verify
-      warn "GitHub PAT (scope validation unavailable — GitHub API unreachable or token is scoped)"
+      # No answer, or an answer that says nothing about the token.
+      warn "GitHub PAT (scope validation unavailable — GitHub API unreachable)"
     fi
   else
     fail "GITHUB_PERSONAL_ACCESS_TOKEN not set" "add to .claude/settings.local.json"

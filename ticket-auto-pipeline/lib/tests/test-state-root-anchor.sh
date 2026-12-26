@@ -46,12 +46,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# env-check hermeticity, as in test-env-check.sh: no filesystem-wide jgit walk,
-# no network.
+# env-check hermeticity, as in test-env-check.sh: no network.
 _SCR=$(mktemp -d)
 TMPS+=("$_SCR")
-export ENV_CHECK_JGIT_LOCK_ROOT="$_SCR/lockroot"
-mkdir -p "$ENV_CHECK_JGIT_LOCK_ROOT" "$_SCR/bin"
+mkdir -p "$_SCR/bin"
 printf '#!/bin/sh\nexit 7\n' >"$_SCR/bin/curl"
 chmod +x "$_SCR/bin/curl"
 export PATH="$_SCR/bin:$PATH"

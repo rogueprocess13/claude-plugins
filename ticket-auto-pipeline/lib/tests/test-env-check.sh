@@ -17,15 +17,12 @@ FAIL=0
 # a test run must never block on that prompt.
 exec </dev/null
 
-# Speed + hermeticity. Validate mode walks the whole filesystem for a stale
-# Docker jgit lock (seconds per call) and probes api.github.com with the PAT.
-# Point the walk at an empty scratch dir and shim curl to fail fast, the way
-# the probe behaves offline and in CI. No assertion reads either result except
-# the jgit-lock tests below, which plant their own lock under the scratch root.
+# Speed + hermeticity. Validate mode probes api.github.com with the PAT. Shim
+# curl to fail fast, the way the probe behaves offline and in CI. No assertion
+# reads that result except the PAT tests below, each against its own fake curl.
 _TEST_SCRATCH=$(mktemp -d)
 trap 'rm -rf "$_TEST_SCRATCH"' EXIT
-export ENV_CHECK_JGIT_LOCK_ROOT="$_TEST_SCRATCH/lockroot"
-mkdir -p "$ENV_CHECK_JGIT_LOCK_ROOT" "$_TEST_SCRATCH/bin"
+mkdir -p "$_TEST_SCRATCH/bin"
 printf '#!/bin/sh\nexit 7\n' >"$_TEST_SCRATCH/bin/curl"
 chmod +x "$_TEST_SCRATCH/bin/curl"
 export PATH="$_TEST_SCRATCH/bin:$PATH"
@@ -446,28 +443,86 @@ test_validate_verify_served_ports() {
   echo "$output" | grep 'VERIFY_SERVED_PORTS' | grep -q 'warn.*nope'
 }
 
-test_validate_jgit_lock_none() {
+# plugin-repo-split 2.1: validate mode never searches the machine for another
+# project's lock file and never deletes one.
+test_validate_deletes_no_lock_file() {
+  local tmpdir output lock
+  tmpdir=$(mktemp -d)
+  _mk_project_dir "$tmpdir"
+  lock="$tmpdir/some-registry/repo/jgit/config.lock"
+  mkdir -p "$(dirname "$lock")"
+  : >"$lock"
+  touch -d '2 hours ago' "$lock"
+  output=$(_validate_output "$tmpdir")
+  local kept=1
+  [ -e "$lock" ] && kept=0
+  rm -rf "$tmpdir"
+  [ "$kept" -eq 0 ] && ! grep -qi 'jgit' <<<"$output" &&
+    ! grep -Eq 'find +"?(\$\{[A-Z_]+:-)?/"?\}? ' "$LIB_DIR/env-check.sh"
+}
+
+# plugin-repo-split 2.3: the token check reads the user endpoint's answer and
+# names no organisation. $1 = the header text the fake curl prints.
+_pat_output() {
+  local headers="$1" tmpdir output
+  tmpdir=$(mktemp -d)
+  _mk_project_dir "$tmpdir"
+  mkdir -p "$tmpdir/bin"
+  {
+    echo '#!/bin/sh'
+    echo 'cat >/dev/null'
+    echo 'printf "%s\n" "$*" >>"$(dirname "$0")/calls"'
+    # The header text is the fake's printf format, so its \r\n are line ends.
+    printf "printf '%s'\n" "$headers"
+  } >"$tmpdir/bin/curl"
+  chmod +x "$tmpdir/bin/curl"
+  output=$(PATH="$tmpdir/bin:$PATH" _validate_output "$tmpdir")
+  printf '%s\n' "$output"
+  printf 'CALLS: %s\n' "$(tr '\n' ' ' <"$tmpdir/bin/calls" 2>/dev/null)"
+  rm -rf "$tmpdir"
+}
+
+test_pat_classic_with_repo_scope_passes() {
+  local out
+  out=$(_pat_output 'HTTP/2 200 \r\nX-OAuth-Scopes: read:org, repo, workflow\r\n')
+  grep -q 'GitHub PAT (authenticated, repo scope confirmed)' <<<"$out"
+}
+
+test_pat_classic_without_repo_scope_warns() {
+  local out
+  out=$(_pat_output 'HTTP/2 200 \r\nx-oauth-scopes: read:org, public_repo\r\n')
+  grep -q "GitHub PAT (authenticated, but the token has no 'repo' scope" <<<"$out" &&
+    ! grep -q 'repo scope confirmed' <<<"$out"
+}
+
+test_pat_fine_grained_is_not_called_confirmed() {
+  local out
+  out=$(_pat_output 'HTTP/2 200 \r\ncontent-type: application/json\r\n')
+  grep -q 'GitHub PAT (authenticated; a fine-grained token' <<<"$out" &&
+    ! grep -q 'repo scope confirmed' <<<"$out"
+}
+
+test_pat_refused_token_warns() {
+  local out
+  out=$(_pat_output 'HTTP/2 401 \r\n')
+  grep -q 'GitHub PAT (GitHub refused the token: HTTP 401' <<<"$out"
+}
+
+test_pat_unreachable_api_warns() {
   local tmpdir output
   tmpdir=$(mktemp -d)
   _mk_project_dir "$tmpdir"
   output=$(_validate_output "$tmpdir")
   rm -rf "$tmpdir"
-  grep -q 'Docker jgit lock (none found)' <<<"$output"
+  grep -q 'GitHub PAT (scope validation unavailable' <<<"$output"
 }
 
-test_validate_jgit_lock_stale_auto_cleaned() {
-  local tmpdir output lock
-  tmpdir=$(mktemp -d)
-  _mk_project_dir "$tmpdir"
-  lock="$tmpdir/cnb-local-registry/repo/jgit/config.lock"
-  mkdir -p "$(dirname "$lock")"
-  : >"$lock"
-  touch -d '2 hours ago' "$lock"
-  output=$(ENV_CHECK_JGIT_LOCK_ROOT="$tmpdir" _validate_output "$tmpdir")
-  local gone=1
-  [ -e "$lock" ] || gone=0
-  rm -rf "$tmpdir"
-  [ "$gone" -eq 0 ] && grep -q 'Docker jgit lock (stale, auto-cleaned)' <<<"$output"
+test_pat_check_names_no_organisation() {
+  local out
+  out=$(_pat_output 'HTTP/2 200 \r\nX-OAuth-Scopes: repo\r\n')
+  grep -q 'CALLS: .*https://api.github.com/user ' <<<"$out" &&
+    ! grep -q 'CALLS: .*/orgs/' <<<"$out" &&
+    ! grep -q 'api.github.com/orgs/' "$LIB_DIR/env-check.sh"
 }
 
 test_unknown_mode_exits_1() {
@@ -1310,8 +1365,13 @@ for fn in \
   test_validate_passes_wired_env_start \
   test_validate_warns_missing_env_start \
   test_validate_verify_served_ports \
-  test_validate_jgit_lock_none \
-  test_validate_jgit_lock_stale_auto_cleaned \
+  test_validate_deletes_no_lock_file \
+  test_pat_classic_with_repo_scope_passes \
+  test_pat_classic_without_repo_scope_warns \
+  test_pat_fine_grained_is_not_called_confirmed \
+  test_pat_refused_token_warns \
+  test_pat_unreachable_api_warns \
+  test_pat_check_names_no_organisation \
   test_unknown_mode_exits_1 \
   test_summary_file_flag_writes_to_path \
   test_full_mode_reports_missing_labels \
