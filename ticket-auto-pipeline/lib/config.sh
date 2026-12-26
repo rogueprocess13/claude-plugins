@@ -205,8 +205,12 @@ FLEET_TOOL_ERROR_WINDOW="${FLEET_TOOL_ERROR_WINDOW:-300}"
 
 # ── GitHub Issues (retro --post-to-github) ──────────────────────────────────────
 
-# Target repository for auto-created GitHub issues.
-GITHUB_ISSUE_REPO="${GITHUB_ISSUE_REPO:-willard-pro/claude-plugins}"
+# Target repository for auto-created GitHub issues: the repository this plugin
+# is developed in. This line is the only definition of the default
+# (lib/github-issues.sh and lib/pipeline-postmortem.sh read it from here), and
+# the export to the public repository rewrites the name on the line that
+# carries the mark below.
+GITHUB_ISSUE_REPO="${GITHUB_ISSUE_REPO:-willard-pro/claude-plugins}" # export-public:issue-repo
 # Days before a tracked issue is considered stale (no new evidence).
 # Reserved for v2 auto-close feature — not yet consumed by any code path.
 GITHUB_ISSUE_STALE_DAYS="${GITHUB_ISSUE_STALE_DAYS:-30}"

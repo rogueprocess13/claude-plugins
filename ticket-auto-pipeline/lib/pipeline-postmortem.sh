@@ -56,7 +56,16 @@ fi
 POSTMORTEM_ENABLED="${POSTMORTEM_ENABLED:-true}"
 POSTMORTEM_FILE_ISSUES="${POSTMORTEM_FILE_ISSUES:-false}"
 POSTMORTEM_ISSUES_PER_HOUR="${POSTMORTEM_ISSUES_PER_HOUR:-5}"
-GITHUB_ISSUE_REPO="${GITHUB_ISSUE_REPO:-willard-pro/claude-plugins}"
+# GITHUB_ISSUE_REPO: the default has one definition, in config.sh beside this
+# file. Without that file the name stays empty and no issue is filed.
+_pm_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+case "$_pm_dir" in */*) _pm_dir="${_pm_dir%/*}/" ;; *) _pm_dir=./ ;; esac
+if [ -f "${_pm_dir}config.sh" ]; then
+  # shellcheck source=config.sh
+  source "${_pm_dir}config.sh"
+fi
+unset _pm_dir
+GITHUB_ISSUE_REPO="${GITHUB_ISSUE_REPO:-}"
 # POSTMORTEM_STATE_DIR overrides where the rate marker, locks and signature
 # state live (tests point it at a scratch dir); default is unchanged.
 STATE_BASE="${POSTMORTEM_STATE_DIR:-${HOME}/.claude/state/ticket-auto/postmortem}"
@@ -881,7 +890,7 @@ if [ -f "$_pm_tmp/signals.txt" ]; then
     fi
 
     # Skip if filing is disabled or tools unavailable
-    if [ "${POSTMORTEM_FILE_ISSUES:-false}" != "true" ]; then
+    if [ "${POSTMORTEM_FILE_ISSUES:-false}" != "true" ] || [ -z "$GITHUB_ISSUE_REPO" ]; then
       _summary_signatures="${_summary_signatures} ${_sig}"
       continue
     fi
