@@ -321,6 +321,92 @@ hit "a name in a two-byte encoding is a hit" name ticket-auto-pipeline/docs/wide
 hit "a symbolic link to a file is a hit" file ticket-auto-pipeline/docs/link.md
 hit "a symbolic link to a folder is a hit" file ticket-auto-pipeline/docs/libdir
 
+# Names of files and folders are read too, not only what the files hold.
+plant path
+mkdir -p "$P/ticket-auto-pipeline/docs/acme-bank-notes" "$P/ticket-auto-pipeline/docs/plain"
+printf 'nothing private in here\n' >"$P/ticket-auto-pipeline/docs/acme-bank-notes/a.md"
+printf 'nothing private in here\n' >"$P/ticket-auto-pipeline/docs/acme-bank-notes/b.md"
+printf 'nothing private in here\n' >"$P/ticket-auto-pipeline/docs/plain/Acme-Bank.md"
+printf 'nothing private in here\n' >"$P/ticket-auto-pipeline/docs/plain/fix-ZZZ-12.md"
+printf 'nothing private in here\n' >"$P/ticket-auto-pipeline/docs/plain/$T_GHP.txt"
+ln -s plain "$P/ticket-auto-pipeline/docs/acme-bank-link"
+c --report "$P"
+expect "planted paths: exit 1" 1 "$RC"
+hit "a private name only in a folder name is a hit" name ticket-auto-pipeline/docs/acme-bank-notes
+hit "a private name only in a file name is a hit" name ticket-auto-pipeline/docs/plain/Acme-Bank.md
+hit "a ticket id in a file name is a hit" name ticket-auto-pipeline/docs/plain/fix-ZZZ-12.md
+hit "a token shape in a file name is a hit" token "ticket-auto-pipeline/docs/plain/$T_GHP.txt"
+hit "a private name in a symbolic link's name is a hit" name ticket-auto-pipeline/docs/acme-bank-link
+expect "files under a folder that is a hit are not listed again" 0 "$(grep -c 'acme-bank-notes/' "$TMP/c.out")"
+has "a path hit says so" "$TMP/c.out" "(in the path)"
+printf 'bad[pattern\n' >>"$NAMES/private-names.txt"
+rm -rf "$P/ticket-auto-pipeline" "$P/scripts" "$P/.github"
+c --report "$P"
+expect "a bad pattern stops the path scan with exit 2 as well" 2 "$RC"
+printf '%s\n' '# test names' 'acme-bank' 'cs:(^|[^A-Za-z0-9])ZZZ-[0-9]' >"$NAMES/private-names.txt"
+
+# The public check finds every class of secret that the pipeline's own
+# pattern (lib/secret-patterns.sh, SECRET_VALUE_PATTERN) finds. One sample
+# per class of that pattern, in its order; a class added there with no
+# sample here, or a sample the public check lets through, fails.
+plant classes
+# shellcheck source=/dev/null
+source "$ROOT/ticket-auto-pipeline/lib/secret-patterns.sh"
+SAMPLES="$TMP/samples.txt"
+{
+  printf '%s\n' "gh""s_abcdefghijklmnopqrstuvwx"
+  printf '%s\n' "github""_pat_abcdefghijklmnopqrstuvwx"
+  printf '%s\n' "lin""_oauth_abcdefghijklmnopqrstuv"
+  printf '%s\n' "key sk""-abcdefghijklmnopqrstuvwx"
+  printf '%s\n' "id AS""IAABCDEFGHIJKLMNOP end"
+  printf '%s\n' "AI""zaSyA1234567890abcdefghijklmnopqrstu"
+  printf '%s\n' "xo""xr-1234567890-abcdef"
+  printf '%s\n' "https://hooks.slack"".com/services/T0/B0/x"
+  printf '%s\n' "ey""JhbGciOiJIUzI1NiJ9.ey""JzdWIiOiIxIn0"
+  printf '%s\n' "-----END RSA PRIVATE"" KEY-----"
+  printf '%s\n' "hash \$2b""\$12\$abcdefghijklmnopqrstuv"
+  printf '%s\n' "postgres://app"":pw12@db:5432/app"
+  printf '%s\n' "Api-Key"": abcdef123"
+} >"$SAMPLES"
+cat >"$TMP/classes.py" <<'PYEOF'
+import re, sys
+pattern, samples = sys.argv[1], open(sys.argv[2]).read().splitlines()
+parts, depth, cur, i = [], 0, '', 0
+while i < len(pattern):
+    ch = pattern[i]
+    if ch == '\\':
+        cur += pattern[i:i + 2]
+        i += 2
+        continue
+    if ch == '[':
+        j = pattern.index(']', i + 2)
+        cur += pattern[i:j + 1]
+        i = j + 1
+        continue
+    if ch == '(':
+        depth += 1
+    if ch == ')':
+        depth -= 1
+    if ch == '|' and depth == 0:
+        parts.append(cur)
+        cur = ''
+    else:
+        cur += ch
+    i += 1
+parts.append(cur)
+bad = [str(n + 1) for n, part in enumerate(parts) if n >= len(samples) or not re.search(part, samples[n])]
+print(f"{len(parts)} {len(samples)} {','.join(bad) or 'none'}")
+PYEOF
+expect "one sample for each class of SECRET_VALUE_PATTERN, each matched by its class" "13 13 none" \
+  "$(python3 "$TMP/classes.py" "$SECRET_VALUE_PATTERN" "$SAMPLES")"
+cp "$SAMPLES" "$P/ticket-auto-pipeline/docs/samples.txt"
+c --report "$P"
+expect "every class of SECRET_VALUE_PATTERN is a token hit of the public check" "$(seq 1 13 | paste -sd' ')" \
+  "$(awk -F'\t' '$1 == "token" && $2 ~ /docs\/samples.txt:/ { sub(/.*:/, "", $2); print $2 }' "$TMP/c.out" | sort -un | paste -sd' ')"
+printf 'DB_PASSWORD=hunter2hunter2\n' >"$P/ticket-auto-pipeline/docs/samples.txt"
+c --report "$P"
+hit "a value given to a secret's key is a hit, whatever the key's case" token ticket-auto-pipeline/docs/samples.txt:1
+
 # A scan that cannot be made is never "no hit".
 plant greperr
 cp "$NAMES/private-names.txt" "$TMP/names.keep"

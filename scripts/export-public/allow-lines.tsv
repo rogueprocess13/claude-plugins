@@ -10,9 +10,10 @@
 # row. scripts/export-public/public-check.sh names rows that match nothing,
 # so the list only shrinks. Add a row only after reading the line.
 #
-# Reviewed 2026-12-26: the 49 token rows below are redaction patterns in
-# lib/, the two placeholder lines of the README's settings example, and
-# made-up values in tests of the redaction and refusal code.
+# Reviewed 2026-12-26: the 107 token rows below are redaction patterns in
+# lib/, placeholder lines of the README's and the example config's settings,
+# lines that hand a variable (never a literal) to a key that names a secret,
+# and made-up values in tests of the redaction and refusal code.
 token	ticket-auto-pipeline/README.md	"LINEAR_API_KEY": "lin_api_...",
 token	ticket-auto-pipeline/README.md	"GITHUB_PERSONAL_ACCESS_TOKEN": "ghp_...",
 token	ticket-auto-pipeline/lib/dor-semantic-parse.sh	-e 's/AKIA[0-9A-Z]{16}/***REDACTED***/g' \
@@ -62,3 +63,61 @@ token	ticket-auto-pipeline/lib/tests/test-secret-patterns.sh	_value yes "another
 token	ticket-auto-pipeline/lib/tests/test-env-check.sh	ANTHROPIC_AUTH_TOKEN=sk-SECRETVALUE578mnop \
 token	ticket-auto-pipeline/lib/tests/test-verify-env-up.sh	_red "URL credentials" "clone https://deploy:s3cr3tPass@github.com/x" s3cr3tPass
 token	ticket-auto-pipeline/lib/tests/test-verify-env-up.sh	_red "gho_" "found gho_abc123" gho_abc123
+token	ticket-auto-pipeline/config/test-users.example.json	"password": "yourpassword",
+token	ticket-auto-pipeline/lib/config.sh	UAT_TEST_PASSWORD="${UAT_TEST_PASSWORD:-}"
+token	ticket-auto-pipeline/lib/linear-api.sh	export LINEAR_API_KEY="$_key_value"
+token	ticket-auto-pipeline/lib/playwright-scrub.sh	_ps_secret="${UAT_TEST_PASSWORD:-}"
+token	ticket-auto-pipeline/lib/playwright-scrub.sh	_ps_secret=$(claude_md_secret_field ./CLAUDE.md UAT_TEST_PASSWORD || true)
+token	ticket-auto-pipeline/lib/playwright-scrub.sh	_ps_secret=$(claude_md_field ./CLAUDE.md UAT_TEST_PASSWORD 2>/dev/null || true)
+token	ticket-auto-pipeline/lib/playwright-scrub.sh	if ! _PS_SECRET="$_ps_secret" awk "$_ps_awk" "$_f" >"$_tmp" 2>/dev/null; then
+token	ticket-auto-pipeline/lib/qa-explore.sh	_QA_SECRET=$(_qa_password 2>/dev/null) awk -v note="$QA_LEFT_OUT" '
+token	ticket-auto-pipeline/lib/qa-explore.sh	_QA_SECRET="$secret" awk '
+token	ticket-auto-pipeline/lib/tests/test-critique-fetch.sh	export HOME="$WS/home" LINEAR_API_KEY=lin_test_key
+token	ticket-auto-pipeline/lib/tests/test-directive-fetch.sh	OUT=$(env -i PATH="$TMP/bin:$PATH" HOME="$TMP/home" LINEAR_API_KEY=test-key \
+token	ticket-auto-pipeline/lib/tests/test-env-check.sh	echo 'LINEAR_API_KEY=my-dotenv-key' >"$tmpdir/.env"
+token	ticket-auto-pipeline/lib/tests/test-env-tickets.sh	local how d secret="$T/secret.txt"
+token	ticket-auto-pipeline/lib/tests/test-env-tickets.sh	printf 'Applies: no\nTOKEN=do-not-quote\n' >"$secret"
+token	ticket-auto-pipeline/lib/tests/test-gate-no-template.sh	1. Log in as admin@example.com (password: admin)
+token	ticket-auto-pipeline/lib/tests/test-human-hold-parse.sh	BLOCKS: notes.md#token=abcSECRETvalue123
+token	ticket-auto-pipeline/lib/tests/test-human-hold-parse.sh	'QUESTION_1_DEFAULT: token=abc123secret' '=== END HUMAN_HOLD ===' | _write_ret ret.txt
+token	ticket-auto-pipeline/lib/tests/test-human-hold-parse.sh	[ "$(_json '.questions[0].default')" = "token=***REDACTED***" ] &&
+token	ticket-auto-pipeline/lib/tests/test-linear-api.sh	echo 'LINEAR_API_KEY=test-key-from-dotenv' >"$tmpdir/.env"
+token	ticket-auto-pipeline/lib/tests/test-linear-api.sh	[ "$LINEAR_API_KEY" = "test-key-from-dotenv" ]
+token	ticket-auto-pipeline/lib/tests/test-linear-api.sh	echo 'LINEAR_API_KEY=parent-dotenv-key' >"$tmpdir/.env"
+token	ticket-auto-pipeline/lib/tests/test-linear-api.sh	[ "$LINEAR_API_KEY" = "parent-dotenv-key" ]
+token	ticket-auto-pipeline/lib/tests/test-linear-api.sh	echo 'LINEAR_API_KEY=should-not-use-this' >"$tmpdir/.env"
+token	ticket-auto-pipeline/lib/tests/test-linear-api.sh	export LINEAR_API_KEY=already-set
+token	ticket-auto-pipeline/lib/tests/test-linear-api.sh	[ "$LINEAR_API_KEY" = "already-set" ]
+token	ticket-auto-pipeline/lib/tests/test-planned-body-check.sh	1. Log in as admin@example.com (password: admin)
+token	ticket-auto-pipeline/lib/tests/test-playwright-scrub.sh	out=$(cd "$d" && UAT_TEST_PASSWORD="$FAKE_PW" bash "$SCRUB") || return 1
+token	ticket-auto-pipeline/lib/tests/test-playwright-scrub.sh	(cd "$e" && UAT_TEST_PASSWORD="$FAKE_PW" bash "$SCRUB" snaps >/dev/null) &&
+token	ticket-auto-pipeline/lib/tests/test-qa-explore.sh	printf 'Password:\r\nleak-crlf\r\nkeep: after crlf\r\n' >>"$TD/context.md"
+token	ticket-auto-pipeline/lib/tests/test-qa-explore.sh	printf '## Login\ntoken = leak-knowledge\nkeep: rules\n' >"$WS/tickets/app-knowledge.md"
+token	ticket-auto-pipeline/lib/tests/test-qa-explore.sh	printf 'REPOS_ROOT = %s\nLOCAL_URL = http://localhost:3000\nUAT_TEST_PASSWORD = hunter22\n' "$WS/repos" >"$WS/tickets/CLAUDE.md"
+token	ticket-auto-pipeline/lib/tests/test-qa-explore.sh	printf '# T-4\n**Labels:** bug\n**User:** tester@example.com\nThe total is wrong.\nPassword: opensesame\nsign in as boss@example.com / letmein\n' >"$TD/context.md"
+token	ticket-auto-pipeline/lib/tests/test-qa-explore.sh	! grep -q hunter22 <<<"$OUT$ERR" && grep -q 'password: hunter22' "$RUN/agent/login.txt" &&
+token	ticket-auto-pipeline/lib/tests/test-recorder-driver.sh	local out secret="s3cr3t-cookie-value"
+token	ticket-auto-pipeline/lib/tests/test-secret-file.sh	out=$(cd "$WORK/t10/other-p" && UAT_TEST_PASSWORD="$FAKE_PW" bash "$WORK/t10/lib-other/playwright-scrub.sh" 2>/dev/null) || return 1
+token	ticket-auto-pipeline/lib/tests/test-ticket-tmp.sh	LINEAR_API_KEY="$CANARY" GITHUB_PERSONAL_ACCESS_TOKEN="$CANARY" GH_TOKEN="$CANARY" ANTHROPIC_API_KEY="$CANARY" \
+token	ticket-auto-pipeline/lib/tests/test-ticket-tmp.sh	CLAUDE_CODE_OAUTH_TOKEN="$CANARY" SLACK_BOT_TOKEN="$CANARY" UAT_TEST_PASSWORD="$CANARY" LOCAL_TEST_PASSWORD="$CANARY" \
+token	ticket-auto-pipeline/lib/tests/test-ticket-tmp.sh	FLEETD_TOKEN="$CANARY" DASHBOARD_TOKEN="$CANARY" LANGFUSE_SECRET_KEY="$CANARY" \
+token	ticket-auto-pipeline/lib/tests/test-verify-env-up.sh	echo "DB_PASSWORD=hunter2 x" >&2
+token	ticket-auto-pipeline/lib/tests/test-verify-env-up.sh	"VERIFY|env-start-reason|info|starting svc-a [env-start] HARD STOP: svc-a port 8080 in use/busy DB_PASSWORD=[redacted] x
+token	ticket-auto-pipeline/lib/tests/test-verify-env-up.sh	_red "NAME=value" "DB_PASSWORD=hunter2" hunter2
+token	ticket-auto-pipeline/lib/tests/test-verify-env-up.sh	_red "password: x" "password: hunter5" hunter5
+token	ticket-auto-pipeline/lib/tests/test-verify-env-up.sh	_red "password:x" "password:hunter1 ok" hunter1
+token	ticket-auto-pipeline/lib/tests/test-verify-env-up.sh	_red "JSON non-string value" '{"api_key":1234567, "n":1}' 1234567
+token	ticket-auto-pipeline/lib/tests/test-verify-retry-decide.sh	_line VERIFY 'env-start-reason|info|[env-start] HARD STOP: svc-a port 8080 in use/busy DB_PASSWORD=[redacted]'
+token	ticket-auto-pipeline/lib/tests/test-wiki-note.sh	_refuse_text "$f" 'password = hunter2hunter2\n' 'secret' || ok=0
+token	ticket-auto-pipeline/lib/tests/test-worker-zone.sh	SECRET='control only'
+token	ticket-auto-pipeline/lib/tests/test-workspace-claude-md.sh	edit_json '.fields.UAT_TEST_PASSWORD = "hunter2" + "hunter2"'
+token	ticket-auto-pipeline/lib/tests/test-workspace-claude-md.sh	echo 'password: correcthorse' >>"$P/wiki/core/rules.md"
+token	ticket-auto-pipeline/lib/tests/test-worktree.sh	echo "SECRET=primary" >"$FIXTURE_REPO/worker/.env"
+token	ticket-auto-pipeline/lib/tests/test-worktree.sh	echo "SECRET=worktree-local" >"$wt_path/worker/.env"
+token	ticket-auto-pipeline/lib/tests/test-worktree.sh	[ "$content" = "SECRET=worktree-local" ] || {
+token	ticket-auto-pipeline/lib/verify-env-up.sh	SECRET = r'(?:pass(?:wd|word)?|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth|credential)'
+token	ticket-auto-pipeline/README.md	"LINEAR_API_KEY": "${LINEAR_API_KEY}"
+token	ticket-auto-pipeline/README.md	"GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_PERSONAL_ACCESS_TOKEN}"
+token	ticket-auto-pipeline/README.md	"ANTHROPIC_AUTH_TOKEN": "sk-ant-..."
+token	ticket-auto-pipeline/skills/ticket-verify/SKILL.md	_uat_pw="${UAT_TEST_PASSWORD:-$(claude_md_field ./CLAUDE.md UAT_TEST_PASSWORD 2>/dev/null || true)}"
+token	ticket-auto-pipeline/skills/ticket-verify/SKILL.md	[ -n "$_uat_pw" ] && echo "UAT test password: configured" || echo "UAT test password: NOT configured"
