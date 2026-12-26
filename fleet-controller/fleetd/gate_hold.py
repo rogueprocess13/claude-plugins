@@ -1309,8 +1309,25 @@ GATE_HOLD_REASON_TEXT = {
     'open-human-questions':
         'The plan has a question that only a person can answer, so the '
         "ticket waits for a person's approval.",
+    # The no-browser switch (VERIFY_NO_BROWSER=true, plugin-repo-split D7):
+    # not an approval. The same sentence as verify_no_browser_reason in the
+    # pipeline's lib/verify-mode.sh and hold_question_reason.
+    'verify-browser-forbidden':
+        'This ticket is checked in a browser, and this host forbids the '
+        'browser (VERIFY_NO_BROWSER=true). Run the ticket on a host with a '
+        'browser, or state another verify mode: put the line Verify mode: '
+        'api-only (or build-only, diff-only, live-backend) at the top of '
+        "the ticket's plan (simple-fix.md, or notes.md for an openspec "
+        'ticket). A ticket that states no mode and that nothing places '
+        'counts as browser.',
 }
 _GATE_HOLD_REASON_FALLBACK = "The ticket is waiting for a person's approval."
+
+#: Entry-gate holds that get a row, a comment and a notice like an approval
+#: hold, and that no approval ends: the entry gate, asked again at each
+#: reconcile pass, releases them when what it found is put right. Today the
+#: no-browser switch's hold only.
+NO_APPROVAL_HOLD_REASONS = frozenset({'verify-browser-forbidden'})
 
 
 def gate_hold_reason_text(reason):
@@ -1338,6 +1355,8 @@ MANAGED_HOLD_TEXT = {
         'path to the screen or no test user: add it to the table of '
         '`## Verification Plan` in the ticket\'s notes. No steps to '
         f'reproduce: add them to the ticket, then {_AGAIN}.',
+    'verify-browser-forbidden':
+        GATE_HOLD_REASON_TEXT['verify-browser-forbidden'],
 }
 #: These two end without a person, when what could not be read can be read.
 _MANAGED_HOLD_WAITS = {
@@ -1444,6 +1463,16 @@ def gate_hold_comment_body(tid, hold_id, reason, question='', managed=False):
         return '\n'.join([
             f'{HOLD_REQUEST_PREFIX} before the implementation** · `{hold_id}`',
             '', managed_hold_text(tid, reason)])
+    if reason in NO_APPROVAL_HOLD_REASONS:
+        return '\n'.join([
+            f'{HOLD_REQUEST_PREFIX} — waiting for a person** · `{hold_id}`',
+            '',
+            f'**Why:** {gate_hold_reason_text(reason)}',
+            '',
+            'There is nothing to approve for this hold. fleetd runs the '
+            'check again every few minutes; when it passes, the usual '
+            'approval rule of the ticket applies.',
+        ])
     lines = [
         f'{HOLD_REQUEST_PREFIX} — waiting for approval** · `{hold_id}`',
         '',

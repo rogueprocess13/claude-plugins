@@ -706,6 +706,60 @@ test_gate_held_sends_approval_prompt() {
     ! grep -q "/ticket-approve TST-40" "$capture"
 }
 
+# The no-browser switch (VERIFY_NO_BROWSER): no approval ends that hold, so
+# the message names no approve command. fleetd passes the hold's sentence;
+# fleet-reconcile.sh passes the log, whose last hold line decides.
+test_gate_held_no_browser_by_sentence_names_no_approval() {
+  local state_dir bindir capture
+  state_dir=$(_mktemp_test_dir)
+  bindir=$(_with_stub_path)
+  capture="$state_dir/.capture"
+  SLACK_BOT_TOKEN="xoxb-test" SLACK_CHANNEL="#alerts" FAKE_CURL_CAPTURE="$capture" \
+    PATH="$bindir:$PATH" fleet_notify_gate_held "TST-45" "$state_dir" \
+    "2026-09-11T07:35:16Z" "$_FLEET_NO_BROWSER_WHY" "hold:TST-45:g0:a0" >/dev/null 2>&1
+  grep -q "TST-45" "$capture" &&
+    grep -q "is held and waits for a person" "$capture" &&
+    grep -q "VERIFY_NO_BROWSER=true" "$capture" &&
+    grep -q "nothing to approve" "$capture" &&
+    ! grep -q "approve.sh" "$capture" &&
+    ! grep -q "needs your approval" "$capture"
+}
+
+test_gate_held_no_browser_by_log_names_no_approval() {
+  local state_dir bindir capture log
+  state_dir=$(_mktemp_test_dir)
+  bindir=$(_with_stub_path)
+  capture="$state_dir/.capture"
+  log="$state_dir/TST-46-pipeline.log"
+  {
+    echo "2026-09-11T07:00:00Z|GATE|gate|fail|held: complex ticket"
+    echo "2026-09-11T07:35:16Z|GATE|gate|fail|held: verify needs a browser (mode=browser, unplaced) — note"
+  } >"$log"
+  SLACK_BOT_TOKEN="xoxb-test" SLACK_CHANNEL="#alerts" FAKE_CURL_CAPTURE="$capture" \
+    PATH="$bindir:$PATH" fleet_notify_gate_held "TST-46" "$state_dir" \
+    "2026-09-11T07:35:16Z" "" "" "$log" >/dev/null 2>&1
+  grep -q "is held and waits for a person" "$capture" &&
+    grep -q "host with a browser" "$capture" &&
+    ! grep -q "approve.sh" "$capture"
+}
+
+test_gate_held_other_last_hold_keeps_the_approval_prompt() {
+  local state_dir bindir capture log
+  state_dir=$(_mktemp_test_dir)
+  bindir=$(_with_stub_path)
+  capture="$state_dir/.capture"
+  log="$state_dir/TST-47-pipeline.log"
+  {
+    echo "2026-09-11T07:00:00Z|GATE|gate|fail|held: verify needs a browser (mode=browser, signal) — note"
+    echo "2026-09-11T07:35:16Z|GATE|gate|fail|held: manual mode"
+  } >"$log"
+  SLACK_BOT_TOKEN="xoxb-test" SLACK_CHANNEL="#alerts" FAKE_CURL_CAPTURE="$capture" \
+    PATH="$bindir:$PATH" fleet_notify_gate_held "TST-47" "$state_dir" \
+    "2026-09-11T07:35:16Z" "" "" "$log" >/dev/null 2>&1
+  grep -q "needs your approval" "$capture" &&
+    grep -q "approve.sh TST-47" "$capture"
+}
+
 test_gate_held_writes_sent_sidecar() {
   local state_dir bindir
   state_dir=$(_mktemp_test_dir)
@@ -1307,6 +1361,9 @@ for fn in \
   test_gate_held_no_reason_uses_generic_sentence \
   test_gate_held_log_file_adds_the_question \
   test_gate_held_no_question_leaves_message_alone \
+  test_gate_held_no_browser_by_sentence_names_no_approval \
+  test_gate_held_no_browser_by_log_names_no_approval \
+  test_gate_held_other_last_hold_keeps_the_approval_prompt \
   test_gate_held_bad_script_leaves_message_alone \
   test_gate_held_question_runs_with_a_clean_environment \
   test_readiness_stale_sends_one_notification \

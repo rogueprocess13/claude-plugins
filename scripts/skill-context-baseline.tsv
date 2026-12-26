@@ -153,7 +153,8 @@ ticket-pr-review:conditional	13835
 # allow-growth: agent-assumed-questions slice B (0.227.0) — pipeline-log-format.md documents META|assumption|info (+89 bytes)
 # allow-growth: environment-branches (0.228.0) — pipeline-log-format.md documents env= on branch-context and ENV_NOTE_MISSING (+310 bytes)
 # allow-growth: environment-branches PR 2 — pipeline-log-format.md documents META|env-tickets, env-carry and three gate-stop codes (0.229.0)
-ticket-reproduce	116696
+# allow-growth: VERIFY_NO_BROWSER — ticket-reproduce must refuse on a host that forbids the browser, with the note that names the ways out (0.231.0)
+ticket-reproduce	116956
 # allow-growth: adr-gate/references/gate.md (the ADR gate, moved out of adr-gate/SKILL.md) listed so the fingerprint covers the gate a phase follows inline from preamble § 8; read only when the phase composes an ADR request (+11,566 bytes, 0.137.1)
 # allow-growth: workspace-claude-md slice 4 — ticket-setup/references/project-init.md Step 0.4.0 (with core/workspace.json in the wiki, print the render command for a person and stop), read only when the tickets CLAUDE.md is missing (+546 bytes, 0.223.17)
 ticket-reproduce:conditional	14683

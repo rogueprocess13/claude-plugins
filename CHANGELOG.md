@@ -17,6 +17,18 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.231.0 (2026-12-26) — a switch for hosts with no browser (fleet-controller 0.148.0)
+
+- **New setting `VERIFY_NO_BROWSER`** (default `false`; only the word `true` turns it on). With it on, a ticket that must be checked in a browser is held at the entry gate, before any approval. It is held with a note, never failed.
+- **What still runs.** Tickets whose verify mode is `build-only` or `live-backend` (and so `diff-only` and `api-only`) run as before. A ticket that states no mode and that nothing places counts as `browser`.
+- **Two ways out, and the note names both.** Run the ticket on a host with a browser. Or a person states another mode: put the line `Verify mode: api-only` (or `build-only`, `diff-only`, `live-backend`) at the top of the ticket's plan (`simple-fix.md`, or `notes.md` for an openspec ticket). The gate reads it at its next run.
+- **`/ticket-reproduce` and `/ticket-qa` refuse with the same note** while the switch is on.
+- **fleet-controller 0.148.0** knows the new hold reason, `verify-browser-forbidden`. The ticket shows as waiting for a person, gets one tracker comment and one Slack notice that name no approve command, and is not started again in a loop. fleetd runs the gate again every few minutes and starts the ticket when the gate passes.
+- **Set the variable for fleetd and for its workers alike.** A ticket that was already past the entry gate when the switch was turned on is only warned at VERIFY.
+- `FLEET_WORKER_PLAYWRIGHT_MCP` is a different setting and is unchanged.
+
+With the setting unset nothing changes.
+
 ## fleet-controller 0.147.0 (2026-12-26) — the ticket cap can change while fleetd runs
 
 - **fleetd reads the number of tickets it works at once from a file at each cycle.** Write one whole number from 1 to 99 to `fleetd-ticket-cap` in the control directory, by a rename. Before, the number was read once, when fleetd started.

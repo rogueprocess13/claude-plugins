@@ -37,7 +37,9 @@
 #                                     keeps the sentence.
 #   hold_question_log_reason <log>    the hold reason of the last
 #                                     GATE|gate|fail|held: line, when it is an
-#                                     approval-type entry hold; else nothing
+#                                     approval-type entry hold or the
+#                                     no-browser hold
+#                                     (verify-browser-forbidden); else nothing
 #   hold_question_text <TID> <reason> <log-file>
 #   hold_question_router <TID> <log-file>
 # All return 0 and print at most one line.
@@ -111,6 +113,9 @@ hold_question_reason() {
   reapprove-needs-human) echo "The plan was amended after review, and only an automatic approval covers it. A person must approve the amended plan." ;;
   reapprove-plan-changed) echo "The plan changed after a person approved it, so a person must approve the current plan." ;;
   open-human-questions) echo "The plan has a question that only a person can answer, so the ticket waits for a person's approval." ;;
+  # The no-browser switch (VERIFY_NO_BROWSER=true, lib/verify-mode.sh): not an
+  # approval. The same sentence as verify_no_browser_reason there.
+  verify-browser-forbidden) echo "This ticket is checked in a browser, and this host forbids the browser (VERIFY_NO_BROWSER=true). Run the ticket on a host with a browser, or state another verify mode: put the line Verify mode: api-only (or build-only, diff-only, live-backend) at the top of the ticket's plan (simple-fix.md, or notes.md for an openspec ticket). A ticket that states no mode and that nothing places counts as browser." ;;
   *) echo "The ticket is waiting for a person's approval." ;;
   esac
   return 0
@@ -207,6 +212,7 @@ hold_question_log_reason() {
   "held: PLAN_CHANGED_SINCE_APPROVAL"*) echo "plan-changed-since-approval" ;;
   # The count in the parentheses is an integer or `unreadable`.
   "held: open [needs-human] question(s) ("*) echo "open-human-questions" ;;
+  "held: verify needs a browser"*) echo "verify-browser-forbidden" ;;
   esac
   return 0
 }
@@ -237,6 +243,11 @@ hold_question_router() {
     out="$out $(hold_question_reason "$reason")"
     question=$(hold_question_text "$tid" "$reason" "$log")
     [ -z "$question" ] || out="$out $question"
+  fi
+  if [ "$reason" = "verify-browser-forbidden" ]; then
+    # Nothing to approve: the entry gate decides again at the next run.
+    printf '%s Then run the ticket again; the entry gate decides again.\n' "$out"
+    return 0
   fi
   if declare -f wz_managed >/dev/null 2>&1 && wz_managed; then
     printf '%s Questions and plans are decided in the dashboard: open %s there, then Decisions.\n' "$out" "$tid"

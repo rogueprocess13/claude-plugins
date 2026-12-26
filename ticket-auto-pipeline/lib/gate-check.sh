@@ -1499,6 +1499,23 @@ _gate_entry() {
       fi
     fi # vplan_section || critique_score guard
 
+    # Check 2.6b: the no-browser switch (plugin-repo-split D7). With
+    # VERIFY_NO_BROWSER=true a ticket whose verify would run a browser
+    # (verify_mode_classify, the mode VERIFY Step 1e runs; a ticket nothing
+    # places counts as browser) is held here, before an implement run is
+    # spent on it. Held, never failed: the hold ends when the gate, run
+    # again, finds another mode stated or the switch off. Unset: nothing
+    # here runs. A text that could not be read was held above.
+    if declare -f verify_no_browser >/dev/null 2>&1 && verify_no_browser; then
+      local _nb_need=""
+      if _nb_need=$(verify_browser_need "$_mode_text" "$TICKET_ID" "$gate_td"); then
+        _plog "$LOG_FILE" "GATE" "gate" "fail" "held: verify needs a browser (mode=browser, ${_nb_need}) — $(verify_no_browser_note "$_nb_need" "$(basename "$_mode_plan")")"
+        hb_gate "entry-gate" "fail" "held: verify needs a browser and VERIFY_NO_BROWSER=true" "{\"mode\":\"browser\",\"need\":\"$_nb_need\"}"
+        _gate_emit_held "verify-browser-forbidden"
+        return 1
+      fi
+    fi
+
     # Cross-validation: if critique flagged specific gaps, verify the PLAN resolved them.
     # Uses pre-fallback plan_has_* values — the verification plan must resolve critique
     # gaps with its own data. Artifact fallback data doesn't count (it wasn't derived).

@@ -26,6 +26,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -1656,8 +1657,14 @@ class TestGateHoldReasonText(unittest.TestCase):
                 body = gate_hold.gate_hold_comment_body(
                     'TST-9', 'hold:TST-9:g0:a0', reason)
                 self.assertIn(f'**Why:** {sentence}', body)
-                self.assertIn(APPROVE_CMD.format(tid='TST-9'), body)
-                self.assertIn('own terminal, from the tickets root', body)
+                if reason in gate_hold.NO_APPROVAL_HOLD_REASONS:
+                    # No approval ends such a hold: no command is named.
+                    self.assertNotIn('approve.sh', body)
+                    self.assertIn('nothing to approve', body)
+                else:
+                    self.assertIn(APPROVE_CMD.format(tid='TST-9'), body)
+                    self.assertIn('own terminal, from the tickets root',
+                                  body)
                 self.assertIn('`hold:TST-9:g0:a0`', body)
                 # The raw reason id is never what a person reads.
                 self.assertNotIn(reason, body)
@@ -1679,6 +1686,46 @@ class TestGateHoldReasonText(unittest.TestCase):
             text('open-human-questions'),
             'The plan has a question that only a person can answer, so the '
             "ticket waits for a person's approval.")
+
+    def test_no_browser_hold_sentence_is_the_pipelines(self):
+        """The no-browser switch (VERIFY_NO_BROWSER): one sentence in
+        fleetd, in the pipeline's verify-mode.sh and hold-question.sh, and
+        in fleet-notify.sh, which knows the hold by it."""
+        want = gate_hold.GATE_HOLD_REASON_TEXT['verify-browser-forbidden']
+        for label, text in (
+                ('verify-mode.sh', f'source "{TICKET_AUTO_LIB}/verify-mode.sh"'
+                                   '; verify_no_browser_reason'),
+                ('hold-question.sh',
+                 f'bash "{TICKET_AUTO_LIB}/hold-question.sh" reason '
+                 'verify-browser-forbidden'),
+                ('fleet-notify.sh',
+                 f'source "{FLEET_LIB}/fleet-notify.sh" >/dev/null 2>&1; '
+                 'printf "%s\n" "$_FLEET_NO_BROWSER_WHY"')):
+            with self.subTest(label):
+                out = subprocess.run(['bash', '-c', text],
+                                     capture_output=True, text=True,
+                                     timeout=30).stdout.strip()
+                self.assertEqual(out, want)
+        for word in ('VERIFY_NO_BROWSER=true', 'host with a browser',
+                     'Verify mode: api-only', 'counts as browser'):
+            self.assertIn(word, want)
+        self.assertEqual(
+            gate_hold.MANAGED_HOLD_TEXT['verify-browser-forbidden'], want)
+        self.assertIn(want, gate_hold.managed_hold_text(
+            'TST-9', 'verify-browser-forbidden'))
+
+    def test_no_browser_hold_is_a_row_and_no_approval(self):
+        from fleetd import supervisor
+        self.assertIn('verify-browser-forbidden',
+                      supervisor._GATE_HOLD_APPROVAL_REASONS)
+        self.assertEqual(gate_hold.NO_APPROVAL_HOLD_REASONS,
+                         {'verify-browser-forbidden'})
+        # Probed with the entry gate, never the reapprove gate, and never
+        # released by a policy approval alone.
+        self.assertNotIn('verify-browser-forbidden',
+                         gate_hold.REAPPROVE_HOLD_REASONS)
+        self.assertNotIn('verify-browser-forbidden',
+                         gate_hold.POLICY_RELEASED_IN_AUTO)
 
     def test_unknown_reason_gets_fallback_not_raw_value(self):
         body = gate_hold.gate_hold_comment_body('TST-9', 'h', 'sk-secret-xyz')
@@ -1847,6 +1894,31 @@ class TestGateHoldIntakeNotify(_IntakeBase):
         self.assertEqual(
             whys, {t: gate_hold.GATE_HOLD_REASON_TEXT[r]
                    for t, r in want.items()})
+
+    def test_no_browser_hold_gets_a_row_one_comment_and_one_notice(self):
+        """VERIFY_NO_BROWSER: the held ticket is a gate row (so nothing
+        starts it again), announced once, with no approval question."""
+        asked = []
+        real = self.supervisor_mod._gate_hold_question
+        self.supervisor_mod._gate_hold_question = (
+            lambda *a, **k: asked.append(a) or 'never shown')
+        try:
+            self._seed_gate('TST-NB', 'verify-browser-forbidden')
+            sup = self._sup()
+            sup._gate_hold_intake_pass()
+            sup._gate_hold_intake_pass()
+        finally:
+            self.supervisor_mod._gate_hold_question = real
+        row = self._row('TST-NB')
+        self.assertEqual((row.get('held'), row.get('hold_kind')), (1, 'gate'))
+        self.assertEqual(row.get('hold_reason'), 'verify-browser-forbidden')
+        self.assertEqual(len(self.comments), 1)
+        self.assertEqual(self.comments[0][2], 'verify-browser-forbidden')
+        self.assertEqual(len(self.notifies), 1)
+        self.assertEqual(
+            self.notifies[0][4],
+            gate_hold.GATE_HOLD_REASON_TEXT['verify-browser-forbidden'])
+        self.assertEqual(asked, [])
 
     def test_content_hold_posts_nothing(self):
         self._seed_gate('TST-N3', 'linear-fetch-failed')
@@ -3015,9 +3087,10 @@ class TestGateHoldCommentQuestion(unittest.TestCase):
             body = gate_hold.gate_hold_comment_body(
                 'TST-9', 'h', reason,
                 question=f'{AXES_SENTENCE} {RISK_SENTENCE}')
-            self.assertEqual(
-                _sh_commands(body),
-                ['~/.claude/skills/ticket-approve/approve.sh'])
+            # A hold no approval ends (the no-browser switch) names none.
+            want = ([] if reason in gate_hold.NO_APPROVAL_HOLD_REASONS
+                    else ['~/.claude/skills/ticket-approve/approve.sh'])
+            self.assertEqual(_sh_commands(body), want)
             self.assertNotIn('regression-ack', body)
 
 
