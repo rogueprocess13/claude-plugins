@@ -160,10 +160,29 @@ _pf_post_outcome() {
   # entrypoint (not a sourced function call) so `timeout` can actually bound
   # it — timeout cannot exec a bash function directly (same constraint
   # documented in run-identity.sh's run_identity_ticket_meta).
+  #
+  # A later run of the same ticket names no pull request of its own (its run
+  # event has pr:null), so the sweep no longer reads the pull request an
+  # earlier run left for a person's merge. When runs.jsonl holds an earlier
+  # run event of this ticket with a pull request, merge-poll.sh --later-run
+  # reads the pull requests the ticket's log names: a second /ticket-auto run
+  # after the person merged records that merge (plugin-repo-split 2.6).
+  # A run a person started (no fleetd worker) reads GitHub now, without the
+  # 10-minute floor between two reads: the person has just merged.
   local has_pr
   has_pr=$(echo "$run_json" | jq -r '(.pr // null) != null' 2>/dev/null) || has_pr="false"
-  if [ "$has_pr" = "true" ] && [ -f "$_PF_LIB_DIR/merge-poll.sh" ] && command -v gh >/dev/null 2>&1; then
-    timeout 20 bash "$_PF_LIB_DIR/merge-poll.sh" --tid "$tid" "$runs_file" 2>/dev/null || true
+  if [ -f "$_PF_LIB_DIR/merge-poll.sh" ] && command -v gh >/dev/null 2>&1; then
+    if [ "$has_pr" = "true" ]; then
+      timeout 20 bash "$_PF_LIB_DIR/merge-poll.sh" --tid "$tid" "$runs_file" 2>/dev/null || true
+    elif wz_view "$runs_file" && [ -f "$_WZ_PATH" ] &&
+      jq -es --arg tid "$tid" 'any(.[]; objects | .kind == "run" and .tid == $tid and (.pr // null) != null)' \
+        "$_WZ_PATH" >/dev/null 2>&1; then
+      if [ -z "${FLEET_WORKER_PID:-}" ] && [ -z "${FLEET_GENERATION:-}" ] && [ "${TICKET_RUN_TRIGGER:-}" != "fleetd" ]; then
+        MERGE_POLL_MIN_INTERVAL_SECS=0 timeout 20 bash "$_PF_LIB_DIR/merge-poll.sh" --later-run "$tid" "$runs_file" 2>/dev/null || true
+      else
+        timeout 20 bash "$_PF_LIB_DIR/merge-poll.sh" --later-run "$tid" "$runs_file" 2>/dev/null || true
+      fi
+    fi
   fi
 
   # Human event (human-cost-evidence D6). The approval comes from the local

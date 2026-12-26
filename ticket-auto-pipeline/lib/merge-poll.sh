@@ -743,6 +743,87 @@ _merge_poll_shuffle() {
     sort -k1,1 | cut -f2-
 }
 
+# ── merge_poll_later_run ──────────────────────────────────────────────────────
+# Usage: merge_poll_later_run TID RUNS_FILE   (CLI: merge-poll.sh --later-run)
+# For pipeline-finalize.sh at the end of a run that made no pull request of
+# its own, of a ticket whose log names one from an earlier run
+# (plugin-repo-split 2.6). merge_poll_candidates takes a ticket's latest run
+# event, and that event now has pr:null, so the sweep no longer reads the
+# earlier pull request. Without this a person's merge made after the first run
+# ended is never recorded on a host with no fleetd, however often the ticket
+# is run again.
+#
+# Each pull request the ticket's log names (ticket_pipeline_pr_refs for a
+# multi-repo ticket, else ticket_pipeline_pr_ref with its repository) is read
+# from GitHub once and its observation appended, as the sweep does
+# (_merge_poll_record: a merged one emits pr-merged). Not read:
+#   - a pair runs.jsonl already holds a `merged` observation of;
+#   - a pair observed less than MERGE_POLL_MIN_INTERVAL_SECS ago;
+#   - a number or repository that is not a plain number and owner/repo.
+# Then merge_poll_close_merged runs for the ticket, under its own three
+# conditions, and the environment tickets step as in the sweep. A ticket in
+# UAT is not moved: its merge is now on record, so the person's UAT step
+# (uat-pass) is no longer refused.
+# Under the control rules (FLEET_CONTROL_FACTS_DIR set) nothing is read:
+# fleetd names every pull request to read itself. Always returns 0.
+merge_poll_later_run() {
+  local tid="${1:-}" runs_file="${2:-}"
+  [[ "$tid" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || return 0
+  [ -n "$runs_file" ] && [ -f "$runs_file" ] && [ ! -L "$runs_file" ] || return 0
+  if _merge_poll_control; then
+    echo "merge-poll: FLEET_CONTROL_FACTS_DIR is set; an earlier run's pull request of $tid is read by fleetd's sweep, not here" >&2
+    return 0
+  fi
+  declare -f ticket_pipeline_pr_ref >/dev/null 2>&1 || return 0
+  local workspace log pairs ref n repo
+  workspace=$(cd "$(dirname "$runs_file")" 2>/dev/null && pwd) || return 0
+  runs_file="$workspace/$(basename "$runs_file")"
+  log="$workspace/$tid-pipeline.log"
+  pairs=$(ticket_pipeline_pr_refs "$log" 2>/dev/null | cut -f2,3) || pairs=""
+  local multi=""
+  if [ "$(grep -c . <<<"$pairs")" -ge 2 ]; then
+    multi=multi
+  else
+    ref=$(ticket_pipeline_pr_ref "$log" 2>/dev/null) || ref=""
+    n=$(printf '%s\n' "$ref" | cut -f2)
+    repo=$(printf '%s\n' "$ref" | cut -f3)
+    if [ -n "$n" ] && [ -z "$repo" ]; then
+      repo=$(ticket_pipeline_pr_repo "$log" "$n" 2>/dev/null |
+        awk -F'\t' '$1 == "one" { print $2 }') || repo=""
+    fi
+    pairs=""
+    [ -z "$n" ] || pairs="$n"$'\t'"$repo"
+  fi
+  [ -n "$pairs" ] || return 0
+
+  local now_epoch seen last last_epoch
+  now_epoch=$(date +%s)
+  wz_view "$runs_file" || return 0
+  while IFS=$'\t' read -r n repo; do
+    [[ "$n" =~ ^[1-9][0-9]*$ ]] || continue
+    [[ "$repo" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || continue
+    # "merged" when a merged observation of the pair is on record, else the
+    # time of its latest observation (empty: never observed).
+    seen=$(jq -rRs --arg tid "$tid" --arg repo "$repo" --argjson pr "$n" '
+      [split("\n")[] | fromjson? | objects
+        | select(.kind == "merge" and .tid == $tid and .pr == $pr and .repo == $repo)]
+      | if any(.[]; .state == "merged") then "merged"
+        else (map(.observed_at // "" | strings) | max // "") end' "$_WZ_PATH" 2>/dev/null) || seen=""
+    [ "$seen" != merged ] || continue
+    if [ -n "$seen" ]; then
+      last_epoch=$(date -d "$seen" +%s 2>/dev/null || echo 0)
+      if [ "$last_epoch" -gt 0 ] 2>/dev/null && [ $((now_epoch - last_epoch)) -lt "$MERGE_POLL_MIN_INTERVAL_SECS" ]; then
+        continue
+      fi
+    fi
+    _merge_poll_record "$runs_file" "$tid" "$n" "$repo" $multi || true
+  done <<<"$pairs"
+
+  merge_poll_close_merged "$runs_file" "$tid" || true
+  _merge_poll_env_tickets run "$tid" --log-file "$log"
+  return 0
+}
+
 # ── merge_poll_observe_pair ───────────────────────────────────────────────────
 # Usage: merge_poll_observe_pair TID OWNER/REPO NUMBER RUNS_FILE
 # A person's one step after a merge fleetd left to them (control-recorded-
@@ -959,11 +1040,17 @@ _merge_poll_plain_stage() {
 # ── CLI entrypoint ────────────────────────────────────────────────────────────
 # Usage: merge-poll.sh [--tid TID] RUNS_FILE
 #        merge-poll.sh --observe TID OWNER/REPO NUMBER RUNS_FILE
+#        merge-poll.sh --later-run TID RUNS_FILE
 
 if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
   if [ "${1:-}" = --observe ]; then
     shift
     merge_poll_observe_pair "$@"
+    exit $?
+  fi
+  if [ "${1:-}" = --later-run ]; then
+    shift
+    merge_poll_later_run "$@"
     exit $?
   fi
   _MP_TID=""
