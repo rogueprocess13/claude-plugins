@@ -349,6 +349,11 @@ _KINDS = {
     # dispatch-faults-everywhere R1: the start records of a fleetd that is
     # not managed (start_book.py). Only fleetd reads it.
     'start-book': ('control', 'fleetd-starts.json', 'fleetd-starts.json'),
+    # plugin-repo-split: how many tickets are worked at once, changed while
+    # fleetd runs, and the last good number (ticket_cap.py).
+    'ticket-cap': ('control', 'fleetd-ticket-cap', 'fleetd-ticket-cap'),
+    'ticket-cap-last': ('control', 'fleetd-ticket-cap.last',
+                        'fleetd-ticket-cap.last'),
 }
 
 # Where each of these kinds is today, when it is not the state directory.
@@ -400,7 +405,8 @@ def path(kind, state_dir=None, environ=None, **parts):
                      needed in today's layout only)
       ledger, ledger-blobs, ledger-pending, facts, control-hold,
       merge-observations, facts-status, facts-switch, self-check,
-      spawn-hold, gate-fetch-probes, start-book, queue-waits-switch
+      spawn-hold, gate-fetch-probes, start-book, queue-waits-switch,
+      ticket-cap, ticket-cap-last
                      none
 
     Today's layout: the state directory as given (`log_dir` for the cursor,

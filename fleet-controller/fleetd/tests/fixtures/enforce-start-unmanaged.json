@@ -1312,6 +1312,7 @@
     "last_cycle_error",
     "last_cycle_success",
     "last_summary",
+    "max_concurrent",
     "observer_findings",
     "pipeline_count",
     "queue_depth",

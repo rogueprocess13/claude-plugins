@@ -73,6 +73,25 @@ test_queue_consume_at_capacity() {
   }
 }
 
+# plugin-repo-split: the monitor's free-slot count follows the cap file.
+test_queue_consume_uses_the_live_ticket_cap() {
+  local ws queue_file
+  ws=$(_setup_workspace)
+  queue_file=$(_setup_queue "$ws" "test-livecap")
+  echo '{"tid":"CRE-101","reason":"planned-dispatch","timestamp":"2026-07-07T10:00:00Z","restarts":0,"dispatch_type":"initial"}' >"$queue_file"
+  echo 7 >"$ws/fleetd-ticket-cap"
+  bash -c "
+    FLEET_STATE_DIR='$ws' FLEET_INSTANCE_ID=test-livecap FLEET_MAX_CONCURRENT=3
+    source '$LIB_DIR/fleet-monitor.sh' 2>/dev/null
+    fl_write() { echo \"\$*\" >>'$ws/said'; }
+    _spawn_queue_consume '$ws' 2
+  " >/dev/null 2>&1 || true
+  grep -q '(5 slots free)' "$ws/said" 2>/dev/null || {
+    cat "$ws/said" 2>/dev/null
+    return 1
+  }
+}
+
 test_queue_consume_entry() {
   local ws queue_file
   ws=$(_setup_workspace)
@@ -376,6 +395,7 @@ test_monitor_flags_not_leaked() {
 
 _run "queue_consume_empty" test_queue_consume_empty
 _run "queue_consume_at_capacity" test_queue_consume_at_capacity
+_run "queue_consume_uses_the_live_ticket_cap" test_queue_consume_uses_the_live_ticket_cap
 _run "queue_consume_entry" test_queue_consume_entry
 _run "queue_consume_malformed_skipped" test_queue_consume_malformed_skipped
 _run "queue_write_creates_entry" test_queue_write_creates_entry

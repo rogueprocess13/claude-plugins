@@ -778,7 +778,8 @@ _fleet_dispatch_initiative_locked() {
   fi
   local queue_file
   queue_file=$(_fleet_queue_file "$workspace")
-  local max_concurrent="${FLEET_MAX_CONCURRENT:-3}"
+  local max_concurrent
+  max_concurrent=$(fleet_ticket_cap "$workspace")
   local dry_run="${FLEET_DRY_RUN:-false}"
   local resume_count=0 blocked_count=0 not_ready_count=0 enqueued=0 dead_letter_count=0
   # B2: children queued to wait, lost children queued again, entries with
@@ -1261,7 +1262,7 @@ _fleet_dispatch_initiative_locked() {
     return 0
   fi
 
-  # Step 4: Enforce FLEET_MAX_CONCURRENT. Capacity counts live pipelines
+  # Step 4: Enforce the ticket cap (fleet_ticket_cap). Capacity counts live pipelines
   # only (dead logs must not jam the campaign) and reserves slots for this
   # epic's own pending queue entries — resume entries were appended first
   # (FIFO) and consume enforces the hard cap at spawn.

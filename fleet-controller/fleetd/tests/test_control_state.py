@@ -195,6 +195,8 @@ class Catalogue(unittest.TestCase):
             'spawn-hold': {},
             'gate-fetch-probes': {},
             'start-book': {},
+            'ticket-cap': {},
+            'ticket-cap-last': {},
         }
         self.assertEqual(sorted(samples), cs.kinds())
         for kind, parts in samples.items():
