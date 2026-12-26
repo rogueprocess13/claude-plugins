@@ -17,6 +17,21 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.231.3 (2026-12-26)
+
+fleet-controller 0.148.2. The pipeline's code and text are made right for a user who installs only this plugin (plugin-repo-split, groups 2a and 2b).
+
+- **`/ticket-env-check` no longer searches the machine for a lock file.** Validate mode walked the filesystem from `/` for one project's registry lock and deleted it when it was older than an hour. The check is gone, with its setting `ENV_CHECK_JGIT_LOCK_ROOT`.
+- **The GitHub token check names no organisation.** It asked for one named organisation's repositories, so every other user got "repo scope unconfirmed". It now makes one request to the user endpoint and reads the answer: `repo` scope confirmed, no `repo` scope, a fine-grained token (its rights cannot be read), a refused token, or no answer.
+- **New workspace setting `VERIFY_ALWAYS_RESTART`.** ticket-verify added one fixed service name to every `env-start.sh --restart <services>` call and gave it a verify worktree. The name is now a field of the workspace CLAUDE.md (the environment overrides it): one service name, no default. **A workspace that relied on the fixed name must add the line**, for example `VERIFY_ALWAYS_RESTART = web-app`. With no line, only the services the ticket names are restarted, and the log gets one `META|verify-always-restart|info|` line. `/ticket-env-check` shows the field, and the generated workspace CLAUDE.md accepts it in `core/workspace.json`.
+- **One definition of the `GITHUB_ISSUE_REPO` default.** It was written in five places; it is now one line of `lib/config.sh`. With no repository known, an issue call is refused and the postmortem files nothing.
+- **`/ticket-create` routing.** A defect in the plugin goes to the repository `GITHUB_ISSUE_REPO` names, and only when the user asks. An idea that needs several tickets is no longer sent to commands of plugins that may not be installed.
+- **A merge a person makes after the run ended is recorded by the next run.** With a pull request left for a person, `uat-pass` is refused (exit 11) until the merge is on record. A second `/ticket-auto` run recorded nothing: its run event names no pull request, and the merge poll reads a ticket's latest run only. The run's finalize step now reads the pull requests the ticket's log names (`merge-poll.sh --later-run`), records the merge and closes a ticket that waits in `Review`. The README has this and the one-line command `merge-poll.sh --observe`. With `FLEET_CONTROL_FACTS` on, fleetd's own sweep still does the reading.
+- **The session sync hook handles any marketplace name** when it drops the in-use marker of an older cached version.
+- **`install.sh` prints the planner and fleet migration notice only when one of those plugins is present.**
+- **Neutral examples.** Templates, a readiness fixture, docs, comments and tests no longer name a customer's host, services, wiki, project or branch, a user name, or the internal product name. In a managed deployment the refusal now starts "This deployment records decisions in its dashboard".
+- fleet-controller 0.148.2: the list of environment names a worker may get is regenerated (`ENV_CHECK_JGIT_LOCK_ROOT` out, `VERIFY_ALWAYS_RESTART` in). Nothing else changes in fleetd.
+
 ## 0.231.1 (2026-12-26) — `/ticket-retro` reads its templates
 
 - **`/ticket-retro` reads the template of a failure code again.** Step 3a read `~/.claude/skills/ticket-retro/templates/{CODE}.md`. The session-start hook copies only `retro.sh` into that folder, so the file was never there after an install and every run used the generic text. Step 3a now gets the path from `bash ~/.claude/skills/lib/skill-ref.sh ticket-retro templates/{CODE}.md`, which answers from the installed plugin, as for a `references/` file. A code with no template still gets the generic text.

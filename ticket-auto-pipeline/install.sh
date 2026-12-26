@@ -126,19 +126,39 @@ if [ "$ADDED" -eq 0 ] && [ "$SKIPPED" -gt 0 ]; then
   echo "  (all rules already present — nothing to add)"
 fi
 
-echo ""
-echo "REQUIRED: tracker-planner-and-fallback-cutover removed every remaining"
-echo "tracker-label read fallback, and the planner stopped writing labels"
-echo "(planned/INIT-*/type/pre-approved/blocked-by:*/state:execution) — the"
-echo "local manifest is now the ONLY record. Run the backfill BEFORE"
-echo "upgrading further, not just for tickets already in flight:"
-echo "  bash ~/.claude/skills/lib/manifest-backfill.sh [--dry-run] [LOG-DIR]"
-echo "Consequence of skipping it: an epic planned before this change has no"
-echo "'dispatch' stamp on its manifest and is NEVER enumerated by fleet"
-echo "detection or dispatch afterward — with no error, no failing test, no"
-echo "log line. It presents as an idle fleet, not a failure, so it will not"
-echo "be noticed until someone asks why a real epic's children never moved."
-echo "Idempotent and safe to re-run. Any held ticket not covered by the"
-echo "backfill (or approved by label before this install) needs a person to"
-echo "run, in their own terminal from the tickets root:"
-echo "  bash ~/.claude/skills/ticket-approve/approve.sh <ID>"
+# ── Migration notice ───────────────────────────────────────────────────────
+# The notice below is about tickets and epics made before the planner stopped
+# writing tracker labels. It concerns a host that also runs ticket-planner or
+# fleet-controller; an install of this plugin alone has nothing to migrate
+# and gets no notice. "Present" is an entry in Claude Code's install record,
+# or the plugin's folder beside this one in a checkout.
+_other_plugins_present() {
+  local record="$HOME/.claude/plugins/installed_plugins.json" here p
+  if [ -f "$record" ] && grep -Eq '"(ticket-planner|fleet-controller)@' "$record" 2>/dev/null; then
+    return 0
+  fi
+  here="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || return 1
+  for p in ticket-planner fleet-controller; do
+    [ ! -f "$here/../$p/.claude-plugin/plugin.json" ] || return 0
+  done
+  return 1
+}
+
+if _other_plugins_present; then
+  echo ""
+  echo "REQUIRED: tracker-planner-and-fallback-cutover removed every remaining"
+  echo "tracker-label read fallback, and the planner stopped writing labels"
+  echo "(planned/INIT-*/type/pre-approved/blocked-by:*/state:execution) — the"
+  echo "local manifest is now the ONLY record. Run the backfill BEFORE"
+  echo "upgrading further, not just for tickets already in flight:"
+  echo "  bash ~/.claude/skills/lib/manifest-backfill.sh [--dry-run] [LOG-DIR]"
+  echo "Consequence of skipping it: an epic planned before this change has no"
+  echo "'dispatch' stamp on its manifest and is NEVER enumerated by fleet"
+  echo "detection or dispatch afterward — with no error, no failing test, no"
+  echo "log line. It presents as an idle fleet, not a failure, so it will not"
+  echo "be noticed until someone asks why a real epic's children never moved."
+  echo "Idempotent and safe to re-run. Any held ticket not covered by the"
+  echo "backfill (or approved by label before this install) needs a person to"
+  echo "run, in their own terminal from the tickets root:"
+  echo "  bash ~/.claude/skills/ticket-approve/approve.sh <ID>"
+fi

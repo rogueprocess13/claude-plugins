@@ -225,8 +225,7 @@ Everything from here through Step 5 touches the shared local app stack. Keep the
 Extract service names from the ticket's notes.md and context.md:
 
 ```bash
-grep -oP '(?<=microservices/)[a-z][a-z-]+' {ticket-dir}/notes.md {ticket-dir}/context.md 2>/dev/null \
-  | grep -v '^gateway-fe$' | sort -u
+grep -oP '(?<=microservices/)[a-z][a-z-]+' {ticket-dir}/notes.md {ticket-dir}/context.md 2>/dev/null | sort -u
 ```
 
 No match or no workspace: services empty, env-start.sh starts all, worktrees only for repos with the branch.
@@ -269,7 +268,7 @@ Under the lock, `up` resolves or resyncs this run's own worktree per affected re
 
 ### 1.6b — Run env-start.sh (BE + FE)
 
-`up` then runs `env-start.sh` with `VERIFY_TICKET_ID` and each worktree's `VERIFY_REPO_PATH_<REPO>` exported: `--restart {services} gateway-fe` when 1.6a found services, otherwise everything. `env-start.sh` skips anything already running. No `env-start.sh`: the stack must be pre-started; nothing at `LOCAL_URL` is a `VERIFY_ENV_NOT_STARTED` gate-stop. If you start it yourself, use `setsid` and write its process-group id to `$(bash ~/.claude/skills/lib/ticket-tmp.sh {TICKET-ID} verify-stack.pgid)`: Step 5 stops the whole group (a `node --watch` or `vite` parent restarts a killed listener). Never stop a server this run did not start.
+`up` then runs `env-start.sh` with `VERIFY_TICKET_ID` and each worktree's `VERIFY_REPO_PATH_<REPO>` exported: `--restart {services}` plus the `VERIFY_ALWAYS_RESTART` service when 1.6a found services, else everything. `env-start.sh` skips anything already running. No `env-start.sh`: the stack must be pre-started; nothing at `LOCAL_URL` is a `VERIFY_ENV_NOT_STARTED` gate-stop. If you start it yourself, use `setsid` and write its process-group id to `$(bash ~/.claude/skills/lib/ticket-tmp.sh {TICKET-ID} verify-stack.pgid)`: Step 5 stops the whole group (a `node --watch` or `vite` parent restarts a killed listener). Never stop a server this run did not start.
 
 **env-start.sh contract** (implemented in the consuming workspace, not this plugin): when `VERIFY_REPO_PATH_<REPO>` is set, build and serve that repo from that path instead of `REPOS_ROOT/<repo>` (every path the script derives from the repo dir, such as a worker dir or an env file, follows it), and restart a service that is already running from a different directory rather than skipping it.
 

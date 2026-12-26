@@ -49,6 +49,7 @@ Allowed `fields`, each one `KEY = value` line in the file:
 | `BE_TEST_CMD`, `BE_TEST_RUNNER`, `FE_TEST_CMD` | one line of printable ASCII, no backtick |
 | `BE_SERVICES` | names (`A-Z a-z 0-9 . _ / -`), comma or space separated |
 | `VERIFY_SERVED_PORTS` | ports or `http(s)://` URLs, comma or space separated |
+| `VERIFY_ALWAYS_RESTART` | one service name (`A-Z a-z 0-9 . _ -`, starting with a letter or digit) |
 | `RECORD_ALLOWED` | `local`, `uat`, or both, comma-separated, each once; `uat` only with `RECORD_UAT_SYNTHETIC` `true` |
 | `RECORD_UAT_SYNTHETIC` | `true` or `false` |
 | `RECORD_BOARD_URL` | an `https://` URL with no user or password part and no whitespace |
@@ -239,13 +240,13 @@ the tickets file are out of a worker's reach.
   `absent`, `invalid`, or `not-read` in a managed deployment, where `approved`
   is `null`. `input_sha256` holds the two hashes `inputs` is made of.
 - `text` and `diff` are worker-derived: show them escaped.
-- Contract notes for a consumer such as Dexter: the test commands
+- Contract notes for a consumer such as a dashboard: the test commands
   (`BE_TEST_CMD`, `BE_TEST_RUNNER`, `FE_TEST_CMD`) are printable ASCII only;
   `LOCAL_URL` and `UAT_URL` match `^https?://[A-Za-z0-9.-]+(:[0-9]+)?(/[^[:space:]]*)?$`
   (host, optional port and path, no user or password part, no whitespace). A
   form that edits `workspace.json` should apply the same rules, and the
   generator stays the judge.
-- A consumer such as the Dexter dashboard calls `preview` and uses its
+- A consumer such as a dashboard calls `preview` and uses its
   `inputs`, `input_sha256`, `gen_sha256` and `file_sha256` as given. It never
   recomputes the hashes itself.
 

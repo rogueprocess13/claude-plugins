@@ -455,7 +455,7 @@ dispatch read the live flag.
   "checked_at": "2026-09-30T00:00:00Z",
   "missing": ["INTENT_MISSING"],
   "advisory": ["VPLAN_MISSING"],
-  "waived": {"AC_VAGUE": {"by": "jwillard", "reason": "..."}},
+  "waived": {"AC_VAGUE": {"by": "jdoe", "reason": "..."}},
   "score": 72,
   "dimensions": {"intent": 10, "scope": 15, "test_uat": null, "...": "..."},
   "gaps": ["requirement_completeness", "deep_scope_ambiguity"],

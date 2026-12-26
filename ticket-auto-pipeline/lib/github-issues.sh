@@ -48,6 +48,18 @@ github_check_auth() {
   return 1
 }
 
+# ── _github_issue_repo ───────────────────────────────────────────────────────
+# The repository issues go to: GITHUB_ISSUE_REPO, whose default has one
+# definition, in lib/config.sh (sourced above). Empty means config.sh was not
+# beside this file: say so and fail, never guess a repository.
+_github_issue_repo() {
+  if [ -z "${GITHUB_ISSUE_REPO:-}" ]; then
+    echo "github-issues: GITHUB_ISSUE_REPO is not set and lib/config.sh (its default) was not loaded" >&2
+    return 1
+  fi
+  printf '%s\n' "$GITHUB_ISSUE_REPO"
+}
+
 # ── github_issue_lookup ──────────────────────────────────────────────────────
 # Fetch the state and title of an existing GitHub issue.
 # Usage: github_issue_lookup <number>
@@ -55,7 +67,8 @@ github_check_auth() {
 # Returns 0 on success, non-zero if issue not found or API error.
 github_issue_lookup() {
   local number="$1"
-  local repo="${GITHUB_ISSUE_REPO:-willard-pro/claude-plugins}"
+  local repo
+  repo=$(_github_issue_repo) || return "$E_GITHUB_API"
 
   if [ -z "$number" ]; then
     echo "github_issue_lookup: missing issue number" >&2
@@ -88,7 +101,8 @@ github_issue_create() {
   local title="$1"
   local labels="$2"
   local body_file="$3"
-  local repo="${GITHUB_ISSUE_REPO:-willard-pro/claude-plugins}"
+  local repo
+  repo=$(_github_issue_repo) || return "$E_GITHUB_API"
 
   if [ -z "$title" ] || [ -z "$body_file" ]; then
     echo "github_issue_create: missing title or body_file" >&2
@@ -128,7 +142,8 @@ github_issue_create() {
 github_issue_comment() {
   local number="$1"
   local body_file="$2"
-  local repo="${GITHUB_ISSUE_REPO:-willard-pro/claude-plugins}"
+  local repo
+  repo=$(_github_issue_repo) || return "$E_GITHUB_API"
 
   if [ -z "$number" ] || [ -z "$body_file" ]; then
     echo "github_issue_comment: missing number or body_file" >&2

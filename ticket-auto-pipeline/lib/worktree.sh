@@ -185,7 +185,7 @@ _pin_relative_env_paths() {
 
 # _mirror_gitignored_env_files <repo_path> <wt_path>
 # Gitignored runtime config (e.g. worker/.env) never lands in a fresh
-# worktree, and the failure is silent rather than loud — e.g. ledgerly's
+# worktree, and the failure is silent rather than loud — e.g. one project's
 # worker/.env absence flips classify() to a local-model fallback and
 # manufactures a false-green base comparison (WIL-78, 2026-09-10; same class
 # as the already-known .env.local worktree gap). Mirror every gitignored env

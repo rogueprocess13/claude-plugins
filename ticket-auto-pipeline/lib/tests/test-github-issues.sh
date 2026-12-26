@@ -279,6 +279,44 @@ jq --arg code "APPROVAL_REVOKED" \
 READ_NEW=$(jq -r '.APPROVAL_REVOKED.issue_number' "$STATE_FILE")
 assert_eq "writes new entry to state file" "85" "$READ_NEW"
 
+# ── Test: one definition of the GITHUB_ISSUE_REPO default ───────────────────
+# plugin-repo-split 2.4: the export rewrites the default on the one line that
+# carries its mark, so no other file may hold a default of its own.
+echo "### GITHUB_ISSUE_REPO default"
+
+DEFAULT_SITES=$(grep -rn --include='*.sh' --exclude-dir=tests -E 'GITHUB_ISSUE_REPO:-[^}]' "$LIB_DIR" "$LIB_DIR/../skills" "$LIB_DIR/../hooks" 2>/dev/null | cut -d: -f1 | sed "s|^$LIB_DIR/||")
+assert_eq "the default is written in config.sh only" "config.sh" "$DEFAULT_SITES"
+assert_eq "one line carries the export mark" "1" \
+  "$(grep -rl --exclude-dir=tests 'export-public:issue-repo' "$LIB_DIR/.." 2>/dev/null | wc -l | tr -d ' ')"
+grep -Eq '^GITHUB_ISSUE_REPO="\$\{GITHUB_ISSUE_REPO:-[^}]+\}" # export-public:issue-repo$' "$LIB_DIR/config.sh"
+assert_ok "the marked line is the definition" "$?"
+assert_eq "github-issues.sh uses the default from config.sh" "$(
+  unset GITHUB_ISSUE_REPO
+  source "$LIB_DIR/config.sh"
+  printf '%s' "$GITHUB_ISSUE_REPO"
+)" "$(
+  unset GITHUB_ISSUE_REPO
+  source "$LIB_DIR/github-issues.sh"
+  _github_issue_repo
+)"
+grep -q 'source "${_pm_dir}config.sh"' "$LIB_DIR/pipeline-postmortem.sh"
+assert_ok "pipeline-postmortem.sh reads the default from config.sh" "$?"
+assert_eq "a set GITHUB_ISSUE_REPO wins" "acme/issues" "$(
+  GITHUB_ISSUE_REPO=acme/issues
+  source "$LIB_DIR/github-issues.sh"
+  _github_issue_repo
+)"
+CODE=$(
+  (
+    source "$LIB_DIR/github-issues.sh"
+    GITHUB_ISSUE_REPO=""
+    GH_MOCK_MODE="lookup-open"
+    github_issue_lookup 42
+  ) >/dev/null 2>&1
+  echo $?
+)
+assert_fail "no repository known: refused, never guessed" "$CODE"
+
 # ── Summary ─────────────────────────────────────────────────────────────────
 echo ""
 echo "Results: $PASS passed, $FAIL failed"

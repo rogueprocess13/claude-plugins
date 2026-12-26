@@ -72,7 +72,7 @@ The `## Planner Context` block is a structured markdown section appended to Line
 |---|---|---|---|
 | `Exploration Depth` | enum | No | `quick-scan` (surface symbols, 1 approach), `standard` (traced call chains 3-5 deep, API contracts, 2-3 approaches), `deep` (full dependency graph, API diffs, 3+ approaches with tradeoffs, risk register). Defaults to `standard` if absent. |
 | `Code Paths Traced` | semicolon-list | No | `symbol:file` references representing call chains followed during exploration. Example: `DebtCollector.collect:src/collector.ts; PaymentGateway.charge:src/gateway.ts` |
-| `API Contracts Analyzed` | CSV | No | Comma-separated service/endpoint identifiers whose API contracts were reviewed. Example: `debt-collection:POST /collect, notification-service:POST /send` |
+| `API Contracts Analyzed` | CSV | No | Comma-separated service/endpoint identifiers whose API contracts were reviewed. Example: `billing-service:POST /collect, notification-service:POST /send` |
 | `Alternative Approaches` | semicolon-list | No | Brief summaries of approaches considered and rejected during exploration. Example: `Extend existing collector (rejected: too coupled); Inline fix with feature flag (selected)` |
 | `Open Questions` | semicolon-list | No | Investigation items exploration could not resolve. Non-empty signals need for human architectural input. Example: `Should collector retry on 429?; Is the payment gateway idempotent for duplicate charges?` |
 
@@ -128,14 +128,14 @@ Schema-Version tolerance ensures forward compatibility: if the planner advances 
 **Confidence:** 0.92
 **Strategy:** Balanced
 **Decision:** Extend DebtCollector with new payment method enum rather than new service
-**Affected Services:** debt-collection, payment-gateway
+**Affected Services:** billing-service, payment-gateway
 **Target Symbols:** DebtCollector.collect:src/collector.ts:42; PaymentMethod.parse:src/payment.ts:88
 **Pre-approved:** true
 **Generated:** 2026-07-24T18:00:00Z
 **Regenerate:** false
 **Exploration Depth:** standard
 **Code Paths Traced:** DebtCollector.collect:src/collector.ts; PaymentGateway.charge:src/gateway.ts; PaymentMethod.parse:src/payment.ts
-**API Contracts Analyzed:** debt-collection:POST /collect, payment-gateway:POST /charge
+**API Contracts Analyzed:** billing-service:POST /collect, payment-gateway:POST /charge
 **Alternative Approaches:** New microservice for payment routing (rejected: overkill for scope); Inline enum extension with feature flag (selected)
 **Open Questions:** Should collector retry on 429 from payment gateway?
 ```
@@ -152,7 +152,7 @@ Same as above but without the last 5 fields — all are optional.
 **Confidence:** 0.92
 **Strategy:** Balanced
 **Decision:** Extend DebtCollector with new payment method enum rather than new service
-**Affected Services:** debt-collection
+**Affected Services:** billing-service
 **Target Symbols:** DebtCollector.collect:src/collector.ts:42; PaymentMethod.parse:src/payment.ts:88
 **Pre-approved:** true
 **Generated:** 2026-07-07T18:00:00Z

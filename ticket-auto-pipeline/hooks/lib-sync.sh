@@ -131,9 +131,14 @@ sync_contract_finish "$(sync_contract_version "$_root")" "$_root"
 # This root is now the one in use: drop the in-use marker of every other
 # cached version. Only a plain-file marker (older Claude Code); a directory
 # marker holds per-session pid files Claude Code manages, and is left alone.
-while IFS= read -r _marker; do
-  [ "$(dirname "$_marker")" != "$_root" ] && rm -f "$_marker" 2>/dev/null
-done < <(find "$_cache/willard-pro-claude-plugins/$_plugin" -maxdepth 2 -name .in_use -type f 2>/dev/null)
+# The cache is <cache>/<marketplace>/<plugin>/<version>: every marketplace
+# folder is searched, since the plugin can be installed from any of them.
+for _mkt in "$_cache"/*/; do
+  [ -d "$_mkt$_plugin" ] || continue
+  while IFS= read -r _marker; do
+    [ "$(dirname "$_marker")" != "$_root" ] && rm -f "$_marker" 2>/dev/null
+  done < <(find "$_mkt$_plugin" -maxdepth 2 -name .in_use -type f 2>/dev/null)
+done
 
 printf '%s\n' "$_root" >"$_skills/lib/.plugin-root" 2>/dev/null || true
 exit 0

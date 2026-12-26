@@ -376,6 +376,29 @@ test_session_start_sync_installed_root_copies() {
     [ -f "$c/0.2.0/.in_use/1" ] && [ ! -e "$c/0.1.0/.in_use" ]
 }
 
+# plugin-repo-split 2.7: the cache folder of any marketplace is handled, not
+# one fixed name. The same install under another marketplace folder: the other
+# version's plain-file marker is dropped there too.
+test_session_start_sync_any_marketplace_name() {
+  local h="$_TMPDIR/home-mkt" c out old
+  mkdir -p "$h"
+  old=$(_sync_home "$h")
+  c="$h/.claude/plugins/cache/some-other-marketplace/ticket-auto-pipeline"
+  mkdir -p "$(dirname "$c")"
+  mv "$old" "$c"
+  rmdir "$(dirname "$old")"
+  printf '{"version":2,"plugins":{"ticket-auto-pipeline@some-other-marketplace":[{"scope":"user","installPath":"%s","version":"0.2.0"}]}}\n' \
+    "$c/0.2.0" >"$h/.claude/plugins/installed_plugins.json"
+  out=$(_run_sync "$h" "$c/0.2.0")
+  [ -z "$out" ] || {
+    echo "  unexpected output: $out" >&2
+    return 1
+  }
+  [ -f "$h/.claude/skills/lib/only-0.2.0.sh" ] &&
+    [ -f "$c/0.2.0/.in_use/1" ] && [ ! -e "$c/0.1.0/.in_use" ] &&
+    ! grep -q 'cache/[a-z-]*claude-plugins/' "$LIB_DIR/../hooks/lib-sync.sh"
+}
+
 # A second recorded install (another scope) also counts as installed, and a
 # directory .in_use on another version produces no error output.
 test_session_start_sync_any_recorded_install_copies() {
@@ -419,6 +442,7 @@ for fn in \
   test_session_start_sync_records_plugin_root \
   test_session_start_sync_skips_stale_cached_root \
   test_session_start_sync_installed_root_copies \
+  test_session_start_sync_any_marketplace_name \
   test_session_start_sync_any_recorded_install_copies \
   test_session_start_sync_force_overrides_guard; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue

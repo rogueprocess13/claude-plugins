@@ -143,6 +143,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-run-identity.sh
 	bash ticket-auto-pipeline/lib/tests/test-run-summary.sh
 	bash ticket-auto-pipeline/lib/tests/test-merge-poll.sh
+	bash ticket-auto-pipeline/lib/tests/test-merge-poll-later-run.sh
 	bash ticket-auto-pipeline/lib/tests/test-human-cost-report.sh
 	bash ticket-auto-pipeline/lib/tests/test-auto-merge.sh
 	bash ticket-auto-pipeline/lib/tests/test-auto-merge-env-diff.sh
@@ -431,6 +432,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-handoff-e2e.sh
 	# retro GitHub issues tests
 	bash ticket-auto-pipeline/lib/tests/test-github-issues.sh
+	bash ticket-auto-pipeline/lib/tests/test-install-notice.sh
 	# shared-branch programme tests (Phases 1-3)
 	bash ticket-auto-pipeline/lib/tests/test-branch-directive-check.sh
 	bash ticket-auto-pipeline/lib/tests/test-directive-fetch.sh

@@ -121,6 +121,7 @@ Optional:
 | `RECORD_UAT_SYNTHETIC` | Also a `CLAUDE.md` field. Must be `true` for `uat` in `RECORD_ALLOWED` to count |
 | `RECORD_BOARD_URL` | Also a `CLAUDE.md` field. The Linear project or view URL the board recorder screenshots. See [Recording a Run](#recording-a-run---record) for the setup |
 | `FAST_PATH_CONFIDENCE_THRESHOLD` | Also a `CLAUDE.md` field. The planner confidence a planned ticket that is not pre-approved needs to take the appraise fast path. Default `0.85`; allowed `0.60` to `1.00`. See [Fast-path confidence threshold](#fast-path-confidence-threshold) |
+| `VERIFY_ALWAYS_RESTART` | Also a `CLAUDE.md` field. One service name (a repository under `REPOS_ROOT`) that ticket-verify adds to every `env-start.sh --restart <services>` call, for example the front end that serves `LOCAL_URL`; it also gets a verify worktree when the ticket has commits there. No default: unset, only the services the ticket names are restarted |
 | `PR_REVIEW_FIX_SEVERITY` | Also a `CLAUDE.md` field. The lowest severity of PR review finding that a review round fixes: `blocker`, `major`, `minor` or `nit`. Default `major`. See [PR review: what a round fixes](#pr-review-what-a-round-fixes) |
 
 Fleet controller configuration (all optional, safe defaults):
@@ -234,6 +235,15 @@ bash ~/.claude/skills/lib/human-cost-report.sh --json   # one JSON object
 ```
 
 It reads the outboxes, pipeline logs, manifests and `runs.jsonl`, and prints the wait from hold to release per gate kind, the holds where the person changed something (a rejection, an amendment, recorded answers, a re-hold), the human actions per ticket, and complexity class against outcome by the source of the class. It uses no model and no network, and writes nothing. Waits are wall-clock time, nights and weekends included. An approval that also acknowledged the risk counts as one action; the stop it saved shows as a missing `regression-risk` hold row, not as a number. The report ends with a list of what it cannot see. Exit 0 report (also when there are no tickets), 2 usage, 3 log directory not found, 4 no `jq`.
+
+**After you merge a pull request yourself.** A run can end with its pull request left for a person to merge (a complex ticket outside the `auto` rule, a Rough or Hard outcome, a manual Merge Policy). The ticket then waits in `UAT` (a ticket with a UAT step) or in `Review` (an epic child), and `flow.sh` refuses `uat-pass` with exit 11 until the merge is on record in `logs/runs.jsonl`. With fleetd running, its merge poll records the merge by itself. With this plugin alone, do one of these after you merged:
+
+```bash
+# from the tickets root, in your own terminal (refused in an agent session); REPOS_ROOT must be set
+bash ~/.claude/skills/lib/merge-poll.sh --observe <TICKET-ID> <OWNER/REPO> <PR-NUMBER> logs/runs.jsonl
+```
+
+It reads the pull request from GitHub, records the merge, prints `OBSERVED=`, `MERGE_STATE=` and `STAGE=`, and moves a ticket that waits in `Review` to `Done` (exit 0). A ticket in `UAT` stays there: run its UAT step, which `uat-pass` now accepts. Or run `/ticket-auto <TICKET-ID>` again: at its end the run reads the pull requests the ticket's log names and records a merge it finds (`lib/merge-poll.sh --later-run`, called by `pipeline-finalize.sh`). Before pipeline 0.231.3 a second run did not do this.
 
 ### Flow Control
 

@@ -608,7 +608,7 @@ only, no URL/repo) wherever both exist in a run's window.
 `cache-tokens` is written by `hooks/token-tracker.sh` alongside (never
 instead of) the existing `META|tokens` line, as `${PHASE}:${CACHE_READ}/${CACHE_CREATE}`.
 It is a separate grammar rather than a fourth `META|tokens` field because
-four existing consumers (`supervisor.py`, `otel.py`, `dashboard.py`, dexter's
+four existing consumers (`supervisor.py`, `otel.py`, `dashboard.py`, another
 `logparse.py`) parse `META|tokens`'s payload by splitting every slash field —
 adding one would silently corrupt all four.
 

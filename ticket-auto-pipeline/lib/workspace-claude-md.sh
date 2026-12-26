@@ -92,8 +92,9 @@ WCM_MARK_RE='^<!-- workspace-claude-md END inputs=([0-9a-f]{64})( template=([0-9
 WCM_TEMPLATE_NAME=workspace-claude-md.tmpl
 # The order fields are written in. The first seven came with the pilot; the
 # other seven steer runs and are approved with the rest (owner, Q1).
+# VERIFY_ALWAYS_RESTART came with plugin-repo-split 2.2.
 WCM_FIELDS=(LOCAL_URL UAT_URL BE_TEST_CMD BE_TEST_RUNNER FE_TEST_CMD BE_SERVICES VERIFY_SERVED_PORTS
-  DESIGN_ROOT SLACK_CHANNEL RECORD_ALLOWED RECORD_UAT_SYNTHETIC RECORD_BOARD_URL
+  VERIFY_ALWAYS_RESTART DESIGN_ROOT SLACK_CHANNEL RECORD_ALLOWED RECORD_UAT_SYNTHETIC RECORD_BOARD_URL
   PR_REVIEW_FIX_SEVERITY FAST_PATH_CONFIDENCE_THRESHOLD)
 # The accept code: seconds it is valid, wrong answers before it is deleted.
 WCM_CODE_TTL=900
@@ -492,6 +493,7 @@ field_ok() {
     [[ "$v" =~ [^,[:space:]] ]]
     ;;
   BE_SERVICES) [[ "$v" =~ ^[A-Za-z0-9._/-]+([,\ ]+[A-Za-z0-9._/-]+)*$ ]] ;;
+  VERIFY_ALWAYS_RESTART) [[ "$v" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] ;;
   BE_TEST_RUNNER | BE_TEST_CMD | FE_TEST_CMD)
     local LC_ALL=C
     [[ "$v" =~ ^[\ -~]+$ ]]

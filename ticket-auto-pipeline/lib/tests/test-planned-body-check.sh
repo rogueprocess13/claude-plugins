@@ -223,7 +223,7 @@ BACKEND_ONLY_FEATURE_BODY='## Acceptance Criteria
 ## Scope
 | Layer | Service | Area |
 | ----- | ------- | ---- |
-| BE    | ledgerly-worker | pdfsplit |
+| BE    | acme-worker | pdfsplit |
 ## Test Data Prerequisites
 None — no acceptance criterion needs test data.'
 _run_check "backend-only feature body skips Test User/Nav Path" 0 "" \
@@ -245,7 +245,7 @@ BACKEND_ONLY_BUG_BODY='## Acceptance Criteria
 ## Scope
 | Layer | Service | Area |
 | ----- | ------- | ---- |
-| BE    | ledgerly-worker | dedup |
+| BE    | acme-worker | dedup |
 ## Test Data Prerequisites
 Two fixtures with identical content hash.'
 _run_check "backend-only bug skips Test User but still needs repro steps" 1 "Steps to Reproduce" \

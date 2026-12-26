@@ -203,7 +203,7 @@ sed "s#^_WZ_ROOT_UID=.*#_WZ_ROOT_UID=54321#" "$L/worker-zone.sh" >"$W/other.sh"
 (export _WZ_DEPLOYMENT=/nowhere _WZ_MODE=plain CONTROL_ENFORCED=0 && source "$L/worker-zone.sh" && wz_managed) && ok || bad "the environment"
 
 # ── Every command that records a decision refuses (4.9, T45) ────────────────
-SAYS="This Dexter records decisions in its dashboard. Open TST-1 there, then Decisions. Nothing was recorded."
+SAYS="This deployment records decisions in its dashboard. Open TST-1 there, then Decisions. Nothing was recorded."
 refuses() { # <name> <rc> <cmd...>
   local name="$1" want="$2" out rc before
   shift 2

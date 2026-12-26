@@ -356,7 +356,7 @@ test_validate_mode_warns_without_failing() {
   _world
   local out
   out=$(cd "$P" && env -u REPOS_ROOT HOME="$W/home" GITNEXUS_REGISTRY="$W/none.json" \
-    ENV_CHECK_JGIT_LOCK_ROOT="$W/home" ENV_CHECK_USER_SKILLS_DIR="$W/home/noskills" \
+    ENV_CHECK_USER_SKILLS_DIR="$W/home/noskills" \
     bash "$LIB_DIR/env-check.sh" --mode=validate "$P" 2>&1) || true
   grep -q 'warn.*VERIFY_ENV_START.*env-start.sh not found' <<<"$out" &&
     grep -q 'warn.*PLAYWRIGHT_MCP' <<<"$out" &&

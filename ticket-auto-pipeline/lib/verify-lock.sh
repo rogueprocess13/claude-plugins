@@ -4,10 +4,10 @@
 # (caller controls error handling — mirrors lib/worktree.sh's convention).
 #
 # Why this exists: the local dev stack (see tickets/env-start.sh in the
-# CONSUMING workspace, not this repo) hardcodes ports — gateway:8080,
-# bom:8081, credit-report:8082, bridge-endpoint:8085, debt-collection:8088,
-# gateway-fe:9000. Two verify runs' app stacks up at once means two sets of
-# JVMs racing on those same ports, plus shared memory/disk/CPU. Full
+# CONSUMING workspace, not this repo) usually hardcodes ports — for example
+# api:8080, my-service:8081, web-app:9000. Two verify runs' app stacks up at
+# once means two sets of processes racing on those same ports, plus shared
+# memory/disk/CPU. Full
 # per-run port namespacing is a much bigger, riskier change than warranted
 # right now, so this instead serializes: only one verify's app stack is
 # ever up at a time, and a concurrent request queues/waits its turn.

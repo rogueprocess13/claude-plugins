@@ -50,7 +50,7 @@
 ## Environment
 
 - [ ] Local (`http://localhost:9000`)
-- [ ] UAT (`https://uat.credit-network.biz/`)
+- [ ] UAT (`https://uat.example.com/`)
 
 ## Test Data Prerequisites
 

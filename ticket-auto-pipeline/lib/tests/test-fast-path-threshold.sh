@@ -272,10 +272,9 @@ _eq "row: env beats CLAUDE.md" "FAST_PATH_CONFIDENCE_THRESHOLD|warn|0.7|env" \
 
 echo "=== env-check.sh prints the row in both modes ==="
 # Hermetic env-check run, as test-env-check.sh does it.
-export ENV_CHECK_JGIT_LOCK_ROOT="$T/lockroot"
 export ENV_CHECK_SKIP_LINEAR=1
 export ENV_CHECK_USER_SKILLS_DIR="$T/userskills"
-mkdir -p "$ENV_CHECK_JGIT_LOCK_ROOT" "$ENV_CHECK_USER_SKILLS_DIR" "$T/bin"
+mkdir -p "$ENV_CHECK_USER_SKILLS_DIR" "$T/bin"
 printf '#!/bin/sh\nexit 7\n' >"$T/bin/curl"
 chmod +x "$T/bin/curl"
 _ec() {

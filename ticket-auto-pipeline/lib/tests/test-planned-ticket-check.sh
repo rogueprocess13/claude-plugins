@@ -68,7 +68,7 @@ _build_block() {
   local initiative="${6:-INIT-42}"
   local epic="${7:-CRE-100}"
   local decision="${8:-Extend DebtCollector with new payment method enum}"
-  local affected_services="${9:-debt-collection}"
+  local affected_services="${9:-billing-service}"
   local generated="${10:-2026-07-07T18:00:00Z}"
   local regenerate="${11:-false}"
 
@@ -250,7 +250,7 @@ test_future_schema_version() {
 
 test_invalid_generated() {
   local desc
-  desc=$(_build_block "1" "0.85" "Balanced" "true" "DebtCollector.collect:src/collector.ts:42" "INIT-42" "CRE-100" "Some decision" "debt-collection" "yesterday")
+  desc=$(_build_block "1" "0.85" "Balanced" "true" "DebtCollector.collect:src/collector.ts:42" "INIT-42" "CRE-100" "Some decision" "billing-service" "yesterday")
   check_planned_ticket_description "$desc"
 }
 
@@ -266,7 +266,7 @@ test_malformed_target_symbols() {
 
 test_invalid_regenerate() {
   local desc
-  desc=$(_build_block "1" "0.85" "Balanced" "true" "DebtCollector.collect:src/collector.ts:42" "INIT-42" "CRE-100" "Some decision" "debt-collection" "2026-07-07T18:00:00Z" "yes")
+  desc=$(_build_block "1" "0.85" "Balanced" "true" "DebtCollector.collect:src/collector.ts:42" "INIT-42" "CRE-100" "Some decision" "billing-service" "2026-07-07T18:00:00Z" "yes")
   check_planned_ticket_description "$desc"
 }
 
@@ -374,7 +374,7 @@ test_planned_ticket_valid() {
 _build_block_v2() {
   local exploration_depth="${1:-standard}"
   local code_paths="${2:-DebtCollector.collect:src/collector.ts; PaymentGateway.charge:src/gateway.ts}"
-  local api_contracts="${3:-debt-collection:POST /collect}"
+  local api_contracts="${3:-billing-service:POST /collect}"
   local alt_approaches="${4:-Extend collector (rejected: too coupled); Inline fix (selected)}"
   local open_questions="${5:-Should collector retry on 429?}"
 
@@ -388,7 +388,7 @@ Some ticket description text.
 **Confidence:** 0.92
 **Strategy:** Balanced
 **Decision:** Extend DebtCollector with new payment method enum
-**Affected Services:** debt-collection
+**Affected Services:** billing-service
 **Target Symbols:** DebtCollector.collect:src/collector.ts:42
 **Pre-approved:** true
 **Generated:** 2026-07-24T18:00:00Z

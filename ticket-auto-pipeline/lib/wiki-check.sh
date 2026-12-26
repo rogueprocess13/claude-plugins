@@ -25,8 +25,8 @@
 # which is never reported, and core/rules.md, which is checked as a page.
 #
 # The wiki-side contract this implements was written from the issue's own
-# prose spec — the external reference commit
-# (credit-network-biz/wiki@38fdc17) was not accessible when this was built.
+# prose spec; the wiki commit that issue cited was not accessible when this
+# was built.
 #
 # Zero LLM involvement — pure bash, modeled on prescan-check.sh's freshness
 # gate. Fast by design: one `git rev-list --count` per verified_against
