@@ -114,7 +114,8 @@ ticket-auto-pipeline/skills/ticket-qa/SKILL.md	3728	80
 # allow-growth: epic-walkthrough — one usage line for `--epic <EPIC-ID>` (+133 bytes)
 ticket-auto-pipeline/skills/ticket-record-stitch/SKILL.md	2038	32
 ticket-auto-pipeline/skills/ticket-reject/SKILL.md	980	23
-ticket-auto-pipeline/skills/ticket-reproduce/SKILL.md	13974	369
+# allow-growth: VERIFY_NO_BROWSER — ticket-reproduce must refuse on a host that forbids the browser, with the note that names the ways out (0.232.0)
+ticket-auto-pipeline/skills/ticket-reproduce/SKILL.md	14234	373
 ticket-auto-pipeline/skills/ticket-retro/SKILL.md	18232	352
 ticket-auto-pipeline/skills/ticket-setup/SKILL.md	4615	86
 # exception: floor ~45-60 KB (REMEDIATION_BRIEF contract, browser flow)

@@ -89,6 +89,31 @@
 # then the load-context line with mode=build-only.
 # Exit 0, 2 usage.
 #
+# The no-browser switch (plugin-repo-split D7): VERIFY_NO_BROWSER=true, for a
+# host that runs no browser. Unset or any other value: nothing here changes
+# anything. It acts on mode `browser` only; build-only and live-backend checks
+# run as before.
+#   verify_no_browser            rc 0 when the switch is on.
+#   verify_browser_need <text> [TID] [ticket-dir]
+#     Why the ticket's verify would run a browser: `stated` (its own
+#     "Verify mode: browser"), `signal` (browser words in its text) or
+#     `unplaced` (no mode stated and nothing places it; such a ticket counts
+#     as browser). rc 1, nothing printed: the mode is not browser, the
+#     ticket is an environment ticket (always build-only), or, with a
+#     ticket dir, every criterion is [unit] and VERIFY_AC_TAGS=true.
+#   verify_no_browser_reason     the one sentence for a hold or a refusal
+#                                (held equal to fleetd's gate_hold.py).
+#   verify_no_browser_note <need> [plan-file-name]
+#     The reason and, for `unplaced`, why it counts as browser.
+# gate-check.sh holds such a ticket at the entry gate (reason
+# `verify-browser-forbidden`); nothing fails. The CLI below only warns
+# (META|verify-no-browser|warn) when it meets one at VERIFY.
+#   verify-mode.sh browser-check <reproduce|qa> [--from-auto]
+#     For the skills that always use a browser. Switch off: exit 0, nothing
+#     printed. Switch on: the note on stderr, exit 3; with --from-auto also
+#     REPRODUCE|reproduce|done|BLOCKED through plog.sh and
+#     REPRODUCE_RESULT=BLOCKED on stdout.
+#
 # -u (nounset) intentionally omitted (repo convention, see verifier-result.sh).
 
 # >>> worker-zone loader (worker_zone_loader.py --write)
@@ -410,6 +435,62 @@ verify_mode_unit_override() {
   echo "$total"
 }
 
+# ── The no-browser switch ─────────────────────────────────────────────────
+verify_no_browser() { [ "${VERIFY_NO_BROWSER:-false}" = "true" ]; }
+
+verify_browser_need() {
+  case $'\n'"${1:-}" in *$'\n## Decisions'*) set -- "$(_vm_text_without_decisions "${1:-}")" "${@:2}" ;; esac
+  case $'\n'"${1:-}" in *$'\n## Verification #'*) set -- "$(_vm_text_without_briefs "${1:-}")" "${@:2}" ;; esac
+  local text="${1:-}" tid="${2:-}" td="${3:-}" explicit browser
+  [ "$(verify_mode_classify "$text")" = "browser" ] || return 1
+  [ -z "$(_verify_mode_ticket_env "$tid")" ] || return 1
+  # The pipeline's own VERIFY runs with --env local, where a ticket whose
+  # criteria are all [unit] is build-only (verify_mode_unit_override).
+  if [ -n "$td" ] && verify_mode_unit_override "$td" local browser >/dev/null; then
+    return 1
+  fi
+  explicit=$(_verify_mode_explicit "$(_verify_mode_norm "$text")")
+  if [ -n "$explicit" ]; then
+    echo "stated"
+    return 0
+  fi
+  read -r browser _ <<<"$(_verify_mode_signals "$text")"
+  if _vm_found "$browser"; then echo "signal"; else echo "unplaced"; fi
+}
+
+# Same sentence as fleetd's gate_hold.GATE_HOLD_REASON_TEXT and
+# hold-question.sh (held equal by fleetd/tests/test_gate_hold.py and
+# lib/tests/test-verify-no-browser.sh).
+verify_no_browser_reason() {
+  echo "This ticket is checked in a browser, and this host forbids the browser (VERIFY_NO_BROWSER=true). Run the ticket on a host with a browser, or state another verify mode: put the line Verify mode: api-only (or build-only, diff-only, live-backend) at the top of the ticket's plan (simple-fix.md, or notes.md for an openspec ticket). A ticket that states no mode and that nothing places counts as browser."
+}
+
+verify_no_browser_note() {
+  local need="${1:-}" plan="${2:-}" out
+  out=$(verify_no_browser_reason)
+  [ "$need" != "unplaced" ] || out="$out This ticket states no mode and nothing in its text places it."
+  [ -z "$plan" ] || out="$out The plan of this ticket is ${plan}; the first Verify mode line wins."
+  printf '%s\n' "$out"
+}
+
+# _verify_mode_browser_check <reproduce|qa> [--from-auto] — see the header.
+_verify_mode_browser_check() {
+  local who="${1:-}" from_auto="${2:-}" note
+  case "$who" in reproduce | qa) ;; *)
+    echo "usage: verify-mode.sh browser-check <reproduce|qa> [--from-auto]" >&2
+    return 2
+    ;;
+  esac
+  verify_no_browser || return 0
+  note="ticket-${who} uses a browser, and this host forbids the browser (VERIFY_NO_BROWSER=true). Run it on a host with a browser."
+  echo "$note" >&2
+  if [ "$who" = "reproduce" ] && [ "$from_auto" = "--from-auto" ]; then
+    bash "$_VERIFY_MODE_DIR/plog.sh" REPRODUCE reproduce done "BLOCKED: $note" || true
+    echo "REPRODUCE_RESULT=BLOCKED"
+  fi
+  return 3
+}
+
 _verify_mode_usage() {
   echo "usage: verify-mode.sh <TICKET-ID> --ticket-dir D [--root R] [--description-file F] [--env local|uat] [--no-log]" >&2
 }
@@ -536,11 +617,22 @@ _verify_mode_main() {
   fi
   if [ "$log" = 1 ]; then
     bash "$_VERIFY_MODE_DIR/plog.sh" VERIFY load-context done "Context loaded, ${shape}mode=${mode}"
+    # The entry gate holds such a ticket; one that reaches VERIFY passed the
+    # gate before the switch was on, or its text changed since.
+    if [ "$mode" = "browser" ] && verify_no_browser; then
+      bash "$_VERIFY_MODE_DIR/plog.sh" META verify-no-browser warn \
+        "mode=browser at VERIFY with VERIFY_NO_BROWSER=true: the entry gate did not hold this ticket" || true
+    fi
   fi
   return 0
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  if [ "${1:-}" = "browser-check" ]; then
+    shift
+    _verify_mode_browser_check "$@"
+    exit $?
+  fi
   _verify_mode_main "$@"
   exit $?
 fi

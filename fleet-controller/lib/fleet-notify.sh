@@ -947,8 +947,29 @@ _fleet_gate_held_question() {
   return 0
 }
 
+# _fleet_gate_held_no_browser <log_file> — rc 0 when the log's last entry-gate
+# hold line is the no-browser switch's (`held: verify needs a browser`,
+# VERIFY_NO_BROWSER=true in the pipeline's gate-check.sh). No approval ends
+# that hold, so its message names no approve command.
+_fleet_gate_held_no_browser() {
+  local log_file="${1:-}" line
+  [ -n "$log_file" ] && wz_view "$log_file" && [ -f "$log_file" ] || return 1
+  line=$(command grep -a -E '^[^|]*\|GATE\|gate\|fail\|held: ' "$_WZ_PATH" 2>/dev/null | tail -1) || line=""
+  case "$line" in *'|GATE|gate|fail|held: verify needs a browser'*) return 0 ;; esac
+  return 1
+}
+
+# The sentence of the no-browser hold: the same as the pipeline's
+# verify_no_browser_reason (lib/verify-mode.sh) and fleetd's
+# gate_hold.GATE_HOLD_REASON_TEXT (held equal by fleetd/tests/test_gate_hold.py).
+_FLEET_NO_BROWSER_WHY="This ticket is checked in a browser, and this host forbids the browser (VERIFY_NO_BROWSER=true). Run the ticket on a host with a browser, or state another verify mode: put the line Verify mode: api-only (or build-only, diff-only, live-backend) at the top of the ticket's plan (simple-fix.md, or notes.md for an openspec ticket). A ticket that states no mode and that nothing places counts as browser."
+
+# fleet_notify_gate_held <tid> <state_dir> <held_at> [why] [hold_id] [log_file]
+# A hold no approval ends (the no-browser switch) is known by its sentence
+# (fleetd passes it as `why`) or, with a log file, by the log's last hold
+# line (fleet-reconcile.sh). Its message names no approve command.
 fleet_notify_gate_held() {
-  local tid="$1" state_dir="$2" held_at="${3:-}" why="${4:-}" hold_id="${5:-}" log_file="${6:-}"
+  local tid="$1" state_dir="$2" held_at="${3:-}" why="${4:-}" hold_id="${5:-}" log_file="${6:-}" kind=""
 
   local content_key
   if command -v sha256sum >/dev/null 2>&1; then
@@ -991,9 +1012,15 @@ fleet_notify_gate_held() {
     return 0
   fi
 
+  if [ "$why" = "$_FLEET_NO_BROWSER_WHY" ]; then
+    kind="no-approval"
+  elif [ -z "$why" ] && _fleet_gate_held_no_browser "$log_file"; then
+    kind="no-approval"
+    why="$_FLEET_NO_BROWSER_WHY"
+  fi
   [ -n "$why" ] || why="The ticket is waiting for a person's approval."
-  local question
-  question=$(_fleet_gate_held_question "$tid" "$log_file") || question=""
+  local question=""
+  [ "$kind" = "no-approval" ] || question=$(_fleet_gate_held_question "$tid" "$log_file") || question=""
   [ -z "$question" ] || why="$why $question"
   local text
   text=$(printf ':raised_hand: *%s* needs your approval\n%s\n\nApprove in your own terminal, from the tickets root:\n`bash ~/.claude/skills/ticket-approve/approve.sh %s`\nThen re-dispatch the epic.' \
@@ -1001,6 +1028,9 @@ fleet_notify_gate_held() {
   ! _fleet_dashboard_decides ||
     text=$(printf ':raised_hand: *%s* is held before its implementation\n%s\n\n%s' \
       "$tid" "$why" "$(_fleet_answer_where "$tid")")
+  [ "$kind" != "no-approval" ] ||
+    text=$(printf ':raised_hand: *%s* is held and waits for a person\n%s\n\nThere is nothing to approve. fleetd runs the check again every few minutes.' \
+      "$tid" "$why")
 
   local out
   out=$(fleet_slack_post "$tid" "$state_dir" "$text" 2>&1)
