@@ -17,6 +17,13 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## fleet-controller 0.150.0 (2026-12-26) — a warning for a pipeline from another marketplace
+
+- **fleetd warns when `ticket-auto-pipeline` is installed from another marketplace than fleet-controller.** Rule: a host that runs fleet-controller installs all four plugins from one marketplace. At each start fleetd compares the marketplace of the pipeline folder it resolves with its own, and with the name its isolated workers enable (`FLEET_WORKER_PLUGIN_MARKETPLACE`). A difference is one log line per start, one Slack notice per pair of names, a `Marketplace:` line on the dashboard and `marketplace_mix` in `GET /health`. fleetd still starts. A fleetd that runs from a checkout, or a pipeline from a development root, warns about nothing.
+- **The ticket cap is in the feature catalogue.** `/fleet-controller:fleet-features` now lists `FLEET_MAX_CONCURRENT` and says how the file `fleetd-ticket-cap` replaces it.
+- **Docs for the ticket cap.** The last good cap outlives a restart, so deleting the cap file does not lift a cap: write a number. `FLEET_MAX_CONCURRENT` is the start value, not an upper bound.
+- **Test fix.** `test_log_hold_review.py` no longer binds fleetd's default port, so it passes on a machine where a fleetd runs.
+
 ## 0.231.1 (2026-12-26) — `/ticket-retro` reads its templates
 
 - **`/ticket-retro` reads the template of a failure code again.** Step 3a read `~/.claude/skills/ticket-retro/templates/{CODE}.md`. The session-start hook copies only `retro.sh` into that folder, so the file was never there after an install and every run used the generic text. Step 3a now gets the path from `bash ~/.claude/skills/lib/skill-ref.sh ticket-retro templates/{CODE}.md`, which answers from the installed plugin, as for a `references/` file. A code with no template still gets the generic text.

@@ -338,6 +338,7 @@ All persistent state is workspace-relative — survives host reboot:
 | `{state_dir}/fleetd-queue-waits.on` | Says that the running fleetd holds waiting entries; written at start, removed at exit (control directory with `FLEET_CONTROL_STATE_DIR`) | `FLEETD_PID=` and `FLEETD_START=` lines |
 | `{state_dir}/fleetd-ticket-cap` | The ticket cap, changed while fleetd runs (control directory with `FLEET_CONTROL_STATE_DIR`). Written from outside fleetd | One whole number from 1 to 99 |
 | `{state_dir}/fleetd-ticket-cap.last` | The last good cap fleetd read | One whole number, written by fleetd only |
+| `{state_dir}/fleetd-marketplace.json` | Written at fleetd's start while `ticket-auto-pipeline` is installed from another marketplace than fleet-controller, or than the one workers enable (control directory with `FLEET_CONTROL_STATE_DIR`). The dashboard reads it | JSON: `pid`, `pipeline`, `expected`, `why` (`fleet` or `workers`), `noticed`, `at` |
 
 `state_dir` resolves to `FLEET_STATE_DIR` (env var) or falls back to the workspace directory.
 
@@ -350,7 +351,9 @@ fleetd works at most `FLEET_MAX_CONCURRENT` tickets at once. The file `fleetd-ti
 - **Lower cap.** No worker is ended. fleetd starts no new ticket until fewer tickets than the cap are being worked.
 - **Higher cap.** fleetd starts more queued tickets at its next cycle.
 - **Missing or bad file.** fleetd keeps the last good number and logs the reason once. It keeps that number in `fleetd-ticket-cap.last`, so a restart does not bring the start value back.
-- **Back to the start value.** Remove both files and restart fleetd.
+- **Deleting the cap file does not lift a cap.** The last good number outlives a restart of fleetd, in `fleetd-ticket-cap.last`. To lift a cap, write a higher number to `fleetd-ticket-cap`.
+- **The environment value is the start value, not an upper bound.** A number in the file may be higher than `FLEET_MAX_CONCURRENT`, up to 99.
+- **Back to the start value.** Remove both files and restart fleetd. Only a person does this; to change the cap, write a number.
 - **No file was ever written.** The cap is `FLEET_MAX_CONCURRENT`, as before.
 
 `fleet_dispatch_initiative` and the monitor use the same number. `GET /health` shows it as `max_concurrent`, and lists `ticket-cap` in `capabilities`.
@@ -380,7 +383,7 @@ All settings use `${VAR:-default}` pattern for env-var overrides:
 | `FLEET_MAX_RESTARTS` | 2 | Max automatic restarts before giving up |
 | `FLEET_AUTO_RESTART` | true | Automatic restarts enabled by default; set `false` to opt out Where the pipeline's `config.sh` was sourced (every path through `fleet-dispatch.sh`), and always with two users, unset is `false`: set `true` for crash recovery |
 | `FLEET_DRY_RUN` | false | Interventions logged, not executed |
-| `FLEET_MAX_CONCURRENT` | 3 | Max tickets worked at once: the value fleetd starts with. A number in `fleetd-ticket-cap` replaces it (see "Ticket cap") |
+| `FLEET_MAX_CONCURRENT` | 3 | Max tickets worked at once: the value fleetd starts with, not an upper bound. A number in `fleetd-ticket-cap` replaces it (see "Ticket cap") |
 | `FLEET_KILL_GRACE_SECS` | 10 | Wait for cooperative shutdown before SIGTERM |
 | `FLEET_KILL_VERIFY` | true | Fall back to stop-file-only kill when false |
 

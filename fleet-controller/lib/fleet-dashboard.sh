@@ -278,6 +278,11 @@ fleet_render_dashboard_from_data() {
   if [ -n "$version_line" ]; then
     echo "Version: ${version_line}"
   fi
+  local marketplace_line
+  marketplace_line=$(fleet_marketplace_mix_line "$workspace" 2>/dev/null) || marketplace_line=""
+  if [ -n "$marketplace_line" ]; then
+    echo "Marketplace: ${marketplace_line}"
+  fi
   local self_check_line
   self_check_line=$(fleet_self_check_line "$workspace" 2>/dev/null) || self_check_line=""
   if [ -n "$self_check_line" ]; then
@@ -473,6 +478,43 @@ fleet_self_check_line() {
   done <<<"$ids"
   [ -n "$shown" ] || shown="unknown"
   echo "FAIL (${shown}): fleetd dispatches nothing until every item passes (fleet-controller docs/control-trust-debt.md section 13a)"
+  return 0
+}
+
+# fleet_marketplace_mix_line <workspace> — one line when a live fleetd found
+# at its start that ticket-auto-pipeline is installed from another
+# marketplace than fleet-controller, or than the one isolated workers enable
+# (plugin-repo-split D14, fleetd/marketplace_mix.py), else nothing. fleetd
+# writes fleetd-marketplace.json in its control root while that holds. The
+# file is read only as a regular file of at most 4 KiB whose pid is the pid
+# in fleetd's own pidfile; a marketplace name is printed only when it has
+# letters, digits, ".", "_" and "-" alone. Always returns 0.
+fleet_marketplace_mix_line() {
+  local workspace="${1:-.}" dir file="" fsize fields pid pipeline expected why
+  command -v jq >/dev/null 2>&1 || return 0
+  for dir in "${FLEET_CONTROL_STATE_DIR:-}" "${FLEET_STATE_DIR:-}" "$workspace"; do
+    if [ -n "$dir" ] && [ -f "$dir/fleetd-marketplace.json" ] && [ ! -L "$dir/fleetd-marketplace.json" ]; then
+      file="$dir/fleetd-marketplace.json"
+      break
+    fi
+  done
+  [ -n "$file" ] || return 0
+  fsize=$(wc -c <"$file" 2>/dev/null | tr -d ' ') || fsize=""
+  case "$fsize" in '' | *[!0-9]*) return 0 ;; esac
+  [ "${#fsize}" -le 5 ] && [ "$fsize" -le 4096 ] || return 0
+  fields=$(jq -r '[(.pid // "" | tostring), (.pipeline // "" | tostring), (.expected // "" | tostring), (.why // "" | tostring)] | join("\u001f")' "$file" 2>/dev/null) || return 0
+  IFS=$'\x1f' read -r pid pipeline expected why <<<"$fields"
+  case "$pid" in '' | *[!0-9]*) return 0 ;; esac
+  [ "$pid" = "$(_fleet_fleetd_pidfile_pid)" ] || return 0
+  case "$pipeline" in '' | *[!A-Za-z0-9._-]*) return 0 ;; esac
+  case "$expected" in '' | *[!A-Za-z0-9._-]*) return 0 ;; esac
+  [ "${#pipeline}" -le 100 ] && [ "${#expected}" -le 100 ] || return 0
+  [ "$pipeline" != "$expected" ] || return 0
+  if [ "$why" = "workers" ]; then
+    echo "ticket-auto-pipeline is installed from ${pipeline}, workers enable it from ${expected}: set FLEET_WORKER_PLUGIN_MARKETPLACE=${pipeline}"
+  else
+    echo "ticket-auto-pipeline is installed from ${pipeline}, fleet-controller from ${expected}: install all four plugins from one marketplace"
+  fi
   return 0
 }
 
@@ -780,6 +822,11 @@ fleet_write_report_from_data() {
     version_line=$(fleet_version_drift_line "$workspace" 2>/dev/null) || version_line=""
     if [ -n "$version_line" ]; then
       echo "**Version:** ${version_line}"
+    fi
+    local marketplace_line
+    marketplace_line=$(fleet_marketplace_mix_line "$workspace" 2>/dev/null) || marketplace_line=""
+    if [ -n "$marketplace_line" ]; then
+      echo "**Marketplace:** ${marketplace_line}"
     fi
     local self_check_line
     self_check_line=$(fleet_self_check_line "$workspace" 2>/dev/null) || self_check_line=""
