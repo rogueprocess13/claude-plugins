@@ -1,0 +1,17 @@
+# fast-tests.txt — the plugin tests that scripts/export-public/standalone-check.sh
+# runs by default (--tests fast): one test file per line, as a path in the
+# export. Each passes with only the pipeline present and ends in a few
+# seconds, so the whole set is safe on a laptop. `--tests full` runs every
+# command of the export's scripts/test-commands.txt and is for CI.
+#
+# Keep it short and wide: the dispatch table and the skill references (which
+# depend on the ticket-auto-pipeline/ folder name, design D13), the tracker
+# client, the event outbox, and the notes, plan and ticket-folder parsers.
+ticket-auto-pipeline/lib/tests/test-dispatch-table.sh
+ticket-auto-pipeline/lib/tests/test-skill-references.sh
+ticket-auto-pipeline/lib/tests/test-linear-api.sh
+ticket-auto-pipeline/lib/tests/test-events.sh
+ticket-auto-pipeline/lib/tests/test-notes-parse.sh
+ticket-auto-pipeline/lib/tests/test-complexity-score.sh
+ticket-auto-pipeline/lib/tests/test-ticket-dir.sh
+ticket-auto-pipeline/lib/tests/test-plan-binding.sh
