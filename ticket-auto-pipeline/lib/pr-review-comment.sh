@@ -9,7 +9,7 @@
 #                               [--impact FILE] [--next-steps FILE]
 #   pr-review-comment.sh verdict --rows FILE [--adr-block] [--log-file F]
 #   pr-review-comment.sh parse [FILE]          (stdin without FILE)
-#   pr-review-comment.sh fetch <PR> --repo <owner/repo>
+#   pr-review-comment.sh fetch <PR> --repo <owner/repo> [--log-file F]
 #
 #   pr-review-comment.sh post --repo <owner/repo> --pr <N> --body FILE
 #                             --verdict pass|gaps [--log-file F]
@@ -24,19 +24,31 @@
 #   --verdict pass   the verdict is in the log and nothing reads the comment:
 #                    one line META|pr-review-comment|warn|comment not posted
 #                    (3 tries); the review stands, and exit 0
-# Both say it on stderr too. The line is written only with --log-file. Exit 2:
+# Both say it on stderr too. The line is written only with --log-file.
+# A comment that was posted is recorded with --log-file as
+#   META|pr-review-comment|info|{"repo":"<owner/repo>","pr":<N>,"id":<id>}
+# (<id>: the number GitHub gave the comment). fetch takes the review by that
+# number. When the number cannot be read or the line cannot be written, one
+# stderr line says so and the exit code stands. Exit 2:
 # usage, a FILE that is missing or empty, a <N> that is not a number, a
 # repository that is not a plain owner/repo (gh is not called).
 #
 # fetch reads the pull request's comments once (`gh pr view --json comments`)
 # and prints, for parse, the body of every comment that starts with
-# "## Ticket alignment review" and whose author is the account `gh` is signed
-# in as, `github-actions[bot]`, or has the GitHub authorAssociation OWNER,
-# MEMBER or COLLABORATOR on the repository (the author rule of
-# lib/pr-feedback-check.sh). A comment with that heading from any other
-# account is not the review: it is left out, counted in one stderr line
-# (`left out <n> comment(s) ...`), never printed. Nothing kept prints
-# nothing, so parse then exits 1. Exit 0; 1 the `gh` call failed or its
+# "## Ticket alignment review" and is the pipeline's own review:
+#   - F records a comment number for this pull request (post's line above,
+#     also written by `pr-set.sh comment`): only a comment with a recorded
+#     number, whoever its author is. A heading typed by anyone else, the
+#     repository's owner and this account included, is not the review.
+#   - F records none (a review posted by an older version), or no --log-file:
+#     only a comment whose author is the account `gh` is signed in as, or
+#     `github-actions[bot]`. Limit: a person who writes with that same
+#     account cannot be told from the pipeline here.
+# The authorAssociation (OWNER, MEMBER, COLLABORATOR) is not looked at: a
+# maintainer's comment that starts with the heading replaced the pipeline's
+# gap list before. Every other comment with the heading is left out, counted
+# in one stderr line (`left out <n> comment(s) ...`), never printed. Nothing
+# kept prints nothing, so parse then exits 1. Exit 0; 1 the `gh` call failed or its
 # answer could not be read (nothing printed); 2 usage, a <PR> that is not a
 # number or a repository that is not a plain owner/repo (gh is not called).
 #
@@ -121,7 +133,7 @@ _prc_usage() {
   echo "Usage: pr-review-comment.sh render --ticket ID --url URL --rows FILE [--impact FILE] [--next-steps FILE]" >&2
   echo "       pr-review-comment.sh verdict --rows FILE [--adr-block] [--log-file F]" >&2
   echo "       pr-review-comment.sh parse [FILE]" >&2
-  echo "       pr-review-comment.sh fetch <PR> --repo <owner/repo>" >&2
+  echo "       pr-review-comment.sh fetch <PR> --repo <owner/repo> [--log-file F]" >&2
   echo "       pr-review-comment.sh post --repo <owner/repo> --pr <N> --body FILE --verdict pass|gaps [--log-file F]" >&2
   exit 2
 }
@@ -384,12 +396,17 @@ prc_parse() {
 }
 
 prc_fetch() {
-  local pr="" repo="" bot="" comments="" out="" skipped=""
+  local pr="" repo="" bot="" comments="" out="" skipped="" log="" ids="[]" why
   while [ $# -gt 0 ]; do
     case "$1" in
     --repo)
       [ $# -ge 2 ] || _prc_usage
       repo="$2"
+      shift 2
+      ;;
+    --log-file)
+      [ $# -ge 2 ] || _prc_usage
+      log="$2"
       shift 2
       ;;
     -*) _prc_usage ;;
@@ -403,29 +420,53 @@ prc_fetch() {
   [[ "$pr" =~ ^[0-9]+$ ]] || _prc_usage
   [[ "$repo" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || _prc_usage
 
-  # The own login is one of the trusted authors; when it cannot be read the
-  # associations still decide. Login and heading reach jq as --arg values.
-  bot=$(GH_PROMPT_DISABLED=1 GH_PAGER=cat gh api user --jq '.login' 2>/dev/null) || bot=""
+  # An unsubstituted "{LOG_FILE}" placeholder is no log file.
+  case "$log" in "{"*"}") log="" ;; esac
+
+  # The comment numbers post recorded for this pull request. A log that is
+  # not there or cannot be read records none.
+  if [ -n "$log" ] && [ -f "$log" ] && [ -r "$log" ]; then
+    ids=$(grep -E '^[^|]*\|META\|pr-review-comment\|info\|' "$log" 2>/dev/null | cut -d'|' -f5- |
+      jq -Rnc --arg repo "$repo" --arg pr "$pr" '
+        [inputs | fromjson? | objects
+          | select(((.repo // "") | tostring | ascii_downcase) == ($repo | ascii_downcase)
+              and ((.pr // "") | tostring) == $pr)
+          | (.id // "") | tostring | select(test("^[0-9]+$"))] | unique' 2>/dev/null) || ids="[]"
+    [ -n "$ids" ] || ids="[]"
+  fi
+
+  # Login, heading and numbers reach jq as --arg values. The own login is
+  # asked for only when no number is recorded.
+  if [ "$ids" = "[]" ]; then
+    bot=$(GH_PROMPT_DISABLED=1 GH_PAGER=cat gh api user --jq '.login' 2>/dev/null) || bot=""
+  fi
   if ! comments=$(GH_PROMPT_DISABLED=1 GH_PAGER=cat gh pr view "$pr" --repo "$repo" --json comments 2>/dev/null); then
     echo "pr-review-comment: could not read the comments of $repo#$pr" >&2
     exit 1
   fi
-  if ! out=$(printf '%s' "$comments" | jq -r --arg bot "$bot" --arg head "## Ticket alignment review" '
-      def trusted:
+  if ! out=$(printf '%s' "$comments" | jq -r --arg bot "$bot" --argjson ids "$ids" --arg head "## Ticket alignment review" '
+      def cid: ((.url // "") | tostring | (capture("#issuecomment-(?<i>[0-9]+)$") | .i)) // "";
+      def own:
         (($bot != "") and ((.author.login // "") == $bot))
-        or ((.author.login // "") == "github-actions[bot]")
-        or (.authorAssociation == "OWNER" or .authorAssociation == "MEMBER"
-            or .authorAssociation == "COLLABORATOR");
+        or ((.author.login // "") == "github-actions[bot]");
+      def kept:
+        if ($ids | length) > 0 then (cid as $c | $c != "" and any($ids[]; . == $c))
+        else own end;
       [.comments[]? | select((.body // "") | startswith($head))] as $reviews
-      | "SKIPPED=\($reviews | map(select(trusted | not)) | length)",
-        ($reviews[] | select(trusted) | .body)' 2>/dev/null); then
+      | "SKIPPED=\($reviews | map(select(kept | not)) | length)",
+        ($reviews[] | select(kept) | .body)' 2>/dev/null); then
     echo "pr-review-comment: the comments of $repo#$pr could not be read as JSON" >&2
     exit 1
   fi
   skipped="${out%%$'\n'*}"
   skipped="${skipped#SKIPPED=}"
   if [[ "$skipped" =~ ^[0-9]+$ ]] && [ "$skipped" -gt 0 ]; then
-    echo "pr-review-comment: left out $skipped comment(s) with the review heading whose author is not this account, github-actions[bot], or an OWNER, MEMBER or COLLABORATOR" >&2
+    if [ "$ids" = "[]" ]; then
+      why="whose author is not this account or github-actions[bot]"
+    else
+      why="that the log does not record as the review posted by the pipeline"
+    fi
+    echo "pr-review-comment: left out $skipped comment(s) with the review heading $why" >&2
   fi
   case "$out" in
   *$'\n'*) printf '%s\n' "${out#*$'\n'}" ;;
@@ -433,7 +474,7 @@ prc_fetch() {
 }
 
 prc_post() {
-  local repo="" pr="" body="" verdict="" log="" try
+  local repo="" pr="" body="" verdict="" log="" try resp id
   while [ $# -gt 0 ]; do
     [ $# -ge 2 ] || _prc_usage
     case "$1" in
@@ -457,7 +498,16 @@ prc_post() {
   case "$log" in "{"*"}") log="" ;; esac
 
   for try in 1 2 3; do
-    if GH_PROMPT_DISABLED=1 GH_PAGER=cat gh api "repos/$repo/issues/$pr/comments" -F body=@"$body" >/dev/null; then
+    if resp=$(GH_PROMPT_DISABLED=1 GH_PAGER=cat gh api "repos/$repo/issues/$pr/comments" -F body=@"$body"); then
+      [ -n "$log" ] || return 0
+      # The number of the comment: fetch takes the review by it.
+      id=$(printf '%s' "$resp" | jq -r '(.id // empty) | tostring' 2>/dev/null | grep -E '^[0-9]+$' | head -1) || id=""
+      if [ -z "$id" ]; then
+        echo "pr-review-comment: the comment was posted to $repo#$pr, but its number could not be read; it is not recorded in the log" >&2
+      elif ! bash "$_PRC_LIB_DIR/plog.sh" --log-file "$log" META pr-review-comment info \
+        "$(jq -nc --arg repo "$repo" --arg pr "$pr" --argjson id "$id" '{repo: $repo, pr: ($pr | tonumber), id: $id}')"; then
+        echo "pr-review-comment: the comment was posted to $repo#$pr, but its number $id was not recorded in the log" >&2
+      fi
       return 0
     fi
     [ "$try" -eq 3 ] || sleep $((try * 2))

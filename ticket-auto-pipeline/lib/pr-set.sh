@@ -36,7 +36,11 @@
 #             `=== <owner/repo>#<n> <commit> <base> ===`. --record appends
 #             the same META|pr-reviewed line as for a set. A set ignores
 #             --pr and --worktree.
-# comment     posts FILE as a comment on every open pull request.
+# comment     posts FILE as a comment on every open pull request, and logs
+#             the number GitHub gave each comment as META|pr-review-comment|
+#             info|{"repo","pr","id"}: `pr-review-comment.sh fetch` takes
+#             the review by that number. A number that cannot be read or
+#             logged is one stderr line; the comment stands.
 # check-rows  every row of pr-review-rows.tsv that is not ✅ must start its
 #             requirement with `[<owner/repo>]`, one of the set. Exit 3 when
 #             a gap (lib/pr-review-severity.sh) names a repository whose pull
@@ -300,8 +304,13 @@ comment)
   _ps_bad=""
   while IFS=$'\t' read -r _ps_r _ps_n _ps_st _; do
     [ "$_ps_st" = OPEN ] || continue
-    if _ps_gh api "repos/$_ps_r/issues/$_ps_n/comments" -F body=@"$_ps_file" </dev/null >/dev/null 2>&1; then
+    if _ps_resp=$(_ps_gh api "repos/$_ps_r/issues/$_ps_n/comments" -F body=@"$_ps_file" </dev/null 2>/dev/null); then
       echo "posted $_ps_r#$_ps_n"
+      _ps_id=$(printf '%s' "$_ps_resp" | jq -r '(.id // empty) | tostring' 2>/dev/null | grep -E '^[0-9]+$' | head -1) || _ps_id=""
+      if [ -z "$_ps_id" ] || ! wz_append "$_ps_log" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|pr-review-comment|info|$(jq -nc \
+        --arg repo "$_ps_r" --arg pr "$_ps_n" --argjson id "$_ps_id" '{repo: $repo, pr: ($pr | tonumber), id: $id}')"; then
+        echo "pr-set: the comment on $_ps_r#$_ps_n was posted, but its number is not recorded in the log" >&2
+      fi
     else
       _ps_bad+=" $_ps_r#$_ps_n"
     fi

@@ -68,7 +68,7 @@ flowchart TD
 |------|--------|------|
 | 5.6 | `lib/pr-review-comment.sh verdict` | Computes the verdict from the rows, once, and writes `META\|pr-review-severity` |
 | 6 | `lib/pr-review-comment.sh render` | Renders the findings comment from the same rows and the same rule |
-| 6 | `lib/pr-review-comment.sh post` | Posts the rendered comment with REST, up to 3 tries. When every try failed: a `gaps` review stops before Step 6a (`PR-REVIEW\|post-findings\|fail\|comment not posted (3 tries)`, exit 1), because ticket-pr-iterate reads the gaps from the comment; a passed review goes on with one `META\|pr-review-comment\|warn` line |
+| 6 | `lib/pr-review-comment.sh post` | Posts the rendered comment with REST, up to 3 tries. When every try failed: a `gaps` review stops before Step 6a (`PR-REVIEW\|post-findings\|fail\|comment not posted (3 tries)`, exit 1), because ticket-pr-iterate reads the gaps from the comment; a passed review goes on with one `META\|pr-review-comment\|warn` line. A posted comment is recorded as `META\|pr-review-comment\|info\|{"repo","pr","id"}` (`pr-set.sh comment` does the same for each pull request of a multi-repo ticket); ticket-pr-iterate takes the review by that number |
 | 6 | `lib/review-notes.sh write` | Writes or removes the PR's block under `## Review Notes` in notes.md |
 | 6a | `lib/pr-review-transition.sh` | Picks and fires the one Review trigger; exit 11 = verdict gate refused |
 | 6b | `lib/pr-merge-gate.sh` | Merge authorization, CI buckets, conflict scan, REST merge; fails closed |
