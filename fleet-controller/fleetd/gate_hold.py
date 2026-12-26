@@ -133,8 +133,9 @@ GateHoldDecision = namedtuple(
 )
 GateHoldDecision.__doc__ = """What to do with one held ticket, right now.
 
-action   — 'release' (clear the hold, dispatch GATE_RECONCILE_STEP, resume
-           from `position`), 'hold' (nothing changed, evidence a human has
+action   — 'release' (the hold is over; the caller clears the row, see
+           below for what starts the ticket), 'hold' (nothing changed,
+           evidence a human has
            not yet acted), 'gate-stop', or 'unavailable' (the release
            predicate could not run or did not answer — evidence of nothing,
            and never collapsed into 'hold': see the module docstring on
@@ -145,6 +146,25 @@ position — where dispatch had reached when the hold was set; what a release
            known rather than reconstructed (design.md D7).
 hold_id / hold_generation — carried from the row so the caller can release
            with store.release_hold's compare-and-swap guard.
+
+What follows a release is the caller's (`Supervisor._hold_reconcile_pass`),
+and it differs by kind. Nothing here starts a worker.
+  managed, every kind — the ticket is queued at `position` before the row
+           is cleared.
+  not managed, 'gate' — when the entry gate or the reapprove gate passed in
+           this probe (`exit_code` is the gate's pass), one start is queued
+           and the queue pass goes on at the stored position, but only when
+           the manifest then records a person's approval, or a policy
+           approval on a ticket in effective mode `auto`, no question to a
+           person is open in the log, and fleetd started the ticket before
+           (`Supervisor._gate_start_refusal`). Any other pass is released
+           and not started: one notice tells the person to resume. A
+           release with no probe (`exit_code` None: the ticket's own run
+           already passed the gate, a person resumed it by hand) queues
+           nothing and sends no notice.
+  not managed, 'human' — a tracker comment released it. Nothing is queued:
+           one notice tells the person to resume the ticket
+           (`fleet-dispatch.sh <EPIC> --resume`).
 """
 
 
@@ -569,8 +589,18 @@ _MANIFEST_ENV_KEYS = ('PATH', 'HOME', 'REPOS_ROOT', 'LANG', 'LC_ALL',
                       'TMPDIR')
 
 
+# Why `_read_ticket_manifest_why` has no manifest: there is none to read.
+MANIFEST_ABSENT = 'absent'
+MANIFEST_NOT_ASKED = 'not asked'
+MANIFEST_UNUSABLE = 'unusable'
+# Exit codes of the path helper that say "no manifest": 1 no index entry,
+# 3 no `REPOS_ROOT` or an id of another shape, 90 the lib did not load.
+_MANIFEST_ABSENT_RC = (1, 3, 90)
+
+
 def _read_ticket_manifest(tid, lib_dir=None,
-                          timeout=MANIFEST_READ_TIMEOUT_SECS, repos_root=''):
+                          timeout=MANIFEST_READ_TIMEOUT_SECS, repos_root='',
+                          _why=None):
     """The ticket's local manifest as a dict, or None. Read-only.
 
     The path comes from ticket-auto-pipeline's `manifest-read.sh`
@@ -579,12 +609,20 @@ def _read_ticket_manifest(tid, lib_dir=None,
     own, else fleetd's environment. None for a missing lib, no
     `REPOS_ROOT`, no manifest, a timeout or anything that is not a JSON
     object: the caller then lets the probe decide.
+
+    `_why`: a list that gets one word for the answer, see
+    `_read_ticket_manifest_why`.
     """
+    def _answer(manifest, why):
+        if _why is not None:
+            _why.append(why)
+        return manifest
+
     try:
         lib = Path(lib_dir) if lib_dir else phase_dispatch.ticket_auto_lib_dir()
         script = lib / 'manifest-read.sh'
         if not script.is_file():
-            return None
+            return _answer(None, MANIFEST_ABSENT)
         env = {k: os.environ[k] for k in _MANIFEST_ENV_KEYS
                if k in os.environ}
         if repos_root:
@@ -596,15 +634,47 @@ def _read_ticket_manifest(tid, lib_dir=None,
              'exit 90; get_ticket_manifest_path "$TID"'],
             env=env, capture_output=True, text=True, timeout=timeout)
         path = (proc.stdout or '').strip()
-        if proc.returncode != 0 or not path or '\n' in path:
-            return None
-    except (subprocess.TimeoutExpired, OSError, ValueError):
-        return None
+        if proc.returncode != 0:
+            return _answer(None, (
+                MANIFEST_ABSENT if proc.returncode in _MANIFEST_ABSENT_RC
+                else f'{MANIFEST_NOT_ASKED}: exit {proc.returncode}'))
+        if not path:
+            return _answer(None, MANIFEST_ABSENT)
+        if '\n' in path:
+            return _answer(None, f'{MANIFEST_NOT_ASKED}: helper')
+    except subprocess.TimeoutExpired:
+        return _answer(None, f'{MANIFEST_NOT_ASKED}: timeout')
+    except (OSError, ValueError):
+        return _answer(None, f'{MANIFEST_NOT_ASKED}: helper')
     # A worker can write the manifest: no link followed, a regular file
     # only (a FIFO there cannot block the cycle), a size limit, an object.
     manifest = worker_file.report_read(
         'manifest read', path, worker_file.read_json_path(path))
-    return manifest.data if manifest.ok else None
+    if manifest.ok:
+        return _answer(manifest.data, '')
+    return _answer(None, (
+        MANIFEST_ABSENT if manifest.reason == worker_file.ABSENT
+        else f'{MANIFEST_UNUSABLE}: {manifest.reason}'))
+
+
+def _read_ticket_manifest_why(tid, lib_dir=None,
+                              timeout=MANIFEST_READ_TIMEOUT_SECS,
+                              repos_root=''):
+    """`(manifest, why)`: `_read_ticket_manifest` with the reason. `why`
+    is '' with a manifest, and with none it is one of:
+
+    - `MANIFEST_ABSENT`: there is none to read (a missing lib, no
+      `REPOS_ROOT`, no index entry, no file);
+    - `MANIFEST_NOT_ASKED` and a word (`timeout`, `helper`, `exit <n>`):
+      the path helper gave no answer, so nothing is known;
+    - `MANIFEST_UNUSABLE` and the reader's reason: a file is there and was
+      refused (a link, not a regular file, over the limit, not a JSON
+      object).
+    """
+    why = []
+    manifest = _read_ticket_manifest(tid, lib_dir, timeout, repos_root,
+                                     _why=why)
+    return manifest, (why[0] if why else MANIFEST_ABSENT)
 
 
 def read_merge_state(tid, log_dir, lib_dir=None, timeout=30):
@@ -1311,6 +1381,14 @@ def gate_hold_comment_body(tid, hold_id, reason, question='', managed=False):
     — no log text, no environment value, so nothing secret can reach it.
     `managed`: such a hold waits for the gate's next run, not for a person's
     approval (`managed_hold_text`, control-enforcement E3).
+
+    The last line says fleetd sees the approval on its next gate check.
+    What follows that check: the supervisor releases the row and, for a
+    person's approval of a ticket fleetd started, queues one start, so the
+    approver has nothing more to do (a fleetd with spawning off keeps the
+    entry until spawning is on). The other cases, and a hold released by a
+    tracker comment, are resumed by a person and get a notice that says so
+    (see `GateHoldDecision`).
     """
     if managed:
         return '\n'.join([

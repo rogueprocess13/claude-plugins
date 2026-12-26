@@ -501,6 +501,7 @@ test-lib:
 test-fleetd:
 	@echo "=== fleetd supervisor tests (must run from repo root) ==="
 	python3 -m pytest fleet-controller/fleetd/tests/test_supervisor.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_supervisor_lifecycle.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_terminal_trailing_lines.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_terminal_rule_table.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_store.py -v

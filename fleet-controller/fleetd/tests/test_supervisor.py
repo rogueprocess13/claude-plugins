@@ -819,6 +819,41 @@ class PhaseDispatchHoldTest(unittest.TestCase):
             str(self.state_dir), 'CRE-9', generation=2, reconcile_cycle=1)
         self.assertEqual(first, second)
 
+    def test_retry_after_a_lost_position_write_stores_the_position(self):
+        # fleetd stopped between set_hold and the position write: the row
+        # of this very hold is there, the place is still the old one.
+        from fleetd import supervisor as sup_mod
+
+        state = str(self.state_dir)
+        sup_mod._store_record_position(state, 'CRE-9', 'PR_ITERATE',
+                                       source='dispatch')
+        hold_id = sup_mod._store_mint_hold_id(state, 'CRE-9', 2, 101)
+        self.assertEqual(sup_mod._store_set_hold(
+            state, 'CRE-9', 'gate', hold_id, generation=2), 1)
+
+        again = sup_mod._create_phase_dispatch_hold(
+            state, 'CRE-9', generation=2, reconcile_cycle=101,
+            resume_step='STEP_4')
+        self.assertEqual(again, hold_id)
+        self.assertEqual(
+            sup_mod._store_get_position(state, 'CRE-9')['position'], 'STEP_4')
+
+    def test_another_hold_keeps_its_position(self):
+        # A row of another hold is not this call's: its place stays.
+        from fleetd import supervisor as sup_mod
+
+        state = str(self.state_dir)
+        sup_mod._store_record_position(state, 'CRE-9', 'STEP_5',
+                                       source='dispatch')
+        other = sup_mod._store_mint_hold_id(state, 'CRE-9', 2, 0)
+        sup_mod._store_set_hold(state, 'CRE-9', 'human', other, generation=2)
+
+        sup_mod._create_phase_dispatch_hold(
+            state, 'CRE-9', generation=2, reconcile_cycle=101,
+            resume_step='STEP_4')
+        self.assertEqual(
+            sup_mod._store_get_position(state, 'CRE-9')['position'], 'STEP_5')
+
     def test_disabled_store_returns_none_not_raise(self):
         from unittest import mock
         from fleetd import supervisor as sup_mod
@@ -5258,6 +5293,53 @@ class CrashRecoveryTest(unittest.TestCase):
             sleeper.terminate()
             sleeper.wait(timeout=5)
 
+    def test_matching_start_ticks_adopt_despite_a_stepped_clock(self):
+        """The run record's start ticks are the exact start time of
+        /proc/<pid>/stat. When they match the live process, a wall clock
+        that was stepped back after the start (`started_at` reads as later
+        than the process start) does not make the worker foreign."""
+        from fleetd.supervisor import _pid_start_time, scan_registry
+
+        sleeper = self._spawn_sleeper(tid_marker='TST-A8')
+        try:
+            ahead = (datetime.now(timezone.utc) + timedelta(seconds=60))
+            run_file = self.workspace / 'TST-A8-run.json'
+            run_file.write_text(json.dumps({
+                'tid': 'TST-A8', 'pid': str(sleeper.pid), 'generation': 1,
+                'started_at': ahead.strftime('%Y-%m-%dT%H:%M:%SZ'),
+                'reason': 'test',
+                'start_ticks': str(_pid_start_time(sleeper.pid)),
+            }))
+            entries = scan_registry(self.workspace, verify_ownership=True)
+            self.assertEqual([e['tid'] for e in entries], ['TST-A8'])
+            self.assertTrue(run_file.exists(),
+                            "the live worker's run record must stay")
+        finally:
+            sleeper.terminate()
+            sleeper.wait(timeout=5)
+
+    def test_other_start_ticks_do_not_adopt_on_a_stepped_clock(self):
+        """Start ticks that are not the live process's change nothing: the
+        wall-clock comparison decides, as before."""
+        from fleetd.supervisor import _pid_start_time, scan_registry
+
+        sleeper = self._spawn_sleeper(tid_marker='TST-A9')
+        try:
+            ahead = (datetime.now(timezone.utc) + timedelta(seconds=60))
+            run_file = self.workspace / 'TST-A9-run.json'
+            run_file.write_text(json.dumps({
+                'tid': 'TST-A9', 'pid': str(sleeper.pid), 'generation': 1,
+                'started_at': ahead.strftime('%Y-%m-%dT%H:%M:%SZ'),
+                'reason': 'test',
+                'start_ticks': str(_pid_start_time(sleeper.pid) + 7),
+            }))
+            self.assertEqual(
+                scan_registry(self.workspace, verify_ownership=True), [])
+            self.assertFalse(run_file.exists())
+        finally:
+            sleeper.terminate()
+            sleeper.wait(timeout=5)
+
     def test_adopted_worker_older_than_the_window_can_be_killed(self):
         """An adopted worker keeps the start time of its run record, so the
         ownership check before a kill still passes when the worker was older
@@ -7222,6 +7304,507 @@ class MergePollCadenceTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 sup.run_observe()
             self.assertEqual(calls, [])
+
+
+class SpawnQueueParseTest(unittest.TestCase):
+    """`_parse_queue_with_malformed`: a line that is JSON but no object is
+    reported as malformed and never stops the read."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.workspace = Path(self._tmp.name)
+
+    def tearDown(self):
+        _safe_tmp_cleanup(self._tmp)
+
+    def test_a_line_that_is_no_object_is_malformed_not_an_error(self):
+        from fleetd import supervisor as sup_mod
+
+        good = {'tid': 'TST-Q1', 'reason': 'test'}
+        odd = ['null', '[]', '"TST-Q2"', '7', 'true']
+        queue_file = (self.workspace
+                      / f'fleet-{sup_mod.FLEET_INSTANCE_ID}-spawn-queue.jsonl')
+        queue_file.write_text(
+            '\n'.join(odd[:2] + [json.dumps(good)] + odd[2:]) + '\n')
+
+        entries, malformed = sup_mod._parse_queue_with_malformed(
+            str(self.workspace))
+        self.assertEqual(entries, [good])
+        self.assertEqual(malformed, odd)
+        with mock.patch('sys.stderr'):
+            self.assertEqual(
+                list(sup_mod._read_queue_entries(str(self.workspace))),
+                [good])
+
+    def _odd_queue(self):
+        from fleetd import supervisor as sup_mod
+
+        good = {'tid': 'TST-Q1', 'reason': 'test', 'generation': 1,
+                'timestamp': datetime.now(timezone.utc).isoformat()}
+        queue_file = (self.workspace
+                      / f'fleet-{sup_mod.FLEET_INSTANCE_ID}-spawn-queue.jsonl')
+        queue_file.write_text(
+            'null\n[]\n' + json.dumps(good) + '\n7\n')
+        return queue_file
+
+    def test_the_rewrite_keeps_such_a_line_and_drops_the_consumed_one(self):
+        from fleetd import supervisor as sup_mod
+
+        queue_file = self._odd_queue()
+        sup_mod._remove_consumed_entries(str(self.workspace), {'TST-Q1'})
+        self.assertEqual(queue_file.read_text().splitlines(),
+                         ['null', '[]', '7'])
+
+    def test_a_started_ticket_leaves_the_queue_beside_such_lines(self):
+        """The whole pass: the valid entry is started once and is gone from
+        the queue, so a second pass starts nothing."""
+        from fleetd import supervisor as sup_mod
+
+        queue_file = self._odd_queue()
+        sup = sup_mod.Supervisor(
+            state_dir=str(self.workspace),
+            pidfile=str(self.workspace / 'test.pid'),
+            spawn_enabled=True, max_concurrent=1, cycle_interval=5)
+        cmd = _make_worker_cmd(sleep_secs=0)
+        try:
+            with mock.patch('sys.stderr'):
+                self.assertEqual(list(sup._consume_queue(cmd_override=cmd)),
+                                 ['TST-Q1'])
+                self.assertEqual(queue_file.read_text().splitlines(),
+                                 ['null', '[]', '7'])
+                _wait_children_exited(sup)
+                sup._reap_children()
+                self.assertEqual(list(sup._consume_queue(cmd_override=cmd)),
+                                 [])
+        finally:
+            _wait_children_exited(sup)
+            sup._reap_children()
+
+
+class DispatchRequestBodyTest(unittest.TestCase):
+    """POST /dispatch and POST /stop: what the handler does with the body.
+    The handler is called directly; no server, no port."""
+
+    def setUp(self):
+        from fleetd import supervisor as sup_mod
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.workspace = Path(self._tmp.name)
+        self.sup = sup_mod.Supervisor(
+            state_dir=str(self.workspace),
+            pidfile=str(self.workspace / 'test.pid'))
+
+    def tearDown(self):
+        _safe_tmp_cleanup(self._tmp)
+
+    def _dispatch(self, data):
+        """(status, body, dispatch_epic calls) for a parsed body."""
+        from fleetd import supervisor as sup_mod
+
+        handler = sup_mod.HealthHandler.__new__(sup_mod.HealthHandler)
+        sent = []
+        handler._send_json = lambda code, body: sent.append((code, body))
+        handler._require_epic_id = lambda: data
+        handler.supervisor = self.sup
+        with mock.patch.object(self.sup, 'dispatch_epic',
+                               return_value={'queued': []}) as run:
+            handler._handle_dispatch()
+        self.assertEqual(len(sent), 1)
+        return sent[0][0], sent[0][1], run.call_args_list
+
+    def test_only_the_boolean_true_resumes(self):
+        """README, POST /dispatch: "Only an explicit resume (`resume:
+        true` / `--resume`) clears the stop-file." The text "false" is no
+        boolean and must not count as true."""
+        for value in ('false', 'true', 'no', 1, [0], {'a': 1}):
+            with self.subTest(resume=value):
+                status, body, calls = self._dispatch(
+                    {'epic_id': 'INIT-4', 'resume': value})
+                self.assertEqual(status, 400)
+                self.assertIn('resume', body['error'])
+                self.assertEqual(calls, [])
+
+    def test_a_boolean_or_absent_resume_is_passed_on(self):
+        for data, want in (({'resume': True}, True),
+                           ({'resume': False}, False),
+                           ({'resume': None}, False),
+                           ({'resume': 0}, False),
+                           ({'resume': ''}, False),
+                           ({}, False)):
+            with self.subTest(data=data):
+                status, _body, calls = self._dispatch(
+                    dict(data, epic_id='INIT-4'))
+                self.assertEqual(status, 200)
+                self.assertEqual(calls, [mock.call(
+                    'INIT-4', dry_run=False, resume=want)])
+
+    def _post(self, route, raw=b'', length=None):
+        """(status, body, dispatch_epic calls, stop_epic calls) for the
+        real `_handle_dispatch` or `_handle_stop` on a raw request body.
+        `length`: the Content-Length header; None sends the body's own."""
+        import io
+        from fleetd import supervisor as sup_mod
+
+        handler = sup_mod.HealthHandler.__new__(sup_mod.HealthHandler)
+        sent = []
+        handler._send_json = lambda code, body: sent.append((code, body))
+        handler.headers = {'Content-Length':
+                           str(len(raw)) if length is None else length}
+        if length == 'absent':
+            handler.headers = {}
+        handler.rfile = io.BytesIO(raw)
+        handler.supervisor = self.sup
+        with mock.patch.object(self.sup, 'dispatch_epic',
+                               return_value={'queued': []}) as dispatch, \
+             mock.patch.object(self.sup, 'stop_epic',
+                               return_value={'killed': []}) as stop:
+            getattr(handler, f'_handle_{route}')()
+        self.assertEqual(len(sent), 1)
+        return (sent[0][0], sent[0][1], dispatch.call_args_list,
+                stop.call_args_list)
+
+    GOOD = json.dumps({'epic_id': 'INIT-42'}).encode()
+
+    def test_a_body_that_is_no_object_with_an_epic_id_is_400(self):
+        """Absent, not JSON, JSON that is no object, a Content-Length that
+        is no positive number, an empty or null epic_id: 400 "epic_id is
+        required", and neither a dispatch nor a stop."""
+        cases = {
+            'no body': (b'', None),
+            'no header': (self.GOOD, 'absent'),
+            'empty header': (self.GOOD, ''),
+            'length 0': (self.GOOD, '0'),
+            'length -5': (self.GOOD, '-5'),
+            'length abc': (self.GOOD, 'abc'),
+            'not json': (b'not json', None),
+            'a list': (b'[1,2]', None),
+            'a list of an id': (b'["INIT-42"]', None),
+            'a text': (b'"INIT-42"', None),
+            'null': (b'null', None),
+            'a number': (b'7', None),
+            'no epic_id': (b'{}', None),
+            'empty epic_id': (b'{"epic_id": ""}', None),
+            'null epic_id': (b'{"epic_id": null}', None),
+            'not utf-8': (b'{"epic_id": "\xff"}', None),
+        }
+        for route in ('dispatch', 'stop'):
+            for name, (raw, length) in cases.items():
+                with self.subTest(route=route, case=name):
+                    status, body, dispatched, stopped = self._post(
+                        route, raw, length)
+                    self.assertEqual(status, 400)
+                    self.assertEqual(body, {'error': 'epic_id is required'})
+                    self.assertEqual(dispatched, [])
+                    self.assertEqual(stopped, [])
+
+    def test_an_epic_id_that_is_no_text_is_400(self):
+        """A number, a list or an object as epic_id is no ticket id."""
+        for route in ('dispatch', 'stop'):
+            for value in (42, {'a': 1}, ['INIT-42'], True, 4.5):
+                with self.subTest(route=route, epic_id=value):
+                    status, body, dispatched, stopped = self._post(
+                        route, json.dumps({'epic_id': value}).encode())
+                    self.assertEqual(status, 400)
+                    self.assertTrue(
+                        body['error'].startswith('invalid epic_id: '))
+                    self.assertEqual(dispatched, [])
+                    self.assertEqual(stopped, [])
+
+    def test_the_id_that_is_used_is_the_id_that_was_checked(self):
+        for epic in ('INIT-42', 'A1-7', 'WIL-INIT-3'):
+            with self.subTest(epic=epic):
+                raw = json.dumps({'epic_id': epic, 'reason': 'r'}).encode()
+                status, _body, dispatched, stopped = self._post(
+                    'dispatch', raw)
+                self.assertEqual(status, 200)
+                self.assertEqual(dispatched, [mock.call(
+                    epic, dry_run=False, resume=False)])
+                self.assertEqual(stopped, [])
+                status, _body, dispatched, stopped = self._post('stop', raw)
+                self.assertEqual(status, 200)
+                self.assertEqual(stopped, [mock.call(epic, reason='r')])
+                self.assertEqual(dispatched, [])
+        # An id with anything around it is refused, never trimmed.
+        for epic in (' INIT-42', 'INIT-42 ', 'INIT-42\n', 'init-42'):
+            with self.subTest(epic=epic):
+                status, _body, dispatched, _stopped = self._post(
+                    'dispatch', json.dumps({'epic_id': epic}).encode())
+                self.assertEqual(status, 400)
+                self.assertEqual(dispatched, [])
+
+
+class DispatchEpicOutputTest(unittest.TestCase):
+    """`dispatch_epic` reads the ticket ids of the dispatch script's lines.
+    The script is not run: `_bash_dispatch` is replaced."""
+
+    def setUp(self):
+        from fleetd import supervisor as sup_mod
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.workspace = Path(self._tmp.name)
+        lib = self.workspace / 'lib'
+        lib.mkdir()
+        (lib / 'fleet-dispatch.sh').write_text('# not run\n')
+        self.sup = sup_mod.Supervisor(
+            state_dir=str(self.workspace),
+            pidfile=str(self.workspace / 'test.pid'),
+            fleet_lib_dir=str(lib), spawn_enabled=False)
+
+    def tearDown(self):
+        _safe_tmp_cleanup(self._tmp)
+
+    def _run(self, stdout, **kwargs):
+        with mock.patch.object(self.sup, '_bash_dispatch',
+                               return_value=(0, stdout, '')):
+            return self.sup.dispatch_epic('A1-1', **kwargs)
+
+    def test_a_team_key_with_a_digit_is_read_in_every_list(self):
+        """The module's own id shape (`_ID_RE`) has digits in the team
+        key, and so has every list of the answer."""
+        from fleetd import supervisor as sup_mod
+
+        for tid in ('A1-12', 'A1-13', 'A1-14', 'A1-15', 'A1-16', 'WIL-7'):
+            self.assertTrue(sup_mod._ID_RE.match(tid))
+        result = self._run(
+            '  resumed A1-13\n'
+            '    blocked by A1-99 (open) — waits\n'
+            '  blocked A1-14\n'
+            '  waiting A1-15 (queued; waits for A1-99: open)\n'
+            '  requeued A1-16 (priority=High)\n'
+            '  enqueued A1-12 (priority=High)\n'
+            '  enqueued WIL-7 (priority=Low)\n'
+            'fleet_dispatch: resumed 1 | dead-lettered 0 | blocked 1 | '
+            'not_ready 0 | enqueued 2 ticket(s) for A1-1\n')
+        self.assertEqual(result['queued'], ['A1-12', 'WIL-7'])
+        self.assertEqual(result['resumed'], ['A1-13'])
+        self.assertEqual(result['blocked'], ['A1-14'])
+        self.assertEqual(result['waiting'], ['A1-15'])
+        self.assertEqual(result['requeued'], ['A1-16'])
+
+    def test_the_dry_run_lines_too(self):
+        result = self._run(
+            '[DRY-RUN] would resume A1-13\n'
+            '  would wait A1-15 (would be queued; waits for A1-99: open)\n'
+            '  would requeue A1-16\n'
+            '[DRY-RUN] would resume 1 | blocked 0 | not_ready 0 | '
+            'would enqueue 0 ticket(s) for A1-1\n', dry_run=True)
+        self.assertEqual(result['resumed'], ['A1-13'])
+        self.assertEqual(result['waiting'], ['A1-15'])
+        self.assertEqual(result['requeued'], ['A1-16'])
+        self.assertEqual(result['queued'], [])
+        self.assertEqual(result['blocked'], [])
+
+
+class FenceFileWriteTest(unittest.TestCase):
+    """`_write_fence_files`: the marker `flow.sh` reads is replaced whole,
+    and a write that fails is said."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.workspace = Path(self._tmp.name)
+
+    def tearDown(self):
+        _safe_tmp_cleanup(self._tmp)
+
+    def test_a_reader_never_sees_a_half_written_marker(self):
+        from fleetd import supervisor as sup_mod
+
+        fence_file = self.workspace / 'TST-F1-fence'
+        sup_mod._write_fence_files('TST-F1', 3, str(self.workspace))
+        first = fence_file.read_text()
+        self.assertEqual(json.loads(first)['fenced_generation'], 3)
+        # A reader that opened the marker before the next write still reads
+        # the whole old marker: the new one is another file under the name.
+        with open(fence_file) as reader:
+            sup_mod._write_fence_files('TST-F1', 4, str(self.workspace))
+            self.assertEqual(reader.read(), first)
+        self.assertEqual(
+            json.loads(fence_file.read_text())['fenced_generation'], 4)
+        self.assertEqual(sorted(p.name for p in self.workspace.iterdir()
+                                if 'fence' in p.name), ['TST-F1-fence'])
+
+    def test_a_marker_that_cannot_be_written_is_reported(self):
+        import contextlib
+        import io
+        from fleetd import supervisor as sup_mod
+
+        # A folder with a file in it holds the name: the write fails.
+        blocked = self.workspace / 'TST-F2-fence'
+        blocked.mkdir()
+        (blocked / 'x').write_text('')
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            sup_mod._write_fence_files('TST-F2', 5, str(self.workspace))
+        self.assertIn('TST-F2', err.getvalue())
+        self.assertIn('fence', err.getvalue())
+        self.assertTrue(blocked.is_dir())
+
+
+class MergeDeferMaxAgeBoundaryTest(unittest.TestCase):
+    """`_merge_deferred_try`: an entry is tried again until its age reaches
+    MERGE_DEFER_MAX_AGE_S, and is given up from that age on. Everything
+    around the age check is replaced; no merge is made."""
+
+    TID = 'TST-M1'
+
+    def setUp(self):
+        from fleetd import supervisor as sup_mod
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.workspace = Path(self._tmp.name)
+        self.sup = sup_mod.Supervisor(
+            state_dir=str(self.workspace),
+            pidfile=str(self.workspace / 'test.pid'))
+
+    def tearDown(self):
+        _safe_tmp_cleanup(self._tmp)
+
+    def _try(self, age, busy=''):
+        """(entry kept, merge tries, give-ups) for an entry of this age."""
+        from types import SimpleNamespace
+        from fleetd import supervisor as sup_mod
+
+        orch = sup_mod._orchestration_mod
+        now = 2_000_000_000.0
+        entry = {'first': now - age, 'next': now, 'delay': 60.0,
+                 'last': 'PR_UNVERIFIED: not verified yet',
+                 'log_file': '', 'generation': 1}
+        self.sup._merge_deferred = {self.TID: entry}
+        again = SimpleNamespace(status=orch.SKIPPED, code='PR_UNVERIFIED',
+                                detail='PR_UNVERIFIED: not verified yet')
+        sup = self.sup
+        with mock.patch.object(sup, '_merge_deferred_stale',
+                               return_value=''), \
+             mock.patch.object(sup, '_merge_deferred_busy_locked',
+                               return_value=busy), \
+             mock.patch.object(sup, '_merge_deferred_person_held_locked',
+                               return_value=''), \
+             mock.patch.object(sup, '_merge_directive_pending',
+                               return_value=None), \
+             mock.patch.object(sup, '_post_dispatch_ctx', return_value={}), \
+             mock.patch.object(sup, '_merge_give_up_and_tell') as give_up, \
+             mock.patch.object(orch, 'run_auto_merge',
+                               return_value=again) as merge, \
+             mock.patch('sys.stderr'):
+            sup._merge_deferred_try(self.TID, entry, now)
+        return (self.TID in sup._merge_deferred, merge.call_count,
+                give_up.call_count)
+
+    def test_one_second_before_the_maximum_age_it_is_tried_again(self):
+        from fleetd import supervisor as sup_mod
+
+        self.assertEqual(self._try(sup_mod.MERGE_DEFER_MAX_AGE_S - 1),
+                         (True, 1, 0))
+
+    def test_at_the_maximum_age_it_is_given_up(self):
+        from fleetd import supervisor as sup_mod
+
+        self.assertEqual(self._try(sup_mod.MERGE_DEFER_MAX_AGE_S),
+                         (False, 0, 1))
+
+    def test_a_running_worker_waits_only_below_the_maximum_age(self):
+        from fleetd import supervisor as sup_mod
+
+        busy = sup_mod.Supervisor.MERGE_DEFER_WORKER_BUSY
+        self.assertEqual(
+            self._try(sup_mod.MERGE_DEFER_MAX_AGE_S - 1, busy=busy),
+            (True, 0, 0))
+        self.assertEqual(self._try(sup_mod.MERGE_DEFER_MAX_AGE_S, busy=busy),
+                         (False, 0, 1))
+
+
+class ControlHoldForgetSpawnTest(unittest.TestCase):
+    """`Supervisor._control_hold_forget_spawn`: the wrapper the terminal
+    reap and the terminal decision call. `ControlHolds.forget_spawn` itself
+    is tested in test_control_hold.py."""
+
+    TID = 'TST-FS1'
+
+    def _sup(self, holds):
+        from fleetd import supervisor as sup_mod
+
+        sup = sup_mod.Supervisor.__new__(sup_mod.Supervisor)
+        sup._control_holds = holds
+        sup._facts_bracket_lock = mock.MagicMock()
+        return sup
+
+    def test_flag_on_the_position_is_forgotten_once_under_the_lock(self):
+        holds = mock.Mock()
+        sup = self._sup(holds)
+        held = []
+        holds.forget_spawn.side_effect = lambda tid: held.append(
+            (sup._facts_bracket_lock.__enter__.call_count,
+             sup._facts_bracket_lock.__exit__.call_count))
+        self.assertIsNone(sup._control_hold_forget_spawn(self.TID))
+        holds.forget_spawn.assert_called_once_with(self.TID)
+        # Called inside the bracket lock, which is given back after it.
+        self.assertEqual(held, [(1, 0)])
+        self.assertEqual(sup._facts_bracket_lock.__exit__.call_count, 1)
+
+    def test_flag_off_nothing_is_called_and_nothing_is_taken(self):
+        sup = self._sup(None)
+        self.assertIsNone(sup._control_hold_forget_spawn(self.TID))
+        self.assertEqual(sup._facts_bracket_lock.mock_calls, [])
+
+    def test_a_failure_of_forget_spawn_does_not_reach_the_caller(self):
+        holds = mock.Mock()
+        holds.forget_spawn.side_effect = RuntimeError('x')
+        sup = self._sup(holds)
+        self.assertIsNone(sup._control_hold_forget_spawn(self.TID))
+        holds.forget_spawn.assert_called_once_with(self.TID)
+        self.assertEqual(sup._facts_bracket_lock.__exit__.call_count, 1)
+
+
+class ReconcileStrictWiringTest(unittest.TestCase):
+    """The reap of a STEP_3_5 worker: with control facts on, only a clean
+    reconcile line inside the bracket this fleetd spawned advances
+    (`reconcile_strict`); with the flag off a bracket with no reconcile
+    line advances as before. `_gate_reconcile_held(strict=...)` itself is
+    tested in test_facts_consumers.py; this is the supervisor's wiring."""
+
+    CLEAN = 'GATE|reconcile|done|clean — answers recorded'
+
+    def _reap(self, flag, lines, adopted=False):
+        """The step of the live worker after a STEP_3_5 worker that wrote
+        `lines` was reaped ('' when none was started), and the steps
+        fleetd spawned from that reap."""
+        from fleetd.tests import _cycle_trace as ct
+        from fleetd.tests.test_facts_supervisor import FactsHarness, _run
+
+        complexity, script = ct.scenarios()['semi-auto-hold-release']
+        with FactsHarness(complexity, flag=flag) as h, \
+                mock.patch('sys.stdout'), mock.patch('sys.stderr'):
+            self.assertEqual(h.rec is not None, flag)
+            _run(h, script[:5])  # through the exec reap; the gate holds
+            self.assertIsNone(h.sup._children.get(ct.TID))
+            with h.sup._state_lock:
+                h.sup.spawn_phase(ct.TID, 'STEP_3_5', str(h.log),
+                                  table=h.table, env_file=str(h.env_file))
+            child = h.sup._children.get(ct.TID)
+            self.assertEqual(child['step_id'], 'STEP_3_5')
+            if adopted:
+                child['adopted'] = True
+            h.events = []
+            h.worker(lines, 'PASS')
+            spawned = [e['spawn'] for e in h.events if 'spawn' in e]
+            live = (h.sup._children.get(ct.TID) or {}).get('step_id', '')
+            return live, spawned
+
+    def test_flag_on_no_reconcile_line_in_the_bracket_does_not_advance(self):
+        self.assertEqual(self._reap(True, ()), ('', []))
+
+    def test_flag_on_a_clean_line_in_the_bracket_advances(self):
+        self.assertEqual(self._reap(True, (self.CLEAN,)),
+                         ('STEP_4', ['STEP_4']))
+
+    def test_flag_on_an_adopted_workers_clean_line_does_not_count(self):
+        self.assertEqual(self._reap(True, (self.CLEAN,), adopted=True),
+                         ('', []))
+
+    def test_flag_off_no_reconcile_line_advances_as_before(self):
+        self.assertEqual(self._reap(False, ()), ('STEP_4', ['STEP_4']))
+        self.assertEqual(self._reap(False, (self.CLEAN,), adopted=True),
+                         ('STEP_4', ['STEP_4']))
 
 
 if __name__ == '__main__':

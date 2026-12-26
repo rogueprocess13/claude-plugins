@@ -645,15 +645,26 @@ _fleet_is_stopped() {
 }
 
 # Write the stop-file. Usage: _fleet_stop_write <workspace> <epic_id> <tickets_json> <reason>
+# Written to a temporary name beside it and renamed, so a reader (fleetd's
+# stop pins, the bash twin below) never meets half a file, and a write that
+# fails keeps the stop file that was there. The temporary name does not match
+# `stop-*.json`. Returns non-zero when nothing was written.
 _fleet_stop_write() {
   local workspace="$1" epic_id="$2" tickets_json="$3" reason="${4:-}"
-  jq -nc \
+  local target tmp
+  target=$(_fleet_epic_stop_file "$workspace" "$epic_id")
+  tmp="${target}.tmp.$$"
+  if jq -nc \
     --arg initiative_id "$epic_id" \
     --arg stopped_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     --arg reason "$reason" \
     --argjson tickets "$tickets_json" \
     '{initiative_id: $initiative_id, stopped_at: $stopped_at, reason: $reason, tickets: $tickets}' \
-    >"$(_fleet_epic_stop_file "$workspace" "$epic_id")"
+    >"$tmp" && mv -f "$tmp" "$target"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
 }
 
 # Clear the stop-file — explicit resume only, never the auto-sweep.

@@ -486,6 +486,8 @@ FLEETD_LISTEN = os.environ.get('FLEETD_LISTEN', 'tcp')
 # Linear identifier shape — epic ids (INIT-42) and ticket ids (CRE-101).
 # Request-derived ids must match before reaching any file path or shell.
 _ID_RE = re.compile(r'^[A-Z][A-Z0-9-]*-\d+\Z')
+# The same shape inside a line of text (the dispatch script's output).
+_ID_IN_TEXT = r'[A-Z][A-Z0-9-]*-\d+'
 
 # Fallback workspace — the fleet state dir when FLEET_STATE_DIR is unset.
 # In the container this is the tickets directory.
@@ -1196,7 +1198,10 @@ def scan_registry(state_dir, verify_ownership=False, only=None):
         # adopting a reused PID that happens to be alive.
         ownership_verified = True
         if verify_ownership and alive:
-            ownership_verified = _verify_pid_ownership(pid, started_at, tid)
+            ownership_verified = _verify_pid_ownership(
+                pid, started_at, tid,
+                record_ticks=_spawn_backend.parse_start_ticks(
+                    data.get('start_ticks')))
             if not ownership_verified:
                 # PID ownership cannot be confirmed — preserve the last-known
                 # generation, clear the stale entry, and do NOT adopt.
@@ -1288,7 +1293,8 @@ def _boot_time_epoch():
     return None
 
 
-def _verify_pid_ownership(pid, registry_started_at_iso, tid=''):
+def _verify_pid_ownership(pid, registry_started_at_iso, tid='',
+                          record_ticks=None):
     """Check whether `pid` plausibly belongs to the process described by the
     registry entry.
 
@@ -1298,6 +1304,11 @@ def _verify_pid_ownership(pid, registry_started_at_iso, tid=''):
 
     A process whose start time is BEFORE the registry was written cannot be
     our worker — it's a PID that was reused.
+
+    `record_ticks`: the start ticks the run record holds. When they are the
+    live process's own, that is the exact start time and the wall-clock
+    comparison (which a stepped clock makes wrong) is not asked; the cmdline
+    check still is. Ticks that differ, or none, change nothing.
     """
     if pid == 0:
         return False
@@ -1305,6 +1316,9 @@ def _verify_pid_ownership(pid, registry_started_at_iso, tid=''):
     start_ticks = _pid_start_time(pid)
     if start_ticks is None:
         return False  # can't read /proc — unsafe to claim ownership
+
+    if record_ticks is not None and record_ticks == start_ticks:
+        return _cmdline_contains(pid, tid)
 
     boot_epoch = _boot_time_epoch()
     clk_tck = os.sysconf(os.sysconf_names['SC_CLK_TCK'])
@@ -1789,10 +1803,25 @@ class HealthHandler(http.server.BaseHTTPRequestHandler):
                     f'({self.supervisor._deployment.code}). Put it right '
                     f'first.')})
             return
+        # Only the boolean `true` resumes (it clears a person's stop). A
+        # value that would count as true and is not it, such as the text
+        # "false", is refused, never read as a resume. What counts as
+        # false reads as false, as before: `null`, `0`, `""`, and also an
+        # empty list or object.
+        resume = data.get('resume', False)
+        if resume and resume is not True:
+            self._send_json(400, {'error': 'resume must be true or false'})
+            return
+        # `dry_run` is read the same way: a text or a number is no boolean,
+        # and a caller that sent one gets no dispatch in place of a guess.
+        dry_run = data.get('dry_run', False)
+        if dry_run and dry_run is not True:
+            self._send_json(400, {'error': 'dry_run must be true or false'})
+            return
         result = self.supervisor.dispatch_epic(
             str(data.get('epic_id')),
-            dry_run=bool(data.get('dry_run', False)),
-            resume=bool(data.get('resume', False)),
+            dry_run=dry_run is True,
+            resume=resume is True,
         )
         self._send_json(200, result)
 
@@ -2319,6 +2348,12 @@ def _store_set_hold(state_dir, tid, kind, hold_id, reason='', generation=0,
         'set hold')
 
 
+def _same_gate_hold(row, hold_id):
+    """Whether the ticket's store row is held at the gate hold `hold_id`."""
+    return bool(row and row.get('held') and row.get('hold_kind') == 'gate'
+                and row.get('hold_id') == hold_id)
+
+
 def _create_phase_dispatch_hold(state_dir, tid, generation, reconcile_cycle,
                                 reason='', fleet_lib_dir=None,
                                 resume_step='STEP_3_5'):
@@ -2359,9 +2394,14 @@ def _create_phase_dispatch_hold(state_dir, tid, generation, reconcile_cycle,
         return None
     rowcount = _store_set_hold(
         state_dir, tid, 'gate', hold_id, reason=reason, generation=generation)
-    if rowcount:
+    if rowcount or _store_do(
+            state_dir, lambda st: _same_gate_hold(st.get_ticket(tid), hold_id),
+            'held check'):
+        # Also for the row of this very hold that an earlier call made (the
+        # retry above): its position write may be the one that was lost.
         _store_record_position(state_dir, tid, resume_step or 'STEP_3_5',
                                source='dispatch')
+    if rowcount:
         if fleet_lib_dir is not None:
             record = _find_unreleased_gate_hold(state_dir, tid)
             announce_reason = (
@@ -2472,10 +2512,18 @@ def _write_fence_files(tid, generation, state_dir):
         'fenced_generation': generation,
         'fenced_at': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
     }
+    # Replaced whole (a temporary file, then a rename), so `flow.sh` never
+    # reads a marker that is being written; a marker that is not written
+    # is said, because the store and the file then disagree.
     try:
-        fence_file.write_text(json.dumps(entry))
-    except OSError:
-        pass
+        written = _worker_file.write_atomic_path(
+            str(fence_file), json.dumps(entry), mode=0o666)
+        problem = '' if written.ok else str(written.reason)
+    except (OSError, ValueError) as exc:
+        problem = type(exc).__name__
+    if problem:
+        print(f"fleetd[{os.getpid()}]: {tid}: fence marker not written "
+              f"(generation {generation}): {problem}", file=sys.stderr)
 
 
 def _log_lines(log_file):
@@ -2504,6 +2552,35 @@ def _count_log_lines(log_file):
     log = _worker_file.LogLines(log_file)
     count = sum(1 for _ in log)
     return 0 if log.reason else count
+
+
+def _bracket_lines(log_file, offset, all_lines):
+    """The lines of `log_file` after its first `offset` lines, where
+    `offset` is a count `_count_log_lines` took (a phase's bracket).
+
+    `all_lines` is `_log_lines(log_file)`, which also splits on a form
+    feed, U+2028 and a few more characters that `_count_log_lines` does not
+    count as a line end. So `all_lines[offset:]` starts too early, inside
+    an earlier attempt, once such a character is in a line before the
+    offset. Here the cut is made with the count's own splitter and the
+    lines after it are then split as `_log_lines` splits them. For a log
+    with no such character before the offset the answer is
+    `all_lines[offset:]`, and that is also the answer when there is no
+    usable offset or the log cannot be read."""
+    if (not log_file or isinstance(offset, bool)
+            or not isinstance(offset, int) or offset < 0):
+        return all_lines[offset:] if isinstance(offset, int) else all_lines
+    out = []
+    try:
+        log = _worker_file.LogLines(log_file)
+        for index, line in enumerate(log):
+            if index >= offset:
+                out.extend(line.splitlines())
+        if log.reason:
+            return all_lines[offset:]
+    except Exception:  # noqa: BLE001 - a read never stops a reap
+        return all_lines[offset:]
+    return out
 
 
 def _count_whole_lines(log_file):
@@ -2658,21 +2735,36 @@ def _worker_gen_file(state_dir, tid, phase, generation):
 
 
 def _last_run_id_for_generation(state_dir, tid, generation):
-    """The last `META|run-id` line's run_id, iff its `gen` matches.
+    """The run a worker of `generation` belongs to, for its cost event: the
+    last `META|run-id` line's run_id when that line's `gen` matches, or
+    when the run is still open (no `META|outcome` line after it, the rule
+    of `_open_run_id`). Else None.
 
-    A generation mismatch (a stale run-id line from a prior generation
-    still sitting as "last" due to a race) yields `None` rather than
-    mis-attributing a cost event to the wrong run (design.md Decision 3).
+    A run has one `META|run-id` line and can have several generations:
+    each phase spawn takes a new one, and a restart inside an open run
+    writes no second line. So the generation alone left those workers'
+    cost events without a run. A last line of another generation whose run
+    has ended is not this worker's run (a worker that ended before it
+    wrote its own line): None, as design.md Decision 3 has it, rather than
+    a cost on the wrong run. What decides there is the outcome line, not
+    the generation. Known gap: a worker of a later generation that itself
+    wrote the outcome of the run it resumed still gets None.
     """
     log_file = _pipeline_log_path(state_dir, tid)
     read = _worker_file.log_lines_path(log_file)
     if not read.ok:
         return None
+    closed = False
     for line in reversed(read.data):
         parts = line.split('|', 4)
-        if len(parts) == 5 and parts[1] == 'META' and parts[2] == 'run-id':
+        if len(parts) != 5 or parts[1] != 'META':
+            continue
+        if parts[2] == 'outcome':
+            closed = True
+        elif parts[2] == 'run-id':
             payload = _worker_file.json_object(parts[4])
-            if payload is None or payload.get('gen') != generation:
+            if payload is None or (closed
+                                   and payload.get('gen') != generation):
                 return None
             run_id = payload.get('run_id')
             return run_id if isinstance(run_id, str) else None
@@ -3202,6 +3294,13 @@ def kill_worker(tid, pid, generation, state_dir, reason='fleet-kill',
     spawns subprocesses (git, CLI tools, test runners) and those must
     terminate with the worker.
 
+    The escalation is over when the worker itself is gone. What is then
+    left of its group (a process that ignored the signal the worker died
+    of) gets the rungs that were not used yet, SIGTERM then SIGKILL, through
+    the backend's `signal_leaderless_group` (`_stop_leaderless_group`). That
+    part never changes the result: a group whose state is not known after
+    its last signal counts as stopped, and it adds at most one grace period.
+
     What the SIGINT rung actually buys, per observation (worker-reap-recovery
     validation, not assumption): it ends the in-progress turn and produces a
     `result` line with a `session_id` over a finalized transcript, which
@@ -3245,6 +3344,7 @@ def kill_worker(tid, pid, generation, state_dir, reason='fleet-kill',
 
     if _is_dead():
         _write_fence_files(tid, generation, state_dir)
+        _stop_leaderless_group(pid, grace, 'cooperative')
         return KillResult(True, 'cooperative', None)
 
     # ── Step 2: SIGINT to process group ─────────────────────────────────────
@@ -3253,6 +3353,7 @@ def kill_worker(tid, pid, generation, state_dir, reason='fleet-kill',
 
     if _is_dead():
         _write_fence_files(tid, generation, state_dir)
+        _stop_leaderless_group(pid, grace, 'SIGINT')
         return KillResult(True, 'SIGINT', None)
 
     # ── Step 3: SIGTERM to process group ──────────────────────────────────
@@ -3261,6 +3362,7 @@ def kill_worker(tid, pid, generation, state_dir, reason='fleet-kill',
 
     if _is_dead():
         _write_fence_files(tid, generation, state_dir)
+        _stop_leaderless_group(pid, grace, 'SIGTERM')
         return KillResult(True, 'SIGTERM', None)
 
     # ── Step 4: SIGKILL to process group ──────────────────────────────────
@@ -3276,6 +3378,39 @@ def kill_worker(tid, pid, generation, state_dir, reason='fleet-kill',
                       f'PID {pid} survived full escalation for {tid}')
 
 
+# The signals a group still gets after its leader died at the named rung.
+_LEADERLESS_RUNGS = {
+    'cooperative': (signal.SIGTERM, signal.SIGKILL),
+    'SIGINT': (signal.SIGTERM, signal.SIGKILL),
+    'SIGTERM': (signal.SIGKILL,),
+}
+_LEADERLESS_POLL_SECS = 0.1
+
+
+def _stop_leaderless_group(pid, grace, method):
+    """Stop what is left of the group `pid` led, after the kill of its
+    leader ended at the rung `method`. See `kill_worker`.
+
+    Returns nothing and never raises: the kill's result is the leader's.
+    With nothing left the first call sends nothing and this costs no wait.
+    """
+    try:
+        backend = _spawn_backend.get()
+        for sig in _LEADERLESS_RUNGS.get(method, ()):
+            if not backend.signal_leaderless_group(pid, sig):
+                return
+            if sig == signal.SIGKILL:
+                return
+            deadline = time.monotonic() + max(0.0, float(grace))
+            while time.monotonic() < deadline:
+                if not backend.group_alive(pid):
+                    return
+                time.sleep(_LEADERLESS_POLL_SECS)
+    except Exception as exc:  # noqa: BLE001 - never fails the kill
+        print(f'fleetd: rest of group {pid} not stopped: '
+              f'{type(exc).__name__}', file=sys.stderr)
+
+
 class KillResult:
     """Outcome of a kill escalation."""
     __slots__ = ('success', 'method', 'error')
@@ -3289,16 +3424,35 @@ class KillResult:
         return f'KillResult(success={self.success}, method={self.method!r}, error={self.error!r})'
 
 
-def _record_start_ticks(tid, state_dir, pid):
+def _record_start_ticks(tid, state_dir, pid, found=None):
     """Start ticks from the ticket's run record, when that record names
-    `pid`. None when there is no record, another pid, or no ticks in it."""
+    `pid`. None when there is no record, another pid, or no ticks in it.
+
+    The record is `<tid>-run.json`, or for a phase worker
+    `<tid>-<phase>-run.json` (`_run_registry_file`): the ticket's own is
+    read first, then the phase records by name, and the first that names
+    `pid` (and no other ticket) answers. `found`: a list that gets that
+    record's path.
+    """
+    state = Path(state_dir)
+    names = [state / f'{tid}-run.json']
     try:
-        data = json.loads((Path(state_dir) / f'{tid}-run.json').read_text())
-        if int(data.get('pid', 0)) != int(pid):
-            return None
-    except (OSError, ValueError, TypeError, AttributeError):
-        return None
-    return _spawn_backend.parse_start_ticks(data.get('start_ticks'))
+        names += sorted(state.glob(f'{glob.escape(str(tid))}-*-run.json'))
+    except (OSError, ValueError):
+        pass
+    for name in names:
+        try:
+            data = json.loads(name.read_text())
+            if int(data.get('pid', 0)) != int(pid):
+                continue
+            if data.get('tid') not in (None, tid):
+                continue
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+        if found is not None:
+            found.append(name)
+        return _spawn_backend.parse_start_ticks(data.get('start_ticks'))
+    return None
 
 
 def _signal_process_group(pid, sig, start_ticks=None):
@@ -3398,6 +3552,10 @@ def _parse_queue_with_malformed(state_dir):
                 try:
                     entry = json.loads(line)
                 except json.JSONDecodeError:
+                    malformed.append(line)
+                    continue
+                if not isinstance(entry, dict):
+                    # JSON, but no object (`null`, a list, a number).
                     malformed.append(line)
                     continue
                 if entry.get('tid', ''):
@@ -3549,6 +3707,11 @@ def _remove_consumed_entries(state_dir, consumed_tids, entries=(),
                     try:
                         entry = json.loads(line)
                     except json.JSONDecodeError:
+                        kept.append(line)
+                        continue
+                    if not isinstance(entry, dict):
+                        # No entry (`null`, a list, a number): kept, as
+                        # the read reports it and never drops it.
                         kept.append(line)
                         continue
                     if ((entry.get('tid', '') not in consumed_tids
@@ -3945,6 +4108,27 @@ def _cmd_already_sets_permission_mode(cmd_str):
     return any(marker in cmd_str for marker in _PERMISSION_FLAG_MARKERS)
 
 
+_DENY_LIST_FLAG_MARKERS = ('--disallowedTools', '--disallowed-tools')
+_DENY_LIST_SAID = False
+
+
+def _cmd_already_sets_deny_list(cmd_str):
+    return any(marker in (cmd_str or '') for marker in _DENY_LIST_FLAG_MARKERS)
+
+
+def _say_deny_list_not_added():
+    """Once per fleetd: CLAUDE_CMD has a deny list of its own, so the
+    setting's is not added (the command's wins, as for the other flags)."""
+    global _DENY_LIST_SAID
+    if _DENY_LIST_SAID:
+        return
+    _DENY_LIST_SAID = True
+    print(f'fleetd[{os.getpid()}]: FLEET_WORKER_DISALLOWED_TOOLS is set and '
+          f'the worker command names its own --disallowedTools; the '
+          f"command's list is used and the setting's is not added",
+          file=sys.stderr)
+
+
 def _cmd_already_sets_agent(cmd_str):
     return '--agent' in cmd_str
 
@@ -4098,7 +4282,12 @@ def _build_worker_cmd(tid, claude_bin=None, claude_cmd=None, session_id=None,
         args += ['--agent', agent]
     if not _cmd_already_sets_permission_mode(cmd_str):
         args += ['--permission-mode', FLEET_WORKER_PERMISSION_MODE]
-        if FLEET_WORKER_DISALLOWED_TOOLS:
+    # The deny list does not depend on who named the permission mode: a
+    # deny rule binds under every mode.
+    if FLEET_WORKER_DISALLOWED_TOOLS:
+        if _cmd_already_sets_deny_list(cmd_str):
+            _say_deny_list_not_added()
+        else:
             args += ['--disallowedTools', FLEET_WORKER_DISALLOWED_TOOLS]
     if not _cmd_already_sets_system_prompt(cmd_str):
         args += ['--append-system-prompt', HEADLESS_WORKER_CONTRACT]
@@ -4861,20 +5050,82 @@ def _collect_stop_pinned_tids(state_dir):
     return set(_collect_stop_pins(state_dir))
 
 
+# Stop files that could not be read: path -> why, said once each on stderr,
+# and the ones still to be named in a notice (`Supervisor.stop_file_notices`).
+# In memory only: after a restart a file still unreadable is said again.
+_STOP_UNREADABLE_LOCK = threading.Lock()
+_STOP_UNREADABLE_SAID = {}
+_STOP_UNREADABLE_PENDING = {}
+_STOP_FILE_NAME_RE = re.compile(r'^stop-[A-Za-z0-9_.-]{1,80}\.json$')
+
+
+def _stop_unreadable_reset():
+    with _STOP_UNREADABLE_LOCK:
+        _STOP_UNREADABLE_SAID.clear()
+        _STOP_UNREADABLE_PENDING.clear()
+
+
+def _stop_unreadable_note(state_dir, seen):
+    """Say each newly unreadable stop file of `seen` (path -> why, the
+    answer of one pass over `state_dir`) once and queue its notice; forget
+    the files of that directory the pass read, or no longer found."""
+    folder = str(Path(state_dir))
+    with _STOP_UNREADABLE_LOCK:
+        for path in list(_STOP_UNREADABLE_SAID):
+            if path not in seen and str(Path(path).parent) == folder:
+                del _STOP_UNREADABLE_SAID[path]
+                _STOP_UNREADABLE_PENDING.pop(path, None)
+        for path, why in seen.items():
+            if path in _STOP_UNREADABLE_SAID:
+                continue
+            _STOP_UNREADABLE_SAID[path] = why
+            _STOP_UNREADABLE_PENDING[path] = why
+            print(f'fleetd: stop file {_stop_file_label(path)} cannot be '
+                  f'read ({why}); it holds back no ticket',
+                  file=sys.stderr)
+
+
+def _stop_file_label(path):
+    name = Path(path).name
+    return name if _STOP_FILE_NAME_RE.match(name) else 'stop-?.json'
+
+
 def _collect_stop_pins(state_dir):
-    """The same as ticket id -> the epic that is stopped."""
+    """The same as ticket id -> the epic that is stopped.
+
+    A stop file that cannot be read (empty, not JSON, not an object, not
+    readable) pins nothing. It is said once on stderr and named in one
+    notice (`_stop_unreadable_note`), so a person's stop that holds back
+    nothing does not go unseen."""
     pinned = {}
+    unreadable = {}
     state = Path(state_dir)
     try:
         for stop_file in sorted(state.glob('stop-*.json')):
             try:
-                data = json.loads(stop_file.read_text())
-            except (json.JSONDecodeError, OSError):
+                text = stop_file.read_text()
+                data = json.loads(text)
+            except OSError:
+                unreadable[str(stop_file)] = 'not readable'
                 continue
-            for tid in data.get('tickets', []):
-                if isinstance(tid, str) and tid:
-                    pinned.setdefault(tid, stop_file.stem[len('stop-'):])
+            except ValueError:
+                unreadable[str(stop_file)] = (
+                    'not JSON' if text.strip() else 'empty')
+                continue
+            if not isinstance(data, dict):
+                unreadable[str(stop_file)] = 'not an object'
+                continue
+            try:
+                for tid in data.get('tickets', []):
+                    if isinstance(tid, str) and tid:
+                        pinned.setdefault(tid, stop_file.stem[len('stop-'):])
+            except TypeError:
+                unreadable[str(stop_file)] = 'no ticket list'
     except OSError:
+        return pinned
+    try:
+        _stop_unreadable_note(state_dir, unreadable)
+    except Exception:  # noqa: BLE001 - a note never changes the pins
         pass
     return pinned
 
@@ -5665,8 +5916,11 @@ class Supervisor:
         # always scans for a fresh record rather than waiting a full
         # interval after a restart.
         self._human_hold_intake_last_run = None
-        # Two users only: see _reconcile_note_unanswered.
+        # Tickets to reconcile again: see _reconcile_note_failed, and with
+        # two users _reconcile_note_unanswered. The second maps a ticket
+        # whose exit record says `reconcile-failed` to that generation.
         self._reconcile_unanswered = set()
+        self._reconcile_failed_gen = {}
         self._reconcile_again_at = 0.0
         self._reconcile_again_wait = 0
         # Epic stops that run now (`stop_epic`), and the tickets whose
@@ -6047,7 +6301,12 @@ class Supervisor:
 
         A reconciliation failure logs and continues — it must never block
         daemon startup or the reap loop (matching the
-        sync-failure-does-not-block-dispatch pattern).
+        sync-failure-does-not-block-dispatch pattern). A scoped call that
+        timed out or exited non-zero keeps its tickets for
+        `_reconcile_again_pass` (`_reconcile_note_failed`).
+
+        Returns False when the script timed out, could not be started or
+        exited non-zero, else True.
         """
         if scope_tids is None or self._left_due is None:
             self._left_due = None
@@ -6059,7 +6318,7 @@ class Supervisor:
                 f"fleetd[{os.getpid()}]: reconcile script not found: "
                 f"{reconcile_script} — skipping orphan reconciliation"
             )
-            return
+            return True
 
         queue_file = (
             self._state_dir
@@ -6107,7 +6366,8 @@ class Supervisor:
                 f"fleetd[{os.getpid()}]: orphan reconciliation failed "
                 f"({exc}) — continuing"
             )
-            return
+            self._reconcile_note_failed(scope_tids)
+            return False
 
         if proc.returncode != 0:
             stderr_tail = proc.stderr.strip().split('\n')[-3:] if proc.stderr else []
@@ -6115,17 +6375,68 @@ class Supervisor:
                 f"fleetd[{os.getpid()}]: orphan reconciliation exited "
                 f"{proc.returncode} — continuing: {stderr_tail}"
             )
-            return
+            self._reconcile_note_failed(scope_tids)
+            return False
 
         for line in (proc.stdout or '').strip().splitlines():
             print(f"fleetd[{os.getpid()}]: {line}")
         if _helper.two_user():
             self._reconcile_note_unanswered(proc.stdout or '', scope_tids)
+        else:
+            # One user: the scan of everything answers for every ticket.
+            self._reconcile_unanswered = (
+                set() if scope_tids is None
+                else self._reconcile_unanswered - set(scope_tids))
+            if not self._reconcile_unanswered:
+                self._reconcile_again_wait = 0
+        self._reconcile_note_answered(scope_tids)
+        return True
 
-    # Two users: the first wait, and the longest, before a ticket is
-    # reconciled again whose own record gave no answer.
+    # The first wait, and the longest, before a ticket is reconciled again:
+    # one whose scoped reconcile failed, and with two users one whose own
+    # record gave no answer.
     RECONCILE_AGAIN_FIRST_S = 60
     RECONCILE_AGAIN_MAX_S = 900
+
+    def _reconcile_note_failed(self, scope_tids):
+        """Keep the tickets of a scoped reconcile that timed out or exited
+        non-zero, so `_reconcile_again_pass` asks again (after 60 s, then
+        doubling to 15 minutes). Nothing for the scan of everything, which
+        names no ticket. The reconcile asked again is the same script: the
+        restart cap, the stop pins and the queue check decide as they do
+        at the reap."""
+        if not scope_tids:
+            return
+        self._reconcile_unanswered |= set(scope_tids)
+        self._reconcile_again_wait = min(
+            max(self._reconcile_again_wait * 2, self.RECONCILE_AGAIN_FIRST_S),
+            self.RECONCILE_AGAIN_MAX_S)
+        self._reconcile_again_at = (
+            time.monotonic() + self._reconcile_again_wait)
+
+    def _reconcile_note_answered(self, scope_tids):
+        """A scoped reconcile ran: an exit record that said it had failed
+        (`_reconcile_reaped`) now says it was attempted."""
+        for tid in scope_tids or ():
+            generation = self._reconcile_failed_gen.pop(tid, None)
+            if generation is not None:
+                _update_exit_record_action(
+                    str(self._state_dir), tid, generation,
+                    'reconcile-attempted')
+
+    def _reconcile_reaped(self, tid, generation):
+        """The scoped reconcile a reap owes `tid`, and what was done on the
+        exit record of `generation`: `reconcile-attempted`, or
+        `reconcile-failed` when the script timed out or exited non-zero
+        (the ticket is then asked again, see `_reconcile_note_failed`)."""
+        ok = self.reconcile_orphaned_tickets(scope_tids=[tid]) is not False
+        if ok:
+            self._reconcile_failed_gen.pop(tid, None)
+        else:
+            self._reconcile_failed_gen[tid] = generation
+        _update_exit_record_action(
+            str(self._state_dir), tid, generation,
+            'reconcile-attempted' if ok else 'reconcile-failed')
 
     def _reconcile_note_unanswered(self, stdout, scope_tids):
         """Keep the tickets `fleet_reconcile_orphans` left alone because
@@ -6146,8 +6457,7 @@ class Supervisor:
             time.monotonic() + self._reconcile_again_wait)
 
     def _reconcile_again_pass(self):
-        """Once per cycle: reconcile those tickets again when it is time.
-        Nothing with one user."""
+        """Once per cycle: reconcile those tickets again when it is time."""
         if (self._reconcile_unanswered
                 and time.monotonic() >= self._reconcile_again_at):
             # Set first: a reconcile that fails keeps the tickets.
@@ -6164,12 +6474,55 @@ class Supervisor:
         whether their PID is still alive and remove any that have exited.
 
         Acquires _state_lock — mutates the child table and run-registry files.
+
+        An adopted worker that ended over a log that is not terminal gets
+        what a reaped one gets, after the lock is released: the
+        `non-terminal-exit` notice and the scoped reconcile, which decides
+        within the restart cap and the stop pins. No exit code is known for
+        it, so there is no exit record, the exit-127 rule does not apply and
+        the circuit breaker is only read. A ticket under a log hold or a
+        control hold is left as it was, and so is the phase position: the
+        reconcile queues the ticket and the queue pass goes on from there.
         """
         with self._state_lock:
-            self._poll_adopted_workers_locked()
+            non_terminal_tids = self._poll_adopted_workers_locked()
+            # As in _reap_children: an epic stop writes its stop file only
+            # after its kills, so the reconcile waits for the stop's end.
+            if non_terminal_tids and self._epic_stops_running:
+                self._reconcile_after_stop.extend(non_terminal_tids)
+                non_terminal_tids = []
+        for tid in non_terminal_tids:
+            _notify_worker_event(
+                self._fleet_lib_dir, str(self._state_dir), tid,
+                'non-terminal-exit')
+            self.reconcile_orphaned_tickets(scope_tids=[tid])
+
+    def _adopted_exit_owes_reconcile_locked(self, tid):
+        """Whether the exit of the adopted worker of `tid` is to be
+        reconciled: never a sidecar, a ticket under a log hold or a
+        control hold, a finished ticket, or with the circuit breaker open.
+        A `gate` or `human` hold row of the store is not looked at here:
+        such a ticket is reconciled, as on the reap path, and the queue
+        pass defers its entry while the row holds. An error reads as no."""
+        try:
+            if tid in (otel_service_id(), observer_service_id()):
+                return False
+            if self._circuit_breaker_tripped:
+                return False
+            if (self._log_hold_reason_locked(tid)
+                    or self._control_held_locked(tid)):
+                return False
+            return not self._ticket_over_locked(tid)
+        except Exception as exc:  # noqa: BLE001 - the poll goes on
+            print(f"fleetd[{os.getpid()}]: adopted worker {tid}: exit not "
+                  f"reconciled ({type(exc).__name__})")
+            return False
 
     def _poll_adopted_workers_locked(self):
+        """Returns the tickets whose adopted worker ended and is to be
+        reconciled (`_adopted_exit_owes_reconcile_locked`)."""
         removed = []
+        non_terminal_tids = []
         for entry in list(self._children._workers.values()):
             if not entry.get('adopted'):
                 continue
@@ -6180,8 +6533,10 @@ class Supervisor:
             # An adopted worker is not this fleetd's child: its handle comes
             # from the run record, start ticks included when the record has
             # them, so a reused pid reads as gone.
+            records = []
             if not _pid_is_alive(entry['pid'], _record_start_ticks(
-                    entry['tid'], self._state_dir, entry['pid'])):
+                    entry['tid'], self._state_dir, entry['pid'],
+                    found=records)):
                 # Preserve the last-known generation before deleting the
                 # registry entry — same continuity contract as scan_registry's
                 # stale-deletion path (see _write_last_generation). Without
@@ -6193,13 +6548,18 @@ class Supervisor:
                 # A late `phase-spawn` record when the spawn's own is
                 # missing (control-recorded-facts D4; flag on only).
                 self._facts_reaped(entry['tid'], entry)
-                # Clear the stale registry file too.
+                # Clear the stale registry file too, and the phase
+                # worker's record when that is the one that named the pid.
                 run_file = self._state_dir / f"{entry['tid']}-run.json"
-                try:
-                    run_file.unlink()
-                except OSError:
-                    pass
+                for stale in [run_file] + [r for r in records
+                                           if r != run_file]:
+                    try:
+                        stale.unlink()
+                    except OSError:
+                        pass
                 removed.append(entry['tid'])
+                if self._adopted_exit_owes_reconcile_locked(entry['tid']):
+                    non_terminal_tids.append(entry['tid'])
 
         if removed:
             self._sync_health()
@@ -6207,6 +6567,7 @@ class Supervisor:
                 f"fleetd[{os.getpid()}]: polled {len(removed)} adopted "
                 f"worker(s) now exited: {', '.join(removed)}"
             )
+        return non_terminal_tids
 
     # ── detection cycle ──────────────────────────────────────────────────
 
@@ -7222,10 +7583,7 @@ class Supervisor:
         if worked:
             self._control_hold_spend_entry(tid)
         if reconcile:
-            self.reconcile_orphaned_tickets(scope_tids=[tid])
-            _update_exit_record_action(
-                str(self._state_dir), tid, generation,
-                'reconcile-attempted')
+            self._reconcile_reaped(tid, generation)
 
     def _control_hold_spend_entry(self, tid):
         """After a resumed reap, decision or step and the off-lock drain
@@ -10068,6 +10426,24 @@ class Supervisor:
         finally:
             self._state_lock.release()
 
+    def stop_file_notices(self):
+        """One notice per stop file that could not be read (see
+        `_collect_stop_pins`). Called with no lock held, once per cycle. A
+        notice the notifier did not run for is tried again next cycle."""
+        with _STOP_UNREADABLE_LOCK:
+            pending = dict(_STOP_UNREADABLE_PENDING)
+        for path, why in sorted(pending.items()):
+            label = _stop_file_label(path)
+            sent = self._notify_control('fleetd-stop-file', (
+                f'fleetd cannot read the stop file {label} ({why}). It '
+                f'holds back no ticket. Stop the epic again to write the '
+                f'file anew, or remove the file.'))
+            if sent is False:
+                continue
+            with _STOP_UNREADABLE_LOCK:
+                if _STOP_UNREADABLE_PENDING.get(path) == why:
+                    del _STOP_UNREADABLE_PENDING[path]
+
     def _notify_control(self, thread, text):
         """One Slack message of fleetd's own, in the thread of `thread` (a
         ticket id). False when the notifier was not run (no script, or it
@@ -10569,10 +10945,7 @@ class Supervisor:
                              and not self._ticket_over_locked(tid))
         self._drain_offlock()
         if reconcile:
-            self.reconcile_orphaned_tickets(scope_tids=[tid])
-            _update_exit_record_action(
-                str(self._state_dir), tid, generation,
-                'reconcile-attempted')
+            self._reconcile_reaped(tid, generation)
         return True
 
     def _log_hold_derive_locked(self, tid, queued):
@@ -10945,7 +11318,7 @@ class Supervisor:
 
         # Ticket-id shape only — the summary line "enqueued N ticket(s)"
         # must not be captured as a tid.
-        queued = re.findall(r'enqueued\s+([A-Z]+-\d+)', stdout)
+        queued = re.findall(rf'enqueued\s+({_ID_IN_TEXT})', stdout)
         if dry_run:
             # Dry-run lines carry the would-be entry as JSON — parse tids.
             for match in re.finditer(r'would enqueue: (\{.*?\})', stdout):
@@ -10962,17 +11335,17 @@ class Supervisor:
         # summary last line. Additive — the `queued` regex above and the
         # last-line `message` contract are unchanged. The summary's
         # "resumed N"/"blocked N" counts do not match the tid shape.
-        resumed = re.findall(r'(?:resumed|would resume)\s+([A-Z]+-\d+)',
+        resumed = re.findall(rf'(?:resumed|would resume)\s+({_ID_IN_TEXT})',
                              stdout)
-        blocked = re.findall(r'blocked\s+([A-Z]+-\d+)', stdout)
+        blocked = re.findall(rf'blocked\s+({_ID_IN_TEXT})', stdout)
         resumed = list(dict.fromkeys(resumed))
         blocked = list(dict.fromkeys(blocked))
         # B2: `  waiting {tid} (queued; ...)` / `  would wait {tid} ...`,
         # `  requeued {tid}` / `  would requeue {tid}`.
         waiting = list(dict.fromkeys(re.findall(
-            r'^\s+(?:waiting|would wait)\s+([A-Z]+-\d+)', stdout, re.M)))
+            rf'^\s+(?:waiting|would wait)\s+({_ID_IN_TEXT})', stdout, re.M)))
         requeued = list(dict.fromkeys(re.findall(
-            r'^\s+(?:requeued|would requeue)\s+([A-Z]+-\d+)', stdout,
+            rf'^\s+(?:requeued|would requeue)\s+({_ID_IN_TEXT})', stdout,
             re.M)))
 
         lines = stdout.strip().splitlines()
@@ -11318,12 +11691,8 @@ class Supervisor:
             _notify_worker_event(
                 self._fleet_lib_dir, str(self._state_dir), tid, 'non-terminal-exit',
             )
-            self.reconcile_orphaned_tickets(scope_tids=[tid])
-            _update_exit_record_action(
-                str(self._state_dir), tid,
-                self._last_reaped_generation.get(tid, 0),
-                'reconcile-attempted',
-            )
+            self._reconcile_reaped(
+                tid, self._last_reaped_generation.get(tid, 0))
         # Last: crash recovery and restarts never wait for a board driver.
         self._board_pusher_exit_pass()
 
@@ -11508,7 +11877,8 @@ class Supervisor:
         Anything else (success, a slow failure, a signal) resets the streak
         to empty — the breaker cares about a STREAK of fleet-wide faults,
         not an isolated bad ticket, which the per-tid restart cap already
-        bounds.
+        bounds. So the streak trips at `FLEET_DETERMINISTIC_FAILURE_COUNT`
+        different tickets: one ticket's own retries extend it and count once.
         """
         if self._circuit_breaker_tripped:
             return
@@ -11530,11 +11900,13 @@ class Supervisor:
             return
 
         self._fast_failure_streak.append(tid)
-        if len(self._fast_failure_streak) >= threshold_count:
+        tickets = list(dict.fromkeys(self._fast_failure_streak))
+        if len(tickets) >= threshold_count:
             self._circuit_breaker_tripped = True
             self._circuit_breaker_reason = (
                 f'{len(self._fast_failure_streak)} consecutive fast failures '
-                f'({", ".join(self._fast_failure_streak)}) — dispatch halted'
+                f'of {len(tickets)} tickets ({", ".join(tickets)}) — '
+                f'dispatch halted'
             )
             self._spawn_enabled = False
             print(
@@ -11583,7 +11955,11 @@ class Supervisor:
             # yet: nothing starts until the stop has ended.
             return set()
 
-        active_count = len(self._children)
+        # Workers only: the exporter and the observer are in the child
+        # table too and take no slot (as in _version_exit_blocker).
+        sidecars = {otel_service_id(), observer_service_id()}
+        active_count = sum(
+            1 for w in self._children if w['tid'] not in sidecars)
         slots = self._max_concurrent - active_count
         if slots <= 0:
             return set()
@@ -12687,7 +13063,8 @@ class Supervisor:
                 else '') or f'sub-step {index}'
         lines = _log_lines(log_file)
         result = _phase_mod.classify_phase(
-            entry.get('phase', ''), lines[entry.get('log_line_offset', 0):],
+            entry.get('phase', ''), _bracket_lines(
+                log_file, entry.get('log_line_offset', 0), lines),
             exit_code=exit_code)
         if result.result != 'done':
             fail_action = table.get(step_id).get('fail_action') or 'stop'
@@ -13037,7 +13414,7 @@ class Supervisor:
         # Scoped to this phase's own bracket (classify_phase's contract) —
         # an earlier attempt's gate-stop/phase-result must never decide a
         # fresh one's outcome.
-        bracket_lines = all_lines[offset:]
+        bracket_lines = _bracket_lines(log_file, offset, all_lines)
 
         # Rung 5 (Track 0.5): the bash-written independent checks in this
         # bracket (claim-delta, RETURN_INCOMPLETE) override the agent's claim.
@@ -14856,10 +15233,20 @@ class Supervisor:
                 finally:
                     self._offlock_busy.discard(tid)
 
-    def _record_stale_reason(self, tid, record):
+    def _record_stale_reason(self, tid, record, strict=False):
         """Why `record` must not run (or go on running), or ''. The fence
         marker and the stored position are read fresh on every call, so the
-        answer is right with or without the lock."""
+        answer is right with or without the lock.
+
+        `strict` is the check asked directly before an item that acts
+        outside fleetd (`ctx['superseded']`): there a manifest that could
+        not be asked for (the path helper timed out or failed) is an answer
+        too, since a cancel could not be seen. A ticket with no manifest
+        goes on in both forms, and so does one whose manifest file is there
+        and unusable: the item's own read answers for that (the merge rule
+        leaves such a pull request to a person). Not strict, a read that
+        was not made is '' as before: that answer closes a record for
+        good."""
         stored = _store_get_position(str(self._state_dir), tid)
         position = (str(stored.get('position') or '')
                     if isinstance(stored, dict) else '')
@@ -14876,8 +15263,19 @@ class Supervisor:
         if tid in _collect_stop_pinned_tids(self._state_dir):
             return 'the ticket is stopped (stop pin)'
         if _gate_hold_mod is not None:
+            repos_root = self._record_repos_root(record)
             manifest = _gate_hold_mod._read_ticket_manifest(
-                tid, repos_root=self._record_repos_root(record))
+                tid, repos_root=repos_root)
+            why_read = getattr(_gate_hold_mod, '_read_ticket_manifest_why',
+                               None)
+            if strict and manifest is None and why_read is not None:
+                # Asked once more for the reason: None alone does not tell
+                # "no manifest" from "not read".
+                manifest, why = why_read(tid, repos_root=repos_root)
+                if manifest is None and str(why).startswith(
+                        _gate_hold_mod.MANIFEST_NOT_ASKED):
+                    return (f'the ticket manifest could not be read '
+                            f'({_one_line_text(why)})')
             if isinstance(manifest, dict) and manifest.get(
                     'stage') == 'Canceled':
                 return 'the ticket is cancelled'
@@ -14922,7 +15320,8 @@ class Supervisor:
         if record is None:
             return None, []
         ctx = self._post_dispatch_ctx(tid, record)
-        ctx['superseded'] = lambda: self._record_stale_reason(tid, record)
+        ctx['superseded'] = lambda: self._record_stale_reason(
+            tid, record, strict=True)
         ctx['shutdown'] = self._shutdown_event.is_set
         results = _post_dispatch_mod.run_pending(
             str(self._state_dir), record, job['table'], ctx,
@@ -15494,7 +15893,10 @@ class Supervisor:
             started_at = child.get('started_at', '')
             backend = _spawn_backend.get()
             if ((backend.remote_workers and backend.holds(pid))
-                    or _verify_pid_ownership(pid, started_at, tid)):
+                    or _verify_pid_ownership(
+                        pid, started_at, tid,
+                        record_ticks=_record_start_ticks(
+                            tid, str(self._state_dir), pid))):
                 # Ownership confirmed — full escalation is safe.
                 pass  # fall through to the normal kill_worker() path
             else:
@@ -16236,16 +16638,32 @@ class Supervisor:
                 if (self._deployment.managed
                         and not self._requeue_held(tid, row)):
                     continue
+                kind = row.get('hold_kind') or ''
+                not_started = ''
+                if self._deployment.managed:
+                    pass
+                elif kind == 'human':
+                    not_started = ('its question was answered in a tracker '
+                                   'comment')
+                elif (kind == 'gate' and decision.exit_code
+                        == _gate_hold_mod.GATE_ENTRY_PASS):
+                    # The gate itself passed now. The start follows only
+                    # for a person's approval or the policy approval of
+                    # auto mode (`_gate_start_refusal`).
+                    not_started = self._gate_start_refusal(tid, log_file)
+                    if not not_started:
+                        self._queue_gate_released(tid)
                 released = _store_release_hold(
                     self._state_dir, tid, decision.hold_id)
+                if released is not None and not_started:
+                    self._say_release_not_started(tid, not_started)
                 # The pipeline-log marker is what _find_unreleased_human_hold
                 # and pipeline-finalize.sh's _pf_has_unreleased_human_hold
                 # read. Without it the intake pass re-creates the same hold
                 # every cycle, ratcheting hold_attempts to HUMAN_HOLD_EXHAUSTED
                 # (#405). Skipped when the store call failed (None) so the
                 # next pass retries both together.
-                if released is not None and (
-                        row.get('hold_kind') or '') == 'human':
+                if released is not None and kind == 'human':
                     _append_pipeline_log_line(
                         self._state_dir, tid, 'META', 'human-hold-released',
                         'info', decision.hold_id)
@@ -16308,6 +16726,121 @@ class Supervisor:
                     1, decision.gate_stop_code, decision.detail,
                     already_logged=decision.exit_code is not None),
                 table, log_file, '', '', 'gate-hold', {}, step_from=floor)
+
+    def _gate_start_refusal(self, tid, log_file):
+        """Not managed, after a gate probe that passed: '' when one start
+        may follow the release, else the words for the notice. Every part
+        is read now, after the probe, and what cannot be read is a refusal.
+
+        A start follows only when all of these hold:
+        - no question to a person is open in the ticket's log (an
+          unreleased `META|human-hold` record): a tracker comment releases
+          that hold later, and no start may wait for it in the queue;
+        - the manifest records the approval (`approved: true`) with
+          `approval_provenance` `human`, or `policy` on a ticket whose log
+          is in effective mode `auto` (`orchestration.effective_autonomy`:
+          the strictest mode recorded, and `manual` when unreadable). The
+          gate also passes on other grounds, a policy approval in
+          `semi-auto` among them; those are released and not started;
+        - fleetd started the ticket before (`_started_by_fleetd`). A ticket
+          that only a person runs by hand is not taken over.
+        """
+        try:
+            read = _worker_file.log_lines_path(
+                _pipeline_log_path(self._state_dir, tid))
+            if not read.ok:
+                return 'the pipeline log could not be read'
+            if _unreleased_human_hold_in(
+                    [ln for ln in read.data if ln])[0] is not None:
+                return 'a question to a person is still open'
+            manifest = _gate_hold_mod._read_ticket_manifest(
+                tid, repos_root=self._record_repos_root({}))
+            if (not isinstance(manifest, dict)
+                    or manifest.get('approved') is not True):
+                return 'no recorded approval could be read'
+            provenance = manifest.get('approval_provenance')
+            if provenance == 'policy':
+                if (_orchestration_mod is None
+                        or _orchestration_mod.effective_autonomy(
+                            str(log_file)) != 'auto'):
+                    return ('the approval is a policy approval and the '
+                            'ticket is not in auto mode')
+            elif provenance != 'human':
+                return 'no recorded approval could be read'
+            if not self._started_by_fleetd(tid):
+                return 'fleetd never started this ticket'
+        except Exception as exc:  # noqa: BLE001 - not known: no start
+            return f'the start rule could not be asked ({type(exc).__name__})'
+        return ''
+
+    def _started_by_fleetd(self, tid):
+        """Whether fleetd itself started a worker for the ticket before, by
+        its own records: a worker row of the store (only fleetd writes
+        them), or an exit record `<tid>-gen<N>-exit.json` (only fleetd
+        writes them; the newest ones of a ticket are kept). A state
+        directory that lost both reads as never started."""
+        if _store_do(str(self._state_dir),
+                     lambda st: st.latest_worker_generation(tid),
+                     'latest worker generation') is not None:
+            return True
+        name = re.compile(re.escape(str(tid)) + r'-gen\d+-exit\.json\Z')
+        try:
+            return any(name.match(path.name)
+                       for path in self._state_dir.glob(
+                           f'{glob.escape(str(tid))}-gen*-exit.json'))
+        except OSError:
+            return False
+
+    def _queue_gate_released(self, tid):
+        """Not managed: queue one start for a ticket whose `gate` hold the
+        entry gate or the reapprove gate released in this pass, after
+        `_gate_start_refusal` said it may start. Written before the store
+        release: a release the store does not take leaves the entry waiting
+        behind the hold, and the queue keeps one entry per ticket. The
+        queue pass goes on at the stored position, with its own checks (a
+        run by hand that is live, a finished log, a stop). Not a person's
+        start: no `by`, so no loop limit is reset.
+
+        Only for a release the gate decided now. A hold released because
+        the ticket's own run already passed the gate (a person resumed it by
+        hand) queues nothing, and neither does a `human` hold, which a
+        tracker comment releases: a person resumes that ticket. Never
+        raises; a queue that cannot be written is said and the hold is
+        released as before."""
+        entry = {
+            'tid': tid, 'reason': 'hold-released',
+            'timestamp': datetime.now(timezone.utc).strftime(
+                '%Y-%m-%dT%H:%M:%SZ'),
+            'restarts': 0, 'dispatch_type': 'initial'}
+        try:
+            with self._state_lock:
+                entry['generation'] = self._resolve_generation(tid)
+                queued = _queue_append_entry(self._state_dir, entry)
+        except Exception as exc:  # noqa: BLE001 - never sinks the pass
+            print(f"fleetd[{os.getpid()}]: {tid}: its hold is released and "
+                  f"its start could not be queued ({type(exc).__name__}); "
+                  f"resume it with fleet-dispatch.sh <EPIC> --resume",
+                  file=sys.stderr)
+            return False
+        if queued:
+            print(f"fleetd[{os.getpid()}]: {tid}: the gate released its "
+                  f"hold; its start waits in the queue", file=sys.stderr)
+        return queued
+
+    def _say_release_not_started(self, tid, why):
+        """Not managed: one notice for a released hold that fleetd does not
+        follow with a start (a `human` hold a tracker comment released, or
+        a gate release `_gate_start_refusal` refused). It names the step
+        that is left to the person. Never raises."""
+        text = (f'{tid}: the hold is released and fleetd does not start the '
+                f'ticket: {why}. Resume it with `fleet-dispatch.sh <EPIC> '
+                f'--resume` (or `bash fleet-controller/bin/fleet-start.sh '
+                f'{tid}`).')
+        try:
+            self._notify_control(tid, text)
+        except Exception as exc:  # noqa: BLE001 - a notice never sinks the pass
+            print(f"fleetd[{os.getpid()}]: {tid}: release notice not sent "
+                  f"({type(exc).__name__})", file=sys.stderr)
 
     def _requeue_held(self, tid, row):
         """Managed: queue a ticket at its step before its hold ends. Nothing
@@ -16901,6 +17434,7 @@ class Supervisor:
             # Initial cycle: shared scripts first, then detect state.
             self.lib_sync_cycle()
             self.run_detection_cycle()
+            self.stop_file_notices()
             # The first of the two reads the version check needs.
             leave = self.version_check_cycle() == 'exit'
 
@@ -17028,6 +17562,7 @@ class Supervisor:
                 # 5. Shared scripts at the installed version, then detection.
                 self.lib_sync_cycle()
                 self.run_detection_cycle()
+                self.stop_file_notices()
                 # Control-facts notices, outside the lock (flag on only).
                 self.control_facts_notices()
 

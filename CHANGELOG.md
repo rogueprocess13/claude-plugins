@@ -17,6 +17,22 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.230.11 (2026-12-26)
+
+fleet-controller 0.146.11. fleetd's supervisor and `POST /dispatch` do what their docs say.
+
+- **A ticket starts after its approval.** A fleetd that is not managed queues one start when the entry gate or the reapprove gate releases a hold on a person's approval, or on the policy approval of a ticket in `auto` mode, and fleetd started that ticket before. Every other release (a policy approval outside `auto` mode, a tracker comment, a ticket only run by hand, an open question to a person, a log that cannot be read) starts nothing; one notice says to resume with `fleet-dispatch.sh <EPIC> --resume`. When a hold is released is unchanged.
+- **`POST /dispatch`.** `resume` and `dry_run` are read as JSON booleans. A truthy value that is not `true` (`"true"`, `"false"`, `"0"`, `1`, a non-empty list or object) is refused with 400; it was read as true. `true`, `false`, `null`, `0`, `""`, `[]`, `{}` and a missing field work as before.
+- **The deterministic-failure circuit breaker** needs `FLEET_DETERMINISTIC_FAILURE_COUNT` different tickets. One ticket that fails fast again and again no longer stops dispatch; its restart cap bounds it.
+- **Post-dispatch items and the manifest.** No network item runs while the ticket manifest cannot be asked for. One timeout or failure of the manifest path helper at that point ends the run as `POST_DISPATCH_BLOCKED`; a person dispatches the ticket again and the items not yet run then run.
+- **Kills.** A kill also stops processes left in the worker's group after the worker ended. A kill of an adopted worker checks its recorded start ticks, and so does the adoption after a fleetd restart, for a phase worker too.
+- **Adopted workers.** A worker adopted after a fleetd restart that ends without finishing its ticket is reported and reconciled.
+- **Stop files** are written whole. One that fleetd cannot read is reported once in place of being ignored in silence.
+- **A reap-time reconcile that failed** is tried again; the exit record's `action` is then `reconcile-failed`.
+- **Slots.** The OTel exporter and the observer no longer use a slot of `FLEET_MAX_CONCURRENT`.
+- **Reading a log.** A reaped phase is judged only on the lines after its own spawn, also when an earlier line holds a form feed or a Unicode line separator. A cost event in `runs.jsonl` carries the run id of a phase worker and of a worker restarted inside an open run.
+- **`FLEET_WORKER_DISALLOWED_TOOLS`** reaches the worker also when `CLAUDE_CMD` sets its own permission mode. A `CLAUDE_CMD` with its own deny list keeps it.
+
 ## 0.230.10 (2026-12-26)
 
 fleet-controller 0.146.10, ticket-planner 0.97.3. Stop, restart, reconcile and the score export do what their docs say.
