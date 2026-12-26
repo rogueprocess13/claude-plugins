@@ -27,7 +27,7 @@ Save button stays disabled after fixing a validation error on the handover form.
 ## Environment
 
 - [ ] Local (`http://localhost:9000`)
-- [ ] UAT (`https://uat.credit-network.biz/`)
+- [ ] UAT (`https://uat.example.com/`)
 
 ## Test Data Prerequisites
 

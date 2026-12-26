@@ -97,12 +97,12 @@ _parse_result() {
 
 VALID_DIRECTIVE_PARENT='{
   "id": "CRE-100",
-  "description": "## Branch Directive\n**Schema-Version:** 1\n**Branch:** epic/debt-collection-v2\n**Base:** develop\n**Merge Policy:** manual\n**Sync Policy:** rebase-on-base-change\n**Created:** 2026-07-25T10:00:00Z"
+  "description": "## Branch Directive\n**Schema-Version:** 1\n**Branch:** epic/billing-v2\n**Base:** develop\n**Merge Policy:** manual\n**Sync Policy:** rebase-on-base-change\n**Created:** 2026-07-25T10:00:00Z"
 }'
 
 EPIC_UAT_PARENT='{
   "id": "CRE-100",
-  "description": "## Branch Directive\n**Schema-Version:** 2\n**Branch:** epic/debt-collection-v2\n**Base:** develop\n**Merge Policy:** manual\n**Sync Policy:** rebase-on-base-change\n**UAT Policy:** epic\n**Created:** 2026-07-25T10:00:00Z"
+  "description": "## Branch Directive\n**Schema-Version:** 2\n**Branch:** epic/billing-v2\n**Base:** develop\n**Merge Policy:** manual\n**Sync Policy:** rebase-on-base-change\n**UAT Policy:** epic\n**Created:** 2026-07-25T10:00:00Z"
 }'
 
 NO_DIRECTIVE_PARENT='{
@@ -148,7 +148,7 @@ _run "flag beats directive" test_flag_beats_directive
 test_directive_beats_default() {
   local tmp
   tmp=$(mktemp -d)
-  REPOS_ROOT="$tmp" write_epic_manifest "CRE-100" "epic/debt-collection-v2" "per-ticket" "manual" '[]' >/dev/null
+  REPOS_ROOT="$tmp" write_epic_manifest "CRE-100" "epic/billing-v2" "per-ticket" "manual" '[]' >/dev/null
 
   local output
   output=$(REPOS_ROOT="$tmp" resolve_branch_context "CRE-123" \
@@ -167,12 +167,12 @@ test_directive_beats_default() {
     echo "  expected BRANCH_SOURCE=epic-directive, got $BRANCH_SOURCE" >&2
     return 1
   }
-  [ "$BASE_BRANCH" = "epic/debt-collection-v2" ] || {
-    echo "  expected BASE_BRANCH=epic/debt-collection-v2 (directive Branch, not Base), got $BASE_BRANCH" >&2
+  [ "$BASE_BRANCH" = "epic/billing-v2" ] || {
+    echo "  expected BASE_BRANCH=epic/billing-v2 (directive Branch, not Base), got $BASE_BRANCH" >&2
     return 1
   }
-  [ "$INTEGRATION_BRANCH" = "epic/debt-collection-v2" ] || {
-    echo "  expected INTEGRATION_BRANCH=epic/debt-collection-v2, got $INTEGRATION_BRANCH" >&2
+  [ "$INTEGRATION_BRANCH" = "epic/billing-v2" ] || {
+    echo "  expected INTEGRATION_BRANCH=epic/billing-v2, got $INTEGRATION_BRANCH" >&2
     return 1
   }
   [ "$EPIC_ID" = "CRE-100" ] || {
@@ -436,7 +436,7 @@ test_uat_policy_from_directive() {
   # EPIC_UAT_PARENT's description — that field is no longer parsed.
   local tmp
   tmp=$(mktemp -d)
-  REPOS_ROOT="$tmp" write_epic_manifest "CRE-100" "epic/debt-collection-v2" "epic" "manual" '[]' >/dev/null
+  REPOS_ROOT="$tmp" write_epic_manifest "CRE-100" "epic/billing-v2" "epic" "manual" '[]' >/dev/null
 
   local output parsed
   output=$(REPOS_ROOT="$tmp" resolve_branch_context "CRE-123" \
@@ -495,7 +495,7 @@ test_uat_policy_survives_branch_override() {
   # Seeded epic manifest (3.5) — EPIC_UAT_PARENT's description is unused.
   local tmp
   tmp=$(mktemp -d)
-  REPOS_ROOT="$tmp" write_epic_manifest "CRE-100" "epic/debt-collection-v2" "epic" "manual" '[]' >/dev/null
+  REPOS_ROOT="$tmp" write_epic_manifest "CRE-100" "epic/billing-v2" "epic" "manual" '[]' >/dev/null
 
   local output parsed
   output=$(REPOS_ROOT="$tmp" resolve_branch_context "CRE-123" \
@@ -539,7 +539,7 @@ test_merge_policy_from_directive() {
   # unused.
   local tmp
   tmp=$(mktemp -d)
-  REPOS_ROOT="$tmp" write_epic_manifest "CRE-100" "epic/debt-collection-v2" "per-ticket" "manual" '[]' >/dev/null
+  REPOS_ROOT="$tmp" write_epic_manifest "CRE-100" "epic/billing-v2" "per-ticket" "manual" '[]' >/dev/null
 
   local output parsed
   output=$(REPOS_ROOT="$tmp" resolve_branch_context "CRE-123" \
@@ -598,7 +598,7 @@ test_merge_policy_survives_branch_override() {
   # manifest (3.5) — VALID_DIRECTIVE_PARENT's description is unused.
   local tmp
   tmp=$(mktemp -d)
-  REPOS_ROOT="$tmp" write_epic_manifest "CRE-100" "epic/debt-collection-v2" "per-ticket" "manual" '[]' >/dev/null
+  REPOS_ROOT="$tmp" write_epic_manifest "CRE-100" "epic/billing-v2" "per-ticket" "manual" '[]' >/dev/null
 
   local output parsed
   output=$(REPOS_ROOT="$tmp" resolve_branch_context "CRE-123" \

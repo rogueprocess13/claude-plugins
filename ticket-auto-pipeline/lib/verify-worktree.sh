@@ -285,7 +285,7 @@ ensure_verify_worktree() {
 # verify_worktree_env_var <repo_slug>
 # The env var a repo's verify worktree is exported under: VERIFY_REPO_PATH_<SLUG>,
 # slug upper-cased with every char outside [A-Z0-9_] mapped to "_"
-# (credit-report -> VERIFY_REPO_PATH_CREDIT_REPORT, ledgerly -> VERIFY_REPO_PATH_LEDGERLY).
+# (my-service -> VERIFY_REPO_PATH_MY_SERVICE, acme -> VERIFY_REPO_PATH_ACME).
 verify_worktree_env_var() {
   local slug
   slug=$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]' | tr -c 'A-Z0-9_' '_')

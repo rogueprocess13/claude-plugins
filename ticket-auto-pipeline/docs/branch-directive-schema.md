@@ -30,7 +30,7 @@ The directive is **advisory by absence, binding by presence**. A parent without 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `Schema-Version` | integer | Yes | Schema version for forward-compatible parsing. Initial version: `1`. |
-| `Branch` | string | Yes | The integration branch name. Must match the branch-name charset rule (see below). This is the branch child tickets target for merge. Example: `epic/debt-collection-v2`. |
+| `Branch` | string | Yes | The integration branch name. Must match the branch-name charset rule (see below). This is the branch child tickets target for merge. Example: `epic/billing-v2`. |
 | `Base` | string | Yes | The base branch the integration branch was created from. Must match the same branch-name charset rule. Example: `develop`. |
 | `Merge Policy` | enum | Yes | `manual` — in `semi-auto` and `manual` mode, a person merges each child's pull request. `on-all-children-done` — integration PR is created when all child tickets reach Done; merge is still manual (auto-merge is never permitted for integration branches). In `auto` mode, whatever the policy, the pipeline merges a child's pull request into the epic branch after review and CI (see "Epic children in `auto` mode" below). The epic's own pull request into Base is always a person's merge. |
 | `Sync Policy` | enum | Yes | `rebase-on-base-change` — the integration branch is rebased onto Base when Base advances. `none` — no automatic sync; conflicts surface at PR time. |
@@ -144,7 +144,7 @@ An edit of **Branch** after work has started splits the epic: children already m
 ```
 ## Branch Directive
 **Schema-Version:** 1
-**Branch:** epic/debt-collection-v2
+**Branch:** epic/billing-v2
 **Base:** develop
 **Merge Policy:** manual
 **Sync Policy:** rebase-on-base-change

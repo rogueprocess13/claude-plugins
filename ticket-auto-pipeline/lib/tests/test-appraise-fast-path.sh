@@ -95,7 +95,7 @@ _build_planner_block() {
 **Confidence:** ${confidence}
 **Strategy:** ${strategy}
 **Decision:** Extend DebtCollector with new payment method enum
-**Affected Services:** debt-collection, payment-gateway
+**Affected Services:** billing-service, payment-gateway
 **Target Symbols:** DebtCollector.collect:src/collector.ts:42;PaymentMethod.parse:src/payment.ts:88
 **Pre-approved:** ${pre_approved}
 **Generated:** 2026-07-07T18:00:00Z
@@ -289,7 +289,7 @@ test_field_extraction_after_eligible() {
     echo "  decision mismatch"
     return 1
   }
-  [ "$FAST_PATH_AFFECTED_SERVICES" = "debt-collection, payment-gateway" ] || {
+  [ "$FAST_PATH_AFFECTED_SERVICES" = "billing-service, payment-gateway" ] || {
     echo "  services mismatch"
     return 1
   }
@@ -379,7 +379,7 @@ test_generate_fast_path_notes() {
     echo "  missing initiative"
     return 1
   }
-  grep -q "debt-collection" "$tmpdir/notes.md" || {
+  grep -q "billing-service" "$tmpdir/notes.md" || {
     rm -rf "$tmpdir"
     echo "  missing affected services"
     return 1
@@ -570,7 +570,7 @@ Ticket description.
 **Confidence:** 0.92
 **Strategy:** Conservative
 **Decision:** Simple fix
-**Affected Services:** debt-collection
+**Affected Services:** billing-service
 **Target Symbols:**
 **Pre-approved:** true
 **Generated:** 2026-07-07T18:00:00Z

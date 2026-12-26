@@ -415,7 +415,7 @@ A ticket manifest gains a `ready` object once `dor-check.sh`'s `ensure_ticket_re
   "checked_at": "2026-09-27T00:00:00Z",
   "missing": ["SCOPE_MISSING", ...],
   "advisory": ["TEST_DATA_MISSING", ...],
-  "waived": {"AC_VAGUE": {"by": "jwillard", "reason": "..."}},
+  "waived": {"AC_VAGUE": {"by": "jdoe", "reason": "..."}},
   "score": 72,
   "dimensions": {"intent": 10, "scope": 15, "test_uat": null, "...": "..."},
   "gaps": ["requirement_completeness", "deep_scope_ambiguity"],

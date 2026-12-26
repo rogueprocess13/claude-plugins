@@ -10,7 +10,7 @@
 
 A folder called "wiki" can hold anything. The manifest says that a folder is
 this plugin's wiki and which layout it has, so that another tool handed the
-folder (Dexter's wiki import is the first) does not have to guess from its
+folder (a dashboard's wiki import, for example) does not have to guess from its
 name or its files.
 
 The manifest is a claim, not proof. A reader still checks that the files the

@@ -77,7 +77,7 @@ _run_exit_code_stderr() {
 
 VALID_BLOCK_DESC='## Branch Directive
 **Schema-Version:** 1
-**Branch:** epic/debt-collection-v2
+**Branch:** epic/billing-v2
 **Base:** develop
 **Merge Policy:** manual
 **Sync Policy:** rebase-on-base-change
@@ -114,7 +114,7 @@ NON_INTEGER_VERSION_DESC='## Branch Directive
 
 UAT_EPIC_DESC='## Branch Directive
 **Schema-Version:** 2
-**Branch:** epic/debt-collection-v2
+**Branch:** epic/billing-v2
 **Base:** develop
 **Merge Policy:** manual
 **Sync Policy:** rebase-on-base-change
@@ -123,7 +123,7 @@ UAT_EPIC_DESC='## Branch Directive
 
 UAT_PER_TICKET_DESC='## Branch Directive
 **Schema-Version:** 2
-**Branch:** epic/debt-collection-v2
+**Branch:** epic/billing-v2
 **Base:** develop
 **Merge Policy:** manual
 **Sync Policy:** rebase-on-base-change
@@ -132,7 +132,7 @@ UAT_PER_TICKET_DESC='## Branch Directive
 
 UAT_BAD_VALUE_DESC='## Branch Directive
 **Schema-Version:** 2
-**Branch:** epic/debt-collection-v2
+**Branch:** epic/billing-v2
 **Base:** develop
 **Merge Policy:** manual
 **Sync Policy:** rebase-on-base-change
@@ -143,7 +143,7 @@ UAT_BAD_VALUE_DESC='## Branch Directive
 # schema version that predates it. Presence must bind; version must not gate.
 UAT_OLD_SCHEMA_DESC='## Branch Directive
 **Schema-Version:** 1
-**Branch:** epic/debt-collection-v2
+**Branch:** epic/billing-v2
 **Base:** develop
 **Merge Policy:** manual
 **Sync Policy:** rebase-on-base-change
@@ -171,7 +171,7 @@ _run_exit_code "valid block exits 0" 0 \
 test_valid_parsed_values() {
   local output
   output=$(check_branch_directive_description "$VALID_BLOCK_DESC" 2>/dev/null) || return 1
-  grep -q "BRANCH_DIRECTIVE_BRANCH='epic/debt-collection-v2'" <<<"$output" || return 1
+  grep -q "BRANCH_DIRECTIVE_BRANCH='epic/billing-v2'" <<<"$output" || return 1
   grep -q "BRANCH_DIRECTIVE_BASE='develop'" <<<"$output" || return 1
   grep -q "BRANCH_DIRECTIVE_MERGE_POLICY='manual'" <<<"$output" || return 1
   grep -q "BRANCH_DIRECTIVE_SYNC_POLICY='rebase-on-base-change'" <<<"$output" || return 1

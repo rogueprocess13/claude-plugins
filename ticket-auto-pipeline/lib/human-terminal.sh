@@ -121,7 +121,7 @@ human_terminal_confirm() {
 }
 
 managed_where() {
-  printf 'This Dexter records decisions in its dashboard. Open %s there, then Decisions.' "${1:-the ticket}"
+  printf 'This deployment records decisions in its dashboard. Open %s there, then Decisions.' "${1:-the ticket}"
 }
 
 # managed_here — 0 in a managed deployment, or when that cannot be told.
