@@ -395,8 +395,8 @@ if [ "${_MODE:-full}" = "validate" ]; then
     _pat_headers=$(printf 'Authorization: token %s\r\n' "$GITHUB_PERSONAL_ACCESS_TOKEN" | curl -s -I --max-time 10 -H @- https://api.github.com/user 2>/dev/null | tr -d '\r' || true)
     _pat_status=$(printf '%s\n' "$_pat_headers" | awk 'NR == 1 { print $2 }')
     if [ "$_pat_status" = "200" ]; then
-      if printf '%s\n' "$_pat_headers" | grep -qi '^x-oauth-scopes:'; then
-        _pat_scopes=$(printf '%s\n' "$_pat_headers" | grep -i '^x-oauth-scopes:' | head -1 | cut -d: -f2- | tr -d ' ')
+      if grep -qi '^x-oauth-scopes:' <<<"$_pat_headers"; then
+        _pat_scopes=$(grep -i '^x-oauth-scopes:' <<<"$_pat_headers" | head -1 | cut -d: -f2- | tr -d ' ')
         case ",$_pat_scopes," in
         *,repo,*) pass "GitHub PAT (authenticated, repo scope confirmed)" ;;
         *) warn "GitHub PAT (authenticated, but the token has no 'repo' scope — PR creation may fail; scopes: ${_pat_scopes:-none})" ;;

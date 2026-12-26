@@ -82,7 +82,7 @@ ticket-auto-pipeline/skills/ticket-batch-appraise/SKILL.md	4821	134
 ticket-auto-pipeline/skills/ticket-batch-verify/SKILL.md	9381	207
 ticket-auto-pipeline/skills/ticket-cancel/SKILL.md	2076	30
 # allow-growth: #858 — the template sections list names ## Design reference and its none form (+78 bytes, 0.179.0)
-ticket-auto-pipeline/skills/ticket-create/SKILL.md	6858	71
+ticket-auto-pipeline/skills/ticket-create/SKILL.md	6855	71
 # allow-growth: critique BLOCKED message must name the needs-info-resolved trigger, or a passing re-run leaves the ticket gate-blocked (0.113.2)
 # allow-growth: planner-decisions-report slice B2+3 — Check 3 says ## Decisions bullets are records, not assumed test data (0.169.0)
 ticket-auto-pipeline/skills/ticket-critique/SKILL.md	19144	422
@@ -118,7 +118,7 @@ ticket-auto-pipeline/skills/ticket-reproduce/SKILL.md	13974	369
 ticket-auto-pipeline/skills/ticket-retro/SKILL.md	18240	356
 ticket-auto-pipeline/skills/ticket-setup/SKILL.md	4615	86
 # exception: floor ~45-60 KB (REMEDIATION_BRIEF contract, browser flow)
-ticket-auto-pipeline/skills/ticket-verify/SKILL.md	57139	893
+ticket-auto-pipeline/skills/ticket-verify/SKILL.md	57135	892
 ticket-auto-pipeline/skills/wiki-maintenance/SKILL.md	19634	322
 ticket-auto-pipeline/skills/wiki-note/SKILL.md	3792	44
 # allow-growth: the agent may read the neighbour specs its prompt lists, read-only, so assumptions match them (rehearsal F84)

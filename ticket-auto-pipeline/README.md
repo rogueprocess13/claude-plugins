@@ -121,6 +121,7 @@ Optional:
 | `RECORD_UAT_SYNTHETIC` | Also a `CLAUDE.md` field. Must be `true` for `uat` in `RECORD_ALLOWED` to count |
 | `RECORD_BOARD_URL` | Also a `CLAUDE.md` field. The Linear project or view URL the board recorder screenshots. See [Recording a Run](#recording-a-run---record) for the setup |
 | `FAST_PATH_CONFIDENCE_THRESHOLD` | Also a `CLAUDE.md` field. The planner confidence a planned ticket that is not pre-approved needs to take the appraise fast path. Default `0.85`; allowed `0.60` to `1.00`. See [Fast-path confidence threshold](#fast-path-confidence-threshold) |
+| `VERIFY_ALWAYS_RESTART` | Also a `CLAUDE.md` field. One service name (a repository under `REPOS_ROOT`) that ticket-verify adds to every `env-start.sh --restart <services>` call, for example the front end that serves `LOCAL_URL`; it also gets a verify worktree when the ticket has commits there. No default: unset, only the services the ticket names are restarted |
 | `PR_REVIEW_FIX_SEVERITY` | Also a `CLAUDE.md` field. The lowest severity of PR review finding that a review round fixes: `blocker`, `major`, `minor` or `nit`. Default `major`. See [PR review: what a round fixes](#pr-review-what-a-round-fixes) |
 
 Fleet controller configuration (all optional, safe defaults):
