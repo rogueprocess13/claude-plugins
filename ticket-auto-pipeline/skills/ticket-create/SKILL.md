@@ -14,9 +14,9 @@ Decide where the request belongs before you write anything:
 | What it is | Where it goes |
 |---|---|
 | Actionable work in a product repository (a bug, a feature, an improvement, a security fix, a chore) | A Linear ticket, through `create.sh` (this skill) |
-| A defect or improvement in **this plugin marketplace's own code** (`ticket-auto-pipeline`, `ticket-planner`, `fleet-controller`, `grill-me`) | A GitHub issue. Render the body with `github_issue_body_template` and create it with `github_issue_create` (`~/.claude/skills/lib/github-issues.sh`). No ticket IDs or user data — the repo is public. |
+| A defect or improvement in **this plugin's own code** | A GitHub issue in the `GITHUB_ISSUE_REPO` repository, only when the user asks: others can read it. Render the body with `github_issue_body_template`, create it with `github_issue_create` (`~/.claude/skills/lib/github-issues.sh`). No ticket IDs, no user data. |
 | Knowledge, not work — a lesson, a decision, a fact you learned, a discovery with no concrete change attached | Nowhere. It is not a ticket; do not create one. |
-| An idea that needs several tickets, an epic, or an initiative | `/ticket-planner` (or `/grill-me` first if the idea is still vague). This skill creates exactly one ticket. |
+| An idea that needs several tickets, an epic, or an initiative | Not this skill: it makes one ticket. Split the idea into single tickets first (the `ticket-planner` plugin, if installed, does that). |
 
 There is no "discovery" ticket. A finding becomes a ticket only when it names concrete work. If you cannot say what should change, do not create a ticket.
 
