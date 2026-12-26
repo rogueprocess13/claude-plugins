@@ -13,11 +13,10 @@ ARCHIVE_DIR="$HOME/.claude/skills-archived-$(date +%Y%m%d-%H%M%S)"
 
 TICKET_SKILLS=(
   ticket-appraise ticket-appraise-exec ticket-auto
-  ticket-batch-appraise ticket-batch-verify ticket-critique
-  ticket-detect-resume ticket-flow ticket-implement
-  ticket-overseer ticket-pr-iterate ticket-pr-review
-  ticket-reproduce ticket-setup ticket-verify
-  ticket-retro
+  ticket-critique ticket-detect-resume ticket-flow
+  ticket-implement ticket-overseer ticket-pr-iterate
+  ticket-pr-review ticket-reproduce ticket-setup
+  ticket-verify ticket-retro
 )
 
 # Find which ticket-* skills exist on the host

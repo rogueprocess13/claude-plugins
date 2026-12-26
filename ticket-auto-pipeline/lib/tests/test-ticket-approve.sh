@@ -1566,14 +1566,12 @@ test_operator_text_names_terminal_command() {
     "ticket-auto-pipeline/install.sh|$cmd <ID>" \
     "ticket-auto-pipeline/skills/ticket-auto/SKILL.md|$cmd {TICKET_ID}" \
     "ticket-auto-pipeline/skills/ticket-appraise-exec/SKILL.md|$cmd {TICKET-ID}" \
-    "ticket-auto-pipeline/skills/ticket-batch-appraise/SKILL.md|$cmd <ID>" \
     "ticket-auto-pipeline/skills/ticket-gate-reconcile/SKILL.md|$cmd {TICKET-ID}" \
     "ticket-auto-pipeline/README.md|$cmd <id>" \
     "fleet-controller/lib/fleet-notify.sh|$cmd %s" \
     "fleet-controller/README.md|$cmd <ID>" \
     "fleet-controller/features.json|$cmd <ID>" \
-    "README.md|$cmd " \
-    "docs/ticket-auto-pipeline-diagram.html|$cmd "; do
+    "README.md|$cmd "; do
     file="${entry%%|*}" want="${entry#*|}"
     grep -qF -- "$want" "$repo/$file" 2>/dev/null || {
       echo "    $file does not name: $want"
@@ -1588,10 +1586,10 @@ test_operator_text_names_terminal_command() {
     ticket-auto-pipeline/lib/gate-check.sh ticket-auto-pipeline/lib/manifest-backfill.sh \
     ticket-auto-pipeline/skills/ticket-flow/flow.sh ticket-auto-pipeline/install.sh \
     ticket-auto-pipeline/skills/ticket-auto/SKILL.md ticket-auto-pipeline/skills/ticket-implement/SKILL.md \
-    ticket-auto-pipeline/skills/ticket-appraise-exec/SKILL.md ticket-auto-pipeline/skills/ticket-batch-appraise/SKILL.md \
+    ticket-auto-pipeline/skills/ticket-appraise-exec/SKILL.md \
     ticket-auto-pipeline/skills/ticket-gate-reconcile/SKILL.md ticket-auto-pipeline/README.md \
     fleet-controller/lib/fleet-notify.sh fleet-controller/README.md fleet-controller/features.json \
-    fleet-controller/CLAUDE.md README.md docs/ticket-auto-pipeline-diagram.html 2>/dev/null) || true
+    fleet-controller/CLAUDE.md README.md 2>/dev/null) || true
   [ -z "$hits" ] || {
     echo "    still tells a person to run the slash command:"
     echo "$hits" | sed 's/^/      /' | cut -c1-200
@@ -1599,6 +1597,27 @@ test_operator_text_names_terminal_command() {
   }
   $ok && _pass "operator text names approve.sh as the command to run, not /ticket-approve" ||
     _fail "operator text still points at /ticket-approve"
+}
+
+# Approval is a local manifest fact (tracker-approval-by-script). No user-facing
+# doc may tell a reader to approve by adding, or to wait for, the `approved`
+# label. CHANGELOG history and openspec archives are deliberately out of scope.
+# Moved here from test-diagram-drift.sh, which was deleted with the diagrams
+# (plugin-repo-split task 2.26).
+test_docs_do_not_teach_approval_by_label() {
+  local repo="$PLUGIN_DIR/.." hits
+  # shellcheck disable=SC2046 # the find output is a list of paths
+  hits=$(cd "$repo" && grep -n -i -E \
+    '(add|adds|attach|attaches|receives?) (the )?`?approved`? label|human `?approved`? label|approved label (is still|was removed)' \
+    README.md CLAUDE.md ./*/README.md ./*/CLAUDE.md docs/*.html \
+    ticket-auto-pipeline/pipeline-log-format.md \
+    $(find ticket-auto-pipeline/docs -name '*.md' -not -name 'label-audit.md') 2>/dev/null || true)
+  if [ -z "$hits" ]; then
+    _pass "docs do not teach approval by label"
+  else
+    _fail "approval-by-label wording found in a user-facing doc"
+    echo "$hits" | sed 's/^/      /' | cut -c1-200
+  fi
 }
 
 # The answer a person types is compared after the blanks around it are
@@ -1678,6 +1697,7 @@ test_approve_shows_tables_and_omits_missing_sections
 test_approve_table_rows_non_plain_long_and_thirteenth
 test_approve_with_risk_refused_in_agent_or_worker_session
 test_operator_text_names_terminal_command
+test_docs_do_not_teach_approval_by_label
 test_approve_accepts_blanks_around_the_typed_id
 
 echo "---"

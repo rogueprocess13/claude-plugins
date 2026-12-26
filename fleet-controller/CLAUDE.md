@@ -4,7 +4,7 @@ Plugin-level guidance for Claude Code when working inside this plugin directory.
 
 ## Plugin purpose
 
-Parent orchestrator above ticket-planner and ticket-auto. Fleet controller dispatches planned tickets from initiative epics, monitors all active pipeline health via 19 detection engines, and aggregates execution feedback back to the planner. Bash-only — zero Claude agents, zero LLM reasoning. All detection and intervention is deterministic.
+Parent orchestrator above ticket-planner and ticket-auto. Fleet controller dispatches planned tickets from initiative epics, monitors all active pipeline health via 19 detection engines, and aggregates execution feedback back to the planner. All detection and intervention is deterministic: bash and the Python supervisor fleetd, with no model. The plugin ships one skill that starts Claude agents: `/fleet-controller:ticket-batch-verify` (up to 10, one per ticket, each running the pipeline's `ticket-verify --env uat`). fleetd never starts that skill.
 
 ## Directory layout
 
@@ -15,6 +15,7 @@ fleet-controller/
   skills/fleet-controller/        # /fleet-controller
   skills/fleet-env-check/         # /fleet-controller:fleet-env-check
   skills/fleet-features/          # /fleet-controller:fleet-features
+  skills/ticket-batch-verify/     # /fleet-controller:ticket-batch-verify (the one skill that starts Claude agents)
   lib/                            # Shared bash libraries
   lib/tests/                      # Test suites
   fleetd/                         # Python 3 supervisor daemon (stdlib-only)
@@ -364,6 +365,7 @@ The pipeline log gains one new `META` step: `META|worker-exit|done|fail|code=<N>
 - `fleet-controller` — `/fleet-controller:fleet-controller` slash command. Subcommands: `detect`, `intervene`, `dashboard`, `dispatch`, `feedback`.
 - `fleet-env-check` — `/fleet-controller:fleet-env-check` slash command. Validates `LINEAR_API_KEY`, `REPOS_ROOT`, the fleetd worker spawn command (`CLAUDE_BIN`/`CLAUDE_CMD`), and `jq`/`git`/`python3`/`gh`. Read-only, smaller scope than ticket-auto-pipeline's `ticket-env-check` (no hooks/spawn-permission/UAT_URL checks — those are ticket-auto concerns). The same script also runs automatically, deterministically, at fleetd process startup (see "Startup env-check gate" above) — this skill is for a human to run it on demand and see the full table; it is not the only place it runs.
 - `fleet-features` — `/fleet-controller:fleet-features` slash command. Lists every opt-in/opt-out feature flag in the marketplace from the catalog `features.json`, the effective value on this host and its source, and recommends what to enable in dependency order. Read-only: `lib/fleet-features.sh --json` does the inventory and value resolution, the skill only presents and recommends and never edits files unless asked. See "Feature catalog" below.
+- `ticket-batch-verify` — `/fleet-controller:ticket-batch-verify` slash command (moved here from ticket-auto-pipeline in 0.149.0, plugin-repo-split D5). Verifies up to 10 tickets on UAT in parallel: one Claude agent per ticket, each told to run `/ticket-auto-pipeline:ticket-verify --env uat --from-auto <ID>` (plugin-qualified, so a personal `~/.claude/skills/ticket-verify` copy cannot shadow it), then `uat-pass` / `uat-fail` through the pipeline's synced `flow-run.sh`. It is the one skill of this plugin that starts Claude agents, and only a person starts it: fleetd and the fleet scripts never do. It needs ticket-auto-pipeline (any version in `requires.tsv` has what it calls). It ships as a `SKILL.md` only, which Claude Code reads from the plugin folder: `hooks/lib-sync.sh` copies nothing for it and no sync stamp lists it. The pipeline's `SKILL_SHADOW_RETIRED` list moves an old home copy of the skill aside. Static checks: `lib/tests/test-batch-verify-skill.sh`. Docs page: `docs/skills/ticket-batch-verify.md`.
 
 ## Shared libraries (`lib/`)
 

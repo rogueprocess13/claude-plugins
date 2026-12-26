@@ -4,11 +4,13 @@
 
 ## What it does
 
+A fleet-controller skill (`/fleet-controller:ticket-batch-verify`; it was a ticket-auto-pipeline skill before fleet-controller 0.149.0). It needs the `ticket-auto-pipeline` plugin: each agent it starts runs that plugin's `ticket-verify` skill, and the state changes go through its `flow-run.sh`.
+
 Runs UAT verification for multiple tickets in parallel. Resolves ticket IDs (up to 10), spawns one agent per ticket with `--env uat --from-auto` flags, and collects pass/fail results. Each agent auto-derives the test user from the ticket description and resolves the UAT password from `UAT_TEST_PASSWORD` (env or project CLAUDE.md field). On pass, automatically calls `uat-pass` to move the ticket to Done. On fail, posts findings to Linear and calls `uat-fail` to move back to Ready. UAT only -- no localhost support.
 
 ## Trigger
 
-**Slash command:** `/ticket-batch-verify <ID1>, <ID2>, ...` or `/ticket-batch-verify --from state:UAT`
+**Slash command:** `/fleet-controller:ticket-batch-verify <ID1>, <ID2>, ...` or `/fleet-controller:ticket-batch-verify --from state:UAT` (the short `/ticket-batch-verify` also works)
 
 **Natural language:** batch verify these: <list>
 
@@ -51,6 +53,5 @@ flowchart TD
 
 ## Related skills
 
-- [`/ticket-verify`](ticket-verify.md) -- individual UAT verification run by each agent
-- [`/ticket-flow`](ticket-flow.md) -- state transitions (uat-pass, uat-fail)
-- [`/ticket-batch-appraise`](ticket-batch-appraise.md) -- parallel appraisal (complementary batch operation)
+- `/ticket-auto-pipeline:ticket-verify` -- individual UAT verification run by each agent (ticket-auto-pipeline plugin)
+- `/ticket-auto-pipeline:ticket-flow` -- state transitions (uat-pass, uat-fail) (ticket-auto-pipeline plugin)

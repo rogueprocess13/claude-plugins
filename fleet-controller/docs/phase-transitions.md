@@ -35,8 +35,8 @@ Words used below:
 | `pr-review-fail` | `lib/pr-review-transition.sh` | worker (STEP_4_6) | yes | reap of STEP_4_6 | the reviewer's verdict |
 | `merge-observed` | `lib/merge-poll.sh`; `merge-poll.sh --observe <ID> <owner/repo> <n> <runs.jsonl>` by hand, after a merge fleetd gave up on and cannot observe (the give-up notice gives the step) | control (fleetd cycle), or a person's terminal | no | none needed | pull request state read from GitHub; the manual call (run in the tickets root with `REPOS_ROOT` set) closes only on its own fresh `merged` read of exactly the pull request the ticket log names, never on a `runs.jsonl` record |
 | `pr-iterate` (provenance `policy`) | ticket-pr-iterate | worker (`PR_ITERATE`) | yes | reap of `PR_ITERATE`, then the reapprove gate | review findings in the log |
-| `uat-pass` | ticket-verify, ticket-batch-verify | worker (STEP_4_5) | yes | reap of STEP_4_5 | the worker's own verify result |
-| `uat-fail` | ticket-verify, ticket-batch-verify | worker (STEP_4_5) | yes | reap of STEP_4_5 | the worker's own verify result |
+| `uat-pass` | ticket-verify; fleet-controller's `ticket-batch-verify`, in the agents a person's session starts | worker (STEP_4_5) | yes | reap of STEP_4_5 | the worker's own verify result |
+| `uat-fail` | ticket-verify; fleet-controller's `ticket-batch-verify`, in the agents a person's session starts | worker (STEP_4_5) | yes | reap of STEP_4_5 | the worker's own verify result |
 | `needs-info` | ticket-critique; `gate_hold.py` for a human hold | worker, or control | yes for the worker | reap of the phase | critique score; the hold block in the log |
 | `needs-info-resolved` | `approve.sh`; `gate_hold.clear_needs_info_on_release` | a person's terminal, or control | no | hold release | the hold's release |
 | `needs-adr` | the shared phase preamble, on an ADR verdict | worker (any phase) | yes | reap of the phase | ADR store in the wiki |
@@ -122,7 +122,7 @@ These happen with no fleetd boundary between them. A later check at "every trans
 
 - A person who starts `/ticket-auto` by hand. fleetd defers to a foreign run it sees at dispatch time; it does not stop one started later.
 - Every run with `FLEET_PHASE_DISPATCH_ENABLE` off: one worker runs the whole ticket.
-- `ticket-batch-appraise` and `ticket-batch-verify`.
+- `ticket-batch-verify` (this plugin's skill): each agent it starts runs the pipeline's whole `ticket-verify --env uat` for one ticket.
 - The STEP_2 worker, which appraises the plan's inputs and writes the artifact in one session.
 - The STEP_4_5 worker, which verifies, opens the pull request and fires the UAT triggers.
 

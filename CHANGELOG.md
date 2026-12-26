@@ -17,6 +17,16 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.232.2 (2026-12-26) — the batch skills leave the pipeline, the diagrams are deleted (fleet-controller 0.149.0, ticket-planner 0.97.5)
+
+Part of the repository split (plugin-repo-split, tasks 2.21 to 2.26).
+
+- **`ticket-batch-appraise` is deleted**, with its docs page.
+- **`ticket-batch-verify` is now a fleet-controller skill** (`/fleet-controller:ticket-batch-verify`; the short `/ticket-batch-verify` still works). It does what it did: up to 10 tickets on UAT, one Claude agent per ticket. Each agent is now told to run `/ticket-auto-pipeline:ticket-verify`, by its full name, so an old personal copy of `ticket-verify` cannot run in its place. It needs ticket-auto-pipeline, as fleet-controller already does. With ticket-auto-pipeline 0.232.2 and a fleet-controller below 0.149.0, no plugin ships the skill: update both.
+- **An old home copy of either skill is moved aside.** `~/.claude/skills/ticket-batch-appraise/SKILL.md` and `~/.claude/skills/ticket-batch-verify/SKILL.md` are renamed (`.shadowed-<stamp>`, never deleted) by the pipeline's start hook, as an old `ticket-fleet-controller` copy already was. Neither skill had a script in `~/.claude/skills`, so the sync stamps do not change.
+- **fleet-controller no longer says "zero Claude agents".** fleetd, detection and intervention still use no model. The plugin now ships one skill that starts agents, and its README, manifest, marketplace entry and CLAUDE.md say so.
+- **Both interactive diagrams are deleted** (`docs/ticket-auto-pipeline-diagram.html`, `docs/ticket-planner-pipeline-diagram.html`), with the drift gate that read the first one (`check-diagram-drift.py` in `make check-generated`, and `test-diagram-drift.sh`). They are made again after the split and the gate comes back with them. Until then nothing checks a drawing against `workflow.json`. The Pages index (`docs/index.html`) no longer links to them.
+- **Tests.** The "docs do not teach approval by label" check moved from the deleted diagram test to `test-ticket-approve.sh`; the hard-coded-password check for the batch skill moved to fleet's new `test-batch-verify-skill.sh`. ticket-planner 0.97.5 only removes its two links to the planner diagram.
 ## 0.232.1 (2026-12-26) — only the pipeline's own review comment is the gap list
 
 - **A maintainer's comment could replace the gap list.** `ticket-pr-iterate`

@@ -11,10 +11,6 @@ Architecture, contracts, and reference documentation for the ticket-planner plug
 - [../state-log-format.md](../state-log-format.md) — State log format spec: `ISO|PHASE|STEP|STATUS|MSG` schema, phases and steps, statuses, META pseudo-phase, integrity guarantees.
 - [run-telemetry.md](run-telemetry.md) — Per-phase and per-run time and token records for planner runs and grill-me sessions (`telemetry/runs.jsonl`), how tokens are attributed, and the read-out.
 
-## Diagrams
-
-- [../../docs/ticket-planner-pipeline-diagram.html](../../docs/ticket-planner-pipeline-diagram.html) — Interactive 11-phase pipeline diagram with drill-down detail panels (GitHub Pages).
-
 ## Skill Reference
 
 - [../skills/ticket-planner/SKILL.md](../skills/ticket-planner/SKILL.md) — Skill procedure: modes (`plan`, `resume`, `status`, `replan`, `doctor`), flags, phase table and implementation instructions. Contracts, configuration, Crosscheck, Refinement and headless use are documented in [ticket-planner.md](ticket-planner.md).

@@ -62,10 +62,16 @@ test_list_reports_app_knowledge_and_retired_names() {
   d=$(mktemp -d)
   _skill "$d" app-knowledge
   _skill "$d" ticket-fleet-controller
+  # The batch skills left this plugin (appraise deleted, verify moved to
+  # fleet-controller): an old home copy is still moved aside.
+  _skill "$d" ticket-batch-appraise
+  _skill "$d" ticket-batch-verify
   out=$(bash "$SS" list --plugin-root "$PLUGIN_ROOT" --skills-dir "$d") && rc=1
   {
     grep -qxF "app-knowledge|$d/app-knowledge/SKILL.md" <<<"$out" &&
-      grep -qxF "ticket-fleet-controller|$d/ticket-fleet-controller/SKILL.md" <<<"$out"
+      grep -qxF "ticket-fleet-controller|$d/ticket-fleet-controller/SKILL.md" <<<"$out" &&
+      grep -qxF "ticket-batch-appraise|$d/ticket-batch-appraise/SKILL.md" <<<"$out" &&
+      grep -qxF "ticket-batch-verify|$d/ticket-batch-verify/SKILL.md" <<<"$out"
   } || rc=1
   rm -rf "$d"
   return $rc

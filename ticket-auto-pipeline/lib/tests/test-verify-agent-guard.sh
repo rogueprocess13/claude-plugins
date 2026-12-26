@@ -125,7 +125,6 @@ _run "(a) ticket-verify does not invoke /nav-hints (agent has no Skill tool)" \
 test_no_hardcoded_password() {
   local f hits=0
   for f in "${VERIFY_FILES[@]}" "$AGENT_MD" \
-    "$PLUGIN_DIR/skills/ticket-batch-verify/SKILL.md" \
     "$PLUGIN_DIR/skills/ticket-reproduce/SKILL.md"; do
     if grep -niE 'password.{0,40}\badmin\b|\badmin\b.{0,20}password' "$f" >&2; then
       echo "  ^ hard-coded credential in ${f#"$PLUGIN_DIR"/}" >&2

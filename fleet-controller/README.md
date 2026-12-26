@@ -2,7 +2,7 @@
 
 Parent orchestrator above `ticket-planner` and `ticket-auto-pipeline`. Dispatches planned tickets from initiative epics, watches every running pipeline via 16 detection engines, kills and restarts stuck runs, and feeds execution results back to the planner.
 
-**Bash-only — zero Claude agents.** Every detection and intervention is a deterministic script. Nothing here reasons; it measures and acts on thresholds.
+**Detection and intervention use no model.** Each one is a deterministic script (bash, plus the Python supervisor fleetd): it measures and acts on thresholds, and nothing in it reasons. One skill is the exception and starts Claude agents: `/fleet-controller:ticket-batch-verify` (up to 10, one per ticket), see [Batch verify](#batch-verify).
 
 ## When you need this
 
@@ -64,12 +64,13 @@ Detection runs and interventions are **logged but not executed**. Watch a few cy
 | `/fleet-controller dispatch <INITIATIVE_ID>` | Queue an initiative's planned tickets for execution. |
 | `/fleet-controller feedback` | Aggregate execution results back to the planner. |
 
-Two companion skills:
+Three companion skills:
 
 | Command | What it does |
 |---------|-------------|
 | `/fleet-controller:fleet-env-check` | Validates the env vars, CLAUDE.md fields and CLI tools fleetd needs. Read-only. |
 | `/fleet-controller:fleet-features` | Lists every opt-in feature flag in the marketplace, whether it is on in this workspace and where the value comes from (env, `fleet-start.sh`, `settings.local.json`, or default), and recommends what to enable, prerequisites first. Read-only. |
+| `/fleet-controller:ticket-batch-verify <ID1>, <ID2>, ...` | Verifies up to 10 tickets on UAT at once, one Claude agent per ticket. Needs `ticket-auto-pipeline`. See [Batch verify](#batch-verify). |
 
 ### status
 
@@ -119,6 +120,16 @@ Dispatch only *queues* work. **Only fleetd started with `FLEETD_SPAWN_ENABLED=1`
 ```
 
 Scans pipeline logs for `META|planner-feedback`, groups by initiative, computes confidence drift (what the planner predicted vs. what happened), and writes `$REPOS_ROOT/.ticket-auto/initiatives/{ID}/feedback/{rundate}.json`. The planner ingests this on `/ticket-planner replan` — but only when the epic carries a `Regenerate` label.
+
+### Batch verify
+
+`/fleet-controller:ticket-batch-verify <ID1>, <ID2>, ...` (or `--from state:UAT`) verifies up to 10 tickets on UAT in one session. It starts one Claude agent per ticket; each agent runs the pipeline's `/ticket-auto-pipeline:ticket-verify --env uat` for its ticket. A pass moves the ticket to Done (`uat-pass`), a fail moves it back to Ready (`uat-fail`) with the findings as a tracker comment.
+
+- It needs the `ticket-auto-pipeline` plugin: the verify skill and the `flow-run.sh` script it calls are the pipeline's.
+- It is the only part of this plugin that starts Claude agents. A person starts it; fleetd never does.
+- It was a `ticket-auto-pipeline` skill before fleet-controller 0.149.0. The short name `/ticket-batch-verify` still works. The pipeline's start hook moves an old `~/.claude/skills/ticket-batch-verify/SKILL.md` copy aside, so it cannot run in place of this one.
+
+Reference: [docs/skills/ticket-batch-verify.md](docs/skills/ticket-batch-verify.md).
 
 ## What it detects
 

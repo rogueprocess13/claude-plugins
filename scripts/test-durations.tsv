@@ -176,7 +176,6 @@ bash ticket-auto-pipeline/lib/tests/test-ticket-dir.sh	1.5
 bash ticket-auto-pipeline/lib/tests/test-exit-path.sh	1.4
 bash ticket-auto-pipeline/lib/tests/test-merge-poll.sh	1.4
 bash ticket-auto-pipeline/lib/tests/test-spawn-skill-qualified.sh	1.4
-bash ticket-auto-pipeline/lib/tests/test-diagram-drift.sh	1.3
 bash ticket-auto-pipeline/lib/tests/test-planner-context-extract.sh	1.3
 bash ticket-auto-pipeline/lib/tests/test-ticket-audit-exec-dedup.sh	1.3
 bash ticket-auto-pipeline/lib/tests/test-worker-hooks.sh	1.3

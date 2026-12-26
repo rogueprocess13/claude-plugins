@@ -25,7 +25,7 @@
 # Rules, first match wins, per changed path:
 #   1. Under a plugin directory (PLUGINS): that plugin's tests, its DEPENDENTS
 #      and the ANY_PLUGIN test files. Every file counts, docs included: tests
-#      read SKILL.md files, READMEs and diagrams. A plugin's evals/ directory
+#      read SKILL.md files and READMEs. A plugin's evals/ directory
 #      (reviewer eval cases) is plugin content too; the repo-level eval tests
 #      in scripts/tests/ join ANY_PLUGIN when they exist, because a prompt
 #      builder in any plugin can change a rendered case prompt.
@@ -82,8 +82,7 @@
 #                         test-lib-sync-callers.sh reads its hooks.
 # ANY_PLUGIN — test files that scan every plugin, so any plugin change runs
 # them: test-fleet-features.sh (a boolean feature flag in any plugin needs a
-# catalog entry), test-diagram-drift.sh (every plugin's README.md and
-# CLAUDE.md), test-skill-references.sh (every plugin's
+# catalog entry), test-skill-references.sh (every plugin's
 # skills/*/references/ files), test-eval-render.sh (every plugin's
 # evals/ case prompts, re-rendered by that plugin's prompt builders),
 # test-eval-grade.sh (every plugin's evals/ reference results, graded by that
@@ -108,7 +107,6 @@ declare -A DEPENDENTS=(
 
 ANY_PLUGIN=(
   fleet-controller/lib/tests/test-fleet-features.sh
-  ticket-auto-pipeline/lib/tests/test-diagram-drift.sh
   ticket-auto-pipeline/lib/tests/test-plugin-requires.sh
   ticket-auto-pipeline/lib/tests/test-skill-references.sh
   scripts/tests/test-bash-worker-reads.sh
