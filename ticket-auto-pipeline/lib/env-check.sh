@@ -615,6 +615,18 @@ if [ "${_MODE:-full}" = "validate" ]; then
     fi
   fi
 
+  # VERIFY_ALWAYS_RESTART (optional, no default) — the one service that
+  # ticket-verify adds to every `env-start.sh --restart <services>` call.
+  if val=$(claude_md_field "$CLAUDE_MD" VERIFY_ALWAYS_RESTART); then
+    if [[ "$val" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+      pass "VERIFY_ALWAYS_RESTART ($val)"
+    else
+      warn "VERIFY_ALWAYS_RESTART" "'$val' is not one service name (letters, digits, . _ -) — ticket-verify ignores it"
+    fi
+  else
+    info "VERIFY_ALWAYS_RESTART" "not set — ticket-verify restarts only the services a ticket names (set it to the service that must restart on every run, for example the front end)"
+  fi
+
   echo ""
   say "check" "plugin skills not shadowed"
   _shadows=$(_ec_skill_shadows)

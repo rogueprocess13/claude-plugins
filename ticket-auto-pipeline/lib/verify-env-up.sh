@@ -41,15 +41,19 @@
 # when some repo under REPOS_ROOT has the ticket branch with commits ahead of
 # its base (#989), META|gate-stop|fail|VERIFY_WORKTREE_NONE …, lock released,
 # exit 1. Otherwise ends with VERIFY|worktree-setup|done|<n>
-# worktree(s) ready for <branch>. With --services, when a named service made
-# a worktree, gateway-fe gets one too if the ticket branch has commits there
-# and the list does not name it (`up` always restarts it with a service list,
-# and Step 1.6a never lists it); the done line then ends "(gateway-fe added:
-# …)", and a failure is VERIFY_WORKTREE_FAILED — gateway-fe @ <branch>. It
-# never counts for the VERIFY_WORKTREE_NONE stop. An env-start.sh that does
-# not start gateway-fe from VERIFY_REPO_PATH_GATEWAY_FE then ends at the
-# served-check stop (VERIFY_SERVED_WRONG_WORKTREE) unless the primary
-# checkout is clean and on the same commit. With --tickets-root, also warns
+# worktree(s) ready for <branch>. VERIFY_ALWAYS_RESTART (the environment,
+# else the workspace CLAUDE.md field; no default) names one service that `up`
+# adds to every restart with a service list, for example the front end that
+# serves LOCAL_URL. With --services, when a named service made a worktree,
+# that service gets one too if the ticket branch has commits there (a list
+# that names it beside other services is read without it); the done line then ends
+# "(<name> added: …)", and a failure is VERIFY_WORKTREE_FAILED — <name> @
+# <branch>. It never counts for the VERIFY_WORKTREE_NONE stop. An
+# env-start.sh that does not start it from its VERIFY_REPO_PATH_<NAME> then
+# ends at the served-check stop (VERIFY_SERVED_WRONG_WORKTREE) unless the
+# primary checkout is clean and on the same commit. With the setting unset
+# and a service list, no service is added: `up` writes one
+# META|verify-always-restart|info|… line that says so. With --tickets-root, also warns
 # META|verify-worktree-unwired when R/env-start.sh never reads
 # VERIFY_REPO_PATH_* (advisory; not when there is no env-start.sh). The
 # exports themselves die with this
@@ -64,7 +68,7 @@
 #
 # up — Steps 1.6a3 to 1.6c in one process, in order: lock → worktrees →
 # env-start.sh (with VERIFY_TICKET_ID and every VERIFY_REPO_PATH_<REPO>
-# exported; `--restart <services> gateway-fe` when --services is non-empty,
+# exported; `--restart <services> [VERIFY_ALWAYS_RESTART]` when --services is non-empty,
 # else everything) → served-check (--local-url) → seed (seed-apply.sh in the
 # first sorted verify worktree, else REPOS_ROOT). A tickets root with no
 # env-start.sh is a pre-started stack (#865): nothing is started,
@@ -360,6 +364,14 @@ _veu_touched_repos() {
   return 0
 }
 
+# _veu_always_restart_note: `up` with a service list and no
+# VERIFY_ALWAYS_RESTART says that no service is added to the restart (and so
+# none got an extra worktree).
+_veu_always_restart_note() {
+  [ -z "${VERIFY_ALWAYS_RESTART:-}" ] || return 0
+  _veu_plog META verify-always-restart info "VERIFY_ALWAYS_RESTART is not set — only the listed services are restarted and get a worktree; set it in the workspace CLAUDE.md when one service (for example the front end) must restart on every run" || true
+}
+
 veu_worktrees() { # tid branch services tickets_root claude_md
   local tid="$1" _branch="$2" _verify_services="$3" tickets_root="$4" claude_md="$5"
   verify_env_init "$tid" "$claude_md" || {
@@ -370,6 +382,18 @@ veu_worktrees() { # tid branch services tickets_root claude_md
   if [ -z "$_verify_services" ]; then
     _named=0
     _verify_services=$(_veu_all_repos "$tickets_root" "$_branch")
+  fi
+  # The VERIFY_ALWAYS_RESTART service is not one of the named services, even
+  # when the caller's list holds it beside others: it is handled after them,
+  # and gets a worktree only when this ticket has commits there. A list that
+  # names nothing else keeps it.
+  local _fe="${VERIFY_ALWAYS_RESTART:-}" _kept=""
+  if [ "$_named" = 1 ] && [ -n "$_fe" ]; then
+    local _s
+    for _s in $_verify_services; do
+      [ "$_s" = "$_fe" ] || _kept+="${_kept:+ }$_s"
+    done
+    [ -z "$_kept" ] || _verify_services="$_kept"
   fi
   local _wt_count=0 _svc _repo_path _wt
   local _rel _made=$'\n'
@@ -397,14 +421,14 @@ veu_worktrees() { # tid branch services tickets_root claude_md
     fi
     _veu_plog META gate-warn warn "VERIFY_WORKTREE_NONE — none of '${_verify_services}' is a git repo under ${REPOS_ROOT}; the stack will serve whatever the primary checkouts hold"
   fi
-  # With a service list veu_start always restarts gateway-fe too, and Step
-  # 1.6a never lists it. When this ticket has commits there
+  # With a service list veu_start also restarts the VERIFY_ALWAYS_RESTART
+  # service, and Step 1.6a never lists it. When this ticket has commits there
   # (_veu_touched_repos: commits, not a bare branch) it gets a worktree as
   # well, so it is not restarted from the primary checkout. Only after the
   # services the caller named made a worktree: the stop above is about them,
   # and this one never stands in for them.
   local _fe_note=""
-  if [ "$_named" = 1 ] && [ "$_wt_count" -gt 0 ] && _rel=$(_veu_resolve_repo gateway-fe "$tickets_root"); then
+  if [ -n "$_fe" ] && [ "$_named" = 1 ] && [ "$_wt_count" -gt 0 ] && _rel=$(_veu_resolve_repo "$_fe" "$tickets_root"); then
     case "$_made" in
     *$'\n'"$_rel"$'\n'*) ;;
     *)
@@ -414,12 +438,12 @@ veu_worktrees() { # tid branch services tickets_root claude_md
         git -C "$_repo_path" rev-parse --verify -q "refs/heads/$_branch" >/dev/null; } &&
         _veu_touched_repos "$tickets_root" "$_branch" | grep -qxF -- "$_rel"; then
         _wt=$(ensure_verify_worktree "$tid" "$_repo_path" "$_branch") || {
-          _veu_stop "VERIFY_WORKTREE_FAILED — gateway-fe @ $_branch" "could not prepare an isolated worktree for gateway-fe on branch $_branch (this ticket has commits there, and it is always restarted) — see stderr above."
+          _veu_stop "VERIFY_WORKTREE_FAILED — $_fe @ $_branch" "could not prepare an isolated worktree for $_fe on branch $_branch (this ticket has commits there, and VERIFY_ALWAYS_RESTART names it) — see stderr above."
           return 1
         }
         export "$(verify_worktree_env_var "${_rel##*/}")=$_wt"
         _wt_count=$((_wt_count + 1))
-        _fe_note=" (gateway-fe added: this ticket has commits there; env-start.sh must start it from VERIFY_REPO_PATH_GATEWAY_FE)"
+        _fe_note=" ($_fe added: this ticket has commits there; env-start.sh must start it from $(verify_worktree_env_var "${_rel##*/}"))"
       fi
       ;;
     esac
@@ -544,16 +568,25 @@ veu_start() { # tid tickets_root services claude_md local_url
   if [ -n "$_base" ]; then
     _VEU_ERR=$(mktemp "${_base}.XXXXXX" 2>/dev/null) || _VEU_ERR=""
   fi
+  # The VERIFY_ALWAYS_RESTART service joins a service list that does not
+  # already name it. verify_env_init has checked that it is one plain name.
+  local _always="${VERIFY_ALWAYS_RESTART:-}"
+  if [ -n "$services" ]; then
+    _veu_always_restart_note
+    case " $services " in
+    *" $_always "*) _always="" ;;
+    esac
+  fi
   if [ -n "$_VEU_ERR" ]; then
     if [ -n "$services" ]; then
       # shellcheck disable=SC2086
-      bash "$tickets_root/env-start.sh" --restart $services gateway-fe 2>"$_VEU_ERR" &
+      bash "$tickets_root/env-start.sh" --restart $services $_always 2>"$_VEU_ERR" &
     else
       bash "$tickets_root/env-start.sh" 2>"$_VEU_ERR" &
     fi
   elif [ -n "$services" ]; then
     # shellcheck disable=SC2086
-    bash "$tickets_root/env-start.sh" --restart $services gateway-fe &
+    bash "$tickets_root/env-start.sh" --restart $services $_always &
   else
     bash "$tickets_root/env-start.sh" &
   fi

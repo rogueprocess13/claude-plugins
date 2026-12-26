@@ -49,6 +49,7 @@ Allowed `fields`, each one `KEY = value` line in the file:
 | `BE_TEST_CMD`, `BE_TEST_RUNNER`, `FE_TEST_CMD` | one line of printable ASCII, no backtick |
 | `BE_SERVICES` | names (`A-Z a-z 0-9 . _ / -`), comma or space separated |
 | `VERIFY_SERVED_PORTS` | ports or `http(s)://` URLs, comma or space separated |
+| `VERIFY_ALWAYS_RESTART` | one service name (`A-Z a-z 0-9 . _ -`, starting with a letter or digit) |
 | `RECORD_ALLOWED` | `local`, `uat`, or both, comma-separated, each once; `uat` only with `RECORD_UAT_SYNTHETIC` `true` |
 | `RECORD_UAT_SYNTHETIC` | `true` or `false` |
 | `RECORD_BOARD_URL` | an `https://` URL with no user or password part and no whitespace |

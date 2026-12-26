@@ -302,13 +302,13 @@ fi
 # ── The settings reader takes what the generator writes (S4) ───────────────
 setup
 edit_json '.fields += {"BE_TEST_RUNNER": "pipenv run pytest", "FE_TEST_CMD": "npm test",
-  "BE_SERVICES": "shop-api", "VERIFY_SERVED_PORTS": "8080,9090",
+  "BE_SERVICES": "shop-api", "VERIFY_SERVED_PORTS": "8080,9090", "VERIFY_ALWAYS_RESTART": "shop-web",
   "RECORD_ALLOWED": "local,uat", "RECORD_UAT_SYNTHETIC": "true",
   "RECORD_BOARD_URL": "https://board.example.test/b/1", "DESIGN_ROOT": "design/system",
   "SLACK_CHANNEL": "#shop-dev", "PR_REVIEW_FIX_SEVERITY": "minor", "FAST_PATH_CONFIDENCE_THRESHOLD": "0.90"}'
 approve_now
 run render --unattended
-t "all fourteen fields render" test "$RC" = 0 -a "$(jq '.fields | length' "$P/wiki/core/workspace.json")" = 14
+t "all fifteen fields render" test "$RC" = 0 -a "$(jq '.fields | length' "$P/wiki/core/workspace.json")" = 15
 printf '\nRECORD_ALLOWED = local\nSLACK_CHANNEL = from-the-tail\n' >>"$C"
 printf 'RECORD_ALLOWED = local\nUNRELATED = 1\n' >"$P/CLAUDE.md"
 setting() { env -u FLEET_CONTROL_STATE_DIR -u FLEETD_SCAN FLEETD_WORKSPACE="$P/tickets" REPOS_ROOT="$P" \
@@ -317,7 +317,7 @@ bad=""
 for k in $(jq -r '.fields | keys[]' "$P/wiki/core/workspace.json"); do
   [ "$(setting "$k")" = "$(jq -r --arg k "$k" '.fields[$k]' "$P/wiki/core/workspace.json")" ] || bad="$bad $k"
 done
-t "claude_md_setting reads each of the 14 fields from the generated part" test -z "$bad"
+t "claude_md_setting reads each of the 15 fields from the generated part" test -z "$bad"
 t "... a tail line does not override (RECORD_ALLOWED)" test "$(setting RECORD_ALLOWED)" = "local,uat"
 t "... nor SLACK_CHANNEL" test "$(setting SLACK_CHANNEL)" = "#shop-dev"
 setup
@@ -491,6 +491,7 @@ if need_tty "refusals"; then
     'FAST_PATH_CONFIDENCE_THRESHOLD=0.5' 'FAST_PATH_CONFIDENCE_THRESHOLD=1.5' \
     'LOCAL_URL=ftp://localhost' 'LOCAL_URL=localhost:4200' 'UAT_URL=https://u@uat.example.test/' \
     'VERIFY_SERVED_PORTS=8080;9090' 'VERIFY_SERVED_PORTS=, ,' 'BE_SERVICES=api;rm' \
+    'VERIFY_ALWAYS_RESTART=web app' 'VERIFY_ALWAYS_RESTART=--all' 'VERIFY_ALWAYS_RESTART=web;rm' \
     'BE_TEST_RUNNER=mvn tést' 'DESIGN_ROOT=~/designs' 'DESIGN_ROOT=-rf'; do
     k=${bad_case%%=*}
     v=${bad_case#*=}

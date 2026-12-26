@@ -33,6 +33,7 @@ Step 1e picks one of three verification modes with `lib/verify-mode.sh` (gate-ch
 | UAT_URL | CLAUDE.md | Yes (for --env uat) |
 | REPOS_ROOT | env, ticket env file, or CLAUDE.md (`verify_env_init`) | Yes (for --env local) |
 | VERIFY_SERVED_PORTS | env or CLAUDE.md — extra ports/URLs that must serve the ticket's code | No |
+| VERIFY_ALWAYS_RESTART | env or CLAUDE.md — one service that every `env-start.sh --restart` call also gets (for example the front end); no default | No |
 | Navigation hints and app knowledge, `## Errata` included | `APP_NAV_FILE` (from `lib/app-knowledge-path.sh`: `WIKI_ROOT/app/navigation.md`, else `{TICKETS_ROOT}/nav-hints.md`); `APP_KNOWLEDGE_FILE` | No |
 | UI route map | `REPOS_ROOT/.ticket-auto/<repo>/docs/ui-routes.md` (prescan) | No |
 | app-knowledge | Skill reference | No |

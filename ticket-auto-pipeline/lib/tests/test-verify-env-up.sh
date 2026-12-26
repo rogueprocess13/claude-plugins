@@ -23,7 +23,7 @@ VE_FX="$VE_TEST_DIR/fixtures/verify-env-up"
 TID="T-4"
 
 unset LOG_FILE TAP_LOG HB_LOG_FILE CLAUDE_LOG_FILE REPOS_ROOT FLEET_WORKER_PID FLEET_GENERATION \
-  VERIFY_SERVED_PORTS VERIFY_SERVED_WORKTREE_ENFORCE VERIFY_SERVED_WORKTREE_STRICT LINEAR_API_KEY
+  VERIFY_SERVED_PORTS VERIFY_ALWAYS_RESTART VERIFY_SERVED_WORKTREE_ENFORCE VERIFY_SERVED_WORKTREE_STRICT LINEAR_API_KEY
 
 # Served-check cases: rc, message, extra env.
 VE_SERVED_CASES="sv_ok sv_wrong sv_wrong_noenforce sv_noworktree sv_noworktree_strict sv_undecided sv_undecided_strict"
@@ -382,71 +382,131 @@ grep -q '|META|gate-warn|warn|VERIFY_WORKTREE_NONE' "$TAP_LOG" && ! grep -q 'gat
   _ok "epic base: the resolved base is used, only the warning" || _ko "epic base: $(cat "$TAP_LOG")"
 _ws_rm
 
-echo "=== stage 2: gateway-fe is always restarted, so its commits get a worktree too ==="
-# Step 1.6a never lists gateway-fe and `up` always restarts it with a service
-# list. _fe_up <services>: one `up` run; the env-start.sh stub records its
-# arguments and the VERIFY_REPO_PATH_* it was given.
+echo "=== stage 2: the VERIFY_ALWAYS_RESTART service is always restarted, so its commits get a worktree too ==="
+# Step 1.6a never lists the service VERIFY_ALWAYS_RESTART names (web-app
+# here) and `up` restarts it with every service list. _fe_up <services>: one
+# `up` run; the env-start.sh stub records its arguments and the
+# VERIFY_REPO_PATH_* it was given. FE_SETTING is the setting's value for the
+# run (empty: not set).
+FE_SETTING=web-app
 _fe_up() {
   rc=0
   export STUB_SERVED_RC=0 STUB_SERVED_MSG='port 3000: ok' STUB_PORTS=3000
-  (cd "$WS" && bash "$VEU" up "$TID" --branch "$VE_BRANCH" --services "$1" --tickets-root "$WS/tickets" --local-url "http://localhost:3000") 2>"$WS/err" || rc=$?
+  (cd "$WS" && VERIFY_ALWAYS_RESTART="$FE_SETTING" bash "$VEU" up "$TID" --branch "$VE_BRANCH" --services "$1" --tickets-root "$WS/tickets" --local-url "http://localhost:3000") 2>"$WS/err" || rc=$?
   _up_unenv
 }
-_fe_wt() { echo "$WS/repos/.verify-worktrees/gateway-fe/$TID"; }
+_fe_wt() { echo "$WS/repos/.verify-worktrees/web-app/$TID"; }
 _ws_new
 _mk_repo svc-a
-_mk_repo gateway-fe
+_mk_repo web-app
 _fe_up "svc-a"
-_same "gateway-fe with commits: exit" 0 "$rc"
-grep -qx 'args: --restart svc-a gateway-fe' "$STUB_CALLS" && grep -qx "VERIFY_REPO_PATH_GATEWAY_FE=$(_fe_wt)" "$STUB_CALLS" &&
-  _ok "gateway-fe with commits: env-start.sh gets its verify worktree" || _ko "gateway-fe with commits: $(cat "$STUB_CALLS" 2>/dev/null)"
-[ "$(git -C "$(_fe_wt)" rev-parse HEAD 2>/dev/null)" = "$(git -C "$WS/repos/gateway-fe" rev-parse "origin/$VE_BRANCH")" ] &&
-  _ok "gateway-fe with commits: the worktree is at the branch tip" || _ko "gateway-fe with commits: worktree head"
-grep -q '|VERIFY|worktree-setup|done|2 worktree(s) ready for feat/T-4-fix (gateway-fe added' "$TAP_LOG" &&
-  _ok "gateway-fe with commits: the log line says it was added" || _ko "gateway-fe with commits: $(cat "$TAP_LOG")"
+_same "web-app with commits: exit" 0 "$rc"
+grep -qx 'args: --restart svc-a web-app' "$STUB_CALLS" && grep -qx "VERIFY_REPO_PATH_WEB_APP=$(_fe_wt)" "$STUB_CALLS" &&
+  _ok "web-app with commits: env-start.sh gets its verify worktree" || _ko "web-app with commits: $(cat "$STUB_CALLS" 2>/dev/null)"
+[ "$(git -C "$(_fe_wt)" rev-parse HEAD 2>/dev/null)" = "$(git -C "$WS/repos/web-app" rev-parse "origin/$VE_BRANCH")" ] &&
+  _ok "web-app with commits: the worktree is at the branch tip" || _ko "web-app with commits: worktree head"
+grep -q '|VERIFY|worktree-setup|done|2 worktree(s) ready for feat/T-4-fix (web-app added' "$TAP_LOG" &&
+  _ok "web-app with commits: the log line says it was added" || _ko "web-app with commits: $(cat "$TAP_LOG")"
 _ws_rm
 
 # A branch with nothing beyond its base is not a change: no worktree, as before.
 _ws_new
 _mk_repo svc-a
-_mk_repo gateway-fe
-git -C "$WS/repos/gateway-fe" push -q -f origin "main:$VE_BRANCH" 2>/dev/null
-git -C "$WS/repos/gateway-fe" branch -qf "$VE_BRANCH" main
+_mk_repo web-app
+git -C "$WS/repos/web-app" push -q -f origin "main:$VE_BRANCH" 2>/dev/null
+git -C "$WS/repos/web-app" branch -qf "$VE_BRANCH" main
 _fe_up "svc-a"
-_same "gateway-fe branch with no commits: exit" 0 "$rc"
-[ ! -e "$(_fe_wt)" ] && ! grep -q 'VERIFY_REPO_PATH_GATEWAY_FE' "$STUB_CALLS" &&
+_same "web-app branch with no commits: exit" 0 "$rc"
+[ ! -e "$(_fe_wt)" ] && ! grep -q 'VERIFY_REPO_PATH_WEB_APP' "$STUB_CALLS" &&
   grep -q '|VERIFY|worktree-setup|done|1 worktree(s) ready for feat/T-4-fix$' "$TAP_LOG" &&
-  _ok "gateway-fe branch with no commits: no worktree, the log line as before" || _ko "gateway-fe branch with no commits: $(cat "$TAP_LOG")"
+  _ok "web-app branch with no commits: no worktree, the log line as before" || _ko "web-app branch with no commits: $(cat "$TAP_LOG")"
 _ws_rm
 
-# No gateway-fe branch at all, and a list that names it: both as before.
+# No web-app branch at all, and a list that names it: both as before.
 _ws_new
 _mk_repo svc-a
-_mk_repo gateway-fe
-git -C "$WS/repos/gateway-fe" push -q origin ":$VE_BRANCH" 2>/dev/null
-git -C "$WS/repos/gateway-fe" branch -qD "$VE_BRANCH"
-git -C "$WS/repos/gateway-fe" fetch -q --prune origin 2>/dev/null
+_mk_repo web-app
+git -C "$WS/repos/web-app" push -q origin ":$VE_BRANCH" 2>/dev/null
+git -C "$WS/repos/web-app" branch -qD "$VE_BRANCH"
+git -C "$WS/repos/web-app" fetch -q --prune origin 2>/dev/null
 _fe_up "svc-a"
 [ "$rc" = 0 ] && [ ! -e "$(_fe_wt)" ] && grep -q '|VERIFY|worktree-setup|done|1 worktree(s) ready for feat/T-4-fix$' "$TAP_LOG" &&
-  _ok "gateway-fe without the branch: untouched" || _ko "gateway-fe without the branch: rc=$rc $(cat "$TAP_LOG")"
+  _ok "web-app without the branch: untouched" || _ko "web-app without the branch: rc=$rc $(cat "$TAP_LOG")"
 _ws_rm
 _ws_new
 _mk_repo svc-a
-_mk_repo gateway-fe
-_fe_up "svc-a gateway-fe"
-[ "$rc" = 0 ] && grep -q '|VERIFY|worktree-setup|done|2 worktree(s) ready for feat/T-4-fix$' "$TAP_LOG" &&
-  _ok "gateway-fe named in the list: counted once, as before" || _ko "gateway-fe named in the list: rc=$rc $(cat "$TAP_LOG")"
+_mk_repo web-app
+_fe_up "svc-a web-app"
+[ "$rc" = 0 ] && grep -q '|VERIFY|worktree-setup|done|2 worktree(s) ready for feat/T-4-fix (web-app added' "$TAP_LOG" &&
+  grep -qx 'args: --restart svc-a web-app' "$STUB_CALLS" &&
+  _ok "web-app named in the list: counted once, passed once" || _ko "web-app named in the list: rc=$rc $(cat "$TAP_LOG")"
+_ws_rm
+# Named beside another service but with no ticket branch: no worktree is
+# asked for it, so nothing fails, and it is still restarted.
+_ws_new
+_mk_repo svc-a
+_mk_repo web-app
+git -C "$WS/repos/web-app" push -q origin ":$VE_BRANCH" 2>/dev/null
+git -C "$WS/repos/web-app" branch -qD "$VE_BRANCH"
+git -C "$WS/repos/web-app" fetch -q --prune origin 2>/dev/null
+_fe_up "svc-a web-app"
+[ "$rc" = 0 ] && [ ! -e "$(_fe_wt)" ] && grep -qx 'args: --restart svc-a web-app' "$STUB_CALLS" &&
+  _ok "web-app named in the list without the branch: no worktree, no failure" || _ko "web-app named without the branch: rc=$rc $(cat "$TAP_LOG")"
+_ws_rm
+# A list that names only that service keeps it.
+_ws_new
+_mk_repo web-app
+_fe_up "web-app"
+[ "$rc" = 0 ] && grep -q '|VERIFY|worktree-setup|done|1 worktree(s) ready for feat/T-4-fix$' "$TAP_LOG" &&
+  grep -qx 'args: --restart web-app' "$STUB_CALLS" &&
+  _ok "a list of only that service: its worktree, passed once" || _ko "only that service: rc=$rc $(cat "$TAP_LOG")"
 _ws_rm
 
+# plugin-repo-split 2.2: no setting, no fixed name. A repo called web-app with
+# commits gets no worktree and no restart, and one log line says why.
+_ws_new
+_mk_repo svc-a
+_mk_repo web-app
+FE_SETTING=""
+_fe_up "svc-a"
+_same "setting not set: exit" 0 "$rc"
+grep -qx 'args: --restart svc-a' "$STUB_CALLS" && ! grep -q 'VERIFY_REPO_PATH_WEB_APP' "$STUB_CALLS" && [ ! -e "$(_fe_wt)" ] &&
+  _ok "setting not set: only the listed service is restarted, no extra worktree" || _ko "setting not set: $(cat "$STUB_CALLS" 2>/dev/null)"
+[ "$(grep -c '|META|verify-always-restart|info|VERIFY_ALWAYS_RESTART is not set' "$TAP_LOG")" = 1 ] &&
+  grep -q '|VERIFY|worktree-setup|done|1 worktree(s) ready for feat/T-4-fix$' "$TAP_LOG" &&
+  _ok "setting not set: one log line says so" || _ko "setting not set: $(cat "$TAP_LOG")"
+_ws_rm
+# The field in the workspace CLAUDE.md is read when the environment has none.
+_ws_new
+_mk_repo svc-a
+_mk_repo web-app
+printf '\nVERIFY_ALWAYS_RESTART = web-app\n' >>"$WS/CLAUDE.md"
+_fe_up "svc-a"
+grep -qx 'args: --restart svc-a web-app' "$STUB_CALLS" && grep -qx "VERIFY_REPO_PATH_WEB_APP=$(_fe_wt)" "$STUB_CALLS" &&
+  ! grep -q 'verify-always-restart' "$TAP_LOG" &&
+  _ok "setting from the CLAUDE.md field: restarted, with its worktree" || _ko "setting from the CLAUDE.md field: rc=$rc $(cat "$STUB_CALLS" 2>/dev/null)"
+_ws_rm
+# A value that is not one plain name never reaches env-start.sh.
+_ws_new
+_mk_repo svc-a
+FE_SETTING='web-app --all'
+_fe_up "svc-a"
+grep -qx 'args: --restart svc-a' "$STUB_CALLS" && grep -q "is not one service name" "$WS/err" &&
+  _ok "a value with a space is ignored, with a message" || _ko "bad value: $(cat "$STUB_CALLS" 2>/dev/null) $(cat "$WS/err")"
+_ws_rm
+FE_SETTING=web-app
+
 # The stop for a list that made no worktree is about the services the caller
-# named: a gateway-fe with commits does not stand in for them.
+# named: a web-app with commits does not stand in for them.
 _ws_new
 _lock_take
 _mk_repo svc-a
-_mk_repo gateway-fe
-_wt_stop "wrong service named, gateway-fe with commits" "nope"
-[ ! -e "$(_fe_wt)" ] && _ok "wrong service named, gateway-fe with commits: no gateway-fe worktree" || _ko "wrong service named: gateway-fe worktree made"
+_mk_repo web-app
+export VERIFY_ALWAYS_RESTART=web-app
+_wt_stop "wrong service named, web-app with commits" "nope"
+[ ! -e "$(_fe_wt)" ] && _ok "wrong service named, web-app with commits: no web-app worktree" || _ko "wrong service named: web-app worktree made"
 _ws_rm
+unset VERIFY_ALWAYS_RESTART
 
 echo "=== stage 3: up parity with Steps 1.6a3 to 1.6c ==="
 for c in $VE_UP_CASES; do

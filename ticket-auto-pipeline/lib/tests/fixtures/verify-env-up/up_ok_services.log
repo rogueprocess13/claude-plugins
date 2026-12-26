@@ -1,5 +1,6 @@
 TS|VERIFY|verify-lock|done|acquired
 TS|VERIFY|worktree-setup|done|1 worktree(s) ready for feat/T-4-fix
+TS|META|verify-always-restart|info|VERIFY_ALWAYS_RESTART is not set — only the listed services are restarted and get a worktree; set it in the workspace CLAUDE.md when one service (for example the front end) must restart on every run
 TS|VERIFY|served-worktree|done|port 3000: ok
 TS|VERIFY|seed-apply|start|0 blockers
 TS|VERIFY|seed-apply|skip|no test-data blockers with a Seed command

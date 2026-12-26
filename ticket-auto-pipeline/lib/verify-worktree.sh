@@ -486,9 +486,16 @@ verify_served_worktree_check() {
 # wins: an already-set REPOS_ROOT; the REPOS_ROOT line of the ticket's env file
 # ($(ticket_tmp_dir)/ticket-auto-<TID>-env.sh, written by spawn_write_env — read, never
 # sourced, so nothing else in it leaks into the caller); the project CLAUDE.md's
-# REPOS_ROOT field. Also fills VERIFY_SERVED_PORTS from the CLAUDE.md field
-# when the environment does not set it. Exports both.
+# REPOS_ROOT field. Also fills VERIFY_SERVED_PORTS and VERIFY_ALWAYS_RESTART
+# from the CLAUDE.md fields when the environment does not set them. Exports
+# all three.
 # rc 0 when REPOS_ROOT resolves to an existing directory, 1 otherwise.
+# verify_always_restart_ok <value> — rc 0 when the value is one service name:
+# letters, digits, dot, underscore and hyphen, starting with a letter or digit.
+verify_always_restart_ok() {
+  [[ "${1:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
+}
+
 verify_env_init() {
   local ticket_id="$1" claude_md="${2:-./CLAUDE.md}" val=""
 
@@ -533,6 +540,21 @@ verify_env_init() {
     [ -n "$val" ] && VERIFY_SERVED_PORTS="$val"
   fi
   export VERIFY_SERVED_PORTS="${VERIFY_SERVED_PORTS:-}"
+
+  # VERIFY_ALWAYS_RESTART: the one service (a repo name under REPOS_ROOT)
+  # that verify-env-up.sh adds to every `env-start.sh --restart <services>`
+  # call, for example the front end that serves LOCAL_URL. No default: unset
+  # means no service is added. A value that is not one plain name is dropped,
+  # because the name becomes an argument of env-start.sh.
+  if [ -z "${VERIFY_ALWAYS_RESTART:-}" ] && declare -f claude_md_field >/dev/null 2>&1; then
+    val=$(claude_md_field "$claude_md" VERIFY_ALWAYS_RESTART 2>/dev/null) || val=""
+    [ -n "$val" ] && VERIFY_ALWAYS_RESTART="$val"
+  fi
+  if [ -n "${VERIFY_ALWAYS_RESTART:-}" ] && ! verify_always_restart_ok "$VERIFY_ALWAYS_RESTART"; then
+    echo "verify-worktree: VERIFY_ALWAYS_RESTART '${VERIFY_ALWAYS_RESTART}' is not one service name (letters, digits, . _ -) — ignored" >&2
+    VERIFY_ALWAYS_RESTART=""
+  fi
+  export VERIFY_ALWAYS_RESTART="${VERIFY_ALWAYS_RESTART:-}"
 
   if [ -z "${REPOS_ROOT:-}" ] || [ ! -d "$REPOS_ROOT" ]; then
     echo "verify-worktree: REPOS_ROOT unresolved ('${REPOS_ROOT:-}') — set it in the environment, the ticket env file, or $claude_md" >&2
