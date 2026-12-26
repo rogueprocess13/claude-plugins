@@ -206,6 +206,15 @@ bash "$PRR" scan "$R" --headless --force >"$WS/out" 2>/dev/null &
 pid=$!
 for _ in $(seq 100); do [ -s "$STUB/pid" ] && break || sleep 0.1; done
 kill -TERM "$pid"
+# A scan that does not end is shown and killed: a hang here once used up the
+# runner's whole time limit and left nothing to read.
+for _ in $(seq 900); do kill -0 "$pid" 2>/dev/null && sleep 0.1 || break; done
+if kill -0 "$pid" 2>/dev/null; then
+  _ko "stopped: the scan still runs 90 s after SIGTERM"
+  ps -eo pid,ppid,pgid,stat,wchan:20,etimes,args --forest | grep -F -e "$WS" -e prescan -e 'sleep 60'
+  pkill -KILL -P "$pid"
+  kill -KILL "$pid"
+fi
 wait "$pid"
 RC=$? RES=$(tail -1 "$WS/out" | sed 's/^PRESCAN_RESULT //')
 _kept "stopped" 'stopped before the end'
