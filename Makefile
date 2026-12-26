@@ -357,6 +357,8 @@ test-lib:
 	bash scripts/tests/test-check-grep-q-pipe.sh
 	bash scripts/tests/test-rewrite-grep-q-pipe.sh
 	bash scripts/tests/test-drift-report.sh
+	# plugin-repo-split: the public export, its public check and its standalone check
+	bash scripts/tests/test-export-public.sh
 	bash scripts/tests/test-deep-review.sh
 	bash scripts/tests/test-coverage-map.sh
 	bash scripts/tests/test-corpus-scrub.sh

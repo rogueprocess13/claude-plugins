@@ -1,0 +1,29 @@
+# private-names.txt — words that must not occur in the public export
+# (openspec change plugin-repo-split, design D2 "Names"; tasks 2.9, 2.10,
+# 2.11). This file is never exported.
+#
+# One extended regular expression per line (grep -E). A line is matched with
+# no regard to case unless it starts with "cs:". Empty lines and lines that
+# start with "#" are skipped. A hit stops the export; a line that is a
+# contract and must stay goes into allow-lines.tsv with kind "name".
+
+# The customer's host, project, wiki and local registry.
+credit-network
+cnb-local-registry
+ledgerly
+
+# The customer's service names (its port map and compose services).
+credit-report
+gateway-fe
+bridge-endpoint
+debt-collection
+
+# Internal product and user names.
+dexter
+jwillard
+/home/mortal
+rogueprocess13
+
+# Real ticket-id prefixes (task 2.11 replaces them with XYZ-n and AAA-n).
+cs:(^|[^A-Za-z0-9])CRE-[0-9]
+cs:(^|[^A-Za-z0-9])WIL-[0-9]
