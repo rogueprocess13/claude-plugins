@@ -320,11 +320,11 @@ clear_epic_pending_event "TRANS-EPIC"
 # ── set_ticket_readiness / waive_ticket_readiness_code / add_ticket_blocked_by ──
 
 write_ticket_manifest "READY-1" "INIT-1" "bug" '[]'
-set_ticket_readiness "READY-1" "not-ready" '["AC_VAGUE","FLAG_NEEDS_INFO"]' '["VPLAN_MISSING"]'
+set_ticket_readiness "READY-1" "not-ready" '["AC_VAGUE","SCOPE_MISSING"]' '["VPLAN_MISSING"]'
 [ "$(get_ticket_manifest_field READY-1 ready | jq -r '.status')" = "not-ready" ] &&
   _pass "set_ticket_readiness: status not-ready" ||
   _fail "set_ticket_readiness: status should be not-ready"
-[ "$(get_ticket_manifest_field READY-1 ready | jq -c '.missing')" = '["AC_VAGUE","FLAG_NEEDS_INFO"]' ] &&
+[ "$(get_ticket_manifest_field READY-1 ready | jq -c '.missing')" = '["AC_VAGUE","SCOPE_MISSING"]' ] &&
   _pass "set_ticket_readiness: missing recorded" ||
   _fail "set_ticket_readiness: missing should be recorded"
 [ -n "$(get_ticket_manifest_field READY-1 ready | jq -r '.checked_at')" ] &&
@@ -341,13 +341,13 @@ waive_ticket_readiness_code "READY-1" "AC_VAGUE" "operator" "false positive"
   _fail "waive_ticket_readiness_code: waiver should be recorded"
 
 # Waiving the last failing code flips status to ready.
-waive_ticket_readiness_code "READY-1" "FLAG_NEEDS_INFO" "operator" "resolved"
+waive_ticket_readiness_code "READY-1" "SCOPE_MISSING" "operator" "resolved"
 [ "$(get_ticket_manifest_field READY-1 ready | jq -r '.status')" = "ready" ] &&
   _pass "waive_ticket_readiness_code: last code waived flips to ready" ||
   _fail "waive_ticket_readiness_code: status should flip to ready"
 
 # A re-scan preserves an existing waiver rather than clobbering it.
-set_ticket_readiness "READY-1" "not-ready" '["AC_VAGUE","FLAG_NEEDS_INFO"]' '[]'
+set_ticket_readiness "READY-1" "not-ready" '["AC_VAGUE","SCOPE_MISSING"]' '[]'
 [ "$(get_ticket_manifest_field READY-1 ready | jq -r '.status')" = "ready" ] &&
   _pass "set_ticket_readiness: re-scan preserves existing waivers" ||
   _fail "set_ticket_readiness: re-scan should preserve existing waivers"

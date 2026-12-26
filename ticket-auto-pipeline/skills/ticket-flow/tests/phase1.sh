@@ -1695,6 +1695,48 @@ test_flow_verdict_gate_override_bypasses() {
   }
 }
 
+# needs-info-resolved releases a person's hold: a fleetd worker is refused with
+# exit 15 and nothing changes; a session that is no worker still clears it.
+test_flow_needs_info_resolved_refused_in_a_fleet_worker() {
+  local tmpdir how rc manifest before
+  tmpdir=$(mktemp -d)
+  mkdir -p "$tmpdir/logs"
+  _flow_seed_manifest "$tmpdir/repos" WIL-99
+  manifest=$(_flow_manifest_path "$tmpdir/repos" WIL-99)
+  _flow_set_manifest_field "$manifest" '.stage = "Ready" | .flags = ["needs-info"]'
+  before=$(cksum <"$manifest")
+  for how in pid env dry; do
+    rc=0
+    case "$how" in
+    pid) FLEET_WORKER_PID=$$ _flow_run "$tmpdir" WIL-99 needs-info-resolved >/dev/null 2>&1 || rc=$? ;;
+    env) FLEET_GENERATION=1 _flow_run "$tmpdir" WIL-99 needs-info-resolved >/dev/null 2>&1 || rc=$? ;;
+    dry) FLEET_WORKER_PID=$$ _flow_run "$tmpdir" WIL-99 needs-info-resolved --dry-run >/dev/null 2>&1 || rc=$? ;;
+    esac
+    [ "$rc" -eq 15 ] || {
+      echo "$how: expected exit 15, got $rc"
+      rm -rf "$tmpdir"
+      return 1
+    }
+    [ "$(cksum <"$manifest")" = "$before" ] || {
+      echo "$how: the manifest changed"
+      rm -rf "$tmpdir"
+      return 1
+    }
+  done
+  rc=0
+  (
+    unset FLEET_WORKER_PID FLEET_GENERATION
+    export CLAUDE_CODE_SESSION_ID=a-persons-session
+    _flow_run "$tmpdir" WIL-99 needs-info-resolved >/dev/null 2>&1
+  ) || rc=$?
+  [ "$rc" -eq 0 ] && [ "$(jq -c .flags "$manifest")" = '[]' ] || {
+    echo "a person's session: rc $rc, flags $(jq -c .flags "$manifest")"
+    rm -rf "$tmpdir"
+    return 1
+  }
+  rm -rf "$tmpdir"
+}
+
 # --override is a person's call. A fleetd worker (its pid or a generation in
 # the environment, or --generation) is refused with exit 15 before anything
 # is written; the trailing FAIL stays in force.
@@ -2612,6 +2654,7 @@ for fn in \
   test_flow_approval_write_failure_is_logged \
   test_flow_verdict_gate_override_bypasses \
   test_flow_override_refused_in_a_fleet_worker \
+  test_flow_needs_info_resolved_refused_in_a_fleet_worker \
   test_flow_verdict_gate_pass_supersedes_fail \
   test_flow_verdict_gate_no_verifier_result_passes \
   test_flow_verdict_gate_skipped_when_not_declared \

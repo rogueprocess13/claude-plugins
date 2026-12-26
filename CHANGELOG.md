@@ -17,6 +17,16 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.230.14 (2026-12-26)
+
+ticket-planner 0.97.4. A worker can no longer release a ticket that is held for missing information.
+
+- **`needs-info-resolved` is refused in a fleetd worker (exit 15).** Any worker could fire it and clear the hold that waits for a person's answer. A person still runs `/ticket-flow <ID> needs-info-resolved` in their own session, and `/ticket-approve` and fleetd's own hold release work as before.
+- **Only a person at a terminal waives `FLAG_NEEDS_INFO`.** `dor-check.sh --waive` and `waive_ticket_readiness_code` refuse it with exit 4 in an agent session, in a worker and without a terminal. This waiver never let a ticket past the entry gate or dispatch, which read the live flag, but it made the stored status say `ready`. Other codes are waived as before.
+- **The planner no longer offers that waiver.** A Refinement stop on a needs-info hold now says how to clear it.
+
+These checks stop a mistaken or careless call. While fleetd and its workers are one Linux user, a process that removes its own worker variables or writes the manifest file is not stopped.
+
 ## 0.230.13 (2026-12-26)
 
 fleet-controller 0.146.13. Three rules that the scripts and fleetd share read the log the same strict way.

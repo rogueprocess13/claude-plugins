@@ -891,8 +891,15 @@ planner_stop_describe_json() {
     fi
     while IFS=$'\t' read -r tid code; do
       [ -n "$tid" ] || continue
-      q=$(_planner_stop_question "waive-${tid}-${code}" "waive:${tid}:${code}" \
-        "${tid} is not ready: ${code}. Waive it? Answer with the reason, or __skip__ to fix the ticket instead.")
+      if [ "$code" = "FLAG_NEEDS_INFO" ]; then
+        # A person's hold: a waiver is refused outside a terminal, and it
+        # would not release the ticket. Clearing the flag does.
+        q=$(_planner_stop_question "needs-info-${tid}" "note" \
+          "${tid} is held for missing information (needs-info). This cannot be waived here. Give the information on the ticket, then clear the hold with /ticket-flow ${tid} needs-info-resolved. Answer 'resolved' to resume." "resolved" "")
+      else
+        q=$(_planner_stop_question "waive-${tid}-${code}" "waive:${tid}:${code}" \
+          "${tid} is not ready: ${code}. Waive it? Answer with the reason, or __skip__ to fix the ticket instead.")
+      fi
       questions=$(jq -nc --argjson a "$questions" --argjson q "$q" '$a + [$q]')
     done < <(_planner_stop_refinement_codes "$init")
     if [ "$questions" != "[]" ]; then
