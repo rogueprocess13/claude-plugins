@@ -1807,7 +1807,7 @@ class TestVerifyCheckpointParity(unittest.TestCase):
             ('CRE-P10', [
                 '2026-01-01T00:00:01Z|IMPLEMENT|implement|done|ok',
                 '2026-01-01T00:00:02Z|VERIFY|verify|waiting|Agent launched',
-                '2026-01-01T00:00:03Z|VERIFY|checkpoint|done|criterion-2-pass',
+                '2026-01-01T00:00:03Z|VERIFY|checkpoint|done|criterion-1-pass',
                 '2026-01-01T00:00:04Z|META|operator-stop|info|stopped',
             ]),
             # An honoured control-file reset (after log line 6, counting the
@@ -1854,8 +1854,9 @@ class TestVerifyCheckpointParity(unittest.TestCase):
         self.assertEqual(real_cp, '1')
         self.assertTrue(any(c.startswith('synthetic|') for c in self.after_ctl))
         # The intervention fixtures really had something to drop.
-        for idx in (9, 10):
-            tid, lines, *pre_ctl = fixtures[idx]
+        by_tid = {f[0]: f for f in fixtures}
+        for name in ('CRE-P10', 'CRE-P11'):
+            tid, lines, *pre_ctl = by_tid[name]
             _, real_cp = self._real_verify_from(
                 tid, lines, pre_ctl[0] if pre_ctl else None)
             self.assertEqual(real_cp, '', tid)

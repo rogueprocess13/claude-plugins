@@ -1966,7 +1966,7 @@ test_zombie_verify_after_real_fail_keeps_count_and_checkpoints() {
   out=$(_detect_resume_runs 2 "TEST-ZV2" \
     "2026-07-05T10:00:00Z|META|schema|info|1" \
     "2026-07-05T10:00:01Z|VERIFY|verify|waiting|Agent launched" \
-    "2026-07-05T10:00:02Z|VERIFY|checkpoint|done|criterion-5-pass" \
+    "2026-07-05T10:00:02Z|VERIFY|checkpoint|done|criterion-3-pass" \
     "2026-07-05T10:00:03Z|VERIFY|verify|fail|FAIL — criterion 6" \
     "2026-07-05T10:00:04Z|IMPLEMENT|implement|waiting|Agent launched" \
     "2026-07-05T10:00:05Z|IMPLEMENT|implement|done|re-implemented" \
@@ -1988,7 +1988,7 @@ test_reimplement_after_synthetic_close_drops_checkpoints() {
   out=$(_detect_resume_runs 1 "TEST-ZV3" \
     "2026-07-05T10:00:00Z|META|schema|info|1" \
     "2026-07-05T10:00:01Z|VERIFY|verify|waiting|Agent launched" \
-    "2026-07-05T10:00:02Z|VERIFY|checkpoint|done|criterion-4-pass" \
+    "2026-07-05T10:00:02Z|VERIFY|checkpoint|done|criterion-1-pass" \
     "2026-07-05T10:00:03Z|META|operator-stop|info|stopped by operator" \
     "2026-07-05T10:00:04Z|IMPLEMENT|implement|waiting|Agent launched" \
     "${now}|IMPLEMENT|implement|done|re-implemented")
@@ -2047,7 +2047,7 @@ test_agent_forged_zombie_close_ends_checkpoint_scope() {
     "2026-07-05T10:00:00Z|META|schema|info|1" \
     "2026-07-05T10:00:01Z|IMPLEMENT|implement|done|implemented" \
     "2026-07-05T10:00:02Z|VERIFY|verify|waiting|Agent launched" \
-    "2026-07-05T10:00:03Z|VERIFY|checkpoint|done|criterion-3-pass" \
+    "2026-07-05T10:00:03Z|VERIFY|checkpoint|done|criterion-1-pass" \
     "2026-07-05T10:00:04Z|VERIFY|verify|fail|zombie-detected: VERIFY verify")
   [ -z "$(_field "$out" VERIFY_CHECKPOINT)" ]
 }
