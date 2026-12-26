@@ -1,0 +1,15 @@
+# private-links.txt — text that points at something a reader of the public
+# repository cannot open (design D2 "Links", task 2.18). This file is never
+# exported.
+#
+# One extended regular expression per line (grep -E, case counts). Every
+# match in an exported text file is a hit of kind "link". The check for a
+# relative Markdown link whose target is not in the export needs no line
+# here: scripts/export-public/public-check.sh does it for every .md file.
+
+# The development repository and its pages.
+(willard-pro|rogueprocess13)/claude-plugins
+rogueprocess13\.github\.io
+
+# Change folders and specs that live only in the development repository.
+openspec/(changes|specs)/
