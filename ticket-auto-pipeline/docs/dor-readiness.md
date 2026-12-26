@@ -442,7 +442,10 @@ Linear with no hold to release â€” e.g. a reply to a `ticket-critique` comment â
 to fire the trigger by hand: `/ticket-flow {TICKET-ID} needs-info-resolved`, then re-run
 `/ticket-appraise {TICKET-ID}`. Do not use `approve.sh` for this: it also fires
 `human-approve`, which approves a ticket that has no reviewed plan yet (`flow.sh`'s from-check only
-warns). The manifest flag is authoritative and the tracker only receives its projection.
+warns). The manifest flag is authoritative and the tracker only receives its projection. A fleetd
+worker is refused the trigger (exit 15). `dor-check.sh --waive <TID> FLAG_NEEDS_INFO` works only for a
+person in their own terminal (exit 4 otherwise), and does not release the ticket: the entry gate and
+dispatch read the live flag.
 
 ## Manifest `ready` object
 

@@ -194,6 +194,21 @@ else
   fail "REFINEMENT_HALT: one waiver question per (not-ready ticket, code); ready tickets excluded" "$m"
 fi
 
+# A needs-info hold is a person's: no waiver is offered, the text says how to
+# clear it, and it is still asked when it is the only code left.
+_m102=$(get_ticket_manifest_path PRO-102)
+jq -c '.ready.missing += ["FLAG_NEEDS_INFO"]' "$_m102" >"${WORK}/m102" && cp "${WORK}/m102" "$_m102"
+m=$(planner_stop_describe_json "$INIT")
+jq -c '.ready.missing = ["FLAG_NEEDS_INFO"]' "$_m102" >"${WORK}/m102" && cp "${WORK}/m102" "$_m102"
+m2=$(planner_stop_describe_json "$INIT")
+if [ "$(echo "$m" | jq -r '[.questions[] | .id + "=" + .binding] | join(" ")')" = "needs-info-PRO-102=note waive-PRO-102-INTENT_MISSING=waive:PRO-102:INTENT_MISSING" ] &&
+  [ "$(echo "$m2" | jq -r '.reason + " " + ([.questions[].binding] | join(" "))')" = "REFINEMENT_HALT note" ] &&
+  [[ "$(echo "$m2" | jq -r '.questions[0].text')" == *"/ticket-flow PRO-102 needs-info-resolved"* ]]; then
+  pass "REFINEMENT_HALT: a needs-info hold is a note that names its release, never a waive"
+else
+  fail "REFINEMENT_HALT: a needs-info hold is a note that names its release, never a waive" "$m / $m2"
+fi
+
 fresh_root shape-body-drift
 halt_fixture_init refinement-body-drift "$INIT" >/dev/null
 halt_fixture_run refinement-body-drift "$INIT" "${WORK}/run"

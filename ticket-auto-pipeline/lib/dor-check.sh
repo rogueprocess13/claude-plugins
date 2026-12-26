@@ -47,6 +47,8 @@
 #     CLI-only (direct execution): wraps waive_ticket_readiness_code and
 #     prints the resulting status. The minimal operator escape hatch for a
 #     hard-code false positive (design.md Decision 2's revision).
+#     FLAG_NEEDS_INFO is a person's hold: exit 4, nothing written, unless a
+#     person runs this in their own terminal.
 #
 # Hard codes (decide ready/not-ready): SCOPE_MISSING, NAV_PATH_MISSING,
 # TEST_USER_MISSING, AC_MISSING, AC_VAGUE, REPRO_MISSING, FLAG_NEEDS_INFO,
@@ -2002,8 +2004,11 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ] && [ "${1:-}" = "--waive" ]; then
     exit 1
   fi
 
-  if ! waive_ticket_readiness_code "$_WAIVE_TID" "$_WAIVE_CODE" "$_WAIVE_BY" "$_WAIVE_REASON"; then
+  _WAIVE_RC=0
+  waive_ticket_readiness_code "$_WAIVE_TID" "$_WAIVE_CODE" "$_WAIVE_BY" "$_WAIVE_REASON" || _WAIVE_RC=$?
+  if [ "$_WAIVE_RC" -ne 0 ]; then
     echo "dor-check: failed to record waiver for $_WAIVE_TID $_WAIVE_CODE" >&2
+    [ "$_WAIVE_RC" -ne 4 ] || exit 4
     exit 1
   fi
 

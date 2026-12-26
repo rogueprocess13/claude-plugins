@@ -63,6 +63,7 @@ usage() {
   echo "" >&2
   echo "  --reason TEXT   Same as --data reason=TEXT (required by the cancel trigger)" >&2
   echo "      cancel is a person's command: refused (exit 15) for a fleetd worker (FLEET_WORKER_PID set)." >&2
+  echo "      needs-info-resolved is refused the same way (a generation counts too)." >&2
   echo "  --generation N   Caller's generation token (default: \$FLEET_GENERATION, which fleetd sets for every worker)" >&2
   echo "  --state-dir DIR   Fleet state directory for fence marker lookup" >&2
   echo "  --override REASON   Force a verdict-gated trigger past a trailing FAIL/BLOCK verifier-result" >&2
@@ -349,6 +350,19 @@ fi
 # guard while fleetd and its workers are one Linux user.
 if [ "$TRIGGER" = "cancel" ] && [ -n "${FLEET_WORKER_PID:-}" ]; then
   echo "flow.sh: 'cancel' not applied for ${TICKET_ID} — retiring a ticket is a person's decision and is refused in a fleetd-worker context (FLEET_WORKER_PID set). A person runs /ticket-cancel ${TICKET_ID} --reason \"<why>\"." >&2
+  exit 15
+fi
+
+# ── needs-info-resolved is not a worker's trigger ───────────────────────────
+# `needs-info` holds a ticket until a person has answered. The flag is cleared
+# by a person (approve.sh, or /ticket-flow in their own session) or by fleetd
+# when it releases the hold; no pipeline phase fires this. A fleetd worker
+# (FLEET_WORKER_PID or FLEET_GENERATION set) is refused with exit 15: before
+# the lock and any write, in a dry run too, with no log line. An accident
+# guard, as for cancel above.
+if [ "$TRIGGER" = "needs-info-resolved" ] &&
+  { [ -n "${FLEET_WORKER_PID:-}" ] || [ -n "${FLEET_GENERATION:-}" ]; }; then
+  echo "flow.sh: 'needs-info-resolved' not applied for ${TICKET_ID} — the hold waits for a person's answer and is not released in a fleetd-worker context (FLEET_WORKER_PID/FLEET_GENERATION set). A person runs /ticket-flow ${TICKET_ID} needs-info-resolved in their own session." >&2
   exit 15
 fi
 

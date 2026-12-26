@@ -1303,6 +1303,11 @@ seed_ticket_legacy_readiness() {
 # the updated waiver set — never touches `missing`, `advisory`, or any other
 # code's waiver. Serializes under the same manifest lock as
 # set_ticket_readiness. No-op (exit 1) if no manifest exists yet.
+# FLAG_NEEDS_INFO is a person's hold, so only a person at a terminal may waive
+# it: anyone else gets rc 4 and nothing is written (human-terminal.sh, which
+# also says what that check does not stop). The waiver changes the stored
+# status only. The entry gate and dispatch read the live flag, which
+# `needs-info-resolved` clears.
 waive_ticket_readiness_code() {
   local tid="$1" code="$2" by="$3" reason="${4:-}"
   [ -n "$code" ] || {
@@ -1327,6 +1332,16 @@ waive_ticket_readiness_code() {
   BODY_DRIFT | BODY_UNVERIFIED)
     echo "manifest-write: $code cannot be waived — refresh the body instead (/ticket-planner resume <INIT> --refresh-bodies)" >&2
     return 3
+    ;;
+  FLAG_NEEDS_INFO)
+    if ! declare -f human_terminal_require >/dev/null 2>&1; then
+      # shellcheck source=human-terminal.sh
+      source "$_MANIFEST_WRITE_LIB_DIR/human-terminal.sh" 2>/dev/null || {
+        echo "manifest-write: human-terminal.sh not found, so a person cannot be confirmed; $code not waived" >&2
+        return 4
+      }
+    fi
+    human_terminal_require "manifest-write" "waive $code for $tid" || return 4
     ;;
   esac
 

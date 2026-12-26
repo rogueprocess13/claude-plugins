@@ -17,6 +17,7 @@
 #      a later readiness scan, and still not across BODY_DRIFT.
 #   5. waive_ticket_readiness_code still refuses BODY_DRIFT and
 #      BODY_UNVERIFIED.
+#   6. FLAG_NEEDS_INFO is waived by a person at a terminal only.
 #
 # Run: bash ticket-auto-pipeline/lib/tests/test-readiness-waiver.sh
 
@@ -191,6 +192,35 @@ rc=0
 ticket_is_ready RW-93 >/dev/null 2>&1 || rc=$?
 [ "$(_status RW-93)" = "ready" ] && [ "$rc" -eq 0 ] && _ok "and ready again once the hold is gone" ||
   _no "and ready again once the hold is gone (status $(_status RW-93), rc $rc)"
+
+# ── 7. a needs-info hold is waived by a person at a terminal only ────────────
+# shellcheck source=human-pty.sh
+source "$SCRIPT_DIR/human-pty.sh"
+human_pty_init
+_seed RW-94 '["FLAG_NEEDS_INFO"]' '[]'
+before=$(cksum <"$(_manifest RW-94)")
+for who in session worker generation no-terminal; do
+  case "$who" in
+  session) _as=(human_env env CLAUDE_CODE_SESSION_ID=s) ;;
+  worker) _as=(human_env env FLEET_WORKER_PID=$$) ;;
+  generation) _as=(human_env env FLEET_GENERATION=1) ;;
+  no-terminal) _as=(human_env setsid -w) ;;
+  esac
+  for how in cli lib; do
+    rc=0
+    if [ "$how" = cli ]; then
+      "${_as[@]}" bash "$LIB_DIR/dor-check.sh" --waive RW-94 FLAG_NEEDS_INFO "why" >/dev/null 2>&1 || rc=$?
+    else
+      "${_as[@]}" bash -c 'source "$1" && waive_ticket_readiness_code RW-94 FLAG_NEEDS_INFO x why' _ "$LIB_DIR/manifest-write.sh" >/dev/null 2>&1 || rc=$?
+    fi
+    [ "$rc" -eq 4 ] && [ "$before" = "$(cksum <"$(_manifest RW-94)")" ] && _ok "needs-info waiver refused: $who, $how" ||
+      _no "needs-info waiver refused: $who, $how (rc $rc)"
+  done
+done
+rc=0
+human_pty "" bash "$LIB_DIR/dor-check.sh" --waive RW-94 FLAG_NEEDS_INFO "why" --by alice >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 0 ] && [ "$(jq -r '.ready.waived.FLAG_NEEDS_INFO.by' "$(_manifest RW-94)")" = alice ] &&
+  _ok "a person at a terminal waives it" || _no "a person at a terminal waives it (rc $rc)"
 
 echo "---"
 echo "$PASS passed, $FAIL failed"
