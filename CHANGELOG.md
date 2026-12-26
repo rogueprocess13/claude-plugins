@@ -43,6 +43,11 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
   still open, one pull request reviewed) was checked again on this version:
   it does not happen any more (fixed in 0.223.24 to 0.223.29), and nothing
   changed for it here.
+## 0.231.1 (2026-12-26) — `/ticket-retro` reads its templates
+
+- **`/ticket-retro` reads the template of a failure code again.** Step 3a read `~/.claude/skills/ticket-retro/templates/{CODE}.md`. The session-start hook copies only `retro.sh` into that folder, so the file was never there after an install and every run used the generic text. Step 3a now gets the path from `bash ~/.claude/skills/lib/skill-ref.sh ticket-retro templates/{CODE}.md`, which answers from the installed plugin, as for a `references/` file. A code with no template still gets the generic text.
+- The hook copies nothing new, and no shared sync file changed.
+- New test: `ticket-auto-pipeline/lib/tests/test-retro-template-sync.sh` (empty home, plugin installed, hook run, every template resolved).
 
 ## fleet-controller 0.147.0 (2026-12-26) — the ticket cap can change while fleetd runs
 
