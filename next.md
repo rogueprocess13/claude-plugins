@@ -3639,7 +3639,7 @@ Why: some of a project's repositories have the branches `local`, `demo`, `uat` a
 
 ## Step 42 — After the repository split: make the diagrams again, with their drift gate — added 2026-12-26, waits for the split
 
-Why: both interactive diagrams were deleted before the split (openspec change `plugin-repo-split`, decision 0.3 and task 2.26; pipeline 0.232.0), because the planner diagram is paid material and both were served from this repository's GitHub Pages. The gate that held the pipeline diagram to `workflow.json` went with them. Until this step is done, nothing checks a drawing against `workflow.json`.
+Why: both interactive diagrams were deleted before the split (openspec change `plugin-repo-split`, decision 0.3 and task 2.26; pipeline 0.232.2), because the planner diagram is paid material and both were served from this repository's GitHub Pages. The gate that held the pipeline diagram to `workflow.json` went with them. Until this step is done, nothing checks a drawing against `workflow.json`.
 
 - [ ] Owner: turn GitHub Pages off for this repository (task 2.27). The deleted pages stay served until then.
 - [ ] Make the pipeline diagram again in the public repository, drawn from a `workflow-triggers` JSON block as before, and serve it from that repository's Pages.
