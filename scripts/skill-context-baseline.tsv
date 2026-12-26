@@ -118,7 +118,7 @@ ticket-plan-review	5431
 # allow-growth: agent-assumed-questions slice B (0.227.0) — pipeline-log-format.md documents META|assumption|info (+89 bytes)
 # allow-growth: environment-branches (0.228.0) — pipeline-log-format.md documents env= on branch-context and ENV_NOTE_MISSING (+310 bytes)
 # allow-growth: environment-branches PR 2 — pipeline-log-format.md documents META|env-tickets, env-carry and three gate-stop codes (0.229.0)
-ticket-pr-iterate	113891
+ticket-pr-iterate	113874
 ticket-pr-iterate:conditional	11566
 # allow-growth: cancel transition (#770) — the Cancel entries section in pipeline-log-format.md and the exit-14 row in ticket-flow/SKILL.md (+659 bytes, 0.129.0)
 # allow-growth: Regression Risk gate (#771) — the REGRESSION_RISK_UNACKNOWLEDGED gate-stop row in pipeline-log-format.md (+220 bytes, 0.132.0)

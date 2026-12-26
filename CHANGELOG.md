@@ -17,6 +17,32 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.232.1 (2026-12-26) — only the pipeline's own review comment is the gap list
+
+- **A maintainer's comment could replace the gap list.** `ticket-pr-iterate`
+  reads the gaps from the review comment on the pull request. It took the
+  last comment that starts with `## Ticket alignment review` from the
+  pipeline's account or from an owner, member or collaborator. So a
+  maintainer who answered with a comment that starts with that heading (a
+  copy of the review, edited) replaced the list: a review with gaps could
+  read as passed, or as other gaps.
+- **The review now records its comment.** `pr-review-comment.sh post` and
+  `pr-set.sh comment` write the number GitHub gave the comment to the ticket
+  log (`META|pr-review-comment|info|{"repo","pr","id"}`).
+  `pr-review-comment.sh fetch --log-file` prints only a comment with a
+  recorded number, whoever wrote the others.
+- **A review posted by an older version** has no recorded number. Then only
+  a comment from the account `gh` is signed in as, or from
+  `github-actions[bot]`, counts. An owner, member or collaborator is no
+  longer trusted here. When the review was posted by another account, the
+  step finds no review comment and stops as before; run `/ticket-pr-review`
+  again.
+- Limit: with no recorded number, a person who writes with the pipeline's
+  own account cannot be told from the pipeline.
+- GitHub #1075 (a multi-repo ticket counted as merged with a pull request
+  still open, one pull request reviewed) was checked again on this version:
+  it does not happen any more (fixed in 0.223.24 to 0.223.29), and nothing
+  changed for it here.
 ## 0.232.0 (2026-12-26) — a switch for hosts with no browser (fleet-controller 0.148.0)
 
 - **New setting `VERIFY_NO_BROWSER`** (default `false`; only the word `true` turns it on). With it on, a ticket that must be checked in a browser is held at the entry gate, before any approval. It is held with a note, never failed.

@@ -27,3 +27,5 @@ ticket-auto-pipeline/lib/ticket-type.sh	context	1	display	-	the labels line, ask
 # allow-growth: the uat-pass merge check names the pull request number in its refusal message
 ticket-auto-pipeline/skills/ticket-flow/flow.sh	log	1	display	-	the pull request number in the uat-pass refusal message; the decision itself is ticket_pipeline_pr_merge_state's
 ticket-auto-pipeline/lib/pr-feedback-check.sh	log	1	display	-	whether this notice line is already in the log, and that the write arrived; it decides only whether one message is sent again
+# allow-growth: the scanner counts pr-set.sh's append of the review comment's number to the ticket log as a read; nothing is read there
+ticket-auto-pipeline/lib/pr-set.sh	log	1	display	-	an append (wz_append) of the posted review comment's number, which the scanner counts as a read; no decision in pr-set.sh rests on the log

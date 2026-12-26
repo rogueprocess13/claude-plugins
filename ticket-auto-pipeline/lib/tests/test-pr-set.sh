@@ -48,13 +48,14 @@ _setup() {
   mkdir -p "$WS/root" "$WS/bin" "$WS/gh"
   echo '2026-01-01T00:00:00Z|META|branch-context|info|base=develop;integration=;ticket=feat/x' >"$WS/log"
   : >"$WS/calls"
+  echo '{"id": 4242}' >"$WS/gh/answer"
   cat >"$WS/bin/gh" <<EOF
 #!/usr/bin/env bash
 echo "\$*" >>"$WS/calls"
 case "\$1 \$2" in
 "pr view") f="$WS/gh/\${5/\//_}_\$3"; [ ! -e "\$f.after" ] || [ ! -e "$WS/viewed" ] || f="\$f.after"; : >"$WS/viewed"; case "\$*" in *--jq*) jq -r '.headRefOid + " " + .baseRefName' "\$f" ;; *) cat "\$f" ;; esac ;;
 "pr diff") echo "gh diff of \$5#\$3" ;;
-"api "*) [ ! -e "$WS/gh/no-comment" ] || ! grep -q "\$2" "$WS/gh/no-comment" ;;
+"api "*) { [ ! -e "$WS/gh/no-comment" ] || ! grep -q "\$2" "$WS/gh/no-comment"; } && cat "$WS/gh/answer" ;;
 *) exit 1 ;;
 esac
 EOF
@@ -152,6 +153,16 @@ test_comment_goes_to_every_open_one_and_a_failure_is_named() {
   echo body >"$WS/body"
   _ps comment --body "$WS/body"
   [ "$RC" = 0 ] && [ "$(grep -c '^api repos/o/.*/comments' "$WS/calls")" = 2 ] || ok=0
+  # The number of each comment is logged: pr-review-comment.sh fetch takes
+  # the review by it.
+  grep -q '|META|pr-review-comment|info|{"repo":"o/api","pr":7,"id":4242}$' "$WS/log" &&
+    grep -q '|META|pr-review-comment|info|{"repo":"o/web","pr":9,"id":4242}$' "$WS/log" || ok=0
+  # An answer with no number: posted, said, and nothing more is logged.
+  echo '{}' >"$WS/gh/answer"
+  _ps comment --body "$WS/body"
+  [ "$RC" = 0 ] && [ "$(grep -c 'its number is not recorded' "$WS/err")" = 2 ] &&
+    [ "$(grep -c '|META|pr-review-comment|info|' "$WS/log")" = 2 ] || ok=0
+  echo '{"id": 4242}' >"$WS/gh/answer"
   echo repos/o/api/issues/7/comments >"$WS/gh/no-comment"
   _ps comment --body "$WS/body"
   [ "$RC" = 1 ] && grep -q 'not posted on: o/api#7$' "$WS/err" && grep -q 'posted o/web#9' <<<"$OUT" || ok=0
