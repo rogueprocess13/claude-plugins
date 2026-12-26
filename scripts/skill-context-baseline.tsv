@@ -175,7 +175,7 @@ ticket-retro:conditional	4179
 # allow-growth: agent-assumed-questions slice B (0.227.0) — pipeline-log-format.md documents META|assumption|info (+86 bytes)
 # allow-growth: environment-branches (0.228.0) — pipeline-log-format.md documents env= on branch-context and ENV_NOTE_MISSING (+306 bytes)
 # allow-growth: environment-branches PR 2 — pipeline-log-format.md documents META|env-tickets, env-carry and three gate-stop codes (0.229.0)
-ticket-verify	183277
+ticket-verify	183276
 # allow-growth: ticket-auto-record — references/record.md (fixed viewport, one frame per settled step, the record.sh append call, password rule, failures ignored), read only when recording is on and VERIFY_MODE=browser (+3,984 bytes, 0.126.0)
 # allow-growth: #761 — one paragraph each in references/build-only.md (diff-only tickets: file and diff checks, no build tool) and references/live-backend.md (api-only tickets: curl and the test command, never a browser), read only in those modes (+917 bytes, 0.126.1)
 # allow-growth: #773 — references/ac-tags.md (guard, tag kept per item, the named test, one verify-ac-tags.sh run per repository, counting and reports), read only when VERIFY_AC_TAGS=true and the ticket has a [unit] criterion (+5,863 bytes, 0.137.0)
