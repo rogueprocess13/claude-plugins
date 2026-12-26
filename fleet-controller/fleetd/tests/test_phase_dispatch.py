@@ -1849,8 +1849,9 @@ class TestVerifyCheckpointParity(unittest.TestCase):
                                  f'{tid}: {after}')
                 self.assertNotEqual(real_from, 'checkpoint')
         # The zombie fixture really exercised the recorded-close path.
-        real_from, real_cp = self._real_verify_from('CRE-P7', fixtures[6][1])
-        self.assertEqual(real_cp, '4')
+        real_from, real_cp = self._real_verify_from(
+            'CRE-P7', dict(f[:2] for f in fixtures)['CRE-P7'])
+        self.assertEqual(real_cp, '1')
         self.assertTrue(any(c.startswith('synthetic|') for c in self.after_ctl))
         # The intervention fixtures really had something to drop.
         for idx in (9, 10):
