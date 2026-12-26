@@ -17,7 +17,7 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
-## 0.231.0 (2026-12-26) — a switch for hosts with no browser (fleet-controller 0.148.0)
+## 0.232.0 (2026-12-26) — a switch for hosts with no browser (fleet-controller 0.148.0)
 
 - **New setting `VERIFY_NO_BROWSER`** (default `false`; only the word `true` turns it on). With it on, a ticket that must be checked in a browser is held at the entry gate, before any approval. It is held with a note, never failed.
 - **What still runs.** Tickets whose verify mode is `build-only` or `live-backend` (and so `diff-only` and `api-only`) run as before. A ticket that states no mode and that nothing places counts as `browser`.
@@ -28,6 +28,11 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 - `FLEET_WORKER_PLAYWRIGHT_MCP` is a different setting and is unchanged.
 
 With the setting unset nothing changes.
+## 0.231.1 (2026-12-26) — `/ticket-retro` reads its templates
+
+- **`/ticket-retro` reads the template of a failure code again.** Step 3a read `~/.claude/skills/ticket-retro/templates/{CODE}.md`. The session-start hook copies only `retro.sh` into that folder, so the file was never there after an install and every run used the generic text. Step 3a now gets the path from `bash ~/.claude/skills/lib/skill-ref.sh ticket-retro templates/{CODE}.md`, which answers from the installed plugin, as for a `references/` file. A code with no template still gets the generic text.
+- The hook copies nothing new, and no shared sync file changed.
+- New test: `ticket-auto-pipeline/lib/tests/test-retro-template-sync.sh` (empty home, plugin installed, hook run, every template resolved).
 
 ## fleet-controller 0.147.0 (2026-12-26) — the ticket cap can change while fleetd runs
 
